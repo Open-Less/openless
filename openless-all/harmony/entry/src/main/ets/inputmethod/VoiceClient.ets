@@ -30,8 +30,6 @@ function requireSuccess(wire: string): void {
   if (!reply.ok) throw new Error(reply.error || '语音后端调用失败');
 }
 
-// AudioKit owns capture; openless-core owns sessions, providers and history.
-// Every run retains its own delivery queue, even when cancellation races stop.
 export class VoiceClient {
   private readonly fromKeyboard: boolean;
   constructor(fromKeyboard: boolean = false) { this.fromKeyboard = fromKeyboard; }
@@ -131,7 +129,6 @@ export class VoiceClient {
       let sum = 0;
       for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
       level(samples.length ? Math.min(1, Math.sqrt(sum / samples.length) / 8192) : 0);
-      // Copy AudioKit's callback buffer before returning ownership to AudioKit.
       for (let offset = 0; offset < buffer.byteLength; offset += 32768) {
         const frame = buffer.slice(offset, Math.min(offset + 32768, buffer.byteLength));
         run.pendingBytes += frame.byteLength;
@@ -200,8 +197,6 @@ export class VoiceClient {
     run.accepting = false;
     this.run = undefined;
     const cleanup = run.startup.catch(() => {}).then(async (): Promise<void> => { await this.dispose(run, true); });
-    // Wait for release without permanently poisoning starts after a system
-    // capture error. Core still rejects a genuinely busy recording.
     this.cleanup = cleanup.catch(() => {});
     await cleanup;
   }

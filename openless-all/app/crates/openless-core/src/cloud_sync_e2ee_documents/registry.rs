@@ -320,6 +320,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "local_consent_or_secret",
     },
     PreferenceField {
+        rust_name: "insert_at_current_cursor",
+        key: "insertAtCurrentCursor",
+        class: PreferenceClass::DeviceProfile,
+        shape: PreferenceShape::Boolean,
+        reason: "device_bound",
+    },
+    PreferenceField {
         rust_name: "restore_clipboard_after_paste",
         key: "restoreClipboardAfterPaste",
         class: PreferenceClass::DeviceProfile,
@@ -415,6 +422,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         key: "qaCompanionKey",
         class: PreferenceClass::DeviceProfile,
         shape: PreferenceShape::Text,
+        reason: "device_bound",
+    },
+    PreferenceField {
+        rust_name: "dictation_references_enabled",
+        key: "dictationReferencesEnabled",
+        class: PreferenceClass::DeviceProfile,
+        shape: PreferenceShape::Boolean,
         reason: "device_bound",
     },
     PreferenceField {
@@ -1167,6 +1181,7 @@ pub const OMNI_ACCOUNTS: &[&str] = &[
     "omni.model",
     "omni.extra_headers",
     "omni.temperature",
+    "omni.realtime_options",
 ];
 pub fn credential_accounts(namespace: SyncNamespace) -> &'static [&'static str] {
     match namespace {
@@ -1194,7 +1209,7 @@ pub fn public_credential_account(namespace: SyncNamespace, account: &str) -> boo
                 | "ark.service_tier"
         ) | (
             SyncNamespace::Omni,
-            "omni.endpoint" | "omni.model" | "omni.temperature"
+            "omni.endpoint" | "omni.model" | "omni.temperature" | "omni.realtime_options"
         )
     )
 }

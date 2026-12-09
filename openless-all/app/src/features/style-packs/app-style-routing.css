@@ -8,6 +8,17 @@
   min-height: 0;
   min-width: 0;
 }
+.ol-app-style-more-trigger {
+  --ol-button-radius-override: 50%;
+  inline-size: var(--ol-field-icon-size);
+  block-size: var(--ol-field-icon-size);
+  min-inline-size: var(--ol-field-icon-size);
+  min-block-size: var(--ol-field-icon-size);
+  padding: 0;
+  border-radius: 50%;
+  corner-shape: round;
+  color: var(--ol-ink-2);
+}
 .ol-app-style-panels {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -38,6 +49,16 @@
 .ol-app-style-categories {
   display: grid;
   min-height: 0;
+}
+.ol-app-style-skeleton-list {
+  display: grid;
+  grid-template-rows: repeat(5, minmax(44px, 1fr));
+  min-height: 0;
+}
+.ol-app-style-skeleton-apps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 .ol-app-style-app-search {
   margin-bottom: 12px;
@@ -176,9 +197,13 @@
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.ol-app-member-option:hover,
 .ol-app-member-option:focus-visible {
   background: var(--ol-control-muted);
+}
+@media (hover: hover) {
+  .ol-app-member-option:hover {
+    background: var(--ol-control-muted);
+  }
 }
 .ol-app-member-option > :last-child {
   min-width: 0;

@@ -1,7 +1,3 @@
-// Channel credentials, model lists, and connection validation forms. Provider capabilities and
-// defaults come from Core; the UI handles localization, field-save feedback, and user-triggered
-// model fetching and validation.
-
 import {
   useCallback,
   useContext,
@@ -37,8 +33,15 @@ import type { BailianProtocol } from '../../lib/bailianProtocol';
 import { useContentMotion } from '../../lib/motion';
 import { dismissNotification } from '../../lib/notifications';
 import { emitSaved } from '../../lib/savedEvent';
+import { providerValidationCopy } from '../../lib/providerValidation';
+import {
+  fillEmptyOmniDefaults,
+  isRealtimeOmniProvider,
+  type RealtimeAuthMode,
+} from '../../lib/realtimeOmni';
 import { useConservativeLayout, useLayoutStack } from '../../lib/useMobileLayout';
 import { Card } from '../../ui/layout/Card';
+import { SettingsRowsSkeleton } from '../../ui/feedback/LoadingSkeleton';
 import { SectionTitle } from '../../ui/layout/SectionTitle';
 import { TextField } from '../../ui/controls/TextField';
 import { SettingRow, Toggle } from '../../ui/controls/SettingRow';
@@ -48,15 +51,15 @@ import { BailianProtocolField } from './BailianProtocolField';
 import { CredentialField } from './CredentialField';
 import { LlmProtocolFields } from './LlmProtocolFields';
 import { ProviderFormContext, useProviderForm } from './ProviderForm';
+import { RealtimeOmniOptionsFields } from './RealtimeOmniOptions';
 import { SiwcChannelFields } from './SiwcChannelFields';
 import {
   ChannelFormRow,
   ChannelSectionHeading,
-  iconBtnStyle,
   matchesEndpointPreset,
 } from './channelFieldsUi';
+import { Button } from '../../ui/controls/Button';
 export { ChannelFormRow, ChannelSectionHeading } from './channelFieldsUi';
-/** Channel-local form layout; do not change the shared settings row contract. */
 const channelSectionStyle: CSSProperties = {
   borderTop: '1px solid var(--ol-line)',
   marginTop: 24,
@@ -99,21 +102,10 @@ function LlmThinkingToggle({
   );
 }
 
-// React holds only localization labels. endpoint, model, auth, and capabilities must come from
-// the Core ProviderDescriptor, so each platform does not maintain its own drifting copy of
-// business truth.
 export { LLM_LABELS } from './labels';
-// Default shown for Volcano speech transcription when the resource ID is empty.
 const ASR_DEFAULT_RESOURCE_ID = 'volc.seedasr.sauc.duration';
 
-/**
- * Credential field area of one channel card (the body of the edit dialog).
- *
- * Before channelization this was "dropdown of vendors + a group of fields"; now the vendor is
- * determined by the card's own providerType and fields are always read/written scoped by
- * `channelId` (the `provider` parameter of the backend read_credential/set_credential takes the
- * channel id), so multiple cards for the same vendor do not interfere.
- */
+/** Credential fields for a single channel card, scoped by channelId. */
 export function ChannelCredentialFields({
   kind,
   providerType,
@@ -137,9 +129,7 @@ export function ChannelCredentialFields({
       | 'supportedRequestFormats'
     >
   >;
-  /** Notify the parent to refresh the card's latency / error highlight after a connectivity test resolves. */
   onTested?: () => void;
-  /** Notify the parent whenever a new draft sees user interaction, so the close flow does not discard it. */
   onUserMutation?: () => void;
 }) {
   const { t } = useTranslation();
@@ -221,9 +211,6 @@ export function ChannelCredentialFields({
       .finally(() => trackField('thinking', false));
   };
 
-  // Provider policy must fail closed: while the Core descriptor has not loaded or failed to
-  // load, do not briefly render a guessed set of credential fields — users could type secrets
-  // into the wrong slot.
   if (!descriptor) {
     return <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)' }}>{t('common.loading')}</div>;
   }
@@ -470,9 +457,6 @@ export function ChannelCredentialFields({
                   await setCredential('volcengine.auth_mode', mode, channelId);
                   onTested?.();
                 } catch (error) {
-                  // A failed write must roll the UI back and show an error: otherwise the mode
-                  // looks switched but silently reverts after restart, which combined with the
-                  // separate API Key slot produces "key exists but mode is wrong" confusion.
                   console.error('[settings] failed to save volcengine auth mode', error);
                   setVolcengineAuthMode(prev);
                   emitSaved('failed', t('common.operationFailed'));
@@ -623,8 +607,6 @@ export function ChannelCredentialFields({
     );
   }
 
-  // Tencent Cloud realtime speech: three-part keys + fixed model tier (Preview is 16kHz mono
-  // only, under 60 seconds).
   if (descriptor?.authRequirement === 'tencent_cloud') {
     return (
       <>
@@ -683,7 +665,6 @@ export function ChannelCredentialFields({
     );
   }
 
-  // Apple Speech uses the OS recognizer and its authorization, not a model catalog.
   if (kind === 'asr' && providerType === 'apple-speech') {
     return (
       <p className="ol-channel-system-recognition-hint">
@@ -692,12 +673,7 @@ export function ChannelCredentialFields({
     );
   }
 
-  // Downloaded engines (qwen3 / sherpa / foundry) have no key or address; model
-  // download and switching stay with <LocalAsr embedded /> under "Advanced -> Local models",
-  // so only a one-line note here.
   if (descriptor?.authRequirement === 'none') {
-    // Local engine: the model is the credential. This switches the in-use model directly
-    // (global effect); download / delete / mirror live in the "Services -> Local models" page.
     return (
       <>
         <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', lineHeight: 1.6 }}>
@@ -869,10 +845,6 @@ export function ChannelCredentialFields({
   );
 }
 
-// ASR advanced options: shown for the openai-compatible and zenmux presets.
-// openai-compatible exposes verbose_json / chunk duration (other named vendors keep hardcoded
-// behavior); zenmux exposes the enable_itn (number normalization) toggle — verbose_json /
-// chunking are meaningless for it.
 function AsrAdvancedOptions({
   provider,
   onUserMutation,
@@ -1003,29 +975,19 @@ function AsrAdvancedOptions({
   );
 }
 
-// Under unified "Alibaba Cloud Bailian", decide the protocol by model name (kept in sync with
-// the backend coordinator::resolve_effective_asr_provider): qwen3-asr-flash-realtime*,
-// fun-asr-realtime*, and fun-asr-flash-8k-realtime* are realtime models; fun-asr-flash-2026-06-15
-// and qwen-audio-3.0-asr-flash are "record then transcribe" (synchronous).
+// Map Bailian model names to realtime/sync/async protocol (matches Core resolve_effective_asr_provider).
 function bailianModelProtocol(model: string): 'realtime' | 'sync' | 'async' {
   const m = model.trim();
   if (!m || m.includes('realtime') || m === 'qwen-audio-3.0-asr-flash-streaming') return 'realtime';
-  // qwen3-asr-flash-filetrans only accepts public URLs and is not supported yet (the backend
-  // protocol_for_model rejects it explicitly), so the frontend no longer classifies it as async.
   if (
     m === 'fun-asr' ||
     (m.startsWith('fun-asr-') && !m.startsWith('fun-asr-flash')) ||
     m.startsWith('paraformer')
   )
     return 'async';
-  // The rest (fun-asr-flash-*, qwen3-asr-flash, qwen-audio-3.0-asr-flash) are synchronous
-  // record-file models.
   return 'sync';
 }
 
-// qwen-audio-3.0-asr-flash officially supports hotwords, but the batch protocol does not write
-// that setting into the request body yet; until the backend supports it, do not show a hotword
-// input that would have no effect.
 function bailianModelSupportsVocabulary(model: string): boolean {
   const m = model.trim();
   return (
@@ -1037,9 +999,6 @@ function bailianModelSupportsVocabulary(model: string): boolean {
   );
 }
 
-// One-line protocol hint under the model field, resolving "the three model types look
-// identical" — tells the user whether the current model is realtime or record-file and how the
-// behavior differs. Re-reads asr.model on asrModelRevision (model fetch/selection) and mount.
 function BailianProtocolHint({
   currentModel,
   selectedProtocol,
@@ -1072,10 +1031,6 @@ function BailianProtocolHint({
 
 type ProviderToolStatus = 'idle' | 'loading' | 'success' | 'empty' | 'error';
 
-/**
- * OrcaRouter exposes a large, changing catalog. Keep its own router models at
- * the top, then sort the remaining vendor/model ids for predictable scanning.
- */
 export function prioritizeOrcaRouterModels(models: string[]): string[] {
   return [...models].sort((left, right) => {
     const leftOwn = left.startsWith('orcarouter/');
@@ -1123,9 +1078,6 @@ function CatalogModelField({
     setStatus('loading');
     setMessage(t('settings.providers.loadingModels'));
     try {
-      // A newly created/migrated channel may not have received its preset yet.
-      // Fill only an empty endpoint here; an explicit endpoint edit remains
-      // respected, matching the behavior of the other named providers.
       if (initialize) {
         const endpoint = await readCredential(endpointAccount, provider);
         if (!endpoint?.trim()) {
@@ -1235,14 +1187,16 @@ function CatalogModelField({
               fontFamily: 'var(--ol-font-mono)',
             }}
           />
-          <button
+          <Button
+            variant="ghost"
+            size="sm"
+            iconOnly
             onClick={() => {
               onUserMutation?.();
               void loadModels(false);
             }}
             title={t('common.refresh')}
             aria-label={t('common.refresh')}
-            style={iconBtnStyle}
             disabled={status === 'loading'}
           >
             <Icon
@@ -1250,7 +1204,7 @@ function CatalogModelField({
               size={13}
               className={status === 'loading' ? 'ol-loading-spinner' : undefined}
             />
-          </button>
+          </Button>
           {trailing}
         </div>
         <span
@@ -1309,8 +1263,10 @@ function ProviderTools({
   const { t } = useTranslation();
   const form = useContext(ProviderFormContext);
   const modelWrite = useRef<Promise<boolean> | null>(null);
-  // Omni credentials are provider-scoped, but Core resolves its tools from the active slot.
-  const channelId = kind === 'omni' ? undefined : provider;
+  const omniProfile = kind === 'omni' ? provider : undefined;
+  const realtimeModels = isRealtimeOmniProvider(omniProfile ?? '');
+  const validationCopy = providerValidationCopy(kind, omniProfile, audioValidation);
+  const channelId = kind !== 'omni' || realtimeModels ? provider : undefined;
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -1330,11 +1286,7 @@ function ProviderTools({
     setMessage(nextMessage);
   };
 
-  // Persist the test result onto the channel (the card shows latency or an error highlight from
-  // it). Failure does not interrupt the flow: the test already shows its conclusion next to the
-  // button; a failed record only means one less history line on the card.
   const persistTest = async (ok: boolean, latencyMs: number | null, message: string | null) => {
-    // Omni is not channelized (its own namespace), so there is no channel card to record into.
     if (!mounted.current || !provider || kind === 'omni') return;
     try {
       await recordChannelTest(kind, provider, ok, latencyMs, message);
@@ -1355,15 +1307,7 @@ function ProviderTools({
       const latency = Math.round(performance.now() - started);
       setResult(
         result.ok ? 'success' : 'error',
-        t(
-          result.ok
-            ? audioValidation
-              ? 'settings.providers.validateSuccessAudio'
-              : kind === 'omni'
-                ? 'settings.providers.validateSuccessOmni'
-                : 'settings.providers.validateSuccess'
-            : 'settings.providers.validateFailed',
-        ),
+        t(result.ok ? validationCopy.successKey : 'settings.providers.validateFailed'),
       );
       await persistTest(result.ok, result.ok ? latency : null, result.ok ? null : 'validateFailed');
     } catch (error) {
@@ -1392,11 +1336,7 @@ function ProviderTools({
     setOperation('models');
     setResult('loading', t('settings.providers.loadingModels'));
     try {
-      const result = await listProviderModels(
-        kind,
-        channelId,
-        kind === 'omni' ? provider : undefined,
-      );
+      const result = await listProviderModels(kind, channelId, omniProfile);
       setModels(result.models);
       if (result.models.length === 0) {
         setResult('empty', t('settings.providers.modelsEmpty'));
@@ -1441,8 +1381,6 @@ function ProviderTools({
       if (modelWrite.current === write) modelWrite.current = null;
     });
   };
-
-  const actionStyle = compact ? { ...miniBtnStyle, boxShadow: 'none' } : miniBtnStyle;
   const resultMessage = message && (
     <span
       className="ol-provider-result ol-provider-result-inline"
@@ -1474,11 +1412,11 @@ function ProviderTools({
     />
   );
   const fetchButton = (
-    <button
+    <Button
+      variant="secondary"
+      size="sm"
       className="ol-channel-fetch-models"
-      type="button"
       onClick={modelsUrl ? () => void openExternal(modelsUrl) : loadModels}
-      style={actionStyle}
       disabled={disabled || status === 'loading'}
     >
       <Icon
@@ -1488,15 +1426,21 @@ function ProviderTools({
           status === 'loading' && operation === 'models' ? 'ol-loading-spinner' : undefined
         }
       />
-      {modelsUrl ? t('settings.providers.viewModels') : t('settings.providers.fetchModels')}
-    </button>
+      {modelsUrl
+        ? t('settings.providers.viewModels')
+        : t(
+            realtimeModels
+              ? 'settings.providers.realtimeOptions.modelCandidates'
+              : 'settings.providers.fetchModels',
+          )}
+    </Button>
   );
   const verifyButton = (
-    <button
+    <Button
+      variant="primary"
+      size="sm"
       className="ol-channel-verify"
-      type="button"
       onClick={validate}
-      style={{ ...actionStyle, color: 'var(--ol-blue)', borderColor: 'var(--ol-blue)' }}
       disabled={disabled || status === 'loading'}
     >
       <Icon
@@ -1509,18 +1453,14 @@ function ProviderTools({
       {status === 'loading' && operation === 'validate'
         ? t('settings.channels.verifying')
         : t('settings.channels.verify')}
-    </button>
+    </Button>
   );
   const validation = (
     <div className="ol-channel-validation-heading">
       <ChannelSectionHeading
         icon="bolt"
         title={t('settings.channels.validationTitle')}
-        description={t(
-          kind === 'omni' && !audioValidation
-            ? 'settings.channels.validationHintOmni'
-            : 'settings.channels.validationHint',
-        )}
+        description={t(validationCopy.hintKey)}
       />
       <div className="ol-channel-validation-actions">
         <div className="ol-provider-status-slot">{operation === 'validate' && resultMessage}</div>
@@ -1539,15 +1479,7 @@ function ProviderTools({
           {verifyButton}
         </div>
         <div className="ol-omni-tools-hint">
-          {(operation === 'models' || !message) && (
-            <span>
-              {t(
-                audioValidation
-                  ? 'settings.channels.validationHint'
-                  : 'settings.channels.validationHintOmni',
-              )}
-            </span>
-          )}
+          {(operation === 'models' || !message) && <span>{t(validationCopy.hintKey)}</span>}
           {resultMessage}
         </div>
       </section>
@@ -1612,8 +1544,6 @@ function providerErrorMessage(error: unknown, t: ReturnType<typeof useTranslatio
   if (message === 'volcengineAccessTokenMissing')
     return t('settings.providers.volcengineAccessTokenMissing');
   if (message === 'volcengineApiKeyMissing') return t('settings.providers.apiKeyMissing');
-  // Volcano handshake rejection/rate-limit errors carry a status code and scenario text;
-  // passing them through is more useful than a generic "operation failed".
   if (message.includes('凭据被拒') || message.includes('被限流')) return message;
   if (message.includes('API Key')) return t('settings.providers.apiKeyMissing');
   if (message.includes('Endpoint')) return t('settings.providers.endpointMissing');
@@ -1628,25 +1558,6 @@ function providerErrorMessage(error: unknown, t: ReturnType<typeof useTranslatio
   }
   return t('common.operationFailed');
 }
-
-const miniBtnStyle: CSSProperties = {
-  height: 32,
-  padding: '0 12px',
-  border: '0.5px solid var(--ol-line-strong)',
-  borderRadius: 'var(--ol-control-radius)',
-  background: 'var(--ol-control-solid)',
-  boxShadow: '0 1px 2px rgba(0,0,0,0.04)',
-  color: 'var(--ol-ink-2)',
-  cursor: 'pointer',
-  flexShrink: 0,
-  fontSize: 12.5,
-  fontWeight: 'var(--ol-font-weight-medium)',
-  letterSpacing: '0.01em',
-  transition:
-    'background 0.16s var(--ol-motion-quick), border-color 0.16s var(--ol-motion-quick), color 0.16s var(--ol-motion-quick), box-shadow 0.16s var(--ol-motion-quick)',
-};
-
-/** Compact configuration for the active multimodal pipeline. */
 export function OmniChannelSection() {
   const { t } = useTranslation();
   const form = useProviderForm();
@@ -1656,6 +1567,7 @@ export function OmniChannelSection() {
   const switching = useRef(false);
   const pickerSave = useRef<((model: string) => Promise<boolean>) | null>(null);
   const [omniModel, setOmniModel] = useState('');
+  const [realtimeAuthMode, setRealtimeAuthMode] = useState<RealtimeAuthMode>('bearer');
   const formRef = useRef<HTMLDivElement>(null);
   useContentMotion(formRef, committedOmniProvider ?? '');
 
@@ -1674,6 +1586,7 @@ export function OmniChannelSection() {
         nameKey: descriptor.labelKey,
         baseUrl: descriptor.defaultEndpoint ?? '',
         modelPlaceholder: descriptor.defaultModel ?? '',
+        models: descriptor.staticModels,
       })),
     [descriptors],
   );
@@ -1682,7 +1595,6 @@ export function OmniChannelSection() {
     if (!prefs || switching.current) return;
     const knownOmni = omniPresets.find((x) => x.id === prefs.activeOmniProvider);
     const fallback = omniPresets.find((preset) => preset.id === 'custom');
-    // Never expose editable fields under a guessed slot while the saved provider is loading.
     setCommittedOmniProvider(knownOmni?.id ?? fallback?.id ?? null);
   }, [prefs, omniPresets]);
 
@@ -1704,10 +1616,7 @@ export function OmniChannelSection() {
         let backendSwitched = false;
         try {
           if (preset.id !== 'custom') {
-            if (preset.baseUrl && !(await readCredential('omni.endpoint', id))?.trim())
-              await setCredential('omni.endpoint', preset.baseUrl, id);
-            if (preset.modelPlaceholder && !(await readCredential('omni.model', id))?.trim())
-              await setCredential('omni.model', preset.modelPlaceholder, id);
+            await fillEmptyOmniDefaults(id, preset, readCredential, setCredential);
           }
           await setActiveOmniProvider(id);
           backendSwitched = true;
@@ -1721,7 +1630,6 @@ export function OmniChannelSection() {
             } catch {
               setCommittedOmniProvider(id);
             }
-            // The preferences owner already reported its failed write.
             dismissNotification(notice);
           } else {
             emitSaved('failed', t('common.operationFailed'), notice);
@@ -1738,13 +1646,19 @@ export function OmniChannelSection() {
     return (
       <Card className="ol-omni-settings" padding={16}>
         <SectionTitle>{t('settings.providers.omniTitle')}</SectionTitle>
-        <p role="status">{t('common.loading')}</p>
+        <SettingsRowsSkeleton rows={3} label={t('common.loading')} style={{ marginTop: 12 }} />
       </Card>
     );
   }
+  const realtime = isRealtimeOmniProvider(committedOmniProvider);
   const geminiTranscribe =
     committedOmniProvider === 'gemini' &&
     ['gemini-3.5-transcribe', 'gemini-3.5-transcribe-live'].includes(omniModel.trim());
+  // OpenAI audio chat models reject text-only requests, so Verify probes them with
+  // short silence too (issue #1305). Without a model, Core uses the preset default.
+  const openaiAudio =
+    committedOmniProvider === 'openai' &&
+    (omniModel.trim() || omniPreset.modelPlaceholder || '').toLowerCase().includes('audio');
 
   return (
     <ProviderFormContext.Provider value={form}>
@@ -1775,6 +1689,11 @@ export function OmniChannelSection() {
               pickerSaveRef={pickerSave}
               placeholder={omniPreset.modelPlaceholder || 'model-name'}
               onValueChange={setOmniModel}
+              options={
+                realtime && omniPreset.models.length
+                  ? omniPreset.models.map((model) => ({ value: model, label: model }))
+                  : undefined
+              }
               mono
               trailing={
                 committedOmniProvider === 'gemini' && !geminiTranscribe ? (
@@ -1801,10 +1720,41 @@ export function OmniChannelSection() {
               {t('settings.providers.geminiTranscribeOmniNotice')}
             </div>
           )}
+          {realtime && (
+            <>
+              <div
+                role="note"
+                style={{
+                  fontSize: 12,
+                  color: 'var(--ol-ink-3)',
+                  lineHeight: 1.65,
+                  marginBottom: 12,
+                }}
+              >
+                {t(
+                  'settings.providers.realtimeOptions.' +
+                    (committedOmniProvider === 'openai-realtime'
+                      ? 'openaiNotice'
+                      : committedOmniProvider === 'dashscope-realtime'
+                        ? 'dashscopeNotice'
+                        : 'legacyNotice'),
+                )}
+              </div>
+              <RealtimeOmniOptionsFields
+                key={committedOmniProvider}
+                providerId={committedOmniProvider}
+                onAuthModeChange={setRealtimeAuthMode}
+              />
+            </>
+          )}
           <div className="ol-omni-primary-fields ol-omni-connection-fields">
             <CredentialField
               key={`${committedOmniProvider}:api_key`}
-              label={t('settings.providers.apiKeyLabel')}
+              label={t(
+                realtime && realtimeAuthMode === 'headers'
+                  ? 'settings.providers.realtimeOptions.optionalKey'
+                  : 'settings.providers.apiKeyLabel',
+              )}
               account="omni.api_key"
               provider={committedOmniProvider}
               mono
@@ -1839,6 +1789,22 @@ export function OmniChannelSection() {
               />
             </div>
           )}
+          {realtime && (
+            <>
+              <CredentialField
+                key={`${committedOmniProvider}:extra_headers`}
+                label={t('settings.providers.extraHeadersLabel')}
+                account="omni.extra_headers"
+                provider={committedOmniProvider}
+                placeholder={t('settings.providers.extraHeadersPlaceholder')}
+                mono
+                mask
+              />
+              <p style={{ fontSize: 12, color: 'var(--ol-ink-3)', lineHeight: 1.65 }}>
+                {t('settings.providers.realtimeOptions.modelCandidatesHint')}
+              </p>
+            </>
+          )}
           <ProviderTools
             key={`omni:${committedOmniProvider}`}
             kind="omni"
@@ -1847,7 +1813,7 @@ export function OmniChannelSection() {
             disabled={form.leaving || Object.values(form.blocked).some(Boolean)}
             savePickedModel={(model) => pickerSave.current?.(model) ?? Promise.resolve(false)}
             compact
-            audioValidation={geminiTranscribe}
+            audioValidation={geminiTranscribe || openaiAudio}
           />
         </div>
       </Card>

@@ -22,9 +22,48 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.Toast
 import kotlin.math.abs
+import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicLong
 
 internal fun shouldIgnoreOverlayRecordingFrame(processing: Boolean, message: String?): Boolean =
     processing && message.isNullOrBlank()
+
+internal enum class OverlayRecordingFrameAction {
+    /** 排队中的电平帧，忽略。 */
+    IGNORE,
+
+    /** 非本入口发起的录音：只镜像显示，绝不做麦克风 FGS 提升/失败自动取消/生命周期清理。 */
+    MIRROR_ONLY,
+
+    /** 本入口发起的录音：保留原有 FGS 提升与失败取消行为。 */
+    PROMOTE_AND_SHOW,
+}
+
+internal fun overlayRecordingFrameAction(
+    ownsSession: Boolean,
+    processing: Boolean,
+    message: String?,
+): OverlayRecordingFrameAction = when {
+    shouldIgnoreOverlayRecordingFrame(processing, message) -> OverlayRecordingFrameAction.IGNORE
+    !ownsSession -> OverlayRecordingFrameAction.MIRROR_ONLY
+    else -> OverlayRecordingFrameAction.PROMOTE_AND_SHOW
+}
+
+/** Guards auto-cancel so only overlay-initiated sessions are cancelled on failure. */
+internal fun shouldAutoCancelOwnedSession(ownsSession: Boolean): Boolean = ownsSession
+
+internal class OverlaySessionOwnership {
+    var owned: Boolean = false
+        private set
+
+    fun markStarted() {
+        owned = true
+    }
+
+    fun release() {
+        owned = false
+    }
+}
 
 /** Foreground service + TYPE_APPLICATION_OVERLAY floating dictation control. */
 class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateListener {
@@ -32,24 +71,11 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     private var windowManager: WindowManager? = null
     private var rootView: FrameLayout? = null
     private var layoutParams: WindowManager.LayoutParams? = null
-    // Custom setter, not a plain field: tryPromoteRecordingForeground()
-    // posts the FOREGROUND_SERVICE_TYPE_MICROPHONE "录音中" notification
-    // Android requires while actually recording in the background, but
-    // there used to be exactly one place that tore it back down
-    // (ACTION_HIDE, i.e. only when the whole overlay is dismissed) — every
-    // other path that ends a recording (onCapsuleStateChanged()'s
-    // "transcribing"/"polishing"/"done"/"error"/"cancelled"/"idle"
-    // branches, stopRecordingFromOverlay(), the error branches in
-    // beginDictationFromOverlay()/stopRecordingFromOverlay()) just flipped
-    // this flag to false and left the notification up — which is exactly
-    // the "stuck showing 录音中 even when nothing is recording" bug this
-    // catches structurally: demoting on every true->false transition here
-    // means no call site can forget to do it, present or future.
     private var recording = false
         set(value) {
             val wasRecording = field
             field = value
-            if (wasRecording && !value) demoteFromRecordingForeground()
+            if (nativeCapture == null && wasRecording && !value) demoteFromRecordingForeground()
         }
     private var processing = false
     private var keyboardVisible = false
@@ -62,6 +88,210 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     private var longPressRecording = false
     private var pendingSwipe: SwipeDirection? = null
     private var swipeConsumed = false
+    private val sessionOwnership = OverlaySessionOwnership()
+
+    private var nativeCapture: OpenLessProducerCaptureBridge? = null
+    private val nativeGeneration = nextNativeIdentity()
+    private var nativeTargetEpoch = 0L
+    private var nativeBinding: OverlayProducerBinding? = null
+    private var nativeObserver: AutoCloseable? = null
+    private var nativeRoot: View? = null
+    private var nativeMirrorSession: String? = null
+    private var nativeAlive = false
+
+    /** Verifies [root] and [binding] are still the active overlay instance. */
+    private fun nativeListenerLive(root: View, binding: OverlayProducerBinding): Boolean =
+        nativeAlive && nativeCapture != null && nativeRoot === root && rootView === root &&
+            nativeBinding === binding && binding.owner.generation == nativeGeneration &&
+            binding.owner.targetEpoch == nativeTargetEpoch && root.isAttachedToWindow
+
+    private fun bindNativeRoot(root: View) {
+        val bridge = nativeCapture ?: return
+        if (nativeRoot === root && nativeBinding != null) return
+        revokeNativeRoot()
+        check(nativeTargetEpoch < Long.MAX_VALUE)
+        val owner = CaptureProducerOwner(CaptureProducerSource.OVERLAY, nativeGeneration, ++nativeTargetEpoch)
+        val binding = OverlayProducerBinding(owner, ::nextNativeIdentity)
+        nativeRoot = root
+        nativeBinding = binding
+        root.isEnabled = true
+        root.isClickable = true
+        root.setOnClickListener { clicked ->
+            if (nativeListenerLive(root, binding) && clicked === root) handleIconClick()
+        }
+        (root.layoutParams as? WindowManager.LayoutParams)?.let { attachDragHandler(root, it) }
+        try {
+            bridge.updateOwner(owner, active = true, attached = root.isAttachedToWindow, sensitive = false)
+            nativeObserver = bridge.observe(owner) { json ->
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    if (nativeAlive && nativeRoot === root && nativeBinding === binding) nativeProducerEvent(binding, json)
+                }
+            }
+            root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) {
+                    if (nativeAlive && nativeRoot === view && nativeBinding === binding) {
+                        runCatching { bridge.updateOwner(owner, active = true, attached = view.isAttachedToWindow, sensitive = false) }
+                            .onFailure { revokeNativeRoot() }
+                    }
+                }
+                override fun onViewDetachedFromWindow(view: View) {
+                    if (nativeRoot === view && nativeBinding === binding) revokeNativeRoot()
+                    view.removeOnAttachStateChangeListener(this)
+                }
+            })
+        } catch (_: RuntimeException) {
+            revokeNativeRoot()
+            showToast("语音控制未就绪，请返回 OpenLess 重试")
+        }
+    }
+
+    private fun revokeNativeRoot() {
+        if (nativeCapture == null) return
+        val binding = nativeBinding
+        val previousRoot = nativeRoot
+        nativeBinding = null
+        nativeRoot = null
+        previousRoot?.let {
+            it.setOnClickListener(null)
+            it.setOnTouchListener(null)
+            it.isClickable = false
+            it.isEnabled = false
+        }
+        nativeMirrorSession = null
+        nativeObserver?.let { runCatching { it.close() } }
+        nativeObserver = null
+        if (binding != null) {
+            binding.revoke()
+            runCatching { nativeCapture?.revokeOwner(binding.owner) }
+        }
+        if (nativeCapture != null) { recording = false; processing = false }
+        pendingSwipe = null
+        longPressRecording = false
+    }
+
+    private fun sendNative(command: OverlayProducerBinding.Command): Boolean {
+        val binding = nativeBinding ?: return false
+        val bridge = nativeCapture ?: return false
+        if (binding.requestId != command.requestId) return false
+        val request = JSONObject().put("action", command.action).put("requestId", command.requestId)
+            .put("translation", command.translation).put("quickNote", command.quickNote)
+        command.raw?.let { request.put("raw", it) }
+        command.sessionId?.let { request.put("sessionId", it) }
+        return try {
+            val reply = JSONObject(bridge.command(binding.owner, request.toString()))
+            check(reply.opt("ok") is Boolean)
+            if (!reply.getBoolean("ok")) {
+                if (command.action == "start") binding.rejected(command.requestId)
+                showToast("语音操作未被接受，请检查 OpenLess 中的配置")
+                false
+            } else true
+        } catch (_: RuntimeException) {
+            showToast("语音操作确认失败，可重试取消；不会控制其他录音")
+            false
+        }
+    }
+
+    private fun nativeProducerEvent(binding: OverlayProducerBinding, text: String) {
+        if (text.length > 131_072) return
+        val event = runCatching { JSONObject(text) }.getOrNull() ?: return
+        val id = event.opt("requestId") as? Number ?: return
+        if (id !is Long && id !is Int) return
+        val request = id.toLong()
+        if (request <= 0 || request != binding.requestId) return
+        val session = event.optString("sessionId").takeUnless { it.isBlank() || it == "null" }
+        when (event.optString("kind")) {
+            "notice" -> {
+                if (session == null || !binding.owns(request, session) || event.opt("terminal") != false) return
+                if (event.optString("error") == "StyleChangeFailed") {
+                    showToast("风格切换失败；当前录音仍可继续或取消")
+                }
+            }
+            "started" -> {
+                if (session == null) return
+                val alreadyBound = binding.owns(request, session)
+                val pending = binding.started(request, session)
+                if (!binding.owns(request, session) || alreadyBound) return
+                nativeMirrorSession = null
+                recording = false
+                processing = binding.ending
+                setArmed(!binding.ending)
+                applyVisualState(if (binding.ending) OverlayVisualState.Processing else OverlayVisualState.Armed)
+                pending?.let { sendNative(it) }
+            }
+            "completed", "cancelled", "error" -> {
+                if (event.opt("terminal") == false) {
+                    showToast("此手势尚不可用；仍可取消当前录音")
+                    return
+                }
+                if (!binding.terminal(request, session)) return
+                recording = false; processing = false
+                setArmed(false)
+                if (event.optString("kind") == "error") {
+                    applyVisualState(OverlayVisualState.Error)
+                    showToast("语音输入失败，请检查 OpenLess 中的配置")
+                }
+            }
+        }
+    }
+
+    private fun beginNative(translation: Boolean = false) {
+        if (nativeMirrorSession != null) return
+        val binding = nativeBinding ?: return
+        val command = binding.start(translation) ?: return
+        processing = false
+        setArmed(true)
+        if (!sendNative(command) && !binding.active) {
+            recording = false
+            setArmed(false)
+            applyVisualState(OverlayVisualState.Error)
+        }
+    }
+
+    private fun endNative(cancel: Boolean = false, translation: Boolean = false, quickNote: Boolean = false) {
+        val binding = nativeBinding ?: return
+        if (!binding.active) return
+        val command = binding.end(cancel = cancel, translation = translation, quickNote = quickNote)
+        recording = false
+        processing = true
+        applyVisualState(OverlayVisualState.Processing)
+        command?.let { sendNative(it) }
+    }
+
+    override fun onCapsuleStateChangedWithSession(state: String, message: String?, level: Float, sessionId: String?) {
+        if (nativeCapture == null) { onCapsuleStateChanged(state, message, level); return }
+        val binding = nativeBinding ?: return
+        when (binding.classify(sessionId)) {
+            OverlayProducerBinding.Frame.IGNORE -> return
+            OverlayProducerBinding.Frame.OWN -> {
+                when (state) {
+                    "starting" -> if (!binding.ending) {
+                        recording = false; processing = false; setArmed(true)
+                        applyVisualState(OverlayVisualState.Armed)
+                    }
+                    "recording" -> if (!binding.ending) { recording = true; processing = false; applyVisualState(OverlayVisualState.Recording) }
+                    "transcribing", "polishing" -> { recording = false; processing = true; applyVisualState(OverlayVisualState.Processing) }
+                    "done", "idle", "cancelled", "error" -> {
+                        recording = false
+                        processing = true
+                        applyVisualState(OverlayVisualState.Processing)
+                    }
+                }
+            }
+            OverlayProducerBinding.Frame.MIRROR -> {
+                if (state == "recording") {
+                    if (nativeMirrorSession == sessionId && shouldIgnoreOverlayRecordingFrame(processing, message)) return
+                    nativeMirrorSession = sessionId
+                    recording = true; processing = false
+                    applyVisualState(OverlayVisualState.Recording)
+                } else if (nativeMirrorSession == sessionId) {
+                    recording = false
+                    processing = state == "transcribing" || state == "polishing"
+                    if (!processing) nativeMirrorSession = null
+                    applyVisualState(if (processing) OverlayVisualState.Processing else OverlayVisualState.Idle)
+                }
+            }
+        }
+    }
 
     private lateinit var iconContainer: FrameLayout
     private lateinit var iconButton: ImageView
@@ -70,10 +300,13 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
 
     override fun onCreate() {
         super.onCreate()
-        // #region agent log
-        // Overlay mode must register its own Service Context: RuntimeService only
-        // lives while the IME is active, so pure-floating-window dictation otherwise
-        // hits "no live Android Activity context registered" on every capsule notify.
+        nativeAlive = true
+        nativeCapture = (application as? OpenLessProducerCaptureOwner)?.producerCaptureBridge
+        if (nativeCapture != null) {
+            instance = this
+            OpenLessOverlayBridge.listener = this
+            return
+        }
         runCatching {
             OpenLessNative.nativeRegisterActivityContext(this)
             android.util.Log.i(
@@ -86,7 +319,6 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                 """{"sessionId":"58c22b","hypothesisId":"A","location":"OpenLessOverlayService.onCreate","message":"overlay register failed","data":{"error":"${error.message}"},"timestamp":${System.currentTimeMillis()}}""",
             )
         }
-        // #endregion
         try {
             OpenLessNative.requireBackendContract()
         } catch (error: Throwable) {
@@ -106,6 +338,11 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         when (intent?.action) {
             null, ACTION_SHOW -> showOverlay()
             ACTION_START_RECORDING -> {
+                if (nativeCapture != null) {
+                    showOverlay()
+                    showToast("请点悬浮球开始语音输入")
+                    return START_NOT_STICKY
+                }
                 if (!showOverlay()) {
                     stopSelf(startId)
                     return START_NOT_STICKY
@@ -117,6 +354,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                 beginDictationFromOverlay()
             }
             ACTION_HIDE -> {
+                sessionOwnership.release()
                 hideOverlay()
                 demoteFromRecordingForeground()
                 stopSelf(startId)
@@ -136,6 +374,9 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     override fun onDestroy() {
+        nativeAlive = false
+        revokeNativeRoot()
+        sessionOwnership.release()
         if (OpenLessOverlayBridge.listener === this) {
             OpenLessOverlayBridge.listener = null
         }
@@ -143,48 +384,63 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         if (instance === this) {
             instance = null
         }
-        // Also reached when the system kills the foreground service: sync native OVERLAY_VISIBLE=false so the state never sticks at true.
-        runCatching { OpenLessNative.nativeNotifyOverlayDestroyed() }
-        // #region agent log
+        if (nativeCapture == null) runCatching { OpenLessNative.nativeNotifyOverlayDestroyed() }
         android.util.Log.i(
             "OpenLessDbg58c22b",
             """{"sessionId":"58c22b","hypothesisId":"A","location":"OpenLessOverlayService.onDestroy","message":"unregistering overlay service context","timestamp":${System.currentTimeMillis()}}""",
         )
-        runCatching { OpenLessNative.nativeUnregisterActivityContext(this) }
-        runCatching { OpenLessNative.nativeRegisterActivityContext(applicationContext) }
-        // #endregion
+        if (nativeCapture == null) {
+            runCatching { OpenLessNative.nativeUnregisterActivityContext(this) }
+            runCatching { OpenLessNative.nativeRegisterActivityContext(applicationContext) }
+        }
         super.onDestroy()
     }
 
     override fun onCapsuleStateChanged(state: String, message: String?, level: Float) {
+        if (nativeCapture != null) return
         when (state) {
             "recording" -> {
-                // Queued meter frames must not undo a stop/handoff gesture.
-                if (shouldIgnoreOverlayRecordingFrame(processing, message)) return
-                recording = true
-                processing = false
-                if (!tryPromoteRecordingForeground()) {
-                    try {
-                        OpenLessNative.nativeCancelDictation()
-                    } catch (error: Throwable) {
-                        Log.w(TAG, "cancel dictation bridge unavailable", error)
+                when (overlayRecordingFrameAction(sessionOwnership.owned, processing, message)) {
+                    OverlayRecordingFrameAction.IGNORE -> return
+                    OverlayRecordingFrameAction.MIRROR_ONLY -> {
+                        recording = true
+                        processing = false
+                        applyVisualState(OverlayVisualState.Recording)
+                        return
                     }
-                    return
+                    OverlayRecordingFrameAction.PROMOTE_AND_SHOW -> {
+                        recording = true
+                        processing = false
+                        if (!tryPromoteRecordingForeground()) {
+                            if (shouldAutoCancelOwnedSession(sessionOwnership.owned)) {
+                                try {
+                                    OpenLessNative.nativeCancelDictation()
+                                } catch (error: Throwable) {
+                                    Log.w(TAG, "cancel dictation bridge unavailable", error)
+                                }
+                            }
+                            sessionOwnership.release()
+                            return
+                        }
+                        applyVisualState(OverlayVisualState.Recording)
+                    }
                 }
-                applyVisualState(OverlayVisualState.Recording)
             }
             "transcribing",
             "polishing" -> {
+                sessionOwnership.release()
                 recording = false
                 processing = true
                 applyVisualState(OverlayVisualState.Processing)
             }
             "done" -> {
+                sessionOwnership.release()
                 recording = false
                 processing = false
                 setArmed(false)
             }
             "error" -> {
+                sessionOwnership.release()
                 recording = false
                 processing = false
                 setArmed(false)
@@ -193,6 +449,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             }
             "cancelled",
             "idle" -> {
+                sessionOwnership.release()
                 recording = false
                 processing = false
                 setArmed(false)
@@ -262,6 +519,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun clearAllOverlayRoots(): Int {
+        revokeNativeRoot()
         windowManager = windowManager ?: getSystemService(WINDOW_SERVICE) as WindowManager
         val views =
             synchronized(overlayRoots) {
@@ -305,7 +563,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                 contentDescription = "OpenLess"
                 isClickable = true
                 isFocusable = false
-                setOnClickListener { handleIconClick() }
+                if (nativeCapture == null) setOnClickListener { handleIconClick() }
             }
         iconContainer = root
         iconButton = buildIconButton()
@@ -318,6 +576,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         return try {
             windowManager?.addView(root, params)
             rootView = root
+            bindNativeRoot(root)
             synchronized(overlayRoots) {
                 overlayRoots.add(root)
             }
@@ -351,6 +610,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         params: WindowManager.LayoutParams,
     ) {
         rootView = root
+        bindNativeRoot(root)
         layoutParams = params
         iconContainer = root
         (root.getChildAt(0) as? ImageView)?.let { iconButton = it }
@@ -395,6 +655,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                     }
             }
         if (roots.isEmpty()) {
+            revokeNativeRoot()
             rootView = null
             layoutParams = null
             return
@@ -458,6 +719,12 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun handleIconClick() {
+        if (nativeCapture != null) {
+            val binding = nativeBinding ?: return
+            if (nativeMirrorSession != null || binding.ending) return
+            if (binding.active) endNative() else if (isTapActivationMode()) beginNative()
+            return
+        }
         if (processing) return
         if (recording) {
             stopRecordingFromOverlay()
@@ -483,14 +750,20 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun attachDragHandler(view: View, params: WindowManager.LayoutParams) {
+        val native = nativeCapture != null
+        val capturedBinding = if (native) nativeBinding else null
+        if (native && (capturedBinding == null || nativeRoot !== view)) return
         view.setOnTouchListener { touchedView, event ->
+            if (native && (capturedBinding == null || touchedView !== view || !nativeListenerLive(view, capturedBinding))) {
+                return@setOnTouchListener true
+            }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     dragging = false
                     swipeConsumed = false
                     longPressRecording = false
                     pendingSwipe = null
-                    if (processing) {
+                    if (processing && !(nativeCapture != null && nativeBinding?.active == true)) {
                         return@setOnTouchListener true
                     }
                     dragStartX = event.rawX.toInt()
@@ -508,7 +781,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                     val dy = event.rawY.toInt() - dragStartY
                     val verticalSwipe = detectVerticalSwipe(dx, dy)
                     if (
-                        recording &&
+                        (recording || (nativeCapture != null && nativeBinding?.active == true)) &&
                             verticalSwipe != null &&
                             gestureAction(verticalSwipe) != "none" &&
                             !swipeConsumed
@@ -520,7 +793,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                     }
                     val swipe = detectHorizontalSwipe(dx, dy)
                     if (
-                        (recording || armed || longPressRecording) &&
+                        (recording || armed || longPressRecording || (nativeCapture != null && nativeBinding?.active == true)) &&
                             swipe != null &&
                             gestureAction(swipe) != "none" &&
                             !swipeConsumed
@@ -566,6 +839,13 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    if (nativeCapture != null) {
+                        if (nativeBinding?.active == true) endNative(cancel = true)
+                        longPressRecording = false
+                        pendingSwipe = null
+                        swipeConsumed = false
+                        return@setOnTouchListener true
+                    }
                     if (longPressRecording || (!isTapActivationMode() && recording)) {
                         stopRecordingFromOverlay()
                     }
@@ -665,6 +945,22 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun commitSwipe(direction: SwipeDirection) {
+        if (nativeCapture != null) {
+            val binding = nativeBinding ?: return
+            if (!binding.active || nativeMirrorSession != null) return
+            when (gestureAction(direction)) {
+                "quick_note" -> endNative(quickNote = true)
+                "translation" -> endNative(translation = true)
+                "cancel" -> endNative(cancel = true)
+                "style_pack", "voice_edit" -> {
+                    val action = if (gestureAction(direction) == "style_pack") "style" else "voice_edit"
+                    val command = binding.auxiliary(action)
+                    if (command != null) sendNative(command)
+                    else showToast("录音尚未就绪，此手势未执行；仍可取消")
+                }
+            }
+            return
+        }
         Log.i(TAG, "commit swipe direction=$direction recording=$recording processing=$processing")
         when (gestureAction(direction)) {
             "quick_note" -> stopQuickNoteFromOverlay()
@@ -680,9 +976,11 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun cancelRecordingFromOverlay(direction: SwipeDirection) {
+        if (nativeCapture != null) { if (gestureAction(direction) == "cancel") endNative(cancel = true); return }
         if (!recording || gestureAction(direction) != "cancel") {
             return
         }
+        sessionOwnership.release()
         try {
             OpenLessNative.nativeCancelDictation()
             recording = false
@@ -699,6 +997,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun switchStylePackFromOverlay() {
+        if (nativeCapture != null) { nativeBinding?.auxiliary("style")?.let { sendNative(it) }; return }
         try {
             OpenLessNative.nativeSwitchStylePack()
             setArmed(false)
@@ -710,7 +1009,9 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun finalizeVoiceEditFromOverlay() {
+        if (nativeCapture != null) { nativeBinding?.auxiliary("voice_edit")?.let { sendNative(it) }; return }
         if (!recording) return
+        sessionOwnership.release()
         try {
             OpenLessNative.nativeFinalizeVoiceEditFromOverlay()
             recording = false
@@ -726,35 +1027,37 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun abortRecordingStart(startId: Int) {
+        if (nativeCapture != null) { revokeNativeRoot(); stopSelf(startId); return }
+        val owned = sessionOwnership.owned
+        sessionOwnership.release()
         recording = false
         processing = false
-        try {
-            OpenLessNative.nativeCancelDictation()
-        } catch (error: Throwable) {
-            Log.w(TAG, "cancel dictation after foreground failure", error)
+        if (shouldAutoCancelOwnedSession(owned)) {
+            try {
+                OpenLessNative.nativeCancelDictation()
+            } catch (error: Throwable) {
+                Log.w(TAG, "cancel dictation after foreground failure", error)
+            }
         }
         stopSelf(startId)
     }
 
     private fun beginDictationFromOverlay(translation: Boolean = false) {
+        if (nativeCapture != null) { beginNative(translation); return }
         try {
             if (translation) {
                 OpenLessNative.nativeStartDictationWithTranslation(true)
             } else {
                 OpenLessNative.nativeStartDictation()
             }
+            sessionOwnership.markStarted()
             recording = true
             processing = false
             setArmed(false)
             applyVisualState(OverlayVisualState.Recording)
         } catch (error: Throwable) {
+            sessionOwnership.release()
             Log.w(TAG, "start dictation bridge unavailable", error)
-            // recording was never set true on this path (the native start
-            // call itself threw), so the `recording` setter's own
-            // true->false demote never fires — but tryPromoteRecordingForeground()
-            // already posted the notification before this function was even
-            // called, so it needs tearing down here explicitly or it's
-            // orphaned with nothing left to ever clear it.
             demoteFromRecordingForeground()
             recording = false
             processing = false
@@ -764,6 +1067,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun startRecordingFromOverlay(translation: Boolean = false) {
+        if (nativeCapture != null) { if (showOverlay()) beginNative(translation); return }
         if (!showOverlay()) {
             return
         }
@@ -775,6 +1079,8 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun stopRecordingFromOverlay(translation: Boolean = false) {
+        if (nativeCapture != null) { endNative(translation = translation); return }
+        sessionOwnership.release()
         try {
             recording = false
             processing = true
@@ -793,8 +1099,8 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         }
     }
 
-    /** Tears down the mic foreground-service notification — see `recording`'s own setter for why every recording-ends path routes through this one place. Safe to call even when not currently foreground-promoted (stopForeground() no-ops then). */
     private fun demoteFromRecordingForeground() {
+        if (nativeCapture != null) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -803,6 +1109,8 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun stopQuickNoteFromOverlay() {
+        if (nativeCapture != null) { endNative(quickNote = true); return }
+        sessionOwnership.release()
         try {
             recording = false
             processing = true
@@ -818,6 +1126,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun tryPromoteRecordingForeground(): Boolean {
+        if (nativeCapture != null) return false
         if (
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
                 PackageManager.PERMISSION_GRANTED
@@ -945,6 +1254,15 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     companion object {
+        private val nativeIdentities = AtomicLong(0)
+        private fun nextNativeIdentity(): Long {
+            while (true) {
+                val old = nativeIdentities.get()
+                check(old < Long.MAX_VALUE) { "Overlay request identity exhausted" }
+                if (nativeIdentities.compareAndSet(old, old + 1)) return old + 1
+            }
+        }
+
         const val ACTION_SHOW = "com.openless.app.overlay.SHOW"
         const val ACTION_HIDE = "com.openless.app.overlay.HIDE"
         const val ACTION_REPLACE_OVERLAY = "com.openless.app.overlay.REPLACE_OVERLAY"

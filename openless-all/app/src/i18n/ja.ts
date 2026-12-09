@@ -3,9 +3,6 @@ import { siwcJa as siwc } from './siwc';
 import type { zhCN } from './zh-CN';
 import { en } from './en';
 
-// Japanese (Beta) — AI machine translation based; native-speaker review recommended.
-// Structure mirrors zh-CN.ts. When adding new keys, update ja.ts / ko.ts as well
-// (keys not updated fall back to English via ...en).
 import { uiRefinementJa as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
 
@@ -24,6 +21,8 @@ export const ja: typeof zhCN = {
   siwc,
   experimentalAsr,
   uiRefinement,
+  voiceEditLinuxArm: '選択したテキストを編集',
+  voiceEditLinuxHint: '30 秒以内に対象アプリに切り替え、テキストを選択して選択範囲の推敲ショートカットを押してください。',
   voiceEdit: {
     title: '音声編集セッション',
     description:
@@ -182,11 +181,18 @@ export const ja: typeof zhCN = {
     deviceReview:
       '復元後は、ショートカット、モデルの場所、マイク、システム権限など {{count}} 件の端末設定を確認してください。',
     restoreMode: '復元方法',
+    keepLocal: 'ローカルデータを保持して暗号化アップロードでクラウドを上書き',
+    keepLocalHint:
+      'この端末の設定とデータを保持し、暗号化してクラウドを上書きします。他プラットフォームのキー設定は維持されます。',
+    latestTag: '最新',
+    platformKeysPreserved:
+      '異なるプラットフォーム間の同期では、この端末のショートカットとボタン設定が自動的に保持されます。',
     merge: 'マージして競合を解決',
     replace: '同期対象のローカルデータをクラウドの内容で置換',
     replaceWarning:
       '同期範囲のローカルデータを置き換えます。ローカルの変更を残すにはマージを選んでください。',
-    mergeOverwriteDirection: '競合時に端末の項目を選ぶと、同期時にクラウドの項目を上書きします。クラウドを選ぶと端末の項目を上書きします。',
+    mergeOverwriteDirection:
+      '競合時に端末の項目を選ぶと、同期時にクラウドの項目を上書きします。クラウドを選ぶと端末の項目を上書きします。',
     restoreCheck: '復元方法と競合の選択を確認しました。',
     applyRestore: '復元を確認',
     conflictProgress: '競合を {{selected}} / {{total}} 件解決済み',
@@ -309,6 +315,8 @@ export const ja: typeof zhCN = {
     tagline: '自然に話し、きれいに書く',
   },
   common: {
+    // 尚未在 Linux 上实现的功能：整块置灰并标注，避免假开关。
+    comingSoon: '近日対応',
     loading: '読み込み中…',
     retry: '再試行',
     settingsLoadFailed: '設定の読み込みに失敗しました',
@@ -331,11 +339,16 @@ export const ja: typeof zhCN = {
     copied: 'コピーしました',
     operationFailed: '操作に失敗しました',
     add: '追加',
-    durationSeconds: '{{value}} 秒',
+    durationSeconds: '{{value}}\u00a0秒',
     durationMillis: '{{value}}ミリ秒',
-    durationMinutes: '{{value}} 分',
+    durationMinutes: '{{value}}\u00a0分',
   },
   capsule: {
+    references: '素材',
+    referenceNotice: {
+      tooLarge: '添付項目が大きすぎます',
+      captureFailed: '添付項目を取得できませんでした',
+    },
     emptyTranscript: '空の原稿・音声なし',
     transcribing: '文字起こし中',
     asking: 'なんでも質問',
@@ -665,6 +678,8 @@ export const ja: typeof zhCN = {
     actions: {
       refresh: '再読み込み',
       services: 'AI とモデル',
+      // Linux 宿主不提供本地模型，副标题不再提它。
+      servicesNoLocalModels: '音声認識とテキスト処理のサービスを選び、チャネルとネットワークプロキシを管理します。',
       general: '一般',
       shortcuts: 'ショートカット',
       privacy: '権限とデータ',
@@ -740,7 +755,7 @@ export const ja: typeof zhCN = {
       last30Days: '直近 30 日',
       dailyAverage: '1 日平均 {{value}}',
       minutes: '{{value}} 分',
-      hoursMinutes: '{{hours}} 時間 {{minutes}} 分',
+      hoursMinutes: '{{hours}}\u00a0時間 {{minutes}}\u00a0分',
     },
     metricName: {
       ariaLabel: '指標',
@@ -770,6 +785,10 @@ export const ja: typeof zhCN = {
     },
   },
   history: {
+    selectionPolish: '選択範囲の推敲',
+    selectionPolishStyle: '選択範囲の推敲：{{style}}',
+    selectionVoiceEdit: '選択範囲の音声編集',
+    voiceEdit: '音声編集',
     exportError: '録音のエクスポートに失敗しました。もう一度お試しください。',
     kicker: '履歴',
     title: '履歴',
@@ -798,10 +817,13 @@ export const ja: typeof zhCN = {
     defaultSaveDirectory: 'エクスポート時に毎回選択',
     saveDirectoryFailed: '保存場所の更新に失敗：{{err}}',
     retranscribe: '再認識',
+    retranscribeTab: '再認識',
     retranscribing: '認識中…',
     retranscribeFailed: '再認識に失敗：{{err}}',
     retranscribeErrors: {
       NoSpeech: '認識サービスからテキストが返されませんでした。元の録音は保存されています',
+      CaptureFiltered:
+        '入力音声が認識パイプラインに届く前にシステム等で遮断・減衰されました。元の録音は保存されています',
       Missing: '元の録音ファイルが見つかりません',
       InvalidAudio: '録音が空か破損しています',
       Permission: '録音を読み取れません。ファイルの権限を確認してください',
@@ -813,9 +835,24 @@ export const ja: typeof zhCN = {
       Provider: '認識リクエストに失敗しました。チャンネルまたは接続を確認してください',
       InvalidId: '録音の識別子が無効です',
     },
+    failedStatus: {
+      recordingFailed: '録音が中断されました',
+      emptyTranscript: '音声が認識されませんでした',
+      transcribeFailed: '文字起こしに失敗しました',
+      polishFailed: '処理に失敗しました',
+      insertFailed: '挿入に失敗しました',
+    },
+    audioRetranscribeHint: '元の録音は保存されています。再生または再認識できます。',
+    audioPlayableHint: '元の録音は保存されています。',
+    audioUnavailableHint: '利用可能な録音が保存されていないため、再認識できません。',
     showRaw: '原文を表示',
     hideRaw: '原文を隠す',
     rawLabel: '原文',
+    copiedContent: 'コピーした内容',
+    copiedImageLabel: '画像 {{index}}',
+    deleteCopiedImage: '画像を削除',
+    confirmDeleteCopiedImage: '「{{label}}」を削除しますか？履歴には番号のみ残ります。',
+    previewCopiedImage: '{{label}}を表示',
     copyOriginal: '原文をコピー',
     selectOriginals: '原文を選択',
     selectAllOriginals: 'すべての原文を選択',
@@ -840,6 +877,7 @@ export const ja: typeof zhCN = {
     backToList: '一覧に戻る',
     repolish: {
       title: '再整文',
+      pendingTab: '未確定',
       hint: '上の原文でもう一度整文を実行します。結果は今回の表示のみで、この記録には書き戻しません。元のスタイルパックが削除されているか、古い記録の場合は、再試行では現在のスタイルを使用します。',
       retry: '同じスタイルで再試行',
       retrying: '再試行中…',
@@ -976,13 +1014,14 @@ export const ja: typeof zhCN = {
       },
       structured: {
         name: '明確な構造',
-        desc: '開発の相談、技術的な問題解決、製品への意見を、用語を正確に保って整理します。',
-        sample: '1. トピック 1\na. ポイント\nb. ポイント\n2. トピック 2\na. ポイント\nb. ポイント',
+        desc: '完全な構造化と AI コーディング支援を統合し、誤認識を補正して見出しと番号付き階層に整理します。',
+        sample:
+          '1. 主要目的とモジュール更新\n   (a) 実行フローの分割...\n   (b) 正確なパラメータを保持...',
       },
       formal: {
         name: '正式な表現',
-        desc: '業務コミュニケーションやメール用途向け。よりプロフェッショナルで完成度の高い文体。',
-        sample: 'メール用途では挨拶 / 結びを自動認識します。空疎な定型句は持ち込みません。',
+        desc: '明快な整理と格調ある敬語表現を融合し、敬称と礼節を備えたビジネス文体に整えます。',
+        sample: '適切な敬称と丁寧な敬語表現を用い、礼儀正しく明快な業務連絡・報告文を作成します。',
       },
     },
     pack: {
@@ -1001,7 +1040,7 @@ export const ja: typeof zhCN = {
       uploadIcon: '{{name}} の SVG アイコンをアップロード',
       resetIcon: '既定のアイコンに戻す',
       iconSaved: 'アイコンを保存しました',
-      iconInvalid: '外部リソースを含まない有効な SVG を選択してください（最大 256 KB）。',
+      iconInvalid: '外部リソースを含まない有効な SVG を選択してください（最大 256 KB）。',
       iconSaveFailed: 'アイコンを保存できませんでした。もう一度お試しください。',
 
       selectionListTitle: '選択範囲の推敲スタイル',
@@ -1200,7 +1239,8 @@ export const ja: typeof zhCN = {
   selectionAsk: {
     desktopContext: {
       title: 'アプリ名を「Ask」と共有',
-      description: '「Ask」を開いたときに使用中と起動中のアプリ名を記録し、質問を送信するときにモデルへ渡します。ウィンドウの内容は読み取りません。',
+      description:
+        '「Ask」を開いたときに使用中と起動中のアプリ名を記録し、質問を送信するときにモデルへ渡します。ウィンドウの内容は読み取りません。',
       saveFailed: '「Ask」のデスクトップ情報の共有設定を更新できませんでした。',
     },
     title: '何でも質問',
@@ -1259,6 +1299,11 @@ export const ja: typeof zhCN = {
       phoneTitle: 'スマホとリモート入力',
       phoneDesc: 'スマホや別の端末を接続してリモート入力します。',
     },
+    dictationReferences: {
+      enabledLabel: '音声入力中に添付',
+      enabledDesc:
+        '録音中にクリップボードの素材を収集します。文字素材を推敲モデルに送り、意味と取得時点から挿入位置を判断します。',
+    },
     advancedPages: {
       polishStrategyTitle: '推敲ルール',
       webSearch: 'Configure Q&A web search, free search and search APIs.',
@@ -1266,10 +1311,10 @@ export const ja: typeof zhCN = {
       liveInputTitle: '文字入力',
       experiments: '実験的な機能と拡張オプションを設定します。',
       voiceEnhancementTitle: '音声強調と再生抑制',
+      dictationReferencesTitle: '音声入力の添付',
       cursorContextTitle: '認識',
       startupDiagnosticsTitle: '起動診断',
-      cursorContextHint:
-        '初期設定で有効です。',
+      cursorContextHint: '初期設定で有効です。',
     },
     advancedGroups: {
       recording: '録音',
@@ -1285,6 +1330,13 @@ export const ja: typeof zhCN = {
       title: '選択範囲アシスタント',
       hint: 'テキスト選択後、同じショートカットで：音声編集オフ時は推敲、オン時は押しながら話してから「質問」か「編集」を選択。',
       polishHotkey: '選択範囲アシスタントのショートカット',
+      // 选区助手：语音编辑与预览确认在 Linux 上还没做，先标注清楚。
+      voiceEditComingSoonDesc:
+        '音声編集ウィンドウは Linux ではまだ実装されていません。対応後はショートカットを押しながら指示を話すと、モデルが選択範囲を書き換えます。',
+      polishDeliveryComingSoonDesc:
+        'Linux では今のところ選択範囲を直接置き換えます（プレビュー確認には確認 UI が必要で、対応中です）。',
+      previewConfirmComingSoonHint:
+        'プレビュー確認は Linux では未対応です。確認 UI がないため、当面は直接置き換えます。',
       polishHotkeyDesc:
         '音声編集オフ時は推敲、オン時は押しながら話す（録音方式はグローバル設定に従う）。',
       polishDelivery: '結果の処理',
@@ -1338,11 +1390,16 @@ export const ja: typeof zhCN = {
       exclamationsLess: '感嘆符を減らす',
       terminalPunctuationMore: '文末の句読点を使う',
       terminalPunctuationLess: '文末の句読点を減らす',
+      listUsageMore: '箇条書きを使う',
+      listUsageLess: '改行だけで並べる',
+      courteousToneMore: '丁寧な呼びかけ',
+      courteousToneLess: 'くだけた呼びかけ',
+      conciseWordingMore: '簡潔な言い回し',
+      conciseWordingLess: '省略を控えた言い回し',
 
       title: '表現の習慣',
       enabled: '表現の習慣を学習',
-      description:
-        '改行や句読点の好みを学習し、次回以降の文章調整に使います。',
+      description: '改行や句読点の好みを学習し、次回以降の文章調整に使います。',
       status: '安定した好み {{count}} 件',
       clear: '表現の習慣を消去',
       error: '表現の習慣を読み書きできませんでした。',
@@ -1366,15 +1423,13 @@ export const ja: typeof zhCN = {
       characters: '{{count}} 文字',
       reset: '設定値をリセット',
       saveError: '保存できませんでした。再試行してください。',
-      description:
-        '音声入力後の手動修正を学習し、確認した単語を辞書に追加します。',
+      description: '音声入力後の手動修正を学習し、確認した単語を辞書に追加します。',
     },
     dataStorage: {
       title: 'データ保存',
       desc: 'この端末に保存される会話履歴とコンテキスト。',
       cursorContextLabel: 'カーソル文脈（実験的）',
-      cursorContextDesc:
-        '文章調整の際に、カーソル付近のテキストを参考としてモデルに送信します。',
+      cursorContextDesc: '文章調整の際に、カーソル付近のテキストを参考としてモデルに送信します。',
     },
     localMigration: {
       title: 'ローカル設定の移行',
@@ -1466,6 +1521,7 @@ export const ja: typeof zhCN = {
       stableTranscriptionDesc:
         '有効にすると、録音中は ASR に接続せず、停止後に音声全体を送信します。結果は遅くなりますが、接続遅延や録音中のネットワーク変動に録音が影響されません。',
       lowLatencyDictationLabel: '低遅延キャプチャ',
+      linuxEarlyCaptureDesc: 'ショートカットを押すとすぐにマイクを起動します。録音が始まるまでは音声をメモリ内だけに保持し、キャンセル時は破棄します。待機中はマイクを使用しません。',
       lowLatencyDictationDesc:
         'マイクストリームを準備し、最大 500 ミリ秒をメモリに保持して、ホットキー直後の音声が欠落しにくくします。録音を確定するまで音声は保存・アップロードされません。電力を多く使い、マイク使用中の表示が続きます。',
       dsp: {
@@ -1473,13 +1529,12 @@ export const ja: typeof zhCN = {
         systemNoise: 'System noise suppression',
         systemAgc: 'System automatic gain',
         unavailable: 'Unavailable on this device',
-        androidEffectsHint:
-          '端末のエコー除去、ノイズ抑制、自動ゲインを使います。',
+        androidEffectsHint: '端末のエコー除去、ノイズ抑制、自動ゲインを使います。',
         effectsActive: 'System effects are active for this recording.',
         spectrum: 'Input / processed spectrum',
         spectrumHint:
           '処理前後の録音スペクトルを比較します。',
-        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
+        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
         spectrumWaiting: '録音待ち',
         presets: 'Equalizer presets',
         choosePreset: 'Choose a preset',
@@ -1493,10 +1548,8 @@ export const ja: typeof zhCN = {
         aecOff: 'オフ',
         aecLight: '軽量（低 CPU）',
         aecModel: 'モデル（高精度）',
-        aecModelHint:
-          'エコー抑制を強化し、CPU 使用量が増えます。',
-        aecHint:
-          'スピーカーの再生音がマイクに入ることで生じるエコーを抑えます。',
+        aecModelHint: 'エコー抑制を強化し、CPU 使用量が増えます。',
+        aecHint: 'スピーカーの再生音がマイクに入ることで生じるエコーを抑えます。',
         buffer: '出力バッファ',
         noise: 'Noise reduction',
         dereverb: 'Comb filter',
@@ -1505,20 +1558,17 @@ export const ja: typeof zhCN = {
         agc: 'Automatic gain',
         vad: 'Speech gate',
         title: 'Speech enhancement settings',
-        description:
-          'ノイズ除去、エコー抑制、音量、イコライザーを調整します。',
+        description: 'ノイズ除去、エコー抑制、音量、イコライザーを調整します。',
         off: 'Off',
         spectral: 'Spectral subtraction',
         strength: 'Noise reduction strength',
         target: 'Target level',
         attack: 'Attack speed',
         decay: 'Release speed',
-        vadHint:
-          '小さい音の区間の音量を下げます。',
+        vadHint: '小さい音の区間の音量を下げます。',
         threshold: 'Speech gate threshold',
         tone: 'Tone and room adjustments',
-        combHint:
-          '声の響きと音色を調整します。',
+        combHint: '声の響きと音色を調整します。',
         preamp: 'Equalizer preamp',
         order: 'Processing order',
         up: 'Move up',
@@ -1529,8 +1579,7 @@ export const ja: typeof zhCN = {
       echoCancellationDesc:
         '本機の再生音を参照して録音のエコーを抑えます。次の録音から適用します。',
       audioEnhancementLabel: '音声強調',
-      audioEnhancementDesc:
-        '背景ノイズを減らし、音量を自動調整します。次の録音から適用します。',
+      audioEnhancementDesc: '背景ノイズを減らし、音量を自動調整します。次の録音から適用します。',
       muteDuringRecordingLabel: '録音中はミュート',
       muteDuringRecordingDesc:
         '録音中にシステム出力を一時的にミュートし、スピーカーのエコーを防ぎます。',
@@ -1543,6 +1592,9 @@ export const ja: typeof zhCN = {
       recognitionGroupTitle: '監視と通知音',
       feedbackGroupTitle: '監視と通知音',
       insertGroupTitle: '挿入とクリップボード',
+      insertAtCurrentCursorLabel: '元の入力欄を確認しない',
+      insertAtCurrentCursorDesc:
+        'オンにすると、録音終了時にカーソルがある位置へそのまま文字を挿入します。',
       restoreClipboardLabel: '入力後にクリップボードを復元',
       restoreClipboardDesc:
         'ペースト成功後に元のクリップボード内容を復元（Windows / Linux のみ）。',
@@ -1660,6 +1712,8 @@ export const ja: typeof zhCN = {
       startMinimizedLabel: '起動時にメインウィンドウを表示しない',
       startMinimizedDesc:
         'どの起動経路でもメインウィンドウを開かず、メニューバー / トレイのみで動作。',
+      startMinimizedDescLinux:
+        'ログイン時の自動起動のみに適用されます。手動で起動した場合はメインウィンドウが表示されます。',
       autoUpdateCheckLabel: 'アップデートを自動チェック',
       autoUpdateCheckDesc: '起動時および 60 分ごとに自動チェック。',
       marketplaceGroupTitle: 'スタイルパックマーケット',
@@ -1692,7 +1746,7 @@ export const ja: typeof zhCN = {
       failureKeepsEnabled:
         '確認に失敗しても、このサービスは自動では停止しません。リクエストは有効な一覧の先頭を使い、次へは自動で切り替わりません。',
       reverify: '再確認',
-      elapsed: '所要時間 {{ms}} ms',
+      elapsed: '所要時間 {{ms}}\u00a0ms',
       staleResult: '24 時間以上前の結果',
       connectionTitle: 'サービス接続',
       modelTitle: 'モデル設定',
@@ -1703,6 +1757,8 @@ export const ja: typeof zhCN = {
         '実際にリクエストを送信して設定を確認します。サービスの利用枠を消費する場合があります。設定の保存だけでは確認を実行しません。',
       validationHintOmni:
         'テキストによる接続確認を手動で送信します。サーバーの利用枠を消費する場合があります。',
+      validationHintRealtime:
+        '音声の送信、マイクの起動、応答の生成を行わずに Realtime の接続とモデル設定を確認します。その後、短い録音でディクテーションの品質を確認してください。',
       autoSaveHint: '変更は自動保存されます。設定が終わったら、手動で接続を確認できます。',
       nameHint:
         '同じプロバイダーのチャンネルを区別するための名前です。モデルや接続には影響しません。',
@@ -1755,7 +1811,49 @@ export const ja: typeof zhCN = {
       asrProviderDesc: '切り替えると対応する認証情報が自動選択されます。',
       asrTitle: 'ASR 音声（転写）',
       asrDesc: '録音した音声をテキストに文字起こしします。',
+      realtimeOptions: {
+        bearer: 'Bearer（メインキー）',
+        apiKey: 'API-Key（メインキー）',
+        headers: '追加 Headers のみ',
+        minimal: 'minimal（公開仕様の最低値）',
+        low: 'low',
+        medium: 'medium',
+        high: 'high',
+        xhigh: 'xhigh',
+        authLabel: 'Realtime 認証方式',
+        bearerHint:
+          'メインキーを Authorization: Bearer に設定します。追加 Headers は認証を上書きしません。',
+        apiKeyHint:
+          'メインキーを api-key ヘッダーに設定します。追加 Headers は認証を上書きしません。',
+        headersHint:
+          '明示的に入力した追加 Headers のみを送信します。メインキーは空欄にできます。サービスに必要な認証ヘッダーを下に入力してください。',
+        effortLabel: '推論レベル',
+        effortHint:
+          'Auto はモデルの機能に従います。omit は指定を省略しサービス既定値を使用します。none は公開仕様の列挙値にない実験設定です。低い推論は思考の無効化ではありません。',
+        auto: 'Auto（機能に応じる、既定）',
+        omit: 'omit（サービス既定）',
+        none: 'none（実験）',
+        fallbackLabel: 'none 非対応時に一度だけ low に変更',
+        fallbackHint:
+          'none を明示的に拒否するプロトコル／引数エラーの場合のみ変更します。通信のタイムアウト、利用枠などのエラーでは変更しません。',
+        configError:
+          'Realtime 設定を読み込めないか保存できません。再読み込みまたはこのプロバイダーの設定をリセットしてください。',
+        retry: '再読み込み',
+        reset: '設定をリセット',
+        optionalKey: 'メイン API キー（Headers のみの場合は省略可）',
+        modelCandidates: 'モデル候補を読み込む',
+        modelCandidatesHint:
+          '候補には内蔵一覧またはサービスの応答を使用します。アカウントで利用可能な全モデルの一覧ではありません。選択した設定を検証してください。',
+        openaiNotice:
+          'テキスト出力の OpenAI GA Realtime 互換プロトコルです。16 kHz の録音を連続的に 24 kHz に変換して送信します。既定の API ルートは https://api.openai.com/v1。接続先は同じプロトコルに対応している必要があり、任意の WebSocket には対応しません。',
+        dashscopeNotice:
+          'Qwen 3.5 / 3.8 Realtime のテキスト整形。16 kHz PCM を送信します。既定は wss://dashscope.aliyuncs.com/api-ws/v1/realtime。Qwen 3.8 はワークスペース専用ドメインが必要です。音声専用で、選択テキストの質問などは別途設定したテキストモデルを使います。',
+        legacyNotice:
+          '旧 Qwen3 Realtime のテキスト整形。16 kHz PCM、既定は wss://dashscope.aliyuncs.com/api-ws/v1/realtime。新プロトコルとは別で、OpenAI の推論パラメーターは送りません。テキスト補助機能は別途設定したモデルを使います。',
+      },
       omniTitle: 'マルチモーダルモデル',
+      openaiRealtimeOmniNotice:
+        'テキスト出力の OpenAI GA Realtime 互換プロトコルです。16 kHz の録音を連続的に 24 kHz に変換して送信します。既定の API ルートは https://api.openai.com/v1。接続先は同じプロトコルに対応している必要があり、任意の WebSocket には対応しません。',
       omniDesc:
         '1つのモデルが「プロンプト + 音声」から最終テキストを直接出力します（実験的パイプライン）。',
       pipelineModeLabel: '認識パイプライン',
@@ -1821,6 +1919,9 @@ export const ja: typeof zhCN = {
         asrLocalQwen3C: 'ローカル Qwen3-ASR（C / CPU）',
         asrAppleSpeech: 'Apple 音声認識 (macOS)',
         omniOpenai: 'OpenAI（音声対応）',
+        omniOpenaiRealtime: 'OpenAI GA 互換 Realtime',
+        omniDashscopeRealtime: 'DashScope Realtime（Qwen 3.5 / 3.8）',
+        omniDashscopeRealtimeLegacy: 'DashScope Realtime（旧 Qwen3）',
         omniGemini: 'Google Gemini',
         omniDashscope: 'Alibaba DashScope Omni',
       },
@@ -1920,6 +2021,9 @@ export const ja: typeof zhCN = {
       serviceTierLabel: 'Ark 低レイテンシ推論（fast）',
       serviceTierHint:
         '対応する Ark モデルでのみ利用できます。非対応モデルでは 400 が返る場合があります。',
+      openaiServiceTierLabel: 'OpenAI Fast モード',
+      openaiServiceTierHint:
+        'Fast モードは料金が高くなります。https://developers.openai.com/api/docs/pricing を参照してください。未対応のモデルまたはリージョンではエラーが返ります。',
       responsesThinkingHint:
         '一部のモデルでは思考を軽減できますが、完全には無効にできません。推論リクエストでは温度を送信しません。',
       messagesThinkingHint:
@@ -1978,6 +2082,8 @@ export const ja: typeof zhCN = {
       validateSuccess: '接続チェックに合格しました。',
       validateSuccessOmni:
         'テキスト疎通は成功しました。これは音声ディクテーションが使えることを意味しません。短い録音で確認してください。',
+      validateSuccessRealtime:
+        'Realtime セッションの接続とモデル設定の確認に成功しました。短い録音でディクテーションの品質を確認してください。',
       validateFailed: '接続チェックに失敗しました。',
       providerHttpStatus:
         'サプライヤーが {{status}} を返しました。API Key 権限またはエンドポイントを確認してください。',
@@ -2067,6 +2173,12 @@ export const ja: typeof zhCN = {
       hotkeyStarting: 'インストール中…',
       hotkeyFailed: '監視失敗',
       windowsImeLabel: 'Windows 入力メソッドバックエンド',
+      // Linux 的「输入法后端」是 fcitx5 插件，不是 Windows TSF。
+      imeBackendLabel: '入力メソッドのバックエンド',
+      imeBackendChecking: '確認中…',
+      imeBackendReady: '準備完了（fcitx5 アドオン読み込み済み）',
+      imeBackendDaemonDown: 'fcitx5 が起動していません（ログイン時に自動起動）',
+      imeBackendPluginMissing: 'アドオン未インストール。OpenLess を再インストールしてください',
       windowsImeDesc:
         '入力方式と併存する OpenLess TSF テキストサービス経由で文字を挿入し、IME を切り替えずにクリップボード入力の制限を回避します。',
       windowsImeInstalled: 'インストール済み',
@@ -2257,12 +2369,16 @@ export const ja: typeof zhCN = {
       macosCompositionInputDesc:
         '録音中の認識結果を元の入力欄に表示し、終了後に整形または翻訳した文章へ置き換えます。アクセシビリティ権限と対応エディタが必要です。カーソル移動や手動編集で置き換えを停止します。',
       windowsCompositionInputLabel: 'リアルタイム原文を入力欄に表示',
+      liveInputComingSoonDesc:
+        'Linux 版はリアルタイム入力（話しながら入力欄へ文字を書き込む）を準備中です。対応後、ここに Windows のコンポジション入力に相当するスイッチが表示されます。',
       windowsCompositionInputDesc:
         '録音中、認識された文字を下線付きの変換中テキストとして入力欄に表示し、終了時に最終結果に置き換えます。OpenLess の TSF 入力コンポーネントと、テキストサービスフレームワーク（TSF）に対応したアプリが必要です。',
       streamingInsertSaveClipboardLabel: 'クリップボードに保存',
       streamingInsertSaveClipboardHint:
         '挿入成功後に最終テキストをクリップボードへ書き込み、Cmd+V で再貼付け可能にします。OFF ではクリップボードに触れません。',
       localAsrTitle: 'ローカル ASR モデル',
+      localAsrComingSoonDesc:
+        'Linux 版のローカル音声認識（sherpa-onnx / Whisper）は対応準備中です。モデルのダウンロードと推論ランタイムを接続しています。完了するとここでモデルを選び、オフラインで認識できます。',
       localAsrDesc: '転写をクラウドから本機推論に切り替えます。オフライン／プライバシー重視向け。',
       localAsrWarningShort: 'ローカル推論は遅く、スペック不足では欠字の可能性があります。',
       localAsrFallbackLabel: 'クラウド認識に失敗したらローカルモデルを使う',
@@ -2319,8 +2435,7 @@ export const ja: typeof zhCN = {
     remoteInput: {
       title: 'リモート入力',
       enableLabel: 'リモート入力を有効化',
-      enableDesc:
-        'スマホ/タブレットのブラウザから PC に接続して録音し、音声を PC のカーソル位置にリアルタイムで入力します（HTTPS が必要。初回アクセス時は証明書を信頼してください）',
+      enableDesc: 'スマホやタブレットのブラウザから録音し、文字を PC のカーソル位置に入力します。',
       portLabel: '待ち受けポート',
       defaultModeLabel: '既定の録音方式',
       modeToggle: 'タップで切替',
@@ -2332,19 +2447,17 @@ export const ja: typeof zhCN = {
       startError: 'リモート入力サービスの起動に失敗しました：{{reason}}',
       securityHint:
         '同一 LAN からのみアクセス可能で、ペアリングコードの入力が必要です。使わないときはオフにすることを推奨します。',
-      certHint:
-        '初回接続ではルート証明書の指紋を確認してから信頼してください。旧バージョンからは一度設定が必要ですが、その後は再起動や IP 変更でも信頼が保持されます。',
+      certHint: '初回接続では、証明書の指紋を確認してから信頼してください。',
       certFingerprintLabel: 'このコンピューターのルート CA SHA-256',
       certFingerprintCopy: '指紋全体をコピー',
       certFingerprintCopied: '指紋をコピーしました',
       certFingerprintUnavailable:
         '完全な指紋を取得できません。ダウンロードした証明書をインストールしたり信頼したりしないでください。',
       certVerifyHint:
-        'スマートフォンのシステム証明書詳細にある SHA-256 の全 64 文字を、空白とコロンを除いてこの値と照合し、完全に信頼する前に確認してください。Web ページ、プロファイル名や識別子は身元の証明にはなりません。一致しない場合や全体を表示できない場合は中止し、ダウンロード済みまたはインストール済みのプロファイルを削除してください。',
-      certProfileHint:
-        'プロファイルにはルート証明書が 1 枚だけ含まれるはずです。追加の証明書、VPN、デバイス管理の設定がある場合はインストールしないでください。',
+        'スマホの証明書詳細にある SHA-256 が上の 64 文字と完全に一致することを確認してから信頼してください。一致しない場合や全体を確認できない場合は中止し、証明書を削除してください。',
+      certProfileHint: 'プロファイルには、このルート証明書 1 枚だけが含まれるはずです。',
       certTrustWarning:
-        '初回の証明書ダウンロードではコンピューターの身元を確認できず、LAN 上の悪意あるデバイスが中間者攻撃でルート証明書を置き換える可能性があります。信頼できる家庭内またはプライベートネットワークでのみインストールし、公共または共有ネットワークでは操作しないでください。ルート CA は証明書を発行でき、秘密鍵はこのコンピューターに保存されます。不要になったらスマートフォンから削除してください。',
+        '信頼できるプライベートネットワークでのみインストールし、不要になったらスマホから削除してください。',
       certSetupLink: 'iPhone 証明書リンクをコピー',
       waitingStart:
         'サービスはまだ起動していません。スイッチを一度オフにしてからオンにしてください。アプリを再起動しないでください。',
@@ -2594,6 +2707,11 @@ export const ja: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: 'ローカル推論エンジン',
+    sherpaEnginePreparing: '準備中…',
+    sherpaEngineVerifying: 'ダウンロードを検証中…',
+    sherpaEngineExtracting: 'ライブラリを展開中…',
+    sherpaEngineReady: '準備完了',
     kicker: 'ローカル ASR',
     title: 'モデル設定',
     desc: 'デバイス上の音声認識モデルを管理。',
@@ -2661,7 +2779,7 @@ export const ja: typeof zhCN = {
     foundryPrepareModelSkipped: 'モデルはダウンロード済みのため、ダウンロードをスキップ',
     foundryPrepareDone: '完了',
     foundryPrepareWaiting: '待機中',
-    foundryApproxSizeMb: '約 {{mb}} MB',
+    foundryApproxSizeMb: '約 {{mb}} MB',
     foundryLanguageLabel: '認識言語',
     foundryLanguageAuto: '自動',
     foundryLanguageZh: '中国語 zh',
@@ -2746,7 +2864,7 @@ export const ja: typeof zhCN = {
       '音声長 {{audio}}s · ロード {{load}}s · 推論 {{transcribe}}s · バックエンド {{backend}}',
     testFailed: 'テスト失敗',
     engineStatusLabel: 'メモリ上のエンジン',
-    engineLoaded: 'ロード済み：{{model}}（約 1.2-3.4 GB のメモリを使用）',
+    engineLoaded: 'ロード済み：{{model}}（約 1.2-3.4 GB のメモリを使用）',
     engineUnloaded: '未ロード（初回ディクテーション時に約 3-5 秒のロードが必要）',
     loadNow: '今すぐロード',
     releaseNow: '今すぐ解放',

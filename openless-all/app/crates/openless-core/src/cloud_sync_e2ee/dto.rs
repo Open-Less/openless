@@ -96,6 +96,8 @@ pub struct EncryptedSyncStatus {
     pub service_origin: String,
     pub consent_version: Option<String>,
     pub backup_retention_days: Option<u32>,
+    #[serde(default)]
+    pub key_remembered: bool,
 }
 
 impl EncryptedSyncStatus {
@@ -121,6 +123,7 @@ impl EncryptedSyncStatus {
             service_origin: origin,
             consent_version: None,
             backup_retention_days: None,
+            key_remembered: false,
         }
     }
 }
@@ -146,6 +149,7 @@ pub struct EnablePreparation {
 pub enum RestoreMode {
     Replace,
     Merge,
+    KeepLocal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +173,11 @@ pub struct SyncConflictItem {
     pub kind: String,
     /// A fixed reason code, never a value, path, history excerpt, or API key.
     pub reason: String,
+    /// Display-only style names. Never credentials, prompts, icon bytes or history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +190,16 @@ pub struct RestorePreview {
     pub counts: BTreeMap<String, usize>,
     pub device_settings_to_review: Vec<String>,
     pub conflicts: Vec<SyncConflictItem>,
+    #[serde(default)]
+    pub local_updated_at: Option<String>,
+    #[serde(default)]
+    pub remote_updated_at: Option<String>,
+    #[serde(default)]
+    pub local_device_os: Option<String>,
+    #[serde(default)]
+    pub remote_device_os: Option<String>,
+    #[serde(default)]
+    pub recommended_mode: Option<RestoreMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,7 +243,6 @@ pub struct EncryptedUiPreferencesSnapshot {
     pub revision: Option<String>,
 }
 
-/// Local review scope only; this is not a server-side legal acceptance receipt.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConsentScope {

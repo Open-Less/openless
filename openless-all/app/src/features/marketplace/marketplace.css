@@ -1,3 +1,61 @@
+.ol-marketplace-card {
+  border-radius: var(--ol-r-lg);
+  border: 0.5px solid var(--ol-line);
+  background: var(--ol-surface-raised);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition:
+    background-color var(--duration-hover, 140ms) var(--ease-out),
+    border-color var(--duration-hover, 140ms) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .ol-marketplace-card:hover {
+    background: var(--ol-surface-2);
+    border-color: var(--ol-line-strong);
+  }
+}
+
+.ol-marketplace-card:has(.ol-marketplace-card-trigger:focus-visible) {
+  outline: 2px solid var(--ol-blue);
+  outline-offset: 2px;
+}
+
+.ol-marketplace-card-trigger {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 14px 14px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+}
+
+.ol-marketplace-card-trigger:focus-visible {
+  outline: none;
+}
+
+.ol-marketplace-card-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 14px 12px;
+  font-size: 11px;
+  color: var(--ol-ink-4);
+}
+
 .ol-dialog-card.ol-marketplace-upload-dialog {
   display: flex;
   flex-direction: column;

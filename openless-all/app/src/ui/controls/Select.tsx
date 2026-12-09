@@ -1,8 +1,10 @@
 import { Select as BaseSelect, type SelectRootActions } from '@base-ui/react/select';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useAppViewport, usePopupViewport } from '../layout/AppViewport';
 
 import { Icon } from '../../components/Icon';
+import { EmptyState } from '../feedback/EmptyState';
 
 interface SelectProps {
   value: string;
@@ -27,7 +29,6 @@ interface OpenIntent {
   release?: () => void;
 }
 
-/** Standard Base UI Select; keyboard navigation, typeahead and focus return stay upstream. */
 export function Select({
   value,
   onChange,
@@ -43,15 +44,12 @@ export function Select({
   popupStyle,
   popupClassName,
 }: SelectProps) {
+  const { t } = useTranslation();
   const { boundary, container } = usePopupViewport();
   const { modalStack } = useAppViewport();
-  // Base UI defers a mouse-triggered opening until the next animation frame.
-  // Escape during that frame still belongs to this menu, not the parent modal.
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const actions = useRef<SelectRootActions | null>(null);
-  // Root is controlled by exactly one effective value. A fresh request object
-  // also commits a refused controlled request so its transition can be released.
   const [request, setRequest] = useState<OpenRequest>({ open: false });
   const effectiveOpen = open ?? request.open;
   const config = useRef({ open, onOpenChange });
@@ -81,9 +79,6 @@ export function Select({
   useLayoutEffect(() => {
     if (cancelledClose.current !== request) return;
     cancelledClose.current = null;
-    // A revoked opening can commit closed before Popup mounts its transition
-    // ref. Complete that cancelled mount through the public unmount action;
-    // never unmount a controlled Root that its parent still keeps open.
     if (!effectiveOpen) actions.current?.unmount();
   }, [request, effectiveOpen]);
   const host = useRef({ modalStack, container });
@@ -100,9 +95,6 @@ export function Select({
   useEffect(() => {
     const owner = intent.current;
     if (owner?.accepted !== request) return;
-    // The matching controlled Root render and its child dismissal effects have
-    // committed before this parent's passive effect. Ordinary Escape is now
-    // Base UI's responsibility (or the external controller refused to open).
     intent.current = null;
     if (!effectiveOpen) cancelled.current.add(owner.event);
     owner.release?.();
@@ -153,8 +145,6 @@ export function Select({
             });
             if (!release) { retire(owner, false); return; }
             owner.release = release;
-            // Safari does not consistently focus buttons on mouse press. Establish
-            // the trigger before Base UI's deferred opening captures its focus origin.
             event.currentTarget.focus({ preventScroll: true });
           }
         }}
@@ -183,20 +173,28 @@ export function Select({
             style={popupStyle}
           >
             <BaseSelect.List className="ol-select-list">
-              {options.map((option) => (
-                <BaseSelect.Item
-                  key={option.value}
-                  value={option.value}
-                  disabled={option.disabled}
-                  className="ol-select-item"
-                >
-                  <BaseSelect.ItemText>{option.label}</BaseSelect.ItemText>
-                  {option.trailing && <span className="ol-select-trailing">{option.trailing}</span>}
-                  <BaseSelect.ItemIndicator className="ol-select-check">
-                    <Icon name="check" size={12} />
-                  </BaseSelect.ItemIndicator>
-                </BaseSelect.Item>
-              ))}
+              {options.length === 0 ? (
+                <EmptyState
+                  size="menu"
+                  kind="no-results"
+                  title={t('emptyStates.noOptionsAvailable')}
+                />
+              ) : (
+                options.map((option) => (
+                  <BaseSelect.Item
+                    key={option.value}
+                    value={option.value}
+                    disabled={option.disabled}
+                    className="ol-select-item"
+                  >
+                    <BaseSelect.ItemText>{option.label}</BaseSelect.ItemText>
+                    {option.trailing && <span className="ol-select-trailing">{option.trailing}</span>}
+                    <BaseSelect.ItemIndicator className="ol-select-check">
+                      <Icon name="check" size={12} />
+                    </BaseSelect.ItemIndicator>
+                  </BaseSelect.Item>
+                ))
+              )}
             </BaseSelect.List>
           </BaseSelect.Popup>
         </BaseSelect.Positioner>

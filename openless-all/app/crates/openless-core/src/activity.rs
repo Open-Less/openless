@@ -1,19 +1,14 @@
 //! Text-free daily activity aggregates with stable per-device contributions.
 
 use crate::errors::{BackendError, BackendErrorCode};
-use crate::persistence::{atomic_write, persistence_error};
+use crate::persistence::persistence_error;
+use crate::store::{DocHandle, Scope};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 const ACTIVITY_RETENTION_DAYS: usize = 731;
-// Older Windows buckets contain arbitrary document titles with no recoverable app identity.
-const ACTIVITY_APPS_FILE: &str = if cfg!(target_os = "windows") {
-    "activity-apps-v2.json"
-} else {
-    "activity-apps.json"
-};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,20 +30,36 @@ pub struct ActivityDay {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct DayBucket {
+pub(crate) struct DayBucket {
     #[serde(flatten)]
-    stats: DayStats,
+    pub(crate) stats: DayStats,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    source_contributions: BTreeMap<String, DayStats>,
+    pub(crate) source_contributions: BTreeMap<String, DayStats>,
 }
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum StoredDay {
+pub(crate) enum StoredDay {
     CountOnly(u32),
     Full(DayBucket),
 }
 
-fn totals(sources: &BTreeMap<String, DayStats>) -> DayStats {
+impl StoredDay {
+    /// Normalised bucket, with legacy count-only days expanded.
+    pub(crate) fn into_bucket(self) -> DayBucket {
+        match self {
+            Self::CountOnly(count) => DayBucket {
+                stats: DayStats {
+                    count,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Self::Full(bucket) => bucket,
+        }
+    }
+}
+
+pub(crate) fn totals(sources: &BTreeMap<String, DayStats>) -> DayStats {
     sources
         .values()
         .fold(DayStats::default(), |mut total, source| {
@@ -58,71 +69,53 @@ fn totals(sources: &BTreeMap<String, DayStats>) -> DayStats {
             total
         })
 }
-fn read_days(path: &Path) -> Result<BTreeMap<String, DayBucket>, BackendError> {
-    let raw: BTreeMap<String, serde_json::Value> = match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|_| persistence_error("decode activity aggregates"))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-        Err(_) => return Err(persistence_error("read activity aggregates")),
-    };
-    let mut stored = BTreeMap::new();
-    for (date, value) in raw {
-        let day: StoredDay = serde_json::from_value(value.clone())
-            .map_err(|_| persistence_error("decode activity day"))?;
-        if let StoredDay::Full(bucket) = &day {
-            crate::persistence::ensure_lossless_value(
-                &value,
-                &serde_json::to_value(bucket)
-                    .map_err(|_| persistence_error("encode activity day"))?,
-                &[],
-            )?;
-        }
-        stored.insert(date, day);
-    }
-    Ok(stored
-        .into_iter()
-        .map(|(date, value)| {
-            let mut bucket = match value {
-                StoredDay::CountOnly(count) => DayBucket {
-                    stats: DayStats {
-                        count,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                StoredDay::Full(bucket) => bucket,
-            };
-            if !bucket.source_contributions.is_empty() {
-                bucket.stats = totals(&bucket.source_contributions);
-            }
-            (date, bucket)
-        })
-        .collect())
-}
-
 struct ActivityState {
     days: BTreeMap<String, DayBucket>,
     local_source: Option<String>,
 }
 pub struct ActivityStore {
-    path: Option<PathBuf>,
+    doc: Option<DocHandle>,
+    apps_doc: Option<DocHandle>,
+    apps_file: String,
     cache: Mutex<ActivityState>,
     apps: Mutex<Option<BTreeMap<String, BTreeMap<String, u32>>>>,
 }
 impl ActivityStore {
-    pub fn at_data_dir(data_dir: impl AsRef<Path>) -> Result<Self, BackendError> {
-        Self::at_path(data_dir.as_ref().join("activity.json"))
+    pub fn at_data_dir(
+        data_dir: impl AsRef<Path>,
+        profile: &crate::PlatformProfile,
+    ) -> Result<Self, BackendError> {
+        Self::at_data_dir_with_apps_file(data_dir, profile.activity_apps_file.clone())
     }
-    pub fn at_path(path: PathBuf) -> Result<Self, BackendError> {
-        let days = read_days(&path)?;
-        let apps_path = path.with_file_name(ACTIVITY_APPS_FILE);
-        let apps = match std::fs::read(&apps_path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).ok(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(BTreeMap::new()),
-            Err(_) => None,
-        };
+    pub fn at_data_dir_with_apps_file(
+        data_dir: impl AsRef<Path>,
+        apps_file: impl Into<String>,
+    ) -> Result<Self, BackendError> {
+        Self::open_scope(
+            Scope::data_dir(data_dir.as_ref().to_path_buf()),
+            apps_file.into(),
+        )
+    }
+    pub fn at_path(path: PathBuf, profile: &crate::PlatformProfile) -> Result<Self, BackendError> {
+        Self::at_path_with_apps_file(path, profile.activity_apps_file.clone())
+    }
+    pub fn at_path_with_apps_file(
+        path: PathBuf,
+        apps_file: impl Into<String>,
+    ) -> Result<Self, BackendError> {
+        Self::open_scope(Scope::file(path), apps_file.into())
+    }
+
+    fn open_scope(scope: Scope, apps_file: String) -> Result<Self, BackendError> {
+        validate_apps_file(&apps_file)?;
+        let doc = DocHandle::open(&scope, "activity.json");
+        let apps_doc = DocHandle::open_sibling(&scope, &apps_file);
+        let days = doc.load_days()?;
+        let apps = apps_doc.load_apps().ok();
         Ok(Self {
-            path: Some(path),
+            doc: Some(doc),
+            apps_doc: Some(apps_doc),
+            apps_file,
             apps: Mutex::new(apps),
             cache: Mutex::new(ActivityState {
                 days,
@@ -130,9 +123,12 @@ impl ActivityStore {
             }),
         })
     }
-    pub fn in_memory() -> Self {
+
+    pub fn in_memory(profile: &crate::PlatformProfile) -> Self {
         Self {
-            path: None,
+            doc: None,
+            apps_doc: None,
+            apps_file: profile.activity_apps_file.clone(),
             apps: Mutex::new(Some(BTreeMap::new())),
             cache: Mutex::new(ActivityState {
                 days: BTreeMap::new(),
@@ -168,20 +164,25 @@ impl ActivityStore {
                 next.remove(&oldest);
             }
         }
-        if let Some(path) = &self.path {
-            let bytes = serde_json::to_vec_pretty(&next)
-                .map_err(|_| persistence_error("encode application activity"))?;
-            atomic_write(&path.with_file_name(ACTIVITY_APPS_FILE), &bytes)?;
+        if let Some(doc) = &self.apps_doc {
+            let apps_file = self.apps_file.clone();
+            next = doc.store(|tx| {
+                crate::store::activity_rows::bump_app(tx, &apps_file, date, name)?;
+                crate::store::activity_rows::load_apps(tx, &apps_file)
+            })?;
         }
         *state = Some(next);
         Ok(())
     }
 
     pub fn app_counts(&self, year: &str) -> Result<Vec<(String, u32)>, BackendError> {
-        let state = self
+        let mut state = self
             .apps
             .lock()
             .map_err(|_| persistence_error("application activity lock"))?;
+        if let Some(doc) = &self.apps_doc {
+            *state = Some(doc.load_apps()?);
+        }
         let mut totals = BTreeMap::<String, u32>::new();
         let days = state
             .as_ref()
@@ -215,8 +216,9 @@ impl ActivityStore {
     }
 
     pub fn bump(&self, date: &str, chars: u64, duration_ms: u64) -> Result<(), BackendError> {
+        let gate_path = self.doc.as_ref().map(|doc| doc.path().to_path_buf());
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            gate_path.as_deref(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 if !valid_date(date) {
@@ -226,55 +228,65 @@ impl ActivityStore {
                     ));
                 }
                 let mut state = self.lock_cache()?;
-                let mut days = match &self.path {
-                    Some(path) => read_days(path)?,
-                    None => state.days.clone(),
-                };
-                let bucket = days.entry(date.to_string()).or_default();
-                if let Some(device) = &state.local_source {
-                    if bucket.source_contributions.is_empty() {
-                        bucket
-                            .source_contributions
-                            .insert(device.clone(), bucket.stats);
-                    }
-                    let own = bucket
-                        .source_contributions
-                        .entry(device.clone())
-                        .or_default();
-                    own.count = own.count.saturating_add(1);
-                    own.chars = own.chars.saturating_add(chars);
-                    own.duration_ms = own.duration_ms.saturating_add(duration_ms);
-                    bucket.stats = totals(&bucket.source_contributions);
-                } else {
-                    if !bucket.source_contributions.is_empty() {
-                        return Err(persistence_error(
-                            "activity source must be bound before mutation",
-                        ));
-                    }
-                    bucket.stats.count = bucket.stats.count.saturating_add(1);
-                    bucket.stats.chars = bucket.stats.chars.saturating_add(chars);
-                    bucket.stats.duration_ms = bucket.stats.duration_ms.saturating_add(duration_ms);
-                }
-                while days.len() > ACTIVITY_RETENTION_DAYS {
-                    let Some(oldest) = days.keys().next().cloned() else {
-                        break;
+                let mutate = |tx: Option<&rusqlite::Transaction<'_>>| {
+                    let mut days = match tx {
+                        Some(tx) => crate::store::activity_rows::load_days(tx)?,
+                        None => state.days.clone(),
                     };
-                    days.remove(&oldest);
-                }
-                if let Some(path) = &self.path {
-                    let bytes = serde_json::to_vec_pretty(&days)
-                        .map_err(|_| persistence_error("encode activity aggregates"))?;
-                    atomic_write(path, &bytes)?;
-                }
-                state.days = days;
+                    let bucket = days.entry(date.to_string()).or_default();
+                    if let Some(device) = &state.local_source {
+                        if bucket.source_contributions.is_empty() {
+                            bucket
+                                .source_contributions
+                                .insert(device.clone(), bucket.stats);
+                        }
+                        let own = bucket
+                            .source_contributions
+                            .entry(device.clone())
+                            .or_default();
+                        own.count = own.count.saturating_add(1);
+                        own.chars = own.chars.saturating_add(chars);
+                        own.duration_ms = own.duration_ms.saturating_add(duration_ms);
+                        bucket.stats = totals(&bucket.source_contributions);
+                    } else {
+                        if !bucket.source_contributions.is_empty() {
+                            return Err(persistence_error(
+                                "activity source must be bound before mutation",
+                            ));
+                        }
+                        bucket.stats.count = bucket.stats.count.saturating_add(1);
+                        bucket.stats.chars = bucket.stats.chars.saturating_add(chars);
+                        bucket.stats.duration_ms =
+                            bucket.stats.duration_ms.saturating_add(duration_ms);
+                    }
+                    while days.len() > ACTIVITY_RETENTION_DAYS {
+                        let Some(oldest) = days.keys().next().cloned() else {
+                            break;
+                        };
+                        days.remove(&oldest);
+                    }
+                    if let Some(tx) = tx {
+                        if let Some(bucket) = days.get(date) {
+                            crate::store::activity_rows::store_day(tx, date, bucket)?;
+                        }
+                    }
+                    Ok(days)
+                };
+                state.days = match &self.doc {
+                    Some(doc) => doc.store(|tx| mutate(Some(tx)))?,
+                    None => mutate(None)?,
+                };
                 Ok(())
             },
         )
     }
 
     pub fn snapshot(&self) -> Result<Vec<ActivityDay>, BackendError> {
-        Ok(self
-            .lock_cache()?
+        let mut state = self.lock_cache()?;
+        if let Some(doc) = &self.doc {
+            state.days = doc.load_days()?;
+        }
+        Ok(state
             .days
             .iter()
             .map(|(date, bucket)| ActivityDay {
@@ -290,23 +302,24 @@ impl ActivityStore {
         &self,
         permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
     ) -> Result<Vec<crate::cloud_sync_e2ee_documents::ActivityRecord>, BackendError> {
-        let path = self
-            .path
-            .as_deref()
+        let doc = self
+            .doc
+            .as_ref()
             .ok_or_else(|| persistence_error("activity persistence unavailable"))?;
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(path, permit)?;
+        crate::cloud_sync_e2ee_store::gate::require_exclusive(doc.path(), permit)?;
         self.sync_records_readonly()
     }
 
     pub(crate) fn sync_records_readonly(
         &self,
     ) -> Result<Vec<crate::cloud_sync_e2ee_documents::ActivityRecord>, BackendError> {
-        let path = self
-            .path
-            .as_deref()
-            .ok_or_else(|| persistence_error("activity persistence unavailable"))?;
+        if self.doc.is_none() {
+            return Err(persistence_error("activity persistence unavailable"));
+        }
         let mut state = self.lock_cache()?;
-        state.days = read_days(path)?;
+        if let Some(doc) = &self.doc {
+            state.days = doc.load_days()?;
+        }
         let device = state
             .local_source
             .as_deref()
@@ -336,10 +349,11 @@ impl ActivityStore {
         records: &[crate::cloud_sync_e2ee_documents::ActivityRecord],
         permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
     ) -> Result<(), BackendError> {
-        let path = self
-            .path
-            .as_deref()
+        let doc = self
+            .doc
+            .as_ref()
             .ok_or_else(|| persistence_error("activity persistence unavailable"))?;
+        let path = doc.path();
         crate::cloud_sync_e2ee_store::gate::require_exclusive(path, permit)?;
         let mut days: BTreeMap<String, DayBucket> = BTreeMap::new();
         for record in records {
@@ -366,10 +380,10 @@ impl ActivityStore {
             bucket.stats = totals(&bucket.source_contributions);
         }
         // Restoration is complete, independent of the normal rolling retention policy.
-        let bytes = serde_json::to_vec_pretty(&days)
-            .map_err(|_| persistence_error("encode restored activity"))?;
         let mut state = self.lock_cache()?;
-        crate::persistence::atomic_write_for_sync(path, &bytes, permit)?;
+        crate::persistence::guarded_write_for_sync(path, permit, || {
+            doc.store(|tx| crate::store::activity_rows::replace_days(tx, &days))
+        })?;
         state.days = days;
         Ok(())
     }
@@ -380,6 +394,27 @@ impl ActivityStore {
         })
     }
 }
+fn validate_apps_file(apps_file: &str) -> Result<(), BackendError> {
+    let mut components = Path::new(apps_file).components();
+    let single_normal = matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    );
+    let safe_ascii = !apps_file.is_empty()
+        && apps_file
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
+    if !safe_ascii || !single_normal {
+        return Err(persistence_error("invalid application activity filename"));
+    }
+    if apps_file.eq_ignore_ascii_case("activity.json") {
+        return Err(persistence_error(
+            "application activity filename must differ from activity store filename",
+        ));
+    }
+    Ok(())
+}
+
 fn valid_date(date: &str) -> bool {
     chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .is_ok_and(|value| value.format("%Y-%m-%d").to_string() == date)
@@ -390,40 +425,119 @@ mod tests {
     use super::*;
 
     #[test]
+    fn custom_apps_file_persists_independently_of_the_default_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "openless-custom-app-activity-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        let default_path = dir.join("activity-apps.json");
+        let default_bytes = br#"{"2026-01-01":{"Default":3}}"#;
+        crate::fs_ops::write(&default_path, default_bytes).unwrap();
+        let store =
+            ActivityStore::at_data_dir_with_apps_file(&dir, "activity-apps-v2.json").unwrap();
+        assert!(store.app_counts("2026-").unwrap().is_empty());
+        store.bump_app("2026-01-01", Some("Custom")).unwrap();
+        drop(store);
+
+        let reopened =
+            ActivityStore::at_data_dir_with_apps_file(&dir, "activity-apps-v2.json").unwrap();
+        assert_eq!(
+            reopened.app_counts("2026-").unwrap(),
+            vec![("Custom".into(), 1)]
+        );
+        assert_eq!(crate::fs_ops::read(&default_path).unwrap(), default_bytes);
+        let default =
+            ActivityStore::at_data_dir_with_apps_file(&dir, "activity-apps.json").unwrap();
+        assert_eq!(
+            default.app_counts("2026-").unwrap(),
+            vec![("Default".into(), 3)]
+        );
+        default.bump_app("2026-01-01", Some("Default")).unwrap();
+        assert_eq!(
+            reopened.app_counts("2026-").unwrap(),
+            vec![("Custom".into(), 1)]
+        );
+        drop((default, reopened));
+        crate::fs_ops::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_colliding_or_path_like_apps_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "openless-invalid-app-activity-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        let store = ActivityStore::at_data_dir(&dir, &crate::PlatformProfile::portable()).unwrap();
+        store.bump("2026-01-01", 4, 250).unwrap();
+        drop(store);
+
+        for invalid in [
+            "activity.json",
+            "ACTIVITY.JSON",
+            "",
+            ".",
+            "..",
+            "nested/activity-apps.json",
+            "nested\\activity-apps.json",
+            "/tmp/activity-apps.json",
+            "activite\u{0301}.json",
+        ] {
+            assert!(
+                ActivityStore::at_data_dir_with_apps_file(&dir, invalid).is_err(),
+                "expected invalid apps_file {invalid:?} to be rejected"
+            );
+        }
+
+        let reopened =
+            ActivityStore::at_data_dir(&dir, &crate::PlatformProfile::portable()).unwrap();
+        let days = reopened.snapshot().unwrap();
+        assert_eq!(days.len(), 1);
+        assert_eq!(days[0].count, 1);
+        drop(reopened);
+        crate::fs_ops::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn app_counts_persist_by_year_without_history_or_content() {
         let dir = std::env::temp_dir().join(format!(
             "openless-app-activity-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = ActivityStore::at_data_dir(&dir).unwrap();
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        let store = ActivityStore::at_data_dir(&dir, &crate::PlatformProfile::portable()).unwrap();
         store.bump_app("2026-01-01", Some("Editor")).unwrap();
         store.bump_app("2026-12-31", Some("Editor")).unwrap();
         store.bump_app("2026-06-01", Some("Browser")).unwrap();
         store.bump_app("2025-12-31", Some("Browser")).unwrap();
         store.bump_app("2026-06-01", None).unwrap();
         drop(store);
-        let reopened = ActivityStore::at_data_dir(&dir).unwrap();
+        let reopened =
+            ActivityStore::at_data_dir(&dir, &crate::PlatformProfile::portable()).unwrap();
         assert_eq!(
             reopened.app_counts("2026-").unwrap(),
             vec![("Editor".into(), 2), ("Browser".into(), 1)]
         );
         assert!(reopened.snapshot().unwrap().is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn legacy_and_new_entries_round_trip_without_text() {
-        let path = std::env::temp_dir().join(format!(
-            "openless-core-activity-{}.json",
+        let dir = std::env::temp_dir().join(format!(
+            "openless-core-activity-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        std::fs::write(
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        let path = dir.join("activity.json");
+        crate::fs_ops::write(
             &path,
             br#"{"2026-08-01":5,"2026-08-02":{"count":3,"chars":900,"durationMs":12000}}"#,
         )
         .unwrap();
-        let store = ActivityStore::at_path(path.clone()).unwrap();
+        let store =
+            ActivityStore::at_path(path.clone(), &crate::PlatformProfile::portable()).unwrap();
         assert_eq!(
             store.snapshot().unwrap(),
             vec![
@@ -443,12 +557,13 @@ mod tests {
         );
         store.bump("2026-08-02", 100, 500).unwrap();
         assert_eq!(store.snapshot().unwrap()[1].count, 4);
-        let _ = std::fs::remove_file(path);
+        drop(store);
+        let _ = crate::fs_ops::remove_dir_all(dir);
     }
 
     #[test]
     fn in_memory_store_validates_dates_and_saturates_totals() {
-        let store = ActivityStore::in_memory();
+        let store = ActivityStore::in_memory(&crate::PlatformProfile::portable());
         assert_eq!(
             store.bump("not-a-date", 0, 0).unwrap_err().code,
             BackendErrorCode::InvalidArgument

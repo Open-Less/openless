@@ -1,5 +1,8 @@
+import { useEffect } from 'react';
 import { TextField } from '../../ui/controls/TextField';
 import { Segmented } from '../../ui/controls/Segmented';
+import { Button } from '../../ui/controls/Button';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import {
   ArrowRight,
   Check,
@@ -11,11 +14,14 @@ import {
   Volume2,
 } from 'lucide-react';
 import { getHotkeyUsageHint, setDictationHotkey } from '../../api/hotkeys';
+import { isTutorialStep } from '../../api/onboarding';
+import { DESKTOP_GUIDE_TUTORIAL } from './tutorialManifest';
+import { preloadGuideVideos } from './guideVideoPool';
 import { getCredentials } from '../../api/providers';
 import { CloudSyncWelcome } from '../../components/CloudSyncSetupPrompt';
 import { ModelSetupDialog } from './ModelSetupDialog';
+import { GuideProgressDots, GuideTutorialPoints, GuideTutorialVideo } from './GuideTutorialStep';
 import { ShortcutRecorder } from '../../components/ShortcutRecorder';
-import { RevealText } from '../../components/ui/RevealText';
 import { TransitionViewport } from '../../components/ui/TransitionViewport';
 import { setLocalePreference } from '../../i18n';
 import { InterfaceLanguagePicker } from '../../ui/controls/InterfaceLanguagePicker';
@@ -65,7 +71,12 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
     primaryLabel,
     primaryDisabled,
     primaryAction,
+    tutorialLabels,
   } = useDesktopGuide({ onComplete });
+  const tutorialPage = (id: string) => DESKTOP_GUIDE_TUTORIAL.pages.find((page) => page.id === id);
+  useEffect(() => preloadGuideVideos(DESKTOP_GUIDE_TUTORIAL.pages), []);
+  const tutorial = isTutorialStep(step);
+  const split = tutorial || step === 'finish';
   return (
     <ProviderLeaveContext.Provider value={form.register}>
       <div className="ol-guide" data-os={os} data-preview={preview || undefined}>
@@ -74,29 +85,24 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
             <img src="/AppIcon.png" width="25" height="25" alt="" />
             <span>OpenLess</span>
           </div>
-          <button
+          <Button
             className="ol-guide-text-button"
-            type="button"
+            variant="text"
+            size="sm"
             onClick={() => void exploreFirst()}
             disabled={busy}
           >
             {t('desktopGuide.skipAll')}
-            <ArrowRight size={14} />
-          </button>
+          </Button>
         </header>
-        <main className="ol-guide-center" aria-label={t('onboarding.welcome')}>
-          <div className="ol-guide-history" aria-hidden="true">
-            {index > 0 && (
-              <>
-                <span>{title(steps[index - 1])}</span>
-                <span className="ol-guide-history-answer">{reply(steps[index - 1])}</span>
-              </>
-            )}
-          </div>
+        <main
+          className="ol-guide-center"
+          data-layout={split ? 'split' : undefined}
+          aria-label={t('onboarding.welcome')}
+        >
           <div className="ol-guide-stage" ref={stageRef}>
             <TransitionViewport
               contentKey={step}
-              pace="gentle"
               className="ol-guide-reading ol-thinscroll"
               style={{ overflowY: 'auto' }}
               onEntered={() =>
@@ -115,190 +121,214 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
                     className="ol-guide-turn"
                     data-guide-step={id}
                     aria-labelledby={`guide-${id}`}
+                    data-layout={split ? 'split' : undefined}
                   >
-                    {id === 'welcome' ? (
-                      <h1 id={`guide-${id}`} tabIndex={-1}>
-                        <RevealText text={title(id)} active={active} />
-                      </h1>
-                    ) : (
-                      <h2 id={`guide-${id}`} tabIndex={-1}>
-                        <RevealText text={title(id)} active={active} />
-                      </h2>
-                    )}
-                    <p className="ol-guide-description">
-                      <RevealText text={body(id)} active={active} delay={650} />
-                    </p>
-                    {!active && (
-                      <div className="ol-guide-reply">
-                        <span>{reply(id)}</span>
-                      </div>
-                    )}
-                    {active && (
-                      <>
-                        {id === 'welcome' && (
-                          <>
-                            <p className="ol-guide-description">
-                              <RevealText text={t('desktopGuide.welcomeBody')} delay={1500} />
-                            </p>
-                            <form
-                              className="ol-guide-welcome-form"
-                              onSubmit={(event) => {
-                                event.preventDefault();
-                                void run(() => advance('done'));
-                              }}
-                            >
-                              <TextField
-                                value={name}
-                                onChange={(event) => setName(event.target.value)}
-                                maxLength={40}
-                                placeholder={t('desktopGuide.name')}
-                                aria-label={t('desktopGuide.name')}
-                                autoComplete="given-name"
-                              />
-                            </form>
-                            {!preview && (
-                              <div className="ol-guide-restore">
-                                <CloudSyncWelcome inline />
-                              </div>
-                            )}
-                          </>
-                        )}
-                        {isPermission && (
-                          <>
-                            <div className="ol-guide-permission">
-                              {id === 'microphone' ? <Mic size={22} /> : <ShieldCheck size={22} />}
-                              <span>
-                                {t(`desktopGuide.${granted(permission) ? 'allowed' : 'pending'}`)}
-                              </span>
-                              {granted(permission) && (
-                                <Check size={18} className="ol-guide-success" />
+                    <div className="ol-guide-copy">
+                      {id === 'welcome' ? (
+                        <h1 id={`guide-${id}`} tabIndex={-1}>
+                          <HeadingText>{title(id)}</HeadingText>
+                        </h1>
+                      ) : (
+                        <h2 id={`guide-${id}`} tabIndex={-1}>
+                          <HeadingText>{title(id)}</HeadingText>
+                        </h2>
+                      )}
+                      {!tutorial && <p className="ol-guide-description">{body(id)}</p>}
+                      {!active && (
+                        <div className="ol-guide-reply">
+                          <span>{reply(id)}</span>
+                        </div>
+                      )}
+                      {active && (
+                        <>
+                          {id === 'welcome' && (
+                            <>
+                              <p className="ol-guide-description">
+                                {t('desktopGuide.welcomeBody')}
+                              </p>
+                              <form
+                                className="ol-guide-welcome-form"
+                                onSubmit={(event) => {
+                                  event.preventDefault();
+                                  void run(() => advance('done'));
+                                }}
+                              >
+                                <TextField
+                                  value={name}
+                                  onChange={(event) => setName(event.target.value)}
+                                  maxLength={40}
+                                  placeholder={t('desktopGuide.name')}
+                                  aria-label={t('desktopGuide.name')}
+                                  autoComplete="given-name"
+                                />
+                              </form>
+                              {!preview && (
+                                <div className="ol-guide-restore">
+                                  <CloudSyncWelcome inline />
+                                </div>
                               )}
-                            </div>
-                            <p className="ol-guide-hint">
-                              {permission === 'noDevice'
-                                ? t('desktopGuide.unavailable')
-                                : id === 'microphone' && os === 'win' && !granted(permission)
-                                  ? t('desktopGuide.windowsMicrophoneHint')
-                                  : t(`desktopGuide.${id}Hint`)}
-                            </p>
-                          </>
-                        )}
-                        {id === 'mode' && (
-                          <Segmented<'traditional' | 'multimodal'>
-                            className="ol-guide-choices"
-                            optionClassName="ol-guide-choice"
-                            label={title(id)}
-                            value={currentMode}
-                            disabled={busy || loading || !prefs}
-                            onChange={(mode) =>
-                              void run(() =>
-                                updatePrefs((current) => ({
-                                  ...current,
-                                  pipelineMode: mode,
-                                  multimodalPipelineEnabled: mode === 'multimodal',
-                                })),
-                              )
-                            }
-                            options={(['traditional', 'multimodal'] as const).map((mode) => ({
-                              value: mode,
-                              label: t(`desktopGuide.${mode}`),
-                              description: t(`desktopGuide.${mode}Hint`),
-                              icon: mode === 'traditional' ? <Volume2 size={23} /> : <Sparkles size={23} />,
-                            }))}
-                          />
-                        )}
-                        {(id === 'recognition' || id === 'polish') && (
-                          <>
-                            <div className="ol-guide-service-status">
-                              <span>
-                                {t(
-                                  `desktopGuide.${serviceConfigured ? 'configured' : 'notConfigured'}`,
+                            </>
+                          )}
+                          {isPermission && (
+                            <>
+                              <div className="ol-guide-permission">
+                                {id === 'microphone' ? (
+                                  <Mic size={22} />
+                                ) : (
+                                  <ShieldCheck size={22} />
                                 )}
-                              </span>
-                              <button
-                                type="button"
-                                className="ol-guide-secondary"
-                                onClick={() => void run(() => setEditing((value) => !value))}
+                                <span>
+                                  {t(`desktopGuide.${granted(permission) ? 'allowed' : 'pending'}`)}
+                                </span>
+                                {granted(permission) && (
+                                  <Check size={18} className="ol-guide-success" />
+                                )}
+                              </div>
+                              <p className="ol-guide-hint">
+                                {permission === 'noDevice'
+                                  ? t('desktopGuide.unavailable')
+                                  : id === 'microphone' && os === 'win' && !granted(permission)
+                                    ? t('desktopGuide.windowsMicrophoneHint')
+                                    : t(`desktopGuide.${id}Hint`)}
+                              </p>
+                            </>
+                          )}
+                          {id === 'mode' && (
+                            <Segmented<'traditional' | 'multimodal'>
+                              className="ol-guide-choices"
+                              optionClassName="ol-guide-choice"
+                              label={title(id)}
+                              value={currentMode}
+                              disabled={busy || loading || !prefs}
+                              onChange={(mode) =>
+                                void run(() =>
+                                  updatePrefs((current) => ({
+                                    ...current,
+                                    pipelineMode: mode,
+                                    multimodalPipelineEnabled: mode === 'multimodal',
+                                  })),
+                                )
+                              }
+                              options={(['traditional', 'multimodal'] as const).map((mode) => ({
+                                value: mode,
+                                label: t(`desktopGuide.${mode}`),
+                                description: t(`desktopGuide.${mode}Hint`),
+                                icon:
+                                  mode === 'traditional' ? (
+                                    <Volume2 size={23} />
+                                  ) : (
+                                    <Sparkles size={23} />
+                                  ),
+                              }))}
+                            />
+                          )}
+                          {(id === 'recognition' || id === 'polish') && (
+                            <>
+                              <div className="ol-guide-service-status">
+                                <span>
+                                  {t(
+                                    `desktopGuide.${serviceConfigured ? 'configured' : 'notConfigured'}`,
+                                  )}
+                                </span>
+                                <Button
+                                  variant="secondary"
+                                  className="ol-guide-secondary"
+                                  onClick={() => void run(() => setEditing((value) => !value))}
+                                  disabled={busy}
+                                >
+                                  {t(`desktopGuide.${editing ? 'edit' : 'configure'}`)}
+                                </Button>
+                              </div>
+                            </>
+                          )}
+                          {id === 'shortcut' && (
+                            <>
+                              <div className="ol-guide-shortcut">
+                                <Keyboard size={24} />
+                                {prefs && (
+                                  <ShortcutRecorder
+                                    value={prefs.dictationHotkey}
+                                    sideSpecificModifiers
+                                    allowMouseButtons={os === 'win'}
+                                    disabled={busy}
+                                    onSave={async (binding) => {
+                                      await setDictationHotkey(binding);
+                                      await refreshPreferences();
+                                    }}
+                                  />
+                                )}
+                              </div>
+                              <p className="ol-guide-hint">
+                                {t(
+                                  `desktopGuide.${os === 'win' ? 'windowsShortcutHint' : 'shortcutHint'}`,
+                                )}
+                              </p>
+                              {prefs && (
+                                <p className="ol-guide-description">
+                                  {getHotkeyUsageHint(
+                                    prefs.hotkey,
+                                    undefined,
+                                    prefs.dictationHotkey,
+                                  )}
+                                </p>
+                              )}
+                            </>
+                          )}
+                          {tutorialPage(id) && (
+                            <GuideTutorialPoints page={tutorialPage(id)!} labels={tutorialLabels} />
+                          )}
+                          {id === 'finish' && deferred.length > 0 && (
+                            <p className="ol-guide-hint">{t('desktopGuide.finishPending')}</p>
+                          )}
+                          {(error || preferencesError) && (
+                            <div className="ol-guide-error" role="alert">
+                              {error || t('desktopGuide.saveError')}
+                              <Button
+                                variant="text"
+                                size="sm"
+                                trailingIcon={null}
+                                className="ol-guide-text-button"
+                                onClick={() => void run(refreshPreferences)}
                                 disabled={busy}
                               >
-                                {t(`desktopGuide.${editing ? 'edit' : 'configure'}`)}
-                              </button>
+                                {t('common.retry')}
+                              </Button>
                             </div>
-                          </>
-                        )}
-                        {id === 'shortcut' && (
-                          <>
-                            <div className="ol-guide-shortcut">
-                              <Keyboard size={24} />
-                              {prefs && (
-                                <ShortcutRecorder
-                                  value={prefs.dictationHotkey}
-                                  sideSpecificModifiers
-                                  allowMouseButtons={os === 'win'}
-                                  disabled={busy}
-                                  onSave={async (binding) => {
-                                    await setDictationHotkey(binding);
-                                    await refreshPreferences();
-                                  }}
-                                />
-                              )}
-                            </div>
-                            <p className="ol-guide-hint">
-                              {t(
-                                `desktopGuide.${os === 'win' ? 'windowsShortcutHint' : 'shortcutHint'}`,
-                              )}
+                          )}
+                          {storageError && (
+                            <p className="ol-guide-hint" role="status">
+                              {t('desktopGuide.storageError')}
                             </p>
-                            {prefs && (
-                              <p className="ol-guide-description">
-                                {getHotkeyUsageHint(prefs.hotkey, undefined, prefs.dictationHotkey)}
-                              </p>
-                            )}
-                          </>
-                        )}
-                        {id === 'finish' && (
-                          <>
-                            <div className="ol-guide-summary">
-                              {steps
-                                .filter((item) => !['welcome', 'mode', 'finish'].includes(item))
-                                .map((item) => (
-                                  <div key={item}>
-                                    <span>{title(item)}</span>
-                                    <span
-                                      className={
-                                        progress.answers[item] === 'done' ? 'ol-guide-success' : ''
-                                      }
-                                    >
-                                      {t(
-                                        `desktopGuide.${progress.answers[item] === 'done' ? 'allSet' : 'deferred'}`,
-                                      )}
-                                    </span>
-                                  </div>
-                                ))}
+                          )}
+                        </>
+                      )}
+                    </div>
+                    {tutorialPage(id) && (
+                      <GuideTutorialVideo page={tutorialPage(id)!} label={title(id)} />
+                    )}
+                    {id === 'finish' && (
+                      <div className="ol-guide-summary">
+                        {steps
+                          .filter(
+                            (item) =>
+                              !['welcome', 'mode', 'finish'].includes(item) &&
+                              !isTutorialStep(item),
+                          )
+                          .map((item) => (
+                            <div key={item}>
+                              <span>{title(item)}</span>
+                              <span
+                                className={
+                                  progress.answers[item] === 'done' ? 'ol-guide-success' : ''
+                                }
+                              >
+                                {t(
+                                  `desktopGuide.${progress.answers[item] === 'done' ? 'allSet' : 'deferred'}`,
+                                )}
+                              </span>
                             </div>
-                            {deferred.length > 0 && (
-                              <p className="ol-guide-hint">{t('desktopGuide.finishPending')}</p>
-                            )}
-                          </>
-                        )}
-                        {(error || preferencesError) && (
-                          <div className="ol-guide-error" role="alert">
-                            {error || t('desktopGuide.saveError')}
-                            <button
-                              type="button"
-                              className="ol-guide-text-button"
-                              onClick={() => void run(refreshPreferences)}
-                              disabled={busy}
-                            >
-                              {t('common.retry')}
-                            </button>
-                          </div>
-                        )}
-                        {storageError && (
-                          <p className="ol-guide-hint" role="status">
-                            {t('desktopGuide.storageError')}
-                          </p>
-                        )}
-                      </>
+                          ))}
+                      </div>
                     )}
                   </section>
                 );
@@ -307,49 +337,50 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
           </div>
           <div className="ol-guide-interaction">
             <div className="ol-guide-actions">
-              {step !== 'welcome' && step !== 'finish' && (
-                <button
-                  type="button"
-                  className="ol-guide-text-button"
-                  disabled={busy}
-                  onClick={() => void run(() => advance('later'))}
+              <div className="ol-guide-actions-start">
+                {index > 0 && (
+                  <Button
+                    variant="text"
+                    size="sm"
+                    trailingIcon={null}
+                    className="ol-guide-text-button"
+                    disabled={busy}
+                    onClick={() => void back()}
+                  >
+                    <ChevronLeft size={14} />
+                    {t('desktopGuide.back')}
+                  </Button>
+                )}
+                {split && (
+                  <GuideProgressDots
+                    steps={[...steps.filter(isTutorialStep), 'finish']}
+                    current={step}
+                  />
+                )}
+                {isPermission && !preview && !granted(permission) && (
+                  <Button
+                    variant="text"
+                    size="sm"
+                    trailingIcon={null}
+                    className="ol-guide-text-button"
+                    disabled={busy}
+                    onClick={() => void run(refreshPermissions)}
+                  >
+                    {t('desktopGuide.recheck')}
+                  </Button>
+                )}
+              </div>
+              <div className="ol-guide-actions-end">
+                <Button
+                  variant="primary"
+                  trailingIcon={<ArrowRight size={16} aria-hidden="true" />}
+                  className="ol-guide-primary"
+                  disabled={primaryDisabled}
+                  onClick={() => void primaryAction()}
                 >
-                  {t('desktopGuide.later')}
-                </button>
-              )}
-              {isPermission && !preview && !granted(permission) && (
-                <button
-                  type="button"
-                  className="ol-guide-text-button"
-                  disabled={busy}
-                  onClick={() => void run(refreshPermissions)}
-                >
-                  {t('desktopGuide.recheck')}
-                </button>
-              )}
-              <button
-                type="button"
-                className="ol-guide-primary"
-                disabled={primaryDisabled}
-                onClick={() => void primaryAction()}
-              >
-                {primaryLabel}
-                <ArrowRight size={16} />
-              </button>
-            </div>
-            <div className="ol-guide-step-footer">
-              {index > 0 && (
-                <button
-                  type="button"
-                  className="ol-guide-text-button"
-                  disabled={busy}
-                  onClick={() => void back()}
-                >
-                  <ChevronLeft size={14} />
-                  {t('desktopGuide.back')}
-                </button>
-              )}
-              <span>{t('desktopGuide.step', { current: index + 1, total: steps.length })}</span>
+                  {primaryLabel}
+                </Button>
+              </div>
             </div>
           </div>
         </main>
@@ -362,7 +393,21 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
           }}
         />
         <footer className="ol-guide-footer">
-          <span>{preview ? t('desktopGuide.preview') : ''}</span>
+          <div className="ol-guide-footer-start">
+            {!split && step !== 'welcome' && (
+              <Button
+                variant="text"
+                size="sm"
+                trailingIcon={null}
+                className="ol-guide-text-button"
+                disabled={busy}
+                onClick={() => void run(() => advance('later'))}
+              >
+                {t('desktopGuide.later')}
+              </Button>
+            )}
+            {preview && <span>{t('desktopGuide.preview')}</span>}
+          </div>
           <div className="ol-guide-language">
             <span aria-hidden="true">Language:</span>
             <InterfaceLanguagePicker

@@ -12,6 +12,7 @@ pub enum BackendErrorCode {
     Unsupported,
     Provider,
     Persistence,
+    VaultLocked,
     Platform,
     OutcomeUnknown,
     Internal,

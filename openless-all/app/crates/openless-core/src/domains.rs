@@ -2,7 +2,7 @@
 //! transport implementations.
 //!
 //! The traits in this module are deliberately grouped by use-case instead of
-//! mirroring Tauri command names.  Linux/egui code only depends on these DTOs
+//! mirroring Tauri command names.  Linux host code only depends on these DTOs
 //! and traits; Tauri remains a compatibility adapter for the legacy IPC names.
 
 use std::path::PathBuf;
@@ -50,6 +50,9 @@ pub struct ProviderRequest {
     pub kind: ProviderKind,
     #[serde(default)]
     pub thinking_enabled: bool,
+    /// ASR/LLM channel ID, or a registered Omni provider ID. None selects the
+    /// active provider. Explicit Omni scope lets settings validate an inactive
+    /// provider without switching the user's dictation pipeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_id: Option<String>,
 }
@@ -937,7 +940,12 @@ pub struct QaMessage {
 /// Status reported by a real provider/tool execution, never inferred from answer text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum QaActivityKind { Thinking, SearchingWeb, ReadingWeb, UsingTool }
+pub enum QaActivityKind {
+    Thinking,
+    SearchingWeb,
+    ReadingWeb,
+    UsingTool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1053,6 +1061,11 @@ pub trait QaProgressSink: Send + Sync {
 /// implementations only capture host context, operate recording resources and
 /// execute the provider request described by [`QaTurnRequest`].
 pub trait QaRuntimeAdapter: Send + Sync {
+    /// Whether this adapter supports questions in addition to selection editing.
+    fn questions_available(&self) -> bool {
+        true
+    }
+
     fn prepare_text(
         &self,
         session_id: SessionId,
@@ -1120,6 +1133,11 @@ pub trait QaRuntimeAdapter: Send + Sync {
 }
 
 pub trait QaApi: Send + Sync {
+    /// Reject an explicitly requested question before a host changes state.
+    fn ensure_questions_available(&self) -> Result<(), BackendError> {
+        Ok(())
+    }
+
     fn ask_history_sink(&self) -> Option<Arc<crate::ask::AskHistorySink>> {
         None
     }

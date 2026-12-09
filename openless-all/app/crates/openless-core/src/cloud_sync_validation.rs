@@ -96,7 +96,6 @@ fn validate_preferences(preferences: &SyncPreferences) -> Result<(), &'static st
         }
     }
     if let Some(language) = &preferences.translation_target_language {
-        // An empty target uses the app's output-language default.
         text(language, 64, false)?;
     }
     if preferences
@@ -155,7 +154,6 @@ fn validate_icon(encoded: &str) -> Result<(), &'static str> {
         return Err(INVALID);
     }
 
-    // Inspect the bounded PNG container without decoding image pixels on the API worker.
     let mut offset = 8usize;
     let mut has_header = false;
     let mut has_image = false;

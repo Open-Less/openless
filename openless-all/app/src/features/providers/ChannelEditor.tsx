@@ -1,4 +1,5 @@
 import { TextField } from '../../ui/controls/TextField';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import {
   useContext,
   useEffect,
@@ -26,6 +27,7 @@ import { useOverlayMotion } from '../../lib/motion';
 import { notify } from '../../lib/notifications';
 import { channelEditorMessages } from '../../i18n/channelEditorMessages';
 import { Button as Btn } from '../../ui/controls/Button';
+import { BackButton } from '../../ui/controls/BackButton';
 import { inputStyle } from '../../ui/controls/settingsFieldStyles';
 import { ChannelEditorHostContext } from '../settings/shell/ChannelEditorHostContext';
 import { ProviderFormContext, useProviderForm } from './ProviderForm';
@@ -38,10 +40,7 @@ import {
   type PresetOption,
 } from './channelCatalog';
 
-/**
- * Add and edit share the same credential form inside a bounded modal or its setup host.
- * Creating a channel first obtains the ID the credentials belong to; on close only blank drafts that never saw user action are recycled.
- */
+/** Shared credential add/edit form for a provider channel. */
 export function ChannelEditor({
   kind,
   channel,
@@ -59,16 +58,13 @@ export function ChannelEditor({
   /** Draft card in the create flow: title says "add channel"; recyclable while untouched. */
   isDraft: boolean;
   mobile: boolean;
-  /** Keeps the editor mounted until its exit finishes. */
   closing?: boolean;
   onClose: () => void;
   onChanged: () => void | Promise<void>;
-  /** The user made a meaningful change to the draft; must fire synchronously before async writes. */
   onUserMutation: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const messages = channelEditorMessages(i18n.resolvedLanguage ?? i18n.language);
-  // Closing, saving and switching all drain the same registered fields.
   const form = useProviderForm();
   const onChangedRef = useRef(onChanged);
   onChangedRef.current = onChanged;
@@ -80,7 +76,6 @@ export function ChannelEditor({
     }
   };
   const savedName = useRef(channel.name.trim());
-  // The host keys the editor by channel ID. List refreshes must not replace an active draft.
   const [nameDraft] = useState(
     () =>
       new CredentialDraft(
@@ -170,7 +165,6 @@ export function ChannelEditor({
     if (event.target instanceof Element && event.target.closest('[role="dialog"]') !== dialog)
       return;
     if (event.key === 'Escape') {
-      // SelectLite handles its open menu first. Never close both layers at once.
       if (dialog.querySelector('[role="combobox"][aria-expanded="true"]')) return;
       event.preventDefault();
       event.stopPropagation();
@@ -207,7 +201,6 @@ export function ChannelEditor({
     try {
       const saved = await form.finish(async () => {
         if (lifetime.current !== owner) return false;
-        // Explicitly saving a new channel keeps it even if all its fields are blank.
         onUserMutation();
         await refreshChannel();
       });
@@ -224,9 +217,6 @@ export function ChannelEditor({
     }
   };
 
-  // After switching providers, write the preset's default endpoint / model into EMPTY slots (never overwrite
-  // user-entered custom values). Channels are isolated per card, so this reads/writes by card id; Codex OAuth /
-  // local engines / custom OpenAI-compatible (empty baseUrl/model) naturally skip. Failures are logged only.
   const fillProviderDefaults = async (next: string, isCurrent: () => boolean) => {
     try {
       const preset = presets.find((item) => item.id === next);
@@ -283,7 +273,6 @@ export function ChannelEditor({
         if (!isCurrent()) return false;
         await fillProviderDefaults(next, isCurrent);
         if (!isCurrent()) return false;
-        // The provider is durable now. A later rename or list refresh cannot undo it.
         setProviderType(next);
         const currentName = nameDraft.snapshot().value;
         const defaultName = defaultChannelNameForProvider(next, currentName);
@@ -326,7 +315,6 @@ export function ChannelEditor({
         icon: 'trash',
         errorMessage: messages.deleteFailed,
         onConfirm: async () => {
-          // Window-level feedback must survive the editor closing after a successful delete.
           const id = `channel-delete:${kind}:${channel.id}`;
           try {
             const finished = await form.finish(async () => {
@@ -371,34 +359,32 @@ export function ChannelEditor({
       >
         <header className="ol-channel-dialog-header">
           {embedded ? (
-            <button
-              type="button"
+            <BackButton
               className="ol-settings-back"
               onClick={requestClose}
-              aria-label={t('settings.channels.backToList')}
-              title={t('settings.channels.backToList')}
-            >
-              <Icon name="chevLeft" size={19} />
-            </button>
+              label={t('settings.channels.backToList')}
+            />
           ) : null}
           <div className="ol-channel-dialog-heading">
             <div className="ol-channel-dialog-title">
               <h2 id={headingId}>
-                {t(isDraft ? 'settings.channels.createTitle' : 'settings.channels.editTitle')}
+                <HeadingText>{t(isDraft ? 'settings.channels.createTitle' : 'settings.channels.editTitle')}</HeadingText>
               </h2>
               <span>{t(`settings.channels.${kind}Title`)}</span>
             </div>
             <p>{t('settings.channels.autoSaveHint')}</p>
           </div>
           {!embedded && (
-            <button
-              type="button"
+            <Btn
+              variant="ghost"
+              size="sm"
+              iconOnly
               className="ol-dialog-icon-close"
               onClick={requestClose}
               aria-label={t('common.close')}
             >
               <Icon name="close" size={18} />
-            </button>
+            </Btn>
           )}
         </header>
 
@@ -462,15 +448,17 @@ export function ChannelEditor({
         </div>
 
         <footer className="ol-channel-dialog-footer">
-          <button
-            type="button"
+          <Btn
+            variant="secondary"
+            size="sm"
+            tone="danger"
             className="ol-channel-delete-button"
-            aria-disabled={deleting || form.leaving}
+            disabled={deleting || form.leaving}
             onClick={() => void remove()}
           >
             <Icon name="trash" size={15} />
             {t('settings.channels.delete')}
-          </button>
+          </Btn>
           <div className="ol-channel-dialog-footer-end">
             <span className="ol-channel-autosave-hint">{t('modal.autoSaveHint')}</span>
             <Btn

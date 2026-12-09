@@ -17,8 +17,6 @@ $SpeechCategoryGuid = "{B5A73CD1-8355-426B-A161-259808F26B14}"
 $ImmersiveCategoryGuid = "{13A016DF-560B-46CD-947A-4C3AF1E0E35D}"
 $SystrayCategoryGuid = "{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}"
 
-# Keep this script aligned with the backend status check and the TSF IPC path
-# used by OpenLessImeMessageWindow (WM_COPYDATA).
 $ExpectedBackendKeys = @(
   "Software\Classes\CLSID\{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}\InprocServer32",
   "Software\WOW6432Node\Classes\CLSID\{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}\InprocServer32",
@@ -217,7 +215,6 @@ if ($InstallerKind -eq "nsis") {
       } else {
         $logDirectories = @(
           $logDirectory,
-          $env:RUNNER_TEMP,
           $env:TEMP,
           $env:TMP,
           (Split-Path -Parent $InstallerPath)

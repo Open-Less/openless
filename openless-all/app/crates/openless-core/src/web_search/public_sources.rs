@@ -21,7 +21,6 @@ enum Source {
     DeepSeek,
 }
 
-// Share rate-limit cooldowns across local conversations.
 static FREE_SERP_PAUSE: Mutex<Option<Instant>> = Mutex::new(None);
 static KEENABLE_PAUSE: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -136,7 +135,6 @@ pub(super) async fn query(
         SearchProvider::Hybrid => &[Source::FreeSerp, Source::Keenable, Source::DeepSeek],
         _ => &[Source::FreeSerp, Source::Keenable],
     };
-    // Requests originate on the device and respect its proxy policy, without an app relay.
     let client = crate::net::anonymous_no_redirect_http();
     let mut replies = Vec::new();
     let mut requests = Vec::new();
@@ -176,7 +174,6 @@ fn merge(replies: Vec<Result<Vec<SearchResult>, String>>) -> Result<Vec<SearchRe
         .collect();
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut results: Vec<SearchResult> = Vec::new();
-    // Interleave by rank so one provider cannot occupy the whole result budget.
     loop {
         let mut advanced = false;
         for items in &mut remaining {
@@ -436,7 +433,6 @@ mod tests {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut bytes = [0; 8192];
             assert!(socket.read(&mut bytes).await.unwrap() > 0);
-            // The client must close its pending response when the source times out.
             assert_eq!(socket.read(&mut bytes).await.unwrap(), 0);
         });
         let client = reqwest::Client::new();

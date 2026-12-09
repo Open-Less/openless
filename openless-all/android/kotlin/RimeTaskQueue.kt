@@ -14,7 +14,6 @@ internal object RimeTaskQueue {
         }
     }
 
-    /** Maintenance callers are off the main thread; nested calls on this queue run directly. */
     fun <T> run(task: () -> T): T {
         if (Thread.currentThread() === workerThread) return task()
         return try {

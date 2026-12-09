@@ -189,7 +189,6 @@ export function AttachmentDeck({
     const outer = frame.current;
     const inner = content.current;
     if (!outer || !inner) return;
-    // Measure only the intrinsic content, never the frame whose height is animating.
     const measure = () => {
       outer.style.height = `${inner.offsetHeight}px`;
     };

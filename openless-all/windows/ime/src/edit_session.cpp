@@ -171,8 +171,6 @@ HRESULT OpenLessEditSession::InsertText(TfEditCookie edit_cookie) {
     return hr;
   }
 
-  // Commit in a single call. Some Chromium-backed text stores surface a
-  // full-text QUERYONLY preflight as an edit and then duplicate the real commit.
   ITfRange *committed_range = nullptr;
   hr = insert_at_selection->InsertTextAtSelection(
       edit_cookie, 0, text_.c_str(), static_cast<LONG>(text_.size()), &committed_range);
@@ -207,8 +205,6 @@ HRESULT OpenLessEditSession::GetSelectionRange(TfEditCookie edit_cookie, ITfRang
     return hr;
   }
 
-  // Ask the host text store for the insertion range without changing its contents. This is more
-  // reliable than using the raw selection for controls that normalize or virtualize selections.
   hr = insert_at_selection->InsertTextAtSelection(edit_cookie, TF_IAS_QUERYONLY, nullptr, 0, range);
   insert_at_selection->Release();
   if (SUCCEEDED(hr) && *range == nullptr) {
@@ -221,9 +217,6 @@ HRESULT OpenLessEditSession::UpdateComposition(TfEditCookie edit_cookie) {
   if (!composition_) {
     return E_UNEXPECTED;
   }
-  // Once TSF has ended our composition, the raw text it left behind is
-  // already in the document. Starting a new one would stack a second
-  // transcript after it, so refuse and let the caller stop streaming.
   if (composition_->terminated) {
     return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
   }
@@ -316,9 +309,6 @@ HRESULT OpenLessEditSession::CancelComposition(TfEditCookie edit_cookie) {
     range = composition_->terminated_range;
     range->AddRef();
   } else {
-    // TSF already ended the composition but did not leave a usable range. There is no safe
-    // document edit to reconcile; release the stale native ownership so a later cleanup attempt
-    // can observe a fresh state instead of retrying this permanently latched one.
     composition_->Reset();
     return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
   }
@@ -328,7 +318,6 @@ HRESULT OpenLessEditSession::CancelComposition(TfEditCookie edit_cookie) {
   if (!active) {
     if (!composition_->terminated_text_captured) {
       range->Release();
-      // The range contents are unknown, so preserve them rather than restoring over them.
       composition_->Reset();
       return S_OK;
     }
@@ -339,8 +328,6 @@ HRESULT OpenLessEditSession::CancelComposition(TfEditCookie edit_cookie) {
       return hr;
     }
     if (current_text != composition_->terminated_text) {
-      // The user edited the range after TSF terminated the composition. Preserve their edit
-      // instead of restoring the original selection over it.
       range->Release();
       composition_->Reset();
       return S_OK;
@@ -350,7 +337,6 @@ HRESULT OpenLessEditSession::CancelComposition(TfEditCookie edit_cookie) {
   hr = range->SetText(edit_cookie, 0, composition_->original_text.c_str(),
                       static_cast<LONG>(composition_->original_text.size()));
   if (SUCCEEDED(hr)) {
-    // Appearance failures must not prevent native composition cleanup.
     (void)ClearOpenLessInputDisplayAttribute(edit_cookie, context_, range);
   }
   bool composition_ended = !active;
@@ -367,8 +353,6 @@ HRESULT OpenLessEditSession::CancelComposition(TfEditCookie edit_cookie) {
     selection_hr = context_->SetSelection(edit_cookie, 1, &selection);
   }
   range->Release();
-  // EndComposition has already released the native composition even when parking the caret fails.
-  // Do not retain its pointer as live ownership and make later cleanup retry a dead composition.
   if (composition_ended && SUCCEEDED(hr)) {
     composition_->Reset();
   }
@@ -382,9 +366,6 @@ HRESULT OpenLessEditSession::FinishComposition(TfEditCookie edit_cookie) {
   if (composition_->composition == nullptr) {
     if (composition_->terminated && composition_->terminated_range != nullptr) {
       if (!composition_->terminated_text_captured) {
-        // The final text cannot safely replace a range whose ownership snapshot could not be read.
-        // Keep the retained range for an explicit Cancel cleanup and report a composition conflict;
-        // returning success here would make the caller believe the final text was committed.
         return kStatusCompositionConflict;
       }
       std::wstring current_text;
@@ -393,8 +374,6 @@ HRESULT OpenLessEditSession::FinishComposition(TfEditCookie edit_cookie) {
         return hr;
       }
       if (current_text != composition_->terminated_text) {
-        // TSF ended the composition and the user changed the retained range. Preserve their edit;
-        // the final transcript was not committed, so report a conflict instead of false success.
         return kStatusCompositionConflict;
       }
       hr = composition_->terminated_range->SetText(edit_cookie, 0, text_.c_str(),
@@ -416,12 +395,9 @@ HRESULT OpenLessEditSession::FinishComposition(TfEditCookie edit_cookie) {
       }
       return hr;
     }
-    // Terminated without a usable range: inserting the final text would either
-    // duplicate the raw partial or target the wrong document.
     if (composition_->started || composition_->terminated) {
       return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
     }
-    // Nothing was ever composed for this dictation: a plain commit.
     return InsertText(edit_cookie);
   }
 
@@ -436,7 +412,6 @@ HRESULT OpenLessEditSession::FinishComposition(TfEditCookie edit_cookie) {
     hr = composition_->composition->EndComposition(edit_cookie);
   }
   if (SUCCEEDED(hr)) {
-    // Park the caret after the committed text.
     if (SUCCEEDED(range->Collapse(edit_cookie, TF_ANCHOR_END))) {
       TF_SELECTION selection = {};
       selection.range = range;

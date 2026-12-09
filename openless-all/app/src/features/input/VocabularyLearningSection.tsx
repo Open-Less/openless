@@ -5,9 +5,10 @@ import { getRuntimeOS } from '../../runtime/environment';
 import type { UserPreferences } from '../../api/contracts';
 import { useHotkeySettings } from '../../data/preferences';
 import { Card } from '../../ui/layout/Card';
-import { btnGhostStyle } from '../../ui/controls/settingsFieldStyles';
+import { SettingsRowsSkeleton } from '../../ui/feedback/LoadingSkeleton';
 import { ExperimentalSectionTitle } from '../../ui/layout/ExperimentalSectionTitle';
 import { SettingRow, Toggle } from '../../ui/controls/SettingRow';
+import { Button } from '../../ui/controls/Button';
 
 const defaults: UserPreferences['vocabularyLearningSettings'] = {
   observationSeconds: 60,
@@ -41,7 +42,13 @@ export function VocabularyLearningSection() {
       setBusy(false);
     }
   };
-  if (!prefs) return <Card>{t('common.loading')}</Card>;
+  if (!prefs) {
+    return (
+      <Card>
+        <SettingsRowsSkeleton rows={3} label={t('common.loading')} />
+      </Card>
+    );
+  }
   const settings = prefs.vocabularyLearningSettings ?? defaults;
   return (
     <Card>
@@ -118,16 +125,17 @@ export function VocabularyLearningSection() {
           />
         </SettingRow>
       ))}
-      <button
-        type="button"
-        style={btnGhostStyle}
+      <Button
+        variant="secondary"
+        size="sm"
+        tone="danger"
         disabled={busy}
         onClick={() =>
           void save((current) => ({ ...current, vocabularyLearningSettings: { ...defaults } }))
         }
       >
         {t('settings.vocabularyLearning.reset')}
-      </button>
+      </Button>
       {error && <p role="alert">{t('settings.vocabularyLearning.saveError')}</p>}
     </Card>
   );

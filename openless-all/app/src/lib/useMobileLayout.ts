@@ -34,12 +34,10 @@ export function useMobileLayout(breakpoint = 720): boolean {
   return mobile;
 }
 
-/** Legacy row consumers remain responsive, but retired layout preferences are ignored. */
 export function useReadableLayout(): boolean {
   return false;
 }
 
-/** Narrow screens stack controls automatically. */
 export function useLayoutStack(breakpoint = 720): boolean {
   return useMobileLayout(breakpoint);
 }

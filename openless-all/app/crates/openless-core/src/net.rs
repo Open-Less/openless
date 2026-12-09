@@ -1,23 +1,4 @@
-//! Shared HTTP clients + retrying request sender.
-//!
-//! Background: each network command used to create its own `reqwest::Client::new()`,
-//! with no connection-pool reuse — a successful TLS connection was discarded after
-//! one use and the next command paid a fresh handshake. On networks with unstable
-//! handshakes (proxy routing etc.) the first handshake was often reset, forcing
-//! repeated user retries.
-//!
-//! Two things live here:
-//! - `http()`: process-wide shared client. Connections from a successful handshake
-//!   enter the pool and later commands reuse them without paying the handshake again.
-//! - `send_with_retry`: exponential-backoff retry for **connection-layer failures**
-//!   only (`is_connect()` — handshake reset / connection refused etc.). These happen
-//!   before the request reaches the server and are usually transient, so retrying is
-//!   both idempotent-safe and useful. **Timeouts and other request-layer errors are
-//!   not retried**: a timeout may occur after the server already received the request
-//!   (retrying POST / DELETE would repeat it); `is_request()` errors are mostly
-//!   deterministic (e.g. a misconfigured endpoint) and retrying only adds seconds of
-//!   delay. HTTP 4xx/5xx are likewise not retried — the server answered; the status
-//!   code is the caller's to judge.
+//! Shared connection-pooled HTTP clients and connection-layer retry helper.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -27,37 +8,26 @@ use std::time::Duration;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 
-/// Client type returned by the shared factories across adapter crate boundaries.
 pub use reqwest::Client as HttpClient;
 
-/// Whether the user allows the app to use the system proxy (issue #869). Default
-/// true = follow the system proxy, matching historical behavior; when off, all
-/// reqwest clients are built with `.no_proxy()` for direct connections.
-/// Initialized from persisted settings at startup by the coordinator and kept in
-/// sync on `set_settings` changes.
+/// Global toggle controlling whether shared HTTP clients follow the system proxy.
 static USE_SYSTEM_PROXY: AtomicBool = AtomicBool::new(true);
 
-/// Build cache for the shared / provider clients. key = `(discriminator, no_proxy
-/// decision)`. Cleared entirely when the proxy toggle changes so "saved = effective".
+/// Shared reqwest::Client cache keyed by (discriminator, no_proxy).
 static CACHE: Lazy<Mutex<HashMap<(u64, bool), reqwest::Client>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
-/// Whether the system proxy is in use (false = all requests go direct).
 pub fn use_system_proxy() -> bool {
     USE_SYSTEM_PROXY.load(Ordering::Relaxed)
 }
 
-/// Updates the system-proxy toggle and clears the client cache so later requests
-/// rebuild their connection pools under the new policy immediately. Called at startup
-/// initialization and from `set_settings` on value changes.
+/// Updates the system-proxy toggle and invalidates cached HTTP clients.
 pub fn set_use_system_proxy(enabled: bool) {
     USE_SYSTEM_PROXY.store(enabled, Ordering::Relaxed);
     CACHE.lock().clear();
 }
 
-/// Whether a base_url should bypass the system proxy: loopback always bypasses
-/// (proxying localhost is pointless and can self-loop); with the global system-proxy
-/// toggle off, everything bypasses (issue #869).
+/// Returns true if requests to base_url should bypass the system proxy.
 pub fn should_bypass_proxy(base_url: &str, use_system_proxy: bool) -> bool {
     !use_system_proxy || is_loopback_url(base_url)
 }
@@ -69,7 +39,6 @@ fn is_loopback_url(base_url: &str) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
-    // The url crate returns IPv6 hosts bracketed ("[::1]"); strip before parsing.
     let host = host.trim_start_matches('[').trim_end_matches(']');
     if host.eq_ignore_ascii_case("localhost") {
         return true;
@@ -77,15 +46,10 @@ fn is_loopback_url(base_url: &str) -> bool {
     host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Base builder for shared clients: bounded handshake + connection pool + UA;
-/// disables the system proxy on demand.
+/// Base reqwest::ClientBuilder with connect timeout, pooling, and proxy policy.
 fn base_client_builder(no_proxy: bool) -> reqwest::ClientBuilder {
     let mut builder = reqwest::Client::builder()
-        // Separate handshake timeout: stuck handshakes should fail fast so
-        // send_with_retry can retry immediately.
         .connect_timeout(Duration::from_secs(8))
-        // Connection pool: a successfully handshaked connection stays 90s for later
-        // commands to reuse.
         .pool_idle_timeout(Duration::from_secs(90))
         .pool_max_idle_per_host(8)
         .tcp_keepalive(Duration::from_secs(30))
@@ -96,9 +60,7 @@ fn base_client_builder(no_proxy: bool) -> reqwest::ClientBuilder {
     builder
 }
 
-/// Process-wide shared HTTP client. Connection-pooled — connections from a successful
-/// handshake are reused by later requests; a proxy-toggle change clears CACHE and the
-/// client rebuilds under the new policy automatically.
+/// Returns the process-wide shared HTTP client.
 pub fn http() -> reqwest::Client {
     let no_proxy = !use_system_proxy();
     cached_client((0, no_proxy), || {
@@ -108,16 +70,12 @@ pub fn http() -> reqwest::Client {
     })
 }
 
-/// HTTP client for requests carrying OAuth device credentials or bearer tokens.
-/// Redirects are disabled so secrets are never replayed to a different origin.
+/// No-redirect HTTP client for credential-bearing requests.
 pub fn credential_http() -> reqwest::Client {
     credential_http_for_url("")
 }
 
-/// No-redirect client selected for the current request, not backend startup.
-/// A loopback OAuth endpoint must remain direct even when other endpoints in
-/// the same service are public. This client caches no credentials; bearer
-/// tokens and device codes belong only to the individual request builder.
+/// No-redirect HTTP client respecting per-URL loopback proxy bypass.
 pub fn credential_http_for_url(base_url: &str) -> reqwest::Client {
     let no_proxy = should_bypass_proxy(base_url, use_system_proxy());
     cached_client((1, no_proxy), || {
@@ -139,9 +97,7 @@ pub fn anonymous_no_redirect_http() -> reqwest::Client {
     })
 }
 
-/// Shared client for public model metadata and ranged downloads. Model hosts
-/// legitimately redirect objects to a CDN, but the redirect chain stays
-/// bounded and follows the same live proxy policy as every other Core client.
+/// Shared HTTP client for model metadata and ranged downloads.
 pub fn model_http() -> reqwest::Client {
     let no_proxy = !use_system_proxy();
     cached_client((3, no_proxy), || {
@@ -153,16 +109,7 @@ pub fn model_http() -> reqwest::Client {
     })
 }
 
-/// Caches and reuses `reqwest::Client` by `(timeout_secs, no_proxy)`.
-///
-/// LLM / ASR providers used to build a fresh `reqwest::Client` per request; a new
-/// client's pool is empty, so every utterance paid a fresh TLS handshake
-/// (~100-300ms). Built clients are now cached by their config: later providers with
-/// the same config `clone()` the same pool (`reqwest::Client` is an `Arc` inside —
-/// clone shares pool and config), so the handshake is paid once.
-///
-/// `build` runs only on the first miss and must produce a client consistent with the
-/// `key` semantics.
+/// Returns a cached reqwest::Client for (timeout_secs, no_proxy), building on miss.
 pub fn cached_client<F>(key: (u64, bool), build: F) -> reqwest::Client
 where
     F: FnOnce() -> reqwest::Client,
@@ -199,20 +146,9 @@ pub fn request_error_kind(error: &reqwest::Error) -> &'static str {
     }
 }
 
-/// Max attempts per request. Individual failures are fast (handshake reset ~0.5s), so
-/// even 10 attempts stay within a controllable total.
 const MAX_ATTEMPTS: u32 = 10;
 
-/// Sends a request with exponential-backoff retries for connection-layer failures
-/// only (`is_connect()`: handshake reset / connection refused etc.).
-///
-/// `make` rebuilds the `RequestBuilder` on each attempt (`send()` consumes it). Only
-/// `is_connect()` is retried — the connection was never established, the request
-/// never reached the server, and such failures are usually transient, so retrying is
-/// idempotent-safe and worthwhile. Timeouts (the server may already be processing)
-/// and other `is_request()` errors (mostly deterministic, e.g. a misconfigured
-/// endpoint) are not retried. Any HTTP response (including 4xx/5xx) is returned
-/// as-is; the caller judges the status code.
+/// Retries connection-layer (is_connect) failures with exponential backoff.
 pub async fn send_with_retry<F>(make: F) -> reqwest::Result<reqwest::Response>
 where
     F: Fn() -> reqwest::RequestBuilder,
@@ -227,7 +163,6 @@ where
                 if !retryable || attempt >= MAX_ATTEMPTS {
                     return Err(err);
                 }
-                // Backoff: 150 / 300 / 600 / 900 / 900 … ms.
                 let backoff = (150u64 * 2u64.pow((attempt - 1).min(3))).min(900);
                 let failure = request_error_kind(&err);
                 log::warn!(
@@ -249,7 +184,6 @@ mod tests {
     #[test]
     fn proxy_bypass_decision_is_pure() {
         use super::should_bypass_proxy;
-        // Loopback addresses bypass regardless of the system-proxy toggle.
         for url in [
             "http://localhost:9000/v1",
             "http://127.0.0.1:8080",
@@ -264,11 +198,8 @@ mod tests {
                 "{url} should bypass when system proxy is off"
             );
         }
-        // Public hosts: follow the proxy when the system proxy is on, direct when off.
         assert!(!should_bypass_proxy("https://api.example.com/v1", true));
         assert!(should_bypass_proxy("https://api.example.com/v1", false));
-        // Unparseable URLs: no bypass when the toggle is on, always bypass when the
-        // global toggle is off.
         assert!(!should_bypass_proxy("not a url", true));
         assert!(should_bypass_proxy("not a url", false));
     }
@@ -283,8 +214,6 @@ mod tests {
         assert!(!CACHE.lock().is_empty());
         set_use_system_proxy(false);
         assert!(!use_system_proxy());
-        // The next http() rebuilds under the "direct" decision (the key's bool is
-        // no_proxy).
         let _ = http();
         let _ = model_http();
         assert!(CACHE.lock().contains_key(&(0, true)));

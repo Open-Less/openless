@@ -1,6 +1,4 @@
-//! [DEBUG-ISSUE-1266] Observations only; retain until the original symptom is verified.
-//! Producers never serialize, use the ordinary logger, write files or wait for capacity.
-//! `try_send` is bounded, not a promise of lock freedom or zero observer overhead.
+//! [DEBUG-ISSUE-1266] Bounded diagnostic probe ring for issue #1266.
 #![allow(dead_code)]
 
 use serde::Serialize;
@@ -17,12 +15,12 @@ pub(crate) const fn enabled() -> bool {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) enum Probe {
-    P1, // H1/H5: real host gate ownership
-    P2, // H1/H5/H1227-1: host and capsule dispatch to the same native queue
-    P3, // H2: dictation bridge consumption/handler
-    P4, // H3: IME blocking admission/worker/ack/terminal
-    P5, // H4: recorder shutdown
-    P6, // H1/H2/H3/H4/H5: real lifecycle, not heartbeat
+    P1,
+    P2,
+    P3,
+    P4,
+    P5,
+    P6,
 }
 
 impl Probe {
@@ -65,7 +63,6 @@ pub(crate) enum Kind {
     HostDispatch, CapsuleDispatch, MirrorDispatch, LayoutDispatch,
 }
 
-/// Numeric facts are bounded internal status/counts, never resource identities.
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub(crate) struct Facts {
     pub kind: Kind,
@@ -98,7 +95,6 @@ impl Operation {
         self.record(event, Outcome::Observed, Facts::default());
     }
 
-    /// Drop means only scope-left (including unwind/cancellation), never success.
     pub(crate) fn scope(self) -> Scope { Scope(self) }
 }
 
@@ -107,7 +103,6 @@ impl Drop for Scope {
     fn drop(&mut self) { self.0.mark(Event::ScopeLeft); }
 }
 
-// Both host adapters observe the same native main-thread queue boundary.
 #[cfg(all(target_os = "windows", feature = "issue-1266-diagnostics"))]
 pub(crate) use main_dispatch::MainDispatch;
 
@@ -123,7 +118,6 @@ mod main_dispatch {
         static EXECUTING: Cell<Option<Operation>> = const { Cell::new(None) };
     }
 
-    // Generated here, not derived from OS TIDs, names, pointers or user identities.
     pub(super) fn thread_label() -> u64 { THREAD_LABEL.with(|label| *label) }
 
     #[derive(Clone, Copy)]
@@ -214,8 +208,6 @@ pub(crate) fn build_id() -> &'static str {
     else { "unbound" }
 }
 
-/// Old voice-1003 identities do not cover any of this session's six probes.
-/// Only closed statuses are counted; arbitrary legacy JSON is never forwarded.
 fn legacy_is_mapped(event: &str, outcome: &str) -> bool {
     matches!((event, outcome), ("cancel", "entered") | ("cancel", "returned"))
 }
@@ -249,8 +241,6 @@ pub(crate) struct Health {
     flushed: u64,
 }
 
-/// Independent counters, not a record through the possibly failed channel.
-/// A snapshot is not transactional; flush is an OS write, not durable fsync.
 pub(crate) fn health() -> Health {
     #[allow(unused_mut)]
     let mut health = Health { enabled: enabled(), build_id: build_id(), ..Health::default() };
@@ -272,7 +262,6 @@ mod sink {
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     pub(super) static NEXT_OPERATION: AtomicU64 = AtomicU64::new(1);
-    // One source sequence per probe, not a global clock or cross-probe causality.
     static SEQUENCES: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
     pub(super) static SINK: OnceLock<Sink> = OnceLock::new();
 
@@ -350,7 +339,6 @@ mod sink {
     }
 
     pub(super) fn record(operation: Operation, event: Event, outcome: Outcome, facts: Facts) {
-        // No lazy spawn, channel allocation or file initialization in a probe.
         #[cfg(test)]
         if TEST_SINK.with(|slot| {
             if let Some(sink) = slot.borrow().as_ref() {
@@ -429,7 +417,6 @@ mod sink {
             let started = Instant::now();
             let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
             if std::thread::Builder::new().name("issue-1266-writer".into()).spawn(move || {
-                // Only the writer touches the session-owned append-only file.
                 match std::fs::OpenOptions::new().create(true).append(true)
                     .open(std::env::temp_dir().join(LOG_NAME)) {
                     Ok(file) => drain(file, receiver, now.as_nanos(), now.as_millis(), &writer_health),

@@ -1,20 +1,4 @@
-//! Local persistence: history JSON, user preferences JSON, vocab JSON, and
-//! platform-backed credentials vault.
-//!
-//! Storage roots:
-//! - macOS:   `~/Library/Application Support/OpenLess`
-//! - Windows: `%APPDATA%\OpenLess`
-//! - Android: `{Context.getFilesDir()}/OpenLess` (never `/data/local/tmp`)
-//!
-//! Credential storage policy: provider credentials are stored in the OS
-//! credential vault (macOS Keychain, Windows Credential Manager).
-//! A legacy plaintext JSON file is read once as a migration source and removed
-//! after a successful vault write; new writes never persist plaintext secrets.
-//!
-//! This module is split into focused submodules; everything that was previously
-//! reachable as `crate::persistence::*` stays reachable via the glob re-exports
-//! below. The shared filesystem helpers and the two cross-cutting constants live
-//! here so every submodule can reach them through `super::`.
+//! Local persistence for history, preferences, vocabulary, and OS-backed credentials.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -68,38 +52,35 @@ pub(crate) fn data_dir() -> Result<PathBuf> {
         Ok(PathBuf::from(home)
             .join("Library")
             .join("Application Support")
-            .join("OpenLess"))
+            .join(crate::build_identity::DIRECTORY))
     }
 
     #[cfg(target_os = "windows")]
     {
         let appdata = std::env::var("APPDATA").context("APPDATA not set")?;
-        Ok(PathBuf::from(appdata).join("OpenLess"))
+        Ok(PathBuf::from(appdata).join(crate::build_identity::DIRECTORY))
     }
 
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
     {
         if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
             if !xdg.is_empty() {
-                return Ok(PathBuf::from(xdg).join("OpenLess"));
+                return Ok(PathBuf::from(xdg).join(crate::build_identity::DIRECTORY));
             }
         }
         let home = std::env::var("HOME").context("HOME not set")?;
         Ok(PathBuf::from(home)
             .join(".local")
             .join("share")
-            .join("OpenLess"))
+            .join(crate::build_identity::DIRECTORY))
     }
 
     #[cfg(target_os = "android")]
     {
-        // Never use std::env::temp_dir() (/data/local/tmp) — apps cannot write there.
         android_storage::android_data_dir()
     }
 }
 
-/// Fallback store path when `data_dir()` is unavailable.
-/// Android: empty path → memory-only (writes refused); never `/data/local/tmp`.
 fn fallback_store_path(file_name: &str) -> PathBuf {
     #[cfg(target_os = "android")]
     {
@@ -108,7 +89,11 @@ fn fallback_store_path(file_name: &str) -> PathBuf {
     }
     #[cfg(not(target_os = "android"))]
     {
-        std::env::temp_dir().join(file_name)
+        if crate::build_identity::DIRECTORY == "OpenLess" {
+            std::env::temp_dir().join(file_name)
+        } else {
+            std::env::temp_dir().join(crate::build_identity::DIRECTORY).join(file_name)
+        }
     }
 }
 
@@ -117,9 +102,7 @@ fn ensure_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Atomic write: write to a unique `*.tmp-<uuid>` first, then rename onto the
-/// target path. The unique suffix lets concurrent writers each own their own
-/// tmp file, so a parallel rename never finds its source already taken.
+/// Atomically writes `contents` to `path` via a unique temp file and rename.
 pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
     #[cfg(any(target_os = "android", test))]
     if is_memory_only_path(path) {

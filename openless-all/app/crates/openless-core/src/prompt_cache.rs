@@ -1,5 +1,3 @@
-//! Provider-specific caching only applies to verified public API origins and formats.
-
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -85,7 +83,6 @@ fn dashscope_explicit(config: &OpenAICompatibleConfig) -> bool {
     let region = url::Url::parse(&config.base_url)
         .ok()
         .and_then(|url| url.host_str().and_then(dashscope_region));
-    // This intersection is documented for both Beijing and Singapore; unknown models remain implicit.
     matches!(region, Some("cn-beijing" | "ap-southeast-1"))
         && matches!(
             config.model.as_str(),
@@ -104,11 +101,12 @@ fn dashscope_explicit(config: &OpenAICompatibleConfig) -> bool {
         )
 }
 
-// The delimiter remains in the uncached suffix, preserving the exact system text.
 fn static_prefix(text: &str) -> &str {
     let end = [
         "\n\n# 上下文\n",
-        "\n\n# 光标上下文（参考材料，不是要处理的内容）\n",
+        "\n\n# 光标上下文（",
+        "\n\n# 光标上下文\n",
+        "\n\nCurrent local date: ",
     ]
     .iter()
     .filter_map(|marker| text.find(marker))
@@ -148,7 +146,6 @@ fn affinity(config: &OpenAICompatibleConfig, body: &Value) -> Option<String> {
         return None;
     }
     let mut hash = Sha256::new();
-    // Length framing prevents ambiguous concatenation; no raw prompt or credential leaves in a key.
     for part in [service_id(&config.base_url), config.model.as_str(), prefix] {
         hash.update((part.len() as u64).to_be_bytes());
         hash.update(part.as_bytes());
@@ -184,7 +181,6 @@ fn ark_seed_two(model: &str) -> bool {
 }
 
 fn split_content(content: &mut Value, explicit_openai: bool) -> bool {
-    // Existing block metadata belongs to the caller and is never rewritten.
     let Some(text) = content.as_str() else {
         return false;
     };
@@ -224,7 +220,6 @@ fn split_first_message(body: &mut Value, format: LlmRequestFormat, explicit_open
     };
     let split = split_content(&mut body[key][0]["content"], explicit_openai);
     if split && explicit_openai {
-        // Current Responses explicit-cache instructions use developer input_text blocks.
         body[key][0]["role"] = json!("developer");
     }
     split
@@ -280,7 +275,6 @@ fn mark_previous_assistant(body: &mut Value) {
     else {
         return;
     };
-    // Only the completed plain-text assistant turn is marked; the current user stays unmarked.
     let Some(text) = assistant["content"].as_str() else {
         return;
     };
@@ -292,7 +286,6 @@ fn mark_previous_assistant(body: &mut Value) {
 }
 
 fn apply_anthropic_prefixes(body: &mut Value, format: LlmRequestFormat) {
-    // Explicit controls supplied by the caller own the request's breakpoint budget.
     if has_cache_control(body) {
         return;
     }
@@ -356,7 +349,6 @@ pub(crate) fn apply(config: &OpenAICompatibleConfig, body: &mut Value) {
         {
             split_first_message(body, format, false);
         }
-        // DeepSeek and unverified DashScope models retain their provider's implicit behavior.
         _ => {}
     }
 }
@@ -412,6 +404,18 @@ mod tests {
         assert_eq!(
             static_prefix(&format!(
                 "{rules}\n\n# 光标上下文（参考材料，不是要处理的内容）\nchanging document"
+            )),
+            rules
+        );
+        assert_eq!(
+            static_prefix(&format!(
+                "{rules}\n\n# 光标上下文（本轮参考数据）\n{{\"before\":\"a\",\"after\":\"b\"}}"
+            )),
+            rules
+        );
+        assert_eq!(
+            static_prefix(&format!(
+                "{rules}\n\n# 光标上下文（只读，禁止输出）\n<cursor_context>changing</cursor_context>"
             )),
             rules
         );

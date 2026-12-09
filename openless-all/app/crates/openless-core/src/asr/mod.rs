@@ -29,7 +29,6 @@ pub use volcengine::{VolcengineCredentials, VolcengineStreamingASR};
 pub use whisper::WhisperBatchASR;
 pub use xfyun::{XfyunCredentials, XfyunStreamingASR};
 
-/// What a provider yielded after the stream or batch request completed.
 pub type RawTranscript = crate::ports::TranscriptOutput;
 
 pub(super) mod stream_send {
@@ -74,7 +73,6 @@ pub(super) mod stream_send {
             Self { next_send_at: None }
         }
 
-        /// Sleeps until the next scheduled slot unless `cancel_rx` fires first.
         pub(in crate::asr) async fn wait_slot(
             &self,
             cancel_rx: &mut watch::Receiver<bool>,
@@ -155,7 +153,6 @@ pub(super) mod stream_send {
     }
 }
 
-/// User-defined hotword used to bias providers that expose that capability.
 #[derive(Debug, Clone)]
 pub struct DictionaryHotword {
     pub phrase: String,

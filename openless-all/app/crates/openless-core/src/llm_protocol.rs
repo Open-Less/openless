@@ -66,8 +66,6 @@ impl LlmRequestFormat {
         let endpoint = endpoint_url(endpoint, suffix)?;
         let mut url = url::Url::parse(&endpoint)
             .map_err(|_| LLMError::ParseError("invalid LLM endpoint".into()))?;
-        // Volcengine plan Messages uses /api/{plan}; OpenAI-compatible formats use /v3.
-        // Only official plan paths are adapted; custom gateways and plain ark stay as-is.
         if url.scheme() == "https" && url.host_str() == Some("ark.cn-beijing.volces.com") {
             let prefix = url.path().strip_suffix(suffix).unwrap_or_default();
             let plan = prefix.strip_suffix("/v3").unwrap_or(prefix);
@@ -228,11 +226,40 @@ impl LlmProtocolConfig {
         Ok(())
     }
 
+    /// Ark accepts Fast on every format. Official OpenAI accepts it only on
+    /// Chat Completions and Responses; Messages and every other provider omit it.
     pub(crate) fn apply_service_tier(&self, provider_id: &str, body: &mut Value) {
-        if provider_id.trim() == "ark" && self.service_tier == LlmServiceTier::Fast {
+        if self.service_tier != LlmServiceTier::Fast {
+            return;
+        }
+        let provider_id = provider_id.trim();
+        let allowed = provider_id == "ark"
+            || (provider_id == "openai"
+                && matches!(
+                    self.format,
+                    LlmRequestFormat::ChatCompletions | LlmRequestFormat::Responses
+                ));
+        if allowed {
             body["service_tier"] = json!("fast");
         }
     }
+}
+
+/// Last non-empty tier from an SSE object: top-level `service_tier`, else `response.service_tier`.
+pub(crate) fn observed_response_service_tier(value: &Value) -> Option<&str> {
+    non_empty_tier(value.get("service_tier")).or_else(|| {
+        non_empty_tier(
+            value
+                .get("response")
+                .and_then(|response| response.get("service_tier")),
+        )
+    })
+}
+
+fn non_empty_tier(value: Option<&Value>) -> Option<&str> {
+    value
+        .and_then(Value::as_str)
+        .filter(|tier| !tier.is_empty())
 }
 
 fn positive_tokens(value: &str) -> Result<u32, BackendError> {
@@ -276,14 +303,11 @@ pub(crate) fn request_body(
                 .strip_prefix("openai/")
                 .unwrap_or(config.model.trim())
                 .to_ascii_lowercase();
-            // Known plain models don't accept reasoning; unknown gateway models declare it per the selected compatible protocol.
             if !(model.starts_with("gpt-4")
                 || model.starts_with("gpt-3.5")
                 || model.starts_with("chatgpt-4"))
             {
                 let effort = if crate::polish::openai_model_is_gpt5_pro(&model) {
-                    // gpt-5-pro only supports the high tier; a strategy must not
-                    // override this model capability with low/medium/none.
                     Some("high")
                 } else {
                     config.reasoning_effort.as_deref().or({
@@ -294,9 +318,6 @@ pub(crate) fn request_body(
                         }
                     })
                 };
-                // `none` is the portable way for a strategy to disable reasoning.
-                // Responses does not accept it as an effort value, so omit the
-                // reasoning object rather than sending an invalid request.
                 if !matches!(effort, Some("none")) {
                     if let Some(effort) = effort {
                         body["reasoning"] = json!({"effort": effort});
@@ -452,6 +473,8 @@ pub(crate) struct TextEventStream {
     pub done: bool,
     siwc: bool,
     request_id: Option<String>,
+    /// Last non-empty `service_tier` seen on a parsed SSE object.
+    pub(crate) response_service_tier: Option<String>,
     reported_tokens: crate::usage_ledger::ReportedTokens,
 }
 
@@ -469,6 +492,7 @@ impl TextEventStream {
             done: false,
             siwc: false,
             request_id: None,
+            response_service_tier: None,
             reported_tokens: crate::usage_ledger::ReportedTokens::default(),
         }
     }
@@ -539,8 +563,9 @@ impl TextEventStream {
             }
             Err(_) => return Err(response_error("invalid LLM SSE JSON")),
         };
-        #[cfg(test)]
-        crate::polish::live_acceptance::observe_model(&value);
+        if let Some(tier) = observed_response_service_tier(&value) {
+            self.response_service_tier = Some(tier.to_string());
+        }
         if let Some(reported) = crate::usage_ledger::ReportedTokens::from_response(&value) {
             self.reported_tokens.merge_report(reported);
         }
@@ -920,7 +945,6 @@ mod tests {
                     "https://example.com/gateway/v1/models?tenant=1#local"
                 );
             }
-            // Plan Messages and OpenAI-compatible URLs use different version prefixes.
             for plan in ["plan", "coding"] {
                 for base in [format!("/api/{plan}"), format!("/api/{plan}/v3")] {
                     let prefix = if format == LlmRequestFormat::Messages {
@@ -1050,8 +1074,6 @@ mod tests {
         .with_max_tokens_override(Some(321))
         .with_temperature(Some(0.4));
 
-        // Chat Completions is built by OpenAICompatibleLLMProvider::chat_body;
-        // request_body intentionally handles only the other protocol shapes.
         config.protocol.format = LlmRequestFormat::Responses;
         let responses = request_body(&config, true, messages.clone());
         assert_eq!(responses["max_output_tokens"], 321);
@@ -1160,7 +1182,15 @@ mod tests {
     #[test]
     fn service_tier_is_validated_and_applied_only_to_ark_requests() {
         let mut protocol = LlmProtocolConfig::default();
-        assert!(protocol.apply(SERVICE_TIER_ACCOUNT, "invalid").is_err());
+        assert!(protocol.apply(SERVICE_TIER_ACCOUNT, "").is_ok());
+        assert_eq!(protocol.service_tier, LlmServiceTier::Off);
+        assert_eq!(
+            protocol
+                .apply(SERVICE_TIER_ACCOUNT, "invalid")
+                .unwrap_err()
+                .message,
+            "llmServiceTierInvalid"
+        );
         protocol.apply(SERVICE_TIER_ACCOUNT, "fast").unwrap();
         assert_eq!(protocol.service_tier, LlmServiceTier::Fast);
 
@@ -1183,8 +1213,78 @@ mod tests {
 
             config.provider_id = "openai".into();
             let body = request_body(&config, false, messages.clone());
-            assert!(body.get("service_tier").is_none());
+            if format == LlmRequestFormat::Responses {
+                assert_eq!(body["service_tier"], "fast");
+            } else {
+                assert!(body.get("service_tier").is_none());
+            }
+
+            for provider in ["custom", "opencode", "openai-compatible"] {
+                config.provider_id = provider.into();
+                let body = request_body(&config, false, messages.clone());
+                assert!(
+                    body.get("service_tier").is_none(),
+                    "{provider} {format:?} must not send service_tier"
+                );
+            }
         }
+
+        let config = OpenAICompatibleConfig::new(
+            "openai",
+            "test",
+            "https://api.openai.com/v1",
+            "key",
+            "gpt-5.4",
+        )
+        .with_protocol(LlmProtocolConfig {
+            format: LlmRequestFormat::Responses,
+            service_tier: LlmServiceTier::Off,
+            ..Default::default()
+        });
+        assert!(request_body(&config, false, messages)
+            .get("service_tier")
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn fast_service_tier_loads_and_unknown_tier_is_rejected() {
+        let store = InMemoryCredentialStore::default();
+        let key = CredentialKey::new(
+            CredentialNamespace::Llm,
+            Some("openai-channel".into()),
+            SERVICE_TIER_ACCOUNT,
+        )
+        .unwrap();
+        store
+            .write(key.clone(), SecretValue::new("fast"))
+            .await
+            .unwrap();
+        assert_eq!(
+            LlmProtocolConfig::load(&store, "openai-channel", "openai")
+                .await
+                .unwrap()
+                .service_tier,
+            LlmServiceTier::Fast
+        );
+        store
+            .write(key.clone(), SecretValue::new("turbo"))
+            .await
+            .unwrap();
+        assert_eq!(
+            LlmProtocolConfig::load(&store, "openai-channel", "openai")
+                .await
+                .unwrap_err()
+                .message,
+            "llmServiceTierInvalid"
+        );
+        store.write(key, SecretValue::new("")).await.unwrap();
+        assert_eq!(
+            LlmProtocolConfig::load(&store, "openai-channel", "openai")
+                .await
+                .unwrap()
+                .service_tier,
+            LlmServiceTier::Off
+        );
     }
 
     #[test]

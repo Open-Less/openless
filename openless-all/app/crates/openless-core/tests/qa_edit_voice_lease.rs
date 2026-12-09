@@ -13,8 +13,6 @@ use openless_core::{
     SelectionVoiceManualIntent, SelectionVoicePhase, SelectionVoicePreviewUpdate, SessionId,
 };
 
-// Only the platform selection/recording boundary is replaced. The real QA and
-// Selection Voice services share the backend's real voice gate in every test.
 struct QaPlatform;
 
 fn input(text: String) -> QaInput {
@@ -278,8 +276,6 @@ async fn selection_voice_preview_waits_for_its_native_capture_hold_before_new_re
         })
         .await
         .unwrap();
-    // The logical preview no longer needs a microphone, but the native capture
-    // still owns its resource hold. Do not admit another recorder until stop.
     assert_eq!(
         backend.start_dictation().await.unwrap_err().code,
         BackendErrorCode::Busy

@@ -46,8 +46,6 @@ impl RecordingProgressSink for Progress {
     }
 }
 
-// The Host owns its slot/target; the opaque Core capture owns native cleanup.
-// Model the same synchronous slot transfer as Tauri's recording-control adapter.
 #[derive(Default)]
 struct SelectionHostControl {
     owner: Mutex<Option<SessionId>>,
@@ -153,9 +151,6 @@ impl TranscriptionEngine for CountingAsr {
     }
 }
 
-// Model only the native archive boundary: once an archive was requested, a
-// filesystem sharing violation would make its final deletion fail. PCM remains
-// available in memory and must not depend on this optional disk side effect.
 struct ArchivePolicyRecorder {
     inner: testing::FixtureAudioRecorder,
     plans: Arc<Mutex<Vec<RecordingPlan>>>,
@@ -374,8 +369,6 @@ async fn qa_and_selection_voice_never_request_disk_archives() {
             )),
             Arc::new(QaRuntime::default()),
         );
-        // The main-path debug switch must not opt private QA/Selection audio
-        // into disk retention. Traditional and Omni QA/Selection share this boundary.
         let mut prefs = backend.get_preferences();
         prefs.record_audio_for_debug = true;
         if matches!(entry, "qa-omni" | "selection-omni") {
@@ -458,7 +451,6 @@ async fn qa_and_selection_voice_never_request_disk_archives() {
                     .start_selection_voice_capture(id, Arc::new(Control))
                     .await
                     .unwrap();
-                // Finish would call Omni; cancel is enough to prove archive policy.
                 let _ = capture.cancel().await;
                 backend
                     .services()
@@ -791,8 +783,6 @@ async fn cancellation_during_cold_asr_stops_the_already_started_microphone() {
                 (LessComputerVoicePhase::Idle, String::new()),
                 "a cancelled cold start must not leave live transcript text behind"
             );
-            // The ASR fixture streams a live partial while starting; it is
-            // mirrored into the same Starting phase, never a later phase.
             assert!(!snapshots.is_empty());
             assert!(snapshots
                 .iter()
@@ -894,7 +884,6 @@ async fn less_successful_asr_discards_only_non_debug_audio() {
             .start_less_computer_voice(SessionId::new(), Arc::new(Control))
             .await
             .unwrap();
-        // Archive retention depends on successful ASR, before any Agent outcome.
         let _ = capture.finish().await;
         assert_eq!(
             archive.0.load(Ordering::SeqCst),
@@ -1225,7 +1214,6 @@ async fn less_voice_feedback_preserves_phases_and_rejects_late_levels() {
         phases,
         vec![
             (LessComputerVoicePhase::Starting, 0.0, String::new()),
-            // The fixture ASR streams its text as a live partial at start.
             (LessComputerVoicePhase::Starting, 0.0, live()),
             (LessComputerVoicePhase::Recording, 0.0, live()),
             (LessComputerVoicePhase::Recording, 0.7, live()),

@@ -1,22 +1,5 @@
 import { releaseWebGL } from '../../lib/webglResources';
-// SiriGL.tsx — WebGL recreation of Apple's new Siri animation; render core of the
-// capsule's pure-light form.
-//
-// Shaders ported from github.com/aaaa-zhen/siri-glsl (MIT, siri-wave.html):
-//   - wave: siriWaveCore spectral voice wave — 4-tap spectral dispersion + Lorentzian
-//     glow lines. The original's RESOLVED / fake audio signal become uniforms: uLevel
-//     carries the real mic level (60Hz RMS from capsule:state); as uResolved goes 1→0
-//     the wave converges into a breathing orb (recording → thinking transition). The
-//     original's final `col *= res` would go fully black at res=0; a floor brightness
-//     here keeps the converged orb lit.
-//   - orb: siriFluidDotsCore fluid dots — 6 metaballs fused with smooth-min plus
-//     periodic gather/burst, i.e. the official "thinking" round icon, ported as-is.
-//
-// Render setup matches the demo: one full-screen large triangle + fragment shader,
-// only 4 uniforms. Output adds alpha (max RGB component) so the light floats directly
-// on a transparent window with no background color.
-// Lifecycle: rAF starts on mount; unmount cancels it and releases GL resources
-// (invisible means zero GPU, same principle as #470).
+// WebGL Siri-style wave and orb shader renderer (ported from siri-glsl, MIT).
 
 import { useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react';
 import { useReducedMotion } from '../../lib/motion';
@@ -29,19 +12,10 @@ interface SiriGLProps {
   level?: number;
   /** wave only: true = wave expanded (recording), false = converged into a breathing orb (thinking). */
   resolved?: boolean;
-  /**
-   * wave only: warming state. true = mic not ready yet; the wave runs a soft standby
-   * breathing (ignoring the real level) to tell the user to wait. Set false once the
-   * mic is ready: the real level takes over and the wave "lights up" into recording.
-   */
+  /** wave only: true shows standby breathing while waiting for mic readiness. */
   warming?: boolean;
-  /** wave only: expected warming duration (ms), driving the predicted expand pace. See Capsule warmupMs. */
   warmupMs?: number;
-  /**
-   * Animation time multiplier (default 1). Shader time accumulates internally as
-   * dt×speed rather than wall clock, so speed changes are continuous: >1 spins faster
-   * while thinking, settling back to standard speed at the end.
-   */
+  /** Accumulated shader time multiplier (default 1). */
   speed?: number;
   /** orb only: true = the six dots merge into one circle at the center (insert-complete outro). */
   merging?: boolean;
@@ -49,16 +23,8 @@ interface SiriGLProps {
   style?: CSSProperties;
 }
 
-/** Internal render resolution scale (multiplied by devicePixelRatio); demo value — lower saves GPU. */
 const RENDER_SCALE = 0.75;
 
-/**
- * Wave "collapse" level during warming: uResolved parks at this low value — the wave
- * gathers toward the center, clearly not expanded (reads as "loading, not ready").
- * Once the mic is ready, uResolved rises to 1 and the wave expands into the full
- * voice wave as the sole "ready to speak" signal. Low enough to look unformed, but
- * not 0 (0 is the thinking state's center orb; avoid that collision).
- */
 const WARMING_RESOLVED = 0.2;
 
 export const VERTEX_SRC = 'attribute vec2 aPos; void main(){ gl_Position=vec4(aPos,0.0,1.0); }';
@@ -136,13 +102,7 @@ void main(){
   gl_FragColor=vec4(col,a);
 }`;
 
-// Two deliberate changes vs the original siriFluidDotsCore:
-//   1. Removed the 12s gather→burst explosion — the shockwave hits the square canvas
-//      edge and gets hard-clipped; thinking keeps pure rotation + metaball fusion.
-//   2. Gathering is now an entrance driven by the uGather uniform: 1 = all six dots
-//      merged at the center (visually the orb the wave converges into), 0 = spread
-//      into a ring — the wave's converged orb smoothly "melts" into the thinking dots
-//      with no jump or pop-in impact.
+// Orb shader driven by uGather (1 = center orb, 0 = rotating dot ring).
 export const ORB_FRAGMENT_SRC = `
 precision highp float;
 uniform vec2 iResolution; uniform float iTime;
@@ -235,7 +195,6 @@ void main(){
 
 let webglProbe: boolean | null = null;
 
-/** One-shot WebGL availability probe; on failure the caller falls back to the old capsule UI. */
 export function isWebGLAvailable(): boolean {
   if (webglProbe != null) return webglProbe;
   try {
@@ -251,12 +210,7 @@ export function isWebGLAvailable(): boolean {
 
 let shadersWarmed = false;
 
-/**
- * Idle warm-up: compile both shaders once in a 1×1 offscreen context, then release
- * immediately. GPU drivers (Metal / ANGLE) cache compiled shaders by source, so the
- * real mount hits the cache and compilation drops from tens of ms to near zero —
- * removing the "wave lags a beat after hotkey press" first-use delay.
- */
+/** Pre-compile both shaders in a 1x1 offscreen context so drivers cache them. */
 export function warmUpSiriShaders(): void {
   if (shadersWarmed || !isWebGLAvailable()) return;
   shadersWarmed = true;
@@ -288,7 +242,6 @@ export function warmUpSiriShaders(): void {
   }
 }
 
-/** Same psychoacoustic mapping as AudioBars: noise gate + smoothstep + pow to boost low-level response. */
 function visualVoice(raw: number): number {
   const gate = 0.012;
   const ceiling = 0.34;
@@ -311,8 +264,6 @@ export function SiriGL({
   const hostRef = useRef<HTMLDivElement>(null);
   const reducedMotion = useReducedMotion();
   const redrawRef = useRef<(() => void) | null>(null);
-  // 60Hz level updates go through a ref bridge: render only syncs the value and the
-  // draw loop reads it in rAF, so the GL pipeline is never rebuilt for prop changes.
   const levelRef = useRef(0);
   const resolvedRef = useRef(1);
   const speedRef = useRef(1);
@@ -333,11 +284,6 @@ export function SiriGL({
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return undefined;
-    // Create a new canvas per effect: unmount deliberately loseContext-es to release
-    // GPU, and the browser always returns the same (now dead) context for the same
-    // canvas — rebuilding the pipeline on the old canvas fails entirely when React
-    // reuses the DOM node (StrictMode double-mount / mode-switch effect rerun;
-    // "compile failed: null"). New canvas = new context, bypassing it completely.
     const canvas = document.createElement('canvas');
     canvas.style.cssText = 'display:block;width:100%;height:100%;pointer-events:none;';
     host.appendChild(canvas);
@@ -406,18 +352,9 @@ export function SiriGL({
     const uLevelLoc = gl.getUniformLocation(program, 'uLevel');
     const uGatherLoc = gl.getUniformLocation(program, 'uGather');
 
-    // Draw-side easing state: level attacks fast / releases slow (VU-meter feel),
-    // resolved approaches exponentially ("slowly converging"). Shader time accumulates
-    // as dt×speed (not wall clock), so speed changes are jump-free.
-    // uGather lifecycle for orb: on entrance gather=1, all dots merged at the center
-    // (catching the orb the wave collapsed into) → after a beat, slowly spread from
-    // the center into a rotating ring → when merging=true, decisively merge back into
-    // one center circle (k=4) and vanish with the fade.
+    // Per-frame easing state for level, resolved, and uGather.
     const GATHER_HOLD_S = 0.3;
     let smoothLevel = 0;
-    // While warming, start from the collapsed state on mount (unformed = loading) to
-    // avoid the jarring "expand briefly then collapse"; expand to resolvedRef once the
-    // mic is ready.
     let smoothResolved = warmingRef.current > 0.5 ? WARMING_RESOLVED : resolvedRef.current;
     // Predicted expand progress (0=collapsed, 1=expanded): warming entrances climb from 0; non-warming starts at 1.
     let warmProgress = warmingRef.current > 0.5 ? 0 : 1;
@@ -458,12 +395,8 @@ export function SiriGL({
       shaderTime += dt * smoothSpeed;
       const t = shaderTime;
 
-      // In the converged state (resolved→0) level loses meaning; switch to a subdued
-      // slow-breathing signal to pulse the orb.
       const thinking = resolvedRef.current < 0.5;
       const warmingNow = warmingRef.current > 0.5;
-      // Level: warming runs a low-amplitude "loading pulse" (dim, slow, clearly not
-      // ready), thinking breathes, recording follows the real level.
       const target = warmingNow
         ? 0.12 + 0.06 * Math.sin(t * 3.0)
         : thinking
@@ -471,30 +404,18 @@ export function SiriGL({
           : visualVoice(levelRef.current);
       const attack = target > smoothLevel ? 14 : 5;
       smoothLevel += (target - smoothLevel) * (1 - Math.exp(-dt * attack));
-      // Predicted expand: the entrance no longer dead-waits for the ready signal (that
-      // read as "light up → stutter → suddenly expand") but progresses smoothly from
-      // the keypress using the historical average load time warmupMs:
-      //   · not ready (warming): warmProgress crawls at warmupMs pace, capped at 0.9
-      //     (keeping the last stretch for the ready finish);
-      //   · ready (warming→false): quickly complete to 1 — earlier ready = more left,
-      //     visually "expands to full quickly";
-      //   · very long load: hold at 0.9; a clearly unfilled wave = still not ready.
+      // Advance warmProgress toward 0.9 while warming, then finish to 1 when ready.
       const warmupSec = Math.max(0.06, warmupMsRef.current / 1000);
       if (warmingNow) {
         warmProgress = Math.min(0.9, warmProgress + dt / warmupSec);
       } else {
         warmProgress += (1 - warmProgress) * (1 - Math.exp(-dt * 9));
       }
-      // resolved: thinking (resolvedRef→0) keeps the original unhurried convergence;
-      // entrance/recording expands from collapsed (WARMING_RESOLVED) to full via
-      // warmProgress, with smoothResolved following (warmProgress already sets the
-      // expand pace).
       const targetResolved = thinking
         ? resolvedRef.current
         : WARMING_RESOLVED + (1 - WARMING_RESOLVED) * warmProgress;
       const resolvedK = thinking ? 2.2 : 9.0;
       smoothResolved += (targetResolved - smoothResolved) * (1 - Math.exp(-dt * resolvedK));
-      // Spreading starts only after the entrance hold; merging (target 1) is fast, spreading (target 0) slow.
       if (mergingRef.current === 1) {
         gather += (1 - gather) * (1 - Math.exp(-dt * 4.0));
       } else if (elapsed > GATHER_HOLD_S) {
@@ -509,15 +430,12 @@ export function SiriGL({
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       if (!reducedMotion) raf = requestAnimationFrame(frame);
     };
-    // Draw the first frame synchronously (don't wait for the next vsync): visuals
-    // exist at mount, one frame less hotkey latency.
     frame(performance.now());
     const redraw = () => {
       cancelAnimationFrame(raf);
       last = performance.now();
       frame(last);
     };
-    // Pause both offscreen previews and hidden windows. Resume one RAF chain only.
     const visibility = () => redraw();
     document.addEventListener('visibilitychange', visibility);
     const intersection = new IntersectionObserver(([entry]) => {

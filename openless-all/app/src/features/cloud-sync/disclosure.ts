@@ -1,5 +1,4 @@
-// Authored factual disclosure for development builds; this is not a final legal agreement.
-// Source: docs/cloud-sync-agreement/runtime-disclosure.candidate.json.
+// Factual disclosure text for development builds.
 import cloudSyncDisclosure from './disclosure.json';
 
 export function syncDisclosure(language: string) {

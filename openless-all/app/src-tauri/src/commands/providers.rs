@@ -18,8 +18,7 @@ pub fn list_provider_descriptors(
     ))
 }
 
-/// `channel_id = None` keeps the legacy React semantics: validate the current active provider.
-/// With a channel given, Core resolves credentials and the provider protocol from the channel metadata.
+/// Validates credentials for `channel_id`, or the active provider if `None`.
 #[tauri::command]
 pub async fn validate_provider_credentials(
     core: CoreState<'_>,

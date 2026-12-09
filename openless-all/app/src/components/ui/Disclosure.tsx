@@ -12,8 +12,6 @@ export function Collapse({
   children: ReactNode;
   id?: string;
 }) {
-  // Preserve the outgoing content until its height/opacity transition finishes;
-  // callers can clear the associated notice or operation state immediately.
   const retained = useRef(children);
   if (open) retained.current = children;
   return (
@@ -34,7 +32,6 @@ export function Collapse({
   );
 }
 
-/** The inner node is measured only on resize/content changes, never on animation frames. */
 export function ExpandableText({ text, lines = 3 }: { text: string; lines?: number }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);

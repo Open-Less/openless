@@ -18,7 +18,6 @@ export interface CloudSyncRestoreResult {
   uiPreferences: CloudSyncUiPreferences;
 }
 
-// A browser preview has no native stores or authenticated cloud account.
 function unavailable(): never {
   throw new Error('cloud_sync_unavailable');
 }

@@ -110,7 +110,6 @@ extern "C" fn callback(
     }
     let ctx = unsafe { &mut *(data as *mut Context) };
     if kind == 0xffff_fffe || kind == 0xffff_ffff {
-        // Fail open for a held key, then restore the selected trigger in place.
         recover_disabled_tap(ctx, |tap| unsafe { CGEventTapEnable(tap, true) });
         log::warn!("[dictation-key] native interception was disabled and has been re-enabled");
         return event;
@@ -122,7 +121,6 @@ extern "C" fn callback(
     if key != 176 {
         return event;
     }
-    // Never start a new capture in a password field / Secure Event Input session.
     if !ctx.state.held && crate::unicode_keystroke::is_secure_input_enabled() {
         return event;
     }

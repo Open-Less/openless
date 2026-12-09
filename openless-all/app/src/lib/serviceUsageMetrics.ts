@@ -50,7 +50,6 @@ export function formatUsageNumber(value: number | null | undefined): string {
     [1_000_000, 'M'],
     [1_000, 'K'],
   ] as const;
-  // Choose the unit after rounding so 999,999 becomes 1M, never 1000K.
   for (let index = 0; index < units.length; index++) {
     const [divisor, suffix] = units[index];
     if (value >= divisor || (index < units.length - 1 && value / divisor >= 0.99995)) {

@@ -1,7 +1,4 @@
-//! Concurrent release discovery and bounded transport sampling for the updater.
-//! The official CDN manifest and the GitHub release are checked together. The
-//! newer semver wins; equal versions use the faster measured path. Tauri still
-//! verifies the signed artifact and version before installation.
+//! Concurrent CDN and GitHub release discovery with transport sampling.
 
 use crate::types::UpdateChannel;
 #[path = "update_source/artifact_fallback.rs"]
@@ -12,13 +9,9 @@ pub(crate) use artifact_fallback::{
     github_fallback_for_cdn_artifact, resolve_artifact_download_url,
 };
 
-/// CDN that serves both the update manifests and the mirrored release artifacts.
 pub(crate) const CDN_BASE: &str = "https://dl.aeoform.com";
 
-/// Manifest URL for `channel`, with the `{{target}}` / `{{arch}}` tokens left in place for
-/// `tauri-plugin-updater` to substitute at check time.
-///
-/// `format!` doubles the braces, so `{{{{target}}}}` renders as the literal `{{target}}`.
+/// Returns the updater manifest URL template with `{{target}}` / `{{arch}}` placeholders.
 pub fn endpoint_template(channel: UpdateChannel) -> String {
     let (path, suffix) = match channel {
         UpdateChannel::Stable => ("stable", ""),
@@ -27,11 +20,7 @@ pub fn endpoint_template(channel: UpdateChannel) -> String {
     format!("{CDN_BASE}/updates/{path}/latest-{{{{target}}}}-{{{{arch}}}}{suffix}.json")
 }
 
-/// Concrete manifest URL for clients that fetch the manifest themselves (Android).
-///
-/// `target`/`arch` use the updater token convention (`android` + `aarch64`, `darwin` +
-/// `x86_64`, …), i.e. the same values the plugin would substitute into
-/// [`endpoint_template`].
+/// Builds a concrete manifest URL for `channel`, `target`, and `arch`.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub fn manifest_url(channel: UpdateChannel, target: &str, arch: &str) -> String {
     endpoint_template(channel)
@@ -110,8 +99,6 @@ mod tests {
     }
 }
 
-/// Prefer a nearby mirror when latency and throughput are comparable.
-/// Version precedence is resolved before measuring transport performance.
 #[cfg(not(mobile))]
 pub(crate) fn mirror_is_faster(mirror: (f64, f64), github: (f64, f64)) -> bool {
     mirror.0 <= github.0 * 1.2 && mirror.1 >= github.1 * 0.8
@@ -124,10 +111,7 @@ pub(crate) enum ReleaseSource {
     Github,
 }
 
-/// The newer semver wins. Equal releases use estimated finish time
-/// (first-byte latency plus a shared byte budget divided by throughput).
-/// A source that could not be timed loses to one that could. If neither
-/// sample is usable, GitHub is the tie.
+/// Selects the newer release, breaking version ties by estimated download finish time.
 #[cfg(not(mobile))]
 pub(crate) fn choose_release(
     mirror_version: &str,
@@ -212,7 +196,6 @@ pub(crate) fn prefer_mirror(mirror: Option<(f64, f64)>, github: Option<(f64, f64
     }
 }
 
-/// GitHub's release assets remain independent of the rolling CDN manifest.
 #[cfg(not(mobile))]
 pub(crate) async fn github_manifest(channel: UpdateChannel) -> Result<serde_json::Value, String> {
     match github_api_manifest(channel).await {
@@ -428,8 +411,6 @@ mod release_freshness_tests {
     }
 }
 
-/// Public release pages remain usable when an anonymous API quota is exhausted.
-/// Only this repository's canonical tags and signed updater assets are accepted.
 #[cfg(not(mobile))]
 async fn github_web_manifest(channel: UpdateChannel) -> Result<serde_json::Value, String> {
     async fn text(url: &str) -> Result<String, String> {
@@ -467,7 +448,6 @@ async fn github_web_manifest(channel: UpdateChannel) -> Result<serde_json::Value
         .rsplit('/')
         .next()
         .ok_or("missing artifact filename")?;
-    // GitHub HTML encodes '+' in names; decode before looking up the exact index key.
     let name = android::decode_asset_name(name).ok_or("invalid artifact filename")?;
     let signature = signature_index::extract(&body, tag, &name, indexed)?;
     let version = github_signed_version(signature.trim(), version)?;

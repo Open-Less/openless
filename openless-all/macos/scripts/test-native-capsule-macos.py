@@ -14,12 +14,10 @@ import tempfile
 import threading
 import time
 
-
 def lsappinfo(*args):
     return subprocess.check_output(
         ["/usr/bin/lsappinfo", *args], text=True, timeout=3
     )
-
 
 def frame(sequence, style, phase="recording", theme="system"):
     return {
@@ -48,7 +46,6 @@ def frame(sequence, style, phase="recording", theme="system"):
             "theme": theme,
         },
     }
-
 
 def run_cycle(helper, style, ending, theme):
     with tempfile.TemporaryFile(mode="w+") as errors:
@@ -93,8 +90,6 @@ def run_cycle(helper, style, ending, theme):
             elif ending == "idle":
                 child.stdin.write(json.dumps(frame(4, style, "idle", theme)) + "\n")
                 child.stdin.flush()
-            # Keep the pipe open for explicit messages so EOF cannot mask a
-            # broken Shutdown/Idle handler.
             if ending == "eof":
                 child.stdin.close()
             started = time.monotonic()
@@ -119,7 +114,6 @@ def run_cycle(helper, style, ending, theme):
             if not child.stdin.closed:
                 child.stdin.close()
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--helper", type=Path, required=True)
@@ -132,8 +126,6 @@ def main():
     with tempfile.TemporaryDirectory(prefix="openless-capsule-macos-", dir="/tmp") as directory:
         contents = Path(directory) / "OpenLess.app" / "Contents"
         (contents / "MacOS").mkdir(parents=True)
-        # Deliberately challenge the helper with its enclosing host's foreground
-        # identity. The embedded plist must supply the independent agent identity.
         with (contents / "Info.plist").open("wb") as output:
             plistlib.dump({"CFBundleIdentifier": "com.openless.capsule-test-host",
                           "CFBundleExecutable": "openless",
@@ -144,9 +136,6 @@ def main():
         helper = contents / "MacOS" / "openless-native-capsule"
         shutil.copyfile(args.helper, helper)
         helper.chmod(0o755)
-        # A valid executable signature alone is insufficient after placing it
-        # in a foreground bundle. Sign the entire disposable fixture before
-        # LaunchServices inspects it, avoiding damaged-app system alerts.
         bundle = contents.parent
         subprocess.run(["/usr/bin/codesign", "--force", "--deep", "--sign", "-", str(bundle)],
                        check=True, capture_output=True)
@@ -161,7 +150,6 @@ def main():
             print(json.dumps(result), flush=True)
         print(json.dumps({"passed": len(results), "samples": sum(
             sum(result["types"].values()) for result in results)}))
-
 
 if __name__ == "__main__":
     main()

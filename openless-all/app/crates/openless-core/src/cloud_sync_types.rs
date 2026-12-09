@@ -1,7 +1,4 @@
-//! Versioned, portable user data for the official cloud service.
-//!
-//! These types deliberately do not embed the app's complete preferences or style-pack structs:
-//! credentials, provider connections, device permissions and local paths stay on the device.
+//! Versioned, portable user data DTOs for the official cloud sync service.
 
 use crate::edit_plan::EditPlanFormat;
 use crate::shared_types::{
@@ -21,7 +18,6 @@ use serde::{Deserialize, Serialize};
 
 pub const SYNC_SCHEMA_VERSION: u32 = 1;
 pub const SYNC_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
-/// Revisions stay exact in JavaScript clients as well as in SQLite.
 pub const SYNC_MAX_REVISION: u64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -131,7 +127,6 @@ pub struct SyncPreferences {
     pub capsule_transcript_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capsule_transcript_font_size: Option<u8>,
-    // Old plaintext readers reject unknown keys. Display targeting syncs through E2EE only.
     #[serde(skip_serializing)]
     pub capsule_display_mode: Option<SyncCapsuleDisplayMode>,
     #[serde(skip_serializing)]

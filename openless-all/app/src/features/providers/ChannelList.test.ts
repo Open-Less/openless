@@ -8,7 +8,6 @@ import {
   shouldRecycleDraft,
 } from './channelCatalog';
 
-// A scrolled settings panel must not shift drag hit testing by the scroll offset.
 const offsetParent = {
   clientTop: 2,
   scrollTop: 10,
@@ -38,14 +37,11 @@ const localProviders = [
 const expectedByPlatform: Record<OS, readonly string[]> = {
   mac: ['apple-speech'],
   win: ['foundry-local-whisper', 'sherpa-onnx-local'],
-  // arm64 Android links sherpa-onnx; Foundry stays Windows-only.
   android: ['sherpa-onnx-local'],
   harmony: [],
+  linux: ['sherpa-onnx-local'],
 };
 
-// Production receives this catalog from Core. The test supplies only the
-// fields needed to verify Host-specific visibility; it deliberately contains
-// no endpoint/model defaults that could become a second provider truth.
 const descriptors: ProviderDescriptor[] = [
   'volcengine',
   'bailian-qwen3-realtime',
@@ -99,11 +95,10 @@ if (intelMacIds.has('local-qwen3-mlx') || intelMacIds.has('local-qwen3-c')) {
   throw new Error('legacy models must not be offered on either Intel or Apple Silicon macOS');
 }
 
-const unsupportedAndroidIds = new Set(
-  asrPresets('android', true, undefined, false).map((preset) => preset.id),
-);
-if (unsupportedAndroidIds.has('sherpa-onnx-local')) {
-  throw new Error('sherpa-onnx must stay hidden on Android ABIs without the native runtime');
+for (const os of ['android', 'linux'] as const) {
+  if (asrPresets(os, true, undefined, false).some((preset) => preset.id === 'sherpa-onnx-local')) {
+    throw new Error(`sherpa-onnx must stay hidden on ${os} builds without the native runtime`);
+  }
 }
 
 const legacyQwenEditIds = new Set(
@@ -152,6 +147,7 @@ for (const provider of [
   'local-qwen3-mlx',
   'local-qwen3-c',
   'local-whisper',
+  'foundry-local-whisper',
   'sherpa-onnx-local',
 ]) {
   if (channelTestMode('asr', provider, 'unsupported') !== 'local-model') {

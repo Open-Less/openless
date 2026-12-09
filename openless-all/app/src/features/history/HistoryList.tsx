@@ -5,6 +5,8 @@ import type { DictationSession } from '../../api/contracts';
 import { formatHistoryTime } from '../../lib/localeFormat';
 import { useInitialListRows } from '../../lib/useInitialListRows';
 import { Button as Btn } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { Card } from '../../ui/layout/Card';
 import { Pill } from '../../ui/controls/Pill';
 import { formatDuration, historyTitle, TRUNCATED_PILL_STYLE } from './presentation';
@@ -23,6 +25,7 @@ interface Props {
   trigger: string;
   loading: boolean;
   loadError: string | null;
+  quickNotesOnly?: boolean;
   refresh: (notify: boolean) => Promise<void>;
   styleLabel: (session: DictationSession) => string;
   originals: ReturnType<typeof useHistoryOriginalSelection>;
@@ -40,6 +43,7 @@ export function HistoryList({
   trigger,
   loading,
   loadError,
+  quickNotesOnly = false,
   refresh,
   styleLabel,
   originals,
@@ -94,34 +98,69 @@ export function HistoryList({
       <div className="ol-thinscroll ol-history-list-scroll">
         <div className="ol-history-list-records">
           {loading && (
-            <div style={{ padding: 16, fontSize: 12, color: 'var(--ol-ink-4)' }}>
-              {t('common.loading')}
-            </div>
-          )}
-          {!loading && loadError && (
             <div
-              style={{
-                padding: 16,
-                fontSize: 12,
-                color: 'var(--ol-ink-4)',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'flex-start',
-                gap: 10,
-              }}
+              role="status"
+              aria-busy="true"
+              aria-label={t('common.loading')}
+              style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '6px 4px' }}
             >
-              <span>{t('history.loadFailed', { err: loadError })}</span>
-              <Btn size="sm" variant="ghost" onClick={() => void refresh(true)}>
-                {t('history.retry')}
-              </Btn>
+              {Array.from({ length: 5 }, (_, index) => (
+                <div
+                  key={index}
+                  className="ol-skeleton"
+                  aria-hidden="true"
+                  style={{ height: 58, borderRadius: 'var(--ol-r-md)' }}
+                />
+              ))}
             </div>
           )}
+          {!loading && loadError && (() => {
+            const friendly = toUserFacingError(loadError, 'history');
+            return (
+              <EmptyState
+                size="page"
+                kind="failed"
+                icon="circle-alert"
+                title={friendly.title}
+                description={friendly.description}
+                details={friendly.details}
+                primaryAction={{
+                  label: t('emptyStates.tryAgain'),
+                  onClick: () => void refresh(true),
+                  retry: true,
+                }}
+              />
+            );
+          })()}
           {!loading && !loadError && filtered.length === 0 && (
-            <div style={{ padding: 16, fontSize: 12, color: 'var(--ol-ink-4)' }}>
-              {debouncedQuery.trim()
-                ? t('history.searchNoMatch', { query: debouncedQuery.trim() })
-                : t('history.empty', { trigger })}
-            </div>
+            debouncedQuery.trim() ? (
+              <EmptyState
+                size="page"
+                kind="no-results"
+                wireframe="no-results"
+                title={t('emptyStates.noResults.historyTitle', { query: debouncedQuery.trim() })}
+                description={t('emptyStates.noResults.historyDesc')}
+                primaryAction={{
+                  label: t('emptyStates.clearSearch'),
+                  onClick: () => {
+                    onQuery('');
+                    searchInputRef.current?.focus();
+                  },
+                }}
+              />
+            ) : (
+              <EmptyState
+                size="page"
+                kind="first-use"
+                wireframe="history-list"
+                title={t(quickNotesOnly ? 'emptyStates.firstUse.quickNotesTitle' : 'emptyStates.firstUse.historyTitle')}
+                description={
+                  quickNotesOnly
+                    ? t('emptyStates.firstUse.quickNotesDesc')
+                    : t('emptyStates.firstUse.historyDesc', { trigger })
+                }
+              />
+            )
           )}
           {rows.map((session) => (
             <HistoryRow
@@ -224,6 +263,7 @@ const HistoryRow = memo(function HistoryRow({
         </span>
       </div>
       <div
+        className="ol-text-description"
         style={{
           fontSize: 12,
           color: 'var(--ol-ink-2)',
@@ -234,10 +274,10 @@ const HistoryRow = memo(function HistoryRow({
           overflow: 'hidden',
         }}
       >
-        {historyTitle(session, t)}
+        {historyTitle(session, t, locale)}
       </div>
       {/* Keep the base-mode color and use the style pack's name as the label. */}
-      <div style={{ display: 'flex', minWidth: 0 }} title={styleLabel}>
+      <div style={{ display: 'flex', minWidth: 0 }}>
         <Pill
           size="sm"
           tone={session.mode === 'raw' ? 'outline' : 'default'}

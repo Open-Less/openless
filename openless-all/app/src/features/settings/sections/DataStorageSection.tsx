@@ -1,11 +1,11 @@
 import { TextField } from '../../../ui/controls/TextField';
-// Retention, cleanup, and storage settings for history and context data.
 
 import { useTranslation } from 'react-i18next';
 import { useHotkeySettings } from '../../../data/preferences';
 import { Card } from '../../../ui/layout/Card';
-import { Button } from '../../../ui/controls/Button';
+import { SettingsRowsSkeleton } from '../../../ui/feedback/LoadingSkeleton';
 import { SettingRow, Toggle } from '../../../ui/controls/SettingRow';
+import { Button } from '../../../ui/controls/Button';
 import { SectionTitle } from '../../../ui/layout/SectionTitle';
 
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
@@ -17,12 +17,11 @@ export function DataStorageSection() {
   if (!prefs) {
     return (
       <Card>
-        <div style={{ fontSize: 12, color: 'var(--ol-ink-4)' }}>{t('common.loading')}</div>
+        <SettingsRowsSkeleton rows={3} label={t('common.loading')} />
       </Card>
     );
   }
 
-  // Empty string rolls back to the default.
   const onHistoryRetentionChange = (raw: string) => {
     const parsed = raw === '' ? 0 : Number.parseInt(raw, 10);
     if (Number.isNaN(parsed)) return;
@@ -33,9 +32,6 @@ export function DataStorageSection() {
     if (Number.isNaN(parsed)) return;
     void savePrefs({ ...prefs, polishContextWindowMinutes: clamp(parsed, 0, 180) });
   };
-  // History cap 200 is the current HISTORY_CAP (persistence.rs:32); the lower bound of 5 keeps a
-  // user-entered 0 from wiping everything as soon as one entry is written; empty string means
-  // unlimited, falling back to null → the backend applies its 200 default.
   const onHistoryMaxEntriesChange = (raw: string) => {
     const trimmed = raw.trim();
     if (trimmed === '') {

@@ -42,15 +42,11 @@ pub(crate) struct NativeCapsule {
     latest: parking_lot::Mutex<Presentation>,
     position_pending: AtomicBool,
     layout_epoch: AtomicU64,
-    /// Bumped by every presentation and stop; a pending exit only reaps the
-    /// helpers if nothing was shown after it started.
     exit_epoch: AtomicU64,
     /// (native target name, UI locale) -> localized target name.
     translation_name: parking_lot::Mutex<Option<(String, String, String)>>,
 }
 
-/// `DEFAULT_CAPSULE_EXIT_MS` (180) plus a frame: the default capsule's exit
-/// motion plays on the helper before the host reaps it.
 const EXIT_MS: u64 = 200;
 
 fn projected_dictation_session(
@@ -65,8 +61,6 @@ impl NativeCapsule {
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
         let suffix = if cfg!(windows) { ".exe" } else { "" };
         let helper_name = format!("openless-native-capsule{suffix}");
-        // Tauri externalBin lives next to the host in installed .app/Windows
-        // bundles. Dev builds may use the workspace target directory.
         let packaged = executable
             .parent()
             .ok_or("executable has no directory")?
@@ -97,8 +91,6 @@ impl NativeCapsule {
                     }
                     let coordinator = app.state::<Arc<crate::coordinator::Coordinator>>();
                     let backend = coordinator.backend();
-                    // Recheck Core ownership after the process/async hop. A delayed
-                    // action can never operate on a newly started dictation.
                     if let Ok(qa) = backend.services().qa.snapshot().await {
                         if qa.session_id.map(|id| id.to_string()).as_deref()
                             == Some(session_id.as_str())
@@ -184,15 +176,12 @@ impl NativeCapsule {
             ThemeMode::Dark => openless_capsule::ThemeMode::Dark,
         }
     }
-    /// Restyle an existing helper without replaying recording state or reversing its exit.
     pub(crate) fn refresh_theme(&self) {
         let mut latest = self.latest.lock();
         if latest.update_theme(self.current_theme()) {
             self.send_frames(&latest);
         }
     }
-    /// The text also feeds the "transcribing" label, so it is sent even when
-    /// the transcript rail is turned off (`Frame::show_transcript`).
     pub(crate) fn update_transcript(&self, session_id: &str, text: String) {
         let mut latest = self.latest.lock();
         if let Some(frame) = latest.frame.as_mut() {
@@ -234,8 +223,7 @@ impl NativeCapsule {
             supervisor.stop();
         }
     }
-    /// Replays the last frame as its exit and reaps the helpers once the
-    /// motion is over. The spectral style dismisses immediately.
+    /// Plays the exit frame and reaps the helper windows once the motion ends.
     fn leave(self: &Arc<Self>, sequence: u64) {
         let mut latest = self.latest.lock();
         let exiting = latest.frame.as_ref().is_some_and(|frame| frame.leaving);
@@ -264,8 +252,6 @@ impl NativeCapsule {
             }
         });
     }
-    /// The session's target language, named in the UI language as the
-    /// WebView badge does with `Intl.DisplayNames`.
     fn translation_target(&self, saved: &str) -> String {
         let coordinator = self.app.state::<Arc<crate::coordinator::Coordinator>>();
         let target = coordinator
@@ -331,10 +317,15 @@ impl NativeCapsule {
         };
         let processing_jobs: Vec<_> = snapshot.processing_dictations.into_iter()
             .filter(|job| job.session_id.map(|id| id.to_string()) != payload.session_id).collect();
+        let reference_notice_meta = payload.session_id.as_deref().and_then(crate::dictation_references::notice_meta);
         let mut frame = Frame {
             session_id: payload.session_id.clone().unwrap_or_default(),
             sequence,
             state: CapsulePopupState {
+                reference_count: payload.reference_count,
+                reference_notice: payload.reference_notice.clone(),
+                reference_notice_id: reference_notice_meta.as_ref().map(|meta| meta.0.clone()),
+                reference_notice_expires_at_ms: reference_notice_meta.as_ref().map(|meta| meta.1),
                 phase: phase.into(),
                 text: payload.message.clone().unwrap_or_default(),
                 audio_level: (!payload.warming).then_some(payload.level),
@@ -376,10 +367,7 @@ impl NativeCapsule {
             preferences.capsule_display_mode,
         );
         let mut latest = self.latest.lock();
-        // Serialize with preference refreshes so an older pending frame cannot
-        // restore the previous theme after a settings event.
         frame.theme = self.current_theme();
-        // A new presentation reverses a running exit on the same helpers.
         self.exit_epoch.fetch_add(1, Ordering::SeqCst);
         let was_idle = latest.frame.is_none();
         let needs_position = latest.mode != mode
@@ -404,7 +392,6 @@ impl NativeCapsule {
         if was_idle {
             let epoch = self.layout_epoch.fetch_add(1, Ordering::Relaxed) + 1;
             let native = Arc::clone(self);
-            // Continue following pointer/topology changes after microphone frames stop.
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -503,7 +490,6 @@ impl NativeCapsule {
             return;
         };
         let mut supervisors = self.supervisors.lock();
-        // The same bounded mirror policy is used by regular WebView capsules.
         let previous_error = supervisors.iter().find_map(CapsuleSupervisor::last_error);
         supervisors.truncate(presentation.bounds.len());
         if previous_error != supervisors.iter().find_map(CapsuleSupervisor::last_error) {
@@ -525,8 +511,6 @@ impl NativeCapsule {
     }
 }
 
-/// `[[NSLocale localeWithLocaleIdentifier:locale] localizedStringForLocaleIdentifier:code]`,
-/// the same CLDR "standard" name `Intl.DisplayNames` gives the WebView.
 #[cfg(target_os = "macos")]
 fn localized_language_name(code: &str, locale: &str) -> Option<String> {
     use objc2::{msg_send, runtime::AnyClass, runtime::AnyObject};
@@ -547,7 +531,6 @@ fn localized_language_name(code: &str, locale: &str) -> Option<String> {
     })
 }
 
-/// Windows has no per-call display locale; the native name is shown instead.
 #[cfg(not(target_os = "macos"))]
 fn localized_language_name(_code: &str, _locale: &str) -> Option<String> {
     None
@@ -561,12 +544,10 @@ pub(crate) fn native_capsule_set_locale(app: tauri::AppHandle, locale: String) {
     ) {
         return;
     }
-    // Persist the helper locale so it survives app restarts.
     if let Ok(directory) = app.path().app_config_dir() {
         if std::fs::create_dir_all(&directory).is_ok() {
             let temporary = directory.join("native-capsule.locale.tmp");
             if std::fs::write(&temporary, locale.as_bytes()).is_ok() {
-                // Windows rename does not replace an existing target.
                 let target = directory.join("native-capsule.locale");
                 let _ = std::fs::remove_file(&target);
                 let _ = std::fs::rename(temporary, target);

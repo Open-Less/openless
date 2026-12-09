@@ -43,28 +43,26 @@ export function runTestFiles(
   } = {},
 ) {
   let resolvedTsxImport = tsxImport;
+  let exitCode = 0;
 
   for (const testFile of testFiles) {
     const absoluteTestFile = resolve(appRoot, testFile);
     let args;
     if (testFile.endsWith('.test.ts')) {
-      // Load TypeScript in the child itself. The tsx CLI spawns another Node
-      // process, adding startup cost and leaving it alive if the CLI times out.
       resolvedTsxImport ??= import.meta.resolve('tsx');
       args = ['--import', resolvedTsxImport, absoluteTestFile];
     } else if (testFile.endsWith('.mjs')) {
       args = [absoluteTestFile];
     } else {
       log(`[frontend-tests] unsupported test file: ${testFile}`);
-      return 1;
+      exitCode ||= 1;
+      continue;
     }
 
     log(`[frontend-tests] ${testFile}`);
     const started = performance.now();
     const result = spawn(process.execPath, args, {
       cwd: appRoot,
-      // Type-checking external TSX needs declaration fallbacks; Node must keep
-      // package export conditions when loading the executable test modules.
       env: testFile.endsWith('.test.ts')
         ? {
             ...process.env,
@@ -75,29 +73,27 @@ export function runTestFiles(
       timeout,
       killSignal: 'SIGKILL',
     });
-    log(`[frontend-tests] ${testFile}: ${((performance.now() - started) / 1000).toFixed(1)}s`);
+    const passed = !result.error && result.status === 0;
+    log(`[frontend-tests] ${passed ? 'PASS' : 'FAIL'} ${testFile}: ${((performance.now() - started) / 1000).toFixed(1)}s`);
     if (result.error) {
       if (result.error.code === 'ETIMEDOUT') {
         log(`[frontend-tests] timed out after ${timeout}ms: ${testFile}`);
-        return 124;
+        exitCode ||= 124;
+        continue;
       }
       log(`[frontend-tests] failed to start ${testFile}: ${result.error.message}`);
-      return 1;
+      exitCode ||= 1;
+      continue;
     }
     if (result.status !== 0) {
-      return result.status ?? 1;
+      exitCode ||= result.status ?? 1;
     }
   }
 
-  return 0;
+  return exitCode;
 }
 
-/**
- * The full suite is platform-independent except for a handful of files that read
- * `process.platform` or whose name names a platform. Running all 140 scripts on
- * Windows costs ~3x the macOS time (process spawn + filesystem), so Windows runs
- * only the platform-sensitive subset and the rest is covered by macOS and Linux.
- */
+/** Filter test files to the platform-sensitive subset for Windows CI. */
 export function selectPlatformSensitive(appRoot, testFiles, platform) {
   const marked = new RegExp(`(^|[/-])${platform}([-.]|$)`, 'i');
   return testFiles.filter((file) => {

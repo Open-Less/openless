@@ -5,6 +5,7 @@
  */
 import { useId } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
+import { motionCurve, motionDuration } from '../../lib/motionTiming';
 
 const lashes = ['M4.4 14.6 3 16.4', 'M9 16.6 8.5 19', 'M15 16.6l.5 2.4', 'M19.6 14.6l1.4 1.8'];
 const corner = (y: number) => 12 + (y - 12) * 0.64;
@@ -17,7 +18,7 @@ export function PasswordEye({ open }: { open: boolean }) {
   const lid = { d: open ? eyePath(5.5, 18.5) : eyePath(17, 17) };
   const transition = reduceMotion
     ? { duration: 0 }
-    : { type: 'spring' as const, stiffness: 500, damping: 34 };
+    : { duration: motionDuration.sm / 1000, ease: motionCurve.strong };
 
   return (
     <svg
@@ -42,7 +43,10 @@ export function PasswordEye({ open }: { open: boolean }) {
           d={d}
           initial={false}
           animate={{ pathLength: open ? 0 : 1, opacity: open ? 0 : 1 }}
-          transition={{ duration: reduceMotion ? 0 : 0.16 }}
+          transition={{
+            opacity: { duration: (reduceMotion ? motionDuration.reduced : motionDuration.sm) / 1000, ease: motionCurve.strong },
+            pathLength: transition,
+          }}
         />
       ))}
     </svg>

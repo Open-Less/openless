@@ -25,15 +25,16 @@ export function Pill({ children, tone = 'default', size = 'md', style }: PillPro
   const t = tones[tone];
   const sz =
     size === 'sm'
-      ? { padding: '2px 8px', fontSize: 10.5 }
-      : { padding: '4px 10px', fontSize: 11.5 };
+      ? { padding: '4px 8px', fontSize: 10.5 }
+      : { padding: '4px 12px', fontSize: 11.5 };
   return (
     <span
+      className="ol-pill"
       style={{
         display: 'inline-flex',
         alignItems: 'center',
-        gap: 6,
-        borderRadius: 'var(--ol-radius)',
+        gap: 4,
+        borderRadius: 'var(--ol-pill-radius)',
         background: t.bg,
         color: t.color,
         border: 0,

@@ -88,9 +88,7 @@ fn failed_metadata_write_preserves_old_image_and_memory() {
     let fixture = Fixture::new();
     let store = fixture.store();
     let saved = store.update_icon("builtin.light", Some(&png())).unwrap();
-    let path = fixture.0.join("style-packs.json");
-    std::fs::remove_file(&path).unwrap();
-    std::fs::create_dir(&path).unwrap();
+    openless_core::store::fail_next_store_write(&fixture.0.join("style-packs.json"), false);
     assert!(store.update_icon("builtin.light", Some(&png())).is_err());
     assert_eq!(
         store.get("builtin.light").unwrap().icon_path,

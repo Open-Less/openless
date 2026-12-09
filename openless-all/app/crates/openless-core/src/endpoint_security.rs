@@ -30,8 +30,7 @@ pub fn validate_http_endpoint(raw: &str) -> Result<(), BackendError> {
     Ok(())
 }
 
-/// Resolve a hostname once so the request adapter can pin the exact addresses
-/// and avoid a second DNS decision between validation and connection.
+/// Resolve a hostname once so the request adapter can pin its addresses.
 pub async fn resolve_http_endpoint(raw: &str) -> Result<Option<ResolvedEndpoint>, BackendError> {
     validate_http_endpoint(raw)?;
     let url = url::Url::parse(raw).map_err(|error| {

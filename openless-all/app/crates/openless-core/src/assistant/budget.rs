@@ -11,8 +11,6 @@ use crate::assistant_api::{AssistantRequest, AssistantRole};
 use crate::{BackendError, BackendErrorCode};
 
 const TARGET_WINDOW: usize = 256_000;
-// Operational fallback inherited from Ask for custom models without verified metadata.
-// This is a conservative request cap, not a claim about the model's actual context window.
 const UNKNOWN_WINDOW: usize = 16_384;
 const FRAMING_RESERVE: usize = 1_024;
 const KEEP_EXCHANGES: usize = 2;
@@ -168,8 +166,6 @@ impl Plan {
     }
 
     fn input_cost(&self) -> usize {
-        // A UTF-8 byte per token (including JSON escaping) is deliberately conservative,
-        // avoiding English-only character/4 estimates for CJK and arbitrary tool data.
         json!(super::prompt::SYSTEM).to_string().len()
             + if self.available.assistant {
                 super::tools::definitions_cost() + 2_048
@@ -191,7 +187,6 @@ impl Plan {
         output: String,
     ) -> Result<(), BackendError> {
         let mut result = AskToolResult { call, output };
-        // Reserve the complete, immutable provider continuation before allocating evidence.
         let mut empty = result.clone();
         empty.output.clear();
         let remaining = self
@@ -260,8 +255,6 @@ impl Plan {
         };
         let base_cost = json!(&instructions).to_string().len() + message_cost(&base, 0);
 
-        // Select complete oldest exchanges, preserving the last two exchanges and the
-        // current request. Never cut through a user/assistant exchange to fit a batch.
         let history_end = self.messages.len() - 1;
         let mut boundaries = vec![0];
         boundaries
@@ -289,8 +282,6 @@ impl Plan {
             history_parts.extend(parts);
         }
 
-        // Keep recent native call/result pairs unchanged, including protocol signatures.
-        // Older pairs are replaced together; their evidence becomes explicitly quoted data.
         let mut tool_parts = Vec::new();
         let mut tool_used = base_cost;
         for result in self
@@ -410,7 +401,6 @@ impl Plan {
                 }
             }
         }
-        // A replacement instruction in removed history must remain attributable too.
         for proof in &reply.superseded {
             if proof.message < selection.messages && !quotations.contains(&proof.quote) {
                 quotations.push(proof.quote.clone());
@@ -467,7 +457,6 @@ impl Plan {
         if replacement_cost > self.summary_limit()? {
             return Err(limit());
         }
-        // Validate completely before discarding any original material.
         self.messages.drain(..selection.messages);
         self.results.drain(..selection.tools);
         self.summary = Some(replacement);
@@ -508,7 +497,6 @@ fn part_cost(part: &AskModelPart, image_reserve: usize) -> usize {
     }
 }
 
-// Only the typed first part can establish user intent. Quoted material is separate.
 fn intent_text(message: &AskModelMessage) -> &str {
     match message.parts.first() {
         Some(AskModelPart::Text(text)) => text,
@@ -540,8 +528,7 @@ fn encoded_output_cost(output: &str) -> usize {
     json!(output).to_string().len().saturating_sub(2)
 }
 
-/// Bound every tool's JSON evidence at the shared result boundary, not by English chars.
-/// Original source metadata and atomic URLs are retained; truncation is explicit.
+/// Bound tool JSON evidence by byte budget while preserving source metadata and URLs.
 fn bounded_evidence(output: &str, budget: usize) -> Result<String, BackendError> {
     let value: Value = serde_json::from_str(output).map_err(|_| limit())?;
     let mut sources = Vec::new();
@@ -599,7 +586,6 @@ fn evidence_sources(value: &Value, sources: &mut Vec<Value>) {
 fn project_evidence(value: &Value, bytes: usize, items: usize) -> Value {
     match value {
         Value::String(text) => {
-            // Never manufacture a different citation or download URL by shortening it.
             if text.len() <= bytes
                 || url::Url::parse(text).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
             {
@@ -696,7 +682,6 @@ fn collect_urls(value: &Value, urls: &mut BTreeSet<String>) {
 }
 
 fn collect_text_urls(text: &str, urls: &mut BTreeSet<String>) {
-    // Structured source/asset URL fields are kept byte-for-byte, including valid punctuation.
     if !text.chars().any(char::is_whitespace)
         && url::Url::parse(text)
             .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
@@ -1166,7 +1151,6 @@ mod tests {
             ),
         ];
         for (name, evidence) in cases {
-            // Exercise native resume shapes without editing signatures, IDs or paired calls.
             for resume in [
                 vec![
                     json!({"role":"assistant","tool_calls":[{"id":"call-a","function":{"name":name,"arguments":"{}"}}]}),

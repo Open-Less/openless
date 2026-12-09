@@ -153,6 +153,7 @@ pub const OMNI_ENDPOINT_ACCOUNT: &str = "omni.endpoint";
 pub const OMNI_MODEL_ACCOUNT: &str = "omni.model";
 pub const OMNI_EXTRA_HEADERS_ACCOUNT: &str = "omni.extra_headers";
 pub const OMNI_TEMPERATURE_ACCOUNT: &str = "omni.temperature";
+pub const OMNI_REALTIME_OPTIONS_ACCOUNT: &str = "omni.realtime_options";
 /// Static bearer token for a self-hosted `cloud_sync_e2ee` server, stored
 /// under `CredentialNamespace::Application` (an alternative to GitHub OAuth).
 pub const CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT: &str = "cloud_sync.custom_token";
@@ -185,12 +186,8 @@ pub enum ProviderSlot {
     Omni,
 }
 
-/// Legacy macOS engines retained only as disabled channel metadata.
-pub fn is_retired_macos_asr_provider(provider: &str) -> bool {
-    matches!(
-        provider,
-        "local-qwen3" | "local-qwen3-mlx" | "local-qwen3-c" | "local-whisper" | "apple-whisper"
-    )
+pub fn is_retired_asr_provider(provider: &str, retired_types: &[&str]) -> bool {
+    retired_types.contains(&provider)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -584,20 +581,19 @@ impl CredentialMetadata {
         }
     }
 
-    /// Host-invoked macOS migration. Preserve channel identities/names for a
-    /// grey retired card, but never leave a retired local channel selected.
-    /// This is deliberately not a global rule: Windows hosts keep their catalog.
-    pub fn retire_macos_local_asr(&mut self) -> bool {
+    /// Host-selected migration preserving channel identities/names while disabling
+    /// retired types and moving the active ASR selection to an enabled channel.
+    pub fn retire_asr_providers(&mut self, retired_types: &[&str]) -> bool {
         let active = self.active_provider(ProviderSlot::Asr);
         let channels = self.channels.entry(ChannelKind::Asr).or_default();
-        let retiring_active = is_retired_macos_asr_provider(&active)
+        let retiring_active = is_retired_asr_provider(&active, retired_types)
             || channels
                 .iter()
-                .any(|c| c.id == active && is_retired_macos_asr_provider(&c.provider_type));
+                .any(|c| c.id == active && is_retired_asr_provider(&c.provider_type, retired_types));
         let mut changed = false;
         for channel in channels
             .iter_mut()
-            .filter(|c| is_retired_macos_asr_provider(&c.provider_type))
+            .filter(|c| is_retired_asr_provider(&c.provider_type, retired_types))
         {
             changed |= channel.enabled || channel.last_test.is_some();
             channel.enabled = false;
@@ -621,9 +617,9 @@ impl CredentialMetadata {
 
     /// Read-only host projection after sync/import, keeping the persisted revision
     /// so the next ordinary metadata transaction can still commit atomically.
-    pub fn retired_macos_view(mut self) -> Self {
+    pub fn retired_asr_view(mut self, retired_types: &[&str]) -> Self {
         let revision = self.revision;
-        self.retire_macos_local_asr();
+        self.retire_asr_providers(retired_types);
         self.revision = revision;
         self
     }
@@ -690,13 +686,14 @@ impl CredentialMetadata {
         let mut reordered = false;
         if let Some(kind) = kind {
             let channels = self.channels.entry(kind).or_default();
-            let legacy_provider_type = match slot {
-                ProviderSlot::Asr => crate::cloud_providers::SHARED_CLOUD_ASR_PROVIDER_TYPES
-                    .contains(&provider_id),
-                ProviderSlot::Llm => crate::cloud_providers::SHARED_CLOUD_LLM_PROVIDER_TYPES
-                    .contains(&provider_id),
-                ProviderSlot::Omni => false,
-            };
+            let legacy_provider_type =
+                match slot {
+                    ProviderSlot::Asr => crate::cloud_providers::SHARED_CLOUD_ASR_PROVIDER_TYPES
+                        .contains(&provider_id),
+                    ProviderSlot::Llm => crate::cloud_providers::SHARED_CLOUD_LLM_PROVIDER_TYPES
+                        .contains(&provider_id),
+                    ProviderSlot::Omni => false,
+                };
             if !channels.is_empty()
                 && !channels.iter().any(|channel| channel.id == provider_id)
                 && !legacy_provider_type
@@ -769,18 +766,13 @@ impl CredentialMetadata {
             .unwrap_or_default();
         let active_was_managed = matches!(&mutation, ChannelMutation::ActivateLocalAsr { .. })
             || active.is_empty()
-            || self
-                .channels
-                .get(&mutation_kind)
-                .is_some_and(|channels| {
-                    channels.iter().any(|channel| channel.id == active)
-                        || (matches!(&mutation, ChannelMutation::Create { .. })
-                            && channels.is_empty())
-                        || (!channels.is_empty()
-                            && first_enabled_channel(channels)
-                                .map(|channel| channel.id.as_str())
-                                != Some(active.as_str()))
-                });
+            || self.channels.get(&mutation_kind).is_some_and(|channels| {
+                channels.iter().any(|channel| channel.id == active)
+                    || (matches!(&mutation, ChannelMutation::Create { .. }) && channels.is_empty())
+                    || (!channels.is_empty()
+                        && first_enabled_channel(channels).map(|channel| channel.id.as_str())
+                            != Some(active.as_str()))
+            });
         let (kind, result) = match mutation {
             ChannelMutation::RegisterExperimentalAsr { model } => {
                 let channels = self.channels.entry(ChannelKind::Asr).or_default();
@@ -1405,7 +1397,10 @@ mod tests {
             );
             let reloaded: CredentialMetadata =
                 serde_json::from_str(&serde_json::to_string(&metadata).unwrap()).unwrap();
-            assert_eq!(reloaded.selected_provider(ProviderSlot::Asr), "cloud-channel");
+            assert_eq!(
+                reloaded.selected_provider(ProviderSlot::Asr),
+                "cloud-channel"
+            );
             assert_eq!(reloaded.selected_provider(ProviderSlot::Llm), "llm-primary");
             assert_eq!(
                 reloaded.active_provider(ProviderSlot::Omni),
@@ -1488,7 +1483,10 @@ mod tests {
                 .select_active_provider(ProviderSlot::Asr, id.into())
                 .is_err());
         }
-        assert_eq!(metadata.selected_provider(ProviderSlot::Asr), "cloud-channel");
+        assert_eq!(
+            metadata.selected_provider(ProviderSlot::Asr),
+            "cloud-channel"
+        );
         assert_eq!(metadata.revision(), 0);
     }
 

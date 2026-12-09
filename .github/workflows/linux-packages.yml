@@ -1,0 +1,131 @@
+name: Linux packages
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+        required: true
+      ci:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Linux web bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-deps
+      - id: version
+        run: |
+          node --input-type=module -e '
+            import { readLinuxPackageVersion, buildLinuxFrontend } from "./scripts/cicd/lib/platforms/linux.mjs";
+            import { writeGithubOutput } from "./scripts/cicd/lib/context.mjs";
+            writeGithubOutput({ version: readLinuxPackageVersion() });
+            buildLinuxFrontend();'
+      - uses: actions/upload-artifact@v6
+        with:
+          name: linux-gtk-dist
+          path: openless-all/linux/web/dist/
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 1
+
+  package:
+    name: Build and verify ${{ matrix.format }}
+    needs: frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [deb, rpm]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: linux-gtk-dist
+          path: openless-all/linux/web/dist
+      - if: matrix.format == 'deb'
+        uses: ./.github/actions/setup-linux-deps
+      - if: matrix.format == 'deb'
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-host-packages
+          profile: check
+          cache-on-failure: 'false'
+          workspaces: openless-all/app -> target
+      - name: Build and test native package
+        env:
+          FORMAT: ${{ matrix.format }}
+        run: node scripts/cicd/cli.mjs linux --mode release --format "$FORMAT" --prebuilt-linux-dist
+      - uses: actions/upload-artifact@v6
+        with:
+          name: linux-${{ matrix.format }}-verified
+          path: |
+            openless-all/app/target/linux-host-packages/*.${{ matrix.format }}
+            openless-all/app/target/linux-host-packages/SHA256SUMS
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  collect:
+    name: Verify Linux checksums and collect packages
+    needs: [frontend, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: linux-*-verified
+          path: ${{ runner.temp }}/linux-inputs
+      - name: Check packages against the native build manifests and create aliases
+        env:
+          OPENLESS_LINUX_VERSION: ${{ needs.frontend.outputs.version }}
+        run: bash openless-all/linux/scripts/build-linux-packages.sh collect "$RUNNER_TEMP/linux-inputs"
+      - if: ${{ !inputs.ci }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: openless-linux-x86_64
+          retention-days: 14
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            openless-all/app/target/linux-host-packages/*.deb
+            openless-all/app/target/linux-host-packages/*.rpm
+            openless-all/app/target/linux-host-packages/SHA256SUMS*
+            openless-all/app/target/linux-host-packages/direct-download/*
+      - if: inputs.ci && github.event_name != 'push'
+        uses: actions/upload-artifact@v6
+        with:
+          name: openless-linux-host-x86_64
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            openless-all/app/target/linux-host-packages/*.deb
+            openless-all/app/target/linux-host-packages/*.rpm
+            openless-all/app/target/linux-host-packages/SHA256SUMS*
+      - if: inputs.ci && github.event_name != 'push'
+        uses: actions/upload-artifact@v6
+        with:
+          name: openless-linux-host-direct-download
+          if-no-files-found: error
+          compression-level: 0
+          path: openless-all/app/target/linux-host-packages/direct-download/*

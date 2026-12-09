@@ -1,0 +1,62 @@
+package com.openless.app.mainui.core
+
+import com.openless.app.mainui.screens.NativeScreenData
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NativeScreenDataTest {
+    private fun history() = JSONObject().put("id", "fixture-id").put("createdAt", "2026-01-01T00:00:00Z")
+        .put("rawTranscript", "原文").put("finalText", "结果")
+
+    @Test fun historyKeepsTrueFalseAndUnknownAudioDistinct() {
+        val rows = JSONArray().put(history().put("hasAudioRecording", true))
+            .put(history().put("hasAudioRecording", false))
+            .put(history().put("hasAudioRecording", JSONObject.NULL)).put(history())
+        val items = NativeScreenData.history(rows).items
+        assertEquals(listOf(true, false, null, null), items.map { it.hasAudio })
+    }
+    @Test fun boundedPagesKeepTheActualTotalAndNeverPretendAllRowsWereShown() {
+        val rows = JSONArray()
+        repeat(137) { rows.put(history().put("id", "id-$it")) }
+        val page = NativeScreenData.history(rows)
+        assertEquals(137, page.total); assertEquals(100, page.items.size)
+        assertEquals("id-99", page.items.last().id)
+    }
+    @Test fun historyPagePreservesTotalAndRejectsImpossiblePages() {
+        val rows=JSONArray().put(history().put("id","page-1")).put(history().put("id","page-2"))
+        val page=NativeScreenData.historyPage(JSONObject().put("total",7).put("items",rows))
+        assertEquals(7,page.total);assertEquals(listOf("page-1","page-2"),page.items.map{it.id})
+        assertThrows(IllegalStateException::class.java){NativeScreenData.historyPage(JSONObject().put("total",1).put("items",rows))}
+    }
+    @Test fun previewDoesNotSplitSurrogatePairsOrMutateFullText() {
+        val original = "a".repeat(199) + "😀" + "suffix"
+        val preview = NativeScreenData.preview(original)
+        assertEquals(200, preview.codePointCount(0, preview.length))
+        assertTrue(preview.endsWith("😀")); assertTrue(original.endsWith("suffix"))
+        assertEquals("", NativeScreenData.preview(original, 0))
+        assertThrows(IllegalArgumentException::class.java) { NativeScreenData.preview(original, -1) }
+    }
+    @Test fun credentialsStatusDecodesOnlySafeConfiguredState() {
+        val status=NativeScreenData.credentials(JSONObject().put("activeAsrProvider","cloud").put("activeLlmProvider","llm").put("pipelineMode","traditional").put("asrConfigured",true).put("llmConfigured",false).put("omniConfigured",false))
+        assertEquals("cloud",status.activeAsrProvider);assertTrue(status.asrConfigured);assertFalse(status.llmConfigured)
+    }
+    @Test fun preferencesAndMutationsFollowTheRealWireShape() {
+        val prefs = JSONObject().put("themeMode", "dark").put("historyRetentionDays", 30).put("recordAudioForDebug", false)
+        assertEquals("dark", NativeScreenData.settings(prefs).theme)
+        assertThrows(IllegalStateException::class.java) { NativeScreenData.completedMutation(JSONObject()) }
+        assertTrue(NativeScreenData.completedMutation(JSONObject.NULL))
+    }
+    @Test fun capabilitiesFailClosedAndDataReadinessDoesNotGrantVoiceOrOverlay() {
+        val o = JSONObject().put("contractVersion", "2.0.0")
+            .put("supportedCommands", JSONArray().put("get_history"))
+            .put("platform", JSONObject()).put("portStatus", JSONObject())
+        val caps = NativeScreenData.capabilities(o)
+        assertFalse(caps.voice); assertFalse(caps.overlay); assertFalse(caps.readyForDistribution)
+        assertEquals(setOf("get_history"), caps.commands)
+        assertThrows(IllegalStateException::class.java) {
+            NativeScreenData.capabilities(JSONObject(o.toString()).put("contractVersion", "wrong"))
+        }
+    }
+}

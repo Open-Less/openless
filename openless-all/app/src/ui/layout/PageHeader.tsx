@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { useMobileLayout } from '../../lib/useMobileLayout';
+import { HeadingText } from './HeadingText';
 
 interface PageHeaderProps {
   kicker?: string;
@@ -7,7 +8,6 @@ interface PageHeaderProps {
   desc?: string;
   right?: ReactNode;
   titleRight?: ReactNode;
-  /** For single-screen pages like Overview: tightens the gap between the title and content below. */
   compact?: boolean;
 }
 
@@ -57,7 +57,7 @@ export function PageHeader({
               color: 'var(--ol-ink)',
             }}
           >
-            {title}
+            <HeadingText>{title}</HeadingText>
           </h1>
           {titleRight}
         </div>

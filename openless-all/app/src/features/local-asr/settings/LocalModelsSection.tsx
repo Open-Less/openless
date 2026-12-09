@@ -1,11 +1,4 @@
-// Model settings page (2.0): download and management dashboard for local ASR models.
-// Covers three local engines: Qwen3 (macOS) / Foundry Local + sherpa-onnx (Windows).
-//
-// Local ASR no longer has an "enable toggle" — activation is decided by the ASR speech
-// transcription provider under Services → AI Providers: picking a local model provider uses the
-// local engine (same idea as Apple Speech). This page is the model catalog and management
-// (download / delete / clean leftovers / test / mirror source); switching the model in use
-// happens in the channel editor's LocalModelPicker.
+// Local ASR model catalog and management dashboard.
 
 import { useEffect, useState } from 'react';
 import type { PlatformCapabilities } from '../../../api/contracts';
@@ -14,6 +7,7 @@ import { LocalAsr } from '..';
 import { getRuntimeOS } from '../../../runtime/environment';
 import { getPlatformCapabilities } from '../../../runtime/platform';
 import { Card } from '../../../ui/layout/Card';
+import { EmptyState } from '../../../ui/feedback/EmptyState';
 import { ExperimentalSectionTitle } from '../../../ui/layout/ExperimentalSectionTitle';
 import { SettingRow, Toggle } from '../../../ui/controls/SettingRow';
 import { useHotkeySettings } from '../../../data/preferences';
@@ -68,16 +62,25 @@ export function LocalModelsSection() {
         </div>
       </div>
 
-      {!platformSupported ? (
+      {platformCaps === null ? (
         <div
-          style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', lineHeight: 1.6, padding: '8px 0' }}
+          role="status"
+          aria-busy="true"
+          aria-label={t('common.loading')}
+          style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '6px 0' }}
         >
-          {t('settings.advanced.platformNotSupported')}
+          <div className="ol-skeleton" aria-hidden="true" style={{ height: 44, borderRadius: 'var(--ol-control-radius)' }} />
+          <div className="ol-skeleton" aria-hidden="true" style={{ height: 92, borderRadius: 'var(--ol-r-md)' }} />
         </div>
+      ) : !platformSupported ? (
+        <EmptyState
+          size="card"
+          kind="no-access"
+          icon="cpu"
+          iconTone="neutral"
+          title={t('emptyStates.noAccess.localModelsUnsupportedTitle')}
+        />
       ) : (
-        /* Model catalog / management dashboard (model selection · download · cleanup · delete · test · mirror source).
-           Usage entry: pick a local provider under "AI Providers → ASR speech transcription",
-           then switch the model in use via the LocalModelPicker in the channel editor. */
         <>
           {/* Cloud ASR keeps the job; the local model only steps in when a cloud
               call fails (weak or no network, exhausted quota). */}

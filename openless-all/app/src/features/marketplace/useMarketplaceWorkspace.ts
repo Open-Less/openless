@@ -46,8 +46,6 @@ export function useMarketplaceWorkspace() {
   const stackLayout = conservative || baseLayoutStack;
   const { prefs, updatePrefs } = useHotkeySettings();
 
-  // A fresh cached default list can be used immediately. Returning to it after
-  // a search, an explicit retry, or a mutation fetches an authoritative list.
   const [items, setItems] = useState<MarketplaceListItem[]>(() => readMarketplaceListCache() ?? []);
   const [loading, setLoading] = useState(() => items.length === 0);
   const cachedEntry = useRef(items.length > 0);
@@ -58,6 +56,7 @@ export function useMarketplaceWorkspace() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<MarketplaceDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const setActionMsg = useCallback(
     (message: { kind: 'ok' | 'err'; text: string }) => {
       notify({
@@ -80,25 +79,24 @@ export function useMarketplaceWorkspace() {
   const [uploadOriginPackId, setUploadOriginPackId] = useState<string | null>(null);
   const [uploadTargetName, setUploadTargetName] = useState<string | null>(null);
   const [localPacks, setLocalPacks] = useState<StylePack[]>([]);
-  // Upload picker selection: clicking a pack card selects it (no immediate upload); the bottom "confirm upload" submits.
   const [selectedUploadPackId, setSelectedUploadPackId] = useState<string | null>(null);
   const [myPacks, setMyPacks] = useState<MarketplaceMyPackItem[]>([]);
-  // "My packs" is dialog-shaped: showMyPacks toggles it, myPacksQuery is a dialog-local search term
-  // (kept separate from the outer marketplace search query).
   const [showMyPacks, setShowMyPacks] = useState(false);
   const [myPacksQuery, setMyPacksQuery] = useState('');
-  // Loading/error/success tri-state: loading (first fetch or retry), error (HTTP failure / parse failure), success (default).
-  // The old version only had success + toast, which caused: while fetching it showed "you haven't published any
-  // style packs", misleading users; failures only toasted with no inline retry entry.
   const [myPacksLoading, setMyPacksLoading] = useState(false);
   const [myPacksError, setMyPacksError] = useState<string | null>(null);
-  // GitHub login dialog toggle — the login flow is handled by the shared <GithubLoginModal />.
   const [showLogin, setShowLogin] = useState(false);
-  // Set of pack ids the user has liked — drives heart rendering + the "liked" filter.
-  // Fetched once on entering the marketplace; mutated locally after starring.
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
   const [likesSettled, setLikesSettled] = useState(false);
   const likesSeqRef = useRef(0);
+  const inFlightLikesRef = useRef<Set<string>>(new Set());
+  const desiredLikesRef = useRef<
+    Map<string, { liked: boolean; prevLiked: boolean; prevCount: number }>
+  >(new Map());
+  const likedIdsRef = useRef(likedIds);
+  likedIdsRef.current = likedIds;
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   const currentLogin = (prefs?.marketplaceDevLogin ?? '').trim();
   const [marketplaceSignedIn, setMarketplaceSignedIn] = useState(false);
   const authorizedLogin = marketplaceSignedIn ? currentLogin : '';
@@ -117,25 +115,20 @@ export function useMarketplaceWorkspace() {
       }
       return status.signedIn;
     } catch (error) {
-      // A thrown status read is not a sign-out. Treating it as one cleared the
-      // heart the next time the marketplace effect restarted.
       console.warn('[marketplace] auth status failed', error);
       setLikedIds((current) => reduceMarketplaceLikes(current, { type: 'status-failed' }));
       return false;
     }
   }, [currentLogin, updatePrefs]);
-  // "Derived from" shows only when the origin author != the current login — don't tag a user's own pack as derivative of themselves.
   const isDerivative = (originLogin: string | null | undefined): boolean =>
     !!originLogin && originLogin !== currentLogin;
 
-  // 300ms search debounce
   useEffect(() => {
     const id = window.setTimeout(() => setDebouncedQuery(query), 300);
     return () => window.clearTimeout(id);
   }, [query]);
 
-  // Monotonic seq guards against stale responses overwriting fresh state: when the user quickly edits the
-  // query / switches packs, an old request's response may arrive after the new one; compare seq and drop stale results.
+  // Monotonic request sequence numbers to drop stale async responses.
   const reqSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
   const refresh = useCallback(
@@ -147,11 +140,16 @@ export function useMarketplaceWorkspace() {
         // The backend only understands popular/new — 'liked' fetches via popular and filters on the frontend.
         const serverSort: 'popular' | 'new' = sort === 'liked' ? 'popular' : sort;
         const list = await listMarketplace({ query: debouncedQuery, sort: serverSort, limit: 50 });
-        if (seq !== reqSeqRef.current) return; // stale response
-        setItems(list);
-        // Cache only the "default view" (popular + empty query) so reopening is instant.
+        if (seq !== reqSeqRef.current) return;
+        const previousById = new Map(itemsRef.current.map((item) => [item.id, item]));
+        const merged = list.map((item) => {
+          if (!inFlightLikesRef.current.has(item.id)) return item;
+          const current = previousById.get(item.id);
+          return current ? { ...item, likeCount: current.likeCount } : item;
+        });
+        setItems(merged);
         if (serverSort === 'popular' && debouncedQuery.trim() === '') {
-          writeMarketplaceListCache(list);
+          writeMarketplaceListCache(merged);
         }
         if (notify) {
           setActionMsg({ kind: 'ok', text: t('common.refreshed') });
@@ -176,11 +174,7 @@ export function useMarketplaceWorkspace() {
   }, [items, sort, likedIds]);
 
   const visibleMyPacks = useMemo(() => {
-    // Hide withdrawn / superseded immediately:
-    // - withdrawn: the user already took it down; a 5-minute grace window would make counts disagree
-    //   (user report: published 1, showed 2). Withdraw feedback is published only after the response.
-    // - superseded: server state of an old version after a new one is published; from the user's view
-    //   the old version has been replaced and no longer counts as currently online in "my packs".
+    // Exclude withdrawn and superseded versions from the user's active packs.
     const q = myPacksQuery.trim().toLowerCase();
     return myPacks.filter((pack) => {
       if (pack.state === 'withdrawn' || pack.state === 'superseded') return false;
@@ -203,8 +197,6 @@ export function useMarketplaceWorkspace() {
     void refreshAuthStatus();
   }, [currentLogin, refreshAuthStatus]);
 
-  // Fetch likes when the signed-in identity changes. A newer like click bumps
-  // likesSeqRef so a slow list response cannot wipe the heart that just landed.
   useEffect(() => {
     if (!marketplaceSignedIn) {
       setLikedIds((current) => reduceMarketplaceLikes(current, { type: 'signed-out' }));
@@ -265,7 +257,6 @@ export function useMarketplaceWorkspace() {
         console.warn('[marketplace] fetch my-packs failed', error);
         const msg = errorMessage(error);
         setMyPacksError(msg);
-        // Still toast for behavior compatibility; the inline error lets users retry directly in the dialog.
         setActionMsg({ kind: 'err', text: t('marketplace.myPacks.loadFailed', { err: msg }) });
       } finally {
         if (sequence === myPacksSequence.current) setMyPacksLoading(false);
@@ -278,7 +269,6 @@ export function useMarketplaceWorkspace() {
     void refreshMyPacks();
   }, [refreshMyPacks]);
 
-  // Refresh "my packs" once when the dialog opens so it doesn't show stale data.
   useEffect(() => {
     if (showMyPacks && marketplaceSignedIn) {
       void refreshMyPacks();
@@ -288,10 +278,9 @@ export function useMarketplaceWorkspace() {
   const openDetail = async (id: string) => {
     const seq = ++detailSeqRef.current;
     setSelectedId(id);
+    setDetailError(null);
     setInstallError((previous) => (previous?.packId === id ? previous : null));
-    // Differential cache hit: the list already carries version+updatedAt; match the local detail by the triple.
-    // Hit = render directly, skip the network; miss = go through fetchMarketplaceDetail.
-    // Keep a previous detail mounted so the heart does not unmount into a spinner on every open.
+    // Use cached detail when version and updatedAt match the list item.
     const listItem = items.find((it) => it.id === id);
     const cached = listItem
       ? readMarketplaceDetailCache(id, listItem.version ?? '', listItem.updatedAt ?? '')
@@ -300,6 +289,7 @@ export function useMarketplaceWorkspace() {
       if (seq === detailSeqRef.current) {
         setDetail(cached);
         setDetailLoading(false);
+        setDetailError(null);
       }
       return;
     }
@@ -309,18 +299,19 @@ export function useMarketplaceWorkspace() {
     }
     try {
       const d = await fetchMarketplaceDetail(id);
-      if (seq !== detailSeqRef.current) return; // stale: user already switched to another pack
-      // Validate then write back: writeMarketplaceDetailCache checks ID / size.
+      if (seq !== detailSeqRef.current) return;
       writeMarketplaceDetailCache(d);
       setDetail(d);
+      setDetailError(null);
     } catch (error) {
       if (seq !== detailSeqRef.current) return;
       console.error('[marketplace] detail failed', error);
+      const errText = errorMessage(error);
+      setDetailError(errText);
       setActionMsg({
         kind: 'err',
-        text: t('marketplace.errors.detail', { err: errorMessage(error) }),
+        text: t('marketplace.errors.detail', { err: errText }),
       });
-      // A list row is enough to keep the heart on screen. Closing the dialog made it vanish.
       if (!listItem) setSelectedId(null);
     } finally {
       if (seq === detailSeqRef.current) setDetailLoading(false);
@@ -332,6 +323,7 @@ export function useMarketplaceWorkspace() {
   const closeDetail = () => {
     detailSeqRef.current++;
     setSelectedId(null);
+    setDetailError(null);
     setInstallError(null);
     cachedEntry.current = false;
     void refresh();
@@ -375,62 +367,93 @@ export function useMarketplaceWorkspace() {
     }
   };
 
+  const syncLikeCaches = useCallback(
+    (packId: string, nextCount: number, nextLiked: boolean) => {
+      setLikedIds((prev) => {
+        const next = new Set(prev);
+        if (nextLiked) next.add(packId);
+        else next.delete(packId);
+        if (currentLogin) writeCachedLikes(currentLogin, next);
+        return next;
+      });
+      setDetail((prev) => {
+        if (!prev || prev.id !== packId) return prev;
+        const updated = { ...prev, likeCount: nextCount };
+        writeMarketplaceDetailCache(updated);
+        return updated;
+      });
+      setItems((prev) => {
+        const next = prev.map((p) => (p.id === packId ? { ...p, likeCount: nextCount } : p));
+        if (sort === 'popular' && debouncedQuery.trim() === '') {
+          writeMarketplaceListCache(next);
+        }
+        return next;
+      });
+    },
+    [currentLogin, sort, debouncedQuery],
+  );
+
   const onLike = async (packId: string, likeCount: number) => {
     if (!marketplaceSignedIn) {
       setActionMsg({ kind: 'err', text: t('marketplace.myPacks.notLoggedIn') });
       setShowLogin(true);
       return;
     }
-    const prevLikedIds = likedIds;
-    const prevLikeCount = likeCount;
-    const wasLiked = prevLikedIds.has(packId);
-    // Optimistic mutate: flip the heart and adjust the count immediately so the click feels instant.
-    // Bump the likes seq so an in-flight "my likes" response cannot put the heart back.
-    const optimisticCount = Math.max(0, prevLikeCount + (wasLiked ? -1 : 1));
+    const wasLiked = likedIdsRef.current.has(packId);
+    const nextLiked = !wasLiked;
+    const optimisticCount = Math.max(0, likeCount + (wasLiked ? -1 : 1));
     likesSeqRef.current += 1;
-    setLikedIds((prev) => {
-      const next = new Set(prev);
-      if (wasLiked) next.delete(packId);
-      else next.add(packId);
-      if (currentLogin) writeCachedLikes(currentLogin, next);
-      return next;
-    });
-    setDetail((prev) =>
-      prev && prev.id === packId ? { ...prev, likeCount: optimisticCount } : prev,
-    );
-    setItems((prev) =>
-      prev.map((p) => (p.id === packId ? { ...p, likeCount: optimisticCount } : p)),
-    );
-    try {
-      const r = await likeMarketplacePack(packId);
-      // After the server responds, recalibrate to the server's likeCount / alreadyLiked (guards against concurrency or local drift).
-      setDetail((prev) =>
-        prev && prev.id === packId ? { ...prev, likeCount: r.likeCount } : prev,
-      );
-      setItems((prev) => prev.map((p) => (p.id === packId ? { ...p, likeCount: r.likeCount } : p)));
-      setLikedIds((prev) => {
-        const next = new Set(prev);
-        if (r.alreadyLiked) next.add(packId);
-        else next.delete(packId);
-        if (currentLogin) writeCachedLikes(currentLogin, next);
-        return next;
+    syncLikeCaches(packId, optimisticCount, nextLiked);
+
+    const existingDesired = desiredLikesRef.current.get(packId);
+    if (existingDesired) {
+      existingDesired.liked = nextLiked;
+    } else {
+      desiredLikesRef.current.set(packId, {
+        liked: nextLiked,
+        prevLiked: wasLiked,
+        prevCount: likeCount,
       });
+    }
+
+    if (inFlightLikesRef.current.has(packId)) {
+      return;
+    }
+    inFlightLikesRef.current.add(packId);
+    try {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const r = await likeMarketplacePack(packId);
+        const desired = desiredLikesRef.current.get(packId);
+        if (!desired || r.alreadyLiked === desired.liked) {
+          likesSeqRef.current += 1;
+          syncLikeCaches(packId, r.likeCount, r.alreadyLiked);
+          desiredLikesRef.current.delete(packId);
+          break;
+        }
+        desired.prevLiked = r.alreadyLiked;
+        desired.prevCount = r.likeCount;
+      }
+      if (desiredLikesRef.current.has(packId)) {
+        const desired = desiredLikesRef.current.get(packId)!;
+        syncLikeCaches(packId, desired.prevCount, desired.prevLiked);
+        desiredLikesRef.current.delete(packId);
+      }
     } catch (error) {
       void refreshAuthStatus();
-      // Roll back to the pre-click state
+      const desired = desiredLikesRef.current.get(packId);
+      desiredLikesRef.current.delete(packId);
       likesSeqRef.current += 1;
-      setLikedIds(prevLikedIds);
-      if (currentLogin) writeCachedLikes(currentLogin, prevLikedIds);
-      setDetail((prev) =>
-        prev && prev.id === packId ? { ...prev, likeCount: prevLikeCount } : prev,
-      );
-      setItems((prev) =>
-        prev.map((p) => (p.id === packId ? { ...p, likeCount: prevLikeCount } : p)),
+      syncLikeCaches(
+        packId,
+        desired?.prevCount ?? likeCount,
+        desired?.prevLiked ?? wasLiked,
       );
       setActionMsg({
         kind: 'err',
         text: t('marketplace.errors.like', { err: errorMessage(error) }),
       });
+    } finally {
+      inFlightLikesRef.current.delete(packId);
     }
   };
 
@@ -442,7 +465,6 @@ export function useMarketplaceWorkspace() {
     pickerPending.current = true;
     try {
       const packs = await listStylePacks();
-      // Builtin packs are read-only templates and cannot be uploaded; when updating, sort the same-named local version to the front.
       const target = (targetName ?? '').trim().toLowerCase();
       const editable = packs
         .filter((p) => p.kind !== 'builtin')
@@ -455,7 +477,6 @@ export function useMarketplaceWorkspace() {
       setUploadOriginPackId(originPackId);
       setUploadTargetName(targetName);
       setLocalPacks(editable);
-      // In the update flow, preselect the "suggested update" local pack (same name) so the user usually just confirms.
       const recommended =
         target.length > 0
           ? editable.find((p) => p.name.trim().toLowerCase() === target)
@@ -526,8 +547,6 @@ export function useMarketplaceWorkspace() {
     const localPack = localPacks.find((p) => p.id === packId);
     try {
       const result = await uploadMarketplacePack(packId, uploadOriginPackId);
-      // Optimistic: on 200, push this pack to the top of "my packs" with the backend's returned state (usually 'pending').
-      // Avoids waiting 1.5s / 5s polling to see it — later polling overwrites with real server data.
       if (localPack && currentLogin) {
         const nowIso = new Date().toISOString();
         const optimistic: MarketplaceMyPackItem = {
@@ -552,8 +571,6 @@ export function useMarketplaceWorkspace() {
         setMyPacks((prev) => {
           const idx = prev.findIndex((p) => p.id === result.id || p.id === uploadOriginPackId);
           if (idx >= 0) {
-            // Same-id update by the original author: keep server counters like likes/downloads, overwrite meta
-            // and reset state to pending.
             const next = [...prev];
             next[idx] = {
               ...next[idx],
@@ -576,10 +593,6 @@ export function useMarketplaceWorkspace() {
       setUploadOriginPackId(null);
       setUploadTargetName(null);
       setSelectedUploadPackId(null);
-      // issue #470: after upload, give the backend time to persist and run review, then recalibrate once with
-      // real server data (review state may go pending→approved/rejected). The optimistic update already reflects
-      // "my packs" instantly, so a single catch-up refresh suffices; use the longer delay (5s) to ensure
-      // eventual consistency, dropping the redundant 1.5s pass.
       window.setTimeout(() => {
         cachedEntry.current = false;
         void refreshRef.current();
@@ -597,12 +610,9 @@ export function useMarketplaceWorkspace() {
     }
   };
 
-  // After a successful GitHub login Rust has already saved the token; prefs caches only the login for display.
   const onLoginSuccess = useCallback(
     (nextLogin: string) => {
       setMarketplaceSignedIn(true);
-      // A failed prefs write is only logged (same as the pre-refactor OAuth polling) — never bare void,
-      // or the rejection surfaces as an unhandled promise rejection.
       void updatePrefs((current) => ({ ...current, marketplaceDevLogin: nextLogin })).catch((e) =>
         console.warn('[marketplace] save login to prefs failed', e),
       );
@@ -636,6 +646,7 @@ export function useMarketplaceWorkspace() {
     closeDetail,
     detail,
     detailLoading,
+    detailError,
     installingPackId,
     downloadingPackId,
     installError,

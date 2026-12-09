@@ -1,3 +1,6 @@
+#[path = "../../../app/hosts/profiles/mod.rs"]
+pub mod host_profiles;
+use host_profiles::HostProfileFactories as _;
 mod credentials;
 mod history;
 mod self_test;
@@ -19,8 +22,6 @@ struct Host {
     credentials: std::sync::Arc<credentials::HarmonyCredentials>,
 }
 static HOST: OnceLock<Mutex<Host>> = OnceLock::new();
-// Reload and start must use the same host. Cancellation and PCM delivery stay
-// independent so a slow provider cannot block either operation.
 static VOICE_CONTROL: Mutex<()> = Mutex::new(());
 fn capabilities() -> openless_core::shared_types::PlatformCapabilities {
     openless_core::shared_types::PlatformCapabilities {
@@ -35,6 +36,13 @@ fn capabilities() -> openless_core::shared_types::PlatformCapabilities {
         supports_auto_update: false,
         supports_voice_edit: false,
     }
+}
+/// Harmony selects its policies; Core never infers OHOS from the build target.
+#[path = "../../../app/hosts/filesystem.rs"]
+mod filesystem;
+
+fn platform_profile() -> openless_core::PlatformProfile {
+    openless_core::PlatformProfile::harmony().with_capabilities(capabilities())
 }
 fn response(result: Result<Value, String>) -> *mut c_char {
     let value = match result {
@@ -52,8 +60,11 @@ unsafe fn text(ptr: *const c_char) -> Result<String, String> {
         .map(str::to_owned)
         .map_err(|e| e.to_string())
 }
+/// # Safety
+/// `data` and `cache` must point to valid NUL-terminated strings for this call.
 #[no_mangle]
 pub unsafe extern "C" fn openless_init(data: *const c_char, cache: *const c_char) -> *mut c_char {
+    filesystem::install();
     response(
         std::panic::catch_unwind(|| {
             if HOST.get().is_some() {
@@ -140,9 +151,8 @@ fn build_host(
             BackendConfig {
                 data_dir: data,
                 cache_dir: cache,
-                platform: capabilities(),
                 locale: "zh-CN".into(),
-                ..BackendConfig::default()
+                ..BackendConfig::for_profile(platform_profile())
             },
             dependencies,
         )
@@ -328,8 +338,6 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         "cancel_dictation" => {
             let id = serde_json::from_value(args["session"].clone()).map_err(|e| e.to_string())?;
             if let Err(error) = host.runtime.block_on(b.cancel_dictation(id)) {
-                // Cleanup may race a completed stop or a previous cancel.
-                // Never absorb a mismatched ID targeting a newer session.
                 if error.code != openless_core::BackendErrorCode::InvalidState
                     || error.message != "no active dictation session"
                     || b.snapshot().dictation.session_id.is_some()
@@ -612,7 +620,11 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         }
         "take_splash_playback" => json!(b.take_splash_playback("2")),
         "set_settings" => {
-            let prefs = serde_json::from_value(args["prefs"].clone()).map_err(|e| e.to_string())?;
+            let prefs = openless_core::UserPreferences::decode_value_with_profile(
+                args["prefs"].clone(),
+                b.platform_profile(),
+            )
+            .map_err(|e| e.to_string())?;
             let _entered = host.runtime.enter();
             json!(
                 b.update_settings(
@@ -626,9 +638,12 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         }
         "update_setting_fields" => {
             let edits = serde_json::from_value(args["edits"].clone()).map_err(|e| e.to_string())?;
-            let preferences =
-                openless_core::preference_patch::patch_preferences(&b.get_preferences(), &edits)
-                    .map_err(|e| e.to_string())?;
+            let preferences = openless_core::preference_patch::patch_preferences_with_profile(
+                &b.get_preferences(),
+                &edits,
+                b.platform_profile(),
+            )
+            .map_err(|e| e.to_string())?;
             let _entered = host.runtime.enter();
             let outcome = b
                 .update_settings(
@@ -882,6 +897,8 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
     };
     Ok(value)
 }
+/// # Safety
+/// `command` and `args` must point to valid NUL-terminated strings for this call.
 #[no_mangle]
 pub unsafe extern "C" fn openless_invoke(
     command: *const c_char,
@@ -937,6 +954,9 @@ pub unsafe extern "C" fn openless_invoke(
         .unwrap_or_else(|_| Err("native command failed".into())),
     )
 }
+/// # Safety
+/// `session` must be a valid NUL-terminated string and non-null `pcm` must
+/// reference at least `length` readable bytes for the duration of this call.
 #[no_mangle]
 pub unsafe extern "C" fn openless_feed_pcm(
     session: *const c_char,
@@ -945,7 +965,7 @@ pub unsafe extern "C" fn openless_feed_pcm(
 ) -> *mut c_char {
     response(
         std::panic::catch_unwind(|| {
-            if pcm.is_null() || length == 0 || length > 32768 || length % 2 != 0 {
+            if pcm.is_null() || length == 0 || length > 32768 || !length.is_multiple_of(2) {
                 return Err("invalid PCM frame".into());
             }
             let id = serde_json::from_value(json!(text(session)?)).map_err(|e| e.to_string())?;
@@ -963,6 +983,9 @@ pub unsafe extern "C" fn openless_feed_pcm(
         .unwrap_or_else(|_| Err("PCM delivery failed".into())),
     )
 }
+/// # Safety
+/// `ptr` must be null or an unfreed string returned by this library. After
+/// this call it must not be accessed or freed again.
 #[no_mangle]
 pub unsafe extern "C" fn openless_free(ptr: *mut c_char) {
     if !ptr.is_null() {

@@ -1,13 +1,5 @@
 #!/usr/bin/env node
-/**
- * Decode ANDROID_KEYSTORE_* env vars and patch gen/android signing for
- * release (and optionally debug) APK builds.
- *
- * Passwords stay in process env (never literals in Gradle DSL). When
- * OPENLESS_SIGN_DEBUG=true (CI signed_debug dispatch), also wires the debug
- * buildType to openlessRelease so a debug APK can overlay-install over a
- * matching release-signed package while keeping the debug artifact name.
- */
+/** Configures release (and optional debug) APK signing in gen/android from env vars. */
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
@@ -26,7 +18,6 @@ function requireEnv(name) {
   return value;
 }
 
-/** True when this buildType block already assigns openlessRelease. */
 function buildTypeHasOpenlessSigning(content, buildType) {
   const openRe = new RegExp(`getByName\\("${buildType}"\\)\\s*\\{`);
   const match = content.match(openRe);
@@ -40,10 +31,7 @@ function buildTypeHasOpenlessSigning(content, buildType) {
   return blockContent.includes(SIGNING_ASSIGNMENT);
 }
 
-/**
- * Ensure getByName("<buildType>") { ... signingConfig = openlessRelease }.
- * Creates the buildType block when missing.
- */
+/** Ensures [buildType] uses signingConfig = openlessRelease, creating it if missing. */
 function ensureBuildTypeSigning(content, buildType) {
   if (buildTypeHasOpenlessSigning(content, buildType)) {
     return content;
@@ -105,8 +93,6 @@ function main() {
         ${releaseSigningConfig}
     }`;
 
-  // Migrate an existing generated block too, so local rebuilds cannot retain
-  // the old password literals in cacheable Kotlin DSL source.
   if (/create\("openlessRelease"\)\s*\{/.test(content)) {
     const block = /create\("openlessRelease"\)\s*\{(?:[^{}"]|"(?:\\.|[^"\\])*")*\}/;
     if (!block.test(content)) throw new Error('Unrecognized existing release signing block');

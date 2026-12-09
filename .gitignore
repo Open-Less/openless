@@ -139,6 +139,8 @@ CapsWriter
 /openless-all/app/pnpm-workspace.yaml
 
 # Local Linux toolchains, build logs and packaging workspaces.
+# Legacy in-source Qt build output must never become a packaging input again.
+/openless-all/linux/qt/openless-qt
 openless-all/app/.cache/
 __pycache__/
 
@@ -168,3 +170,7 @@ coverage/
 /docs/test-captures/
 /docs/test-results/
 /openless-all/ios/docs/screenshots/
+
+# AOCI agent host integration (machine-bound; do not commit)
+.pi/mcp.json
+.pi/mcp.json.backup.*

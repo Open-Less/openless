@@ -1,5 +1,6 @@
 import { useEffect, type RefObject } from 'react';
 import { useReducedMotion } from './motion';
+import { motionDuration, motionProgress } from './motionTiming';
 
 export function discreteWheelDelta(
   deltaY: number,
@@ -21,23 +22,22 @@ export function useSmoothWheelScroll(ref: RefObject<HTMLElement>, key = '') {
     if (!node || reduced) return;
     let frame = 0;
     let target = node.scrollTop;
-    let previous = 0;
+    let from = target;
+    let started = 0;
     const cancel = () => {
       cancelAnimationFrame(frame);
       frame = 0;
       target = node.scrollTop;
     };
     const tick = (time: number) => {
-      const dt = Math.min(48, time - previous || 16);
-      previous = time;
       target = Math.max(0, Math.min(target, node.scrollHeight - node.clientHeight));
-      const distance = target - node.scrollTop;
-      if (Math.abs(distance) < 1.5) {
+      const progress = (time - started) / motionDuration.sm;
+      if (progress >= 1 || Math.abs(target - node.scrollTop) < 1.5) {
         node.scrollTop = target;
         frame = 0;
         return;
       }
-      node.scrollTop += distance * (1 - Math.exp(-dt / 45));
+      node.scrollTop = from + (target - from) * motionProgress('move', progress);
       frame = requestAnimationFrame(tick);
     };
     const wheel = (event: WheelEvent) => {
@@ -72,9 +72,10 @@ export function useSmoothWheelScroll(ref: RefObject<HTMLElement>, key = '') {
         return;
       event.preventDefault();
       if (!frame) target = node.scrollTop;
+      from = node.scrollTop;
+      started = performance.now();
       target = Math.max(0, Math.min(maximum, target + delta));
       if (!frame) {
-        previous = performance.now();
         frame = requestAnimationFrame(tick);
       }
     };

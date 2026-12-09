@@ -1,4 +1,3 @@
-// Shared SIWC copy; backend errors contain only safe diagnostic codes.
 export const siwcZhCN = {
   description:
     '符合条件的文本润色和翻译使用你的 ChatGPT 计划或积分余额。ASR 仍使用原渠道；额度不足时不会自动切换到 API Key。',

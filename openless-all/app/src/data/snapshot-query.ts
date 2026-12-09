@@ -61,7 +61,6 @@ export class SnapshotQuery<T> {
             if (!this.shouldRead()) break;
             generation = this.wanted;
             const data = await this.read();
-            // Signals invalidate requests even when their actual response arrives later.
             if (generation !== this.wanted) continue;
             this.published = generation;
             this.hydration.remember?.(data);

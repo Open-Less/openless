@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { RestorePreview, SyncConflictChoice } from '../../api/cloud-sync';
+import type { RestoreMode, RestorePreview, SyncConflictChoice } from '../../api/cloud-sync';
 import { Button as Btn } from '../../ui/controls/Button';
 
 const categoryKeys = [
@@ -19,6 +19,27 @@ const categoryKeys = [
 function categoryKey(kind: string): string {
   return categoryKeys.some((key) => key === kind) ? kind : 'other';
 }
+function formatSyncTime(raw: string | null | undefined, locale: string): string | null {
+  if (!raw) return null;
+  const parsed = new Date(raw);
+  if (!Number.isFinite(parsed.getTime())) return null;
+  return parsed.toLocaleString(locale);
+}
+function formatPlatformLabel(os: string | null | undefined): string | null {
+  if (!os) return null;
+  switch (os.toLowerCase()) {
+    case 'macos':
+      return 'macOS';
+    case 'windows':
+      return 'Windows';
+    case 'android':
+      return 'Android';
+    case 'ios':
+      return 'iOS';
+    default:
+      return os[0] ? `${os[0].toUpperCase()}${os.slice(1)}` : os;
+  }
+}
 export function RestoreReview({
   preview,
   busy,
@@ -28,10 +49,11 @@ export function RestoreReview({
   preview: RestorePreview;
   busy: boolean;
   stale: boolean;
-  onApply: (mode: 'replace' | 'merge', choices: SyncConflictChoice[]) => void;
+  onApply: (mode: RestoreMode, choices: SyncConflictChoice[]) => void;
 }) {
-  const { t } = useTranslation();
-  const [mode, setMode] = useState<'replace' | 'merge'>('merge');
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? i18n.language;
+  const [mode, setMode] = useState<RestoreMode>(preview.recommendedMode ?? 'merge');
   const [reviewed, setReviewed] = useState(false);
   const [choices, setChoices] = useState<Record<string, 'local' | 'cloud'>>({});
   const [page, setPage] = useState(0);
@@ -39,7 +61,18 @@ export function RestoreReview({
   const selected = preview.conflicts.filter(
     (conflict) => choices[conflict.id] !== undefined,
   ).length;
-  const complete = mode === 'replace' || selected === preview.conflicts.length;
+  const complete = mode !== 'merge' || selected === preview.conflicts.length;
+  const localTime = formatSyncTime(preview.localUpdatedAt, locale);
+  const remoteTime = formatSyncTime(preview.remoteUpdatedAt, locale);
+  const localOs = formatPlatformLabel(preview.localDeviceOs);
+  const remoteOs = formatPlatformLabel(preview.remoteDeviceOs);
+  const crossPlatform = Boolean(
+    preview.localDeviceOs &&
+      preview.remoteDeviceOs &&
+      preview.localDeviceOs !== preview.remoteDeviceOs,
+  );
+  const localMeta = [localOs, localTime].filter(Boolean).join(' · ');
+  const remoteMeta = [remoteOs, remoteTime].filter(Boolean).join(' · ');
   return (
     <div style={{ display: 'grid', gap: 16 }}>
       <p>{t('cloudSyncE2ee.restoreDescription')}</p>
@@ -55,9 +88,11 @@ export function RestoreReview({
             </li>
           ))}
       </ul>
-      {preview.deviceSettingsToReview.length > 0 && (
+      {crossPlatform ? (
+        <p role="note">{t('cloudSyncE2ee.platformKeysPreserved')}</p>
+      ) : preview.deviceSettingsToReview.length > 0 ? (
         <p>{t('cloudSyncE2ee.deviceReview', { count: preview.deviceSettingsToReview.length })}</p>
-      )}
+      ) : null}
       <fieldset
         style={{ border: 0, padding: 0, margin: 0, display: 'grid', gap: 9 }}
         disabled={busy}
@@ -67,13 +102,15 @@ export function RestoreReview({
           <input
             type="radio"
             name="e2ee-restore-mode"
-            checked={mode === 'merge'}
+            checked={mode === 'keep_local'}
             onChange={() => {
-              setMode('merge');
+              setMode('keep_local');
               setReviewed(false);
             }}
           />{' '}
-          {t('cloudSyncE2ee.merge')}
+          {t('cloudSyncE2ee.keepLocal')}
+          {preview.recommendedMode === 'keep_local' && ` (${t('cloudSyncE2ee.latestTag')})`}
+          {localMeta ? ` · ${localMeta}` : ''}
         </label>
         <label>
           <input
@@ -86,9 +123,25 @@ export function RestoreReview({
             }}
           />{' '}
           {t('cloudSyncE2ee.replace')}
+          {preview.recommendedMode === 'replace' && ` (${t('cloudSyncE2ee.latestTag')})`}
+          {remoteMeta ? ` · ${remoteMeta}` : ''}
+        </label>
+        <label>
+          <input
+            type="radio"
+            name="e2ee-restore-mode"
+            checked={mode === 'merge'}
+            onChange={() => {
+              setMode('merge');
+              setReviewed(false);
+            }}
+          />{' '}
+          {t('cloudSyncE2ee.merge')}
         </label>
       </fieldset>
-      {mode === 'replace' ? (
+      {mode === 'keep_local' ? (
+        <p>{t('cloudSyncE2ee.keepLocalHint')}</p>
+      ) : mode === 'replace' ? (
         <p style={{ color: 'var(--ol-err)' }}>{t('cloudSyncE2ee.replaceWarning')}</p>
       ) : (
         preview.conflicts.length > 0 && (
@@ -115,6 +168,11 @@ export function RestoreReview({
                       category: t(`cloudSyncE2ee.categories.${categoryKey(conflict.kind)}`),
                     })}
                   </legend>
+                  {(conflict.localLabel || conflict.cloudLabel) && (
+                    <p style={{ overflowWrap: 'anywhere', fontWeight: 600 }}>
+                      {conflict.localLabel || conflict.cloudLabel}
+                    </p>
+                  )}
                   <p>
                     {t(
                       `cloudSyncE2ee.conflictReasons.${['both_modified', 'delete_modify', 'no_common_baseline'].includes(conflict.reason) ? conflict.reason : 'other'}`,
@@ -133,6 +191,11 @@ export function RestoreReview({
                           }}
                         />{' '}
                         {t(`cloudSyncE2ee.conflict${side === 'local' ? 'Local' : 'Cloud'}`)}
+                        {(side === 'local' ? conflict.localLabel : conflict.cloudLabel) && (
+                          <span style={{ marginLeft: 6, overflowWrap: 'anywhere' }}>
+                            · {side === 'local' ? conflict.localLabel : conflict.cloudLabel}
+                          </span>
+                        )}
                       </label>
                     ))}
                   </div>
@@ -179,7 +242,7 @@ export function RestoreReview({
         onClick={() =>
           onApply(
             mode,
-            mode === 'replace'
+            mode !== 'merge'
               ? []
               : preview.conflicts.map((conflict) => ({
                   id: conflict.id,

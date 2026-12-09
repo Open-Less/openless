@@ -48,7 +48,6 @@ export function useCurrentAskNotice() {
   return useContext(AskNoticeContext).notice;
 }
 
-// The shared notification host is outside the composer and never affects its geometry.
 export function AskNoticePopup({ expanded }: { expanded: boolean }) {
   const notice = useCurrentAskNotice();
   const { notify } = useInteraction('ask-errors');

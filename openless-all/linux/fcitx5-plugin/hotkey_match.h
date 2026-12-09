@@ -16,9 +16,22 @@
 #pragma once
 
 #include <cstdint>
+#include <unordered_set>
+#include <string_view>
+#include <charconv>
+#include <limits>
 
 namespace openless_hotkeys {
 
+// No exceptions, prefixes/trailing junk or arbitrarily long numeric input.
+inline uint32_t parseRaw(std::string_view text) noexcept {
+    if (text.empty() || text.size() > 10) return 0;
+    int base = 10;
+    if (text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) { text.remove_prefix(2); base = 16; }
+    uint32_t result = 0;
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result, base);
+    return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() ? result : 0;
+}
 constexpr uint32_t kShiftBit = 0x01;
 
 /// The only modifier bits fcitx5 keeps after `Key::normalize()` (see
@@ -33,11 +46,33 @@ inline bool shouldNotifyAction(bool isPress, uint32_t originalStates) {
     return !isPress || (originalStates & (1u << 31)) == 0;
 }
 
+// Forward captured gestures (including the final key-up) to the editor. If
+// focus changed and we missed a release, the next non-repeat press is fresh.
+// Releases bind to the physical down key, not the current modifier mask.
+// Releasing Ctrl before the primary used to lose the matching key-up forever.
+struct PressLatch {
+    uint32_t key = 0, sym = 0, states = 0;
+    bool held = false;
+    void down(uint32_t physical, uint32_t symbol, uint32_t mods) { key=physical; sym=symbol; states=mods; held=true; }
+    bool release(uint32_t physical) { if (!held || key != physical) return false; held=false; return true; }
+};
+class CaptureKeys {
+public:
+    bool passThrough(bool capturing, uint32_t key, bool release, bool repeat) {
+        if (release) return held_.erase(key) != 0 || capturing;
+        if (capturing) { held_.insert(key); return true; }
+        if (!repeat) held_.erase(key);
+        return held_.count(key) != 0;
+    }
+private:
+    std::unordered_set<uint32_t> held_;
+};
+
 /// X11 modifier keysyms (Shift_L … Hyper_R) plus CapsLock/ShiftLock.
 inline bool isModifierSym(uint32_t sym) { return sym >= 0xffe1 && sym <= 0xffee; }
 
 /// US-layout base <-> shifted symbol pairs. Mirrors the host's table in
-/// `../linux/egui/src/settings.rs::primary_keysym`; keep both in sync.
+/// `linux-host/src/settings.rs::primary_keysym`; keep both in sync.
 inline bool isShiftPair(uint32_t left, uint32_t right) {
     if (left == right) {
         return false;

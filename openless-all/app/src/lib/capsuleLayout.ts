@@ -24,9 +24,7 @@ export interface CapsuleMessageLayout {
   lineClamp: number;
 }
 
-// The pure light-effect stage renders at the siri-glsl demo's original proportions: the light
-// bar spans ~420px (demo canvas width), the stage is 460×180 leaving room for glow diffusion.
-// Kept in sync with capsule_window_bounds / capsule_visual_height in src-tauri/src/lib.rs.
+// Synced with capsule_window_bounds / capsule_visual_height in src-tauri/src/lib.rs.
 const VOICE_ORB_STAGE_WIDTH = 460;
 const VOICE_ORB_STAGE_HEIGHT = 180;
 const VOICE_ORB_TEXT_WIDTH = 400;
@@ -35,8 +33,6 @@ export const CAPSULE_TRANSCRIPT_RAIL_GAP = 8;
 export const CAPSULE_TRANSCRIPT_RAIL_HEIGHTS: Record<CapsuleStyle, number> = {
   siri: 40,
   classic: 52,
-  // Typeless is rendered in its 0.447 zoomed tree, but its CSS rail still owns
-  // the same 52px logical row as the standalone Windows overlay.
   typeless: 52,
 };
 
@@ -57,12 +53,7 @@ export interface ClassicCapsuleGeometry {
   railHeight: number;
 }
 
-/**
- * Classic uses one 172px layout coordinate system on desktop. The body, badge
- * lane, and transcript rail keep the exact same vertical stacking on macOS and
- * Windows: translation badge at the very top, transcript rail in the middle,
- * and the capsule body at the bottom.
- */
+/** Returns vertical stacking geometry for the 172px Classic capsule layout. */
 export function getClassicCapsuleGeometry(
   os: OS,
   transcriptVisible: boolean,
@@ -99,8 +90,6 @@ export function getCapsuleTranscriptRailHeight(style: CapsuleStyle): number {
   return CAPSULE_TRANSCRIPT_RAIL_HEIGHTS[style];
 }
 
-/** Classic's translating badge lives at the top above the body and clears the
- * 52px transcript rail (plus its 8px gap) whenever the rail is visible. */
 export function getClassicTranslationBadgeOffset(
   transcriptVisible: boolean,
   transcriptInSameWindow = true,
@@ -136,11 +125,7 @@ const TYPELESS_CAPSULE_HEIGHT = 64 * TYPELESS_ZOOM;
 const TYPELESS_TRANSLATION_ROW_HEIGHT = 20 * TYPELESS_ZOOM;
 const TYPELESS_RAIL_HEIGHT = 52 * TYPELESS_ZOOM;
 
-/**
- * Position the standalone Windows rail against the actual capsule body, not
- * against the transparent HWND edge. Keep this in sync with the native helper
- * of the same name in tauri_coordinator_host.rs.
- */
+/** Positions the Windows transcript rail relative to the capsule body (synced with tauri_coordinator_host.rs). */
 export function getCapsuleTranscriptRailPosition(
   style: CapsuleStyle,
   translationActive: boolean,
@@ -185,15 +170,13 @@ const SIRI_HOST_HEIGHT =
   VOICE_ORB_STAGE_HEIGHT + CAPSULE_TRANSCRIPT_RAIL_HEIGHT + CAPSULE_TRANSCRIPT_RAIL_GAP;
 const CLASSIC_HOST_HEIGHT = CLASSIC_CAPSULE_HOST_HEIGHT;
 
-// The typeless window is 1/5 the area of the original size (460×128); content is scaled by the
-// zoom in CapsuleStyles.css, kept in sync with capsule_window_bounds_for_style in
-// src-tauri/src/lib.rs.
+// Synced with capsule_window_bounds_for_style in src-tauri/src/lib.rs.
 const TYPELESS_STAGE_WIDTH = 206;
 const TYPELESS_STAGE_HEIGHT = 57;
 const TYPELESS_TRANSLATION_HOST_HEIGHT = 65;
 
 export function parseCapsuleStyle(value: unknown): CapsuleStyle | undefined {
-  if (value === 'typeless') return 'classic'; // legacy preference / event
+  if (value === 'typeless') return 'classic';
   return value === 'siri' || value === 'classic' ? value : undefined;
 }
 

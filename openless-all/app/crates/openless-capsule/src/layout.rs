@@ -1,19 +1,3 @@
-pub fn text_width(ui: &egui::Ui, text: &str, size: f32) -> f32 {
-    if text.is_empty() {
-        return 0.0;
-    }
-    ui.fonts_mut(|fonts| {
-        fonts
-            .layout_no_wrap(
-                text.to_owned(),
-                egui::FontId::proportional(size),
-                egui::Color32::PLACEHOLDER,
-            )
-            .size()
-            .x
-    })
-}
-
 pub fn text_galley(
     ui: &egui::Ui,
     text: &str,

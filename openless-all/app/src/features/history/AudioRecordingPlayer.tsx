@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { readAudioRecording } from '../../api/history';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { errorMessage } from './presentation';
 import { audioBytes } from './audio';
 
-/** Rendered when session.hasAudioRecording is true: loading is triggered by the detail action
- *  menu, and once bytes arrive it switches to native audio controls. The Blob URL is revoked on
- *  unmount to avoid leaks.
- *  `onMissing` fires when the backend returns 'recording not found' (wav pruned), letting the
- *  parent hide the button for good so the user stops hitting the same error. */
+/** Lazy-loads a session WAV into a Blob URL for native audio playback. */
 export function AudioRecordingPlayer({
   sessionId,
   onMissing,
@@ -28,7 +26,6 @@ export function AudioRecordingPlayer({
   const blobUrlRef = useRef<string | null>(null);
   const initialPlayRequestRef = useRef(playRequest);
 
-  // Revoke the Blob URL on unmount to avoid a memory leak.
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -56,7 +53,6 @@ export function AudioRecordingPlayer({
     try {
       const dataUrl = await readAudioRecording(sessionId);
       if (!mountedRef.current) return;
-      // A Blob URL works in WebKit WebViews where data URLs can decode with zero duration.
       const blob = new Blob([audioBytes(dataUrl)], { type: 'audio/wav' });
       const url = URL.createObjectURL(blob);
       if (!mountedRef.current) {
@@ -83,9 +79,6 @@ export function AudioRecordingPlayer({
   }, [onLoadingChange, onMissing, sessionId]);
 
   useEffect(() => {
-    // A newly mounted player may receive an old global counter while the user
-    // switches history entries. Only a request created after this instance
-    // mounted is allowed to trigger loading/autoplay.
     if (playRequest <= initialPlayRequestRef.current) return;
     void load();
   }, [load, playRequest]);
@@ -107,15 +100,39 @@ export function AudioRecordingPlayer({
             console.error('[history] <audio> decode/play failed', { code, detail });
             clearBlobUrl();
             setStatus('error');
-            setErrorText(t('history.audioDecodeFailed', { err: detail }));
+            setErrorText(detail);
           }}
         />
       </div>
     );
   }
-  return status === 'loading' || status === 'error' ? (
-    <div style={{ marginBottom: 14, fontSize: 11, color: 'var(--ol-err)' }}>
-      {status === 'loading' ? t('history.audioLoading') : errorText}
-    </div>
-  ) : null;
+  if (status === 'loading') {
+    return (
+      <div
+        role="status"
+        style={{ marginBottom: 14, fontSize: 12, color: 'var(--ol-ink-4)' }}
+      >
+        {t('history.audioLoading')}
+      </div>
+    );
+  }
+  if (status === 'error') {
+    const friendly = toUserFacingError(errorText, 'audio');
+    return (
+      <div style={{ marginBottom: 14 }}>
+        <EmptyState
+          size="row"
+          kind="failed"
+          title={friendly.title}
+          details={friendly.details}
+          primaryAction={{
+            label: t('emptyStates.tryAgain'),
+            onClick: () => void load(),
+            retry: true,
+          }}
+        />
+      </div>
+    );
+  }
+  return null;
 }

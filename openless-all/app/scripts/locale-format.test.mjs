@@ -44,7 +44,6 @@ for (const locale of ['zh-CN', 'zh-TW', 'en', 'es', 'fr', 'de', 'ja', 'ko']) {
     month: 'numeric',
     day: 'numeric',
   });
-  // Local calendar keys must be constructed as a local Date before formatting.
   const expected = new Intl.DateTimeFormat(locale, {
     timeZone: 'America/Los_Angeles',
     month: 'numeric',
