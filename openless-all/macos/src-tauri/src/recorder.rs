@@ -26,7 +26,7 @@ impl From<cpal::Stream> for CaptureStream {
     }
 }
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -1562,6 +1562,15 @@ impl WarmCaptureHub {
             *self.processing_config.lock(),
             Some(Arc::clone(&self.sink.raw_tap)),
         )?;
+        // The dropout bug is a cold-open one; the warm stream has no per-capture boundary.
+        recorder
+            .state
+            .input_dropout_detection
+            .store(false, Ordering::Release);
+        log::info!(
+            "[recorder] capture={} input dropout detection off: pre-opened warm stream",
+            recorder.state.capture_id
+        );
         let generation = self.stream_generation.fetch_add(1, Ordering::AcqRel) + 1;
         *self.recorder.lock() = Some(recorder);
         let hub = warm_capture_hub();
@@ -2473,7 +2482,7 @@ fn run_audio_thread(
         }
     };
     *state.processor_sender.lock() = Some(frame_tx.clone());
-    let (stream, state) = match build_input_stream(
+    let (mut stream, state) = match build_input_stream(
         microphone_device_name,
         frame_tx.clone(),
         Arc::clone(&state),
@@ -2663,7 +2672,24 @@ fn run_audio_thread(
         .ok();
 
     // Spin until the stop signal — cpal has no wait API, a 50ms sleep suffices.
+    // Meanwhile reopen the input if the worker reports it went dead mid-capture; the worker,
+    // its normalizer and frame_tx outlive the stream.
     while !stop_flag.load(Ordering::SeqCst) {
+        handle_input_reopen_request(
+            &state,
+            &stop_flag,
+            &mut stream,
+            |generation| {
+                reopen_same_input_stream(
+                    frame_tx.clone(),
+                    &state,
+                    &stop_flag,
+                    runtime_error_tx.clone(),
+                    generation,
+                )
+            },
+            release_capture_stream,
+        );
         thread::sleep(std::time::Duration::from_millis(50));
     }
 
@@ -2699,6 +2725,16 @@ fn run_audio_thread(
     // Audio teardown, the same reconfiguration that used to delay the microphone.
     // The tap thread owns its stream and exits on stop_flag.
     drop(playback_reference);
+}
+
+/// Pause before drop, as at shutdown, so the replaced stream's callbacks stop synchronously.
+fn release_capture_stream(stream: CaptureStream) {
+    if let Some(cpal_stream) = &stream._cpal {
+        if let Err(err) = cpal_stream.pause() {
+            log::warn!("[recorder] cpal Stream pause before drop failed: {err}");
+        }
+    }
+    drop(stream);
 }
 
 /// Try the selected microphone's native format before other advertised formats/devices.
@@ -2771,8 +2807,15 @@ fn start_device_stream(
     let initial_error = match device.default_input_config() {
         Ok(config) => {
             default = Some(config.clone());
-            match start_native_config(device, config, frame_tx, state, stop_flag, runtime_error_tx)
-            {
+            match start_native_config(
+                device,
+                config,
+                frame_tx,
+                state,
+                stop_flag,
+                runtime_error_tx,
+                None,
+            ) {
                 Ok(stream) => return Ok(stream),
                 Err(RecorderError::PermissionDenied) => {
                     return Err(RecorderError::PermissionDenied)
@@ -2792,7 +2835,15 @@ fn start_device_stream(
     };
     let configs = native_input_alternatives(default.as_ref(), ranges);
     try_input_candidates(configs, initial_error, |config| {
-        start_native_config(device, config, frame_tx, state, stop_flag, runtime_error_tx)
+        start_native_config(
+            device,
+            config,
+            frame_tx,
+            state,
+            stop_flag,
+            runtime_error_tx,
+            None,
+        )
     })
 }
 
@@ -2819,6 +2870,8 @@ fn native_input_alternatives(
     candidates
 }
 
+/// `reopen_generation` is `Some` for a mid-capture reopen: the old stream keeps delivering
+/// (nothing is gated) until the caller switches `current_stream_generation` to it.
 fn start_native_config(
     device: &cpal::Device,
     supported: cpal::SupportedStreamConfig,
@@ -2826,10 +2879,14 @@ fn start_native_config(
     state: &Arc<StreamState>,
     stop_flag: &Arc<AtomicBool>,
     runtime_error_tx: &Sender<RecorderError>,
+    reopen_generation: Option<u64>,
 ) -> Result<(cpal::Stream, Arc<StreamState>), RecorderError> {
     let config = supported.config();
     let building_at = std::time::Instant::now();
-    state.accepting_audio.store(false, Ordering::Release);
+    let generation = reopen_generation.unwrap_or_else(|| state.next_stream_generation());
+    if reopen_generation.is_none() {
+        state.accepting_audio.store(false, Ordering::Release);
+    }
     let stream = build_stream_for_format(
         device,
         &config,
@@ -2840,17 +2897,25 @@ fn start_native_config(
         config.sample_rate.0,
         config.channels as usize,
         runtime_error_tx.clone(),
+        generation,
     )?;
     state.log_startup_phase("stream_built", building_at.elapsed());
     let playing_at = std::time::Instant::now();
     stream
         .play()
         .map_err(|error| classify_default_config_err(format!("play: {error}")))?;
-    state.accepting_audio.store(true, Ordering::Release);
+    if reopen_generation.is_none() {
+        state
+            .current_stream_generation
+            .store(generation, Ordering::Release);
+        state.accepting_audio.store(true, Ordering::Release);
+    }
+    let device_name = device.name().ok();
+    *state.input_device_name.lock() = device_name.clone();
     state.log_startup_phase("stream_playing", playing_at.elapsed());
     log::info!(
         "[recorder] inputDevice={} inputFormat sampleRate={} channels={} fmt={:?}",
-        device.name().unwrap_or_else(|_| "<unknown>".into()),
+        device_name.as_deref().unwrap_or("<unknown>"),
         config.sample_rate.0,
         config.channels,
         supported.sample_format()
@@ -2863,6 +2928,15 @@ fn start_native_config(
             mic_mode.active.label(),
             mic_mode.preferred.label(),
         );
+        if mic_mode.voice_isolation_active && reopen_generation.is_none() {
+            state
+                .input_dropout_detection
+                .store(false, Ordering::Release);
+            log::info!(
+                "[recorder] capture={} input dropout detection off: Voice Isolation can emit exact zeros in pauses",
+                state.capture_id
+            );
+        }
         if mic_mode.voice_isolation_active {
             log::warn!(
                 "[recorder] capture={} macOS Voice Isolation is active (active={} preferred={}); short or rapid captures may be gated before entering OpenLess",
@@ -2994,6 +3068,7 @@ fn build_stream_for_format(
     input_sr: u32,
     channels: usize,
     runtime_error_tx: Sender<RecorderError>,
+    generation: u64,
 ) -> Result<cpal::Stream, RecorderError> {
     macro_rules! make_stream {
         ($t:ty, $to_f32:expr) => {{
@@ -3004,13 +3079,17 @@ fn build_stream_for_format(
             let runtime_error_for_error = runtime_error_tx.clone();
             let error_state = Arc::clone(&state);
             let err_cb = move |err| {
-                handle_microphone_stream_error(&error_state, err, &runtime_error_for_error);
+                if error_state.is_current_stream(generation) {
+                    handle_microphone_stream_error(&error_state, err, &runtime_error_for_error);
+                }
             };
             device
                 .build_input_stream::<$t, _, _>(
                     config,
                     move |data: &[$t], info| {
-                        if !state.accepting_audio.load(Ordering::Acquire) {
+                        if !state.is_current_stream(generation)
+                            || !state.accepting_audio.load(Ordering::Acquire)
+                        {
                             return;
                         }
                         if !data.is_empty() {
@@ -3260,6 +3339,159 @@ impl WorkerAudioSummary {
     }
 }
 
+/// Real signal a dropout must follow, so pre-roll zeros at capture start never count.
+const DROPOUT_MIN_SIGNAL_SECS: f64 = 0.2;
+/// Zero output after real signal that counts as a dead input. Total zero output of normal
+/// captures stays under 2 s in real data (Bluetooth at most 1.2 s), so a run this long is a
+/// dead stream, not a pause.
+const DROPOUT_MIN_ZERO_SECS: f64 = 2.0;
+/// Mid-capture reopens allowed after the input goes dead.
+const MAX_INPUT_REOPENS: u32 = 2;
+
+/// Spots an input whose 16 kHz output stays all zeros after real signal, as AirPods can after
+/// a cold open; the callback-arrival watchdog never sees this. It reads the i16 output the
+/// user loses, not raw floats: tiny, denormal or NaN input quantizes to zero there.
+#[derive(Default)]
+struct InputDropoutDetector {
+    signal_secs: f64,
+    zero_run_secs: f64,
+    fired: bool,
+}
+
+impl InputDropoutDetector {
+    /// Takes canonical 16 kHz mono i16 LE PCM; returns the zero run length the first time it
+    /// qualifies.
+    fn feed(&mut self, pcm_i16_le: &[u8]) -> Option<f64> {
+        let frame_secs = 1.0 / 16_000.0;
+        let mut fired_now = None;
+        for bytes in pcm_i16_le.chunks_exact(2) {
+            if i16::from_le_bytes([bytes[0], bytes[1]]) != 0 {
+                self.signal_secs += frame_secs;
+                self.zero_run_secs = 0.0;
+                continue;
+            }
+            self.zero_run_secs += frame_secs;
+            if !self.fired
+                && self.signal_secs >= DROPOUT_MIN_SIGNAL_SECS
+                && self.zero_run_secs >= DROPOUT_MIN_ZERO_SECS
+            {
+                self.fired = true;
+                fired_now = Some(self.zero_run_secs);
+            }
+        }
+        fired_now
+    }
+
+    /// After a reopen: a new dropout, or a reopened stream that stays silent, fires again.
+    fn rearm(&mut self) {
+        self.zero_run_secs = 0.0;
+        self.fired = false;
+    }
+}
+
+/// Reopens the device the capture uses, building once: no fallback over other inputs.
+fn reopen_same_input_stream(
+    frame_tx: AudioProcessingSender,
+    state: &Arc<StreamState>,
+    stop_flag: &Arc<AtomicBool>,
+    runtime_error_tx: Sender<RecorderError>,
+    generation: u64,
+) -> Result<(CaptureStream, String), RecorderError> {
+    let name =
+        state.input_device_name.lock().clone().ok_or_else(|| {
+            RecorderError::EngineFailed("opened input device name is unknown".into())
+        })?;
+    let host = cpal::default_host();
+    let device = host
+        .default_input_device()
+        .filter(|device| device.name().ok().as_deref() == Some(name.as_str()))
+        .or_else(|| {
+            host.input_devices()
+                .ok()?
+                .find(|device| device.name().ok().as_deref() == Some(name.as_str()))
+        })
+        .ok_or(RecorderError::NoInputDevice)?;
+    let supported = device
+        .default_input_config()
+        .map_err(|error| classify_default_config_err(error.to_string()))?;
+    let detail = format!(
+        "device={name} sampleRate={} channels={} fmt={:?}",
+        supported.sample_rate().0,
+        supported.channels(),
+        supported.sample_format()
+    );
+    let (stream, _) = start_native_config(
+        &device,
+        supported,
+        &frame_tx,
+        state,
+        stop_flag,
+        &runtime_error_tx,
+        Some(generation),
+    )?;
+    Ok((stream.into(), detail))
+}
+
+/// Runs on the audio thread: serves a reopen request within the per-capture budget. The old
+/// stream keeps delivering during the build; on success the current generation moves to the
+/// new stream and the old one is released. A failed build changes nothing for the old stream.
+fn handle_input_reopen_request<S>(
+    state: &StreamState,
+    stop_flag: &AtomicBool,
+    stream: &mut S,
+    build: impl FnOnce(u64) -> Result<(S, String), RecorderError>,
+    release: impl FnOnce(S),
+) {
+    if !state.input_reopen_requested.swap(false, Ordering::AcqRel)
+        || stop_flag.load(Ordering::SeqCst)
+    {
+        return;
+    }
+    let attempts = state.input_reopen_attempts.load(Ordering::Acquire);
+    if attempts >= MAX_INPUT_REOPENS {
+        log::warn!(
+            "[recorder] capture={} input still silent after reopen ({} reopens used)",
+            state.capture_id,
+            MAX_INPUT_REOPENS
+        );
+        return;
+    }
+    let attempt = attempts + 1;
+    state
+        .input_reopen_attempts
+        .store(attempt, Ordering::Release);
+    let generation = state.next_stream_generation();
+    // Stop waits for an in-flight build: cpal cannot cancel one.
+    let built = build(generation);
+    match built {
+        Ok((reopened, detail)) => {
+            state
+                .current_stream_generation
+                .store(generation, Ordering::Release);
+            release(std::mem::replace(stream, reopened));
+            log::info!(
+                "[recorder] capture={} reopened input stream (attempt {}/{}) {detail}",
+                state.capture_id,
+                attempt,
+                MAX_INPUT_REOPENS
+            );
+        }
+        Err(error) => {
+            log::warn!(
+                "[recorder] capture={} input stream reopen failed (attempt {}/{}); keeping the previous stream: {error}",
+                state.capture_id,
+                attempt,
+                MAX_INPUT_REOPENS
+            );
+        }
+    }
+    // The build can outlast the watchdog timeout.
+    *state.last_callback_time.lock() = Some(std::time::Instant::now());
+    // Zeros the old stream delivered during the build must not fire a second request.
+    state.input_reopen_requested.store(false, Ordering::Release);
+    state.input_reopen_rearms.fetch_add(1, Ordering::AcqRel);
+}
+
 struct AudioProcessingWorker {
     join_handle: Option<JoinHandle<()>>,
     shutdown: AudioProcessingSender,
@@ -3318,6 +3550,9 @@ impl AudioProcessingWorker {
                 }
                 let mut enhancement_enabled = processing.enhancement_enabled;
                 let summary = WorkerAudioSummary::default();
+                let mut dropout = InputDropoutDetector::default();
+                let mut dropout_armed_at = 0;
+                let mut input_format: Option<(u32, usize)> = None;
                 let deliver = |chunk: openless_core::audio::NormalizedPcmChunk| {
                     state.note_first_pcm(true);
                     summary.record_output(&chunk.pcm_i16_le);
@@ -3336,11 +3571,21 @@ impl AudioProcessingWorker {
                     match message {
                         AudioProcessingMessage::Frame(frame) => {
                             update_peak(&state.peak_input_rms_milli, rms(&frame.samples));
+                            let rearms = state.input_reopen_rearms.load(Ordering::Acquire);
+                            if rearms != dropout_armed_at {
+                                dropout_armed_at = rearms;
+                                dropout.rearm();
+                            }
                             // Raw means before enhancement, still canonical 16 kHz mono PCM.
                             // Hold promotion ownership across raw and processed delivery so a
                             // single frame cannot straddle the staged/live archive transition.
                             let tap_slot = raw_tap_slot.as_ref().map(|slot| slot.lock());
                             if let Some(raw_chunk) = raw_normalizer.process(&frame.samples, frame.channels, frame.input_sample_rate) {
+                                let detecting = state.input_dropout_detection.load(Ordering::Acquire);
+                                if let Some(zero_secs) = detecting.then(|| dropout.feed(&raw_chunk.pcm_i16_le)).flatten() {
+                                    log::warn!("[recorder] capture={} input went silent after real signal ({:.1}s of zero output); requesting stream reopen", state.capture_id, zero_secs);
+                                    state.input_reopen_requested.store(true, Ordering::Release);
+                                }
                                 if let Some(raw) = &raw_archiver {
                                     raw.append(&raw_chunk.pcm_i16_le);
                                 }
@@ -3361,6 +3606,26 @@ impl AudioProcessingWorker {
                                 }
                                 enhancement_enabled = false;
                             }
+                            // A reopened stream can come back at another rate or channel count;
+                            // an enhancement session is bound to its first format, so end it
+                            // cleanly and continue with a fresh processor.
+                            let format = (frame.input_sample_rate, frame.channels);
+                            // With echo cancellation the processor already gets fixed 16 kHz mono; a restart would only
+                            // discard the canceller's adaptation.
+                            if input_format.is_some_and(|previous| previous != format) && !processing.echo_cancellation_enabled {
+                                log::info!("[recorder] capture={} input format changed to {} Hz x{}; restarting audio processor", state.capture_id, format.0, format.1);
+                                if let Some(tail) = processor.finish() {
+                                    deliver(tail);
+                                }
+                                processor = openless_core::AudioProcessor::new(processing);
+                                if let Some(queue) = far_end.clone() {
+                                    processor.attach_far_end(queue);
+                                }
+                                if !enhancement_enabled {
+                                    processor.disable_enhancement();
+                                }
+                            }
+                            input_format = Some(format);
                             let reference = state.reference.lock().clone();
                             let render = reference.and_then(|buffer| buffer.take_for_input_at(frame.samples.len()/frame.channels.max(1), frame.input_sample_rate, frame.captured_at));
                             if let Some(chunk) = processor.process_with_reference(
@@ -3383,6 +3648,13 @@ impl AudioProcessingWorker {
                             processor = openless_core::AudioProcessor::new(processing);
                             raw_normalizer = openless_core::audio::PcmNormalizer::default();
                             enhancement_enabled = processing.enhancement_enabled;
+                            input_format = None;
+                            // Capture boundary: the next capture gets a fresh detector and budget.
+                            dropout = InputDropoutDetector::default();
+                            state.input_reopen_requested.store(false, Ordering::Release);
+                            state.input_reopen_attempts.store(0, Ordering::Release);
+                            state.input_reopen_rearms.store(0, Ordering::Release);
+                            dropout_armed_at = 0;
                             let _ = done.send(());
                         }
                         AudioProcessingMessage::Shutdown => {
@@ -3442,6 +3714,20 @@ struct StreamState {
     peak_output_rms_milli: AtomicUsize,
     /// Timestamp of the last successful consumer call (for liveness detection)
     last_callback_time: Mutex<Option<std::time::Instant>>,
+    /// Set by the worker when the input goes dead mid-capture; served by the audio thread.
+    input_reopen_requested: AtomicBool,
+    /// Reopen attempts used in this capture; reset at each Flush (capture boundary).
+    input_reopen_attempts: AtomicU32,
+    /// Bumped once a reopen build has finished; the worker re-arms its dropout detector then,
+    /// not while the old stream is still delivering during the build.
+    input_reopen_rearms: AtomicU32,
+    /// Off for the warm stream and under Voice Isolation.
+    input_dropout_detection: AtomicBool,
+    /// Only the stream with this generation delivers frames or reports errors.
+    current_stream_generation: AtomicU64,
+    last_stream_generation: AtomicU64,
+    /// Name of the device the current stream actually opened (a reopen reuses it).
+    input_device_name: Mutex<Option<String>>,
 }
 
 impl StreamState {
@@ -3463,7 +3749,22 @@ impl StreamState {
             // Start as None: timing begins only after the first callback, avoiding false
             // positives for slow-starting devices
             last_callback_time: Mutex::new(None),
+            input_reopen_requested: AtomicBool::new(false),
+            input_reopen_attempts: AtomicU32::new(0),
+            input_reopen_rearms: AtomicU32::new(0),
+            input_dropout_detection: AtomicBool::new(true),
+            current_stream_generation: AtomicU64::new(0),
+            last_stream_generation: AtomicU64::new(0),
+            input_device_name: Mutex::new(None),
         }
+    }
+
+    fn next_stream_generation(&self) -> u64 {
+        self.last_stream_generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn is_current_stream(&self, generation: u64) -> bool {
+        self.current_stream_generation.load(Ordering::Acquire) == generation
     }
 
     fn log_startup_phase(&self, phase: &'static str, duration: std::time::Duration) {
@@ -4670,6 +4971,432 @@ mod tests {
             });
         assert!(matches!(result, Err(RecorderError::PermissionDenied)));
         assert_eq!(attempts, 1);
+    }
+
+    fn dropout_signal(secs: f64, channels: usize, rate: u32, amplitude: f32) -> Vec<f32> {
+        let frames = (secs * f64::from(rate)).round() as usize;
+        (0..frames * channels)
+            .map(|i| if i % 2 == 0 { amplitude } else { -amplitude })
+            .collect()
+    }
+
+    fn dropout_zeros(secs: f64, channels: usize, rate: u32) -> Vec<f32> {
+        vec![0.0; (secs * f64::from(rate)).round() as usize * channels]
+    }
+
+    /// Canonical 16 kHz mono i16 LE PCM, alternating +/-`amplitude`.
+    fn pcm_signal(secs: f64, amplitude: i16) -> Vec<u8> {
+        (0..(secs * 16_000.0).round() as usize)
+            .flat_map(|i| (if i % 2 == 0 { amplitude } else { -amplitude }).to_le_bytes())
+            .collect()
+    }
+
+    fn pcm_zeros(secs: f64) -> Vec<u8> {
+        vec![0; (secs * 16_000.0).round() as usize * 2]
+    }
+
+    /// Feeds `buffer` in 10 ms chunks; returns (seconds into `buffer`, reported zero run)
+    /// for each firing.
+    fn dropout_firings(detector: &mut InputDropoutDetector, buffer: &[u8]) -> Vec<(f64, f64)> {
+        buffer
+            .chunks(320)
+            .enumerate()
+            .filter_map(|(index, pcm)| {
+                detector
+                    .feed(pcm)
+                    .map(|zeros| ((index + 1) as f64 * 0.01, zeros))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dropout_detector_fires_once_two_seconds_into_zero_output_after_signal() {
+        let mut detector = InputDropoutDetector::default();
+        let mut buffer = pcm_signal(2.0, 8_000);
+        buffer.extend(pcm_zeros(3.0));
+        let firings = dropout_firings(&mut detector, &buffer);
+        assert_eq!(firings.len(), 1, "{firings:?}");
+        let (at, zeros) = firings[0];
+        assert!((at - 4.0).abs() <= 0.011, "fired at {at}s");
+        assert!((zeros - 2.0).abs() <= 0.011, "reported {zeros}s");
+    }
+
+    #[test]
+    fn dropout_detector_ignores_preroll_zeros_and_short_clicks() {
+        let mut detector = InputDropoutDetector::default();
+        let mut buffer = pcm_zeros(3.0);
+        // A 0.1 s click is below the 0.2 s of real signal a dropout must follow.
+        buffer.extend(pcm_signal(0.1, 8_000));
+        buffer.extend(pcm_zeros(2.5));
+        buffer.extend(pcm_signal(2.0, 8_000));
+        assert!(dropout_firings(&mut detector, &buffer).is_empty());
+    }
+
+    #[test]
+    fn dropout_detector_ignores_pauses_shorter_than_the_window() {
+        let mut detector = InputDropoutDetector::default();
+        let mut buffer = pcm_signal(1.0, 8_000);
+        for _ in 0..5 {
+            buffer.extend(pcm_zeros(1.9));
+            buffer.extend(pcm_signal(0.3, 8_000));
+        }
+        assert!(dropout_firings(&mut detector, &buffer).is_empty());
+    }
+
+    // Replaces `dropout_detector_counts_tiny_values_as_signal`, which encoded the bug: the
+    // detector now reads the i16 output, so what quantizes to 0 is silence and 1 LSB is signal.
+    #[test]
+    fn dropout_detector_counts_only_nonzero_output_samples_as_signal() {
+        let mut quiet = InputDropoutDetector::default();
+        let mut buffer = pcm_signal(1.0, 8_000);
+        buffer.extend(pcm_signal(3.0, 1));
+        assert!(dropout_firings(&mut quiet, &buffer).is_empty());
+
+        // Input that quantizes to 0 is silence: it never counts as the signal before a dropout.
+        let mut detector = InputDropoutDetector::default();
+        assert!(dropout_firings(&mut detector, &pcm_zeros(3.0)).is_empty());
+    }
+
+    #[test]
+    fn dropout_detector_fires_again_only_after_rearm() {
+        let mut detector = InputDropoutDetector::default();
+        let mut dropout = pcm_signal(2.0, 8_000);
+        dropout.extend(pcm_zeros(3.0));
+        assert_eq!(dropout_firings(&mut detector, &dropout).len(), 1);
+        assert!(dropout_firings(&mut detector, &dropout).is_empty());
+
+        detector.rearm();
+        let firings = dropout_firings(&mut detector, &dropout);
+        assert_eq!(firings.len(), 1, "{firings:?}");
+        assert!(
+            (firings[0].0 - 4.0).abs() <= 0.011,
+            "fired at {}s",
+            firings[0].0
+        );
+
+        // A reopened stream that stays silent fires again without new signal, so the
+        // second reopen attempt can run.
+        detector.rearm();
+        let firings = dropout_firings(&mut detector, &pcm_zeros(3.0));
+        assert_eq!(firings.len(), 1, "{firings:?}");
+        assert!(
+            (firings[0].0 - 2.0).abs() <= 0.011,
+            "fired at {}s",
+            firings[0].0
+        );
+    }
+
+    #[test]
+    fn enhancement_restarts_after_the_input_format_changes() {
+        let consumer = Arc::new(RecordingConsumer::default());
+        let (worker, sender) = AudioProcessingWorker::start(
+            openless_core::AudioProcessingConfig {
+                enhancement_enabled: true,
+                ..Default::default()
+            },
+            Arc::clone(&consumer) as Arc<dyn AudioConsumer>,
+            Arc::new(|_| {}),
+            None,
+            Arc::new(StreamState::new()),
+        )
+        .unwrap();
+        // 1 s at 24 kHz, then 1 s at 16 kHz, as a reopened Bluetooth stream can come back.
+        for rate in [24_000_u32, 16_000] {
+            for _ in 0..100 {
+                sender
+                    .send(AudioProcessingMessage::Frame(RawAudioFrame {
+                        captured_at: std::time::Instant::now(),
+                        samples: dropout_signal(0.01, 1, rate, 0.25),
+                        channels: 1,
+                        input_sample_rate: rate,
+                    }))
+                    .unwrap();
+                // Keep the backlog empty so the worker never sheds enhancement.
+                while sender.backlog.micros.load(Ordering::Acquire) != 0 {
+                    thread::yield_now();
+                }
+            }
+        }
+        drop(sender);
+        worker.finish();
+        let delivered: usize = consumer.chunks.lock().unwrap().iter().map(Vec::len).sum();
+        // About 2 s of 16 kHz i16 output; a worker stuck on the first format delivers about 1 s.
+        assert!(
+            delivered / 2 >= 30_000,
+            "delivered {} samples",
+            delivered / 2
+        );
+    }
+
+    /// A worker on a fresh state plus closures to feed frames and wait until all are processed.
+    fn dropout_worker() -> (
+        Arc<StreamState>,
+        AudioProcessingWorker,
+        AudioProcessingSender,
+    ) {
+        let state = Arc::new(StreamState::new());
+        let (worker, sender) = AudioProcessingWorker::start(
+            Default::default(),
+            Arc::new(RecordingConsumer::default()) as Arc<dyn AudioConsumer>,
+            Arc::new(|_| {}),
+            None,
+            Arc::clone(&state),
+        )
+        .unwrap();
+        (state, worker, sender)
+    }
+
+    fn send_mono_16k(sender: &AudioProcessingSender, samples: Vec<f32>) {
+        // 100 ms callbacks, each settled, so long zero runs stay under the backlog limit.
+        for callback in samples.chunks(1_600) {
+            let frame = RawAudioFrame {
+                captured_at: std::time::Instant::now(),
+                samples: callback.to_vec(),
+                channels: 1,
+                input_sample_rate: 16_000,
+            };
+            sender.send(AudioProcessingMessage::Frame(frame)).unwrap();
+            settle(sender);
+        }
+    }
+
+    /// Frames hold their backlog reservation until fully processed.
+    fn settle(sender: &AudioProcessingSender) {
+        while sender.backlog.micros.load(Ordering::Acquire) != 0 {
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn flush_resets_the_dropout_detector_and_the_reopen_budget() {
+        let (state, worker, sender) = dropout_worker();
+        send_mono_16k(&sender, dropout_signal(0.5, 1, 16_000, 0.25));
+        state.input_reopen_attempts.store(2, Ordering::Release);
+        let (done, ack) = channel();
+        sender.send(AudioProcessingMessage::Flush(done)).unwrap();
+        ack.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert_eq!(state.input_reopen_attempts.load(Ordering::Acquire), 0);
+        // Idle zeros on a warm stream must not count as a dropout of the next capture.
+        send_mono_16k(&sender, dropout_zeros(3.0, 1, 16_000));
+        settle(&sender);
+        assert!(!state.input_reopen_requested.load(Ordering::Acquire));
+        drop(sender);
+        worker.finish();
+    }
+
+    #[test]
+    fn dropout_detection_can_be_switched_off_per_stream() {
+        let (state, worker, sender) = dropout_worker();
+        state
+            .input_dropout_detection
+            .store(false, Ordering::Release);
+        send_mono_16k(&sender, dropout_signal(0.5, 1, 16_000, 0.25));
+        send_mono_16k(&sender, dropout_zeros(3.0, 1, 16_000));
+        settle(&sender);
+        assert!(!state.input_reopen_requested.load(Ordering::Acquire));
+        drop(sender);
+        worker.finish();
+    }
+
+    #[test]
+    fn slow_reopen_build_does_not_rearm_the_detector_early() {
+        let (state, worker, sender) = dropout_worker();
+        send_mono_16k(&sender, dropout_signal(0.5, 1, 16_000, 0.25));
+        send_mono_16k(&sender, dropout_zeros(2.5, 1, 16_000));
+        settle(&sender);
+        assert!(state.input_reopen_requested.load(Ordering::Acquire));
+        let (stop, mut stream) = (AtomicBool::new(false), "old");
+        handle_input_reopen_request(
+            &state,
+            &stop,
+            &mut stream,
+            |_| {
+                // The old stream keeps delivering zeros for longer than the detector window.
+                send_mono_16k(&sender, dropout_zeros(3.0, 1, 16_000));
+                settle(&sender);
+                Ok(("new", String::new()))
+            },
+            |_| {},
+        );
+        send_mono_16k(&sender, dropout_zeros(0.1, 1, 16_000));
+        settle(&sender);
+        handle_input_reopen_request(
+            &state,
+            &stop,
+            &mut stream,
+            |_| panic!("zeros from before the switch must not request a second reopen"),
+            |_| {},
+        );
+        assert_eq!(stream, "new");
+        assert_eq!(state.input_reopen_attempts.load(Ordering::Acquire), 1);
+        drop(sender);
+        worker.finish();
+    }
+
+    /// A 440 Hz tone at 0.1 amplitude; alternating samples would sit above the 16 kHz output band.
+    fn tone_24k(secs: f64) -> Vec<f32> {
+        (0..(secs * 24_000.0).round() as usize)
+            .map(|i| 0.1 * (std::f32::consts::TAU * 440.0 * i as f32 / 24_000.0).sin())
+            .collect()
+    }
+
+    /// Drives the real worker with 10 ms mono 24 kHz frames, as a Bluetooth input delivers them.
+    fn reopen_requested_after(segments: Vec<Vec<f32>>) -> bool {
+        let (state, worker, sender) = dropout_worker();
+        for samples in segments {
+            for callback in samples.chunks(240) {
+                let frame = RawAudioFrame {
+                    captured_at: std::time::Instant::now(),
+                    samples: callback.to_vec(),
+                    channels: 1,
+                    input_sample_rate: 24_000,
+                };
+                sender.send(AudioProcessingMessage::Frame(frame)).unwrap();
+                settle(&sender);
+            }
+        }
+        drop(sender);
+        worker.finish();
+        state.input_reopen_requested.load(Ordering::Acquire)
+    }
+
+    #[test]
+    fn worker_requests_a_reopen_when_the_output_is_zero_but_the_input_is_not() {
+        let sparse = (0..8 * 24_000).map(|i| if i % 512 == 0 { 1e-5 } else { 0.0 });
+        let cases: [(&str, Vec<f32>); 4] = [
+            ("alternating 1e-6", dropout_signal(8.0, 1, 24_000, 1e-6)),
+            ("denormals", dropout_signal(8.0, 1, 24_000, 1e-40)),
+            ("NaN", vec![f32::NAN; 8 * 24_000]),
+            ("one 1e-5 sample per buffer", sparse.collect()),
+        ];
+        let missed: Vec<_> = (cases.iter())
+            .filter(|(_, dead)| !reopen_requested_after(vec![tone_24k(3.0), dead.clone()]))
+            .map(|(name, _)| *name)
+            .collect();
+        assert!(missed.is_empty(), "no reopen requested for: {missed:?}");
+    }
+
+    #[test]
+    fn worker_ignores_quiet_rooms_and_zero_runs_under_two_seconds() {
+        // About -70 dBFS of seeded pseudo-random noise still quantizes to non-zero samples.
+        let mut seed = 0x2545_f491_u32;
+        let noise: Vec<f32> = (0..5 * 24_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((seed >> 8) as f32 / (1 << 24) as f32 * 2.0 - 1.0) * 3e-4
+            })
+            .collect();
+        assert!(!reopen_requested_after(vec![tone_24k(3.0), noise]), "quiet noise is signal");
+        for pause in [0.9, 1.9] {
+            let dictation = vec![tone_24k(3.0), dropout_zeros(pause, 1, 24_000), tone_24k(2.0)];
+            assert!(!reopen_requested_after(dictation), "{pause} s of exact zeros is a pause");
+        }
+    }
+
+    struct ReopenHarness {
+        state: StreamState,
+        stop: AtomicBool,
+        stream: &'static str,
+        released: Vec<&'static str>,
+        built: Vec<u64>,
+    }
+
+    impl ReopenHarness {
+        fn new() -> Self {
+            Self {
+                state: StreamState::new(),
+                stop: AtomicBool::new(false),
+                stream: "original",
+                released: Vec::new(),
+                built: Vec::new(),
+            }
+        }
+
+        fn attempts(&self) -> u32 {
+            self.state.input_reopen_attempts.load(Ordering::Acquire)
+        }
+
+        fn request(&mut self, outcome: Result<&'static str, ()>) {
+            self.state
+                .input_reopen_requested
+                .store(true, Ordering::Release);
+            handle_input_reopen_request(
+                &self.state,
+                &self.stop,
+                &mut self.stream,
+                |generation| {
+                    self.built.push(generation);
+                    outcome
+                        .map(|new_stream| (new_stream, "device=test".to_string()))
+                        .map_err(|()| RecorderError::NoInputDevice)
+                },
+                |old| self.released.push(old),
+            );
+            assert!(!self.state.input_reopen_requested.load(Ordering::Acquire));
+        }
+    }
+
+    #[test]
+    fn input_reopen_requests_reopen_twice_then_only_log() {
+        let mut harness = ReopenHarness::new();
+        handle_input_reopen_request(
+            &harness.state,
+            &harness.stop,
+            &mut harness.stream,
+            |_| panic!("no request, no reopen"),
+            |_| panic!("nothing to release"),
+        );
+        for stream in ["first", "second", "third"] {
+            harness.request(Ok(stream));
+        }
+        assert_eq!(harness.built.len(), 2, "the third request only logs");
+        assert_eq!(harness.stream, "second");
+        assert_eq!(harness.released, vec!["original", "first"]);
+        assert_eq!(harness.attempts(), 2);
+    }
+
+    #[test]
+    fn failed_reopen_keeps_the_old_stream_current_and_delivering() {
+        let mut harness = ReopenHarness::new();
+        *harness.state.last_callback_time.lock() =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(10));
+        harness.request(Err(()));
+        assert_eq!(harness.stream, "original");
+        assert!(harness.released.is_empty());
+        assert!(
+            harness.state.is_current_stream(0),
+            "old stream stays current"
+        );
+        assert!(!harness.state.is_current_stream(harness.built[0]));
+        assert!(harness.state.accepting_audio.load(Ordering::Acquire));
+        let age = harness.state.last_callback_time.lock().unwrap().elapsed();
+        assert!(age < std::time::Duration::from_secs(1), "{age:?}");
+        assert_eq!(harness.attempts(), 1);
+        harness.request(Ok("second"));
+        assert_eq!(harness.stream, "second");
+    }
+
+    #[test]
+    fn successful_reopen_switches_frames_to_the_new_generation() {
+        let mut harness = ReopenHarness::new();
+        assert!(harness.state.is_current_stream(0));
+        harness.request(Ok("first"));
+        assert!(
+            !harness.state.is_current_stream(0),
+            "old callbacks are dropped"
+        );
+        assert!(harness.state.is_current_stream(harness.built[0]));
+        assert_eq!(harness.released, vec!["original"]);
+        assert!(harness.state.accepting_audio.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn reopen_is_skipped_once_stop_is_requested() {
+        let mut harness = ReopenHarness::new();
+        harness.stop.store(true, Ordering::SeqCst);
+        harness.request(Ok("first"));
+        assert!(harness.built.is_empty());
+        assert_eq!(harness.attempts(), 0);
     }
 
     #[test]
