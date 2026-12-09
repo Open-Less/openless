@@ -109,6 +109,70 @@ test('channel rendering and add actions are scoped to the effective pipeline; ra
   assert.deepEqual(calls, [['polish', 'raw'], ['polish', 'light']]);
 });
 
+test('Omni renders only its own model group, never text processing or local LLM', () => {
+  const groups = credentials.slice(credentials.indexOf('          if (this.isMultimodal())'),
+    credentials.indexOf('\n        }\n      }', credentials.indexOf('          if (this.isMultimodal())')));
+  for (const [mode, expected] of [
+    ['multimodal', ['omni']], ['traditional', ['asr', 'llm', 'local']], ['deepseek', []],
+  ]) {
+    const rendered = [];
+    vm.runInNewContext(`(function () { ${groups} }).call(page)`, { page: {
+      status: { pipelineMode: mode }, isMultimodal: () => mode === 'multimodal',
+      channelGroup: (kind) => rendered.push(kind), localModelGroup: () => rendered.push('local'),
+    } });
+    assert.deepEqual(rendered, expected, mode);
+  }
+});
+
+test('cloud and local channel actions share one row in test/toggle/edit/delete order', () => {
+  for (const builder of ['channelGroup(kind: string)', 'localModelGroup() {']) {
+    const start = credentials.indexOf('  ' + builder);
+    const body = credentials.slice(start, credentials.indexOf('\n  @Builder', start));
+    const testAction = body.indexOf('TextButton({ label: this.t(this.testingChannelId');
+    const rowStart = body.lastIndexOf('Row() {', testAction);
+    let depth = 1;
+    let end = rowStart + 'Row() {'.length;
+    for (; depth > 0 && end < body.length; end++) {
+      if (body[end] === '{') depth++;
+      if (body[end] === '}') depth--;
+    }
+    const row = body.slice(rowStart, end);
+    assert.match(row, /测试渠道/);
+    assert.match(row, /停用渠道.*启用渠道/);
+    const toggle = row.indexOf('this.toggleChannelEnabled(');
+    const edit = row.indexOf("IconButton({ symbol: 'edit'");
+    const remove = row.indexOf("IconButton({ symbol: 'close'");
+    assert.ok(toggle > row.indexOf('this.testChannel(') && edit > toggle && remove > edit, builder);
+    assert.equal((body.match(/this\.toggleChannelEnabled\(/g) ?? []).length, 1);
+  }
+});
+
+test('inline channel toggle persists both states and respects busy/modal guards', async () => {
+  const { page, Api, calls } = await harness();
+  Api.setChannelEnabled = async (...args) => calls.push(['enabled', ...args]);
+  for (const kind of ['asr', 'llm', 'omni']) {
+    for (const enabled of [true, false]) {
+      await page.toggleChannelEnabled(kind, { id: kind + '-saved', enabled });
+      assert.deepEqual(calls.at(-1), ['enabled', kind, kind + '-saved', !enabled]);
+      assert.equal(page.pageBusy, false);
+    }
+  }
+  const count = calls.length;
+  for (const [field, value, reset] of [
+    ['pageBusy', true, false], ['loading', true, false], ['editorOpen', true, false],
+    ['testingChannelId', 'testing', ''],
+  ]) {
+    page[field] = value;
+    await page.toggleChannelEnabled('llm', { id: 'blocked', enabled: true });
+    page[field] = reset;
+  }
+  assert.equal(calls.length, count);
+  Api.setChannelEnabled = async () => { throw new Error('toggle failed'); };
+  await page.toggleChannelEnabled('llm', { id: 'saved', enabled: true });
+  assert.equal(page.error, 'toggle failed');
+  assert.equal(page.pageBusy, false);
+});
+
 for (const [kind, provider, account] of [
   ['asr', 'volcengine', 'asr.endpoint'], ['llm', 'openai', 'ark.endpoint'], ['omni', 'gemini', 'omni.endpoint'],
 ]) {

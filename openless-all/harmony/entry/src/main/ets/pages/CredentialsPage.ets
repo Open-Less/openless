@@ -694,6 +694,20 @@ export struct CredentialsPage {
     }
   }
 
+  private async toggleChannelEnabled(kind: string, channel: Channel): Promise<void> {
+    if (this.pageBusy || this.loading || this.editorOpen || this.testingChannelId.length > 0) return;
+    this.pageBusy = true;
+    try {
+      await Api.setChannelEnabled(kind, channel.id, !channel.enabled);
+      if (!this.pageActive) return;
+      await this.reload();
+    } catch (error) {
+      if (this.pageActive) this.error = (error as Error).message;
+    } finally {
+      this.pageBusy = false;
+    }
+  }
+
   private async toggleEditorEnabled(enabled: boolean): Promise<void> {
     if (!this.canUseSavedChannel()) return;
     const generation: number = this.editorGeneration;
@@ -876,8 +890,6 @@ export struct CredentialsPage {
           } else if (this.status.pipelineMode === 'traditional') {
             this.channelGroup('asr')
             this.channelGroup('llm')
-          }
-          if (this.status.pipelineMode === 'traditional') {
             this.localModelGroup()
           }
         }
@@ -967,6 +979,10 @@ export struct CredentialsPage {
                 onTap: () => this.testChannel(kind, channel) })
                 .enabled(this.testingChannelId.length === 0 && !this.pageBusy && !this.loading)
                 .id('credentials-test-' + kind + '-' + channel.id)
+              TextButton({ label: this.t(channel.enabled ? '停用渠道' : '启用渠道'),
+                onTap: () => this.toggleChannelEnabled(kind, channel) })
+                .enabled(this.testingChannelId.length === 0 && !this.pageBusy && !this.loading)
+                .id('credentials-toggle-' + kind + '-' + channel.id)
               IconButton({ symbol: 'edit', onTap: () => this.openEdit(kind, channel) })
                 .enabled(!this.pageBusy && !this.loading)
                 .accessibilityText(this.t('配置提供商') + ': ' + channel.name)
@@ -1010,6 +1026,10 @@ export struct CredentialsPage {
               onTap: () => this.testChannel('llm', channel) })
               .enabled(this.testingChannelId.length === 0 && !this.pageBusy && !this.loading)
               .id('credentials-test-llm-' + channel.id)
+            TextButton({ label: this.t(channel.enabled ? '停用渠道' : '启用渠道'),
+              onTap: () => this.toggleChannelEnabled('llm', channel) })
+              .enabled(this.testingChannelId.length === 0 && !this.pageBusy && !this.loading)
+              .id('credentials-toggle-llm-' + channel.id)
             IconButton({ symbol: 'edit', onTap: () => this.openEdit('llm', channel) })
               .accessibilityText(this.t('配置提供商') + ': ' + channel.name)
             IconButton({ symbol: 'close', onTap: () => this.openDelete('llm', channel) })
