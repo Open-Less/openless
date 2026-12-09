@@ -1209,13 +1209,14 @@ impl LessComputerVoiceSession {
         own_voice_effect(
             &self.control.task_spawner,
             Box::pin(async move {
-                let _guard = VoiceControlGuard {
+                let guard = VoiceControlGuard {
                     session_id,
                     control: Arc::clone(&control),
                     controls,
                 };
-                let service_result = less_computer.cancel(Some(session_id)).await;
                 let resource_result = control.cancel_resources().await;
+                drop(guard);
+                let service_result = less_computer.cancel(Some(session_id)).await;
                 let _ = less_computer.abort_capture(session_id);
                 resource_result.and(service_result)
             }),
@@ -1293,6 +1294,8 @@ impl LessComputerVoiceSession {
                     if let Some(transcription) = transcription.as_ref() {
                         let _ = transcription.cancel().await;
                     }
+                    drop(resources);
+                    drop(_guard);
                     let _ = less_computer.abort_capture(session_id);
                     return Err(BackendError::new(
                         BackendErrorCode::Cancelled,
@@ -1384,6 +1387,8 @@ impl LessComputerVoiceSession {
                     if let Some(transcription) = transcription.as_ref() {
                         let _ = transcription.cancel().await;
                     }
+                    drop(resources);
+                    drop(_guard);
                     let _ = less_computer.abort_capture(session_id);
                     return Err(BackendError::new(
                         BackendErrorCode::Cancelled,
@@ -1394,10 +1399,10 @@ impl LessComputerVoiceSession {
                 if transcript.is_empty() {
                     if mode == LessComputerVoiceMode::Dictate {
                         // Silence is not an error for dictation; the composer shows a hint.
-                        feedback.settle(LessComputerVoiceOutcome::Empty, Some(String::new()));
-                        let _ = less_computer.abort_capture(session_id);
                         drop(resources);
                         drop(_guard);
+                        let _ = less_computer.abort_capture(session_id);
+                        feedback.settle(LessComputerVoiceOutcome::Empty, Some(String::new()));
                         return Ok(LessComputerVoiceFinish::Dictated {
                             transcript: String::new(),
                         });
@@ -1438,15 +1443,15 @@ impl LessComputerVoiceSession {
                     return Err(error);
                 }
                 if mode == LessComputerVoiceMode::Dictate {
-                    // Release the capture before the terminal snapshot so a text
-                    // submit triggered by the composer never observes it as busy.
-                    let _ = less_computer.abort_capture(session_id);
+                    // Release the capture and voice hold before the terminal snapshot
+                    // so a text submit triggered by the composer never observes it as busy.
                     drop(resources);
+                    drop(_guard);
+                    let _ = less_computer.abort_capture(session_id);
                     feedback.settle(
                         LessComputerVoiceOutcome::Committed,
                         Some(transcript.clone()),
                     );
-                    drop(_guard);
                     return Ok(LessComputerVoiceFinish::Dictated { transcript });
                 }
                 feedback.settle(
