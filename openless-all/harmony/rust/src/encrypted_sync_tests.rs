@@ -76,6 +76,26 @@ use openless_core::local_migration_bundle::{
 };
 
 #[test]
+fn production_host_reopens_after_last_sync_gate_owner_is_dropped() {
+    let root = std::env::temp_dir().join(format!("harmony-gate-reopen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let data = root.join("data");
+    let cache = root.join("cache");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&cache).unwrap();
+    let runtime = std::sync::Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let host = crate::build_unstarted_host(data.clone(), cache.clone(), runtime.clone()).unwrap();
+    let gate = openless_core::cloud_sync_e2ee_store::gate::open_for_data_dir(&data).unwrap();
+    let previous_gate = std::sync::Arc::downgrade(&gate);
+    drop(gate);
+    drop(host);
+    assert!(previous_gate.upgrade().is_none(), "no old gate owner may mask the cold boot");
+    let cold = crate::build_unstarted_host(data, cache, runtime).unwrap();
+    drop(cold);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn production_host_binds_restore_effects_before_start_and_applies_real_journal() {
     let root = std::env::temp_dir().join(format!(
         "harmony-restore-{}",
@@ -219,6 +239,10 @@ fn production_host_binds_restore_effects_before_start_and_applies_real_journal()
     let writes = host.credentials.dirty_records().unwrap();
     runtime.block_on(host.backend.shutdown()).unwrap();
     drop(host);
+    // Finish all old background tasks so the cold boot cannot accidentally reuse
+    // a still-live sync write gate from the previous backend.
+    drop(runtime);
+    let runtime = std::sync::Arc::new(tokio::runtime::Runtime::new().unwrap());
     let cold = crate::build_unstarted_host(data, cache, runtime.clone()).unwrap();
     for record in writes
         .as_array()

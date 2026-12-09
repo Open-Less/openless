@@ -192,6 +192,12 @@ fn build_unstarted_host(
         openless_core::ProviderService::new(credentials.clone(), dependencies.task_spawner.clone())
             .with_scoped_omni_providers(),
     );
+    // Repository opening checks recovery state before registering mutations.
+    // Keep the gate alive across both operations: a previous backend's final
+    // background task may otherwise release the registry's last strong owner
+    // between that check and the mutation, producing spurious recovery_required.
+    let _sync_gate = openless_core::cloud_sync_e2ee_store::gate::open_for_data_dir(&data)
+        .map_err(|e| e.to_string())?;
     let backend = Arc::new(
         OpenLessBackend::new(
             BackendConfig {
