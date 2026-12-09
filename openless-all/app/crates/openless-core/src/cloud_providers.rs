@@ -3967,7 +3967,6 @@ fn strip_omni_markers(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    #[test]
     fn shared_omni_provider_coverage_includes_native_realtime_without_changing_chat() {
         assert!(super::SHARED_OMNI_PROVIDER_TYPES
             .contains(&crate::provider_rules::OPENAI_REALTIME_OMNI_PROVIDER_ID));
