@@ -3087,6 +3087,7 @@ mod tests {
         assert_eq!(session.llm_model, None);
         assert_eq!(session.asr_ms, None);
         assert_eq!(session.polish_ms, None);
+        assert_eq!(session.polish_skip_reason, None);
     }
 
     /// New fields must serialize as camelCase (the frontend types.ts mirror reads camelCase).
@@ -3118,6 +3119,7 @@ mod tests {
             asr_ms: Some(230),
             polish_ms: Some(1450),
             references: Vec::new(),
+            polish_skip_reason: Some("llmNotConfigured".into()),
         };
         let json = serde_json::to_value(&session).expect("serialize");
         assert_eq!(json["source"], "selection_polish");
@@ -3127,6 +3129,7 @@ mod tests {
         assert_eq!(json["llmModel"], "deepseek-v3-2");
         assert_eq!(json["asrMs"], 230);
         assert_eq!(json["polishMs"], 1450);
+        assert_eq!(json["polishSkipReason"], "llmNotConfigured");
     }
 }
 

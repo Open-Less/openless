@@ -378,7 +378,7 @@ impl NativeCapsule {
                 reference_notice_id: reference_notice_meta.as_ref().map(|meta| meta.0.clone()),
                 reference_notice_expires_at_ms: reference_notice_meta.as_ref().map(|meta| meta.1),
                 phase: phase.into(),
-                text: payload.message.clone().unwrap_or_default(),
+                text: openless_capsule::message_text(payload.message.as_deref(), &self.locale.lock()),
                 audio_level: (!payload.warming).then_some(payload.level),
                 translation_active: payload.translation,
                 skip_auto_style: payload.skip_auto_style,
@@ -609,6 +609,14 @@ pub(crate) fn native_capsule_set_locale(app: tauri::AppHandle, locale: String) {
 #[cfg(test)]
 mod theme_tests {
     use super::*;
+
+    #[test]
+    fn capsule_token_matches_the_core_hint_message() {
+        assert_eq!(
+            openless_capsule::STYLE_LLM_MISSING_MESSAGE,
+            openless_core::OpenLessBackend::style_switch_hint_message()
+        );
+    }
 
     #[test]
     fn input_owner_projects_the_first_job_only_after_capture_releases() {

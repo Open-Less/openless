@@ -1645,10 +1645,37 @@ pub(super) fn handle_action_hotkey_pressed(inner: &Arc<Inner>, kind: ActionHotke
 /// frame before the next ~30Hz level frame reclaims the capsule, and the
 /// auto-hide timer is invalidated by the epoch.
 
-pub(super) fn show_style_switch_capsule(inner: &Arc<Inner>, name: &str) {
+pub(super) fn show_style_switch_capsule(inner: &Arc<Inner>, pack_id: &str, name: &str) {
     let event_epoch =
         emit_selection_polish_capsule(inner, CapsuleState::Done, format!("已切换：{name}"));
     schedule_selection_polish_capsule_idle(inner, event_epoch, CAPSULE_AUTO_HIDE_DELAY_MS);
+    // The credential check is async; keep it off the hotkey bridge thread. Show
+    // the hint a moment after the switch capsule, and only if the user is still
+    // on that style and no dictation took the capsule.
+    let inner = Arc::clone(inner);
+    let pack_id = pack_id.to_string();
+    let spawner = inner.host.clone();
+    spawner.spawn(async move {
+        if !inner.backend.active_style_needs_unconfigured_llm(&pack_id).await {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+        if !inner.backend.active_style_needs_unconfigured_llm(&pack_id).await
+            || inner.backend.get_preferences().active_style_pack_id != pack_id
+            || !matches!(
+                inner.backend.snapshot().dictation.phase,
+                openless_core::DictationPhase::Idle
+                    | openless_core::DictationPhase::Completed
+                    | openless_core::DictationPhase::Cancelled
+                    | openless_core::DictationPhase::Failed
+            )
+        {
+            return;
+        }
+        let message = openless_core::OpenLessBackend::style_switch_hint_message().to_string();
+        let event_epoch = emit_selection_polish_capsule(&inner, CapsuleState::Done, message);
+        schedule_selection_polish_capsule_idle(&inner, event_epoch, CAPSULE_AUTO_HIDE_DELAY_MS);
+    });
 }
 
 pub(super) fn switch_to_previous_style(inner: &Arc<Inner>) {
@@ -1668,7 +1695,7 @@ pub(super) fn switch_to_previous_style(inner: &Arc<Inner>) {
         selected.id
     );
 
-    show_style_switch_capsule(inner, &selected.name);
+    show_style_switch_capsule(inner, &selected.id, &selected.name);
     inner.host.refresh_tray_microphone_menu();
 }
 
@@ -1967,7 +1994,7 @@ pub(super) fn handle_style_pack_hotkey_pressed(inner: &Arc<Inner>, pack_id: &str
                 pack.name
             );
 
-            show_style_switch_capsule(inner, &pack.name);
+            show_style_switch_capsule(inner, &pack.id, &pack.name);
         }
         Err(error) => {
             log::warn!("[coord] style pack hotkey {pack_id} activation failed: {error}")

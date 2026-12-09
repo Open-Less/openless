@@ -362,6 +362,7 @@ export const ja: typeof zhCN = {
     translationChangeFailed: '言語を変更できませんでした。もう一度選択してください。',
     styleChoose: '出力スタイルを選択',
     styleChangeFailed: 'スタイルを変更できませんでした。もう一度選択してください。',
+    styleNeedsLlm: 'LLM未設定',
     styleStatus: '出力スタイル',
     translating: '翻訳中',
     selectionPolish: {

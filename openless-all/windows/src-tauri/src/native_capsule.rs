@@ -341,7 +341,7 @@ impl NativeCapsule {
                 reference_notice_id: reference_notice_meta.as_ref().map(|meta| meta.0.clone()),
                 reference_notice_expires_at_ms: reference_notice_meta.as_ref().map(|meta| meta.1),
                 phase: phase.into(),
-                text: payload.message.clone().unwrap_or_default(),
+                text: openless_capsule::message_text(payload.message.as_deref(), &self.locale.lock()),
                 audio_level: (!payload.warming).then_some(payload.level),
                 translation_active: payload.translation,
                 skip_auto_style: payload.skip_auto_style,

@@ -345,6 +345,7 @@ export const zhTW: typeof zhCN = {
     translationChangeFailed: '語言切換失敗，請重新選擇。',
     styleChoose: '選擇輸出風格',
     styleChangeFailed: '風格切換失敗，請重新選擇。',
+    styleNeedsLlm: '未設定語言模型',
     styleStatus: '輸出風格',
     translating: '正在翻譯',
     selectionPolish: {
