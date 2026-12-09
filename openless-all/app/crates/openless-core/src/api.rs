@@ -1264,7 +1264,7 @@ impl LessComputerVoiceSession {
             .resources
             .lock()
             .expect("voice resource lock poisoned")
-            .clone();
+            .take();
         let task_spawner = Arc::clone(&control.task_spawner);
         let omni_task_spawner = Arc::clone(&task_spawner);
         if let Some(feedback) = control
@@ -1400,9 +1400,9 @@ impl LessComputerVoiceSession {
                     if mode == LessComputerVoiceMode::Dictate {
                         // Silence is not an error for dictation; the composer shows a hint.
                         drop(resources);
-                        drop(_guard);
                         let _ = less_computer.abort_capture(session_id);
                         feedback.settle(LessComputerVoiceOutcome::Empty, Some(String::new()));
+                        drop(_guard);
                         return Ok(LessComputerVoiceFinish::Dictated {
                             transcript: String::new(),
                         });
@@ -1446,12 +1446,12 @@ impl LessComputerVoiceSession {
                     // Release the capture and voice hold before the terminal snapshot
                     // so a text submit triggered by the composer never observes it as busy.
                     drop(resources);
-                    drop(_guard);
                     let _ = less_computer.abort_capture(session_id);
                     feedback.settle(
                         LessComputerVoiceOutcome::Committed,
                         Some(transcript.clone()),
                     );
+                    drop(_guard);
                     return Ok(LessComputerVoiceFinish::Dictated { transcript });
                 }
                 feedback.settle(
