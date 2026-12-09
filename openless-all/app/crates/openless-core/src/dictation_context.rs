@@ -1308,7 +1308,7 @@ mod tests {
         );
         assert!(context.polish.translation_active);
         let prompt = context.effective_polish_system_prompt();
-        assert!(prompt.contains("按当前风格润色并翻译"));
+        assert!(prompt.contains("# 任务（先按风格整理，再翻译）"));
         assert!(prompt.contains("English"));
         assert!(prompt.contains(crate::prompt_compose::POLISH_TRANSLATE_TGT_MARKER));
     }

@@ -652,7 +652,7 @@ impl OpenAICompatibleLLMProvider {
         prior_turns: &[(String, String)],
         edit_plan_input: bool,
     ) -> Result<String, LLMError> {
-        let recent: Vec<String> = prior_turns.iter().map(|(_, p)| p.clone()).collect();
+        let recent: Vec<String> = Vec::new();
         let compiled = crate::prompt_compose::compile_dictation_prompt(
             &crate::prompt_compose::PromptCompileRequest {
                 input_kind: if edit_plan_input {
@@ -688,8 +688,8 @@ impl OpenAICompatibleLLMProvider {
             prior_turns.len()
         );
         let budget = polish_total_timeout_secs(raw_text.chars().count());
-        self.chat_completion(&system_prompt, &user_prompt, budget)
-            .await
+        let messages = build_polish_history_messages(&system_prompt, prior_turns, &user_prompt);
+        self.chat_completion_messages(messages, budget).await
     }
 
     /// Streams polish SSE deltas via on_delta with cooperative cancellation.
@@ -713,7 +713,7 @@ impl OpenAICompatibleLLMProvider {
         F: Fn(&str) + Send + Sync,
         C: Fn() -> bool + Send + Sync,
     {
-        let recent: Vec<String> = prior_turns.iter().map(|(_, p)| p.clone()).collect();
+        let recent: Vec<String> = Vec::new();
         let compiled = crate::prompt_compose::compile_dictation_prompt(
             &crate::prompt_compose::PromptCompileRequest {
                 input_kind: if edit_plan_input {
@@ -736,10 +736,7 @@ impl OpenAICompatibleLLMProvider {
                 translation_target_language: None,
             },
         );
-        let messages = vec![
-            json!({ "role": "system", "content": compiled.system }),
-            json!({ "role": "user", "content": compiled.user }),
-        ];
+        let messages = build_polish_history_messages(&compiled.system, prior_turns, &compiled.user);
         log::info!(
             "[llm] polish_streaming provider={} model={} prior_turns={} raw_chars={} raw_hash={}",
             self.config.provider_id,
@@ -844,14 +841,23 @@ impl OpenAICompatibleLLMProvider {
         user_prompt: &str,
         budget: Duration,
     ) -> Result<String, LLMError> {
-        let url = self.config.protocol.format.url(&self.config.base_url)?;
-        let body = self.chat_body(
-            false,
+        self.chat_completion_messages(
             vec![
                 json!({ "role": "system", "content": system_prompt }),
                 json!({ "role": "user", "content": user_prompt }),
             ],
-        );
+            budget,
+        )
+        .await
+    }
+
+    async fn chat_completion_messages(
+        &self,
+        messages: Vec<Value>,
+        budget: Duration,
+    ) -> Result<String, LLMError> {
+        let url = self.config.protocol.format.url(&self.config.base_url)?;
+        let body = self.chat_body(false, messages);
 
         log::info!(
             "[llm] POST {} provider={} model={}",
@@ -1537,7 +1543,7 @@ impl CodexOAuthLLMProvider {
         F: Fn(&str) + Send + Sync,
         C: Fn() -> bool + Send + Sync,
     {
-        let recent: Vec<String> = prior_turns.iter().map(|(_, p)| p.clone()).collect();
+        let recent: Vec<String> = Vec::new();
         let compiled = crate::prompt_compose::compile_dictation_prompt(
             &crate::prompt_compose::PromptCompileRequest {
                 input_kind: if edit_plan_input {
@@ -1560,10 +1566,7 @@ impl CodexOAuthLLMProvider {
                 translation_target_language: None,
             },
         );
-        let messages = vec![
-            json!({ "role": "system", "content": compiled.system }),
-            json!({ "role": "user", "content": compiled.user }),
-        ];
+        let messages = build_polish_history_messages(&compiled.system, prior_turns, &compiled.user);
         self.codex_responses(messages, on_delta, should_cancel).await
     }
 

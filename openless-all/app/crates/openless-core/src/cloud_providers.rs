@@ -3505,6 +3505,18 @@ fn build_realtime_omni_prompt(context: &DictationContext) -> String {
             crate::shared_types::OutputLanguagePreference::Auto;
     }
     let mut prompt = snapshot.effective_polish_system_prompt();
+    if let Some(raw_cursor) = snapshot.request_cursor_context() {
+        if let Some(parsed) = crate::prompts::parse_cursor_context(&raw_cursor) {
+            if !parsed.is_empty() {
+                let body = crate::prompts::cursor_context_input(&parsed.before, &parsed.after);
+                let escaped = crate::prompts::sanitize_for_xml_envelope(&body, "cursor_context");
+                prompt.push_str(&format!(
+                    "\n\n{}\n<cursor_context>\n{escaped}\n</cursor_context>",
+                    crate::prompts::cursor_context_injection_defense()
+                ));
+            }
+        }
+    }
     if context.polish.context_window_minutes > 0 {
         let history = context
             .polish
@@ -4113,6 +4125,7 @@ mod tests {
         let mut context = crate::DictationContext::default();
         context.polish.input_scene_prefix = Some("应用：Frozen target".into());
         context.polish.style_system_prompt = "SELECTED-STYLE".into();
+        context.polish.translation_target_language = "English".into();
         for translation in [false, true] {
             context.polish.translation_active = translation;
             let (system, user) = super::build_omni_prompts(&context);
