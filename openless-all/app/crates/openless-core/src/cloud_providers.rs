@@ -3148,6 +3148,8 @@ impl DictationEngine for SharedOmniDictationEngine {
             let sends_materials = model_accepts_materials && !request_materials.is_empty();
             let (system_prompt, omni_user_prompt) = if transcription_only {
                 Default::default()
+            } else if session.provider.is_realtime() {
+                (build_realtime_omni_prompt(&context), String::new())
             } else {
                 context.effective_omni_prompts(sends_materials)
             };
