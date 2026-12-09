@@ -484,6 +484,7 @@ impl SelectionVoiceWorkflow {
         };
         context.polish.translation_active = translation_only;
         context.polish.edit_plan_input = edit_plan_input;
+        context.polish.direct_system_prompt = !translation_only && !edit_plan_input;
         context.polish.selection_input = edit_plan_input || translation_only;
         context.polish.translation_target_language = translation_target.unwrap_or_default().into();
         context.polish.hotwords.clear();
