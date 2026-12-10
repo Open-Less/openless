@@ -129,6 +129,24 @@ class Issue14UiAdapterTest {
         assertEquals(Issue14CoreEvent.BackendChanged, decodeIssue14CoreEvent("backend:event", "{}"))
     }
 
+    @Test fun bootstrapNotReadyFencesExplicitRefreshAndMutationUntilRecovery() {
+        val worker = Steps(); val ui = Steps(); val events = TestEvents()
+        val gateway = FixtureGateway(worker, ui)
+        val adapter = Issue14LifecycleAdapter(app(), GatewayIssue14NativePort(gateway), events)
+        adapter.onStart(); settle(worker, ui)
+        events.emit(Issue14CoreEvent.Bootstrap(false, false, "backend unavailable"))
+        val before = gateway.commands.toList()
+        adapter.dispatch(Issue14UiIntent.RefreshVocabulary)
+        adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", false))
+        worker.drain()
+        assertEquals(ConnectionState.FAILED, adapter.state.connection)
+        assertEquals(before, gateway.commands)
+
+        events.emit(Issue14CoreEvent.Bootstrap(true, false, null))
+        settle(worker, ui)
+        assertEquals(ConnectionState.READY, adapter.state.connection)
+    }
+
     @Test fun typedReadyBootstrapRefreshesReadyAdapter() {
         val worker = Steps(); val ui = Steps(); val events = TestEvents()
         val gateway = FixtureGateway(worker, ui)

@@ -118,10 +118,16 @@ class Issue14UiAdapter(
 
     override fun onEvent(event: Issue14CoreEvent) {
         if (!active || disposed) return
-        val readiness = when (event) {
-            is Issue14CoreEvent.Bootstrap -> event.dataReady
-            Issue14CoreEvent.BackendChanged, Issue14CoreEvent.Resync -> true
+        if (event is Issue14CoreEvent.Bootstrap && !event.dataReady) {
+            markBackendUnavailable()
+            return
         }
+        if (event is Issue14CoreEvent.Bootstrap && state.connection == ConnectionState.FAILED) {
+            restart()
+            return
+        }
+        val readiness = event is Issue14CoreEvent.Bootstrap ||
+            event == Issue14CoreEvent.BackendChanged || event == Issue14CoreEvent.Resync
         if (readiness && state.connection == ConnectionState.READY && state.mutation == MutationState.IDLE) {
             loadVocabulary(generation)
         }
@@ -229,6 +235,20 @@ class Issue14UiAdapter(
 
     private fun isCurrent(current: Long): Boolean = active && !disposed && current == generation
 
+    private fun markBackendUnavailable() {
+        val uncertain = pendingMutation?.let { it.wasDispatched && !it.isFinished } == true
+        generation++
+        fenceRequests()
+        publish(state.copy(
+            connection = ConnectionState.FAILED,
+            capabilities = null,
+            vocabularyLoading = false,
+            mutation = MutationState.IDLE,
+            uncertainMutation = state.uncertainMutation || uncertain,
+            error = Issue14UiError.NativeUnavailable,
+        ))
+    }
+
     private fun complete(requestRef: AtomicReference<NativeCommandQueue.Call?>) {
         requestRef.get()?.let { request ->
             calls.remove(request)
@@ -237,9 +257,13 @@ class Issue14UiAdapter(
     }
 
     private fun closeResources() {
-        vocabularyRequest++
         subscription?.close()
         subscription = null
+        fenceRequests()
+    }
+
+    private fun fenceRequests() {
+        vocabularyRequest++
         calls.toList().forEach { it.cancel() }
         calls.clear()
         pendingMutation = null
