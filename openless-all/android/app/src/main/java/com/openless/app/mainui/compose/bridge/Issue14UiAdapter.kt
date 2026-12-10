@@ -44,8 +44,8 @@ class Issue14UiAdapter(
             mutation = MutationState.IDLE,
             error = null,
         ))
-        val tracker = RequestTracker(calls) { call ->
-            uiExecutor.execute { handleUndelivered(current, RequestKind.INITIALIZE, call) }
+        val tracker = RequestTracker(calls, uiExecutor) { call ->
+            handleUndelivered(current, RequestKind.INITIALIZE, call)
         }
         val request = port.initialize(requireNotNull(appContext), requireNotNull(scope)) { result ->
             tracker.callbackReceived()
@@ -150,8 +150,8 @@ class Issue14UiAdapter(
 
 
     private fun loadCapabilities(current: Long) {
-        val tracker = RequestTracker(calls) { call ->
-            uiExecutor.execute { handleUndelivered(current, RequestKind.CAPABILITIES, call) }
+        val tracker = RequestTracker(calls, uiExecutor) { call ->
+            handleUndelivered(current, RequestKind.CAPABILITIES, call)
         }
         val request = port.loadCapabilities(requireNotNull(scope)) { result ->
             tracker.callbackReceived()
@@ -186,8 +186,8 @@ class Issue14UiAdapter(
         if (!isCurrent(current)) return
         val requestToken = ++vocabularyRequest
         publish(state.copy(vocabularyLoading = true, error = null))
-        val tracker = RequestTracker(calls) { call ->
-            uiExecutor.execute { handleUndelivered(current, RequestKind.VOCABULARY, call, requestToken) }
+        val tracker = RequestTracker(calls, uiExecutor) { call ->
+            handleUndelivered(current, RequestKind.VOCABULARY, call, requestToken)
         }
         val call = port.loadVocabulary(requireNotNull(scope)) { result ->
             tracker.callbackReceived()
@@ -227,21 +227,19 @@ class Issue14UiAdapter(
         val current = generation
         publish(state.copy(mutation = MutationState.IN_FLIGHT, error = null))
         var terminalBeforePending = false
-        var deferredResult: Result<Boolean>? = null
-        val tracker = RequestTracker(calls) { call ->
-            uiExecutor.execute {
-                if (pendingMutation === call) {
-                    handleUndelivered(current, RequestKind.MUTATION, call)
-                } else {
-                    terminalBeforePending = true
-                }
+        val deferredResult = AtomicReference<Result<Boolean>?>()
+        val tracker = RequestTracker(calls, uiExecutor) { call ->
+            if (pendingMutation === call) {
+                handleUndelivered(current, RequestKind.MUTATION, call)
+            } else {
+                terminalBeforePending = true
             }
         }
         val request = port.setVocabularyEnabled(requireNotNull(scope), intent.id, intent.enabled) { result ->
             tracker.callbackReceived()
             val call = tracker.call
             if (call == null) {
-                deferredResult = result
+                deferredResult.set(result)
             } else {
                 handleMutationResult(current, result, call.wasDispatched)
             }
@@ -251,7 +249,7 @@ class Issue14UiAdapter(
         if (terminalBeforePending) uiExecutor.execute {
             handleUndelivered(current, RequestKind.MUTATION, request)
         }
-        deferredResult?.let { handleMutationResult(current, it, request.wasDispatched) }
+        deferredResult.getAndSet(null)?.let { handleMutationResult(current, it, request.wasDispatched) }
     }
 
     private fun failStartup(current: Long, error: Throwable) {
@@ -362,6 +360,7 @@ class Issue14UiAdapter(
 
     private class RequestTracker(
         private val calls: MutableSet<NativeCommandQueue.Call>,
+        private val uiExecutor: Executor,
         private val onUndelivered: (NativeCommandQueue.Call) -> Unit,
     ) {
         private val callbackSeen = AtomicBoolean(false)
@@ -370,17 +369,21 @@ class Issue14UiAdapter(
 
         fun callbackReceived() {
             callbackSeen.set(true)
-            callRef.get()?.let(calls::remove)
+            callRef.get()?.let { call -> uiExecutor.execute { calls.remove(call) } }
         }
 
         fun attach(call: NativeCommandQueue.Call) {
             callRef.set(call)
             call.addTerminalListener { terminalCall ->
-                calls.remove(terminalCall)
-                if (!callbackSeen.get()) onUndelivered(terminalCall)
+                uiExecutor.execute {
+                    calls.remove(terminalCall)
+                    if (!callbackSeen.get()) onUndelivered(terminalCall)
+                }
             }
-            calls.add(call)
-            if (call.isFinished) calls.remove(call)
+            uiExecutor.execute {
+                calls.add(call)
+                if (call.isFinished) calls.remove(call)
+            }
         }
     }
 

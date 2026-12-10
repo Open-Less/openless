@@ -324,7 +324,7 @@ class Issue14UiAdapterTest {
         adapter.onStart(); settle(worker, ui)
         adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", false))
         worker.next()
-        ui.next()
+        ui.drain()
         assertTrue(adapter.state.uncertainMutation)
         assertEquals(MutationState.IDLE, adapter.state.mutation)
         val afterFailure = gateway.commands.count { it == "set_vocab_enabled" }
@@ -368,7 +368,7 @@ class Issue14UiAdapterTest {
         gateway.rejectDelivery = true
         adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", false))
         worker.next()
-        ui.next()
+        ui.drain()
         assertEquals(MutationState.IDLE, adapter.state.mutation)
         assertTrue(adapter.state.uncertainMutation)
 
@@ -389,7 +389,7 @@ class Issue14UiAdapterTest {
         gateway.rejectDelivery = true
         adapter.start(app())
         worker.next()
-        ui.next()
+        ui.drain()
         assertEquals(ConnectionState.FAILED, adapter.state.connection)
         assertEquals(MutationState.IDLE, adapter.state.mutation)
         assertFalse(adapter.state.vocabularyLoading)
@@ -401,7 +401,7 @@ class Issue14UiAdapterTest {
         gateway.rejectDelivery = true
         adapter.dispatch(Issue14UiIntent.RefreshVocabulary)
         worker.next()
-        ui.next()
+        ui.drain()
         assertFalse(adapter.state.vocabularyLoading)
         assertEquals(Issue14UiError.ExecutorRejected("Native UI result was not delivered"), adapter.state.error)
     }
