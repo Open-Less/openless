@@ -282,10 +282,9 @@ impl OpenAICompatibleOmni {
                 }
             }
         }
-        if cancelled {
-            return Err(LLMError::Network("cancelled".into()));
+        if !cancelled {
+            finish_utf8_sse_chunks(&mut buffer, &mut utf8_pending)?;
         }
-        finish_utf8_sse_chunks(&mut buffer, &mut utf8_pending)?;
         log::info!(
             "[omni] stream done; total chars={}",
             full_text.chars().count()

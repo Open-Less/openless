@@ -1327,14 +1327,20 @@ impl PipelineDictationEngine {
                 &transcript.text,
                 &context.correction_rules,
             );
-            if log::log_enabled!(log::Level::Debug) {
-                log::debug!(
+            let asr_chars = original_asr_text.chars().count();
+            let corrected_chars = transcript.text.chars().count();
+            if log::log_enabled!(log::Level::Debug)
+                || (log::log_enabled!(log::Level::Info)
+                    && asr_chars <= 4_000
+                    && corrected_chars <= 4_000)
+            {
+                log::info!(
                     "[asr-diagnostics] session_id={} asr_chars={} asr_hash={} asr_near_duplicates={} corrected_chars={} corrected_hash={} corrected_near_duplicates={}",
                     session_id,
-                    original_asr_text.chars().count(),
+                    asr_chars,
                     crate::output_cleaning::privacy_text_hash(&original_asr_text),
                     crate::output_cleaning::find_adjacent_near_duplicates(&original_asr_text).len(),
-                    transcript.text.chars().count(),
+                    corrected_chars,
                     crate::output_cleaning::privacy_text_hash(&transcript.text),
                     crate::output_cleaning::find_adjacent_near_duplicates(&transcript.text).len(),
                 );
@@ -1342,9 +1348,9 @@ impl PipelineDictationEngine {
                 log::info!(
                     "[asr-diagnostics] session_id={} asr_chars={} asr_hash={} corrected_chars={} corrected_hash={}",
                     session_id,
-                    original_asr_text.chars().count(),
+                    asr_chars,
                     crate::output_cleaning::privacy_text_hash(&original_asr_text),
-                    transcript.text.chars().count(),
+                    corrected_chars,
                     crate::output_cleaning::privacy_text_hash(&transcript.text),
                 );
             }
@@ -1689,7 +1695,10 @@ impl PipelineDictationEngine {
             }
 
             if uses_polisher {
-                if log::log_enabled!(log::Level::Debug) {
+                let final_chars = polish_output.text.chars().count();
+                if log::log_enabled!(log::Level::Debug)
+                    || (log::log_enabled!(log::Level::Info) && final_chars <= 4_000)
+                {
                     let findings =
                         crate::output_cleaning::find_adjacent_near_duplicates(&polish_output.text);
                     let finding_summary = findings
@@ -1705,12 +1714,12 @@ impl PipelineDictationEngine {
                         })
                         .collect::<Vec<_>>()
                         .join(",");
-                    log::debug!(
+                    log::info!(
                         "[polish-diagnostics] session_id={} input_chars={} input_hash={} final_chars={} final_hash={} near_duplicate_count={} near_duplicates={} polish_failed={} provider={} model={}",
                         session_id,
                         transcript.text.chars().count(),
                         crate::output_cleaning::privacy_text_hash(&transcript.text),
-                        polish_output.text.chars().count(),
+                        final_chars,
                         crate::output_cleaning::privacy_text_hash(&polish_output.text),
                         findings.len(),
                         finding_summary,

@@ -137,7 +137,7 @@ pub fn compile_dictation_prompt(req: &PromptCompileRequest<'_>) -> CompiledPromp
 
     // ── Plane 1: 100% Static Cacheable System Kernel ─────────────────────
     let clean_style = strip_style_boilerplate(req.style_system_prompt, raw_materials_marker);
-    let style_section = match req.translation_target_language.map(str::trim).filter(|s| !s.is_empty()) {
+    let style_section = match req.translation_target_language.map(str::trim) {
         Some(target_lang) => build_polish_translate_system_prompt(&clean_style, target_lang),
         None => clean_style,
     };
@@ -179,7 +179,7 @@ pub fn compile_dictation_prompt(req: &PromptCompileRequest<'_>) -> CompiledPromp
     }
 
     if req.input_kind == PromptInputKind::AudioStream {
-        let format_block = match req.translation_target_language.map(str::trim).filter(|s| !s.is_empty()) {
+        let format_block = match req.translation_target_language.map(str::trim) {
             Some(lang) => prompts::omni_translation_output_format(lang),
             None => prompts::omni_text_output_format(),
         };
@@ -243,11 +243,9 @@ pub fn compile_dictation_prompt(req: &PromptCompileRequest<'_>) -> CompiledPromp
             }
         }
         PromptInputKind::SelectedText => prompts::selection_user_prompt(req.input_text),
-        PromptInputKind::AudioStream => prompts::omni_audio_user_prompt(
-            req.translation_target_language
-                .map(str::trim)
-                .filter(|s| !s.is_empty()),
-        ),
+        PromptInputKind::AudioStream => {
+            prompts::omni_audio_user_prompt(req.translation_target_language.map(str::trim))
+        }
         PromptInputKind::EditPlan | PromptInputKind::DirectSystem => unreachable!(),
     };
     user_parts.push(target_block);

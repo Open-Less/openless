@@ -306,7 +306,7 @@ pub fn document_cursor_envelope(ctx: &ParsedCursorContext) -> Option<String> {
         lines.push(format!("<before>{before}</before>"));
     }
     if !ctx.selection.trim().is_empty() {
-        let selection = sanitize_for_xml_envelopes(&ctx.selection, DOCUMENT_ENVELOPE_TAGS);
+        let selection = escape_xml_envelopes(&ctx.selection, DOCUMENT_ENVELOPE_TAGS);
         lines.push(format!("<selection>{selection}</selection>"));
     }
     lines.push("<insert_here/>".to_string());

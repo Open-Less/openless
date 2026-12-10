@@ -1222,21 +1222,26 @@ impl OpenAICompatibleLLMProvider {
                 break;
             }
         }
-        if cancelled {
-            return Err(LLMError::Network("cancelled".into()));
+        if !cancelled {
+            events.finish()?;
         }
-        events.finish()?;
         self.report_usage(request_id, events.reported_tokens());
         let cleaned = clean_polish_output(&full_text);
-        if log::log_enabled!(log::Level::Debug) {
-            log::debug!(
+        let extracted_chars = full_text.chars().count();
+        let cleaned_chars = cleaned.chars().count();
+        if log::log_enabled!(log::Level::Debug)
+            || (log::log_enabled!(log::Level::Info)
+                && extracted_chars <= 4_000
+                && cleaned_chars <= 4_000)
+        {
+            log::info!(
                 "[llm] stream done request_id={} cancelled={} delta_count={} extracted_chars={} extracted_hash={} cleaned_chars={} cleaned_hash={} extracted_near_duplicates={} cleaned_near_duplicates={}",
                 request_id,
                 cancelled,
                 delta_count,
-                full_text.chars().count(),
+                extracted_chars,
                 privacy_text_hash(&full_text),
-                cleaned.chars().count(),
+                cleaned_chars,
                 privacy_text_hash(&cleaned),
                 find_adjacent_near_duplicates(&full_text).len(),
                 find_adjacent_near_duplicates(&cleaned).len(),
@@ -1247,9 +1252,9 @@ impl OpenAICompatibleLLMProvider {
                 request_id,
                 cancelled,
                 delta_count,
-                full_text.chars().count(),
+                extracted_chars,
                 privacy_text_hash(&full_text),
-                cleaned.chars().count(),
+                cleaned_chars,
                 privacy_text_hash(&cleaned),
             );
         }
@@ -3188,11 +3193,11 @@ mod tests {
                         .as_array()
                         .is_some_and(|messages| !messages.is_empty()));
                     if index == 1 {
-                        assert!(messages
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .any(|m| m["role"] == "assistant" && m["content"] == "prior answer"));
+                        assert!(messages.as_array().unwrap().iter().any(|m| {
+                            m["role"] == "user"
+                                && m["content"].to_string().contains("<recent>")
+                                && m["content"].to_string().contains("prior answer")
+                        }));
                     }
                     if index < 3 {
                         assert_eq!(body["stream"], false);

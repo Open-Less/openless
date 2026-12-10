@@ -193,7 +193,8 @@ async fn net_cache_profiles_never_collide_with_timeout_keys_and_refuse_redirects
 }
 
 #[tokio::test]
-async fn streaming_polish_cancellation_never_commits_truncated_ok_text() {
+async fn streaming_polish_cancellation_wakes_hung_stream_and_unterminated_stream_errors() {
+    // 1) User cancellation wakes a silent stalled stream promptly and preserves emitted partial.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
 
@@ -221,6 +222,7 @@ async fn streaming_polish_cancellation_never_commits_truncated_ok_text() {
     let cancel_on_delta = Arc::clone(&cancelled);
     let cancel_check = Arc::clone(&cancelled);
 
+    let started = Instant::now();
     let result = provider
         .polish_streaming(
             "测试语音输入",
@@ -240,12 +242,56 @@ async fn streaming_polish_cancellation_never_commits_truncated_ok_text() {
             move || cancel_check.load(Ordering::Acquire),
         )
         .await;
-
-    assert!(
-        result.is_err(),
-        "cancelled polish stream must return Err, never commit truncated Ok(text): {result:?}"
-    );
     server.abort();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "cancellation must interrupt silent stream promptly"
+    );
+    assert_eq!(result.unwrap(), "半截");
+
+    // 2) An unterminated stream error (no cancellation, broken mid-UTF-8/SSE frame) returns Err.
+    let err_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let err_url = format!("http://{}/v1", err_listener.local_addr().unwrap());
+    let err_server = tokio::spawn(async move {
+        let (mut stream, _) = err_listener.accept().await.unwrap();
+        let mut req_buf = [0u8; 4096];
+        let _ = stream.read(&mut req_buf).await;
+        let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+        let _ = stream.write_all(headers.as_bytes()).await;
+        let truncated = "data: {\"choices\":[{\"delta\":{\"content\":\"半截\"},\"finish_reason\":\"length\"}]}\n\n";
+        let chunk = format!("{:x}\r\n{}\r\n0\r\n\r\n", truncated.len(), truncated);
+        let _ = stream.write_all(chunk.as_bytes()).await;
+        let _ = stream.flush().await;
+    });
+    let err_provider = OpenAICompatibleLLMProvider::new(OpenAICompatibleConfig::new(
+        "test",
+        "Test",
+        err_url,
+        "sk-test",
+        "gpt-4o-mini",
+    ));
+    let err_result = err_provider
+        .polish_streaming(
+            "测试语音输入",
+            openless_core::types::PolishMode::Light,
+            &[],
+            "",
+            &["zh".into()],
+            ChineseScriptPreference::Auto,
+            openless_core::shared_types::OutputLanguagePreference::Auto,
+            None,
+            None,
+            &[],
+            false,
+            |_| {},
+            || false,
+        )
+        .await;
+    err_server.await.unwrap();
+    assert!(
+        err_result.is_err(),
+        "non-cancelled length-truncated polish stream must return Err: {err_result:?}"
+    );
 }
 
 #[test]
