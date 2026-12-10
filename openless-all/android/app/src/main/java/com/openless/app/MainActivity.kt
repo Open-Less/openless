@@ -13,6 +13,9 @@ import android.widget.LinearLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.platform.setContent
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -20,6 +23,13 @@ import androidx.core.view.WindowInsetsCompat
 import com.openless.app.mainui.components.*
 import com.openless.app.mainui.capture.MainRecordingPort
 import com.openless.app.mainui.capture.MainRecordingOwner
+import com.openless.app.mainui.compose.bridge.GatewayIssue14NativePort
+import com.openless.app.mainui.compose.bridge.Issue14Restoration
+import com.openless.app.mainui.compose.host.ComposeHostIntent
+import com.openless.app.mainui.compose.host.ComposeMainHost
+import com.openless.app.mainui.compose.host.ComposeMainRoot
+import com.openless.app.mainui.compose.host.HostMode
+import com.openless.app.mainui.compose.host.HostModeResolver
 import com.openless.app.mainui.core.NativeCommandQueue
 import com.openless.app.mainui.core.NativeCoreEvents
 import com.openless.app.mainui.core.NativeUiGateway
@@ -69,6 +79,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private var active = false
     private var uncertainMutation = false
     private var voiceEditNotice = false
+    private var hostMode = HostMode.VIEWS
+    private var composeHost: ComposeMainHost? = null
     private var noticeDialog: android.app.AlertDialog? = null
     private val scrollPositions = mutableMapOf<String, Int>()
     private val backStack = ArrayDeque<String>()
@@ -83,9 +95,11 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         destination = savedInstanceState?.getString("main.destination")?.let { name ->
             MainDestination.values().firstOrNull { it.name == name }
+                ?: MainDestination.values().firstOrNull { it.name.equals(name, ignoreCase = true) }
         } ?: MainDestination.OVERVIEW
         section = savedInstanceState?.getString("main.section")?.let { name ->
             StyleSection.values().firstOrNull { it.name == name }
+                ?: StyleSection.values().firstOrNull { it.name.equals(name, ignoreCase = true) }
         } ?: StyleSection.MY_STYLES
         savedInstanceState?.getBundle("main.scrolls")?.let { values ->
             values.keySet().forEach { key -> scrollPositions[key] = values.getInt(key).coerceAtLeast(0) }
@@ -93,6 +107,12 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         savedInstanceState?.getStringArrayList("main.stack")?.forEach { backStack.addLast(it) }
         uncertainMutation = savedInstanceState?.getBoolean("main.uncertainMutation", false) ?: false
         if (savedInstanceState == null) readEntryIntent(intent)
+        hostMode = HostModeResolver.resolve(intent, BuildConfig.DEBUG)
+        if (hostMode == HostMode.COMPOSE) {
+            installComposeHost()
+            installComposeBackHandler()
+            return
+        }
         val theme = MainUiTheme.from(this)
         root = FrameLayout(this).apply { setBackgroundColor(theme.canvas) }
         body = FrameLayout(this)
@@ -145,6 +165,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     override fun onStart() {
         super.onStart()
         active = true
+        if (hostMode == HostMode.COMPOSE) {
+            composeHost?.onStart()
+            return
+        }
         subscription = NativeCoreEvents.observe(this)
         beginStartup()
     }
@@ -161,6 +185,11 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
     override fun onStop() {
         active = false
+        if (hostMode == HostMode.COMPOSE) {
+            composeHost?.onStop()
+            super.onStop()
+            return
+        }
         recording?.setVisible(recordingVisibilityToken, false)
         main.removeCallbacks(refresh)
         subscription?.close(); subscription = null
@@ -173,6 +202,12 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
     override fun onDestroy() {
         main.removeCallbacks(refresh)
+        if (hostMode == HostMode.COMPOSE) {
+            composeHost?.close()
+            composeHost = null
+            super.onDestroy()
+            return
+        }
         recording?.setVisible(recordingVisibilityToken, false)
         startupScope?.close()
         subscription?.close()
@@ -182,6 +217,18 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (hostMode == HostMode.COMPOSE) {
+            if (composeHost?.state?.bridge?.mutation == com.openless.app.mainui.compose.bridge.MutationState.IN_FLIGHT) return
+            setIntent(intent)
+            readEntryIntent(intent)
+            composeHost?.dispatch(ComposeHostIntent.Bridge(
+                com.openless.app.mainui.compose.bridge.Issue14UiIntent.Navigate(
+                    route = composeRoute(destination),
+                    section = composeSection(section),
+                )
+            ))
+            return
+        }
         if (screen?.isBusy == true || screen?.hasModal == true || noticeDialog != null) return
         setIntent(intent)
         readEntryIntent(intent)
@@ -200,6 +247,21 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         if (intent?.getStringExtra(NativeEntryPoints.EXTRA_PANEL) == "voice-edit") voiceEditNotice = true
     }
     override fun onSaveInstanceState(outState: Bundle) {
+        if (hostMode == HostMode.COMPOSE) {
+            composeHost?.saveRestoration()?.let { restoration ->
+                outState.putBoolean("main.uncertainMutation", restoration.uncertainMutation)
+                outState.putString("main.destination", restoration.route.uppercase())
+                outState.putString("main.section", restoration.section.replace('-', '_').uppercase())
+                outState.putStringArrayList("main.stack", ArrayList(restoration.backStack.map { key ->
+                    key.split(':', limit = 2).joinToString(":") { part -> part.replace('-', '_').uppercase() }
+                }))
+                val positions = Bundle()
+                restoration.scrollPositions.forEach { (key, value) -> positions.putInt(key, value) }
+                outState.putBundle("main.scrolls", positions)
+            }
+            super.onSaveInstanceState(outState)
+            return
+        }
         saveScroll()
         outState.putBoolean("main.uncertainMutation", uncertainMutation || screen?.isBusy == true)
         outState.putString("main.destination", destination.name)
@@ -209,6 +271,67 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         scrollPositions.forEach { (key, value) -> positions.putInt(key, value) }
         outState.putBundle("main.scrolls", positions)
         super.onSaveInstanceState(outState)
+    }
+    private fun installComposeHost() {
+        val restoration = Issue14Restoration(
+            route = composeRoute(destination),
+            section = composeSection(section),
+            scrollPositions = scrollPositions.toMap(),
+            backStack = backStack.toList(),
+            uncertainMutation = uncertainMutation,
+        )
+        composeHost = ComposeMainHost(
+            context = applicationContext,
+            gateway = gateway,
+            initialRestoration = restoration,
+            onReturnToViews = { returnToViews() },
+        )
+        val view = ComposeView(this).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val host = requireNotNull(composeHost)
+                ComposeMainRoot(state = host.state, onIntent = host::dispatch)
+            }
+        }
+        setContentView(view)
+    }
+
+    private fun installComposeBackHandler() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val insets = ViewCompat.getRootWindowInsets(window.decorView)
+                if (insets?.isVisible(WindowInsetsCompat.Type.ime()) == true) {
+                    WindowCompat.getInsetsController(window, window.decorView)
+                        .hide(WindowInsetsCompat.Type.ime())
+                    return
+                }
+                if (composeHost?.handleBack() == true) return
+                isEnabled = false
+                try { onBackPressedDispatcher.onBackPressed() } finally { isEnabled = true }
+            }
+        })
+    }
+
+    private fun returnToViews() {
+        composeHost?.close()
+        composeHost = null
+        hostMode = HostMode.VIEWS
+        setIntent(Intent(this, MainActivity::class.java).putExtra(HostModeResolver.EXTRA_FORCE_VIEWS, true))
+        recreate()
+    }
+
+    private fun composeRoute(value: MainDestination): String = when (value) {
+        MainDestination.OVERVIEW -> "overview"
+        MainDestination.HISTORY -> "history"
+        MainDestination.VOCABULARY -> "vocabulary"
+        MainDestination.SETTINGS -> "settings"
+        MainDestination.STYLE -> "style"
+    }
+
+    private fun composeSection(value: StyleSection): String = when (value) {
+        StyleSection.MY_STYLES -> "my-styles"
+        StyleSection.MARKETPLACE -> "marketplace"
+        StyleSection.TRANSLATION -> "translation"
     }
     private fun beginStartup() {
         val current = ++epoch

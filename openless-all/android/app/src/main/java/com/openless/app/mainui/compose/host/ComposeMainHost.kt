@@ -1,0 +1,113 @@
+package com.openless.app.mainui.compose.host
+
+import android.content.Context
+import com.openless.app.mainui.compose.bridge.GatewayIssue14NativePort
+import com.openless.app.mainui.compose.bridge.Issue14LifecycleAdapter
+import com.openless.app.mainui.compose.bridge.Issue14Restoration
+import com.openless.app.mainui.compose.bridge.Issue14UiError
+import com.openless.app.mainui.compose.bridge.Issue14UiIntent
+import com.openless.app.mainui.compose.bridge.Issue14UiState
+import com.openless.app.mainui.compose.bridge.LifecycleState
+import com.openless.app.mainui.compose.bridge.MutationState
+import com.openless.app.mainui.core.NativeUiGateway
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
+
+sealed interface ComposeHostIntent {
+    data object Retry : ComposeHostIntent
+    data object ReturnToViews : ComposeHostIntent
+    data class Bridge(val value: Issue14UiIntent) : ComposeHostIntent
+}
+
+data class ComposeHostState(
+    val bridge: Issue14UiState = Issue14UiState(),
+    val hostError: String? = null,
+)
+
+/** Owns only the Compose candidate's lifecycle-bound typed presentation adapter. */
+class ComposeMainHost(
+    context: Context,
+    gateway: NativeUiGateway,
+    private val initialRestoration: Issue14Restoration,
+    private val onReturnToViews: (String) -> Unit,
+) : AutoCloseable {
+    private val stateHolder: MutableState<ComposeHostState> = mutableStateOf(ComposeHostState())
+    private val adapter = Issue14LifecycleAdapter(
+        context = context.applicationContext,
+        port = GatewayIssue14NativePort(gateway),
+        stateSink = { next -> stateHolder.value = stateHolder.value.copy(bridge = next) },
+    )
+    private var started = false
+    private var closed = false
+
+    val state: ComposeHostState get() = stateHolder.value
+
+    fun onStart() {
+        if (closed || started) return
+        started = true
+        try {
+            adapter.onStart()
+            adapter.dispatch(Issue14UiIntent.Restore(initialRestoration))
+        } catch (error: Throwable) {
+            stateHolder.value = stateHolder.value.copy(hostError = diagnostic(error))
+        }
+    }
+
+    fun onStop() {
+        if (!started) return
+        started = false
+        adapter.onStop()
+    }
+
+    fun dispatch(intent: ComposeHostIntent) {
+        if (closed) return
+        when (intent) {
+            ComposeHostIntent.Retry -> {
+                stateHolder.value = stateHolder.value.copy(hostError = null)
+                adapter.dispatch(Issue14UiIntent.RetryStartup)
+            }
+            ComposeHostIntent.ReturnToViews -> onReturnToViews(state.hostError ?: "Explicit candidate rollback")
+            is ComposeHostIntent.Bridge -> adapter.dispatch(intent.value)
+        }
+    }
+
+    fun handleBack(): Boolean {
+        val current = state.bridge
+        if (current.mutation == MutationState.IN_FLIGHT) return true
+        val previous = current.backStack.lastOrNull()
+        if (previous != null) {
+            val parts = previous.split(':', limit = 2)
+            adapter.dispatch(Issue14UiIntent.Restore(Issue14Restoration(
+                route = parts.firstOrNull().orEmpty().ifBlank { "overview" },
+                section = parts.getOrNull(1).orEmpty().ifBlank { "my-styles" },
+                scrollPositions = current.scrollPositions,
+                backStack = current.backStack.dropLast(1),
+                uncertainMutation = current.uncertainMutation,
+            )))
+            return true
+        }
+        if (current.route != "overview") {
+            adapter.dispatch(Issue14UiIntent.Restore(Issue14Restoration(
+                route = "overview",
+                section = "my-styles",
+                scrollPositions = current.scrollPositions,
+                backStack = current.backStack,
+                uncertainMutation = current.uncertainMutation,
+            )))
+            return true
+        }
+        return false
+    }
+
+    fun saveRestoration(): Issue14Restoration = adapter.saveRestoration()
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        started = false
+        adapter.close()
+    }
+
+    private fun diagnostic(error: Throwable): String =
+        "Compose host initialization failed: ${error.message ?: error::class.java.simpleName}"
+}
