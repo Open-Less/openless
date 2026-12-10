@@ -72,9 +72,17 @@ class ComposeMainHost(
 
     fun onStop() {
         if (!started) return
-        adapter.onStop()
         started = false
-        restorationLedger.capture(snapshot())
+        try {
+            adapter.onStop()
+            restorationLedger.capture(snapshot())
+        } catch (error: Throwable) {
+            val closeFailure = runCatching { adapter.close() }.exceptionOrNull()
+            if (shouldFailClosedAfterStopFailure(error)) closed = true
+            stateHolder.value = stateHolder.value.copy(
+                hostError = diagnostic(error, closeFailure),
+            )
+        }
     }
 
     fun dispatch(intent: ComposeHostIntent) {
@@ -177,6 +185,8 @@ class ComposeMainHost(
 }
 
 internal fun canRetryAfterStartFailure(stopFailure: Throwable?): Boolean = stopFailure == null
+
+internal fun shouldFailClosedAfterStopFailure(stopFailure: Throwable?): Boolean = stopFailure != null
 
 internal fun ComposeHostState.afterSuccessfulStart(): ComposeHostState = copy(hostError = null)
 

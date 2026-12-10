@@ -35,6 +35,10 @@ class HostModeTest {
         assertEquals(false, canRetryAfterStartFailure(IllegalStateException("cleanup")))
     }
 
+    @Test fun stopCleanupFailureRequiresTerminalHostState() {
+        assertEquals(true, shouldFailClosedAfterStopFailure(IllegalStateException("cleanup")))
+    }
+
     @Test fun releaseGateRejectsComposeCandidate() {
         val intent = Intent().putExtra(HostModeResolver.EXTRA_COMPOSE_CANDIDATE, true)
         assertEquals(HostMode.VIEWS, HostModeResolver.resolve(intent, debuggable = false))
