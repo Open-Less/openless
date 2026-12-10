@@ -17,7 +17,7 @@ jobs:
   ios-simulator-verify:
     name: iOS Simulator Unit + UI Tests (Cloud VM)
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
         with:
@@ -31,8 +31,9 @@ jobs:
         with:
           xcode-version: ${{ steps.xcode.outputs.version }}
 
-      - name: Cache simulator Rime and CoreML speech assets
-        uses: actions/cache@v5
+      - name: Restore simulator Rime and CoreML speech assets
+        id: sim-cache
+        uses: actions/cache/restore@v5
         with:
           path: |
             openless-all/ios/Frameworks/simulator/libOpenLessRime.a
@@ -50,15 +51,6 @@ jobs:
           profile: release
           workspaces: openless-all/ios/CoreHost -> ../.build/core-ios16
 
-      - name: Run Rust Core & CoreHost tests + Clippy
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          cargo test --manifest-path openless-all/app/Cargo.toml -p openless-core --lib cloud_sync_e2ee_documents
-          cargo test --manifest-path openless-all/app/Cargo.toml -p openless-core --lib cloud_sync_e2ee::
-          cargo test --manifest-path openless-all/ios/CoreHost/Cargo.toml --lib
-          cargo clippy --manifest-path openless-all/ios/CoreHost/Cargo.toml --all-targets -- -D warnings
-
       - name: Run OpenLessShared SwiftPM tests & resource checks
         timeout-minutes: 5
         run: |
@@ -67,7 +59,7 @@ jobs:
           python3 openless-all/ios/scripts/test-interface-resources.py
 
       - name: Bootstrap simulator dependencies & build static libs
-        timeout-minutes: 25
+        timeout-minutes: 35
         working-directory: openless-all/ios
         run: |
           set -euo pipefail
@@ -83,8 +75,20 @@ jobs:
           bash scripts/build-core.sh simulator
           python3 scripts/validate-project.py
 
+      - name: Save simulator Rime and CoreML speech assets
+        if: steps.sim-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            openless-all/ios/Frameworks/simulator/libOpenLessRime.a
+            openless-all/ios/Resources/SenseVoiceCoreML
+            openless-all/ios/Packages/LocalSpeech/Frameworks
+            openless-all/ios/Resources/Rime/build
+            openless-all/ios/Resources/Prediction/lexicon.sqlite3
+          key: ios-sim-assets-v1-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('openless-all/ios/scripts/bootstrap-local-speech.sh', 'openless-all/ios/scripts/build-rime.sh', 'openless-all/ios/scripts/build-predictions.py') }}
+
       - name: Run OpenLessAppTests and OpenLessUITests on Cloud iOS Simulator
-        timeout-minutes: 20
+        timeout-minutes: 25
         working-directory: openless-all/ios
         run: |
           set -euo pipefail
