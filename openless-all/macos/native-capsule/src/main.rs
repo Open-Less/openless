@@ -51,7 +51,7 @@ impl eframe::App for CapsuleApp {
             if self
                 .frame
                 .as_ref()
-                .map_or(true, |current| frame.sequence >= current.sequence)
+                .is_none_or(|current| frame.sequence >= current.sequence)
             {
                 // Do not show an empty renderer during font/window initialization.
                 if let Some(bounds) = frame.bounds {
@@ -311,7 +311,7 @@ fn main() -> eframe::Result<()> {
                             if slot
                                 .latest_frame
                                 .as_ref()
-                                .map_or(true, |current| frame.sequence >= current.sequence)
+                                .is_none_or(|current| frame.sequence >= current.sequence)
                             {
                                 slot.latest_frame = Some(frame);
                             }

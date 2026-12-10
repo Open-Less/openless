@@ -31,11 +31,12 @@ fn pcm_i16_rms(pcm_le: &[u8]) -> f32 {
     if pcm_le.len() < 2 {
         return 0.0;
     }
-    let samples = pcm_le.chunks_exact(2);
+    let (samples, _) = pcm_le.as_chunks::<2>();
     let count = samples.len() as f64;
     let sum_sq: f64 = samples
+        .iter()
         .map(|chunk| {
-            let s = i16::from_le_bytes([chunk[0], chunk[1]]) as f64 / i16::MAX as f64;
+            let s = i16::from_le_bytes(*chunk) as f64 / i16::MAX as f64;
             s * s
         })
         .sum();

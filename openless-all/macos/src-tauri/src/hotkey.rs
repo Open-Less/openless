@@ -1005,11 +1005,14 @@ pub(crate) mod platform {
             // MacHotkeyAdapter::shutdown). After it returns, clear shared shutdown handles
             // before invalidating and releasing the Mach port and runloop source.
             CFRunLoopRun();
-            if let Ok(mut guard) = (*context).handles.tap.lock() {
-                *guard = None;
-            }
-            if let Ok(mut guard) = (*context).handles.runloop.lock() {
-                *guard = None;
+            {
+                let ctx = &*context;
+                if let Ok(mut guard) = ctx.handles.tap.lock() {
+                    *guard = None;
+                }
+                if let Ok(mut guard) = ctx.handles.runloop.lock() {
+                    *guard = None;
+                }
             }
             CGEventTapEnable(tap, false);
             CFRunLoopRemoveSource(runloop, source, kCFRunLoopCommonModes);
