@@ -1,8 +1,6 @@
 package com.openless.app.mainui.compose.bridge
 
 import android.content.Context
-import java.util.concurrent.Executor
-
 /** Lifecycle boundary for the presentation adapter; the UI receives only typed state/intents. */
 class Issue14LifecycleAdapter(
     context: Context,
@@ -10,10 +8,9 @@ class Issue14LifecycleAdapter(
     eventSource: Issue14EventSource = NativeIssue14EventSource,
     stateSink: Issue14StateSink = Issue14StateSink { },
     effectSink: Issue14EffectSink = Issue14EffectSink { },
-    uiExecutor: Executor = Issue14UiExecutors.main,
 ) : AutoCloseable {
     private val appContext = context.applicationContext
-    private val delegate = Issue14UiAdapter(port, eventSource, stateSink, effectSink, uiExecutor)
+    private val delegate = Issue14UiAdapter(port, eventSource, stateSink, effectSink)
 
     val state: Issue14UiState get() = delegate.state
 

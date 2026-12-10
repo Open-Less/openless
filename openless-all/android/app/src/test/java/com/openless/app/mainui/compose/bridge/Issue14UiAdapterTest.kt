@@ -342,17 +342,17 @@ class Issue14UiAdapterTest {
     @Test fun finishedCallWithoutDeliveryStillFencesMutationUntilRefresh() {
         val worker = Steps(); val ui = Steps()
         val gateway = FixtureGateway(worker, ui)
-        val adapter = Issue14LifecycleAdapter(
-            app(), GatewayIssue14NativePort(gateway), noEvents(), uiExecutor = ui)
-        adapter.onStart(); settle(worker, ui)
+        val adapter = Issue14UiAdapter(
+            GatewayIssue14NativePort(gateway), noEvents(), uiExecutor = ui)
+        adapter.start(app()); settle(worker, ui)
         gateway.rejectDelivery = true
         adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", false))
         worker.next()
-        adapter.onStop()
+        adapter.stop()
         assertTrue(adapter.state.uncertainMutation)
         val afterRejectedDelivery = gateway.commands.count { it == "set_vocab_enabled" }
         gateway.rejectDelivery = false
-        adapter.onStart(); settle(worker, ui)
+        adapter.start(app()); settle(worker, ui)
         assertFalse(adapter.state.uncertainMutation)
         adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", true))
         settle(worker, ui)
@@ -362,9 +362,9 @@ class Issue14UiAdapterTest {
     @Test fun activeFinishedCallWithoutDeliveryReturnsToUncertainIdleForRecovery() {
         val worker = Steps(); val ui = Steps()
         val gateway = FixtureGateway(worker, ui)
-        val adapter = Issue14LifecycleAdapter(
-            app(), GatewayIssue14NativePort(gateway), noEvents(), uiExecutor = ui)
-        adapter.onStart(); settle(worker, ui)
+        val adapter = Issue14UiAdapter(
+            GatewayIssue14NativePort(gateway), noEvents(), uiExecutor = ui)
+        adapter.start(app()); settle(worker, ui)
         gateway.rejectDelivery = true
         adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", false))
         worker.next()
@@ -384,10 +384,10 @@ class Issue14UiAdapterTest {
     @Test fun undeliveredInitializeAndVocabularyRequestsLeaveSafeNonLoadingState() {
         val worker = Steps(); val ui = Steps()
         val gateway = FixtureGateway(worker, ui)
-        val adapter = Issue14LifecycleAdapter(
-            app(), GatewayIssue14NativePort(gateway), noEvents(), uiExecutor = ui)
+        val adapter = Issue14UiAdapter(
+            GatewayIssue14NativePort(gateway), noEvents(), uiExecutor = ui)
         gateway.rejectDelivery = true
-        adapter.onStart()
+        adapter.start(app())
         worker.next()
         ui.next()
         assertEquals(ConnectionState.FAILED, adapter.state.connection)
@@ -395,8 +395,8 @@ class Issue14UiAdapterTest {
         assertFalse(adapter.state.vocabularyLoading)
 
         gateway.rejectDelivery = false
-        adapter.onStop()
-        adapter.onStart()
+        adapter.stop()
+        adapter.start(app())
         settle(worker, ui)
         gateway.rejectDelivery = true
         adapter.dispatch(Issue14UiIntent.RefreshVocabulary)
