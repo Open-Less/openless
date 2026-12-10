@@ -83,7 +83,7 @@ class Issue14UiAdapterTest {
             this.listener = listener
             return Issue14EventSubscription { this.listener = null }
         }
-        fun emit(kind: String) { listener?.onCoreEvent(kind, "{}") }
+        fun emit(kind: String, payload: String = "{}") { listener?.onCoreEvent(kind, payload) }
     }
 
     private fun noEvents() = Issue14EventSource { Issue14EventSubscription { } }
@@ -107,6 +107,27 @@ class Issue14UiAdapterTest {
         adapter.dispatch(Issue14UiIntent.RefreshVocabulary)
         worker.drain()
         assertEquals(listOf("initialize"), gateway.commands)
+    }
+
+    @Test fun bootstrapDataNotReadyDoesNotRefreshReadyAdapter() {
+        val worker = Steps(); val ui = Steps(); val events = TestEvents()
+        val gateway = FixtureGateway(worker, ui)
+        val adapter = Issue14LifecycleAdapter(app(), GatewayIssue14NativePort(gateway), events)
+        adapter.onStart(); settle(worker, ui)
+        val before = gateway.commands.toList()
+        events.emit("backend:bootstrap", "{\"dataReady\":false}")
+        worker.drain()
+        assertEquals(before, gateway.commands)
+    }
+
+    @Test fun completedRequestsAreRemovedFromAdapterCallSet() {
+        val worker = Steps(); val ui = Steps()
+        val adapter = Issue14UiAdapter(
+            GatewayIssue14NativePort(FixtureGateway(worker, ui)), noEvents())
+        adapter.start(app()); settle(worker, ui)
+        val field = Issue14UiAdapter::class.java.getDeclaredField("calls")
+        field.isAccessible = true
+        assertTrue((field.get(adapter) as Set<*>).isEmpty())
     }
 
     @Test fun staleReplyFromStoppedGenerationCannotOverwriteNewGeneration() {
@@ -148,6 +169,19 @@ class Issue14UiAdapterTest {
         assertEquals(listOf("v3"), adapter.state.vocabulary.map { it.id })
         ui.next()
         assertEquals(listOf("v3"), adapter.state.vocabulary.map { it.id })
+    }
+
+    @Test fun blankVocabularyIdDoesNotThrowOrEnterFlight() {
+        val worker = Steps(); val ui = Steps()
+        val gateway = FixtureGateway(worker, ui)
+        val adapter = Issue14LifecycleAdapter(
+            app(), GatewayIssue14NativePort(gateway), noEvents())
+        adapter.onStart(); settle(worker, ui)
+        val before = gateway.commands.toList()
+        adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("   ", false))
+        assertEquals(MutationState.IDLE, adapter.state.mutation)
+        assertEquals(Issue14UiError.ContractViolation("Vocabulary identity is required"), adapter.state.error)
+        assertEquals(before, gateway.commands)
     }
 
     @Test fun linkageErrorMapsToStableUnavailableErrorWithoutRetry() {

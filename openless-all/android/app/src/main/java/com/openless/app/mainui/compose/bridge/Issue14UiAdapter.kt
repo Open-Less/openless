@@ -3,6 +3,8 @@ package com.openless.app.mainui.compose.bridge
 import android.content.Context
 import com.openless.app.mainui.core.NativeCommandQueue
 import com.openless.app.mainui.core.NativeCoreEvents
+import java.util.concurrent.atomic.AtomicReference
+import org.json.JSONObject
 
 /** Single owner of the Issue #14 state and effect streams. */
 class Issue14UiAdapter(
@@ -39,7 +41,9 @@ class Issue14UiAdapter(
             mutation = MutationState.IDLE,
             error = null,
         ))
+        val requestRef = AtomicReference<NativeCommandQueue.Call?>()
         val request = port.initialize(requireNotNull(appContext), requireNotNull(scope)) { result ->
+            complete(requestRef)
             if (!isCurrent(current)) return@initialize
             if (result.isFailure) {
                 failStartup(current, result.exceptionOrNull()!!)
@@ -47,6 +51,7 @@ class Issue14UiAdapter(
                 loadCapabilities(current)
             }
         }
+        requestRef.set(request)
         calls.add(request)
     }
 
@@ -117,10 +122,13 @@ class Issue14UiAdapter(
         if (!active || disposed) return
         // NativeCoreEvents has already bounded and filtered payloadJson. The raw
         // wire value never crosses the presentation boundary.
-        if (kind == "backend:event" || kind == "backend:resync" || kind == "backend:bootstrap") {
-            if (state.connection == ConnectionState.READY && state.mutation == MutationState.IDLE) {
-                loadVocabulary(generation)
-            }
+        val readiness = if (kind == "backend:bootstrap") {
+            runCatching { JSONObject(payloadJson).getBoolean("dataReady") }.getOrDefault(false)
+        } else {
+            kind == "backend:event" || kind == "backend:resync"
+        }
+        if (readiness && state.connection == ConnectionState.READY && state.mutation == MutationState.IDLE) {
+            loadVocabulary(generation)
         }
     }
 
@@ -132,7 +140,9 @@ class Issue14UiAdapter(
 
 
     private fun loadCapabilities(current: Long) {
+        val requestRef = AtomicReference<NativeCommandQueue.Call?>()
         val request = port.loadCapabilities(requireNotNull(scope)) { result ->
+            complete(requestRef)
             if (!isCurrent(current)) return@loadCapabilities
             result.fold(
                 onSuccess = { capabilities ->
@@ -146,6 +156,7 @@ class Issue14UiAdapter(
                 onFailure = { failStartup(current, it) },
             )
         }
+        requestRef.set(request)
         calls.add(request)
     }
 
@@ -153,7 +164,9 @@ class Issue14UiAdapter(
         if (!isCurrent(current)) return
         val requestToken = ++vocabularyRequest
         publish(state.copy(vocabularyLoading = true, error = null))
+        val requestRef = AtomicReference<NativeCommandQueue.Call?>()
         val call = port.loadVocabulary(requireNotNull(scope)) { result ->
+            complete(requestRef)
             if (!isCurrent(current) || requestToken != vocabularyRequest) return@loadVocabulary
             result.fold(
                 onSuccess = { page -> publish(state.copy(
@@ -168,11 +181,18 @@ class Issue14UiAdapter(
                 )) },
             )
         }
+        requestRef.set(call)
         calls.add(call)
     }
 
     private fun setVocabularyEnabled(intent: Issue14UiIntent.SetVocabularyEnabled) {
         if (!active || state.connection != ConnectionState.READY || state.mutation != MutationState.IDLE) return
+        if (intent.id.isBlank()) {
+            val error = Issue14UiError.ContractViolation("Vocabulary identity is required")
+            publish(state.copy(error = error))
+            effectSink.onEffect(Issue14UiEffect.ShowMessage("Vocabulary identity is required."))
+            return
+        }
         if (state.uncertainMutation) {
             publish(state.copy(error = Issue14UiError.MutationUncertain))
             effectSink.onEffect(Issue14UiEffect.ShowMessage("Refresh before retrying an uncertain mutation."))
@@ -180,7 +200,9 @@ class Issue14UiAdapter(
         }
         val current = generation
         publish(state.copy(mutation = MutationState.IN_FLIGHT, error = null))
+        val requestRef = AtomicReference<NativeCommandQueue.Call?>()
         val request = port.setVocabularyEnabled(requireNotNull(scope), intent.id, intent.enabled) { result ->
+            complete(requestRef)
             if (!isCurrent(current)) return@setVocabularyEnabled
             pendingMutation = null
             result.fold(
@@ -194,6 +216,7 @@ class Issue14UiAdapter(
                 )) },
             )
         }
+        requestRef.set(request)
         pendingMutation = request
         calls.add(request)
     }
@@ -209,6 +232,13 @@ class Issue14UiAdapter(
     }
 
     private fun isCurrent(current: Long): Boolean = active && !disposed && current == generation
+
+    private fun complete(requestRef: AtomicReference<NativeCommandQueue.Call?>) {
+        requestRef.get()?.let { request ->
+            calls.remove(request)
+            if (pendingMutation === request) pendingMutation = null
+        }
+    }
 
     private fun closeResources() {
         vocabularyRequest++
