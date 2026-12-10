@@ -14,20 +14,34 @@ data class ComposeActivityRestoration(
         private val routes = mapOf("overview" to "OVERVIEW", "history" to "HISTORY", "vocabulary" to "VOCABULARY", "settings" to "SETTINGS", "style" to "STYLE")
         private val sections = mapOf("my-styles" to "MY_STYLES", "marketplace" to "MARKETPLACE", "translation" to "TRANSLATION")
 
+        private fun normalize(value: String?): String? = value?.trim()?.lowercase()?.replace('_', '-')
+
         fun from(value: Issue14Restoration): ComposeActivityRestoration {
             val mappedBackStack = value.backStack.mapNotNull { key ->
                 val parts = key.split(':', limit = 2)
-                val route = routes[parts.getOrNull(0)] ?: return@mapNotNull null
-                val section = sections[parts.getOrNull(1)] ?: return@mapNotNull null
+                val route = routes[normalize(parts.getOrNull(0))] ?: return@mapNotNull null
+                val section = sections[normalize(parts.getOrNull(1))] ?: return@mapNotNull null
                 "$route:$section"
             }.takeLast(32)
             return ComposeActivityRestoration(
-                route = routes[value.route] ?: "OVERVIEW",
-                section = sections[value.section] ?: "MY_STYLES",
+                route = routes[normalize(value.route)] ?: "OVERVIEW",
+                section = sections[normalize(value.section)] ?: "MY_STYLES",
                 scrollPositions = value.scrollPositions.mapValues { it.value.coerceAtLeast(0) },
                 backStack = mappedBackStack,
                 uncertainMutation = value.uncertainMutation,
             )
+        }
+
+        fun toCompose(value: Issue14Restoration): Issue14Restoration {
+            val route = normalize(value.route)?.takeIf { it in routes } ?: "overview"
+            val section = normalize(value.section)?.takeIf { it in sections } ?: "my-styles"
+            val backStack = value.backStack.mapNotNull { key ->
+                val parts = key.split(':', limit = 2)
+                val mappedRoute = normalize(parts.getOrNull(0))?.takeIf { it in routes } ?: return@mapNotNull null
+                val mappedSection = normalize(parts.getOrNull(1))?.takeIf { it in sections } ?: return@mapNotNull null
+                "$mappedRoute:$mappedSection"
+            }.takeLast(32)
+            return value.copy(route = route, section = section, backStack = backStack)
         }
     }
 }

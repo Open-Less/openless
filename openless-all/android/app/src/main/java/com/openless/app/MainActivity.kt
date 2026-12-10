@@ -284,7 +284,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         composeHost = ComposeMainHost(
             context = applicationContext,
             gateway = gateway,
-            initialRestoration = restoration,
+            initialRestoration = ComposeActivityRestoration.toCompose(restoration),
             onReturnToViews = { returnToViews() },
         )
         val view = ComposeView(this).apply {

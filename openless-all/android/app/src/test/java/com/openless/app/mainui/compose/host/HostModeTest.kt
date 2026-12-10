@@ -47,4 +47,24 @@ class HostModeTest {
         assertEquals(current, ledger.forStart())
         assertEquals(current, ledger.current)
     }
+
+    @Test fun restorationMappingAcceptsActivityUppercaseBackStack() {
+        val mapped = ComposeActivityRestoration.from(Issue14Restoration(
+            "SETTINGS", "MY_STYLES", emptyMap(),
+            listOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES"), false,
+        ))
+        assertEquals("SETTINGS", mapped.route)
+        assertEquals("MY_STYLES", mapped.section)
+        assertEquals(listOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES"), mapped.backStack)
+    }
+
+    @Test fun restorationMappingNormalizesActivityFormatForCompose() {
+        val mapped = ComposeActivityRestoration.toCompose(Issue14Restoration(
+            "SETTINGS", "MY_STYLES", emptyMap(),
+            listOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES"), false,
+        ))
+        assertEquals("settings", mapped.route)
+        assertEquals("my-styles", mapped.section)
+        assertEquals(listOf("overview:my-styles", "history:my-styles"), mapped.backStack)
+    }
 }

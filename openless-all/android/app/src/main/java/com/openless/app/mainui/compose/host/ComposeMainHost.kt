@@ -54,9 +54,9 @@ class ComposeMainHost(
 
     fun onStop() {
         if (!started) return
-        restorationLedger.capture(adapter.saveRestoration())
-        started = false
         adapter.onStop()
+        started = false
+        restorationLedger.capture(snapshot())
     }
 
     fun dispatch(intent: ComposeHostIntent) {
@@ -100,20 +100,33 @@ class ComposeMainHost(
     }
 
     fun saveRestoration(): Issue14Restoration {
-        if (started) restorationLedger.capture(adapter.saveRestoration())
+        if (started) restorationLedger.capture(snapshot())
         return restorationLedger.current
     }
 
     override fun close() {
         if (closed) return
-        if (started) restorationLedger.capture(adapter.saveRestoration())
+        if (started) {
+            adapter.close()
+            started = false
+            restorationLedger.capture(snapshot())
+        } else {
+            adapter.close()
+        }
         closed = true
-        started = false
-        adapter.close()
     }
 
     private fun diagnostic(error: Throwable): String =
         "Compose host initialization failed: ${error.message ?: error::class.java.simpleName}"
+
+    private fun snapshot(): Issue14Restoration {
+        val saved = adapter.saveRestoration()
+        return if (adapter.state.mutation == MutationState.IN_FLIGHT) {
+            saved.copy(uncertainMutation = true)
+        } else {
+            saved
+        }
+    }
 }
 
 /** Latest presentation snapshot across Activity stop/start; not a backend or UI state owner. */
