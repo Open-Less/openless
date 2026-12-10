@@ -3467,6 +3467,9 @@ fn handle_input_reopen_request<S>(
     let generation = state.next_stream_generation();
     // Stop waits for an in-flight build: cpal cannot cancel one.
     let built = build(generation);
+    // This attempt's request is consumed. Clear it before publishing a re-arm or a new
+    // generation, so a retry the worker raises right after either one survives.
+    state.input_reopen_requested.store(false, Ordering::Release);
     match built {
         Ok((reopened, _)) if stop_flag.load(Ordering::SeqCst) => {
             // Stop arrived during the build: keep the old stream for the normal shutdown.
@@ -3497,8 +3500,6 @@ fn handle_input_reopen_request<S>(
     }
     // The build can outlast the watchdog timeout.
     *state.last_callback_time.lock() = Some(std::time::Instant::now());
-    // Zeros the old stream delivered during the build must not fire a second request.
-    state.input_reopen_requested.store(false, Ordering::Release);
 }
 
 struct AudioProcessingWorker {
@@ -5524,6 +5525,38 @@ mod tests {
         assert_eq!(harness.released, vec!["new"]);
         assert!(harness.state.is_current_stream(0));
         assert!(!harness.state.is_current_stream(harness.built[0]));
+    }
+
+    #[test]
+    fn a_retry_raised_after_the_switch_survives_the_attempt_cleanup() {
+        // The worker may raise the next request as soon as a re-arm or a new generation is
+        // published; `release` runs after the switch, so a request raised there stands in for it.
+        let mut harness = ReopenHarness::new();
+        harness
+            .state
+            .input_reopen_requested
+            .store(true, Ordering::Release);
+        let state = &harness.state;
+        let built = &mut harness.built;
+        let released = &mut harness.released;
+        handle_input_reopen_request(
+            state,
+            &harness.stop,
+            &mut harness.stream,
+            |generation| {
+                built.push(generation);
+                Ok(("new", String::new()))
+            },
+            |old| {
+                released.push(old);
+                state.input_reopen_requested.store(true, Ordering::Release);
+            },
+        );
+        assert_eq!(harness.stream, "new");
+        assert!(
+            harness.state.input_reopen_requested.load(Ordering::Acquire),
+            "a retry raised after the switch must survive the attempt's cleanup"
+        );
     }
 
     #[test]
