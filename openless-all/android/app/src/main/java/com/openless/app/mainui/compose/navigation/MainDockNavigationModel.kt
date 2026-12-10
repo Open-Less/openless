@@ -46,7 +46,7 @@ class MainDockUiState(
 ) {
     // Copy at the public construction boundary; reducer copies are not the sole protection.
     private val backStackSnapshot: List<String> =
-        Collections.unmodifiableList(backStack.toList())
+        Collections.unmodifiableList(backStack.takeLast(MAX_BACK_STACK).toList())
 
     val backStack: List<String> get() = backStackSnapshot
     val expanded: Boolean get() = route.destination == MainDestination.STYLE

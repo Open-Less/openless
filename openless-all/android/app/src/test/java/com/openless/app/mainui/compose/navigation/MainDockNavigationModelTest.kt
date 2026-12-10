@@ -128,6 +128,25 @@ class MainDockNavigationModelTest {
     }
 
     @Test
+    fun constructionCapsExternalBackStackAndBackStillPopsTheRetainedTail() {
+        val source = MutableList(33) { "OVERVIEW:MY_STYLES" }.apply {
+            set(31, "HISTORY:MY_STYLES")
+            set(32, "SETTINGS:MY_STYLES")
+        }
+        val state = MainDockUiState(
+            route = MainRoute(MainDestination.VOCABULARY),
+            labels = labels,
+            backStack = source,
+        )
+
+        assertEquals(32, state.backStack.size)
+        val reduced = reduceMainDock(state, MainDockIntent.Back).state
+        assertEquals(MainDestination.SETTINGS, reduced.route.destination)
+        assertEquals(31, reduced.backStack.size)
+        assertEquals("HISTORY:MY_STYLES", reduced.backStack.last())
+    }
+
+    @Test
     fun everyRenderedEntryHasExactlyOneSelectionAcrossAllRoutes() {
         for (destination in MainDestination.values()) {
             for (section in StyleSection.values()) {
