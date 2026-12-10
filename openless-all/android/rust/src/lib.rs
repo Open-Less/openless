@@ -621,14 +621,17 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeBackendSnapsho
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
-    let value = match HOST.get() {
+    let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match HOST.get() {
         Some(h) => {
             json!({"contractVersion":openless_core::BACKEND_CONTRACT_VERSION,"ok":h.backend.snapshot().running,"payload":h.backend.snapshot(),"error":Value::Null})
         }
         None => {
             json!({"contractVersion":openless_core::BACKEND_CONTRACT_VERSION,"ok":false,"payload":Value::Null,"error":"Core not initialized"})
         }
-    };
+    }))
+    .unwrap_or_else(|_| {
+        json!({"contractVersion":openless_core::BACKEND_CONTRACT_VERSION,"ok":false,"payload":Value::Null,"error":"native operation failed unexpectedly"})
+    });
     export(&mut env, &value.to_string())
 }
 #[no_mangle]
@@ -637,8 +640,20 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeRegisterActivi
     _class: JClass,
     ctx: JObject,
 ) {
-    if let Err(e) = context::register(&mut env, ctx) {
-        let _ = env.throw_new("java/lang/IllegalStateException", e);
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        context::register(&mut env, ctx)
+    }));
+    match outcome {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            let _ = env.throw_new("java/lang/IllegalStateException", e);
+        }
+        Err(_) => {
+            let _ = env.throw_new(
+                "java/lang/IllegalStateException",
+                "native context registration failed unexpectedly",
+            );
+        }
     }
 }
 #[no_mangle]
@@ -653,7 +668,7 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeHasRegisteredA
     _env: JNIEnv,
     _class: JClass,
 ) -> jboolean {
-    context::present() as jboolean
+    std::panic::catch_unwind(context::present).unwrap_or(false) as jboolean
 }
 
 macro_rules! unavailable_void {($($name:ident),+)=>{$(#[no_mangle]pub extern "system" fn $name(mut env:JNIEnv,_class:JClass){throw(&mut env,stringify!($name));})+};}
@@ -682,13 +697,15 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeImeCommand(
     _class: JClass,
     command: JString,
 ) -> jstring {
-    let parsed = text(&mut env, &command)
-        .and_then(|s| serde_json::from_str::<Value>(&s).map_err(|_| "invalid IME JSON".into()));
-    if let Ok(v) = parsed {
-        let _ = context::ime_event(
-            &json!({"kind":"error","requestId":v["requestId"],"sessionId":v["sessionId"],"error":"Unsupported"}),
-        );
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let parsed = text(&mut env, &command)
+            .and_then(|s| serde_json::from_str::<Value>(&s).map_err(|_| "invalid IME JSON".into()));
+        if let Ok(v) = parsed {
+            let _ = context::ime_event(
+                &json!({"kind":"error","requestId":v["requestId"],"sessionId":v["sessionId"],"error":"Unsupported"}),
+            );
+        }
+    }));
     export(
         &mut env,
         &json!({"ok":false,"error":unavailable("IME voice")}).to_string(),

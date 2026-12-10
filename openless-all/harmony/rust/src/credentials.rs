@@ -4,9 +4,15 @@ use openless_core::{
 };
 use std::{
     collections::HashMap,
+    io::Write,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
 };
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn failure(e: impl std::fmt::Display) -> BackendError {
     BackendError::new(BackendErrorCode::Persistence, e.to_string())
@@ -35,10 +41,39 @@ impl CredentialMetadataStore for DiskMetadata {
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let path = self.path.clone();
         Box::pin(async move {
-            let temporary = path.with_extension("tmp");
-            std::fs::write(&temporary, serde_json::to_vec(&metadata).map_err(failure)?)
-                .map_err(failure)?;
-            std::fs::rename(temporary, path).map_err(failure)
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(failure)?;
+            }
+            let payload = serde_json::to_vec(&metadata).map_err(failure)?;
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let file_name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "channels.json".into());
+            let temporary =
+                path.with_file_name(format!("{file_name}.tmp-{}-{seq}", std::process::id()));
+            let write_result = (|| -> std::io::Result<()> {
+                let mut options = std::fs::OpenOptions::new();
+                options.create_new(true).write(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                let mut file = options.open(&temporary)?;
+                file.write_all(&payload)?;
+                file.sync_all()?;
+                Ok(())
+            })();
+            if let Err(err) = write_result {
+                let _ = std::fs::remove_file(&temporary);
+                return Err(failure(err));
+            }
+            if let Err(err) = std::fs::rename(&temporary, &path) {
+                let _ = std::fs::remove_file(&temporary);
+                return Err(failure(err));
+            }
+            Ok(())
         })
     }
     fn channel_has_secrets(
@@ -491,6 +526,46 @@ mod tests {
                 .unwrap();
             assert!(store.read(unscoped).await.unwrap().is_none());
         });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_metadata_saves_are_atomic_and_leave_no_temp_files() {
+        let root = std::env::temp_dir().join(format!(
+            "openless-harmony-atomic-meta-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("channels.json");
+        let meta = Arc::new(DiskMetadata {
+            path: path.clone(),
+            values: Arc::new(Mutex::new(HashMap::new())),
+        });
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let mut tasks = Vec::new();
+            for _ in 0..8 {
+                let meta = meta.clone();
+                tasks.push(tokio::spawn(async move {
+                    for _ in 0..8 {
+                        meta.save_metadata(CredentialMetadata::default())
+                            .await
+                            .unwrap();
+                    }
+                }));
+            }
+            for task in tasks {
+                task.await.unwrap();
+            }
+            assert!(meta.load_metadata().await.is_ok());
+        });
+        let leftover_temps: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftover_temps.is_empty(), "leftover temp files: {leftover_temps:?}");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

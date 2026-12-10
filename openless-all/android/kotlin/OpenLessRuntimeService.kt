@@ -148,9 +148,18 @@ class OpenLessRuntimeService : Service() {
 
         fun setImeRequested(context: android.content.Context, requested: Boolean) {
             synchronized(demandLock) {
+                val previous = imeRequested
                 imeRequested = requested
-                if (requested) startRuntimeLocked(context)
-                else reconcileDemand(context)
+                if (requested) {
+                    try {
+                        startRuntimeLocked(context)
+                    } catch (error: Throwable) {
+                        imeRequested = previous
+                        Log.w(TAG, "failed to start foreground runtime for IME", error)
+                    }
+                } else {
+                    reconcileDemand(context)
+                }
             }
         }
 
@@ -199,11 +208,15 @@ class OpenLessRuntimeService : Service() {
 
         /** Reports warmup Activity destruction to reconcile demand and record restart stats. */
         fun notifyRuntimeActivityDestroyed(context: android.content.Context, reason: String) {
-            context.startService(
-                Intent(context, OpenLessRuntimeService::class.java)
-                    .setAction(ACTION_RUNTIME_ACTIVITY_DESTROYED)
-                    .putExtra(EXTRA_DESTROY_REASON, reason),
-            )
+            runCatching {
+                context.startService(
+                    Intent(context, OpenLessRuntimeService::class.java)
+                        .setAction(ACTION_RUNTIME_ACTIVITY_DESTROYED)
+                        .putExtra(EXTRA_DESTROY_REASON, reason),
+                )
+            }.onFailure { error ->
+                Log.w(TAG, "failed to report runtime activity destruction (reason=$reason)", error)
+            }
         }
     }
 }

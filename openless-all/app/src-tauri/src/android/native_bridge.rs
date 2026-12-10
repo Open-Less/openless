@@ -1172,19 +1172,50 @@ mod jni_exports {
     use jni::sys::{jboolean, jstring, JNIEnv};
     use jni::JNIEnv as JniEnv;
 
+    fn catch_jni_void(operation: &str, f: impl FnOnce()) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
+            log::error!("[android-native] {operation} panicked across JNI boundary");
+        }
+    }
+
+    fn catch_jni_jstring(operation: &str, f: impl FnOnce() -> jstring) -> jstring {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+            log::error!("[android-native] {operation} panicked across JNI boundary");
+            std::ptr::null_mut()
+        })
+    }
+
+    fn catch_jni_bool(operation: &str, f: impl FnOnce() -> jboolean) -> jboolean {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+            log::error!("[android-native] {operation} panicked across JNI boundary");
+            0
+        })
+    }
+
+    unsafe fn read_raw_jstring(env: &mut JniEnv, raw: jstring) -> Result<String, &'static str> {
+        if raw.is_null() {
+            return Err("null JNI string");
+        }
+        env.get_string(&JString::from_raw(raw))
+            .map(|value| value.to_string_lossy().into_owned())
+            .map_err(|_| "invalid JNI string")
+    }
+
     #[no_mangle]
     pub extern "system" fn Java_com_openless_app_OpenLessNative_nativePendingVocabularySuggestions(
         env: JniEnv,
         _: JClass,
     ) -> jstring {
-        let pending = CORE_BACKEND
-            .get()
-            .map(|b| b.pending_corrections())
-            .unwrap_or_default();
-        let json = serde_json::to_string(&pending).unwrap_or_else(|_| "[]".to_string());
-        env.new_string(json)
-            .map(|s| s.into_raw())
-            .unwrap_or(std::ptr::null_mut())
+        catch_jni_jstring("pending_vocabulary_suggestions", || {
+            let pending = CORE_BACKEND
+                .get()
+                .map(|b| b.pending_corrections())
+                .unwrap_or_default();
+            let json = serde_json::to_string(&pending).unwrap_or_else(|_| "[]".to_string());
+            env.new_string(json)
+                .map(|s| s.into_raw())
+                .unwrap_or(std::ptr::null_mut())
+        })
     }
 
     #[no_mangle]
@@ -1194,19 +1225,21 @@ mod jni_exports {
         id: JString,
         accept: jboolean,
     ) -> jboolean {
-        let Some(backend) = CORE_BACKEND.get() else {
-            return 0;
-        };
-        let Ok(id) = env.get_string(&id) else {
-            return 0;
-        };
-        let id: String = id.into();
-        if accept != 0 {
-            backend.accept_pending_correction(&id).is_ok() as jboolean
-        } else {
-            backend.reject_pending_correction(&id);
-            1
-        }
+        catch_jni_bool("resolve_vocabulary_suggestion", || {
+            let Some(backend) = CORE_BACKEND.get() else {
+                return 0;
+            };
+            let Ok(id) = env.get_string(&id) else {
+                return 0;
+            };
+            let id: String = id.into();
+            if accept != 0 {
+                backend.accept_pending_correction(&id).is_ok() as jboolean
+            } else {
+                backend.reject_pending_correction(&id);
+                1
+            }
+        })
     }
 
     #[no_mangle]
@@ -1215,17 +1248,19 @@ mod jni_exports {
         _: JClass,
         phrase: JString,
     ) -> jboolean {
-        let Some(backend) = CORE_BACKEND.get() else {
-            return 0;
-        };
-        let Ok(phrase) = env.get_string(&phrase) else {
-            return 0;
-        };
-        let phrase: String = phrase.into();
-        if phrase.trim().is_empty() {
-            return 0;
-        }
-        backend.add_learned_vocabulary(phrase).is_ok() as jboolean
+        catch_jni_bool("add_learned_vocabulary", || {
+            let Some(backend) = CORE_BACKEND.get() else {
+                return 0;
+            };
+            let Ok(phrase) = env.get_string(&phrase) else {
+                return 0;
+            };
+            let phrase: String = phrase.into();
+            if phrase.trim().is_empty() {
+                return 0;
+            }
+            backend.add_learned_vocabulary(phrase).is_ok() as jboolean
+        })
     }
 
     unsafe fn with_jni_context<R>(
@@ -1235,7 +1270,8 @@ mod jni_exports {
     ) -> Result<R, String> {
         let mut env =
             JniEnv::from_raw(env_ptr).map_err(|error| format!("attach JNI env: {error}"))?;
-        f(&mut env, &context)
+        env.with_local_frame(16, |env| Ok::<_, jni::errors::Error>(f(env, &context)))
+            .map_err(|error| format!("JNI local frame: {error}"))?
     }
 
     #[no_mangle]
@@ -1245,41 +1281,38 @@ mod jni_exports {
         base: jstring,
         action: jstring,
     ) -> jstring {
-        let Ok(mut env) = JniEnv::from_raw(env) else {
-            return std::ptr::null_mut();
-        };
-        let result = catch_jni_panic("public dictionary", || {
-            let base = env
-                .get_string(&JString::from_raw(base))
-                .map(String::from)
-                .map_err(|_| "invalid dictionary path")?;
-            let action = env
-                .get_string(&JString::from_raw(action))
-                .map(String::from)
-                .map_err(|_| "invalid dictionary action")?;
-            let base = std::path::PathBuf::from(base);
-            if base.file_name().and_then(|s| s.to_str())
-                != Some(openless_core::ime_dictionary::BUNDLED_DIRECTORY)
-            {
-                return Err("unexpected dictionary directory".into());
-            }
-            let status = match action.as_str() {
-                "select" => openless_core::ime_dictionary::select(&base),
-                "reject" => openless_core::ime_dictionary::reject(&base),
-                "update" => tauri::async_runtime::block_on(openless_core::ime_dictionary::update(
-                    &base, false,
-                ))?,
-                _ => return Err("unsupported dictionary action".into()),
+        catch_jni_jstring("public_dictionary", || {
+            let Ok(mut env) = JniEnv::from_raw(env) else {
+                return std::ptr::null_mut();
             };
-            serde_json::to_value(status).map_err(|_| "encode dictionary status".into())
-        });
-        crate::android::jni::android::export_jstring(
-            &mut env,
-            &match result {
-                Ok(value) => value.to_string(),
-                Err(error) => serde_json::json!({"error":error}).to_string(),
-            },
-        )
+            let result = catch_jni_panic("public dictionary", || {
+                let base = read_raw_jstring(&mut env, base).map_err(|_| "invalid dictionary path")?;
+                let action =
+                    read_raw_jstring(&mut env, action).map_err(|_| "invalid dictionary action")?;
+                let base = std::path::PathBuf::from(base);
+                if base.file_name().and_then(|s| s.to_str())
+                    != Some(openless_core::ime_dictionary::BUNDLED_DIRECTORY)
+                {
+                    return Err("unexpected dictionary directory".into());
+                }
+                let status = match action.as_str() {
+                    "select" => openless_core::ime_dictionary::select(&base),
+                    "reject" => openless_core::ime_dictionary::reject(&base),
+                    "update" => tauri::async_runtime::block_on(openless_core::ime_dictionary::update(
+                        &base, false,
+                    ))?,
+                    _ => return Err("unsupported dictionary action".into()),
+                };
+                serde_json::to_value(status).map_err(|_| "encode dictionary status".into())
+            });
+            crate::android::jni::android::export_jstring(
+                &mut env,
+                &match result {
+                    Ok(value) => value.to_string(),
+                    Err(error) => serde_json::json!({"error":error}).to_string(),
+                },
+            )
+        })
     }
 
     #[no_mangle]
@@ -1288,22 +1321,24 @@ mod jni_exports {
         _class: JClass,
         pinyin: jstring,
     ) -> jstring {
-        let Ok(mut env) = JniEnv::from_raw(env) else {
-            return std::ptr::null_mut();
-        };
-        let result = catch_jni_panic("cloud pinyin", || {
-            let input = env.get_string(&JString::from_raw(pinyin)).map(String::from);
-            Ok(input
-                .map(|query| {
-                    tauri::async_runtime::block_on(openless_core::ime_cloud::query(&query))
-                })
-                .unwrap_or_default())
+        catch_jni_jstring("cloud_pinyin", || {
+            let Ok(mut env) = JniEnv::from_raw(env) else {
+                return std::ptr::null_mut();
+            };
+            let result = catch_jni_panic("cloud pinyin", || {
+                let input = read_raw_jstring(&mut env, pinyin);
+                Ok(input
+                    .map(|query| {
+                        tauri::async_runtime::block_on(openless_core::ime_cloud::query(&query))
+                    })
+                    .unwrap_or_default())
+            })
+            .unwrap_or_default();
+            crate::android::jni::android::export_jstring(
+                &mut env,
+                &serde_json::json!(result).to_string(),
+            )
         })
-        .unwrap_or_default();
-        crate::android::jni::android::export_jstring(
-            &mut env,
-            &serde_json::json!(result).to_string(),
-        )
     }
 
     #[no_mangle]
@@ -1312,20 +1347,20 @@ mod jni_exports {
         _class: JClass,
         json: jstring,
     ) -> jstring {
-        let Ok(mut env) = JniEnv::from_raw(env) else {
-            return std::ptr::null_mut();
-        };
-        let input = env
-            .get_string(&JString::from_raw(json))
-            .map(|v| String::from(v));
-        let result = input
-            .map_err(|_| "invalid JNI input".to_string())
-            .and_then(|json| ime_command(&json));
-        let response = match result {
-            Ok(()) => serde_json::json!({"ok":true}),
-            Err(error) => serde_json::json!({"ok":false,"error":error}),
-        };
-        crate::android::jni::android::export_jstring(&mut env, &response.to_string())
+        catch_jni_jstring("ime_command", || {
+            let Ok(mut env) = JniEnv::from_raw(env) else {
+                return std::ptr::null_mut();
+            };
+            let result = catch_jni_panic("ime command", || {
+                let input = read_raw_jstring(&mut env, json).map_err(|_| "invalid JNI input".to_string())?;
+                ime_command(&input)
+            });
+            let response = match result {
+                Ok(()) => serde_json::json!({"ok":true}),
+                Err(error) => serde_json::json!({"ok":false,"error":error}),
+            };
+            crate::android::jni::android::export_jstring(&mut env, &response.to_string())
+        })
     }
 
     #[no_mangle]
@@ -1333,7 +1368,7 @@ mod jni_exports {
         _env: *mut JNIEnv,
         _class: JClass,
     ) {
-        spawn_start_dictation(false);
+        catch_jni_void("start_dictation", || spawn_start_dictation(false));
     }
 
     #[no_mangle]
@@ -1342,7 +1377,9 @@ mod jni_exports {
         _class: JClass,
         translation: jboolean,
     ) {
-        spawn_start_dictation(translation != 0);
+        catch_jni_void("start_dictation_with_translation", || {
+            spawn_start_dictation(translation != 0)
+        });
     }
 
     #[no_mangle]
@@ -1350,7 +1387,7 @@ mod jni_exports {
         _env: *mut JNIEnv,
         _class: JClass,
     ) {
-        spawn_stop_dictation();
+        catch_jni_void("stop_dictation", spawn_stop_dictation);
     }
 
     #[no_mangle]
@@ -1359,7 +1396,9 @@ mod jni_exports {
         _class: JClass,
         translation: jboolean,
     ) {
-        spawn_stop_dictation_with_translation(translation != 0);
+        catch_jni_void("stop_dictation_with_translation", || {
+            spawn_stop_dictation_with_translation(translation != 0)
+        });
     }
 
     #[no_mangle]
@@ -1367,7 +1406,7 @@ mod jni_exports {
         _env: *mut JNIEnv,
         _class: JClass,
     ) {
-        spawn_stop_dictation_as_quick_note();
+        catch_jni_void("stop_dictation_as_quick_note", spawn_stop_dictation_as_quick_note);
     }
 
     #[no_mangle]
@@ -1375,7 +1414,7 @@ mod jni_exports {
         _env: *mut JNIEnv,
         _class: JClass,
     ) {
-        spawn_cancel_dictation();
+        catch_jni_void("cancel_dictation", spawn_cancel_dictation);
     }
 
     #[no_mangle]
@@ -1384,20 +1423,19 @@ mod jni_exports {
         _class: JClass,
         phrase: jstring,
     ) {
-        let mut jni_env = match JniEnv::from_raw(env) {
-            Ok(env) => env,
-            Err(error) => {
-                log::warn!(
-                    "[android-native] attach JNI env for add_vocabulary_word failed: {error}"
-                );
-                return;
-            }
-        };
-        let phrase_str: String = jni_env
-            .get_string(&JString::from_raw(phrase))
-            .map(|value| value.into())
-            .unwrap_or_default();
-        spawn_add_vocabulary_word(phrase_str);
+        catch_jni_void("add_vocabulary_word", || {
+            let mut jni_env = match JniEnv::from_raw(env) {
+                Ok(env) => env,
+                Err(error) => {
+                    log::warn!(
+                        "[android-native] attach JNI env for add_vocabulary_word failed: {error}"
+                    );
+                    return;
+                }
+            };
+            let phrase_str = read_raw_jstring(&mut jni_env, phrase).unwrap_or_default();
+            spawn_add_vocabulary_word(phrase_str);
+        });
     }
 
     #[no_mangle]
@@ -1407,24 +1445,20 @@ mod jni_exports {
         pattern: jstring,
         replacement: jstring,
     ) {
-        let mut jni_env = match JniEnv::from_raw(env) {
-            Ok(env) => env,
-            Err(error) => {
-                log::warn!(
-                    "[android-native] attach JNI env for add_correction_rule failed: {error}"
-                );
-                return;
-            }
-        };
-        let pattern_str: String = jni_env
-            .get_string(&JString::from_raw(pattern))
-            .map(|value| value.into())
-            .unwrap_or_default();
-        let replacement_str: String = jni_env
-            .get_string(&JString::from_raw(replacement))
-            .map(|value| value.into())
-            .unwrap_or_default();
-        spawn_add_correction_rule(pattern_str, replacement_str);
+        catch_jni_void("add_correction_rule", || {
+            let mut jni_env = match JniEnv::from_raw(env) {
+                Ok(env) => env,
+                Err(error) => {
+                    log::warn!(
+                        "[android-native] attach JNI env for add_correction_rule failed: {error}"
+                    );
+                    return;
+                }
+            };
+            let pattern_str = read_raw_jstring(&mut jni_env, pattern).unwrap_or_default();
+            let replacement_str = read_raw_jstring(&mut jni_env, replacement).unwrap_or_default();
+            spawn_add_correction_rule(pattern_str, replacement_str);
+        });
     }
 
     #[no_mangle]
@@ -1432,11 +1466,13 @@ mod jni_exports {
         env: *mut JNIEnv,
         _class: JClass,
     ) -> jstring {
-        let response = correction_rule_patterns_json();
-        match JniEnv::from_raw(env) {
-            Ok(mut env) => crate::android::jni::android::export_jstring(&mut env, &response),
-            Err(_) => std::ptr::null_mut(),
-        }
+        catch_jni_jstring("correction_rule_patterns", || {
+            let response = correction_rule_patterns_json();
+            match JniEnv::from_raw(env) {
+                Ok(mut env) => crate::android::jni::android::export_jstring(&mut env, &response),
+                Err(_) => std::ptr::null_mut(),
+            }
+        })
     }
 
     #[no_mangle]
@@ -1444,11 +1480,13 @@ mod jni_exports {
         env: *mut JNIEnv,
         _class: JClass,
     ) -> jstring {
-        let response = vocabulary_phrases_json();
-        match JniEnv::from_raw(env) {
-            Ok(mut env) => crate::android::jni::android::export_jstring(&mut env, &response),
-            Err(_) => std::ptr::null_mut(),
-        }
+        catch_jni_jstring("vocabulary_phrases", || {
+            let response = vocabulary_phrases_json();
+            match JniEnv::from_raw(env) {
+                Ok(mut env) => crate::android::jni::android::export_jstring(&mut env, &response),
+                Err(_) => std::ptr::null_mut(),
+            }
+        })
     }
 
     #[no_mangle]
@@ -1457,20 +1495,19 @@ mod jni_exports {
         _class: JClass,
         phrase: jstring,
     ) {
-        let mut jni_env = match JniEnv::from_raw(env) {
-            Ok(env) => env,
-            Err(error) => {
-                log::warn!(
-                    "[android-native] attach JNI env for remove_vocabulary_word failed: {error}"
-                );
-                return;
-            }
-        };
-        let phrase_str: String = jni_env
-            .get_string(&JString::from_raw(phrase))
-            .map(|value| value.into())
-            .unwrap_or_default();
-        spawn_remove_vocabulary_word(phrase_str);
+        catch_jni_void("remove_vocabulary_word", || {
+            let mut jni_env = match JniEnv::from_raw(env) {
+                Ok(env) => env,
+                Err(error) => {
+                    log::warn!(
+                        "[android-native] attach JNI env for remove_vocabulary_word failed: {error}"
+                    );
+                    return;
+                }
+            };
+            let phrase_str = read_raw_jstring(&mut jni_env, phrase).unwrap_or_default();
+            spawn_remove_vocabulary_word(phrase_str);
+        });
     }
 
     #[no_mangle]
@@ -1479,20 +1516,19 @@ mod jni_exports {
         _class: JClass,
         pattern: jstring,
     ) {
-        let mut jni_env = match JniEnv::from_raw(env) {
-            Ok(env) => env,
-            Err(error) => {
-                log::warn!(
-                    "[android-native] attach JNI env for remove_correction_rule failed: {error}"
-                );
-                return;
-            }
-        };
-        let pattern_str: String = jni_env
-            .get_string(&JString::from_raw(pattern))
-            .map(|value| value.into())
-            .unwrap_or_default();
-        spawn_remove_correction_rule(pattern_str);
+        catch_jni_void("remove_correction_rule", || {
+            let mut jni_env = match JniEnv::from_raw(env) {
+                Ok(env) => env,
+                Err(error) => {
+                    log::warn!(
+                        "[android-native] attach JNI env for remove_correction_rule failed: {error}"
+                    );
+                    return;
+                }
+            };
+            let pattern_str = read_raw_jstring(&mut jni_env, pattern).unwrap_or_default();
+            spawn_remove_correction_rule(pattern_str);
+        });
     }
 
     /// "local", "cloud" or "unavailable": which recognizer the next dictation
@@ -1503,22 +1539,24 @@ mod jni_exports {
         env: *mut JNIEnv,
         _class: JClass,
     ) -> jstring {
-        let route = catch_jni_panic("ASR route", || {
-            Ok(match CORE_BACKEND.get() {
-                Some(backend) => match tauri::async_runtime::block_on(backend.asr_route()) {
-                    openless_core::AsrRoute::Local => "local",
-                    openless_core::AsrRoute::LocalRaw => "localRaw",
-                    openless_core::AsrRoute::Cloud => "cloud",
-                    openless_core::AsrRoute::Unavailable => "unavailable",
-                },
-                None => "unavailable",
+        catch_jni_jstring("asr_route", || {
+            let route = catch_jni_panic("ASR route", || {
+                Ok(match CORE_BACKEND.get() {
+                    Some(backend) => match tauri::async_runtime::block_on(backend.asr_route()) {
+                        openless_core::AsrRoute::Local => "local",
+                        openless_core::AsrRoute::LocalRaw => "localRaw",
+                        openless_core::AsrRoute::Cloud => "cloud",
+                        openless_core::AsrRoute::Unavailable => "unavailable",
+                    },
+                    None => "unavailable",
+                })
             })
+            .unwrap_or("unavailable");
+            match JniEnv::from_raw(env) {
+                Ok(mut env) => crate::android::jni::android::export_jstring(&mut env, route),
+                Err(_) => std::ptr::null_mut(),
+            }
         })
-        .unwrap_or("unavailable");
-        match JniEnv::from_raw(env) {
-            Ok(mut env) => crate::android::jni::android::export_jstring(&mut env, route),
-            Err(_) => std::ptr::null_mut(),
-        }
     }
 
     /// "<local>,<cloud>,<latest>" from history, latest being "local", "cloud"
@@ -1528,19 +1566,21 @@ mod jni_exports {
         env: *mut JNIEnv,
         _class: JClass,
     ) -> jstring {
-        let Some(usage) = CORE_BACKEND.get().and_then(|backend| backend.asr_usage().ok()) else {
-            return std::ptr::null_mut();
-        };
-        let latest = match usage.last_local {
-            Some(true) => "local",
-            Some(false) => "cloud",
-            None => "",
-        };
-        let encoded = format!("{},{},{}", usage.local, usage.cloud, latest);
-        match JniEnv::from_raw(env) {
-            Ok(mut env) => crate::android::jni::android::export_jstring(&mut env, &encoded),
-            Err(_) => std::ptr::null_mut(),
-        }
+        catch_jni_jstring("asr_usage", || {
+            let Some(usage) = CORE_BACKEND.get().and_then(|backend| backend.asr_usage().ok()) else {
+                return std::ptr::null_mut();
+            };
+            let latest = match usage.last_local {
+                Some(true) => "local",
+                Some(false) => "cloud",
+                None => "",
+            };
+            let encoded = format!("{},{},{}", usage.local, usage.cloud, latest);
+            match JniEnv::from_raw(env) {
+                Ok(mut env) => crate::android::jni::android::export_jstring(&mut env, &encoded),
+                Err(_) => std::ptr::null_mut(),
+            }
+        })
     }
 
     #[no_mangle]
@@ -1548,11 +1588,13 @@ mod jni_exports {
         env: *mut JNIEnv,
         _class: JClass,
     ) -> jstring {
-        let response = android_backend_snapshot_response(CORE_BACKEND.get().map(Arc::as_ref));
-        match JniEnv::from_raw(env) {
-            Ok(mut env) => crate::android::jni::android::export_jstring(&mut env, &response),
-            Err(_) => std::ptr::null_mut(),
-        }
+        catch_jni_jstring("backend_snapshot", || {
+            let response = android_backend_snapshot_response(CORE_BACKEND.get().map(Arc::as_ref));
+            match JniEnv::from_raw(env) {
+                Ok(mut env) => crate::android::jni::android::export_jstring(&mut env, &response),
+                Err(_) => std::ptr::null_mut(),
+            }
+        })
     }
 
     #[no_mangle]
@@ -1560,7 +1602,7 @@ mod jni_exports {
         _env: *mut JNIEnv,
         _class: JClass,
     ) {
-        spawn_switch_style_pack();
+        catch_jni_void("switch_style_pack", spawn_switch_style_pack);
     }
 
     #[no_mangle]
@@ -1568,35 +1610,31 @@ mod jni_exports {
         _env: jni::JNIEnv,
         _class: jni::objects::JClass,
     ) {
-        spawn_finalize_voice_edit_from_overlay();
+        catch_jni_void(
+            "finalize_voice_edit_from_overlay",
+            spawn_finalize_voice_edit_from_overlay,
+        );
     }
 
     // Registered from OpenLessRuntimeService.onCreate()/onDestroy() (a
     // foreground Service that starts/stops in lockstep with the IME being
     // active) so with_android_env() (every Rust->Kotlin JNI call, including
     // the dictation/waveform capsule notifications) has a Context valid for
-    // that Service's whole lifecycle. This was previously registered from
-    // OpenLessBackendWarmupActivity instead — an Activity that spends
-    // nearly all its life backgrounded via moveTaskToBack() and can be
-    // reclaimed by the OS at any point during that, which is exactly one of
-    // the two failure modes this mechanism was already built to avoid (see
-    // android::jni::android::ACTIVE_CONTEXT's doc comment) — it just hadn't
-    // been pointed at a registrant stable enough to actually avoid it.
-    // register_active_activity()/unregister_active_activity() only ever
-    // stored a generic JObject, so this parameter never actually needed to
-    // be an Activity specifically.
+    // that Service's whole lifecycle.
     #[no_mangle]
     pub unsafe extern "system" fn Java_com_openless_app_OpenLessNative_nativeRegisterActivityContext(
         env: *mut JNIEnv,
         _class: JClass,
         context: JObject,
     ) {
-        let result = with_jni_context(env, context, |env, context| {
-            crate::android::jni::android::register_active_activity(env, context)
+        catch_jni_void("register_activity_context", || {
+            let result = with_jni_context(env, context, |env, context| {
+                crate::android::jni::android::register_active_activity(env, context)
+            });
+            if let Err(error) = result {
+                log::warn!("[android-native] register activity context failed: {error}");
+            }
         });
-        if let Err(error) = result {
-            log::warn!("[android-native] register activity context failed: {error}");
-        }
     }
 
     #[no_mangle]
@@ -1605,9 +1643,11 @@ mod jni_exports {
         _class: JClass,
         context: JObject,
     ) {
-        let _ = with_jni_context(env, context, |env, context| {
-            crate::android::jni::android::unregister_active_activity(env, context);
-            Ok(())
+        catch_jni_void("unregister_activity_context", || {
+            let _ = with_jni_context(env, context, |env, context| {
+                crate::android::jni::android::unregister_active_activity(env, context);
+                Ok(())
+            });
         });
     }
 
@@ -1619,7 +1659,9 @@ mod jni_exports {
         _env: *mut JNIEnv,
         _class: JClass,
     ) -> jboolean {
-        crate::android::jni::android::has_active_activity() as jboolean
+        catch_jni_bool("has_registered_activity_context", || {
+            crate::android::jni::android::has_active_activity() as jboolean
+        })
     }
 
     /// Called by the Kotlin overlay service's onDestroy() to clear
@@ -1630,7 +1672,7 @@ mod jni_exports {
         _env: *mut JNIEnv,
         _class: JClass,
     ) {
-        notify_overlay_destroyed();
+        catch_jni_void("notify_overlay_destroyed", notify_overlay_destroyed);
     }
 
     /// Called from OpenLessBackendWarmupActivity.onCreate() on every fresh
@@ -1641,13 +1683,15 @@ mod jni_exports {
         _env: *mut JNIEnv,
         _class: JClass,
     ) -> jboolean {
-        match super::ensure_main_webview_window() {
-            Ok(()) => crate::android::jni::android::export_jboolean(true),
-            Err(error) => {
-                log::warn!("[android-native] ensure_main_webview_window failed: {error}");
-                crate::android::jni::android::export_jboolean(false)
+        catch_jni_bool("ensure_main_webview_window", || {
+            match super::ensure_main_webview_window() {
+                Ok(()) => crate::android::jni::android::export_jboolean(true),
+                Err(error) => {
+                    log::warn!("[android-native] ensure_main_webview_window failed: {error}");
+                    crate::android::jni::android::export_jboolean(false)
+                }
             }
-        }
+        })
     }
 
     #[no_mangle]
@@ -1656,11 +1700,13 @@ mod jni_exports {
         _class: JClass,
         include_credentials: jboolean,
     ) -> jstring {
-        let response = export_provider_settings_json(include_credentials != 0);
-        match JniEnv::from_raw(env) {
-            Ok(mut env) => crate::android::jni::android::export_jstring(&mut env, &response),
-            Err(_) => std::ptr::null_mut(),
-        }
+        catch_jni_jstring("export_provider_settings", || {
+            let response = export_provider_settings_json(include_credentials != 0);
+            match JniEnv::from_raw(env) {
+                Ok(mut env) => crate::android::jni::android::export_jstring(&mut env, &response),
+                Err(_) => std::ptr::null_mut(),
+            }
+        })
     }
 
     #[no_mangle]
@@ -1671,17 +1717,17 @@ mod jni_exports {
         selection: jboolean,
         credentials: jboolean,
     ) -> jstring {
-        let Ok(mut env) = JniEnv::from_raw(env) else {
-            return std::ptr::null_mut();
-        };
-        let json = env
-            .get_string(&JString::from_raw(json))
-            .map(|value| String::from(value));
-        let response = match json {
-            Ok(json) => import_provider_settings_json(&json, selection != 0, credentials != 0),
-            Err(_) => serde_json::json!({"applied":[],"errors":{"providerSelection":"invalid JNI input","credentials":"invalid JNI input"}}).to_string(),
-        };
-        crate::android::jni::android::export_jstring(&mut env, &response)
+        catch_jni_jstring("import_provider_settings", || {
+            let Ok(mut env) = JniEnv::from_raw(env) else {
+                return std::ptr::null_mut();
+            };
+            let json = read_raw_jstring(&mut env, json);
+            let response = match json {
+                Ok(json) => import_provider_settings_json(&json, selection != 0, credentials != 0),
+                Err(_) => serde_json::json!({"applied":[],"errors":{"providerSelection":"invalid JNI input","credentials":"invalid JNI input"}}).to_string(),
+            };
+            crate::android::jni::android::export_jstring(&mut env, &response)
+        })
     }
 
     #[no_mangle]
@@ -1692,22 +1738,20 @@ mod jni_exports {
         include_credentials: jboolean,
         password: jstring,
     ) -> jstring {
-        let Ok(mut env) = JniEnv::from_raw(env) else {
-            return std::ptr::null_mut();
-        };
-        let mode = env
-            .get_string(&JString::from_raw(mode))
-            .map(|value| value.to_string_lossy().into_owned());
-        let password = env
-            .get_string(&JString::from_raw(password))
-            .map(|value| value.to_string_lossy().into_owned());
-        let response = match (mode, password) {
-            (Ok(mode), Ok(password)) => {
-                export_local_migration_bundle_json(&mode, include_credentials != 0, &password)
-            }
-            _ => local_bundle_error("invalid JNI input"),
-        };
-        crate::android::jni::android::export_jstring(&mut env, &response)
+        catch_jni_jstring("export_local_migration_bundle", || {
+            let Ok(mut env) = JniEnv::from_raw(env) else {
+                return std::ptr::null_mut();
+            };
+            let mode = read_raw_jstring(&mut env, mode);
+            let password = read_raw_jstring(&mut env, password);
+            let response = match (mode, password) {
+                (Ok(mode), Ok(password)) => {
+                    export_local_migration_bundle_json(&mode, include_credentials != 0, &password)
+                }
+                _ => local_bundle_error("invalid JNI input"),
+            };
+            crate::android::jni::android::export_jstring(&mut env, &response)
+        })
     }
 
     #[no_mangle]
@@ -1718,25 +1762,21 @@ mod jni_exports {
         password: jstring,
         mode: jstring,
     ) -> jstring {
-        let Ok(mut env) = JniEnv::from_raw(env) else {
-            return std::ptr::null_mut();
-        };
-        let bundle_base64 = env
-            .get_string(&JString::from_raw(bundle_base64))
-            .map(|value| value.to_string_lossy().into_owned());
-        let password = env
-            .get_string(&JString::from_raw(password))
-            .map(|value| value.to_string_lossy().into_owned());
-        let mode = env
-            .get_string(&JString::from_raw(mode))
-            .map(|value| value.to_string_lossy().into_owned());
-        let response = match (bundle_base64, password, mode) {
-            (Ok(bundle), Ok(password), Ok(mode)) => {
-                preview_local_migration_bundle_json(&bundle, &password, &mode)
-            }
-            _ => local_bundle_error("invalid JNI input"),
-        };
-        crate::android::jni::android::export_jstring(&mut env, &response)
+        catch_jni_jstring("preview_local_migration_bundle", || {
+            let Ok(mut env) = JniEnv::from_raw(env) else {
+                return std::ptr::null_mut();
+            };
+            let bundle_base64 = read_raw_jstring(&mut env, bundle_base64);
+            let password = read_raw_jstring(&mut env, password);
+            let mode = read_raw_jstring(&mut env, mode);
+            let response = match (bundle_base64, password, mode) {
+                (Ok(bundle), Ok(password), Ok(mode)) => {
+                    preview_local_migration_bundle_json(&bundle, &password, &mode)
+                }
+                _ => local_bundle_error("invalid JNI input"),
+            };
+            crate::android::jni::android::export_jstring(&mut env, &response)
+        })
     }
 
     #[no_mangle]
@@ -1745,17 +1785,17 @@ mod jni_exports {
         _class: JClass,
         bundle_base64: jstring,
     ) -> jstring {
-        let Ok(mut env) = JniEnv::from_raw(env) else {
-            return std::ptr::null_mut();
-        };
-        let bundle_base64 = env
-            .get_string(&JString::from_raw(bundle_base64))
-            .map(|value| value.to_string_lossy().into_owned());
-        let response = match bundle_base64 {
-            Ok(bundle) => inspect_local_migration_bundle_json(&bundle),
-            Err(_) => local_bundle_error("invalid JNI input"),
-        };
-        crate::android::jni::android::export_jstring(&mut env, &response)
+        catch_jni_jstring("inspect_local_migration_bundle", || {
+            let Ok(mut env) = JniEnv::from_raw(env) else {
+                return std::ptr::null_mut();
+            };
+            let bundle_base64 = read_raw_jstring(&mut env, bundle_base64);
+            let response = match bundle_base64 {
+                Ok(bundle) => inspect_local_migration_bundle_json(&bundle),
+                Err(_) => local_bundle_error("invalid JNI input"),
+            };
+            crate::android::jni::android::export_jstring(&mut env, &response)
+        })
     }
 
     #[no_mangle]
@@ -1769,53 +1809,43 @@ mod jni_exports {
         expected_generation: jstring,
         android_revision: jstring,
     ) -> jstring {
-        let Ok(mut env) = JniEnv::from_raw(env) else {
-            return std::ptr::null_mut();
-        };
-        let bundle_base64 = env
-            .get_string(&JString::from_raw(bundle_base64))
-            .map(|value| value.to_string_lossy().into_owned());
-        let password = env
-            .get_string(&JString::from_raw(password))
-            .map(|value| value.to_string_lossy().into_owned());
-        let mode = env
-            .get_string(&JString::from_raw(mode))
-            .map(|value| value.to_string_lossy().into_owned());
-        let choices_json = env
-            .get_string(&JString::from_raw(choices_json))
-            .map(|value| value.to_string_lossy().into_owned());
-        let expected_generation = env
-            .get_string(&JString::from_raw(expected_generation))
-            .map(|value| value.to_string_lossy().into_owned());
-        let android_revision = env
-            .get_string(&JString::from_raw(android_revision))
-            .map(|value| value.to_string_lossy().into_owned());
-        let response = match (
-            bundle_base64,
-            password,
-            mode,
-            choices_json,
-            expected_generation,
-            android_revision,
-        ) {
-            (
-                Ok(bundle),
-                Ok(password),
-                Ok(mode),
-                Ok(choices),
-                Ok(expected_generation),
-                Ok(android_revision),
-            ) => import_local_migration_bundle_json(
-                &bundle,
-                &password,
-                &mode,
-                &choices,
-                &expected_generation,
-                &android_revision,
-            ),
-            _ => local_bundle_error("invalid JNI input"),
-        };
-        crate::android::jni::android::export_jstring(&mut env, &response)
+        catch_jni_jstring("import_local_migration_bundle", || {
+            let Ok(mut env) = JniEnv::from_raw(env) else {
+                return std::ptr::null_mut();
+            };
+            let bundle_base64 = read_raw_jstring(&mut env, bundle_base64);
+            let password = read_raw_jstring(&mut env, password);
+            let mode = read_raw_jstring(&mut env, mode);
+            let choices_json = read_raw_jstring(&mut env, choices_json);
+            let expected_generation = read_raw_jstring(&mut env, expected_generation);
+            let android_revision = read_raw_jstring(&mut env, android_revision);
+            let response = match (
+                bundle_base64,
+                password,
+                mode,
+                choices_json,
+                expected_generation,
+                android_revision,
+            ) {
+                (
+                    Ok(bundle),
+                    Ok(password),
+                    Ok(mode),
+                    Ok(choices),
+                    Ok(expected_generation),
+                    Ok(android_revision),
+                ) => import_local_migration_bundle_json(
+                    &bundle,
+                    &password,
+                    &mode,
+                    &choices,
+                    &expected_generation,
+                    &android_revision,
+                ),
+                _ => local_bundle_error("invalid JNI input"),
+            };
+            crate::android::jni::android::export_jstring(&mut env, &response)
+        })
     }
 }
 

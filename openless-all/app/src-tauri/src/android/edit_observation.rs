@@ -106,16 +106,19 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeCurrentVocabul
     _: JNIEnv,
     _: JClass,
 ) -> jlong {
-    let Ok(mut slot) = OBSERVATION.lock() else {
-        return 0;
-    };
-    if slot.as_ref().is_some_and(|o| {
-        o.started.elapsed() >= o.lifetime
-            || (o.anchor.is_none() && o.started.elapsed() >= Duration::from_secs(1))
-    }) {
-        *slot = None;
-    }
-    slot.as_ref().map_or(0, |o| o.generation as jlong)
+    std::panic::catch_unwind(|| {
+        let Ok(mut slot) = OBSERVATION.lock() else {
+            return 0;
+        };
+        if slot.as_ref().is_some_and(|o| {
+            o.started.elapsed() >= o.lifetime
+                || (o.anchor.is_none() && o.started.elapsed() >= Duration::from_secs(1))
+        }) {
+            *slot = None;
+        }
+        slot.as_ref().map_or(0, |o| o.generation as jlong)
+    })
+    .unwrap_or(0)
 }
 
 #[no_mangle]
@@ -124,7 +127,9 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeStopVocabulary
     _: JClass,
     generation: jlong,
 ) {
-    disarm(generation as u64);
+    let _ = std::panic::catch_unwind(|| {
+        disarm(generation as u64);
+    });
 }
 
 #[no_mangle]
@@ -133,10 +138,13 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeVocabularyObse
     _: JClass,
     generation: jlong,
 ) -> jboolean {
-    OBSERVATION.lock().ok().is_some_and(|slot| {
-        slot.as_ref()
-            .is_some_and(|o| o.generation == generation as u64 && o.started.elapsed() < o.lifetime)
-    }) as jboolean
+    std::panic::catch_unwind(|| {
+        OBSERVATION.lock().ok().is_some_and(|slot| {
+            slot.as_ref()
+                .is_some_and(|o| o.generation == generation as u64 && o.started.elapsed() < o.lifetime)
+        }) as jboolean
+    })
+    .unwrap_or(0)
 }
 
 #[no_mangle]
@@ -145,22 +153,25 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeVocabularyObse
     _: JClass,
     generation: jlong,
 ) -> jlong {
-    OBSERVATION
-        .lock()
-        .ok()
-        .and_then(|slot| {
-            slot.as_ref()
-                .filter(|o| o.generation == generation as u64)
-                .map(|o| {
-                    let elapsed = o.started.elapsed();
-                    if o.anchor.is_none() && elapsed >= Duration::from_secs(1) {
-                        0
-                    } else {
-                        o.lifetime.saturating_sub(elapsed).as_millis() as jlong
-                    }
-                })
-        })
-        .unwrap_or(0)
+    std::panic::catch_unwind(|| {
+        OBSERVATION
+            .lock()
+            .ok()
+            .and_then(|slot| {
+                slot.as_ref()
+                    .filter(|o| o.generation == generation as u64)
+                    .map(|o| {
+                        let elapsed = o.started.elapsed();
+                        if o.anchor.is_none() && elapsed >= Duration::from_secs(1) {
+                            0
+                        } else {
+                            o.lifetime.saturating_sub(elapsed).as_millis() as jlong
+                        }
+                    })
+            })
+            .unwrap_or(0)
+    })
+    .unwrap_or(0)
 }
 
 #[no_mangle]
@@ -170,32 +181,35 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeObserveVocabul
     generation: jlong,
     text: JString,
 ) -> jboolean {
-    let Ok(text) = env.get_string(&text) else {
-        return 0;
-    };
-    let text: String = text.into();
-    let Ok(mut slot) = OBSERVATION.lock() else {
-        return 0;
-    };
-    let Some(observation) = slot.as_mut().filter(|o| o.generation == generation as u64) else {
-        return 0;
-    };
-    if observation.started.elapsed() >= observation.lifetime
-        || (observation.anchor.is_none() && observation.started.elapsed() >= Duration::from_secs(1))
-    {
-        *slot = None;
-        return 0;
-    }
-    let alive = if let Some(anchor) = &mut observation.anchor {
-        anchor.observe(&text, &observation.callback)
-    } else {
-        observation.anchor = ObservedInsertion::new(text, &observation.text);
-        observation.anchor.is_some() || observation.started.elapsed() < Duration::from_secs(1)
-    };
-    if !alive {
-        *slot = None;
-    }
-    alive as jboolean
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(text) = env.get_string(&text) else {
+            return 0;
+        };
+        let text: String = text.into();
+        let Ok(mut slot) = OBSERVATION.lock() else {
+            return 0;
+        };
+        let Some(observation) = slot.as_mut().filter(|o| o.generation == generation as u64) else {
+            return 0;
+        };
+        if observation.started.elapsed() >= observation.lifetime
+            || (observation.anchor.is_none() && observation.started.elapsed() >= Duration::from_secs(1))
+        {
+            *slot = None;
+            return 0;
+        }
+        let alive = if let Some(anchor) = &mut observation.anchor {
+            anchor.observe(&text, &observation.callback)
+        } else {
+            observation.anchor = ObservedInsertion::new(text, &observation.text);
+            observation.anchor.is_some() || observation.started.elapsed() < Duration::from_secs(1)
+        };
+        if !alive {
+            *slot = None;
+        }
+        alive as jboolean
+    }))
+    .unwrap_or(0)
 }
 
 pub fn show_suggestions(suggestions: &[crate::types::PendingCorrection]) {

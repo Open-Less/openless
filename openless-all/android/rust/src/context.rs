@@ -70,15 +70,18 @@ pub fn with<R>(
         .vm
         .attach_current_thread()
         .map_err(|_| "attach JNI thread failed")?;
-    let result = f(
-        &mut env,
-        registered.application.as_obj(),
-        registered.loader.as_obj(),
-    );
-    if env.exception_check().unwrap_or(true) {
-        let _ = env.exception_clear();
-        return Err("Android platform call failed".into());
-    }
+    let app = registered.application.as_obj();
+    let loader = registered.loader.as_obj();
+    let result = env
+        .with_local_frame(32, |env| {
+            let outcome = f(env, app, loader);
+            if env.exception_check().unwrap_or(true) {
+                let _ = env.exception_clear();
+                return Ok::<_, jni::errors::Error>(Err("Android platform call failed".into()));
+            }
+            Ok(outcome)
+        })
+        .map_err(|_| "JNI local frame unavailable".to_string())?;
     result
 }
 

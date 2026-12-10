@@ -2,13 +2,18 @@
 
 #[cfg(target_os = "android")]
 pub mod android {
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
     use jni::JNIEnv;
     use jni::JavaVM;
 
-    static ACTIVE_CONTEXT: Mutex<Option<(JavaVM, GlobalRef)>> = Mutex::new(None);
+    struct ActiveContext {
+        vm: JavaVM,
+        global: GlobalRef,
+    }
+
+    static ACTIVE_CONTEXT: Mutex<Option<Arc<ActiveContext>>> = Mutex::new(None);
 
     pub fn register_active_activity(env: &mut JNIEnv, activity: &JObject) -> Result<(), String> {
         let global = env
@@ -17,17 +22,22 @@ pub mod android {
         let vm = env
             .get_java_vm()
             .map_err(|error| format!("get_java_vm: {error}"))?;
-        *ACTIVE_CONTEXT.lock().unwrap() = Some((vm, global));
+        let next = Arc::new(ActiveContext { vm, global });
+        *ACTIVE_CONTEXT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(next);
         Ok(())
     }
 
     /// Clears the active context slot only if it still holds `activity`.
     pub fn unregister_active_activity(env: &mut JNIEnv, activity: &JObject) {
-        let mut guard = ACTIVE_CONTEXT.lock().unwrap();
+        let mut guard = ACTIVE_CONTEXT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let same = guard
             .as_ref()
-            .map(|(_, global)| {
-                env.is_same_object(global.as_obj(), activity)
+            .map(|ctx| {
+                env.is_same_object(ctx.global.as_obj(), activity)
                     .unwrap_or(true)
             })
             .unwrap_or(false);
@@ -39,19 +49,34 @@ pub mod android {
     pub fn with_android_env<R>(
         f: impl for<'local> FnOnce(&mut JNIEnv<'local>, &JObject<'local>) -> Result<R, String>,
     ) -> Result<R, String> {
-        let guard = ACTIVE_CONTEXT.lock().unwrap();
-        let (vm, global) = guard
-            .as_ref()
-            .ok_or_else(|| "no live Android Activity context registered".to_string())?;
-        let mut env = vm
+        // Clone the Arc and release ACTIVE_CONTEXT BEFORE entering JNI/Java IPC
+        // so re-entrant callbacks and Activity lifecycle updates never deadlock
+        // or block the Android main thread.
+        let active = {
+            let guard = ACTIVE_CONTEXT
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .as_ref()
+                .cloned()
+                .ok_or_else(|| "no live Android Activity context registered".to_string())?
+        };
+        let mut env = active
+            .vm
             .attach_current_thread()
             .map_err(|error| format!("attach Android thread: {error}"))?;
-        let context = global.as_obj();
-        f(&mut env, context)
+        let context = active.global.as_obj();
+        // Bound local references created on long-lived attached Rust worker threads
+        // so repeated calls never overflow ART's 512-entry local ref table.
+        env.with_local_frame(32, |env| Ok::<_, jni::errors::Error>(f(env, context)))
+            .map_err(|error| format!("JNI local frame: {error}"))?
     }
 
     pub fn has_active_activity() -> bool {
-        ACTIVE_CONTEXT.lock().unwrap().is_some()
+        ACTIVE_CONTEXT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
     }
 
     pub fn call_static_void(
@@ -153,7 +178,8 @@ pub mod android {
         // SAFETY: Tao keeps this activity reference alive for the Android
         // runtime; it is only borrowed for the duration of `f`.
         let context = unsafe { JObject::from_raw(raw_context) };
-        f(&mut env, &context)
+        env.with_local_frame(32, |env| Ok::<_, jni::errors::Error>(f(env, &context)))
+            .map_err(|error| format!("JNI local frame: {error}"))?
     }
 
     pub(crate) fn app_files_dir() -> Result<String, String> {

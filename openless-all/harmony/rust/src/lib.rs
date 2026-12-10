@@ -19,6 +19,7 @@ struct Host {
     credentials: std::sync::Arc<credentials::HarmonyCredentials>,
 }
 static HOST: OnceLock<Mutex<Host>> = OnceLock::new();
+static INIT_LOCK: Mutex<()> = Mutex::new(());
 static VOICE_CONTROL: Mutex<()> = Mutex::new(());
 fn capabilities() -> openless_core::shared_types::PlatformCapabilities {
     openless_core::shared_types::PlatformCapabilities {
@@ -39,7 +40,12 @@ fn response(result: Result<Value, String>) -> *mut c_char {
         Ok(value) => json!({"ok":true,"value":value}),
         Err(error) => json!({"ok":false,"error":error}),
     };
-    CString::new(value.to_string()).unwrap().into_raw()
+    CString::new(value.to_string())
+        .unwrap_or_else(|_| {
+            CString::new(r#"{"ok":false,"error":"native response encoding failed"}"#)
+                .expect("static JSON has no interior NUL")
+        })
+        .into_raw()
 }
 unsafe fn text(ptr: *const c_char) -> Result<String, String> {
     if ptr.is_null() {
@@ -54,6 +60,9 @@ unsafe fn text(ptr: *const c_char) -> Result<String, String> {
 pub unsafe extern "C" fn openless_init(data: *const c_char, cache: *const c_char) -> *mut c_char {
     response(
         std::panic::catch_unwind(|| {
+            let _init = INIT_LOCK
+                .lock()
+                .map_err(|_| "initialization lock poisoned".to_string())?;
             if HOST.get().is_some() {
                 return Ok(json!(true));
             }
@@ -928,11 +937,17 @@ pub unsafe extern "C" fn openless_invoke(
                     config.cache_dir.clone(),
                     host.runtime.clone(),
                 )?;
-                *HOST
-                    .get()
-                    .unwrap()
-                    .lock()
-                    .map_err(|_| "backend lock poisoned")? = refreshed;
+                let previous = {
+                    let mut guard = HOST
+                        .get()
+                        .ok_or("backend unavailable")?
+                        .lock()
+                        .map_err(|_| "backend lock poisoned")?;
+                    std::mem::replace(&mut *guard, refreshed)
+                };
+                // Shut down the replaced OpenLessBackend outside the HOST lock so
+                // background tasks, watchers, and file handles are reclaimed cleanly.
+                let _ = host.runtime.block_on(previous.backend.shutdown());
                 return Ok(Value::Null);
             }
             dispatch(&host, &command, args)
