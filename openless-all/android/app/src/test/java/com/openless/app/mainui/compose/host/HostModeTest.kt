@@ -53,6 +53,7 @@ class HostModeTest {
     @Test fun retryAdapterFailureUsesTerminalCleanupPolicy() {
         assertEquals(true, shouldFailClosedAfterStopFailure(IllegalStateException("retry cleanup")))
         assertEquals(false, canRetryAfterStartFailure(IllegalStateException("retry cleanup")))
+        assertEquals(false, closeOutcome(wasStarted = true, closeSucceeded = false).captureSnapshot)
     }
 
     @Test fun releaseGateRejectsComposeCandidate() {

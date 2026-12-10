@@ -193,11 +193,7 @@ class ComposeMainHost(
     private fun failClosedAfterAdapterFailure(error: Throwable) {
         started = false
         val stopFailure = runCatching { adapter.onStop() }.exceptionOrNull()
-        val closeFailure = if (stopFailure != null) {
-            runCatching { adapter.close() }.exceptionOrNull()
-        } else {
-            null
-        }
+        val closeFailure = runCatching { adapter.close() }.exceptionOrNull()
         closed = true
         stateHolder.value = stateHolder.value.copy(
             hostError = diagnostic(error, closeFailure ?: stopFailure),
