@@ -4,3 +4,7 @@ INFOPLIST_KEY_CFBundleDisplayName = OpenLess
 INFOPLIST_KEY_UILaunchScreen_Generation = YES
 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES
 CODE_SIGN_ENTITLEMENTS = Config/App.entitlements
+INFOPLIST_KEY_NSMicrophoneUsageDescription = OpenLess 需要使用麦克风进行语音输入。
+INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = OpenLess 需要语音识别权限。
+INFOPLIST_FILE = Config/App-Info.plist
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon

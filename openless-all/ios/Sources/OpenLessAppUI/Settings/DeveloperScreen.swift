@@ -62,9 +62,9 @@ struct DeveloperScreen: View {
         .navigationTitle("开发者模式")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $editing) { provider in
-            ProviderEditor(provider: provider) { saved in
+            ProviderEditor(provider: provider, initialAPIKey: session.apiKey(for: provider.id)) { saved, apiKey in
                 do {
-                    try session.saveProvider(saved)
+                    try session.saveProvider(saved, apiKey: apiKey)
                     dialogs.showToast("已保存提供商")
                 } catch {
                     dialogs.showToast("提供商配置无效")
@@ -108,14 +108,16 @@ struct DeveloperScreen: View {
 
 private struct ProviderEditor: View {
     let provider: Provider
-    let onSave: (Provider) -> Void
+    let onSave: (Provider, String) -> Void
+    @State private var apiKey: String
     @Environment(\.dismiss) private var dismiss
     @State private var draft: Provider
 
-    init(provider: Provider, onSave: @escaping (Provider) -> Void) {
+    init(provider: Provider, initialAPIKey: String, onSave: @escaping (Provider, String) -> Void) {
         self.provider = provider
         self.onSave = onSave
         _draft = State(initialValue: provider)
+        _apiKey = State(initialValue: initialAPIKey)
     }
 
     private var valid: Bool {
@@ -141,6 +143,7 @@ private struct ProviderEditor: View {
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
                     TextField("模型", text: $draft.model)
+                    SecureField("API Key", text: $apiKey)
                         .textInputAutocapitalization(.never)
                 }
             }
@@ -150,7 +153,7 @@ private struct ProviderEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        onSave(draft)
+                        onSave(draft, apiKey)
                         dismiss()
                     }
                     .disabled(!valid)

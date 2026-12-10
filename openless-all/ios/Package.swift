@@ -13,7 +13,7 @@ let package = Package(
     targets: [
         .target(name: "OpenLessDomain"),
         .target(name: "OpenLessApplication", dependencies: ["OpenLessDomain"]),
-        .target(name: "OpenLessAdapters", dependencies: ["OpenLessDomain", .product(name: "OpenLessShared", package: "OpenLessShared")]),
+        .target(name: "OpenLessAdapters", dependencies: ["OpenLessDomain", "OpenLessApplication", .product(name: "OpenLessShared", package: "OpenLessShared")]),
         .target(name: "OpenLessKeyboardUI", dependencies: ["OpenLessDomain", "OpenLessApplication"]),
         .target(name: "OpenLessAppUI", dependencies: ["OpenLessDomain", "OpenLessApplication", "OpenLessKeyboardUI"],
                 resources: [.process("Resources")]),

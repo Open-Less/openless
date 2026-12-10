@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.openless.ios.voice</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>openless</string>
+			</array>
+		</dict>
+	</array>
+	<key>OLAppGroupIdentifier</key>
+	<string>$(OL_APP_GROUP)</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
+</dict>
+</plist>

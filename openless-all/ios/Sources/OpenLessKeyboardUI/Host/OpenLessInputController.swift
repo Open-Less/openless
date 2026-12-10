@@ -27,7 +27,7 @@ final class ProxyTextInput: TextInputPort {
 open class OpenLessInputController: UIInputViewController, KeyPlaneViewDelegate, UIInputViewAudioFeedback {
     public var enableInputClicksWhenVisible: Bool { true }
 
-    private let session: KeyboardSession
+    public let session: KeyboardSession
     private let input = ProxyTextInput()
     private let keyPlane = KeyPlaneView()
     private let backdrop = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
@@ -123,7 +123,7 @@ open class OpenLessInputController: UIInputViewController, KeyPlaneViewDelegate,
                        returnHighlighted: returnHighlighted)
     }
 
-    public override func viewWillAppear(_ animated: Bool) {
+    open override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         chromeHost?.rootView = makeChrome()
     }
@@ -137,11 +137,7 @@ open class OpenLessInputController: UIInputViewController, KeyPlaneViewDelegate,
                        styles: [.original, .polish] + StylePack.catalog,
                        targets: TargetLanguage.allCases,
                        showsClipboard: mayUseClipboard,
-                       showsMicrophone: session.preferences.voicePlacement == .toolbar,
-                       openClipboard: { [weak self] in
-                           guard let self, mayUseClipboard else { return }
-                           session.openClipboard(importing: UIPasteboard.general.string)
-                       })
+                       showsMicrophone: session.preferences.voicePlacement == .toolbar)
     }
 
     /// Re-applies UIKit state whenever the observable session changes.

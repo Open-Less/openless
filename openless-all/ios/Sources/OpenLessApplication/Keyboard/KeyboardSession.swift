@@ -198,10 +198,8 @@ public enum KeyboardPage: Equatable { case normal, shifted, capslock, symbols1, 
     public func openTranslationArc() { translationArcOpen = true; clipboardOpen = false; expandedCandidates = false }
     public func closeTranslationArc() { translationArcOpen = false }
     public func toggleCandidates() { if !candidates.isEmpty { expandedCandidates.toggle() } }
-    public func openClipboard(importing text: String? = nil) {
-        if let clipboardHistory {
-            clipboard = text.map(clipboardHistory.collect) ?? clipboardHistory.entries()
-        } else if let text { collect(text) }
+    public func openClipboard() {
+        if let clipboardHistory { clipboard = clipboardHistory.entries() }
         clipboardOpen = true
         expandedCandidates = false
         translationArcOpen = false
@@ -220,6 +218,10 @@ public enum KeyboardPage: Equatable { case normal, shifted, capslock, symbols1, 
     }
     public func collect(_ text: String) {
         guard !text.isEmpty, text.utf8.count <= 64_000 else { return }
+        if let clipboardHistory {
+            clipboard = clipboardHistory.collect(text)
+            return
+        }
         clipboard.removeAll { $0 == text }
         clipboard.insert(text, at: 0)
         if clipboard.count > 24 { clipboard.removeLast() }
@@ -246,7 +248,8 @@ public enum KeyboardPage: Equatable { case normal, shifted, capslock, symbols1, 
         clearCandidates()
         notice = nil
         level = 0
-        if let voice {
+        guard let voice else { notice = .voiceUnavailable; return }
+        do {
             guard let target = input?.inputTarget else { return }
             let id = UUID().uuidString
             voiceID = id
@@ -274,7 +277,7 @@ public enum KeyboardPage: Equatable { case normal, shifted, capslock, symbols1, 
                 let result = try await voice.finish(sessionID: id)
                 guard !Task.isCancelled, let self, self.voiceID == id else { return }
                 if result.sessionID == id, result.target == anchor, let input = self.input,
-                   input.inputTarget == anchor, !result.text.isEmpty {
+                   input.inputTarget == anchor, !result.text.isEmpty, try voice.claim(result) {
                     input.insert(result.text)
                     if let target = input.inputTarget { self.undo = (target, result.text) }
                     voice.acknowledge(sessionID: id)

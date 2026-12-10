@@ -2,11 +2,12 @@ import OpenLessApplication
 import OpenLessDomain
 import SwiftUI
 
-/// Account and end-to-end encrypted sync. The sync backend is not wired yet, so the page
-/// states the current connection state plainly instead of faking a session.
 struct AccountScreen: View {
     let session: AppSession
     @Environment(\.dialogs) private var dialogs
+    @Environment(\.openURL) private var openURL
+    @State private var showPassword = false
+    @State private var password = ""
 
     private let scopes: [(String, String)] = [
         ("风格包", "自定义润色风格及其提示词"),
@@ -28,7 +29,7 @@ struct AccountScreen: View {
                                     .frame(width: 60, height: 60)
                                     .overlay(Kubai.duo("shield").renderingMode(.original).resizable().scaledToFit().frame(width: 30, height: 30))
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("未登录 GitHub")
+                                    Text(session.sync.login ?? "未登录 GitHub")
                                         .font(.body.weight(.medium))
                                         .foregroundStyle(Tokens.Palette.textPrimary)
                                     Text("登录后可在设备间同步")
@@ -37,14 +38,23 @@ struct AccountScreen: View {
                                 }
                             }
                             Button {
-                                dialogs.showToast("云同步服务尚未接入")
+                                Task {
+                                    if session.sync.login == nil { await session.sync.signIn() }
+                                    else { await session.sync.signOut() }
+                                }
                             } label: {
-                                Text("使用 GitHub 登录")
+                                Text(session.sync.login == nil ? "使用 GitHub 登录" : "退出 GitHub")
                                     .font(.body.weight(.medium))
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.large)
+                            .disabled(session.sync.busy || session.sync.challenge != nil)
+                            if let code = session.sync.challenge {
+                                Text(code.userCode).font(.body.monospaced()).textSelection(.enabled)
+                                Button("打开 GitHub") { openURL(code.verificationUri) }
+                                Button("取消") { session.sync.cancelSignIn() }
+                            }
                         }
                     }
 
@@ -56,17 +66,33 @@ struct AccountScreen: View {
                                 Text("同步状态")
                                     .font(.body)
                                     .foregroundStyle(Tokens.Palette.textPrimary)
-                                Text("未开启")
+                                Text(session.sync.status?.enabled == true ? "已开启" : "未开启")
                                     .font(.footnote)
                                     .foregroundStyle(Tokens.Palette.textSecondary)
                             }
                             Spacer(minLength: 8)
-                            Text("未连接")
+                            Text(session.sync.login == nil ? "未连接" : session.sync.status?.keyState == "unlocked" ? "已解锁" : "已锁定")
                                 .font(.system(size: 17))
                                 .foregroundStyle(Tokens.Palette.textSecondary)
                         }
                         .padding(.horizontal, 14)
                         .frame(minHeight: Tokens.Metric.rowMinHeight)
+                    }
+
+                    if session.sync.login != nil {
+                        if session.sync.status?.keyState == "unlocked" {
+                            Button("立即同步") { Task { await session.sync.change(.synchronize) } }
+                            Button("锁定") { Task { await session.sync.change(.lock) } }
+                        } else {
+                            Button(session.sync.status?.enabled == true ? "解锁同步" : "开启加密同步") {
+                                password = ""
+                                showPassword = true
+                            }
+                        }
+                        if session.sync.status?.nextStep == "restore_review" {
+                            Text("云端已有备份，需要先确认恢复。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
 
                     SectionLabel(text: "同步范围")
@@ -98,6 +124,21 @@ struct AccountScreen: View {
                 .padding(.horizontal, Tokens.Metric.cardMargin)
                 .padding(.bottom, 40)
             }
+        }
+        .task { await session.sync.refresh() }
+        .onDisappear { session.sync.cancelSignIn() }
+        .onChange(of: session.sync.error) { _, message in
+            if let message { dialogs.showToast(message) }
+        }
+        .alert("同步密码", isPresented: $showPassword) {
+            SecureField("同步密码", text: $password)
+            Button("取消", role: .cancel) { password = "" }
+            Button("继续") {
+                let secret = password
+                password = ""
+                let action: EncryptedAccountAction = session.sync.status?.enabled == true ? .unlock(secret) : .enable(secret)
+                Task { await session.sync.change(action) }
+            }.disabled(password.isEmpty)
         }
         .navigationTitle("账户与云同步")
         .navigationBarTitleDisplayMode(.inline)

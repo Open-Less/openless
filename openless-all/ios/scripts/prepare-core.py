@@ -52,6 +52,10 @@ def main():
     BUILD.mkdir(exist_ok=True)
     with (BUILD / "core-source.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        for platform in ("linux", "macos", "windows"):
+            link = BUILD / platform
+            if not link.is_symlink():
+                link.symlink_to(IOS.parent / platform, target_is_directory=True)
         stamp = OUTPUT / "source.json"
         if stamp.is_file():
             saved = json.loads(stamp.read_text())
@@ -71,7 +75,6 @@ def main():
             # Core integration tests also compile the production target-range helper.
             for name in ["assets", "contract", "hosts", "src", "src-tauri"]:
                 (staging / name).symlink_to(APP / name, target_is_directory=True)
-            (staging / "linux").symlink_to(IOS.parent / "linux", target_is_directory=True)
             environment = os.environ.copy()
             for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]:
                 environment.pop(name, None)

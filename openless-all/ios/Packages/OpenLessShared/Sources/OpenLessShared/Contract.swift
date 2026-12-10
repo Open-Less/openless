@@ -113,8 +113,8 @@ public struct InsertionRequest: Codable, Equatable, Sendable {
   public let text: String
   public let createdAt: Date
   public var state: InsertionState
-  public init(sessionID: UUID, target: InputTarget, text: String, now: Date = Date()) {
-    id = UUID()
+  public init(sessionID: UUID, target: InputTarget, text: String, now: Date = Date(), id: UUID = UUID()) {
+    self.id = id
     self.sessionID = sessionID
     self.target = target
     self.text = text

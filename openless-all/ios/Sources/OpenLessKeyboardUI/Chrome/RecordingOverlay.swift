@@ -44,6 +44,7 @@ private final class DisplayLinkProxy {
 public struct RecordingOverlay: View {
     public var startedAt: Date
     public var statusText: String
+    private let level: () -> Float
     public var onCancel: () -> Void
     public var onConfirm: () -> Void
 
@@ -51,8 +52,9 @@ public struct RecordingOverlay: View {
     @State private var elapsed: TimeInterval = 0
     private let ticker = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
-    public init(startedAt: Date, statusText: String, onCancel: @escaping () -> Void, onConfirm: @escaping () -> Void) {
+    public init(startedAt: Date, level: @escaping () -> Float = { 0 }, statusText: String, onCancel: @escaping () -> Void, onConfirm: @escaping () -> Void) {
         self.startedAt = startedAt
+        self.level = level
         self.statusText = statusText
         self.onCancel = onCancel
         self.onConfirm = onConfirm
@@ -83,7 +85,10 @@ public struct RecordingOverlay: View {
         .frame(height: 52)
         .onAppear { waveform.start() }
         .onDisappear { waveform.stop() }
-        .onReceive(ticker) { _ in elapsed = Date().timeIntervalSince(startedAt) }
+        .onReceive(ticker) { _ in
+            elapsed = Date().timeIntervalSince(startedAt)
+            waveform.level = level()
+        }
     }
 
     private var timeString: String {

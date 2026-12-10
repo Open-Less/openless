@@ -12,12 +12,45 @@ public enum LibraryIssue: Error, Equatable {
 
 @MainActor @Observable public final class AppSession {
     public private(set) var snapshot: AppSnapshot
+    public let sync: AccountSyncUseCase
     private let repository: any AppRepository
+    private let credentials: (any ProviderCredentialStore)?
     private var undo: (id: UUID, library: Library, removal: LibraryRemoval)?
 
-    public init(repository: any AppRepository) {
+    public init(
+        repository: any AppRepository,
+        credentials: (any ProviderCredentialStore)? = nil,
+        sync: AccountSyncUseCase = AccountSyncUseCase()
+    ) {
         self.repository = repository
+        self.credentials = credentials
+        self.sync = sync
         self.snapshot = repository.load() ?? AppSnapshot()
+    }
+
+    public func reloadFromRepository() {
+        if let loaded = repository.load(), loaded != snapshot {
+            snapshot = loaded
+        }
+    }
+
+    public func recordHistory(_ entries: [HistoryEntry]) throws {
+        guard !entries.isEmpty else { return }
+        try editLibrary { library in
+            let existing = Set(library.history.map(\.id))
+            let fresh = entries.filter { !existing.contains($0.id) }
+            guard !fresh.isEmpty else { return }
+            library.history.insert(contentsOf: fresh, at: 0)
+            library.history.sort { $0.timestamp > $1.timestamp }
+        }
+    }
+
+    public func applySyncedSnapshot(_ merged: AppSnapshot) throws {
+        try commit(merged)
+    }
+
+    public func apiKey(for providerID: String) -> String {
+        credentials?.apiKey(for: providerID) ?? ""
     }
 
     public func change<Value>(_ keyPath: WritableKeyPath<Preferences, Value>, to value: Value) throws {
@@ -131,9 +164,10 @@ public enum LibraryIssue: Error, Equatable {
         self.undo = nil
     }
 
-    public func saveProvider(_ provider: Provider) throws {
+    public func saveProvider(_ provider: Provider, apiKey: String? = nil) throws {
         guard !provider.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let url = URL(string: provider.endpoint), ["https", "http"].contains(url.scheme), url.host != nil,
+              let url = URL(string: provider.endpoint), url.host != nil, url.user == nil, url.password == nil,
+              (provider.kind == .omni ? ["https", "wss"] : ["https", "http"]).contains(url.scheme),
               !provider.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw LibraryIssue.invalidProvider }
         var next = snapshot
         if let index = next.preferences.providers.firstIndex(where: { $0.id == provider.id }) {
@@ -146,6 +180,9 @@ public enum LibraryIssue: Error, Equatable {
             next.preferences.providers.append(provider)
         }
         next.preferences.activeProviders[provider.kind] = provider.id
+        if let apiKey {
+            try credentials?.setAPIKey(apiKey, for: provider.id)
+        }
         try commit(next)
     }
 
@@ -155,6 +192,7 @@ public enum LibraryIssue: Error, Equatable {
         if next.preferences.activeProviders[provider.kind] == provider.id {
             next.preferences.activeProviders.removeValue(forKey: provider.kind)
         }
+        try? credentials?.setAPIKey(nil, for: provider.id)
         try commit(next)
     }
 

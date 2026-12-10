@@ -1,0 +1,572 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0DA7FBC0F27811DB09E40165 /* Rime in Resources */ = {isa = PBXBuildFile; fileRef = 752A5D494BD3515AFF7324F6 /* Rime */; };
+		2058BC0F25B97BCB01BDB689 /* OpenLessAdapters in Frameworks */ = {isa = PBXBuildFile; productRef = A7E989D7927E052FE41FBB09 /* OpenLessAdapters */; };
+		388A25C8483964C4B77860FC /* KeyboardPredictions.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8FC032D8B15CC9026A4BC0C /* KeyboardPredictions.swift */; };
+		40D564E5FF4B9039C1C2F74C /* OpenLessAdapters in Frameworks */ = {isa = PBXBuildFile; productRef = 88CB9A6E04785F3690664992 /* OpenLessAdapters */; };
+		4461F2AF5153F2ED16BFDE1A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BF5654EA9181F57072866E5D /* Assets.xcassets */; };
+		4B013660CFA28A3762FE1449 /* Licenses in Resources */ = {isa = PBXBuildFile; fileRef = 5359B22CFB36ADC58E75E7CA /* Licenses */; };
+		5A30C7FF11028C3D4E70134F /* SenseVoice in Resources */ = {isa = PBXBuildFile; fileRef = 04668BDE2ED2DC8C001177ED /* SenseVoice */; };
+		610F3D6D35C73D74FCA475E4 /* CoreBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF89706C5C1847BBE7BEEC5E /* CoreBridge.swift */; };
+		6B6D29AB610C83BA8F34E9F5 /* LocalSpeech in Frameworks */ = {isa = PBXBuildFile; productRef = B1F62294246360B33ED9F70D /* LocalSpeech */; };
+		717438B3B266FD9F011D76AE /* OLRimeSession.mm in Sources */ = {isa = PBXBuildFile; fileRef = A7631B0255040D3BC968B5D5 /* OLRimeSession.mm */; };
+		882CC4D2CF99201D98DA27B7 /* OpenLessKeyboardUI in Frameworks */ = {isa = PBXBuildFile; productRef = E97091A06A874B1628EF96F7 /* OpenLessKeyboardUI */; };
+		B6AE7CE905DB8174639AB8AA /* OpenLessKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 3A1D96DF9ACCA89D93D9BEAE /* OpenLessKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		BC5BBD7B0DF4F7B5E3F4473B /* OpenLessAppUI in Frameworks */ = {isa = PBXBuildFile; productRef = 7728CB16B8A59F3A3B84DDE4 /* OpenLessAppUI */; };
+		E13EC6FDE7304FD9E1444853 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A82885674753F53A54DAAEDC /* KeyboardViewController.swift */; };
+		E9B330AC1A22B4BCB4C17630 /* Prediction in Resources */ = {isa = PBXBuildFile; fileRef = C0347A6DB0F9CFB4C5DDB3F1 /* Prediction */; };
+		EF074BFD5A9E5F16D33B98E8 /* OpenLessApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11A6886AC8DA4594CDB6F3D0 /* OpenLessApp.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		34F4D702C62D758C69DC382B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 64A57792401DC90D03A80BA4 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = CBE34D30A72EEC08043E5EB2;
+			remoteInfo = OpenLessKeyboard;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		11215125E48EB9ECA82C0914 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				B6AE7CE905DB8174639AB8AA /* OpenLessKeyboard.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		04668BDE2ED2DC8C001177ED /* SenseVoice */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SenseVoice; path = Resources/SenseVoice; sourceTree = SOURCE_ROOT; };
+		05E2908963A67C38EAD3E4DF /* OpenLess.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = OpenLess.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		1062C0EA20B3AE99F291AA5B /* Keyboard.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Keyboard.xcconfig; sourceTree = "<group>"; };
+		11A6886AC8DA4594CDB6F3D0 /* OpenLessApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenLessApp.swift; sourceTree = "<group>"; };
+		3A1D96DF9ACCA89D93D9BEAE /* OpenLessKeyboard.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = OpenLessKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		5359B22CFB36ADC58E75E7CA /* Licenses */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Licenses; path = Resources/Licenses; sourceTree = SOURCE_ROOT; };
+		5B66CFD7433B14E8B5F3EED6 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = "<group>"; };
+		617FECB862D6B06DE8B3CD35 /* LocalSpeech */ = {isa = PBXFileReference; lastKnownFileType = folder; name = LocalSpeech; path = Packages/LocalSpeech; sourceTree = SOURCE_ROOT; };
+		752A5D494BD3515AFF7324F6 /* Rime */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Rime; path = Resources/Rime; sourceTree = SOURCE_ROOT; };
+		A7631B0255040D3BC968B5D5 /* OLRimeSession.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = OLRimeSession.mm; sourceTree = "<group>"; };
+		A82885674753F53A54DAAEDC /* KeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardViewController.swift; sourceTree = "<group>"; };
+		AB67B8198F4A7194F280C6EC /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
+		ADDA32E406E9017794FEC357 /* OLRimeSession.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = OLRimeSession.h; sourceTree = "<group>"; };
+		AE75D665A101C8A731951C85 /* CoreBridgingHeader.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CoreBridgingHeader.h; sourceTree = "<group>"; };
+		BF5654EA9181F57072866E5D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		C0347A6DB0F9CFB4C5DDB3F1 /* Prediction */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Prediction; path = Resources/Prediction; sourceTree = SOURCE_ROOT; };
+		CAC6CB6E3D9A17C85EE7EFB9 /* KeyboardBridgingHeader.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = KeyboardBridgingHeader.h; sourceTree = "<group>"; };
+		CF89706C5C1847BBE7BEEC5E /* CoreBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreBridge.swift; sourceTree = "<group>"; };
+		D8FC032D8B15CC9026A4BC0C /* KeyboardPredictions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardPredictions.swift; sourceTree = "<group>"; };
+		DF4A370742CA903B49C87545 /* ios */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ios; path = .; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		067A5DF7879FB6A3304FC4D3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				882CC4D2CF99201D98DA27B7 /* OpenLessKeyboardUI in Frameworks */,
+				40D564E5FF4B9039C1C2F74C /* OpenLessAdapters in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C9863AB3AA8D973E4AB2672E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6B6D29AB610C83BA8F34E9F5 /* LocalSpeech in Frameworks */,
+				BC5BBD7B0DF4F7B5E3F4473B /* OpenLessAppUI in Frameworks */,
+				2058BC0F25B97BCB01BDB689 /* OpenLessAdapters in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		3DFA366F8512FFCD28313CBA /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				DF4A370742CA903B49C87545 /* ios */,
+				617FECB862D6B06DE8B3CD35 /* LocalSpeech */,
+			);
+			path = Packages;
+			sourceTree = "<group>";
+		};
+		4CF2D28A1747818AB0765597 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				5B66CFD7433B14E8B5F3EED6 /* App.xcconfig */,
+				AB67B8198F4A7194F280C6EC /* Base.xcconfig */,
+				1062C0EA20B3AE99F291AA5B /* Keyboard.xcconfig */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		62B82F1BEEF6C86EF3893DAC = {
+			isa = PBXGroup;
+			children = (
+				5359B22CFB36ADC58E75E7CA /* Licenses */,
+				C0347A6DB0F9CFB4C5DDB3F1 /* Prediction */,
+				752A5D494BD3515AFF7324F6 /* Rime */,
+				04668BDE2ED2DC8C001177ED /* SenseVoice */,
+				E24567BDA9EB73C15099286D /* App */,
+				4CF2D28A1747818AB0765597 /* Config */,
+				911E220CA3AEACF5216EA39B /* Keyboard */,
+				3DFA366F8512FFCD28313CBA /* Packages */,
+				829B34C30E875F9A9D2CEA0D /* Resources */,
+				CE3C8114B61228225452DCAE /* RimeBridge */,
+				D17F25F1CC159F3D7D2540F4 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		829B34C30E875F9A9D2CEA0D /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				BF5654EA9181F57072866E5D /* Assets.xcassets */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		911E220CA3AEACF5216EA39B /* Keyboard */ = {
+			isa = PBXGroup;
+			children = (
+				CAC6CB6E3D9A17C85EE7EFB9 /* KeyboardBridgingHeader.h */,
+				D8FC032D8B15CC9026A4BC0C /* KeyboardPredictions.swift */,
+				A82885674753F53A54DAAEDC /* KeyboardViewController.swift */,
+			);
+			name = Keyboard;
+			path = CompositionRoot/Keyboard;
+			sourceTree = "<group>";
+		};
+		CE3C8114B61228225452DCAE /* RimeBridge */ = {
+			isa = PBXGroup;
+			children = (
+				ADDA32E406E9017794FEC357 /* OLRimeSession.h */,
+				A7631B0255040D3BC968B5D5 /* OLRimeSession.mm */,
+			);
+			path = RimeBridge;
+			sourceTree = "<group>";
+		};
+		D17F25F1CC159F3D7D2540F4 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				05E2908963A67C38EAD3E4DF /* OpenLess.app */,
+				3A1D96DF9ACCA89D93D9BEAE /* OpenLessKeyboard.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		E24567BDA9EB73C15099286D /* App */ = {
+			isa = PBXGroup;
+			children = (
+				CF89706C5C1847BBE7BEEC5E /* CoreBridge.swift */,
+				AE75D665A101C8A731951C85 /* CoreBridgingHeader.h */,
+				11A6886AC8DA4594CDB6F3D0 /* OpenLessApp.swift */,
+			);
+			name = App;
+			path = CompositionRoot/App;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		3609CC4C26E76E093BCA9B8B /* OpenLess */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B4B94519725B30E9AEDC6840 /* Build configuration list for PBXNativeTarget "OpenLess" */;
+			buildPhases = (
+				C57250C1EFDCA4D459252A93 /* Sources */,
+				12D21E42959EC25842D43A2B /* Resources */,
+				C9863AB3AA8D973E4AB2672E /* Frameworks */,
+				11215125E48EB9ECA82C0914 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A5A65B7A1C062FB05DC76839 /* PBXTargetDependency */,
+			);
+			name = OpenLess;
+			packageProductDependencies = (
+				B1F62294246360B33ED9F70D /* LocalSpeech */,
+				7728CB16B8A59F3A3B84DDE4 /* OpenLessAppUI */,
+				A7E989D7927E052FE41FBB09 /* OpenLessAdapters */,
+			);
+			productName = OpenLess;
+			productReference = 05E2908963A67C38EAD3E4DF /* OpenLess.app */;
+			productType = "com.apple.product-type.application";
+		};
+		CBE34D30A72EEC08043E5EB2 /* OpenLessKeyboard */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 8045F2195BF324687B1EDF2E /* Build configuration list for PBXNativeTarget "OpenLessKeyboard" */;
+			buildPhases = (
+				ED03C3B89492E6625F719EBB /* Sources */,
+				E0D69315A3B3DB910E0B9265 /* Resources */,
+				067A5DF7879FB6A3304FC4D3 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = OpenLessKeyboard;
+			packageProductDependencies = (
+				E97091A06A874B1628EF96F7 /* OpenLessKeyboardUI */,
+				88CB9A6E04785F3690664992 /* OpenLessAdapters */,
+			);
+			productName = OpenLessKeyboard;
+			productReference = 3A1D96DF9ACCA89D93D9BEAE /* OpenLessKeyboard.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		64A57792401DC90D03A80BA4 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					3609CC4C26E76E093BCA9B8B = {
+						ProvisioningStyle = Automatic;
+					};
+					CBE34D30A72EEC08043E5EB2 = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = ECA77741E7B759888A39857F /* Build configuration list for PBXProject "OpenLess" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 62B82F1BEEF6C86EF3893DAC;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				7029086A02A31012AB4C9479 /* XCLocalSwiftPackageReference "Packages/LocalSpeech" */,
+				A7E8B46B0DE339CA84BE8DAF /* XCLocalSwiftPackageReference "." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = D17F25F1CC159F3D7D2540F4 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				3609CC4C26E76E093BCA9B8B /* OpenLess */,
+				CBE34D30A72EEC08043E5EB2 /* OpenLessKeyboard */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		12D21E42959EC25842D43A2B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4461F2AF5153F2ED16BFDE1A /* Assets.xcassets in Resources */,
+				4B013660CFA28A3762FE1449 /* Licenses in Resources */,
+				5A30C7FF11028C3D4E70134F /* SenseVoice in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E0D69315A3B3DB910E0B9265 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E9B330AC1A22B4BCB4C17630 /* Prediction in Resources */,
+				0DA7FBC0F27811DB09E40165 /* Rime in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		C57250C1EFDCA4D459252A93 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				610F3D6D35C73D74FCA475E4 /* CoreBridge.swift in Sources */,
+				EF074BFD5A9E5F16D33B98E8 /* OpenLessApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		ED03C3B89492E6625F719EBB /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				388A25C8483964C4B77860FC /* KeyboardPredictions.swift in Sources */,
+				E13EC6FDE7304FD9E1444853 /* KeyboardViewController.swift in Sources */,
+				717438B3B266FD9F011D76AE /* OLRimeSession.mm in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A5A65B7A1C062FB05DC76839 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = CBE34D30A72EEC08043E5EB2 /* OpenLessKeyboard */;
+			targetProxy = 34F4D702C62D758C69DC382B /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		1FFDE2B11DD8E0EA355A8369 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = AB67B8198F4A7194F280C6EC /* Base.xcconfig */;
+			buildSettings = {
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		3370AC0E66E69FBD5C520187 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 1062C0EA20B3AE99F291AA5B /* Keyboard.xcconfig */;
+			buildSettings = {
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_ENABLE_OBJC_ARC = YES;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/.vendor/librime/src";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/Frameworks/device";
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(SRCROOT)/Frameworks/simulator";
+				OTHER_LDFLAGS = "$(inherited) -lOpenLessRime -lc++";
+				SWIFT_OBJC_BRIDGING_HEADER = CompositionRoot/Keyboard/KeyboardBridgingHeader.h;
+			};
+			name = Debug;
+		};
+		3A565237F01B17DB1DC22AF6 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5B66CFD7433B14E8B5F3EED6 /* App.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/Frameworks/device";
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(SRCROOT)/Frameworks/simulator";
+				OTHER_LDFLAGS = "$(inherited) -lOpenLessCore -lc++ -lz -liconv -framework Security -framework SystemConfiguration";
+				SWIFT_OBJC_BRIDGING_HEADER = CompositionRoot/App/CoreBridgingHeader.h;
+			};
+			name = Release;
+		};
+		9E814E26FACA081BE8A98E79 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5B66CFD7433B14E8B5F3EED6 /* App.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/Frameworks/device";
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(SRCROOT)/Frameworks/simulator";
+				OTHER_LDFLAGS = "$(inherited) -lOpenLessCore -lc++ -lz -liconv -framework Security -framework SystemConfiguration";
+				SWIFT_OBJC_BRIDGING_HEADER = CompositionRoot/App/CoreBridgingHeader.h;
+			};
+			name = Debug;
+		};
+		B687EFC1BF4A18119DF5EF12 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 1062C0EA20B3AE99F291AA5B /* Keyboard.xcconfig */;
+			buildSettings = {
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_ENABLE_OBJC_ARC = YES;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/.vendor/librime/src";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/Frameworks/device";
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(SRCROOT)/Frameworks/simulator";
+				OTHER_LDFLAGS = "$(inherited) -lOpenLessRime -lc++";
+				SWIFT_OBJC_BRIDGING_HEADER = CompositionRoot/Keyboard/KeyboardBridgingHeader.h;
+			};
+			name = Release;
+		};
+		FAD5B3A7571B47E474C3018F /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = AB67B8198F4A7194F280C6EC /* Base.xcconfig */;
+			buildSettings = {
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		8045F2195BF324687B1EDF2E /* Build configuration list for PBXNativeTarget "OpenLessKeyboard" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3370AC0E66E69FBD5C520187 /* Debug */,
+				B687EFC1BF4A18119DF5EF12 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B4B94519725B30E9AEDC6840 /* Build configuration list for PBXNativeTarget "OpenLess" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				9E814E26FACA081BE8A98E79 /* Debug */,
+				3A565237F01B17DB1DC22AF6 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		ECA77741E7B759888A39857F /* Build configuration list for PBXProject "OpenLess" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1FFDE2B11DD8E0EA355A8369 /* Debug */,
+				FAD5B3A7571B47E474C3018F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		7029086A02A31012AB4C9479 /* XCLocalSwiftPackageReference "Packages/LocalSpeech" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/LocalSpeech;
+		};
+		A7E8B46B0DE339CA84BE8DAF /* XCLocalSwiftPackageReference "." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = .;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		7728CB16B8A59F3A3B84DDE4 /* OpenLessAppUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OpenLessAppUI;
+		};
+		88CB9A6E04785F3690664992 /* OpenLessAdapters */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OpenLessAdapters;
+		};
+		A7E989D7927E052FE41FBB09 /* OpenLessAdapters */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OpenLessAdapters;
+		};
+		B1F62294246360B33ED9F70D /* LocalSpeech */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = LocalSpeech;
+		};
+		E97091A06A874B1628EF96F7 /* OpenLessKeyboardUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OpenLessKeyboardUI;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 64A57792401DC90D03A80BA4 /* Project object */;
+}

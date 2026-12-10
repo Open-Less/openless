@@ -1,0 +1,75 @@
+name: OpenLess
+options:
+  deploymentTarget:
+    iOS: '26.0'
+packages:
+  OpenLessIOS:
+    path: .
+  LocalSpeech:
+    path: Packages/LocalSpeech
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+targets:
+  OpenLess:
+    type: application
+    platform: iOS
+    sources:
+      - path: CompositionRoot/App
+      - path: Resources/Assets.xcassets
+      - path: Resources/Licenses
+        type: folder
+      - path: Resources/SenseVoice
+        type: folder
+    settings:
+      SWIFT_OBJC_BRIDGING_HEADER: CompositionRoot/App/CoreBridgingHeader.h
+      LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: "$(SRCROOT)/Frameworks/simulator"
+      LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: "$(SRCROOT)/Frameworks/device"
+      OTHER_LDFLAGS: "$(inherited) -lOpenLessCore -lc++ -lz -liconv -framework Security -framework SystemConfiguration"
+    configFiles:
+      Debug: Config/App.xcconfig
+      Release: Config/App.xcconfig
+    dependencies:
+      - package: LocalSpeech
+        product: LocalSpeech
+      - target: OpenLessKeyboard
+        embed: true
+      - package: OpenLessIOS
+        product: OpenLessAppUI
+      - package: OpenLessIOS
+        product: OpenLessAdapters
+  OpenLessKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: CompositionRoot/Keyboard
+      - path: RimeBridge
+      - path: Resources/Rime
+        type: folder
+      - path: Resources/Prediction
+        type: folder
+    settings:
+      SWIFT_OBJC_BRIDGING_HEADER: CompositionRoot/Keyboard/KeyboardBridgingHeader.h
+      HEADER_SEARCH_PATHS: "$(SRCROOT)/.vendor/librime/src"
+      LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: "$(SRCROOT)/Frameworks/simulator"
+      LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: "$(SRCROOT)/Frameworks/device"
+      OTHER_LDFLAGS: "$(inherited) -lOpenLessRime -lc++"
+      CLANG_CXX_LANGUAGE_STANDARD: c++17
+      CLANG_ENABLE_OBJC_ARC: YES
+    configFiles:
+      Debug: Config/Keyboard.xcconfig
+      Release: Config/Keyboard.xcconfig
+    dependencies:
+      - package: OpenLessIOS
+        product: OpenLessKeyboardUI
+      - package: OpenLessIOS
+        product: OpenLessAdapters
+schemes:
+  OpenLess:
+    build:
+      targets:
+        OpenLess: all
+  OpenLessKeyboard:
+    build:
+      targets:
+        OpenLessKeyboard: all

@@ -10,7 +10,6 @@ struct KeyboardChrome: View {
     let targets: [TargetLanguage]
     let showsClipboard: Bool
     let showsMicrophone: Bool
-    let openClipboard: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,6 +22,7 @@ struct KeyboardChrome: View {
         if session.clipboardState.open {
             ClipboardPanel(state: session.clipboardState,
                            onPaste: session.paste,
+                           onImport: session.collect,
                            onDelete: session.removeClip,
                            onClear: session.clearClipboard,
                            onToggleSearch: session.toggleClipboardSearch,
@@ -40,6 +40,7 @@ struct KeyboardChrome: View {
                            onCancel: session.closeTranslationArc)
         } else if case .recording(let startedAt) = session.toolbar.voice {
             RecordingOverlay(startedAt: startedAt,
+                             level: { session.level },
                              statusText: "正在聆听",
                              onCancel: session.cancelVoice,
                              onConfirm: session.finishVoice)
@@ -47,7 +48,7 @@ struct KeyboardChrome: View {
             KeyboardToolbar(state: session.toolbar,
                             showsClipboard: showsClipboard,
                             showsMicrophone: showsMicrophone,
-                            onClipboard: openClipboard,
+                            onClipboard: session.openClipboard,
                             onUndo: session.undoVoice,
                             onDismissNotice: session.dismissNotice,
                             onCandidate: session.choose,

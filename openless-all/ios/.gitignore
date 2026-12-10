@@ -8,3 +8,5 @@ Resources/Prediction/lexicon.sqlite3
 Resources/Rime/build/
 Resources/Rime/pinyin_simp.dict.yaml
 Resources/Rime/user.yaml
+Packages/LocalSpeech/Frameworks
+Resources/SenseVoice/

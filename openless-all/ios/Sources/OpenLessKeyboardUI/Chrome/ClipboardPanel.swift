@@ -5,6 +5,7 @@ import SwiftUI
 public struct ClipboardPanel: View {
     public var state: KeyboardSession.ClipboardState
     public var onPaste: (String) -> Void
+    public var onImport: (String) -> Void
     public var onDelete: (String) -> Void
     public var onClear: () -> Void
     public var onToggleSearch: () -> Void
@@ -74,6 +75,12 @@ public struct ClipboardPanel: View {
                     .font(.system(size: 15, weight: .medium))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            PasteButton(payloadType: String.self) { items in
+                if let first = items.first { onImport(first) }
+            }
+            .labelStyle(.iconOnly)
+            .accessibilityLabel("导入剪贴板")
 
             Button { confirmingClear = true } label: {
                 Image(systemName: "trash")
