@@ -45,16 +45,9 @@ object OverviewStateMapper {
         OverviewLoadState.Loading -> OverviewActivityState.Loading
         is OverviewLoadState.Error -> OverviewActivityState.Error(message, canRetry)
         is OverviewLoadState.Loaded -> value.firstOrNull { it.date == today }?.let { day ->
-            if (day.count !in 0..MAX_ACTIVITY_COUNT ||
-                day.chars !in 0..MAX_ACTIVITY_CHARS ||
-                day.durationMs !in 0..MAX_ACTIVITY_DURATION_MS
-            ) {
-                OverviewActivityState.Error("Today's activity is unavailable.", canRetry = false)
-            } else {
-                OverviewActivityState.Loaded(
-                    OverviewActivityMetrics(day.count, day.chars, day.durationMs)
-                )
-            }
+            OverviewActivityMetrics.from(day.count, day.chars, day.durationMs)?.let {
+                OverviewActivityState.Loaded(it)
+            } ?: OverviewActivityState.Error("Today's activity is unavailable.", canRetry = false)
         } ?: OverviewActivityState.Empty
     }
 }

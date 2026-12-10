@@ -5,6 +5,7 @@ import com.openless.app.mainui.capture.MainRecordingState
 import com.openless.app.mainui.screens.NativeActivityDay
 import com.openless.app.mainui.screens.NativeMainCapabilities
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -65,10 +66,12 @@ class OverviewStateMapperTest {
             OverviewNativeSnapshot(activity = OverviewLoadState.Loaded(listOf(day))),
             "2026-12-10",
         )
-        assertEquals(OverviewActivityState.Loaded(OverviewActivityMetrics(2, 30, 4_000)), loaded.activity)
+        assertEquals(OverviewActivityState.Loaded(OverviewActivityMetrics.from(2, 30, 4_000)!!), loaded.activity)
     }
 
     @Test fun invalidActivityMetricsBecomeUnavailableInsteadOfTrustedDisplay() {
+        assertNull(OverviewActivityMetrics.from(-1, 30, 4_000))
+        assertNull(OverviewActivityMetrics.from(0, Long.MAX_VALUE, 4_000))
         val invalid = OverviewStateMapper.map(
             OverviewNativeSnapshot(
                 activity = OverviewLoadState.Loaded(

@@ -57,11 +57,30 @@ sealed interface OverviewActivityState {
 }
 
 @Immutable
-data class OverviewActivityMetrics(
+class OverviewActivityMetrics private constructor(
     val count: Long,
     val chars: Long,
     val durationMs: Long,
-)
+) {
+    companion object {
+        fun from(count: Long, chars: Long, durationMs: Long): OverviewActivityMetrics? =
+            if (count in 0..MAX_ACTIVITY_COUNT &&
+                chars in 0..MAX_ACTIVITY_CHARS &&
+                durationMs in 0..MAX_ACTIVITY_DURATION_MS
+            ) {
+                OverviewActivityMetrics(count, chars, durationMs)
+            } else {
+                null
+            }
+    }
+
+    override fun equals(other: Any?): Boolean = other is OverviewActivityMetrics &&
+        count == other.count && chars == other.chars && durationMs == other.durationMs
+
+    override fun hashCode(): Int = 31 * (31 * count.hashCode() + chars.hashCode()) + durationMs.hashCode()
+
+    override fun toString(): String = "OverviewActivityMetrics(count=$count, chars=$chars, durationMs=$durationMs)"
+}
 
 internal const val MAX_ACTIVITY_COUNT = 1_000_000_000L
 internal const val MAX_ACTIVITY_CHARS = 1_000_000_000L
