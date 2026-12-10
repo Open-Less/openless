@@ -86,7 +86,7 @@ class ComposeMainHost(
     }
 
     fun dispatch(intent: ComposeHostIntent) {
-        if (closed) return
+        if (closed && !allowsClosedHostIntent(intent)) return
         when (intent) {
             ComposeHostIntent.Retry -> {
                 stateHolder.value = stateHolder.value.copy(hostError = null)
@@ -213,6 +213,9 @@ class ComposeMainHost(
 internal fun canRetryAfterStartFailure(stopFailure: Throwable?): Boolean = stopFailure == null
 
 internal fun shouldFailClosedAfterStopFailure(stopFailure: Throwable?): Boolean = stopFailure != null
+
+internal fun allowsClosedHostIntent(intent: ComposeHostIntent): Boolean =
+    intent == ComposeHostIntent.ReturnToViews
 
 internal data class ComposeHostCloseOutcome(
     val started: Boolean,

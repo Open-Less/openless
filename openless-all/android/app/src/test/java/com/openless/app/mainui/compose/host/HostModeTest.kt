@@ -56,6 +56,12 @@ class HostModeTest {
         assertEquals(false, closeOutcome(wasStarted = true, closeSucceeded = false).captureSnapshot)
     }
 
+    @Test fun closedHostKeepsOnlyViewsFallbackEscapeHatch() {
+        assertEquals(true, allowsClosedHostIntent(ComposeHostIntent.ReturnToViews))
+        assertEquals(false, allowsClosedHostIntent(ComposeHostIntent.Retry))
+        assertEquals(false, allowsClosedHostIntent(ComposeHostIntent.DismissMigrationNotice))
+    }
+
     @Test fun releaseGateRejectsComposeCandidate() {
         val intent = Intent().putExtra(HostModeResolver.EXTRA_COMPOSE_CANDIDATE, true)
         assertEquals(HostMode.VIEWS, HostModeResolver.resolve(intent, debuggable = false))
