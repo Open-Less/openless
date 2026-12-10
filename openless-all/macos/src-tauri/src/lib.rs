@@ -37,6 +37,8 @@ use openless_tauri_shared::native_audio_cue;
 
 mod native_capsule;
 mod qa_adapter;
+#[cfg(feature = "qa-harness")]
+mod qa_harness_server;
 mod tauri_coordinator_host;
 // 托盘麦克风设备变更监听：macOS CoreAudio / Windows MMDevice 原生通知（空闲零唤醒），
 // 仅桌面端。详见 issue #470。
@@ -599,6 +601,13 @@ fn run_desktop() {
 
     let builder = builder.plugin(tauri_nspanel::init());
     // Keep one instance across installed and development copies sharing the same app identifier.
+    #[cfg(feature = "qa-harness")]
+    let builder = if openless_core::qa_harness::is_enabled() {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(single_instance_callback))
+    };
+    #[cfg(not(feature = "qa-harness"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(single_instance_callback));
     let builder = builder.plugin(tauri_plugin_shell::init());
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
@@ -706,7 +715,11 @@ fn run_desktop() {
             let onboarding_state = persistence::desktop_onboarding_state().ok();
             let onboarding_finished = onboarding_state.as_ref().is_some_and(|state| state.finished);
             if let Some(state) = onboarding_state.as_ref() {
-                if !state.autostart_initialized {
+                #[cfg(feature = "qa-harness")]
+                let skip_autostart_init = openless_core::qa_harness::is_enabled();
+                #[cfg(not(feature = "qa-harness"))]
+                let skip_autostart_init = false;
+                if !state.autostart_initialized && !skip_autostart_init {
                     if coordinator.backend().get_preferences().launch_at_login {
                         use tauri_plugin_autostart::ManagerExt;
                         let autolaunch = app.autolaunch();
@@ -851,6 +864,9 @@ fn run_desktop() {
                 log::info!("[startup] first-run CLI intent={intent:?}, dispatching");
                 dispatch_cli_intent(app.handle(), intent);
             }
+
+            #[cfg(feature = "qa-harness")]
+            qa_harness_server::start(app.handle().clone(), Arc::clone(&core_backend), "macos");
 
             Ok(())
         })

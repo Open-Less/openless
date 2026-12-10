@@ -208,6 +208,21 @@ pub(crate) fn backend_dependencies(
             Arc::clone(&credential_store),
             Arc::clone(&polisher),
         ));
+    #[cfg(feature = "qa-harness")]
+    let host_recorder: Arc<dyn AudioRecorder> = if openless_core::qa_harness::is_enabled() {
+        let qa = openless_core::qa_harness::global();
+        if let Ok(dir) = crate::persistence::data_dir() {
+            qa.set_data_dir(dir);
+        }
+        qa.recorder()
+    } else {
+        Arc::new(TauriAudioRecorder {
+            app: Arc::clone(&app),
+            backend: Arc::clone(&backend),
+            warm_hub,
+        })
+    };
+    #[cfg(not(feature = "qa-harness"))]
     let host_recorder: Arc<dyn AudioRecorder> = Arc::new(TauriAudioRecorder {
         app: Arc::clone(&app),
         backend: Arc::clone(&backend),
@@ -296,7 +311,16 @@ pub(crate) fn backend_dependencies(
             Some(Arc::new(TauriSelectionRuntime::new(Arc::clone(&app))));
         dependencies.selection_polisher = Some(polisher);
     }
-    dependencies.text_inserter = Arc::new(TauriTextInserter::new(Arc::clone(&app), backend));
+    #[cfg(feature = "qa-harness")]
+    let text_inserter: Arc<dyn TextInserter> = if openless_core::qa_harness::is_enabled() {
+        openless_core::qa_harness::global().inserter()
+    } else {
+        Arc::new(TauriTextInserter::new(Arc::clone(&app), backend))
+    };
+    #[cfg(not(feature = "qa-harness"))]
+    let text_inserter: Arc<dyn TextInserter> =
+        Arc::new(TauriTextInserter::new(Arc::clone(&app), backend));
+    dependencies.text_inserter = text_inserter;
     dependencies.host_actions = Arc::new(TauriHostActions::new(app, qa_host_context));
     dependencies.dictation_engine = dictation;
     dependencies.credential_store = credential_store;

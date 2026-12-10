@@ -32,6 +32,7 @@ default = ["x11-clipboard", "local-asr"]
 # Dynamic CPU inference; no GUI, GPU SDK or link-time ONNX dependency.
 local-asr = ["dep:libloading", "dep:parking_lot", "dep:bzip2", "dep:tar"]
 x11-clipboard = ["dep:x11rb"]
+qa-harness = ["openless-core/qa-harness"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9"

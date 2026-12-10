@@ -51,6 +51,10 @@ const HISTORY_CAP: usize = 200;
 const PREFERENCES_FILE: &str = "preferences.json";
 
 pub(crate) fn data_dir() -> Result<PathBuf> {
+    #[cfg(feature = "qa-harness")]
+    if let Some(dir) = openless_core::qa_harness::data_dir_override() {
+        return Ok(dir);
+    }
     {
         let home = std::env::var("HOME").context("HOME not set")?;
         Ok(PathBuf::from(home)

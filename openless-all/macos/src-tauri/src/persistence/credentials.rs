@@ -252,6 +252,12 @@ fn validate_sync_key(value: &openless_core::SecretValue) -> Result<()> {
 fn remove_sync_secret_native(
     account: &openless_core::credentials::SyncSecretAccount,
 ) -> Result<()> {
+    #[cfg(feature = "qa-harness")]
+    if openless_core::qa_harness::is_enabled() {
+        let dir = super::data_dir()?;
+        return openless_core::qa_harness::QaFileVault::remove(&dir, "credentials", account.as_str())
+            .map_err(anyhow::Error::msg);
+    }
     match keyring_entry_for(account.as_str())?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(_) => anyhow::bail!("could not remove encrypted sync key from system credential store"),
@@ -1181,6 +1187,10 @@ fn is_reserved_extra_header_name(name: &str) -> bool {
 }
 
 fn credentials_path() -> Result<PathBuf> {
+    #[cfg(feature = "qa-harness")]
+    if openless_core::qa_harness::is_enabled() {
+        return Ok(super::data_dir()?.join(".qa-legacy-credentials.json"));
+    }
     // macOS: ~/.openless/credentials.json (与 Swift 同源)
     // Windows: %APPDATA%\OpenLess\credentials.json (Windows 没有标准 HOME 环境变量)
 
@@ -1507,6 +1517,12 @@ fn get_keyring_password(account: &str) -> Result<Option<String>> {
 }
 
 fn get_keyring_password_native(account: &str) -> Result<Option<String>> {
+    #[cfg(feature = "qa-harness")]
+    if openless_core::qa_harness::is_enabled() {
+        let dir = super::data_dir()?;
+        return openless_core::qa_harness::QaFileVault::read(&dir, "credentials", account)
+            .map_err(anyhow::Error::msg);
+    }
     log::info!(
         "[vault-access] macOS native read kind={}",
         if account == KEYRING_SINGLE_CREDENTIALS_ACCOUNT {
@@ -1536,6 +1552,13 @@ fn get_keyring_password_native(account: &str) -> Result<Option<String>> {
 }
 
 fn delete_keyring_password(account: &str) {
+    #[cfg(feature = "qa-harness")]
+    if openless_core::qa_harness::is_enabled() {
+        if let Ok(dir) = super::data_dir() {
+            let _ = openless_core::qa_harness::QaFileVault::remove(&dir, "credentials", account);
+        }
+        return;
+    }
     match keyring_entry_for(account).and_then(|entry| {
         entry
             .delete_credential()
@@ -1583,6 +1606,12 @@ fn set_keyring_password(account: &str, value: &str) -> Result<()> {
 }
 
 fn set_keyring_password_native(account: &str, value: &str) -> Result<()> {
+    #[cfg(feature = "qa-harness")]
+    if openless_core::qa_harness::is_enabled() {
+        let dir = super::data_dir()?;
+        return openless_core::qa_harness::QaFileVault::write(&dir, "credentials", account, value)
+            .map_err(anyhow::Error::msg);
+    }
     if account == KEYRING_SINGLE_CREDENTIALS_ACCOUNT {
         return macos_keychain::write_primary(value);
     }

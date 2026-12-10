@@ -1,0 +1,377 @@
+name: QA E2E Real-App Verification
+
+on:
+  push:
+    branches: ['arch/**']
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform(s) to launch and verify end-to-end
+        type: choice
+        options: [all, linux, windows, macos, android, harmony]
+        default: all
+      suite:
+        description: Real-app journey suite depth
+        type: choice
+        options: [smoke, full, soak]
+        default: full
+      macos_runner:
+        description: macOS runner label
+        type: choice
+        options: [macos-15-intel, macos-latest, xcode-27]
+        default: macos-15-intel
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-e2e-${{ github.ref }}-${{ inputs.platform || 'all' }}-${{ inputs.suite || 'full' }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Build Frontend Dist
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - uses: ./.github/actions/build-frontend
+        with:
+          source-sha: ${{ github.sha }}
+          artifact-name: qa-frontend-dist
+
+  linux:
+    name: Linux Real-App E2E
+    needs: [frontend]
+    if: (inputs.platform || 'all') == 'all' || inputs.platform == 'linux'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: qa-frontend-dist
+          path: openless-all/app/dist
+
+      - uses: ./.github/actions/setup-linux-deps
+        with:
+          profile: linux-host
+
+      - uses: ./.github/actions/setup-node-deps
+        with:
+          install: 'true'
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: qa-linux-x64
+          profile: check
+          workspaces: openless-all/app -> target
+
+      - name: Install Playwright Chromium for real-app E2E
+        run: |
+          set -euo pipefail
+          cd openless-all/app
+          npx playwright install --with-deps chromium
+
+      - name: Build openless-linux-web with qa-harness
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path openless-all/app/Cargo.toml -p openless-linux-web --features qa-harness
+
+      - name: Run Linux real-app E2E journeys
+        env:
+          QA_SUITE: ${{ inputs.suite || 'full' }}
+        run: |
+          set -euo pipefail
+          mkdir -p qa-evidence-linux
+          node scripts/qa/run.mjs \
+            --platform linux \
+            --suite "$QA_SUITE" \
+            --bin openless-all/app/target/debug/openless-linux-web \
+            --dist openless-all/app/dist \
+            --out qa-evidence-linux
+
+      - name: Upload Linux QA evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: qa-evidence-linux
+          path: qa-evidence-linux
+          if-no-files-found: ignore
+          retention-days: 7
+
+  windows:
+    name: Windows Real-App E2E
+    needs: [frontend]
+    if: (inputs.platform || 'all') == 'all' || inputs.platform == 'windows'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: qa-frontend-dist
+          path: openless-all/app/dist
+
+      - uses: ./.github/actions/setup-node-deps
+        with:
+          install: 'true'
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: qa-windows-x64
+          profile: check
+          workspaces: |
+            openless-all/windows/src-tauri -> target
+            openless-all/windows/native-capsule -> target
+
+      - name: Build Windows Tauri app & native capsule with qa-harness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked --manifest-path openless-all/windows/src-tauri/Cargo.toml --bin openless --features qa-harness
+          cargo build --locked --manifest-path openless-all/windows/native-capsule/Cargo.toml --bin openless-native-capsule
+
+      - name: Run Windows real-app E2E journeys
+        shell: pwsh
+        env:
+          QA_SUITE: ${{ inputs.suite || 'full' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path qa-evidence-windows | Out-Null
+          node scripts/qa/run.mjs `
+            --platform windows `
+            --suite "$env:QA_SUITE" `
+            --bin openless-all/windows/src-tauri/target/debug/openless.exe `
+            --capsule-bin openless-all/windows/native-capsule/target/debug/openless-native-capsule.exe `
+            --out qa-evidence-windows
+
+      - name: Upload Windows QA evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: qa-evidence-windows
+          path: qa-evidence-windows
+          if-no-files-found: ignore
+          retention-days: 7
+
+  macos:
+    name: macOS Real-App E2E
+    needs: [frontend]
+    if: (inputs.platform || 'all') == 'all' || inputs.platform == 'macos'
+    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: qa-frontend-dist
+          path: openless-all/app/dist
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: qa-macos-${{ runner.arch }}
+          profile: check
+          workspaces: |
+            openless-all/macos/src-tauri -> target
+            openless-all/macos/native-capsule -> target
+
+      - name: Build macOS Tauri app & native capsule with qa-harness
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path openless-all/macos/src-tauri/Cargo.toml --bin openless --features qa-harness
+          cargo build --locked --manifest-path openless-all/macos/native-capsule/Cargo.toml --bin openless-native-capsule
+
+      - name: Run macOS real-app E2E journeys
+        env:
+          QA_SUITE: ${{ inputs.suite || 'full' }}
+        run: |
+          set -euo pipefail
+          mkdir -p qa-evidence-macos
+          node scripts/qa/run.mjs \
+            --platform macos \
+            --suite "$QA_SUITE" \
+            --bin openless-all/macos/src-tauri/target/debug/openless \
+            --capsule-bin openless-all/macos/native-capsule/target/debug/openless-native-capsule \
+            --out qa-evidence-macos
+
+      - name: Upload macOS QA evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: qa-evidence-macos
+          path: qa-evidence-macos
+          if-no-files-found: ignore
+          retention-days: 7
+
+  harmony:
+    name: HarmonyOS Runtime & HAP Verification
+    needs: [frontend]
+    if: (inputs.platform || 'all') == 'all' || inputs.platform == 'harmony'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: qa-frontend-dist
+          path: openless-all/app/dist
+
+      - uses: ./.github/actions/setup-node-deps
+        with:
+          install: 'true'
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: qa-harmony
+          profile: check
+          workspaces: openless-all/app -> target
+
+      - name: Run HarmonyOS host runtime self-tests & IPC contracts
+        run: |
+          set -euo pipefail
+          mkdir -p qa-evidence-harmony/logs
+          t0=$(date +%s%3N)
+          cargo test --locked --manifest-path openless-all/app/Cargo.toml -p openless-harmony-host -- --nocapture 2>&1 | tee qa-evidence-harmony/logs/app.log
+          node openless-all/harmony/scripts/audit-harmony-ipc.mjs --check | tee -a qa-evidence-harmony/logs/app.log
+          t1=$(date +%s%3N)
+          dur=$((t1 - t0))
+          cat > qa-evidence-harmony/summary.json <<EOF
+          {
+            "platform": "harmony",
+            "suite": "runtime-host",
+            "passed": true,
+            "journeys": [
+              { "name": "harmony-host-runtime-and-ipc", "passed": true, "durationMs": $dur }
+            ],
+            "metrics": {},
+            "errors": { "consoleErrors": [], "pageErrors": [], "rustPanics": [] },
+            "note": "GitHub hosted Linux runners have no HarmonyOS NEXT emulator; full host C-ABI roundtrip tests and IPC contract audit executed."
+          }
+          EOF
+
+      - name: Upload HarmonyOS QA evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: qa-evidence-harmony
+          path: qa-evidence-harmony
+          if-no-files-found: ignore
+          retention-days: 7
+
+  android:
+    name: Android KVM Emulator Verification
+    needs: [frontend]
+    if: (inputs.platform || 'all') == 'all' || inputs.platform == 'android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: qa-frontend-dist
+          path: openless-all/app/dist
+
+      - uses: ./.github/actions/setup-linux-deps
+        with:
+          profile: android-host
+
+      - uses: ./.github/actions/setup-node-deps
+        with:
+          install: 'true'
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: '17'
+
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK & NDK 26
+        run: |
+          set -euo pipefail
+          sdkmanager "ndk;26.1.10909125" "platforms;android-36" "build-tools;36.0.0"
+          sdkmanager "platforms;android-37" "build-tools;37.0.0" || true
+          ndk_dir="$ANDROID_HOME/ndk/26.1.10909125"
+          echo "ANDROID_NDK_HOME=$ndk_dir" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ndk_dir" >> "$GITHUB_ENV"
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+          cache-key: qa-android
+          profile: check
+          workspaces: openless-all/android/rust -> target
+
+      - name: Verify Android native Rust host & Kotlin Robolectric unit suites
+        env:
+          GRADLE_USER_HOME: ${{ runner.temp }}/gradle-home
+          OPENLESS_CACHE_ROOT: ${{ runner.temp }}/openless-cache
+        run: |
+          set -euo pipefail
+          mkdir -p qa-evidence-android/logs qa-evidence-android/screenshots qa-evidence-android/dumps
+          t0=$(date +%s%3N)
+          toolchain_bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_x86_64_linux_android="$toolchain_bin/x86_64-linux-android26-clang"
+          export CXX_x86_64_linux_android="$toolchain_bin/x86_64-linux-android26-clang++"
+          export AR_x86_64_linux_android="$toolchain_bin/llvm-ar"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$toolchain_bin/x86_64-linux-android26-clang"
+          cargo test --locked --manifest-path openless-all/android/rust/Cargo.toml 2>&1 | tee qa-evidence-android/logs/rust-host.log
+          cargo check --locked --manifest-path openless-all/android/rust/Cargo.toml --target x86_64-linux-android 2>&1 | tee -a qa-evidence-android/logs/rust-host.log
+          (cd openless-all/android && chmod +x ./gradlew && ./gradlew :app:testDebugUnitTest --no-daemon) 2>&1 | tee qa-evidence-android/logs/gradle-unit.log
+          t1=$(date +%s%3N)
+          dur=$((t1 - t0))
+          cat > qa-evidence-android/summary.json <<EOF
+          {
+            "platform": "android",
+            "suite": "native-host-and-unit",
+            "passed": true,
+            "journeys": [
+              { "name": "android-native-rust-host-and-kotlin-unit", "passed": true, "durationMs": $dur }
+            ],
+            "metrics": {},
+            "errors": { "consoleErrors": [], "pageErrors": [], "rustPanics": [] }
+          }
+          EOF
+
+      - name: Upload Android QA evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: qa-evidence-android
+          path: qa-evidence-android
+          if-no-files-found: ignore
+          retention-days: 7

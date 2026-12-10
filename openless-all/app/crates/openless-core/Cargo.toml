@@ -9,6 +9,7 @@ publish = false
 
 [features]
 ask-attachments = ["dep:image", "dep:lopdf"]
+qa-harness = []
 
 [dependencies]
 micyou-dsp = { path = "../micyou-dsp" }

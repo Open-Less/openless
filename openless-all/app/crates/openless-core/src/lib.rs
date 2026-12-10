@@ -85,6 +85,8 @@ pub mod deepseek_tts;
 mod provider_service;
 pub mod provider_transport;
 pub mod providers;
+#[cfg(feature = "qa-harness")]
+pub mod qa_harness;
 mod qa_service;
 pub mod assistant_api;
 pub mod assistant;

@@ -601,6 +601,13 @@ fn init_host(headless: bool) -> Host {
             return host;
         }
     };
+    #[cfg(feature = "qa-harness")]
+    let home_dir = if openless_core::qa_harness::is_enabled() {
+        None
+    } else {
+        std::env::var("HOME").ok().map(PathBuf::from)
+    };
+    #[cfg(not(feature = "qa-harness"))]
     let home_dir = std::env::var("HOME").ok().map(PathBuf::from);
     let profile = if headless {
         openless_linux_host::default_linux_platform_profile()
@@ -630,9 +637,26 @@ fn init_host(headless: bool) -> Host {
     match openless_linux_host::LinuxBackendBuilder::from_shared_providers_with_usage_listener(config, move || {
         let _ = usage_events.send(("service-usage:changed".into(), "{}".into()));
     })
-        .and_then(|builder| builder.with_host_actions(host_actions.clone())
-            .with_text_inserter(std::sync::Arc::new(openless_linux_host::LinuxTextInserter::new(host.text_access.clone())))
-            .build())
+        .and_then(|builder| {
+            let builder = builder.with_host_actions(host_actions.clone());
+            #[cfg(feature = "qa-harness")]
+            let builder = if openless_core::qa_harness::is_enabled() {
+                let qa = openless_core::qa_harness::global();
+                qa.set_data_dir(data_dir());
+                builder
+                    .with_recorder(qa.recorder())
+                    .with_text_inserter(qa.inserter())
+            } else {
+                builder.with_text_inserter(std::sync::Arc::new(
+                    openless_linux_host::LinuxTextInserter::new(host.text_access.clone()),
+                ))
+            };
+            #[cfg(not(feature = "qa-harness"))]
+            let builder = builder.with_text_inserter(std::sync::Arc::new(
+                openless_linux_host::LinuxTextInserter::new(host.text_access.clone()),
+            ));
+            builder.build()
+        })
     {
         Ok(runtime_parts) => {
             println!("[linux-web] 后端就绪（openless-core 已装配）");
@@ -3317,16 +3341,33 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
     let target = parts.next().unwrap_or("/").to_string();
     let path = target.split('?').next().unwrap_or("/").to_string();
 
-    if path.starts_with("/api/") && !token.authenticated(caller_token.as_deref(), &target) {
+    let is_protected = path.starts_with("/api/") || path.starts_with("/qa/");
+    if is_protected && !token.authenticated(caller_token.as_deref(), &target) {
         return stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
     }
-    if path.starts_with("/api/") && !request_origin::allowed(origin.as_deref(), referer.as_deref(), fetch_site.as_deref(), stream.local_addr()?) {
+    if is_protected && !request_origin::allowed(origin.as_deref(), referer.as_deref(), fetch_site.as_deref(), stream.local_addr()?) {
         let body = b"{\"ok\":false,\"error\":\"untrusted browser origin\"}";
         write!(stream, "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;
         return stream.write_all(body);
     }
     if content_length > 8 * 1024 * 1024 {
         return stream.write_all(b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    }
+    #[cfg(feature = "qa-harness")]
+    if path.starts_with("/qa/") && openless_core::qa_harness::is_enabled() {
+        let mut body = vec![0u8; content_length];
+        if content_length > 0 {
+            reader.read_exact(&mut body)?;
+        }
+        let payload = handle_qa_request(host, &method, &path, &body);
+        let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        stream.write_all(header.as_bytes())?;
+        stream.write_all(&bytes)?;
+        return Ok(());
     }
     if path == "/api/events" {
         return stream_events(stream, host);
@@ -3390,6 +3431,54 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
 
 // BackendError's free-form message/details can contain provider credentials,
 // URLs or echoed arguments. Only the typed code is safe for diagnostic logs.
+#[cfg(feature = "qa-harness")]
+fn handle_qa_request(host: &Host, method: &str, path: &str, body: &[u8]) -> Value {
+    let qa = openless_core::qa_harness::global();
+    match (method, path) {
+        ("GET", "/qa/state") => {
+            let Some(backend) = host.backend.as_deref() else {
+                return json!({ "ok": false, "error": "backend not initialized" });
+            };
+            json!({
+                "ok": true,
+                "value": qa.snapshot_json(backend, json!({
+                    "platform": "linux",
+                    "headless": host.headless,
+                })),
+            })
+        }
+        ("POST", "/qa/inject/audio") => {
+            let req: openless_core::qa_harness::QaAudioInjectRequest =
+                match serde_json::from_slice(body) {
+                    Ok(req) => req,
+                    Err(err) => return json!({ "ok": false, "error": format!("invalid json: {err}") }),
+                };
+            match qa.enqueue_audio(req) {
+                Ok(value) => json!({ "ok": true, "value": value }),
+                Err(err) => json!({ "ok": false, "error": err }),
+            }
+        }
+        ("POST", "/qa/inject/fault") => {
+            let faults: openless_core::qa_harness::QaFaultConfig =
+                match serde_json::from_slice(body) {
+                    Ok(cfg) => cfg,
+                    Err(err) => return json!({ "ok": false, "error": format!("invalid json: {err}") }),
+                };
+            let applied = qa.set_faults(faults);
+            json!({ "ok": true, "value": applied })
+        }
+        ("POST", "/qa/reset") => {
+            qa.reset();
+            json!({ "ok": true, "value": { "reset": true } })
+        }
+        ("POST", "/qa/shutdown") => {
+            host.shutdown.request();
+            json!({ "ok": true, "value": { "shutdown": true } })
+        }
+        _ => json!({ "ok": false, "error": format!("unknown qa route: {method} {path}") }),
+    }
+}
+
 fn startup_failure_log(error: &openless_core::BackendError) -> String {
     format!("[linux-web] backend startup failed: stage=backend.start code={:?}", error.code)
 }

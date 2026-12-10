@@ -340,10 +340,14 @@ impl Transport {
         expected_github_client_id: &str,
         proxy_policy: ProxyPolicy,
     ) -> Result<Self> {
-        let origin = parse_origin(origin, false)?;
+        #[cfg(feature = "qa-harness")]
+        let allow_qa_loopback = crate::qa_harness::is_enabled();
+        #[cfg(not(feature = "qa-harness"))]
+        let allow_qa_loopback = false;
+        let origin = parse_origin(origin, allow_qa_loopback)?;
         let proxy_policy = ProxyPolicy::for_origin(origin.as_str(), proxy_policy.use_system_proxy);
         let client = client_builder(proxy_policy)
-            .https_only(true)
+            .https_only(!allow_qa_loopback)
             .build()
             .map_err(|err| {
                 log::warn!(
@@ -792,7 +796,11 @@ fn parse_origin(input: &str, test_loopback: bool) -> Result<Url> {
     }
     let url = Url::parse(input).map_err(|_| Error::InvalidEndpoint)?;
     let https = url.scheme() == "https";
-    let loopback = cfg!(test)
+    #[cfg(feature = "qa-harness")]
+    let qa_loopback = crate::qa_harness::is_enabled();
+    #[cfg(not(feature = "qa-harness"))]
+    let qa_loopback = false;
+    let loopback = (cfg!(test) || qa_loopback)
         && test_loopback
         && url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1");

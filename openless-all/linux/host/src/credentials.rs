@@ -83,6 +83,10 @@ impl LinuxCredentialStore {
             ));
         }
         let metadata_path = data_dir.join("credential-metadata.json");
+        #[cfg(feature = "qa-harness")]
+        if openless_core::qa_harness::is_enabled() {
+            openless_core::qa_harness::global().set_data_dir(data_dir.to_path_buf());
+        }
         let state = read_metadata(&metadata_path)?;
         Ok(Self {
             siwc: crate::siwc::service(data_dir.to_path_buf()),
@@ -1272,6 +1276,11 @@ fn keyring_entry(key: &CredentialKey) -> Result<keyring::Entry, BackendError> {
 
 #[cfg(target_os = "linux")]
 fn read_legacy_secret(account: &str) -> Result<Option<SecretValue>, BackendError> {
+    #[cfg(feature = "qa-harness")]
+    if openless_core::qa_harness::is_enabled() {
+        let _ = account;
+        return Ok(None);
+    }
     let account = account.to_owned();
     run_with_vault_timeout("legacy-read", move || crate::passive_secret::read(
         openless_core::credentials_legacy::LEGACY_CREDENTIAL_SERVICE, &account))
@@ -1295,6 +1304,13 @@ fn read_secret(key: &CredentialKey) -> Result<Option<SecretValue>, BackendError>
     let account = serde_json::to_string(key).map_err(|_| {
         BackendError::new(BackendErrorCode::Internal, "failed to encode credential key")
     })?;
+    #[cfg(feature = "qa-harness")]
+    if openless_core::qa_harness::is_enabled() {
+        let dir = openless_core::qa_harness::global().data_dir();
+        return openless_core::qa_harness::QaFileVault::read(&dir, "credentials", &account)
+            .map(|opt| opt.map(SecretValue::new))
+            .map_err(|msg| BackendError::new(BackendErrorCode::Persistence, msg));
+    }
     if let Some(cached) = secret_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1319,6 +1335,17 @@ fn write_secret(key: &CredentialKey, value: &SecretValue) -> Result<(), BackendE
     let account = serde_json::to_string(key).map_err(|_| {
         BackendError::new(BackendErrorCode::Internal, "failed to encode credential key")
     })?;
+    #[cfg(feature = "qa-harness")]
+    if openless_core::qa_harness::is_enabled() {
+        let dir = openless_core::qa_harness::global().data_dir();
+        return openless_core::qa_harness::QaFileVault::write(
+            &dir,
+            "credentials",
+            &account,
+            value.expose_secret(),
+        )
+        .map_err(|msg| BackendError::new(BackendErrorCode::Persistence, msg));
+    }
     let entry = keyring_entry(key)?;
     let secret = value.expose_secret().to_string();
     let result = run_with_vault_timeout("write", move || {
@@ -1343,6 +1370,12 @@ fn remove_secret(key: &CredentialKey) -> Result<(), BackendError> {
     let account = serde_json::to_string(key).map_err(|_| {
         BackendError::new(BackendErrorCode::Internal, "failed to encode credential key")
     })?;
+    #[cfg(feature = "qa-harness")]
+    if openless_core::qa_harness::is_enabled() {
+        let dir = openless_core::qa_harness::global().data_dir();
+        return openless_core::qa_harness::QaFileVault::remove(&dir, "credentials", &account)
+            .map_err(|msg| BackendError::new(BackendErrorCode::Persistence, msg));
+    }
     let entry = keyring_entry(key)?;
     let result = run_with_vault_timeout("remove", move || match entry.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -1390,6 +1423,13 @@ fn sync_secret_entry(
 fn read_sync_secret_value(
     account: &openless_core::credentials::SyncSecretAccount,
 ) -> Result<Option<SecretValue>, BackendError> {
+    #[cfg(feature = "qa-harness")]
+    if openless_core::qa_harness::is_enabled() {
+        let dir = openless_core::qa_harness::global().data_dir();
+        return openless_core::qa_harness::QaFileVault::read(&dir, "sync-secrets", account.as_str())
+            .map(|opt| opt.map(SecretValue::new))
+            .map_err(|msg| BackendError::new(BackendErrorCode::Persistence, msg));
+    }
     let account = account.as_str().to_owned();
     run_with_vault_timeout("sync-read", move || crate::passive_secret::read(KEYRING_SERVICE, &account))
 }
@@ -1399,6 +1439,17 @@ fn write_sync_secret_value(
     account: &openless_core::credentials::SyncSecretAccount,
     value: &SecretValue,
 ) -> Result<(), BackendError> {
+    #[cfg(feature = "qa-harness")]
+    if openless_core::qa_harness::is_enabled() {
+        let dir = openless_core::qa_harness::global().data_dir();
+        return openless_core::qa_harness::QaFileVault::write(
+            &dir,
+            "sync-secrets",
+            account.as_str(),
+            value.expose_secret(),
+        )
+        .map_err(|msg| BackendError::new(BackendErrorCode::Persistence, msg));
+    }
     let entry = sync_secret_entry(account)?;
     let secret = value.expose_secret().to_string();
     run_with_vault_timeout("sync-write", move || {
@@ -1410,6 +1461,12 @@ fn write_sync_secret_value(
 fn remove_sync_secret_value(
     account: &openless_core::credentials::SyncSecretAccount,
 ) -> Result<(), BackendError> {
+    #[cfg(feature = "qa-harness")]
+    if openless_core::qa_harness::is_enabled() {
+        let dir = openless_core::qa_harness::global().data_dir();
+        return openless_core::qa_harness::QaFileVault::remove(&dir, "sync-secrets", account.as_str())
+            .map_err(|msg| BackendError::new(BackendErrorCode::Persistence, msg));
+    }
     let entry = sync_secret_entry(account)?;
     run_with_vault_timeout("sync-remove", move || match entry.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
