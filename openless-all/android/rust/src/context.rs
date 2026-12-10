@@ -70,19 +70,20 @@ pub fn with<R>(
         .vm
         .attach_current_thread()
         .map_err(|_| "attach JNI thread failed")?;
-    let app = registered.application.as_obj();
-    let loader = registered.loader.as_obj();
-    let result = env
-        .with_local_frame(32, |env| {
-            let outcome = f(env, app, loader);
-            if env.exception_check().unwrap_or(true) {
-                let _ = env.exception_clear();
-                return Ok::<_, jni::errors::Error>(Err("Android platform call failed".into()));
-            }
-            Ok(outcome)
-        })
-        .map_err(|_| "JNI local frame unavailable".to_string())?;
-    result
+    let app_raw = registered.application.as_raw();
+    let loader_raw = registered.loader.as_raw();
+    env.with_local_frame(32, |env| {
+        // SAFETY: `registered` keeps both GlobalRefs alive for the entire frame.
+        let app = unsafe { JObject::from_raw(app_raw) };
+        let loader = unsafe { JObject::from_raw(loader_raw) };
+        let outcome = f(env, &app, &loader);
+        if env.exception_check().unwrap_or(true) {
+            let _ = env.exception_clear();
+            return Ok::<_, jni::errors::Error>(Err("Android platform call failed".into()));
+        }
+        Ok(outcome)
+    })
+    .map_err(|_| "JNI local frame unavailable".to_string())?
 }
 
 pub fn class<'a>(

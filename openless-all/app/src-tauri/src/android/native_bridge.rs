@@ -1270,8 +1270,12 @@ mod jni_exports {
     ) -> Result<R, String> {
         let mut env =
             JniEnv::from_raw(env_ptr).map_err(|error| format!("attach JNI env: {error}"))?;
-        env.with_local_frame(16, |env| Ok::<_, jni::errors::Error>(f(env, &context)))
-            .map_err(|error| format!("JNI local frame: {error}"))?
+        let raw = context.as_raw();
+        env.with_local_frame(16, |env| {
+            let borrowed = JObject::from_raw(raw);
+            Ok::<_, jni::errors::Error>(f(env, &borrowed))
+        })
+        .map_err(|error| format!("JNI local frame: {error}"))?
     }
 
     #[no_mangle]

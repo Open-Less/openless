@@ -65,11 +65,15 @@ pub mod android {
             .vm
             .attach_current_thread()
             .map_err(|error| format!("attach Android thread: {error}"))?;
-        let context = active.global.as_obj();
+        let raw_context = active.global.as_raw();
         // Bound local references created on long-lived attached Rust worker threads
         // so repeated calls never overflow ART's 512-entry local ref table.
-        env.with_local_frame(32, |env| Ok::<_, jni::errors::Error>(f(env, context)))
-            .map_err(|error| format!("JNI local frame: {error}"))?
+        env.with_local_frame(32, |env| {
+            // SAFETY: `active` keeps the GlobalRef alive for the entire frame.
+            let context = unsafe { JObject::from_raw(raw_context) };
+            Ok::<_, jni::errors::Error>(f(env, &context))
+        })
+        .map_err(|error| format!("JNI local frame: {error}"))?
     }
 
     pub fn has_active_activity() -> bool {
@@ -177,9 +181,11 @@ pub mod android {
         }
         // SAFETY: Tao keeps this activity reference alive for the Android
         // runtime; it is only borrowed for the duration of `f`.
-        let context = unsafe { JObject::from_raw(raw_context) };
-        env.with_local_frame(32, |env| Ok::<_, jni::errors::Error>(f(env, &context)))
-            .map_err(|error| format!("JNI local frame: {error}"))?
+        env.with_local_frame(32, |env| {
+            let context = unsafe { JObject::from_raw(raw_context) };
+            Ok::<_, jni::errors::Error>(f(env, &context))
+        })
+        .map_err(|error| format!("JNI local frame: {error}"))?
     }
 
     pub(crate) fn app_files_dir() -> Result<String, String> {
