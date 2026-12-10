@@ -84,7 +84,7 @@ fun OpenLessSemanticAction(
             .semantics {
                 role = Role.Button
                 selected = state.selected
-                state.contentDescription?.let { contentDescription = listOf(it) }
+                state.contentDescription?.let { contentDescription = it }
                 if (state.heading) heading()
             }
             .padding(horizontal = tokens.spacing.card, vertical = 10.dp)
