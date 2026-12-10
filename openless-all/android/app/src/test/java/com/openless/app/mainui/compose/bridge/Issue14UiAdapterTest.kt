@@ -1,0 +1,127 @@
+package com.openless.app.mainui.compose.bridge
+
+import android.app.Application
+import android.content.Context
+import com.openless.app.mainui.core.NativeCommandQueue
+import com.openless.app.mainui.core.NativeUiGateway
+import java.util.ArrayDeque
+import java.util.concurrent.Executor
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.robolectric.RuntimeEnvironment
+
+class Issue14UiAdapterTest {
+    private class Steps : Executor {
+        private val tasks = ArrayDeque<Runnable>()
+        override fun execute(command: Runnable) { tasks.addLast(command) }
+        fun next() { tasks.removeFirst().run() }
+        fun drain() { while (tasks.isNotEmpty()) next() }
+        fun isEmpty() = tasks.isEmpty()
+    }
+
+    private class FixtureGateway(
+        private val worker: Steps,
+        private val ui: Steps,
+        private val failInitialization: Boolean = false,
+    ) : NativeUiGateway {
+        private val queue = NativeCommandQueue(worker, ui) { command, _ ->
+            if (failInitialization && command == "initialize") throw LinkageError("fixture binding")
+            JSONObject().put("value", when (command) {
+                "initialize" -> JSONObject()
+                "get_native_capabilities" -> JSONObject()
+                    .put("contractVersion", "2.0.0")
+                    .put("supportedCommands", JSONArray().put("list_vocab").put("set_vocab_enabled"))
+                    .put("platform", JSONObject())
+                    .put("portStatus", JSONObject().put("readyForDistribution", false))
+                "list_vocab" -> JSONArray().put(JSONObject()
+                    .put("id", "v1").put("phrase", "hello").put("note", "").put("enabled", true))
+                "set_vocab_enabled" -> JSONObject.NULL
+                else -> error("unexpected command: $command")
+            }).toString()
+        }
+
+        override fun openScope(): NativeCommandQueue.Scope = queue.openScope()
+
+        override fun initialize(
+            context: Context,
+            scope: NativeCommandQueue.Scope,
+            onResult: (Result<JSONObject>) -> Unit,
+        ): NativeCommandQueue.Call = queue.submitDecoded(scope, "initialize", "{}", {
+            JSONObject(it).get("value") as JSONObject
+        }, onResult)
+
+        override fun <T> invoke(
+            scope: NativeCommandQueue.Scope,
+            command: String,
+            args: JSONObject,
+            decode: (Any) -> T,
+            onResult: (Result<T>) -> Unit,
+        ): NativeCommandQueue.Call = queue.submitDecoded(scope, command, args.toString(), {
+            decode(JSONObject(it).get("value"))
+        }, onResult)
+    }
+
+    private fun app(): Application = RuntimeEnvironment.getApplication()
+
+    private fun settle(worker: Steps, ui: Steps) {
+        repeat(8) {
+            worker.drain(); ui.drain()
+            if (worker.isEmpty() && ui.isEmpty()) return
+        }
+    }
+
+    private fun noEvents() = Issue14EventSource { Issue14EventSubscription { } }
+
+    @Test fun staleReplyFromStoppedGenerationCannotOverwriteNewGeneration() {
+        val worker = Steps(); val ui = Steps()
+        val adapter = Issue14LifecycleAdapter(
+            app(), GatewayIssue14NativePort(FixtureGateway(worker, ui)), noEvents())
+        adapter.onStart()
+        worker.next() // old initialize dispatches and queues its UI delivery
+        adapter.onStop()
+        adapter.onStart()
+        settle(worker, ui)
+        assertEquals(ConnectionState.READY, adapter.state.connection)
+        assertEquals(listOf("v1"), adapter.state.vocabulary.map { it.id })
+        assertEquals(LifecycleState.STARTED, adapter.state.lifecycle)
+    }
+
+    @Test fun dispatchedMutationStoppedBeforeCallbackRemainsUncertain() {
+        val worker = Steps(); val ui = Steps()
+        val adapter = Issue14LifecycleAdapter(
+            app(), GatewayIssue14NativePort(FixtureGateway(worker, ui)), noEvents())
+        adapter.onStart(); settle(worker, ui)
+        adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", false))
+        worker.next() // native mutation has happened; delivery is still queued
+        adapter.onStop()
+        assertTrue(adapter.state.uncertainMutation)
+        assertEquals(Issue14UiError.MutationUncertain, adapter.state.error)
+    }
+
+    @Test fun linkageErrorMapsToStableUnavailableErrorWithoutRetry() {
+        val worker = Steps(); val ui = Steps()
+        val adapter = Issue14LifecycleAdapter(
+            app(), GatewayIssue14NativePort(FixtureGateway(worker, ui, failInitialization = true)), noEvents())
+        adapter.onStart(); settle(worker, ui)
+        assertEquals(ConnectionState.FAILED, adapter.state.connection)
+        assertEquals(Issue14UiError.NativeUnavailable, adapter.state.error)
+    }
+
+    @Test fun restorationIsTypedAndDoesNotCreateAnEffectStateMirror() {
+        val worker = Steps(); val ui = Steps()
+        val effects = mutableListOf<Issue14UiEffect>()
+        val adapter = Issue14LifecycleAdapter(
+            app(), GatewayIssue14NativePort(FixtureGateway(worker, ui)), noEvents(),
+            effectSink = Issue14EffectSink { effects += it })
+        adapter.dispatch(Issue14UiIntent.Restore(Issue14Restoration(
+            route = "settings", section = "general", scrollPositions = mapOf("settings" to -4),
+            backStack = listOf("overview:my-styles"), uncertainMutation = true)))
+        assertEquals("settings", adapter.state.route)
+        assertEquals(0, adapter.state.scrollPositions["settings"])
+        assertTrue(adapter.state.uncertainMutation)
+        assertTrue(effects.isEmpty())
+    }
+}
