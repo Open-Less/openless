@@ -1384,7 +1384,7 @@ fn prune_local_bundle_backups(directory: &std::path::Path, keep: usize) {
     if backups.len() <= keep {
         return;
     }
-    backups.sort_by(|left, right| right.0.cmp(&left.0));
+    backups.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     for (_, stale) in backups.into_iter().skip(keep) {
         let _ = std::fs::remove_file(stale);
     }

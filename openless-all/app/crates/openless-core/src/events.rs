@@ -461,16 +461,16 @@ pub struct EventReplay {
 const EVENT_REPLAY_CAPACITY: usize = 2048;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum CoalescingKey {
-    DictationLevel(Option<SessionId>),
-    QaLevel(String),
-    SelectionVoiceLevel(String),
+enum LevelCoalescingKey {
+    Dictation(Option<SessionId>),
+    Qa(String),
+    SelectionVoice(String),
 }
 
 #[derive(Debug, Clone)]
 struct BacklogEntry {
     event: BackendEvent,
-    coalescing_key: Option<CoalescingKey>,
+    coalescing_key: Option<LevelCoalescingKey>,
 }
 
 #[derive(Debug)]
@@ -479,11 +479,11 @@ struct EventBacklog {
     evicted_through: u64,
 }
 
-fn default_coalescing_key(kind: &BackendEventKind) -> Option<CoalescingKey> {
+fn default_coalescing_key(kind: &BackendEventKind) -> Option<LevelCoalescingKey> {
     match kind {
-        BackendEventKind::QaLevel(level) => Some(CoalescingKey::QaLevel(level.session_id.clone())),
+        BackendEventKind::QaLevel(level) => Some(LevelCoalescingKey::Qa(level.session_id.clone())),
         BackendEventKind::SelectionVoiceLevel(level) => {
-            Some(CoalescingKey::SelectionVoiceLevel(level.session_id.clone()))
+            Some(LevelCoalescingKey::SelectionVoice(level.session_id.clone()))
         }
         _ => None,
     }
@@ -528,7 +528,7 @@ impl EventBus {
         self.publish_with_coalescing(
             session_id,
             kind,
-            Some(CoalescingKey::DictationLevel(session_id)),
+            Some(LevelCoalescingKey::Dictation(session_id)),
         );
     }
 
@@ -536,7 +536,7 @@ impl EventBus {
         &self,
         session_id: Option<SessionId>,
         mut kind: BackendEventKind,
-        coalescing_key: Option<CoalescingKey>,
+        coalescing_key: Option<LevelCoalescingKey>,
     ) {
         let mut backlog = self.backlog.lock();
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;

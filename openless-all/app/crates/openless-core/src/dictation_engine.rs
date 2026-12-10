@@ -262,11 +262,12 @@ impl DictationEngine for PipelineDictationEngine {
                 let mut pending = pending_captures
                     .lock()
                     .expect("pending capture lock poisoned");
-                if pending.contains_key(&generation) {
-                    Some(capture)
-                } else {
-                    pending.insert(generation, capture);
+                if let std::collections::hash_map::Entry::Vacant(entry) = pending.entry(generation)
+                {
+                    entry.insert(capture);
                     None
+                } else {
+                    Some(capture)
                 }
             };
             if let Some(duplicate) = duplicate_capture {

@@ -78,11 +78,13 @@ fn event_bus_coalesces_level_flood_without_evicting_durable_events() {
 
     // Simulate >2x replay backlog capacity of high-frequency audio level ticks.
     for tick in 0..5_000u64 {
-        let mut snapshot = DictationStateSnapshot::default();
-        snapshot.session_id = Some(session);
-        snapshot.recording_ready = true;
-        snapshot.elapsed_ms = tick * 20;
-        snapshot.level = ((tick % 100) as f32) / 100.0;
+        let snapshot = DictationStateSnapshot {
+            session_id: Some(session),
+            recording_ready: true,
+            elapsed_ms: tick * 20,
+            level: ((tick % 100) as f32) / 100.0,
+            ..Default::default()
+        };
         bus.publish_coalesced_dictation_level(
             Some(session),
             BackendEventKind::DictationStateChanged(snapshot),
