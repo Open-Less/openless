@@ -52,6 +52,16 @@ class HostModeTest {
         assertEquals(current, ledger.current)
     }
 
+    @Test fun startFailureDoesNotReplaceLastTrustedRestoration() {
+        val trusted = Issue14Restoration(
+            "settings", "translation", mapOf("settings" to 18),
+            listOf("overview:my-styles"), true,
+        )
+        val ledger = ComposeHostRestorationLedger(trusted)
+        assertEquals(trusted, ledger.forStart())
+        assertEquals(trusted, ledger.current)
+    }
+
     @Test fun restorationMappingAcceptsActivityUppercaseBackStack() {
         val mapped = ComposeActivityRestoration.from(Issue14Restoration(
             "SETTINGS", "MY_STYLES", mapOf("SETTINGS:MY_STYLES" to 7, "invalid" to 9),

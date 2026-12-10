@@ -55,6 +55,7 @@ class ComposeMainHost(
             adapter.onStart()
             adapter.dispatch(Issue14UiIntent.Restore(restorationLedger.forStart()))
         } catch (error: Throwable) {
+            started = false
             stateHolder.value = stateHolder.value.copy(hostError = diagnostic(error))
         }
     }
