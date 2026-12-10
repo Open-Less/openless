@@ -157,14 +157,22 @@ class ComposeMainHost(
 
     override fun close() {
         if (closed) return
-        if (started) {
-            adapter.close()
-            started = false
-            restorationLedger.capture(snapshot())
+        val wasStarted = started
+        started = false
+        var closeFailure: Throwable? = null
+        runCatching { adapter.close() }.onFailure { closeFailure = it }
+        val outcome = closeOutcome(wasStarted, closeFailure == null)
+        closed = outcome.closed
+        val snapshotFailure = if (outcome.captureSnapshot) {
+            runCatching { restorationLedger.capture(snapshot()) }.exceptionOrNull()
         } else {
-            adapter.close()
+            null
         }
-        closed = true
+        (closeFailure ?: snapshotFailure)?.let {
+            stateHolder.value = stateHolder.value.copy(
+                hostError = "Compose host cleanup failed: ${it.message ?: it::class.java.simpleName}",
+            )
+        }
     }
 
     private fun diagnostic(error: Throwable, cleanupFailure: Throwable? = null): String = buildString {
@@ -187,6 +195,15 @@ class ComposeMainHost(
 internal fun canRetryAfterStartFailure(stopFailure: Throwable?): Boolean = stopFailure == null
 
 internal fun shouldFailClosedAfterStopFailure(stopFailure: Throwable?): Boolean = stopFailure != null
+
+internal data class ComposeHostCloseOutcome(
+    val started: Boolean,
+    val closed: Boolean,
+    val captureSnapshot: Boolean,
+)
+
+internal fun closeOutcome(wasStarted: Boolean, closeSucceeded: Boolean): ComposeHostCloseOutcome =
+    ComposeHostCloseOutcome(started = false, closed = true, captureSnapshot = wasStarted && closeSucceeded)
 
 internal fun ComposeHostState.afterSuccessfulStart(): ComposeHostState = copy(hostError = null)
 

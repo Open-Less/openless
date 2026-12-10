@@ -39,6 +39,17 @@ class HostModeTest {
         assertEquals(true, shouldFailClosedAfterStopFailure(IllegalStateException("cleanup")))
     }
 
+    @Test fun closeFailureIsTerminalAndDoesNotCapturePartialSnapshot() {
+        assertEquals(
+            ComposeHostCloseOutcome(started = false, closed = true, captureSnapshot = false),
+            closeOutcome(wasStarted = true, closeSucceeded = false),
+        )
+        assertEquals(
+            ComposeHostCloseOutcome(started = false, closed = true, captureSnapshot = true),
+            closeOutcome(wasStarted = true, closeSucceeded = true),
+        )
+    }
+
     @Test fun releaseGateRejectsComposeCandidate() {
         val intent = Intent().putExtra(HostModeResolver.EXTRA_COMPOSE_CANDIDATE, true)
         assertEquals(HostMode.VIEWS, HostModeResolver.resolve(intent, debuggable = false))
