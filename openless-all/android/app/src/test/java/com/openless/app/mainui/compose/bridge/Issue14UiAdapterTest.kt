@@ -98,6 +98,17 @@ class Issue14UiAdapterTest {
         assertEquals(listOf("initialize"), gateway.commands)
     }
 
+    @Test fun refreshBeforeReadyDoesNotSubmitVocabularyCommand() {
+        val worker = Steps(); val ui = Steps()
+        val gateway = FixtureGateway(worker, ui)
+        val adapter = Issue14LifecycleAdapter(
+            app(), GatewayIssue14NativePort(gateway), noEvents())
+        adapter.onStart()
+        adapter.dispatch(Issue14UiIntent.RefreshVocabulary)
+        worker.drain()
+        assertEquals(listOf("initialize"), gateway.commands)
+    }
+
     @Test fun staleReplyFromStoppedGenerationCannotOverwriteNewGeneration() {
         val worker = Steps(); val ui = Steps()
         val adapter = Issue14LifecycleAdapter(

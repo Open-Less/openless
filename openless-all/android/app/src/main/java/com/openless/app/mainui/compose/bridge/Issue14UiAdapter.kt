@@ -54,7 +54,9 @@ class Issue14UiAdapter(
         if (disposed) return
         when (intent) {
             Issue14UiIntent.RetryStartup -> restart()
-            Issue14UiIntent.RefreshVocabulary -> if (active) loadVocabulary(generation)
+            Issue14UiIntent.RefreshVocabulary -> if (
+                active && state.connection == ConnectionState.READY && state.mutation == MutationState.IDLE
+            ) loadVocabulary(generation)
             is Issue14UiIntent.SetVocabularyEnabled -> setVocabularyEnabled(intent)
             is Issue14UiIntent.Navigate -> {
                 val nextStack = if (state.route == intent.route && state.section == intent.section) {
