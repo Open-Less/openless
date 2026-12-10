@@ -460,11 +460,11 @@ pub struct EventReplay {
 
 const EVENT_REPLAY_CAPACITY: usize = 2048;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum CoalescingKey {
     DictationLevel(Option<SessionId>),
-    QaLevel(SessionId),
-    SelectionVoiceLevel(SessionId),
+    QaLevel(String),
+    SelectionVoiceLevel(String),
 }
 
 #[derive(Debug, Clone)]
@@ -481,9 +481,9 @@ struct EventBacklog {
 
 fn default_coalescing_key(kind: &BackendEventKind) -> Option<CoalescingKey> {
     match kind {
-        BackendEventKind::QaLevel(level) => Some(CoalescingKey::QaLevel(level.session_id)),
+        BackendEventKind::QaLevel(level) => Some(CoalescingKey::QaLevel(level.session_id.clone())),
         BackendEventKind::SelectionVoiceLevel(level) => {
-            Some(CoalescingKey::SelectionVoiceLevel(level.session_id))
+            Some(CoalescingKey::SelectionVoiceLevel(level.session_id.clone()))
         }
         _ => None,
     }
@@ -587,11 +587,11 @@ impl EventBus {
                 }
             }
         }
-        if let Some(key) = coalescing_key {
+        if let Some(ref key) = coalescing_key {
             if let Some(pos) = backlog
                 .events
                 .iter()
-                .rposition(|entry| entry.coalescing_key == Some(key))
+                .rposition(|entry| entry.coalescing_key.as_ref() == Some(key))
             {
                 backlog.events.remove(pos);
             }

@@ -10060,42 +10060,51 @@ impl OpenLessBackend {
         // concurrent Stage A ASR completions can never overtake an earlier
         // segment during polishing, text insertion, or history persistence.
         let (delivery_waiter, _delivery_release_guard) = if capture_released {
-            let mut hotkey = self
-                .hotkey
-                .lock()
-                .expect("hotkey interpreter lock poisoned");
-            let mut state = self.state.write().expect("backend state lock poisoned");
-            if let Err(error) = ensure_active_session(&state, session_id) {
-                drop(state);
-                drop(hotkey);
-                let _ = self.hide_dictation_feedback(session_id);
-                self.cleanup_voice_activation_after_dictation(session_id).await;
-                return Err(error);
+            let claimed = {
+                let mut hotkey = self
+                    .hotkey
+                    .lock()
+                    .expect("hotkey interpreter lock poisoned");
+                let mut state = self.state.write().expect("backend state lock poisoned");
+                match ensure_active_session(&state, session_id) {
+                    Ok(()) => {
+                        let ticket = self.dictation_delivery_queue.claim();
+                        let snapshot = std::mem::take(&mut state.dictation);
+                        state.processing_dictations.insert(
+                            session_id,
+                            SubmittedDictation {
+                                snapshot: snapshot.clone(),
+                                context: Arc::clone(&context),
+                                submitted_at: std::time::Instant::now(),
+                            },
+                        );
+                        state.dictation_context = None;
+                        state.dictation_style_selection = None;
+                        state.dictation_style_needs_update = false;
+                        state.dictation_start_output_target = None;
+                        state.silence_monitor = None;
+                        hotkey.submitted();
+                        self.voice_sessions.submit(session_id);
+                        // Reuse the semantic event; consumers re-read the capture and job snapshots.
+                        self.events.publish(
+                            Some(session_id),
+                            BackendEventKind::DictationJobsChanged(state.processing_snapshots()),
+                        );
+                        self.phase_changed.notify_waiters();
+                        Ok(ticket)
+                    }
+                    Err(error) => Err(error),
+                }
+            };
+            match claimed {
+                Ok(ticket) => ticket,
+                Err(error) => {
+                    let _ = self.hide_dictation_feedback(session_id);
+                    self.cleanup_voice_activation_after_dictation(session_id)
+                        .await;
+                    return Err(error);
+                }
             }
-            let ticket = self.dictation_delivery_queue.claim();
-            let snapshot = std::mem::take(&mut state.dictation);
-            state.processing_dictations.insert(
-                session_id,
-                SubmittedDictation {
-                    snapshot: snapshot.clone(),
-                    context: Arc::clone(&context),
-                    submitted_at: std::time::Instant::now(),
-                },
-            );
-            state.dictation_context = None;
-            state.dictation_style_selection = None;
-            state.dictation_style_needs_update = false;
-            state.dictation_start_output_target = None;
-            state.silence_monitor = None;
-            hotkey.submitted();
-            self.voice_sessions.submit(session_id);
-            // Reuse the semantic event; consumers re-read the capture and job snapshots.
-            self.events.publish(
-                Some(session_id),
-                BackendEventKind::DictationJobsChanged(state.processing_snapshots()),
-            );
-            self.phase_changed.notify_waiters();
-            ticket
         } else {
             self.dictation_delivery_queue.claim()
         };
@@ -10370,24 +10379,32 @@ impl OpenLessBackend {
             ));
         }
 
-        {
+        let active_check = {
             let mut state = self.state.write().expect("backend state lock poisoned");
-            if let Err(error) = ensure_active_session(&state, session_id) {
-                drop(state);
-                let _ = self.hide_dictation_feedback(session_id);
-                self.cleanup_voice_activation_after_dictation(session_id).await;
-                return Err(error);
+            match ensure_active_session(&state, session_id) {
+                Ok(()) => {
+                    state.session_mut(session_id).unwrap().phase = if context.insertion.enabled {
+                        DictationPhase::Inserting
+                    } else {
+                        DictationPhase::Completed
+                    };
+                    self.events.publish(
+                        Some(session_id),
+                        BackendEventKind::DictationStateChanged(
+                            state.session(session_id).unwrap().clone(),
+                        ),
+                    );
+                    self.phase_changed.notify_waiters();
+                    Ok(())
+                }
+                Err(error) => Err(error),
             }
-            state.session_mut(session_id).unwrap().phase = if context.insertion.enabled {
-                DictationPhase::Inserting
-            } else {
-                DictationPhase::Completed
-            };
-            self.events.publish(
-                Some(session_id),
-                BackendEventKind::DictationStateChanged(state.session(session_id).unwrap().clone()),
-            );
-            self.phase_changed.notify_waiters();
+        };
+        if let Err(error) = active_check {
+            let _ = self.hide_dictation_feedback(session_id);
+            self.cleanup_voice_activation_after_dictation(session_id)
+                .await;
+            return Err(error);
         }
 
         let insert_outcome = if context.insertion.enabled {

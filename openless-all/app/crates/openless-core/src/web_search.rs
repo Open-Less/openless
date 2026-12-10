@@ -180,7 +180,7 @@ pub(crate) async fn query_sources(
     ) {
         return public_sources::query(config, query, on_request).await;
     }
-    let client = match (policy, config.provider) {
+    let client = match (policy, &config.provider) {
         (RequestPolicy::Legacy, SearchProvider::Bing) => crate::net::http(),
         (RequestPolicy::Legacy | RequestPolicy::Ask, SearchProvider::Searxng) => {
             crate::net::credential_http_for_url(&config.endpoint)
