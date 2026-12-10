@@ -4,10 +4,8 @@ import android.content.Context
 import com.openless.app.mainui.compose.bridge.GatewayIssue14NativePort
 import com.openless.app.mainui.compose.bridge.Issue14LifecycleAdapter
 import com.openless.app.mainui.compose.bridge.Issue14Restoration
-import com.openless.app.mainui.compose.bridge.Issue14UiError
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
-import com.openless.app.mainui.compose.bridge.LifecycleState
 import com.openless.app.mainui.compose.bridge.MutationState
 import com.openless.app.mainui.core.NativeUiGateway
 import androidx.compose.runtime.MutableState
@@ -37,6 +35,7 @@ class ComposeMainHost(
         port = GatewayIssue14NativePort(gateway),
         stateSink = { next -> stateHolder.value = stateHolder.value.copy(bridge = next) },
     )
+    private val restorationLedger = ComposeHostRestorationLedger(initialRestoration)
     private var started = false
     private var closed = false
 
@@ -47,7 +46,7 @@ class ComposeMainHost(
         started = true
         try {
             adapter.onStart()
-            adapter.dispatch(Issue14UiIntent.Restore(initialRestoration))
+            adapter.dispatch(Issue14UiIntent.Restore(restorationLedger.forStart()))
         } catch (error: Throwable) {
             stateHolder.value = stateHolder.value.copy(hostError = diagnostic(error))
         }
@@ -55,6 +54,7 @@ class ComposeMainHost(
 
     fun onStop() {
         if (!started) return
+        restorationLedger.capture(adapter.saveRestoration())
         started = false
         adapter.onStop()
     }
@@ -99,10 +99,14 @@ class ComposeMainHost(
         return false
     }
 
-    fun saveRestoration(): Issue14Restoration = adapter.saveRestoration()
+    fun saveRestoration(): Issue14Restoration {
+        if (started) restorationLedger.capture(adapter.saveRestoration())
+        return restorationLedger.current
+    }
 
     override fun close() {
         if (closed) return
+        if (started) restorationLedger.capture(adapter.saveRestoration())
         closed = true
         started = false
         adapter.close()
@@ -110,4 +114,16 @@ class ComposeMainHost(
 
     private fun diagnostic(error: Throwable): String =
         "Compose host initialization failed: ${error.message ?: error::class.java.simpleName}"
+}
+
+/** Latest presentation snapshot across Activity stop/start; not a backend or UI state owner. */
+internal class ComposeHostRestorationLedger(initial: Issue14Restoration) {
+    var current: Issue14Restoration = initial
+        private set
+
+    fun capture(value: Issue14Restoration) {
+        current = value
+    }
+
+    fun forStart(): Issue14Restoration = current
 }

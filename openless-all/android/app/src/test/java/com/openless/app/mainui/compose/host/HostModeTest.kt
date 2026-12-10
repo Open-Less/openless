@@ -1,6 +1,7 @@
 package com.openless.app.mainui.compose.host
 
 import android.content.Intent
+import com.openless.app.mainui.compose.bridge.Issue14Restoration
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -24,5 +25,26 @@ class HostModeTest {
             .putExtra(HostModeResolver.EXTRA_COMPOSE_CANDIDATE, true)
             .putExtra(HostModeResolver.EXTRA_FORCE_VIEWS, true)
         assertEquals(HostMode.VIEWS, HostModeResolver.resolve(intent, debuggable = true))
+    }
+
+    @Test fun composeRestorationMapsBackToViewsAndPreservesUncertainMutation() {
+        val mapped = ComposeActivityRestoration.from(Issue14Restoration(
+            "settings", "my-styles", mapOf("settings" to -4, "history" to 12),
+            listOf("overview:my-styles", "history:my-styles"), true,
+        ))
+        assertEquals("SETTINGS", mapped.route)
+        assertEquals("MY_STYLES", mapped.section)
+        assertEquals(mapOf("settings" to 0, "history" to 12), mapped.scrollPositions)
+        assertEquals(listOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES"), mapped.backStack)
+        assertEquals(true, mapped.uncertainMutation)
+    }
+
+    @Test fun restorationLedgerUsesLatestSnapshotAfterStopStart() {
+        val initial = Issue14Restoration("overview", "my-styles", emptyMap(), emptyList(), false)
+        val ledger = ComposeHostRestorationLedger(initial)
+        val current = Issue14Restoration("settings", "translation", mapOf("settings" to 18), listOf("overview:my-styles"), true)
+        ledger.capture(current)
+        assertEquals(current, ledger.forStart())
+        assertEquals(current, ledger.current)
     }
 }

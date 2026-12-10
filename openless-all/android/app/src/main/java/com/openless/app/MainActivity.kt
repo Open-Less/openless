@@ -25,6 +25,7 @@ import com.openless.app.mainui.capture.MainRecordingPort
 import com.openless.app.mainui.capture.MainRecordingOwner
 import com.openless.app.mainui.compose.bridge.GatewayIssue14NativePort
 import com.openless.app.mainui.compose.bridge.Issue14Restoration
+import com.openless.app.mainui.compose.host.ComposeActivityRestoration
 import com.openless.app.mainui.compose.host.ComposeHostIntent
 import com.openless.app.mainui.compose.host.ComposeMainHost
 import com.openless.app.mainui.compose.host.ComposeMainRoot
@@ -313,11 +314,23 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
 
     private fun returnToViews() {
+        composeHost?.saveRestoration()?.let(::applyComposeRestoration)
         composeHost?.close()
         composeHost = null
         hostMode = HostMode.VIEWS
         setIntent(Intent(this, MainActivity::class.java).putExtra(HostModeResolver.EXTRA_FORCE_VIEWS, true))
         recreate()
+    }
+
+    private fun applyComposeRestoration(restoration: Issue14Restoration) {
+        val mapped = ComposeActivityRestoration.from(restoration)
+        destination = MainDestination.values().firstOrNull { it.name == mapped.route } ?: destination
+        section = StyleSection.values().firstOrNull { it.name == mapped.section } ?: section
+        scrollPositions.clear()
+        scrollPositions.putAll(mapped.scrollPositions)
+        backStack.clear()
+        mapped.backStack.forEach(backStack::addLast)
+        uncertainMutation = uncertainMutation || mapped.uncertainMutation
     }
 
     private fun composeRoute(value: MainDestination): String = when (value) {
