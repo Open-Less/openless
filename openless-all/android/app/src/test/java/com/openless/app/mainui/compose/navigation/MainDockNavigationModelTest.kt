@@ -5,6 +5,7 @@ import com.openless.app.mainui.components.MainDestination
 import com.openless.app.mainui.components.StyleSection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -105,6 +106,25 @@ class MainDockNavigationModelTest {
             ).state
         }
         assertEquals(32, state.backStack.size)
+    }
+
+    @Test
+    fun constructionDefensivelyCopiesBackStackAndReducerReturnsAnIndependentSnapshot() {
+        val source = mutableListOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES")
+        val state = MainDockUiState(
+            route = MainRoute(MainDestination.SETTINGS),
+            labels = labels,
+            backStack = source,
+        )
+
+        source.clear()
+        assertEquals(listOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES"), state.backStack)
+
+        val reduced = reduceMainDock(state, MainDockIntent.Back).state
+        assertEquals(MainDestination.HISTORY, reduced.route.destination)
+        assertEquals(listOf("OVERVIEW:MY_STYLES"), reduced.backStack)
+        assertNotSame(state.backStack, reduced.backStack)
+        assertEquals(listOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES"), state.backStack)
     }
 
     @Test

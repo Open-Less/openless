@@ -7,6 +7,7 @@ import com.openless.app.mainui.components.MainDockEntry
 import com.openless.app.mainui.components.MainDockModel
 import com.openless.app.mainui.components.MainDockPlan
 import com.openless.app.mainui.components.StyleSection
+import java.util.Collections
 
 /**
  * Typed route identity shared with the existing native route contract.
@@ -36,13 +37,18 @@ data class MainRoute(
 
 /** Immutable state rendered by MainDock; route is the only selection/expansion authority. */
 @Immutable
-data class MainDockUiState(
+class MainDockUiState(
     val route: MainRoute,
     val labels: DockLabels,
-    val backStack: List<String> = emptyList(),
+    backStack: List<String> = emptyList(),
     val enabled: Boolean = true,
     val visible: Boolean = true,
 ) {
+    // Copy at the public construction boundary; reducer copies are not the sole protection.
+    private val backStackSnapshot: List<String> =
+        Collections.unmodifiableList(backStack.toList())
+
+    val backStack: List<String> get() = backStackSnapshot
     val expanded: Boolean get() = route.destination == MainDestination.STYLE
     val plan: MainDockPlan get() = MainDockModel.plan(route.destination)
     val entries: List<MainDockEntry> get() = plan.primary + plan.styles
@@ -51,6 +57,25 @@ data class MainDockUiState(
 
     fun isSelected(entry: MainDockEntry): Boolean =
         MainDockModel.selected(entry, route.destination, route.section)
+
+    fun copy(
+        route: MainRoute = this.route,
+        labels: DockLabels = this.labels,
+        backStack: List<String> = this.backStack,
+        enabled: Boolean = this.enabled,
+        visible: Boolean = this.visible,
+    ): MainDockUiState = MainDockUiState(route, labels, backStack, enabled, visible)
+
+    override fun equals(other: Any?): Boolean = other is MainDockUiState &&
+        route == other.route && labels == other.labels && backStack == other.backStack &&
+        enabled == other.enabled && visible == other.visible
+
+    override fun hashCode(): Int = (((((route.hashCode() * 31) + labels.hashCode()) * 31 +
+        backStack.hashCode()) * 31 + enabled.hashCode()) * 31 + visible.hashCode())
+
+    override fun toString(): String =
+        "MainDockUiState(route=$route, labels=$labels, backStack=$backStack, " +
+            "enabled=$enabled, visible=$visible)"
 
     companion object {
         fun initial(labels: DockLabels): MainDockUiState = MainDockUiState(MainRoute.INITIAL, labels)
