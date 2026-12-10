@@ -62,6 +62,17 @@ class HostModeTest {
         assertEquals(trusted, ledger.current)
     }
 
+    @Test fun stoppedExternalRouteBecomesNextStartRestoration() {
+        val initial = Issue14Restoration("overview", "my-styles", emptyMap(), emptyList(), false)
+        val ledger = ComposeHostRestorationLedger(initial)
+        val external = Issue14Restoration(
+            "history", "my-styles", mapOf("history:my-styles" to 4),
+            listOf("overview:my-styles"), true,
+        )
+        ledger.capture(external)
+        assertEquals(external, ledger.forStart())
+    }
+
     @Test fun restorationMappingAcceptsActivityUppercaseBackStack() {
         val mapped = ComposeActivityRestoration.from(Issue14Restoration(
             "SETTINGS", "MY_STYLES", mapOf("SETTINGS:MY_STYLES" to 7, "invalid" to 9),

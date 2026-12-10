@@ -55,6 +55,7 @@ class ComposeMainHost(
             adapter.onStart()
             adapter.dispatch(Issue14UiIntent.Restore(restorationLedger.forStart()))
         } catch (error: Throwable) {
+            runCatching { adapter.onStop() }
             started = false
             stateHolder.value = stateHolder.value.copy(hostError = diagnostic(error))
         }
@@ -72,7 +73,7 @@ class ComposeMainHost(
         when (intent) {
             ComposeHostIntent.Retry -> {
                 stateHolder.value = stateHolder.value.copy(hostError = null)
-                adapter.dispatch(Issue14UiIntent.RetryStartup)
+                if (started) adapter.dispatch(Issue14UiIntent.RetryStartup) else onStart()
             }
             ComposeHostIntent.ReturnToViews -> onReturnToViews(state.hostError ?: "Explicit candidate rollback")
             ComposeHostIntent.DismissMigrationNotice -> stateHolder.value = stateHolder.value.copy(migrationNotice = null)
@@ -90,13 +91,18 @@ class ComposeMainHost(
     fun replaceRoute(route: String, section: String) {
         if (closed) return
         val current = state.bridge
-        adapter.dispatch(Issue14UiIntent.Restore(Issue14Restoration(
+        val replacement = Issue14Restoration(
             route = route,
             section = section,
             scrollPositions = current.scrollPositions,
             backStack = current.backStack,
             uncertainMutation = current.uncertainMutation,
-        )))
+        )
+        if (started) {
+            adapter.dispatch(Issue14UiIntent.Restore(replacement))
+        } else {
+            restorationLedger.capture(replacement)
+        }
     }
 
     fun handleBack(): Boolean {
