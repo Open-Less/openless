@@ -1209,13 +1209,14 @@ impl LessComputerVoiceSession {
         own_voice_effect(
             &self.control.task_spawner,
             Box::pin(async move {
-                let _guard = VoiceControlGuard {
+                let guard = VoiceControlGuard {
                     session_id,
                     control: Arc::clone(&control),
                     controls,
                 };
-                let service_result = less_computer.cancel(Some(session_id)).await;
                 let resource_result = control.cancel_resources().await;
+                drop(guard);
+                let service_result = less_computer.cancel(Some(session_id)).await;
                 let _ = less_computer.abort_capture(session_id);
                 resource_result.and(service_result)
             }),
@@ -1263,7 +1264,7 @@ impl LessComputerVoiceSession {
             .resources
             .lock()
             .expect("voice resource lock poisoned")
-            .clone();
+            .take();
         let task_spawner = Arc::clone(&control.task_spawner);
         let omni_task_spawner = Arc::clone(&task_spawner);
         if let Some(feedback) = control
@@ -1293,6 +1294,8 @@ impl LessComputerVoiceSession {
                     if let Some(transcription) = transcription.as_ref() {
                         let _ = transcription.cancel().await;
                     }
+                    drop(resources);
+                    drop(_guard);
                     let _ = less_computer.abort_capture(session_id);
                     return Err(BackendError::new(
                         BackendErrorCode::Cancelled,
@@ -1384,6 +1387,8 @@ impl LessComputerVoiceSession {
                     if let Some(transcription) = transcription.as_ref() {
                         let _ = transcription.cancel().await;
                     }
+                    drop(resources);
+                    drop(_guard);
                     let _ = less_computer.abort_capture(session_id);
                     return Err(BackendError::new(
                         BackendErrorCode::Cancelled,
@@ -1394,9 +1399,9 @@ impl LessComputerVoiceSession {
                 if transcript.is_empty() {
                     if mode == LessComputerVoiceMode::Dictate {
                         // Silence is not an error for dictation; the composer shows a hint.
-                        feedback.settle(LessComputerVoiceOutcome::Empty, Some(String::new()));
-                        let _ = less_computer.abort_capture(session_id);
                         drop(resources);
+                        let _ = less_computer.abort_capture(session_id);
+                        feedback.settle(LessComputerVoiceOutcome::Empty, Some(String::new()));
                         drop(_guard);
                         return Ok(LessComputerVoiceFinish::Dictated {
                             transcript: String::new(),
@@ -1438,10 +1443,10 @@ impl LessComputerVoiceSession {
                     return Err(error);
                 }
                 if mode == LessComputerVoiceMode::Dictate {
-                    // Release the capture before the terminal snapshot so a text
-                    // submit triggered by the composer never observes it as busy.
-                    let _ = less_computer.abort_capture(session_id);
+                    // Release the capture and voice hold before the terminal snapshot
+                    // so a text submit triggered by the composer never observes it as busy.
                     drop(resources);
+                    let _ = less_computer.abort_capture(session_id);
                     feedback.settle(
                         LessComputerVoiceOutcome::Committed,
                         Some(transcript.clone()),
@@ -3729,6 +3734,7 @@ impl OpenLessBackend {
         let cloud_sync = if let Some(mut marketplace_config) = deps.marketplace_config.take() {
             let github_client_id = marketplace_config.github_client_id.clone();
             let sync_config = marketplace_config.encrypted_sync_config.take();
+            let mobile_product_whitelist = marketplace_config.mobile_product_whitelist;
             let marketplace = Arc::new(crate::marketplace::MarketplaceService::new(
                 marketplace_config,
                 Arc::clone(&deps.credential_store),
@@ -3741,6 +3747,7 @@ impl OpenLessBackend {
             if let Some(sync_config) = sync_config {
                 let (service, store) = crate::cloud_sync_e2ee::build(
                     sync_config,
+                    mobile_product_whitelist,
                     &config.data_dir,
                     repositories.clone(),
                     Arc::clone(&deps.credential_store),
@@ -6977,14 +6984,181 @@ impl OpenLessBackend {
         };
         // Keep finalization outside this critical section. A failed save changes neither
         // the active target nor the remembered choice, and no other preference is overwritten.
-        self.preferences
-            .update(|preferences| preferences.translation_target_language = target)?;
+        self.preferences.update(|preferences| {
+            if !preferences.translation_target_languages.is_empty()
+                && !preferences.translation_target_languages.contains(&target)
+            {
+                preferences.translation_target_languages.push(target.clone());
+            }
+            preferences.translation_target_language = target;
+        })?;
         state.dictation_context = Some(Arc::new(updated));
         // The common stop boundary must also send the changed context to a streaming engine.
         state.dictation_translation_requested = Some(true);
         drop(state);
         self.publish_preferences_changed();
         Ok(result)
+    }
+
+    pub fn list_translation_targets(&self) -> (Vec<String>, String) {
+        let preferences = self.preferences.get();
+        let targets = crate::settings::effective_translation_targets(&preferences);
+        let selected = crate::settings::canonical_translation_target(
+            &preferences.translation_target_language,
+        );
+        (targets, selected)
+    }
+
+    pub fn set_translation_targets(
+        &self,
+        targets: Vec<String>,
+    ) -> Result<crate::SettingsUpdateOutcome, BackendError> {
+        let mut normalized = Vec::with_capacity(targets.len());
+        let existing = self.list_translation_targets().0;
+        for raw in targets {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "translation target language must not be blank",
+                ));
+            }
+            let target = match crate::settings::validate_new_translation_target(trimmed) {
+                Ok(canonical) => canonical,
+                Err(_) if existing.iter().any(|item| item == trimmed) => trimmed.to_owned(),
+                Err(error) => return Err(error),
+            };
+            if !normalized.contains(&target) {
+                normalized.push(target);
+            }
+        }
+        self.mutate_translation_targets(move |preferences| {
+            preferences.translation_target_languages = normalized;
+            if !preferences
+                .translation_target_languages
+                .contains(&preferences.translation_target_language)
+            {
+                preferences.translation_target_language = preferences
+                    .translation_target_languages
+                    .first()
+                    .cloned()
+                    .unwrap_or_default();
+            }
+            Ok(())
+        })
+    }
+
+    pub fn add_translation_target(
+        &self,
+        target: String,
+    ) -> Result<crate::SettingsUpdateOutcome, BackendError> {
+        let canonical = crate::settings::validate_new_translation_target(&target)?;
+        self.mutate_translation_targets(move |preferences| {
+            let mut list = crate::settings::effective_translation_targets(preferences);
+            if !list.contains(&canonical) {
+                list.push(canonical.clone());
+            }
+            if preferences.translation_target_language.trim().is_empty() {
+                preferences.translation_target_language = canonical;
+            }
+            preferences.translation_target_languages = list;
+            Ok(())
+        })
+    }
+
+    pub fn delete_translation_target(
+        &self,
+        target: String,
+    ) -> Result<crate::SettingsUpdateOutcome, BackendError> {
+        let canonical = crate::settings::canonical_translation_target(&target);
+        self.mutate_translation_targets(move |preferences| {
+            let mut list = crate::settings::effective_translation_targets(preferences);
+            if !canonical.is_empty() {
+                list.retain(|item| item != &canonical);
+            }
+            preferences.translation_target_languages = list;
+            if !canonical.is_empty()
+                && crate::settings::canonical_translation_target(
+                    &preferences.translation_target_language,
+                ) == canonical
+            {
+                preferences.translation_target_language = preferences
+                    .translation_target_languages
+                    .first()
+                    .cloned()
+                    .unwrap_or_default();
+            }
+            Ok(())
+        })
+    }
+
+    pub fn reorder_translation_targets(
+        &self,
+        targets: Vec<String>,
+    ) -> Result<crate::SettingsUpdateOutcome, BackendError> {
+        self.mutate_translation_targets(move |preferences| {
+            let current = crate::settings::effective_translation_targets(preferences);
+            let ordered = crate::settings::ordered_translation_targets(targets);
+            if ordered.len() != current.len()
+                || ordered.iter().any(|item| !current.contains(item))
+            {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "reordered translation targets must match configured languages",
+                ));
+            }
+            preferences.translation_target_languages = ordered;
+            Ok(())
+        })
+    }
+
+    pub fn select_translation_target(
+        &self,
+        target: Option<String>,
+    ) -> Result<crate::SettingsUpdateOutcome, BackendError> {
+        self.mutate_translation_targets(move |preferences| {
+            let mut list = crate::settings::effective_translation_targets(preferences);
+            match target {
+                Some(raw) if !raw.trim().is_empty() => {
+                    let canonical = crate::settings::canonical_translation_target(&raw);
+                    if !list.contains(&canonical) {
+                        let validated = crate::settings::validate_new_translation_target(&raw)?;
+                        list.push(validated.clone());
+                        preferences.translation_target_language = validated;
+                    } else {
+                        preferences.translation_target_language = canonical;
+                    }
+                    preferences.translation_target_languages = list;
+                }
+                _ => {
+                    preferences.translation_target_language.clear();
+                    preferences.translation_target_languages = list;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn mutate_translation_targets(
+        &self,
+        mutate: impl FnOnce(&mut UserPreferences) -> Result<(), BackendError>,
+    ) -> Result<crate::SettingsUpdateOutcome, BackendError> {
+        let _write_guard = self
+            .settings_write_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut next = self.preferences.get();
+        mutate(&mut next)?;
+        self.preferences.update(|current| {
+            current.translation_target_languages = next.translation_target_languages.clone();
+            current.translation_target_language = next.translation_target_language.clone();
+        })?;
+        self.publish_preferences_changed();
+        Ok(crate::SettingsUpdateOutcome {
+            preferences: self.preferences.get(),
+            reconciled_hotkey_count: 0,
+            effects: crate::SettingsEffectPlan::default(),
+        })
     }
 
     pub fn siwc_service(&self) -> Result<Arc<crate::siwc::SiwcService>, BackendError> {
@@ -9272,6 +9446,18 @@ impl OpenLessBackend {
             .await
     }
 
+    /// Starts a dictation session with an explicit session-local translation
+    /// target language override without mutating persisted user preferences.
+    pub async fn start_dictation_with_translation_target(
+        &self,
+        options: DictationStartOptions,
+        target_language: Option<String>,
+    ) -> Result<SessionId, BackendError> {
+        let reservation = self.reserve_dictation_session(&options, None)?;
+        self.start_reserved_dictation_policy(reservation, options, false, target_language)
+            .await
+    }
+
     /// Bind a host's already-authorized request to the actual Core session before
     /// context/credential awaits or any recording engine can run. The observer is
     /// synchronous bookkeeping only: it must not call platform/UI services or
@@ -9343,7 +9529,8 @@ impl OpenLessBackend {
             let _ = self.cancel_dictation(Some(reservation.session_id)).await;
             return Err(error);
         }
-        self.start_reserved_dictation_policy(reservation, options, true).await
+        self.start_reserved_dictation_policy(reservation, options, true, None)
+            .await
     }
 
     async fn start_reserved_dictation(
@@ -9351,7 +9538,8 @@ impl OpenLessBackend {
         reservation: DictationReservation,
         options: DictationStartOptions,
     ) -> Result<SessionId, BackendError> {
-        self.start_reserved_dictation_policy(reservation, options, false).await
+        self.start_reserved_dictation_policy(reservation, options, false, None)
+            .await
     }
 
     async fn start_reserved_dictation_policy(
@@ -9359,6 +9547,7 @@ impl OpenLessBackend {
         reservation: DictationReservation,
         options: DictationStartOptions,
         terminal_silence_stop: bool,
+        session_translation_target: Option<String>,
     ) -> Result<SessionId, BackendError> {
         let DictationReservation {
             session_id,
@@ -9403,6 +9592,16 @@ impl OpenLessBackend {
             Ok(mut context) => {
                 if terminal_silence_stop {
                     context.recording.silence_after_ms = Some(15_000);
+                }
+                if let Some(target) = session_translation_target
+                    .as_deref()
+                    .map(crate::settings::canonical_translation_target)
+                    .filter(|value| !value.is_empty())
+                {
+                    context.polish.translation_target_language = target;
+                    if options.translation_requested {
+                        context.polish.translation_active = true;
+                    }
                 }
                 Arc::new(context)
             }
@@ -16483,16 +16682,16 @@ mod tests {
         let roundtrip = crate::host_document::CursorContext::from_request_input(&wire).unwrap();
         assert_eq!(roundtrip.selection, selection);
         let (system, user) = frozen.effective_polish_prompts("spoken-new-text");
-        assert!(system.contains("\"before\":") && system.contains("\"after\":") && system.contains("\"selection\":"));
-        assert!(system.contains("MIDDLE") && system.contains("FINAL"));
-        assert_eq!(system.matches("</cursor_context>").count(), 1);
-        assert!(!system.contains("<system>"));
-        assert!(user.contains("spoken-new-text"));
-        assert!(!user.contains("引用甲") && !user.contains("选区原文"));
+        assert!(!system.contains("</document>") && !system.contains("MIDDLE"));
+        assert!(user.contains("<document>") && user.contains("<before>") && user.contains("<after>") && user.contains("<selection>"));
+        assert!(user.contains("MIDDLE") && user.contains("FINAL"));
+        assert_eq!(user.matches("</document>").count(), 1);
+        assert!(!user.contains("<system>"));
+        assert!(user.contains("<speech>\nspoken-new-text\n</speech>"));
         assert_eq!(frozen.polish.style_pack_id, prefs.active_style_pack_id);
         let translated = frozen.clone().with_translation_requested(true);
         assert!(translated.polish.translation_active);
-        assert!(translated.effective_polish_prompts("spoken-new-text").0.contains("\"after\":"));
+        assert!(translated.effective_polish_prompts("spoken-new-text").1.contains("<after>"));
         assert_eq!(translated.polish.style_pack_id, frozen.polish.style_pack_id);
         let unavailable = DocumentHost {
             document: None,
@@ -16526,7 +16725,7 @@ mod tests {
             .unwrap();
         assert_eq!(reads.load(Ordering::Acquire), before);
         assert!(disabled.request_cursor_context().is_none());
-        assert!(!disabled.effective_polish_prompts("spoken-new-text").0.contains("<cursor_context>"));
+        assert!(!disabled.effective_polish_prompts("spoken-new-text").1.contains("<document>"));
         assert_eq!(frozen.polish.document_context, Some(document), "new capture must not mutate an earlier session");
     }
 
@@ -16672,10 +16871,11 @@ mod tests {
                 context.polish.style_pack_id,
                 preferences.active_style_pack_id
             );
-            let (system, _) = context.effective_polish_prompts("Fictional rename task");
-            assert!(system.starts_with(&format!("当前应用：{name}\n应用标识：macos:{bundle}\n")));
-            assert_eq!(system.matches("当前应用：").count(), 1);
-            assert_eq!(system.contains("本次输入将交给编程 Agent"), agent);
+            let (system, user) = context.effective_polish_prompts("Fictional rename task");
+            assert!(!system.contains(name), "volatile app scene must not pollute static system prompt");
+            assert!(user.contains(&format!("<scene>应用：{name}")));
+            assert_eq!(user.matches("<scene>").count(), 1);
+            assert_eq!(user.contains("本次输入将交给编程 Agent"), agent);
         }
         let host = SceneHost {
             app: crate::app_style_routing::InputApp::macos("com.google.Chrome", Some("Chrome")).unwrap(),
@@ -16693,7 +16893,7 @@ mod tests {
             .unwrap();
         assert!(context
             .effective_polish_prompts("Fictional task")
-            .0
+            .1
             .contains("网页 Ask anything 输入框"));
         let before = reads.load(Ordering::Acquire);
         preferences.cursor_context_enabled = false;
@@ -16709,7 +16909,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reads.load(Ordering::Acquire), before);
-        assert!(!context.effective_polish_prompts("Fictional task").0.contains("网页 Ask anything 输入框"));
+        assert!(!context.effective_polish_prompts("Fictional task").1.contains("网页 Ask anything 输入框"));
     }
 
     #[tokio::test]

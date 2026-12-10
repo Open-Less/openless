@@ -1,0 +1,458 @@
+import Foundation
+import Security
+
+private nonisolated enum KeychainAccessibilityUpgrader {
+  private static let services = [
+    "app.openless.ios.corehost.credentials.v2",
+    "app.openless.ios.corehost.account.v2",
+    "app.openless.ios.corehost.sync.v2",
+  ]
+
+  /// Upgrades CoreHost Keychain items to `AfterFirstUnlockThisDeviceOnly`
+  /// so background PiP wakeups and app relaunches never lose credential readability.
+  static func upgradeIfNeeded() {
+    for service in services {
+      let query: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword,
+        kSecAttrService: service,
+      ]
+      let update: [CFString: Any] = [
+        kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+      ]
+      _ = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+    }
+  }
+}
+
+/// Translates common Rust `CoreHost` English error messages into concise Chinese UI copy
+/// so raw backend strings never leak into user-facing toasts or banners.
+nonisolated func localizedCoreErrorMessage(_ raw: String) -> String {
+  let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+  guard !trimmed.isEmpty else { return "核心请求未成功" }
+  let lower = trimmed.lowercased()
+
+  if lower.contains("translation requires a configured llm or omni provider") {
+    return "请先在开发者模式中配置润色或全模态模型"
+  }
+  if lower.contains("history entry not found") {
+    return "未找到该条记录"
+  }
+  if lower.contains("vocabulary entry not found") {
+    return "未找到该词条"
+  }
+  if lower.contains("duplicate_vocabulary") || lower.contains("phrase already exists") {
+    return "词典中已存在相同词条"
+  }
+  if lower.contains("audio recording is not available") {
+    return "该记录没有可用的录音文件"
+  }
+  if lower.contains("staged audio must contain non-empty") {
+    return "未检测到有效语音，请重试"
+  }
+  if lower.contains("timed out") || lower.contains("timeout") {
+    return "请求超时，请稍后重试"
+  }
+  if lower.contains("offline")
+    || lower.contains("dns error")
+    || lower.contains("error sending request")
+    || lower.contains("connection refused")
+    || lower.contains("connection reset")
+    || lower.contains("failed to lookup address")
+    || lower.contains("network is unreachable")
+  {
+    return "网络连接失败，请检查网络后重试"
+  }
+  if lower.contains("sync restore is active") {
+    return "正在恢复云端数据，请稍后重试"
+  }
+  if lower.contains("unauthorized") || lower.contains("invalid api key") {
+    return "认证失败，请检查账号或 API Key 配置"
+  }
+  return trimmed
+}
+
+nonisolated struct CoreBridgeError: Error, LocalizedError, Equatable, Sendable {
+  let code: String
+  let message: String
+
+  var errorDescription: String? {
+    let raw = message.isEmpty ? code : message
+    return localizedCoreErrorMessage(raw)
+  }
+}
+
+/// Async event emitted by `CoreHost` (`{"kind":"event","event":"...","payload":...}`).
+nonisolated struct CoreHostEvent: Sendable {
+  let name: String
+  let payloadData: Data
+
+  func decodePayload<T: Decodable>(_ type: T.Type) throws -> T {
+    try JSONDecoder().decode(type, from: payloadData)
+  }
+}
+
+private nonisolated struct CoreWireEnvelope: Decodable {
+  let kind: String
+  let id: String?
+  let ok: Bool?
+  let error: String?
+  let code: String?
+  let event: String?
+}
+
+/// Thread-safe registry mapping opaque `uint64_t` context handles to live `CoreBridge` callbacks
+/// without ever passing unretained Swift object pointers across C FFI boundaries.
+private nonisolated final class CoreCallbackRegistry: @unchecked Sendable {
+  static let shared = CoreCallbackRegistry()
+
+  typealias EventSink = @Sendable (Data) -> Void
+  typealias PCMSink = @Sendable (String, Data) -> Void
+
+  private let lock = NSLock()
+  private var nextContextID: UInt64 = 1
+  private var eventSinks: [UInt64: EventSink] = [:]
+  private var pcmSinks: [UInt64: PCMSink] = [:]
+
+  func register(eventSink: @escaping EventSink, pcmSink: PCMSink?) -> UInt64 {
+    lock.lock()
+    defer { lock.unlock() }
+    let id = nextContextID
+    nextContextID &+= 1
+    if nextContextID == 0 { nextContextID = 1 }
+    eventSinks[id] = eventSink
+    if let pcmSink {
+      pcmSinks[id] = pcmSink
+    }
+    return id
+  }
+
+  func setPCMSink(_ sink: PCMSink?, for contextID: UInt64) {
+    lock.lock()
+    defer { lock.unlock() }
+    pcmSinks[contextID] = sink
+  }
+
+  func unregister(_ contextID: UInt64) {
+    lock.lock()
+    defer { lock.unlock() }
+    eventSinks.removeValue(forKey: contextID)
+    pcmSinks.removeValue(forKey: contextID)
+  }
+
+  func dispatchEvent(contextID: UInt64, data: Data) {
+    lock.lock()
+    let sink = eventSinks[contextID]
+    lock.unlock()
+    sink?(data)
+  }
+
+  func dispatchPCM(contextID: UInt64, session: String, data: Data) {
+    lock.lock()
+    let sink = pcmSinks[contextID]
+    lock.unlock()
+    sink?(session, data)
+  }
+}
+
+private nonisolated let coreEventTrampoline: OLCoreEvent = { context, bytes, length in
+  guard let bytes, length > 0, length <= 8 * 1024 * 1024 else { return }
+  let data = Data(bytes: bytes, count: length)
+  CoreCallbackRegistry.shared.dispatchEvent(contextID: context, data: data)
+}
+
+private nonisolated let corePCMTrampoline: OLCorePCM = { context, sessionPtr, pcm, length in
+  guard let sessionPtr, let pcm, length > 0, length <= 4 * 1024 * 1024 else { return }
+  let session = String(cString: sessionPtr)
+  let data = Data(bytes: pcm, count: length)
+  CoreCallbackRegistry.shared.dispatchPCM(contextID: context, session: session, data: data)
+}
+
+/// Swift 6 strict-concurrency bridge wrapping the `CoreHost/include/OpenLessCore.h` C ABI.
+@MainActor
+final class CoreBridge: Sendable {
+  typealias NativePCMSink = @Sendable (String, Data) -> Void
+
+  let contractVersion: UInt32
+  var onEvent: (@MainActor (CoreHostEvent) -> Void)?
+
+  private var hostHandle: UInt64 = 0
+  private var contextID: UInt64 = 0
+  private var pendingResponses: [String: CheckedContinuation<Data, Error>] = [:]
+  private var closed = false
+
+  init(
+    dataDirectory: URL,
+    cacheDirectory: URL? = nil,
+    appGroupDirectory: URL? = nil,
+    developerMode: Bool = false,
+    pcmSink: NativePCMSink? = nil
+  ) throws {
+    KeychainAccessibilityUpgrader.upgradeIfNeeded()
+    self.contractVersion = ol_ios_contract_version()
+
+    let resolvedCacheDir = cacheDirectory
+      ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+        .appendingPathComponent("OpenLessCoreCache", isDirectory: true)
+      ?? FileManager.default.temporaryDirectory.appendingPathComponent("OpenLessCoreCache", isDirectory: true)
+    try? FileManager.default.createDirectory(at: resolvedCacheDir, withIntermediateDirectories: true)
+
+    let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0.0"
+    var bootstrap: [String: Any] = [
+      "dataDir": dataDirectory.path,
+      "cacheDir": resolvedCacheDir.path,
+      "locale": Locale.preferredLanguages.first ?? "zh-Hans",
+      "appVersion": appVersion,
+      "developerMode": developerMode,
+      "mobileProductWhitelist": true,
+    ]
+    if let appGroupDirectory {
+      bootstrap["appGroupDir"] = appGroupDirectory.path
+    }
+    let configData = try JSONSerialization.data(withJSONObject: bootstrap)
+
+    let registeredContext = CoreCallbackRegistry.shared.register(
+      eventSink: { [weak self] rawData in
+        Task { @MainActor [weak self] in
+          self?.handleWireMessage(rawData)
+        }
+      },
+      pcmSink: pcmSink
+    )
+    self.contextID = registeredContext
+
+    let handle: UInt64 = configData.withUnsafeBytes { rawBuffer in
+      guard let base = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+      return ol_ios_create(base, configData.count, coreEventTrampoline, corePCMTrampoline, registeredContext)
+    }
+
+    guard handle != 0 else {
+      CoreCallbackRegistry.shared.unregister(registeredContext)
+      self.contextID = 0
+      let diagnostic = Self.readLastCreateError()
+      if !diagnostic.isEmpty {
+        NSLog("[CoreBridge] ol_ios_create failed: %@", diagnostic)
+      }
+      throw CoreBridgeError(
+        code: "init_failed",
+        message: diagnostic.isEmpty ? "共享业务核心初始化失败" : "共享业务核心初始化失败（\(diagnostic)）"
+      )
+    }
+    self.hostHandle = handle
+  }
+
+  private static func readLastCreateError() -> String {
+    var buffer = [UInt8](repeating: 0, count: 1024)
+    let count = buffer.withUnsafeMutableBytes { raw -> Int in
+      guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+      return Int(ol_ios_last_error(base, raw.count))
+    }
+    guard count > 0 else { return "" }
+    return String(decoding: buffer.prefix(min(count, buffer.count)), as: UTF8.self)
+  }
+
+  deinit {
+    let handle = hostHandle
+    let ctx = contextID
+    if ctx != 0 {
+      CoreCallbackRegistry.shared.unregister(ctx)
+    }
+    if handle != 0 {
+      ol_ios_destroy(handle)
+    }
+  }
+
+  func setPCMSink(_ sink: NativePCMSink?) {
+    guard contextID != 0 else { return }
+    CoreCallbackRegistry.shared.setPCMSink(sink, for: contextID)
+  }
+
+  func close() {
+    guard !closed else { return }
+    closed = true
+    let waiters = pendingResponses
+    pendingResponses.removeAll()
+    for (_, continuation) in waiters {
+      continuation.resume(throwing: CancellationError())
+    }
+    if contextID != 0 {
+      CoreCallbackRegistry.shared.unregister(contextID)
+      contextID = 0
+    }
+    if hostHandle != 0 {
+      ol_ios_destroy(hostHandle)
+      hostHandle = 0
+    }
+  }
+
+  /// Sends a JSON command (`{"id":"<uuid>","action":"<name>","payload":{...}}`) and awaits the correlated response value JSON.
+  /// Always nests command arguments under `"payload"` so business fields named `"id"` (style pack ID, vocabulary group ID,
+  /// history ID, etc.) are never overwritten by the wire envelope request correlation ID.
+  func control(_ payload: [String: Any]) async throws -> Data {
+    guard let action = payload["action"] as? String, !action.isEmpty else {
+      throw CoreBridgeError(code: "invalid_argument", message: "核心请求缺少 action")
+    }
+    var args = payload
+    args.removeValue(forKey: "action")
+    return try await send(action: action, payload: args)
+  }
+
+  func send(action: String, payload: [String: Any] = [:]) async throws -> Data {
+    guard !closed, hostHandle != 0 else {
+      throw CoreBridgeError(code: "core_closed", message: "共享核心尚未就绪，请稍后重试。")
+    }
+
+    let requestID = UUID().uuidString.lowercased()
+    let envelope: [String: Any] = [
+      "id": requestID,
+      "action": action,
+      "payload": payload,
+    ]
+    let requestData = try JSONSerialization.data(withJSONObject: envelope)
+
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        pendingResponses[requestID] = continuation
+        let status: Int32 = requestData.withUnsafeBytes { rawBuffer in
+          guard let base = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return -1 }
+          return ol_ios_command(hostHandle, base, requestData.count)
+        }
+        if status != 0 {
+          if let removed = pendingResponses.removeValue(forKey: requestID) {
+            removed.resume(throwing: CoreBridgeError(code: "command_rejected", message: "核心请求未成功"))
+          }
+        }
+      }
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        if let removed = self?.pendingResponses.removeValue(forKey: requestID) {
+          removed.resume(throwing: CancellationError())
+        }
+      }
+    }
+  }
+
+  /// Replies to a Rust-initiated host request (`nativeCaptureStart`, `nativeTranscribeFinish`, etc.).
+  func reply(requestID: String, ok: Bool, value: [String: Any]? = nil, error: String? = nil) {
+    guard !closed, hostHandle != 0 else { return }
+    var body: [String: Any] = [
+      "requestId": requestID,
+      "ok": ok,
+    ]
+    if let value { body["value"] = value }
+    if let error { body["error"] = error }
+    guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
+    data.withUnsafeBytes { rawBuffer in
+      guard let base = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
+      _ = ol_ios_reply(hostHandle, base, data.count)
+    }
+  }
+
+  /// Feeds raw 16kHz Int16 Mono PCM chunks into an active CoreHost session.
+  /// Safe to call off MainActor using a captured `PCMFeeder`.
+  func makePCMFeeder() -> CorePCMFeeder? {
+    guard !closed, hostHandle != 0 else { return nil }
+    return CorePCMFeeder(hostHandle: hostHandle)
+  }
+
+  func feedPCM(session: String, data: Data) {
+    guard !closed, hostHandle != 0, !data.isEmpty else { return }
+    session.withCString { cSession in
+      data.withUnsafeBytes { rawBuffer in
+        guard let base = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
+        _ = ol_ios_feed_pcm(hostHandle, cSession, base, data.count)
+      }
+    }
+  }
+
+  // MARK: - Wire Demultiplexing
+
+  private func handleWireMessage(_ rawData: Data) {
+    guard !closed else { return }
+    guard let envelope = try? JSONDecoder().decode(CoreWireEnvelope.self, from: rawData) else { return }
+
+    switch envelope.kind {
+    case "response":
+      guard let id = envelope.id, let continuation = pendingResponses.removeValue(forKey: id) else { return }
+      if envelope.ok == true {
+        let valueData = Self.extractValuePayload(from: rawData)
+        continuation.resume(returning: valueData)
+      } else {
+        let code = envelope.code ?? "core_error"
+        let rawMessage = envelope.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let message = localizedCoreErrorMessage(rawMessage.isEmpty ? code : rawMessage)
+        continuation.resume(throwing: CoreBridgeError(code: code, message: message))
+      }
+
+    case "event":
+      guard let eventName = envelope.event else { return }
+      let payloadData = Self.extractEventPayload(from: rawData)
+      onEvent?(CoreHostEvent(name: eventName, payloadData: payloadData))
+
+    default:
+      break
+    }
+  }
+
+  private static func extractValuePayload(from rawData: Data) -> Data {
+    guard let object = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
+          let value = object["value"]
+    else {
+      return Data("{}".utf8)
+    }
+    if value is NSNull {
+      return Data("{}".utf8)
+    }
+    if JSONSerialization.isValidJSONObject(value),
+       let serialized = try? JSONSerialization.data(withJSONObject: value)
+    {
+      return serialized
+    }
+    if let primitive = try? JSONSerialization.data(withJSONObject: ["value": value]) {
+      return primitive
+    }
+    return Data("{}".utf8)
+  }
+
+  private static func extractEventPayload(from rawData: Data) -> Data {
+    guard let object = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
+          let payload = object["payload"],
+          !(payload is NSNull),
+          JSONSerialization.isValidJSONObject(payload),
+          let serialized = try? JSONSerialization.data(withJSONObject: payload)
+    else {
+      return Data("{}".utf8)
+    }
+    return serialized
+  }
+}
+
+/// Lock-free `Sendable` handle wrapper for feeding audio-thread PCM buffers to `CoreHost`
+/// without hopping to `MainActor`.
+nonisolated final class CorePCMFeeder: @unchecked Sendable {
+  private let lock = NSLock()
+  private var hostHandle: UInt64
+
+  init(hostHandle: UInt64) {
+    self.hostHandle = hostHandle
+  }
+
+  func invalidate() {
+    lock.lock()
+    hostHandle = 0
+    lock.unlock()
+  }
+
+  func feed(session: String, pcm: Data) {
+    guard !pcm.isEmpty else { return }
+    lock.lock()
+    let handle = hostHandle
+    lock.unlock()
+    guard handle != 0 else { return }
+    session.withCString { cSession in
+      pcm.withUnsafeBytes { rawBuffer in
+        guard let base = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
+        _ = ol_ios_feed_pcm(handle, cSession, base, pcm.count)
+      }
+    }
+  }
+}

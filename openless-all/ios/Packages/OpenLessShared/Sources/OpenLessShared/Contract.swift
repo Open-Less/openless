@@ -1,0 +1,448 @@
+import Foundation
+import OpenLessNativeBridge
+
+// MARK: - Core Voice & Engine Policies
+
+public enum VoiceCaptureStrategy: String, Codable, CaseIterable, Sendable {
+  case automatic
+  case webViewOnly
+  case pipHostOnly
+
+  public init(from decoder: Decoder) throws {
+    let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? Self.automatic.rawValue
+    self = VoiceCaptureStrategy(rawValue: raw) ?? .automatic
+  }
+}
+
+public enum LocalSpeechEngineKind: String, Codable, CaseIterable, Sendable {
+  case appleSpeechAnalyzer = "apple-speech"
+  case senseVoice = "ios-sensevoice"
+
+  public var providerID: String { rawValue }
+
+  public static func from(providerID: String) -> LocalSpeechEngineKind? {
+    switch providerID {
+    case "apple-speech":
+      return .appleSpeechAnalyzer
+    case "ios-sensevoice", "sensevoice":
+      return .senseVoice
+    default:
+      return nil
+    }
+  }
+}
+
+public enum VoicePhase: Equatable, Hashable, Sendable {
+  case idle
+  case preparing
+  case recording
+  case processing
+  case inserting
+  case failed(String)
+
+  public var isBusy: Bool {
+    switch self {
+    case .preparing, .recording, .processing, .inserting:
+      return true
+    case .idle, .failed:
+      return false
+    }
+  }
+
+  public var errorMessage: String? {
+    if case .failed(let message) = self { return message }
+    return nil
+  }
+
+  public var kindRawValue: String {
+    switch self {
+    case .idle: return "idle"
+    case .preparing: return "preparing"
+    case .recording: return "recording"
+    case .processing: return "processing"
+    case .inserting: return "inserting"
+    case .failed: return "failed"
+    }
+  }
+}
+
+extension VoicePhase: Codable {
+  private enum CodingKeys: String, CodingKey {
+    case kind
+    case message
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(kindRawValue, forKey: .kind)
+    if case .failed(let message) = self {
+      try container.encode(message, forKey: .message)
+    }
+  }
+
+  public init(from decoder: Decoder) throws {
+    if let single = try? decoder.singleValueContainer(),
+       let raw = try? single.decode(String.self)
+    {
+      switch raw {
+      case "idle", "inactive", "ready", "done", "cancelled":
+        self = .idle
+      case "preparing", "starting":
+        self = .preparing
+      case "recording":
+        self = .recording
+      case "processing":
+        self = .processing
+      case "inserting", "awaitingInsertion":
+        self = .inserting
+      default:
+        self = .failed(raw)
+      }
+      return
+    }
+
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let kind = try container.decode(String.self, forKey: .kind)
+    switch kind {
+    case "idle":
+      self = .idle
+    case "preparing":
+      self = .preparing
+    case "recording":
+      self = .recording
+    case "processing":
+      self = .processing
+    case "inserting":
+      self = .inserting
+    case "failed":
+      self = .failed(try container.decodeIfPresent(String.self, forKey: .message) ?? "")
+    default:
+      self = .idle
+    }
+  }
+}
+
+public enum VoiceIntentMode: String, Codable, CaseIterable, Sendable {
+  case dictation
+  case translation
+}
+
+// MARK: - Keyboard Settings & Preferences
+
+public enum KeyboardLanguage: String, Codable, CaseIterable, Sendable {
+  case chinese
+  case english
+
+  public var localeIdentifier: String {
+    self == .chinese ? "zh-Hans" : "en-US"
+  }
+
+  public var title: String {
+    self == .chinese ? "中文全拼" : "English"
+  }
+}
+
+public enum VoiceButtonPlacement: String, Codable, CaseIterable, Sendable {
+  case toolbar
+  case bottomRow
+  case spaceLongPress
+
+  public init(from decoder: Decoder) throws {
+    let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? Self.toolbar.rawValue
+    switch raw {
+    case "toolbar":
+      self = .toolbar
+    case "bottomRow", "bottomRight":
+      self = .bottomRow
+    case "spaceLongPress":
+      self = .spaceLongPress
+    default:
+      self = .toolbar
+    }
+  }
+}
+
+public enum KeyboardHeightScale: String, Codable, CaseIterable, Sendable {
+  case compact
+  case standard
+  case tall
+  case extraTall
+
+  public var factor: Double {
+    switch self {
+    case .compact: return 0.90
+    case .standard: return 1.00
+    case .tall: return 1.10
+    case .extraTall: return 1.20
+    }
+  }
+
+  public static func closest(to scale: Double) -> KeyboardHeightScale {
+    let clamped = KeyboardSizing.validScale(scale)
+    return allCases.min(by: { abs($0.factor - clamped) < abs($1.factor - clamped) }) ?? .standard
+  }
+}
+
+public enum HapticFeedbackStrength: String, Codable, CaseIterable, Sendable {
+  case off
+  case light
+  case medium
+  case heavy
+
+  public init(from decoder: Decoder) throws {
+    let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? Self.medium.rawValue
+    self = HapticFeedbackStrength(rawValue: raw) ?? .medium
+  }
+}
+
+public struct KeyboardPreferences: Codable, Equatable, Sendable {
+  public static let mailboxKey = "keyboard.preferences.v2"
+
+  public var version: Int
+  public var language: KeyboardLanguage
+  public var heightScale: KeyboardHeightScale
+  public var voiceButtonPlacement: VoiceButtonPlacement
+  public var longPressSpaceRecords: Bool
+  public var hapticFeedback: Bool {
+    didSet {
+      if !hapticFeedback && hapticStrength != .off {
+        hapticStrength = .off
+      } else if hapticFeedback && hapticStrength == .off {
+        hapticStrength = .medium
+      }
+    }
+  }
+  public var hapticStrength: HapticFeedbackStrength {
+    didSet {
+      let enabled = hapticStrength != .off
+      if hapticFeedback != enabled {
+        hapticFeedback = enabled
+      }
+    }
+  }
+  public var keyClickSound: Bool
+  public var autoCapitalization: Bool
+  public var smartPunctuation: Bool
+  public var englishPredictions: Bool
+  public var fuzzyPinyin: Bool
+  public var captureStrategy: VoiceCaptureStrategy
+  public var preferredLocalEngine: LocalSpeechEngineKind
+  public var preferredSpeechLocale: String
+  public var pipAutoKeepAlive: Bool
+  public var noiseReductionEnabled: Bool
+
+  public init(
+    version: Int = 2,
+    language: KeyboardLanguage = .chinese,
+    heightScale: KeyboardHeightScale = .standard,
+    voiceButtonPlacement: VoiceButtonPlacement = .toolbar,
+    longPressSpaceRecords: Bool = false,
+    hapticFeedback: Bool = true,
+    hapticStrength: HapticFeedbackStrength? = nil,
+    keyClickSound: Bool = true,
+    autoCapitalization: Bool = true,
+    smartPunctuation: Bool = true,
+    englishPredictions: Bool = true,
+    fuzzyPinyin: Bool = false,
+    captureStrategy: VoiceCaptureStrategy = .automatic,
+    preferredLocalEngine: LocalSpeechEngineKind = .senseVoice,
+    preferredSpeechLocale: String = "auto",
+    pipAutoKeepAlive: Bool = true,
+    noiseReductionEnabled: Bool = true
+  ) {
+    self.version = version
+    self.language = language
+    self.heightScale = heightScale
+    self.voiceButtonPlacement = voiceButtonPlacement
+    self.longPressSpaceRecords = longPressSpaceRecords
+    let resolvedStrength = hapticStrength ?? (hapticFeedback ? .medium : .off)
+    self.hapticStrength = resolvedStrength
+    self.hapticFeedback = resolvedStrength != .off
+    self.keyClickSound = keyClickSound
+    self.autoCapitalization = autoCapitalization
+    self.smartPunctuation = smartPunctuation
+    self.englishPredictions = englishPredictions
+    self.fuzzyPinyin = fuzzyPinyin
+    self.captureStrategy = captureStrategy
+    self.preferredLocalEngine = preferredLocalEngine
+    self.preferredSpeechLocale = preferredSpeechLocale
+    self.pipAutoKeepAlive = pipAutoKeepAlive
+    self.noiseReductionEnabled = noiseReductionEnabled
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case version, language, heightScale, voiceButtonPlacement, longPressSpaceRecords
+    case hapticFeedback, hapticStrength, keyClickSound, autoCapitalization, smartPunctuation
+    case englishPredictions, fuzzyPinyin, captureStrategy, preferredLocalEngine
+    case preferredSpeechLocale, pipAutoKeepAlive, noiseReductionEnabled
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 2
+    language = try c.decodeIfPresent(KeyboardLanguage.self, forKey: .language) ?? .chinese
+    heightScale = try c.decodeIfPresent(KeyboardHeightScale.self, forKey: .heightScale) ?? .standard
+    voiceButtonPlacement = try c.decodeIfPresent(VoiceButtonPlacement.self, forKey: .voiceButtonPlacement) ?? .toolbar
+    longPressSpaceRecords = try c.decodeIfPresent(Bool.self, forKey: .longPressSpaceRecords) ?? false
+    let decodedToggle = try c.decodeIfPresent(Bool.self, forKey: .hapticFeedback) ?? true
+    let decodedStrength = try c.decodeIfPresent(HapticFeedbackStrength.self, forKey: .hapticStrength)
+      ?? (decodedToggle ? .medium : .off)
+    hapticStrength = decodedStrength
+    hapticFeedback = decodedStrength != .off
+    keyClickSound = try c.decodeIfPresent(Bool.self, forKey: .keyClickSound) ?? true
+    autoCapitalization = try c.decodeIfPresent(Bool.self, forKey: .autoCapitalization) ?? true
+    smartPunctuation = try c.decodeIfPresent(Bool.self, forKey: .smartPunctuation) ?? true
+    englishPredictions = try c.decodeIfPresent(Bool.self, forKey: .englishPredictions) ?? true
+    fuzzyPinyin = try c.decodeIfPresent(Bool.self, forKey: .fuzzyPinyin) ?? false
+    captureStrategy = try c.decodeIfPresent(VoiceCaptureStrategy.self, forKey: .captureStrategy) ?? .automatic
+    preferredLocalEngine = try c.decodeIfPresent(LocalSpeechEngineKind.self, forKey: .preferredLocalEngine) ?? .senseVoice
+    preferredSpeechLocale = try c.decodeIfPresent(String.self, forKey: .preferredSpeechLocale) ?? "auto"
+    pipAutoKeepAlive = try c.decodeIfPresent(Bool.self, forKey: .pipAutoKeepAlive) ?? true
+    noiseReductionEnabled = try c.decodeIfPresent(Bool.self, forKey: .noiseReductionEnabled) ?? true
+  }
+}
+
+// MARK: - Transactional Input Target & Insertion Contract
+
+public struct InputTarget: Codable, Equatable, Hashable, Sendable {
+  public let documentIdentifier: String
+  public let beforeHash: String
+  public let afterHash: String
+  public let hostBundleHint: String?
+
+  public init(
+    documentIdentifier: String,
+    beforeHash: String = "",
+    afterHash: String = "",
+    hostBundleHint: String? = nil
+  ) {
+    self.documentIdentifier = documentIdentifier
+    self.beforeHash = beforeHash
+    self.afterHash = afterHash
+    self.hostBundleHint = hostBundleHint
+  }
+
+  /// Deterministic 64-bit FNV-1a context hash so plaintext user input never leaves the field.
+  public static func contextHash(_ text: String?) -> String {
+    guard let text, !text.isEmpty else { return "" }
+    let suffix = text.suffix(64)
+    var hash: UInt64 = 0xcbf29ce484222325
+    for byte in suffix.utf8 {
+      hash ^= UInt64(byte)
+      hash &*= 0x100000001b3
+    }
+    return String(format: "%016llx", hash)
+  }
+
+  /// Checks whether two targets point to the same underlying input document.
+  public func matchesDocument(_ other: InputTarget) -> Bool {
+    guard !documentIdentifier.isEmpty, !other.documentIdentifier.isEmpty else { return false }
+    return documentIdentifier == other.documentIdentifier
+  }
+}
+
+public enum InsertionState: String, Codable, Equatable, Sendable {
+  case pending
+  case attempting
+  case submitted
+  case uncertain
+  case targetChanged
+}
+
+public struct InsertionRequest: Codable, Equatable, Identifiable, Sendable {
+  public let id: UUID
+  public let sessionID: UUID
+  public let text: String
+  public let rawText: String
+  public let target: InputTarget
+  public let createdAt: Date
+  public var claimedAt: Date?
+  public var ackedAt: Date?
+  public var state: InsertionState
+
+  public init(
+    id: UUID = UUID(),
+    sessionID: UUID,
+    text: String,
+    rawText: String? = nil,
+    target: InputTarget,
+    createdAt: Date = Date(),
+    claimedAt: Date? = nil,
+    ackedAt: Date? = nil,
+    state: InsertionState = .pending
+  ) {
+    self.id = id
+    self.sessionID = sessionID
+    self.text = text
+    self.rawText = rawText ?? text
+    self.target = target
+    self.createdAt = createdAt
+    self.claimedAt = claimedAt
+    self.ackedAt = ackedAt
+    self.state = state
+  }
+}
+
+// MARK: - Shared Serialization Limits & Errors
+
+public enum SharedContract {
+  public static let maxPayloadBytes = 256 * 1024
+  public static let maxTextBytes = 128 * 1024
+  public static let maxRecordingSeconds = 30 * 60
+  public static let preferencesKey = KeyboardPreferences.mailboxKey
+
+  public static func encode<T: Encodable>(_ value: T) throws -> Data {
+    let data = try JSONEncoder().encode(value)
+    guard data.count <= maxPayloadBytes else { throw ContractError.tooLarge }
+    return data
+  }
+
+  public static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+    guard data.count <= maxPayloadBytes else { throw ContractError.tooLarge }
+    return try JSONDecoder().decode(type, from: data)
+  }
+}
+
+public enum ContractError: Error, LocalizedError, Equatable, Sendable {
+  case tooLarge
+  case unavailable
+  case invalidTransition
+  case database(String)
+
+  public var errorDescription: String? {
+    switch self {
+    case .tooLarge:
+      return "内容超过安全上限"
+    case .unavailable:
+      return "共享容器不可用，请启用键盘完整访问"
+    case .invalidTransition:
+      return "操作已失效，请重试"
+    case .database(let message):
+      return "共享存储不可用（\(message)）"
+    }
+  }
+}
+
+// MARK: - Safe Native Bridging Utilities
+
+public enum DocumentIdentity {
+  /// Call on the main thread when reading a `UITextDocumentProxy`.
+  /// Nil indicates a detached proxy, never permission to synthesize a random UUID.
+  public static func read(from proxy: AnyObject?) -> UUID? {
+    OLReadDocumentIdentifier(proxy)
+  }
+}
+
+public enum CallbackBridge {
+  /// Explicitly Sendable across legacy ObjC completion boundaries.
+  public static func value<T: Sendable>(
+    register: @Sendable (@escaping @Sendable (T) -> Void) -> Void
+  ) async -> T {
+    await withCheckedContinuation { continuation in
+      let completion: @Sendable (T) -> Void = { value in
+        continuation.resume(returning: value)
+      }
+      register(completion)
+    }
+  }
+}

@@ -228,7 +228,6 @@ export function checkIos({ dryRun = false, env = process.env } = {}) {
       'test',
       '--manifest-path',
       'openless-all/ios/CoreHost/Cargo.toml',
-      '--workspace',
       '--lib',
       '--locked',
       '--timings',
@@ -237,7 +236,7 @@ export function checkIos({ dryRun = false, env = process.env } = {}) {
       cwd: REPO_ROOT,
       env: cargoEnv,
       dryRun,
-      title: 'Run iOS CoreHost & mobile Core Rust unit tests',
+      title: 'Run iOS CoreHost Rust unit tests',
     },
   );
 
@@ -247,6 +246,49 @@ export function checkIos({ dryRun = false, env = process.env } = {}) {
       'clippy',
       '--manifest-path',
       'openless-all/ios/CoreHost/Cargo.toml',
+      '-p',
+      'openless-ios-host',
+      '--all-targets',
+      '--locked',
+      '--',
+      '-D',
+      'warnings',
+      '-A',
+      'clippy::collapsible_if',
+    ],
+    {
+      cwd: REPO_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: 'Lint iOS CoreHost with clippy',
+    },
+  );
+
+  runCommand(
+    'cargo',
+    [
+      'test',
+      '--manifest-path',
+      'openless-all/app/Cargo.toml',
+      '-p',
+      'openless-core',
+      '--lib',
+      '--locked',
+    ],
+    {
+      cwd: REPO_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: 'Run shared openless-core Rust unit tests',
+    },
+  );
+
+  runCommand(
+    'cargo',
+    [
+      'clippy',
+      '--manifest-path',
+      'openless-all/app/Cargo.toml',
       '-p',
       'openless-core',
       '--all-targets',
@@ -261,7 +303,7 @@ export function checkIos({ dryRun = false, env = process.env } = {}) {
       cwd: REPO_ROOT,
       env: cargoEnv,
       dryRun,
-      title: 'Lint iOS mobile Core with clippy',
+      title: 'Lint shared openless-core with clippy',
     },
   );
 

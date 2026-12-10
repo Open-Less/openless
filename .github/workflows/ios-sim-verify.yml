@@ -1,0 +1,109 @@
+name: iOS Simulator Cloud Verification
+
+on:
+  push:
+    branches:
+      - 'ci/ios-sim-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-sim-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-simulator-verify:
+    name: iOS Simulator Unit + UI Tests (Cloud VM)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Resolve Xcode cache identity
+        id: xcode
+        run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/cache-ios-native
+        with:
+          xcode-version: ${{ steps.xcode.outputs.version }}
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: aarch64-apple-ios-sim
+          components: clippy
+          cache-key: ios-sim-${{ steps.xcode.outputs.version }}
+          profile: release
+          workspaces: openless-all/ios/CoreHost -> ../.build/core-ios16
+
+      - name: Run Rust Core & CoreHost tests + Clippy
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path openless-all/app/Cargo.toml -p openless-core --lib cloud_sync_e2ee_documents
+          cargo test --manifest-path openless-all/app/Cargo.toml -p openless-core --lib cloud_sync_e2ee::
+          cargo test --manifest-path openless-all/ios/CoreHost/Cargo.toml --lib
+          cargo clippy --manifest-path openless-all/ios/CoreHost/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run OpenLessShared SwiftPM tests & compliance validators
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          swift test --package-path openless-all/ios/Packages/OpenLessShared
+          python3 openless-all/ios/scripts/validate-project.py
+          python3 openless-all/ios/scripts/test-interface-resources.py
+
+      - name: Bootstrap simulator dependencies & build static libs
+        timeout-minutes: 20
+        working-directory: openless-all/ios
+        run: |
+          set -euo pipefail
+          bash scripts/bootstrap.sh
+          bash scripts/bootstrap-local-speech.sh
+          if [ ! -f Resources/Rime/build/pinyin_simp.table.bin ]; then
+            bash scripts/build-rime.sh host
+          fi
+          if [ ! -f Frameworks/simulator/libOpenLessRime.a ]; then
+            bash scripts/build-rime.sh simulator
+          fi
+          python3 scripts/build-predictions.py
+          bash scripts/build-core.sh simulator
+
+      - name: Run OpenLessAppTests and OpenLessUITests on Cloud iOS Simulator
+        timeout-minutes: 20
+        working-directory: openless-all/ios
+        run: |
+          set -euo pipefail
+          SIM_ID="$(python3 - <<'PY'
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(['xcrun', 'simctl', 'list', 'devices', 'available', '-j']))
+          for runtime, devs in sorted(data.get('devices', {}).items(), reverse=True):
+              if 'iOS' not in runtime:
+                  continue
+              for dev in devs:
+                  if dev.get('isAvailable') and 'iPhone' in dev.get('name', ''):
+                      print(dev['udid'])
+                      sys.exit(0)
+          sys.exit(1)
+          PY
+          )"
+          echo "Using Cloud Simulator: $SIM_ID"
+          xcrun simctl boot "$SIM_ID" || true
+          xcrun simctl bootstatus "$SIM_ID" -b
+          xcrun simctl spawn "$SIM_ID" defaults write com.apple.Preferences AppleKeyboards -array "en_US@sw=QWERTY;hw=Automatic" "app.openless.ios.keyboard" || true
+          GENERATOR="$(bash scripts/resolve-xcodegen.sh)"
+          "$GENERATOR" generate
+          xcodebuild -project OpenLess.xcodeproj -scheme OpenLess -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -derivedDataPath DerivedData \
+            -parallel-testing-enabled NO \
+            -maximum-concurrent-test-simulator-destinations 1 \
+            -collect-test-diagnostics never \
+            CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            -only-testing:OpenLessAppTests \
+            -only-testing:OpenLessUITests/OpenLessUITests/testLaunchFourTabsFABFlyoutSettingsSearchKeyboardPreviewAndVoiceSettings \
+            test
+          xcrun simctl shutdown "$SIM_ID" || true

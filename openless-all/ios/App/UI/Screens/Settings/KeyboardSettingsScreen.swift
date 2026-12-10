@@ -1,0 +1,470 @@
+import OpenLessShared
+import SwiftUI
+import UIKit
+
+// MARK: - L2 Keyboard Settings Screen (P10: 1:1 SharedKeyboardModels Preview + 4-Stop Height Snap + Native Menus)
+
+struct KeyboardSettingsScreen: View {
+  @ObservedObject var controller: AppController
+  @ObservedObject var voice: VoiceSessionUseCase
+  @ObservedObject var content: ContentLibraryUseCase
+  @ObservedObject var router: AppRouter
+
+  private var activeStyleTitle: String {
+    let activeID = content.installedStylesState.value?.activeStylePackId ?? "builtin.raw"
+    return content.installedStylesState.value?.packs.first(where: { $0.id == activeID })?.name ?? "原文"
+  }
+
+  private var heightStepBinding: Binding<Double> {
+    Binding(
+      get: {
+        Double(KeyboardHeightScale.allCases.firstIndex(of: voice.preferences.heightScale) ?? 1)
+      },
+      set: { raw in
+        let index = max(0, min(KeyboardHeightScale.allCases.count - 1, Int(raw.rounded())))
+        let next = KeyboardHeightScale.allCases[index]
+        if next != voice.preferences.heightScale {
+          AppHaptics.selection()
+          voice.updatePreferences { $0.heightScale = next }
+        }
+      }
+    )
+  }
+
+  private var isDefaultHeight: Bool {
+    voice.preferences.heightScale == .standard
+  }
+
+  private var realKeyboardHeight: Int {
+    let geometry = KeyPlaneGeometry.current()
+    return Int(geometry.totalKeyboardHeight(scale: voice.preferences.heightScale).rounded())
+  }
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+        // 1:1 Real Physical Width & Height OpenLess Keyboard Live Preview
+        VStack(alignment: .leading, spacing: 0) {
+          HStack(alignment: .firstTextBaseline) {
+            FlatSectionHeader(title: "键盘")
+            Spacer()
+            Text("\(realKeyboardHeight) pt")
+              .font(.caption.monospacedDigit())
+              .foregroundStyle(AppDesign.inkTertiary)
+              .padding(.bottom, 8)
+          }
+          .padding(.horizontal, AppDesign.Space.page)
+
+          DictusKeyboardPreviewCard(
+            heightScale: voice.preferences.heightScale,
+            voiceButtonPlacement: voice.preferences.voiceButtonPlacement,
+            longPressSpaceRecords: voice.preferences.longPressSpaceRecords,
+            language: voice.preferences.language,
+            activeStyleTitle: activeStyleTitle,
+            localizer: controller.interfacePreferences.localizer,
+            renderMode: .actualSize
+          )
+          .frame(maxWidth: .infinity)
+          .accessibilityIdentifier("dictusKeyboardPreviewCard")
+        }
+
+        VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+        // 4-Stop Height Scale Slider (90% / 100% / 110% / 120%) + Instant Reset
+        VStack(alignment: .leading, spacing: 0) {
+          FlatSectionHeader(title: "键盘高度")
+          FlatGroupContainer {
+            VStack(spacing: 12) {
+              HStack {
+                Text("高度比例")
+                  .font(.body)
+                  .foregroundStyle(AppDesign.ink)
+                Spacer()
+                if !isDefaultHeight {
+                  Button {
+                    AppHaptics.selection()
+                    withAnimation(AppDesign.Motion.quickSpring) {
+                      voice.updatePreferences { $0.heightScale = .standard }
+                    }
+                  } label: {
+                    Text("重置")
+                      .font(.footnote.weight(.semibold))
+                      .foregroundStyle(AppDesign.accent)
+                      .padding(.horizontal, 10)
+                      .padding(.vertical, 4)
+                      .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
+                      .frame(minWidth: 44, minHeight: 44)
+                      .contentShape(Rectangle())
+                  }
+                  .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+                  .padding(.trailing, 4)
+                }
+                Text("\(Int((voice.preferences.heightScale.factor * 100).rounded()))%")
+                  .font(.subheadline.monospacedDigit())
+                  .foregroundStyle(AppDesign.inkSecondary)
+              }
+
+              Slider(value: heightStepBinding, in: 0...3, step: 1)
+                .tint(AppDesign.accent)
+
+              HStack {
+                ForEach(KeyboardHeightScale.allCases, id: \.self) { scale in
+                  Text("\(Int((scale.factor * 100).rounded()))%")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(voice.preferences.heightScale == scale ? AppDesign.accent : AppDesign.inkTertiary)
+                    .frame(maxWidth: .infinity)
+                }
+              }
+            }
+            .padding(16)
+          }
+        }
+
+        // Native Menus for Voice Button Placement & Spacebar Long Press
+        VStack(alignment: .leading, spacing: 0) {
+          FlatSectionHeader(title: "语音")
+          FlatGroupContainer {
+            HStack {
+              Text("语音按钮位置")
+                .font(.body)
+                .foregroundStyle(AppDesign.ink)
+              Spacer()
+              Picker(
+                "语音按钮位置",
+                selection: Binding(
+                  get: { voice.preferences.voiceButtonPlacement },
+                  set: { next in voice.updatePreferences { $0.voiceButtonPlacement = next } }
+                )
+              ) {
+                Text("顶部工具栏").tag(VoiceButtonPlacement.toolbar)
+                Text("底部按键行").tag(VoiceButtonPlacement.bottomRow)
+                Text("仅长按空格").tag(VoiceButtonPlacement.spaceLongPress)
+              }
+              .pickerStyle(.menu)
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 52)
+
+            FlatRowDivider()
+
+            HStack {
+              Text("空格键长按")
+                .font(.body)
+                .foregroundStyle(AppDesign.ink)
+              Spacer()
+              Picker(
+                "空格键长按",
+                selection: Binding(
+                  get: { voice.preferences.longPressSpaceRecords },
+                  set: { next in voice.updatePreferences { $0.longPressSpaceRecords = next } }
+                )
+              ) {
+                Text("按住录音").tag(true)
+                Text("移动光标").tag(false)
+              }
+              .pickerStyle(.menu)
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 52)
+          }
+        }
+
+        // Haptic Feedback Strength Picker
+        VStack(alignment: .leading, spacing: 0) {
+          FlatSectionHeader(title: "反馈")
+          FlatGroupContainer {
+            HStack {
+              Text("震动强度")
+                .font(.body)
+                .foregroundStyle(AppDesign.ink)
+              Spacer()
+              Picker(
+                "震动强度",
+                selection: Binding(
+                  get: { voice.preferences.hapticStrength },
+                  set: { next in
+                    previewHaptic(next)
+                    voice.updatePreferences { $0.hapticStrength = next }
+                  }
+                )
+              ) {
+                Text("关闭").tag(HapticFeedbackStrength.off)
+                Text("轻柔").tag(HapticFeedbackStrength.light)
+                Text("标准").tag(HapticFeedbackStrength.medium)
+                Text("强劲").tag(HapticFeedbackStrength.heavy)
+              }
+              .pickerStyle(.menu)
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 52)
+          }
+        }
+
+        // Setup & In-App Trial Entries
+        VStack(alignment: .leading, spacing: 0) {
+          FlatSectionHeader(title: "添加与切换键盘")
+          FlatGroupContainer {
+            Button {
+              AppHaptics.selection()
+              router.push(.keyboardInstallation)
+            } label: {
+              HStack {
+                Text("添加 OpenLess 键盘")
+                  .font(.body)
+                  .foregroundStyle(AppDesign.ink)
+                Spacer()
+                Text(controller.keyboardExtensionStatus?.hasFullAccess == true ? "可用" : "未就绪")
+                  .font(.subheadline)
+                  .foregroundStyle(controller.keyboardExtensionStatus?.hasFullAccess == true ? AppDesign.success : Color.orange)
+                KubaiLineIcon(.chevR, size: 13)
+                  .foregroundStyle(AppDesign.inkTertiary)
+              }
+              .padding(.horizontal, 16)
+              .frame(minHeight: 52)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            FlatRowDivider()
+
+            Button {
+              AppHaptics.selection()
+              router.push(.keyboardTrial)
+            } label: {
+              HStack {
+                Text("试用键盘")
+                  .font(.body)
+                  .foregroundStyle(AppDesign.ink)
+                Spacer()
+                KubaiLineIcon(.chevR, size: 13)
+                  .foregroundStyle(AppDesign.inkTertiary)
+              }
+              .padding(.horizontal, 16)
+              .frame(minHeight: 52)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+          }
+        }
+        }
+        .padding(.horizontal, AppDesign.Space.page)
+      }
+      .padding(.top, AppDesign.Space.page)
+      .padding(.bottom, 40)
+    }
+    .softScrollEdges()
+    .opaqueRouteSurface()
+    .navigationTitle("键盘")
+    .navigationBarTitleDisplayMode(.inline)
+    .onAppear {
+      controller.refreshKeyboardExtensionStatus()
+    }
+  }
+
+  private func previewHaptic(_ strength: HapticFeedbackStrength) {
+    switch strength {
+    case .off:
+      return
+    case .light:
+      let generator = UIImpactFeedbackGenerator(style: .light)
+      generator.prepare()
+      generator.impactOccurred(intensity: 0.45)
+    case .medium:
+      let generator = UIImpactFeedbackGenerator(style: .medium)
+      generator.prepare()
+      generator.impactOccurred(intensity: 0.78)
+    case .heavy:
+      let generator = UIImpactFeedbackGenerator(style: .heavy)
+      generator.prepare()
+      generator.impactOccurred(intensity: 0.95)
+    }
+  }
+}
+
+// MARK: - Keyboard Installation Guide Screen
+
+struct KeyboardInstallationView: View {
+  @ObservedObject var controller: AppController
+
+  private var hasFullAccess: Bool {
+    controller.keyboardExtensionStatus?.hasFullAccess == true
+  }
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+        RigidCardContainer(shadowEnabled: true) {
+          VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+              KubaiLineIcon(.keyboardPlus, size: 24, strokeWidth: 1.9)
+                .foregroundStyle(AppDesign.accent)
+              Text("让 OpenLess 出现在键盘里")
+                .font(.headline.weight(.bold))
+                .foregroundStyle(AppDesign.ink)
+            }
+            Text("基础中英文输入无需完全访问。语音控制与主应用的偏好同步需要共享容器。")
+              .font(.subheadline)
+              .foregroundStyle(AppDesign.inkSecondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          .padding(16)
+        }
+
+        VStack(alignment: .leading, spacing: 0) {
+          FlatSectionHeader(title: "设置步骤与完全访问说明")
+          FlatGroupContainer {
+            stepRow(number: "1", title: "打开系统设置", subtitle: "通用 → 键盘 → 键盘 → 添加新键盘")
+            FlatRowDivider(leadingInset: 54)
+            stepRow(number: "2", title: "选择 OpenLess", subtitle: "点击 OpenLess 键盘 → 允许完全访问")
+            FlatRowDivider(leadingInset: 54)
+            stepRow(number: "3", title: "切换输入法", subtitle: "在输入框中长按地球键，选择 OpenLess")
+          }
+        }
+
+        RigidCardContainer {
+          HStack {
+            VStack(alignment: .leading, spacing: 3) {
+              Text("共享容器")
+                .font(.body.weight(.medium))
+                .foregroundStyle(AppDesign.ink)
+              Text(hasFullAccess ? "共享容器配置可用" : "语音需要“允许完全访问”")
+                .font(.caption)
+                .foregroundStyle(hasFullAccess ? AppDesign.success : AppDesign.inkSecondary)
+            }
+            Spacer()
+            KubaiLineIcon(hasFullAccess ? .checkCircle : .info, size: 20)
+              .foregroundStyle(hasFullAccess ? AppDesign.success : Color.orange)
+          }
+          .padding(16)
+        }
+
+        Button {
+          AppHaptics.selection()
+          if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+          }
+        } label: {
+          Text("前往系统设置")
+            .font(.headline)
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .frame(height: 50)
+            .contentShape(Capsule())
+            .liquidGlassProminent(tint: AppDesign.accent)
+        }
+        .buttonStyle(LiquidGlassPressButtonStyle())
+      }
+      .padding(AppDesign.Space.page)
+    }
+    .softScrollEdges()
+    .opaqueRouteSurface()
+    .navigationTitle("添加键盘")
+    .navigationBarTitleDisplayMode(.inline)
+    .onAppear {
+      controller.refreshKeyboardExtensionStatus()
+    }
+  }
+
+  private func stepRow(number: String, title: String, subtitle: String) -> some View {
+    HStack(spacing: 14) {
+      Text(number)
+        .font(.subheadline.weight(.bold).monospacedDigit())
+        .foregroundStyle(AppDesign.accent)
+        .frame(width: 28, height: 28)
+        .background(Circle().fill(AppDesign.accentSoft))
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title)
+          .font(.body.weight(.medium))
+          .foregroundStyle(AppDesign.ink)
+        Text(subtitle)
+          .font(.caption)
+          .foregroundStyle(AppDesign.inkSecondary)
+      }
+      Spacer()
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 13)
+  }
+}
+
+// MARK: - In-App Keyboard & Voice Dictation Trial Screen
+
+struct KeyboardTrialView: View {
+  @ObservedObject var voice: VoiceSessionUseCase
+  @ObservedObject var preferences: AppInterfacePreferences
+
+  @State private var trialText = ""
+  @FocusState private var fieldFocused: Bool
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+        RigidCardContainer {
+          TextField("在这里输入一些文字…", text: $trialText, axis: .vertical)
+            .font(.body)
+            .foregroundStyle(AppDesign.ink)
+            .lineLimit(5...10)
+            .focused($fieldFocused)
+            .padding(16)
+        }
+
+        // In-App Voice Dictation Test Bar reusing Shared Dictus Controls
+        RigidCardContainer {
+          VStack(spacing: 12) {
+            if voice.phase.isBusy {
+              DictusRecordingOverlayView(
+                phase: voice.phase,
+                level: voice.liveLevel,
+                elapsedSeconds: voice.elapsedSeconds,
+                partialText: voice.partialText.isEmpty ? nil : voice.partialText,
+                localizer: preferences.localizer,
+                onCancel: {
+                  Task { await voice.cancelSession() }
+                },
+                onConfirm: {
+                  Task { await voice.finishSession() }
+                }
+              )
+            } else {
+              HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                  Text("开始说话")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppDesign.ink)
+                  Text(voice.errorMessage ?? "轻点开始，再点结束。")
+                    .font(.caption)
+                    .foregroundStyle(voice.errorMessage == nil ? AppDesign.inkSecondary : AppDesign.danger)
+                }
+                Spacer()
+                DictusVoiceCapsuleButton(
+                  phase: voice.phase,
+                  isEnabled: true,
+                  onTap: {
+                    Task {
+                      let intent = KeyboardVoiceIntent(mode: .dictation)
+                      await voice.startSession(intent: intent)
+                    }
+                  }
+                )
+              }
+              .padding(.horizontal, 14)
+              .padding(.vertical, 10)
+            }
+          }
+        }
+      }
+      .padding(AppDesign.Space.page)
+    }
+    .softScrollEdges()
+    .opaqueRouteSurface()
+    .navigationTitle("试用键盘")
+    .navigationBarTitleDisplayMode(.inline)
+    .onChange(of: voice.lastOutcome) { outcome in
+      if let text = outcome?.bestText, !text.isEmpty {
+        if !trialText.isEmpty && !trialText.hasSuffix(" ") {
+          trialText += " "
+        }
+        trialText += text
+      }
+    }
+  }
+}

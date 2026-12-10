@@ -171,7 +171,7 @@ pub mod contract {
         SelectionVoiceDisposition, SelectionVoiceEditAction, SelectionVoiceEditPreviewResult,
         SelectionVoiceEditRequest, SelectionVoiceInstructionRequest, SelectionVoiceIntentPrompt,
         SelectionVoicePhase, SelectionVoicePreview, SelectionVoicePreviewUpdate,
-        SelectionVoiceSnapshot, VoiceEditPlanRequest, VoiceEditPlanResult,
+        SelectionVoiceSnapshot, VerifiedGithubIdentity, VoiceEditPlanRequest, VoiceEditPlanResult,
     };
     pub use crate::host_document::{
         edit_is_within_typed_text, is_vocab_worthy, learned_rule, minimal_edit, plan_window,
@@ -349,10 +349,11 @@ pub use ports::{
 pub use preferences::PreferencesStore;
 pub use prompt_compose::{
     assemble_polish_system_prompt, build_hotword_block, build_polish_translate_system_prompt,
-    compose_hotword_block_preview, compose_polish_prompts, compose_qa_system_prompt,
-    compose_system_prompt, compose_translate_prompts, context_premise,
-    split_polish_translate_output, PolishSystemPromptAssembly, POLISH_TRANSLATE_SRC_MARKER,
-    POLISH_TRANSLATE_TGT_MARKER,
+    compile_dictation_prompt, compose_hotword_block_preview, compose_polish_prompts,
+    compose_qa_system_prompt, compose_system_prompt, compose_translate_prompts, context_premise,
+    select_relevant_hotwords, split_polish_translate_output, CompiledPrompt,
+    PolishSystemPromptAssembly, PromptCompileRequest, PromptInputKind,
+    POLISH_TRANSLATE_SRC_MARKER, POLISH_TRANSLATE_TGT_MARKER,
 };
 pub use provider_registry::{DictationEngineRouter, TextPolisherRouter, TranscriptionRouter};
 pub use provider_rules::{AuthRequirement, ProviderDescriptor, ValidationProbe};

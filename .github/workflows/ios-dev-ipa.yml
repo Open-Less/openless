@@ -40,12 +40,16 @@ jobs:
       - name: Test OpenLessShared SwiftPM contracts
         timeout-minutes: 5
         run: swift test --package-path openless-all/ios/Packages/OpenLessShared
-      - name: Test mobile Core and iOS Host
+      - name: Test iOS Host and shared openless-core
         timeout-minutes: 12
-        run: cargo test --manifest-path openless-all/ios/CoreHost/Cargo.toml --workspace --lib --locked
-      - name: Clippy mobile Core
+        run: |
+          cargo test --manifest-path openless-all/ios/CoreHost/Cargo.toml --lib --locked
+          cargo test --manifest-path openless-all/app/Cargo.toml -p openless-core --lib --locked
+      - name: Clippy iOS Host and shared openless-core
         timeout-minutes: 5
-        run: cargo clippy --manifest-path openless-all/ios/CoreHost/Cargo.toml -p openless-core --all-targets --locked -- -D warnings -A clippy::collapsible_if
+        run: |
+          cargo clippy --manifest-path openless-all/ios/CoreHost/Cargo.toml -p openless-ios-host --all-targets --locked -- -D warnings -A clippy::collapsible_if
+          cargo clippy --manifest-path openless-all/app/Cargo.toml -p openless-core --all-targets --locked -- -D warnings -A clippy::collapsible_if
       - name: Test predictions and native audio
         timeout-minutes: 5
         working-directory: openless-all/ios

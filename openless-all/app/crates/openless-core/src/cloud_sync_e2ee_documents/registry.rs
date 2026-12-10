@@ -397,6 +397,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "portable_setting",
     },
     PreferenceField {
+        rust_name: "translation_target_languages",
+        key: "translationTargetLanguages",
+        class: PreferenceClass::Portable,
+        shape: PreferenceShape::TextList,
+        reason: "portable_setting",
+    },
+    PreferenceField {
         rust_name: "chinese_script_preference",
         key: "chineseScriptPreference",
         class: PreferenceClass::Portable,
@@ -1279,11 +1286,14 @@ pub fn is_device_channel(namespace: SyncNamespace, provider: &str) -> bool {
         && matches!(
             provider,
             "apple-speech"
+                | "apple-whisper"
                 | "local-whisper"
                 | "local-qwen3"
                 | "local-qwen3-mlx"
                 | "local-qwen3-c"
                 | "foundry-local-whisper"
                 | "sherpa-onnx-local"
+                | "experimental-sensevoice"
+                | "ios-sensevoice"
         )
 }

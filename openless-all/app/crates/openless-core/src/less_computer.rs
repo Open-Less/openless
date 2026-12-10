@@ -256,12 +256,12 @@ impl LessComputerService {
             None => false,
         };
         if matches {
+            // Release voice_sessions while holding active_lease so waiters
+            // observing active_session() == None cannot race into acquire().
+            self.state.voice_sessions.release(session_id);
             active.take();
         }
         drop(active);
-        if matches {
-            self.state.voice_sessions.release(session_id);
-        }
     }
 
     fn current_cancel(&self, session_id: Option<SessionId>) -> Option<Arc<AtomicBool>> {

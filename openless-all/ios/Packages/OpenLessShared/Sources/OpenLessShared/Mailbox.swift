@@ -1,0 +1,614 @@
+import CSQLite
+import Foundation
+
+/// App Group SQLite WAL transactional mailbox shared across the Main App and Keyboard Extension.
+/// Uses an internal recursive lock to serialize handle access within a process and SQLite WAL
+/// `BEGIN IMMEDIATE` transactions for cross-process consistency.
+///
+/// Call `close(checkpoint: true)` before iOS suspends the process to release file locks cleanly
+/// and avoid `0xDEAD10CC`; subsequent calls lazily reopen the database on demand.
+public final class Mailbox: @unchecked Sendable {
+  public let databaseURL: URL
+  private let lock = NSRecursiveLock()
+  private var db: OpaquePointer?
+  private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+  public init(url: URL) throws {
+    self.databaseURL = url
+    try locked {
+      try openLocked()
+    }
+  }
+
+  deinit {
+    if let db {
+      sqlite3_close_v2(db)
+    }
+  }
+
+  public func close(checkpoint: Bool = true) {
+    locked {
+      guard let handle = db else { return }
+      if checkpoint {
+        // Use PASSIVE checkpoint so closing never blocks another foreground process (e.g. OpenLess.app
+        // hosting OpenLessKeyboard) waiting for readers to release the WAL lock.
+        _ = sqlite3_wal_checkpoint_v2(handle, nil, SQLITE_CHECKPOINT_PASSIVE, nil, nil)
+      }
+      sqlite3_close_v2(handle)
+      db = nil
+    }
+  }
+
+  // MARK: - Generic Key-Value State
+
+  public func set<T: Encodable>(_ value: T, for key: String) throws {
+    let data = try SharedContract.encode(value)
+    try locked {
+      let stmt = try prepare(
+        "INSERT INTO state(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+      )
+      defer { sqlite3_finalize(stmt) }
+      bind(key, to: stmt, at: 1)
+      bind(data, to: stmt, at: 2)
+      try done(stmt)
+    }
+  }
+
+  public func value<T: Decodable>(_ type: T.Type, for key: String) throws -> T? {
+    try locked {
+      let stmt = try prepare("SELECT value FROM state WHERE key = ?")
+      defer { sqlite3_finalize(stmt) }
+      bind(key, to: stmt, at: 1)
+      let result = sqlite3_step(stmt)
+      if result == SQLITE_DONE { return nil }
+      guard result == SQLITE_ROW else { throw ContractError.database("read") }
+      return try SharedContract.decode(type, from: blob(stmt, column: 0))
+    }
+  }
+
+  public func remove(for key: String) throws {
+    try locked {
+      let stmt = try prepare("DELETE FROM state WHERE key = ?")
+      defer { sqlite3_finalize(stmt) }
+      bind(key, to: stmt, at: 1)
+      try done(stmt)
+    }
+  }
+
+  // MARK: - Typed Voice IPC & Shared State
+
+  public func writeCommand(_ command: VoiceIPCCommand) throws {
+    try set(command, for: VoiceIPCCommand.mailboxKey)
+  }
+
+  public func latestCommand() throws -> VoiceIPCCommand? {
+    try value(VoiceIPCCommand.self, for: VoiceIPCCommand.mailboxKey)
+  }
+
+  /// Atomically reads and deletes the latest command matching `id` (or any command if `id == nil`),
+  /// guaranteeing each cross-process command is executed at most once.
+  public func consumeCommand(id: UUID? = nil) throws -> VoiceIPCCommand? {
+    try transaction {
+      guard let command = try latestCommand() else { return nil }
+      if let id, command.id != id { return nil }
+      try remove(for: VoiceIPCCommand.mailboxKey)
+      return command
+    }
+  }
+
+  public func clearCommand() throws {
+    try remove(for: VoiceIPCCommand.mailboxKey)
+  }
+
+  public func writeHostStatus(_ status: VoiceHostStatus) throws {
+    try set(status, for: VoiceHostStatus.mailboxKey)
+  }
+
+  public func hostStatus() throws -> VoiceHostStatus? {
+    try value(VoiceHostStatus.self, for: VoiceHostStatus.mailboxKey)
+  }
+
+  public func writeCapabilities(_ capabilities: KeyboardVoiceCapabilities) throws {
+    try set(capabilities, for: KeyboardVoiceCapabilities.mailboxKey)
+  }
+
+  public func capabilities() throws -> KeyboardVoiceCapabilities? {
+    try value(KeyboardVoiceCapabilities.self, for: KeyboardVoiceCapabilities.mailboxKey)
+  }
+
+  public func writePreferences(_ preferences: KeyboardPreferences) throws {
+    try set(preferences, for: KeyboardPreferences.mailboxKey)
+  }
+
+  public func preferences() throws -> KeyboardPreferences {
+    try value(KeyboardPreferences.self, for: KeyboardPreferences.mailboxKey) ?? KeyboardPreferences()
+  }
+
+  public func writeInterfacePreferences(_ preferences: InterfacePreferences) throws {
+    try set(preferences, for: InterfacePreferences.mailboxKey)
+  }
+
+  public func interfacePreferences(hasFullAccess: Bool) -> InterfacePreferences {
+    guard hasFullAccess else { return InterfacePreferences() }
+    let saved = try? value(InterfacePreferences.self, for: InterfacePreferences.mailboxKey)
+    return InterfacePreferences.resolved(shared: saved, hasFullAccess: true)
+  }
+
+  public func writeVocabularySnapshot(_ snapshot: VocabularySnapshot) throws {
+    try snapshot.validate()
+    try set(snapshot, for: VocabularySnapshot.mailboxKey)
+  }
+
+  public func vocabularySnapshot() throws -> VocabularySnapshot? {
+    guard let snapshot = try value(VocabularySnapshot.self, for: VocabularySnapshot.mailboxKey) else {
+      return nil
+    }
+    try snapshot.validate()
+    return snapshot
+  }
+
+  // MARK: - Cold Zero-Jump Correction Rules & Deferred History Queue
+
+  public static let maxPendingColdVoiceRecords = 50
+
+  public func writeCorrectionRules(_ snapshot: CorrectionRuleSnapshot) throws {
+    try set(snapshot, for: CorrectionRuleSnapshot.mailboxKey)
+  }
+
+  public func correctionRules() throws -> CorrectionRuleSnapshot? {
+    try value(CorrectionRuleSnapshot.self, for: CorrectionRuleSnapshot.mailboxKey)
+  }
+
+  public func appendPendingColdVoiceRecord(_ record: PendingColdVoiceRecord) throws {
+    try transaction {
+      var records = try value([PendingColdVoiceRecord].self, for: PendingColdVoiceRecord.mailboxKey) ?? []
+      if !records.contains(where: { $0.id == record.id }) {
+        records.append(record)
+      }
+      if records.count > Self.maxPendingColdVoiceRecords {
+        records = Array(records.suffix(Self.maxPendingColdVoiceRecords))
+      }
+      // Keep payload safely under SharedContract.maxPayloadBytes by evicting oldest records if needed.
+      while records.count > 1, (try? SharedContract.encode(records)) == nil {
+        records.removeFirst()
+      }
+      try set(records, for: PendingColdVoiceRecord.mailboxKey)
+    }
+  }
+
+  public func drainPendingColdVoiceRecords() throws -> [PendingColdVoiceRecord] {
+    try transaction {
+      let records = try value([PendingColdVoiceRecord].self, for: PendingColdVoiceRecord.mailboxKey) ?? []
+      if !records.isEmpty {
+        try remove(for: PendingColdVoiceRecord.mailboxKey)
+      }
+      return records
+    }
+  }
+
+  // MARK: - Transactional Clipboard History
+
+  private static let keyboardClipboardKey = "keyboard.clipboard.v2"
+
+  public func clipboardHistory() throws -> KeyboardClipboardHistory {
+    try value(KeyboardClipboardHistory.self, for: Self.keyboardClipboardKey) ?? KeyboardClipboardHistory()
+  }
+
+  @discardableResult
+  public func updateClipboardHistory(
+    _ change: (inout KeyboardClipboardHistory) -> Void
+  ) throws -> KeyboardClipboardHistory {
+    try transaction {
+      var history = try clipboardHistory()
+      let original = history
+      change(&history)
+      if history != original {
+        try set(history, for: Self.keyboardClipboardKey)
+      }
+      return history
+    }
+  }
+
+  // MARK: - Transactional Insertion Claim & ACK
+
+  public func storeInsertion(_ request: InsertionRequest) throws {
+    guard request.text.utf8.count <= SharedContract.maxTextBytes,
+          request.rawText.utf8.count <= SharedContract.maxTextBytes
+    else {
+      throw ContractError.tooLarge
+    }
+    var pending = request
+    pending.state = .pending
+    pending.claimedAt = nil
+    pending.ackedAt = nil
+    let data = try SharedContract.encode(pending)
+    try locked {
+      let stmt = try prepare(
+        """
+        INSERT OR IGNORE INTO insertions(id, session_id, payload, state, created, claimed_at, acked_at)
+        VALUES(?, ?, ?, ?, ?, NULL, NULL)
+        """
+      )
+      defer { sqlite3_finalize(stmt) }
+      bind(pending.id.uuidString, to: stmt, at: 1)
+      bind(pending.sessionID.uuidString, to: stmt, at: 2)
+      bind(data, to: stmt, at: 3)
+      bind(InsertionState.pending.rawValue, to: stmt, at: 4)
+      sqlite3_bind_double(stmt, 5, pending.createdAt.timeIntervalSince1970)
+      try done(stmt)
+    }
+  }
+
+  public func insertion(_ id: UUID) throws -> InsertionRequest? {
+    try locked {
+      let stmt = try prepare(
+        "SELECT payload, state, claimed_at, acked_at FROM insertions WHERE id = ?"
+      )
+      defer { sqlite3_finalize(stmt) }
+      bind(id.uuidString, to: stmt, at: 1)
+      let result = sqlite3_step(stmt)
+      if result == SQLITE_DONE { return nil }
+      guard result == SQLITE_ROW else { throw ContractError.database("insertion") }
+      return try decodeInsertionRow(stmt)
+    }
+  }
+
+  /// Atomically transitions `.pending` -> `.attempting` BEFORE UIKit calls `insertText`.
+  /// Rejects mismatched `InputTarget` documents or expired requests (> 300s) by transitioning
+  /// them to `.targetChanged`, preventing double-insertions and wrong-field insertions.
+  public func claimInsertion(
+    _ id: UUID,
+    target: InputTarget,
+    allowAnyTarget: Bool = false,
+    now: Date = Date()
+  ) throws -> InsertionRequest? {
+    try transaction {
+      guard var item = try insertion(id), item.state == .pending else { return nil }
+      let targetValid = allowAnyTarget || item.target.matchesDocument(target) || item.target == target
+      let age = now.timeIntervalSince(item.createdAt)
+      guard targetValid, age <= 300, age >= -2 else {
+        try updateInsertionStateLocked(id, state: .targetChanged, claimedAt: nil, ackedAt: nil)
+        return nil
+      }
+      try updateInsertionStateLocked(id, state: .attempting, claimedAt: now, ackedAt: nil)
+      item.state = .attempting
+      item.claimedAt = now
+      return item
+    }
+  }
+
+  /// Fast read-only probe avoiding SQLite `BEGIN IMMEDIATE` write locks when the queue is empty.
+  public func hasPendingInsertion() throws -> Bool {
+    try locked {
+      let stmt = try prepare("SELECT 1 FROM insertions WHERE state = 'pending' LIMIT 1")
+      defer { sqlite3_finalize(stmt) }
+      return sqlite3_step(stmt) == SQLITE_ROW
+    }
+  }
+
+  /// Atomically locates and claims the newest pending insertion for the given target (and optional sessionID).
+  /// When `allowSameHostFallback` is enabled, returning to the same originating host app (e.g. WeChat)
+  /// within 60 seconds after a one-time cold-start handoff is allowed to claim the insertion even if
+  /// the host app regenerated its `UITextInput` document identifier across the app switch.
+  public func claimLatestPendingInsertion(
+    for target: InputTarget,
+    sessionID: UUID? = nil,
+    allowAnyTarget: Bool = false,
+    allowSameHostFallback: Bool = false,
+    now: Date = Date()
+  ) throws -> InsertionRequest? {
+    // Fast read-only exit so keystroke checks never acquire a cross-process write transaction when empty.
+    guard try hasPendingInsertion() else { return nil }
+    return try transaction {
+      let stmt: OpaquePointer
+      if let sessionID {
+        stmt = try prepare(
+          "SELECT id FROM insertions WHERE state = 'pending' AND session_id = ? ORDER BY created DESC LIMIT 1"
+        )
+        bind(sessionID.uuidString, to: stmt, at: 1)
+      } else {
+        stmt = try prepare(
+          "SELECT id FROM insertions WHERE state = 'pending' ORDER BY created DESC LIMIT 1"
+        )
+      }
+      defer { sqlite3_finalize(stmt) }
+      guard sqlite3_step(stmt) == SQLITE_ROW,
+            let id = UUID(uuidString: string(stmt, column: 0))
+      else {
+        return nil
+      }
+      guard var item = try insertion(id), item.state == .pending else { return nil }
+      let age = now.timeIntervalSince(item.createdAt)
+      guard age <= 300, age >= -2 else {
+        try updateInsertionStateLocked(id, state: .targetChanged, claimedAt: nil, ackedAt: nil)
+        return nil
+      }
+
+      let exactDocumentMatch = allowAnyTarget || item.target.matchesDocument(target) || item.target == target
+      let activeSessionSameHostMatch: Bool = {
+        guard let sessionID, item.sessionID == sessionID, age <= 60 else { return false }
+        // In apps with custom text composers (such as WeChat's MMGrowTextView), `documentIdentifier`
+        // or `beforeHash` can shift while the keyboard stays focused on the same active voice session.
+        if let itemHost = item.target.hostBundleHint, !itemHost.isEmpty,
+           let targetHost = target.hostBundleHint, !targetHost.isEmpty
+        {
+          return itemHost == targetHost
+        }
+        return true
+      }()
+      let sameHostColdReturnMatch: Bool = {
+        guard allowSameHostFallback, age <= 60 else { return false }
+        guard let itemHost = item.target.hostBundleHint, !itemHost.isEmpty,
+              let targetHost = target.hostBundleHint, itemHost == targetHost
+        else {
+          return false
+        }
+        if item.target.documentIdentifier.hasPrefix("host:") || item.target.documentIdentifier.isEmpty {
+          return true
+        }
+        return item.target.beforeHash == target.beforeHash && item.target.afterHash == target.afterHash
+      }()
+
+      if !exactDocumentMatch && !activeSessionSameHostMatch && !sameHostColdReturnMatch {
+        // If a fresh insertion is waiting for a specific host app (e.g. WeChat) while the keyboard
+        // briefly mounts inside another host during a round-trip, keep it pending for up to 45s.
+        if allowSameHostFallback,
+           age <= 45,
+           let itemHost = item.target.hostBundleHint, !itemHost.isEmpty,
+           itemHost != target.hostBundleHint
+        {
+          return nil
+        }
+        try updateInsertionStateLocked(id, state: .targetChanged, claimedAt: nil, ackedAt: nil)
+        return nil
+      }
+      try updateInsertionStateLocked(id, state: .attempting, claimedAt: now, ackedAt: nil)
+      item.state = .attempting
+      item.claimedAt = now
+      return item
+    }
+  }
+
+  public func acknowledgeInsertion(_ id: UUID, now: Date = Date()) throws {
+    try transaction {
+      guard let current = try insertion(id), current.state == .attempting else {
+        throw ContractError.invalidTransition
+      }
+      try updateInsertionStateLocked(
+        id,
+        state: .submitted,
+        claimedAt: current.claimedAt ?? now,
+        ackedAt: now
+      )
+    }
+  }
+
+  /// Revokes an insertion without erasing evidence of an in-flight write attempt.
+  public func revokeInsertion(_ id: UUID) throws {
+    try transaction {
+      guard let item = try insertion(id) else { return }
+      switch item.state {
+      case .pending:
+        try updateInsertionStateLocked(id, state: .targetChanged, claimedAt: nil, ackedAt: nil)
+      case .attempting:
+        try updateInsertionStateLocked(id, state: .uncertain, claimedAt: item.claimedAt, ackedAt: nil)
+      case .submitted, .uncertain, .targetChanged:
+        break
+      }
+    }
+  }
+
+  public func recoverUncertainInsertions() throws {
+    try locked {
+      try execute("UPDATE insertions SET state = 'uncertain' WHERE state = 'attempting'")
+    }
+  }
+
+  public func pendingInsertions(now: Date = Date()) throws -> [InsertionRequest] {
+    try locked {
+      let prune = try prepare("DELETE FROM insertions WHERE created < ?")
+      defer { sqlite3_finalize(prune) }
+      sqlite3_bind_double(prune, 1, now.addingTimeInterval(-86_400).timeIntervalSince1970)
+      try done(prune)
+
+      let stmt = try prepare(
+        "SELECT payload, state, claimed_at, acked_at FROM insertions WHERE state != 'submitted' ORDER BY created DESC LIMIT 100"
+      )
+      defer { sqlite3_finalize(stmt) }
+      var results: [InsertionRequest] = []
+      while sqlite3_step(stmt) == SQLITE_ROW {
+        if let item = try? decodeInsertionRow(stmt) {
+          results.append(item)
+        }
+      }
+      return results
+    }
+  }
+
+  public func clearDeliveredInsertions() throws {
+    try locked {
+      try execute("DELETE FROM insertions WHERE state = 'submitted'")
+    }
+  }
+
+  public func discardInsertion(_ id: UUID) throws {
+    try locked {
+      let stmt = try prepare("DELETE FROM insertions WHERE id = ?")
+      defer { sqlite3_finalize(stmt) }
+      bind(id.uuidString, to: stmt, at: 1)
+      try done(stmt)
+    }
+  }
+
+  // MARK: - SQLite Internals
+
+  private func openLocked() throws {
+    guard db == nil else { return }
+    try FileManager.default.createDirectory(
+      at: databaseURL.deletingLastPathComponent(),
+      withIntermediateDirectories: true
+    )
+    let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
+    guard sqlite3_open_v2(databaseURL.path, &db, flags, nil) == SQLITE_OK else {
+      if let db { sqlite3_close_v2(db) }
+      db = nil
+      throw ContractError.database("open")
+    }
+    do {
+      try execute("PRAGMA busy_timeout=250;")
+      // Check schema existence read-only first so keyboard extension opens never contend
+      // on an exclusive schema/WAL DDL lock while OpenLess.app holds the same database open.
+      let schemaReady = hasExistingSchemaLocked()
+      if !schemaReady {
+        try execute(
+          "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;"
+        )
+        try execute(
+          """
+          CREATE TABLE IF NOT EXISTS state (
+            key TEXT PRIMARY KEY,
+            value BLOB NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS insertions (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            payload BLOB NOT NULL,
+            state TEXT NOT NULL,
+            created REAL NOT NULL,
+            claimed_at REAL,
+            acked_at REAL
+          );
+          CREATE INDEX IF NOT EXISTS idx_insertions_state_created ON insertions(state, created DESC);
+          """
+        )
+      } else {
+        try execute("PRAGMA synchronous=NORMAL;")
+      }
+    } catch {
+      sqlite3_close_v2(db)
+      db = nil
+      throw error
+    }
+  }
+
+  private func hasExistingSchemaLocked() -> Bool {
+    guard let db else { return false }
+    var stmt: OpaquePointer?
+    let sql = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('state', 'insertions')"
+    guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+      return false
+    }
+    defer { sqlite3_finalize(stmt) }
+    guard sqlite3_step(stmt) == SQLITE_ROW else { return false }
+    return sqlite3_column_int(stmt, 0) >= 2
+  }
+
+  private func ensureOpenLocked() throws {
+    if db == nil {
+      try openLocked()
+    }
+  }
+
+  private func decodeInsertionRow(_ stmt: OpaquePointer) throws -> InsertionRequest {
+    var item = try SharedContract.decode(InsertionRequest.self, from: blob(stmt, column: 0))
+    item.state = InsertionState(rawValue: string(stmt, column: 1)) ?? .uncertain
+    if sqlite3_column_type(stmt, 2) != SQLITE_NULL {
+      item.claimedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2))
+    } else {
+      item.claimedAt = nil
+    }
+    if sqlite3_column_type(stmt, 3) != SQLITE_NULL {
+      item.ackedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3))
+    } else {
+      item.ackedAt = nil
+    }
+    return item
+  }
+
+  private func updateInsertionStateLocked(
+    _ id: UUID,
+    state: InsertionState,
+    claimedAt: Date?,
+    ackedAt: Date?
+  ) throws {
+    let stmt = try prepare(
+      "UPDATE insertions SET state = ?, claimed_at = ?, acked_at = ? WHERE id = ?"
+    )
+    defer { sqlite3_finalize(stmt) }
+    bind(state.rawValue, to: stmt, at: 1)
+    if let claimedAt {
+      sqlite3_bind_double(stmt, 2, claimedAt.timeIntervalSince1970)
+    } else {
+      sqlite3_bind_null(stmt, 2)
+    }
+    if let ackedAt {
+      sqlite3_bind_double(stmt, 3, ackedAt.timeIntervalSince1970)
+    } else {
+      sqlite3_bind_null(stmt, 3)
+    }
+    bind(id.uuidString, to: stmt, at: 4)
+    try done(stmt)
+  }
+
+  private func transaction<T>(_ body: () throws -> T) throws -> T {
+    try locked {
+      try execute("BEGIN IMMEDIATE")
+      do {
+        let value = try body()
+        try execute("COMMIT")
+        return value
+      } catch {
+        try? execute("ROLLBACK")
+        throw error
+      }
+    }
+  }
+
+  private func locked<T>(_ body: () throws -> T) rethrows -> T {
+    lock.lock()
+    defer { lock.unlock() }
+    return try body()
+  }
+
+  private func execute(_ sql: String) throws {
+    try ensureOpenLocked()
+    guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
+      throw ContractError.database("execute")
+    }
+  }
+
+  private func prepare(_ sql: String) throws -> OpaquePointer {
+    try ensureOpenLocked()
+    var stmt: OpaquePointer?
+    guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+      throw ContractError.database("prepare")
+    }
+    return stmt
+  }
+
+  private func done(_ stmt: OpaquePointer) throws {
+    guard sqlite3_step(stmt) == SQLITE_DONE else {
+      throw ContractError.database("write")
+    }
+  }
+
+  private func bind(_ value: String, to stmt: OpaquePointer, at index: Int32) {
+    _ = value.withCString { sqlite3_bind_text(stmt, index, $0, -1, transient) }
+  }
+
+  private func bind(_ data: Data, to stmt: OpaquePointer, at index: Int32) {
+    _ = data.withUnsafeBytes {
+      sqlite3_bind_blob(stmt, index, $0.baseAddress, Int32($0.count), transient)
+    }
+  }
+
+  private func blob(_ stmt: OpaquePointer, column: Int32) -> Data {
+    guard let pointer = sqlite3_column_blob(stmt, column) else { return Data() }
+    return Data(bytes: pointer, count: Int(sqlite3_column_bytes(stmt, column)))
+  }
+
+  private func string(_ stmt: OpaquePointer, column: Int32) -> String {
+    guard let pointer = sqlite3_column_text(stmt, column) else { return "" }
+    return String(cString: pointer)
+  }
+}

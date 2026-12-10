@@ -1,0 +1,1073 @@
+import Combine
+import OpenLessShared
+import SwiftUI
+import UIKit
+
+/// Minimal, clean `UIInputViewController` composition root and lifecycle coordinator.
+///
+/// Architectural guarantees:
+/// 1. Pure UIKit key plane (`GiellaKeyboardView`) sits directly in the responder hierarchy
+///    with ZERO SwiftUI gesture overlays sitting above it during typing.
+/// 2. Fixed 52pt top toolbar (`DictusToolbarView`) never changes overall keyboard height.
+/// 3. Modal overlays (Candidate Grid Drawer, Clipboard Panel, Translation Arc, Space Voice)
+///    are strictly hidden + `isUserInteractionEnabled = false` when inactive.
+/// 4. `WebViewAudioCapture` is NEVER pre-warmed during typing; torn down immediately on stop,
+///    cancel, `viewWillDisappear`, and `didReceiveMemoryWarning`.
+@MainActor
+final class KeyboardViewController: UIInputViewController {
+  // MARK: - Core Controllers & State
+
+  private let inputEngine = KeyboardInputEngine()
+  private let chromeModel = KeyboardChromeModel()
+  private let clipboardModel = KeyboardClipboardPanelModel()
+  private let urlBridge = KeyboardOpenURLBridge()
+  private var voiceCoordinator: KeyboardVoiceCoordinator!
+  private var webViewCapture: WebViewAudioCapture!
+
+  // MARK: - Orthogonal View Layers
+
+  private let topBarContainer = UIView()
+  private let keyPlaneContainer = UIView()
+  private let candidateDrawerContainer = UIView()
+  private let candidateDrawerBackdropView = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+  private let clipboardContainer = UIView()
+  private let clipboardBackdropView = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+  private let translationArcView = TranslationArcView()
+  private let spaceVoiceOverlay = SpaceVoiceOverlay()
+
+  private var keyboardView: GiellaKeyboardView!
+  private var toolbarHost: UIHostingController<DictusToolbarView>!
+  private var candidateDrawerHost: UIHostingController<KeyboardCandidateDrawerView>?
+  private var clipboardHost: UIHostingController<KeyboardClipboardPanel>?
+
+  private var heightConstraint: NSLayoutConstraint?
+
+  private var cancellables: Set<AnyCancellable> = []
+  private var vocabularyToken: DarwinNotificationToken?
+  private var currentTheme: DictusTheme = DictusTheme.current(for: UIScreen.main.traitCollection)
+  private var interfacePreferences = InterfacePreferences()
+  private var isCandidateDrawerVisible = false
+  private var isClipboardVisible = false
+  private var isTranslationArcVisible = false
+  private var holdVoiceViaSpacebar = false
+  private var cachedHostBundleID: String?
+  private var hasResolvedHostBundleID = false
+
+  // MARK: - UIInputViewController Lifecycle
+
+  override func loadView() {
+    let audioInputView = KeyboardAudioInputView(frame: .zero, inputViewStyle: .keyboard)
+    audioInputView.allowsSelfSizing = true
+    inputView = audioInputView
+  }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+
+    hasDictationKey = true
+    currentTheme = DictusTheme.current(for: traitCollection)
+    setupVoiceStack()
+    setupViewHierarchy()
+    urlBridge.install(in: self)
+    wireInputEngine()
+    wireChromeCallbacks()
+    wireClipboardCallbacks()
+    wireVoiceCoordinator()
+    updateKeyboardHeight()
+    requestSystemSupplementaryLexicon()
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+
+    hasDictationKey = true
+    loadInterfaceAndSharedPreferences()
+    refreshThemeAndLayout()
+    updateKeyboardHeight()
+    inputEngine.syncReturnKey(proxy: textDocumentProxy)
+    inputEngine.textDidChange(proxy: textDocumentProxy)
+    chromeModel.hasFullAccess = hasFullAccess
+    chromeModel.canShowClipboard = canShowClipboardButton
+    voiceCoordinator.activate()
+    publishKeyboardHeartbeatIfAllowed()
+    startObservingVocabularyUpdates()
+
+    // Defer Rime personal vocabulary hot-deploy past the first frame so keys appear immediately.
+    Task { @MainActor [weak self] in
+      await Task.yield()
+      self?.syncVocabularySnapshotFromSharedContainer()
+    }
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    hasDictationKey = true
+  }
+
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+
+    keyboardView?.cancelActiveInteractions()
+    spaceVoiceOverlay.dismiss()
+    hideTranslationArc()
+    if isClipboardVisible { closeClipboardPanel() }
+    inputEngine.clearComposition()
+    webViewCapture.teardown()
+    voiceCoordinator.deactivate()
+    vocabularyToken?.cancel()
+    vocabularyToken = nil
+    cachedHostBundleID = nil
+    hasResolvedHostBundleID = false
+  }
+
+  override func didReceiveMemoryWarning() {
+    super.didReceiveMemoryWarning()
+
+    webViewCapture.teardown()
+    inputEngine.handleMemoryWarning()
+    voiceCoordinator.handleMemoryWarning()
+    KeyboardClickSounds.releaseGenerators()
+    HostAppResolver.clearCache()
+    cachedHostBundleID = nil
+    hasResolvedHostBundleID = false
+    if !isClipboardVisible {
+      unmountClipboardHost()
+    }
+    if !isCandidateDrawerVisible {
+      unmountCandidateDrawerHost()
+    }
+  }
+
+  override func textDidChange(_ textInput: (any UITextInput)?) {
+    super.textDidChange(textInput)
+    let showClipboard = canShowClipboardButton
+    if chromeModel.canShowClipboard != showClipboard {
+      chromeModel.canShowClipboard = showClipboard
+    }
+    inputEngine.textDidChange(proxy: textDocumentProxy)
+    voiceCoordinator.invalidateUndoIfContextChanged()
+    let hasUndo = voiceCoordinator.hasValidUndo
+    if chromeModel.canUndoVoiceInsertion != hasUndo {
+      chromeModel.canUndoVoiceInsertion = hasUndo
+    }
+    _ = voiceCoordinator.tryDeliverPendingInsertionsIfNeeded()
+  }
+
+  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+    super.traitCollectionDidChange(previousTraitCollection)
+    if traitCollection.userInterfaceStyle != previousTraitCollection?.userInterfaceStyle
+      || traitCollection.horizontalSizeClass != previousTraitCollection?.horizontalSizeClass
+    {
+      refreshThemeAndLayout()
+      updateKeyboardHeight()
+    }
+  }
+
+  override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
+    super.viewWillTransition(to: size, with: coordinator)
+    coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+      self?.refreshThemeAndLayout()
+      self?.updateKeyboardHeight()
+    }
+  }
+
+  // MARK: - Setup & Composition
+
+  private func setupVoiceStack() {
+    webViewCapture = WebViewAudioCapture(
+      containerURLProvider: { SharedContainer.containerURL },
+      hostViewProvider: { [weak self] in self?.view }
+    )
+
+    let sharedDefaults: UserDefaults = {
+      if let groupID = SharedContainer.location?.identifier,
+         let suite = UserDefaults(suiteName: groupID)
+      {
+        return suite
+      }
+      return .standard
+    }()
+
+    voiceCoordinator = KeyboardVoiceCoordinator(
+      mailboxProvider: { try? SharedContainer.sharedMailbox() },
+      livenessProvider: {
+        guard let probe = SharedContainer.hostLivenessProbe else { return nil }
+        return LiveHostLivenessAdapter(probe: probe)
+      },
+      capturePort: webViewCapture,
+      localTranscriber: KeyboardOnDeviceTranscriber(),
+      appGroupIdentifierProvider: { SharedContainer.location?.identifier },
+      defaults: sharedDefaults
+    )
+    voiceCoordinator.contextProvider = self
+    voiceCoordinator.urlOpener = self
+  }
+
+  private func setupViewHierarchy() {
+    view.backgroundColor = .clear
+
+    // 1. Fixed 52pt Top Toolbar (NEVER extends over UIKit key plane)
+    topBarContainer.translatesAutoresizingMaskIntoConstraints = false
+    topBarContainer.backgroundColor = .clear
+    view.addSubview(topBarContainer)
+
+    toolbarHost = UIHostingController(rootView: DictusToolbarView(model: chromeModel))
+    toolbarHost.view.translatesAutoresizingMaskIntoConstraints = false
+    toolbarHost.view.backgroundColor = .clear
+    addChild(toolbarHost)
+    topBarContainer.addSubview(toolbarHost.view)
+    toolbarHost.view.dictusFill(superview: topBarContainer)
+    toolbarHost.didMove(toParent: self)
+
+    // 2. Pure UIKit Key Plane (Direct UITouch, zero SwiftUI gesture interception)
+    keyPlaneContainer.translatesAutoresizingMaskIntoConstraints = false
+    keyPlaneContainer.backgroundColor = .clear
+    view.addSubview(keyPlaneContainer)
+
+    let initialLayout = buildKeyboardLayout()
+    keyboardView = GiellaKeyboardView(definition: initialLayout, theme: currentTheme)
+    keyboardView.translatesAutoresizingMaskIntoConstraints = false
+    keyboardView.delegate = self
+    keyboardView.localizer = currentLocalizer
+    keyPlaneContainer.addSubview(keyboardView)
+    keyboardView.dictusFill(superview: keyPlaneContainer)
+
+    // 3. Orthogonal Overlay Containers (strictly hidden & non-interactive when inactive)
+    candidateDrawerContainer.translatesAutoresizingMaskIntoConstraints = false
+    candidateDrawerContainer.backgroundColor = .clear
+    candidateDrawerContainer.isOpaque = false
+    candidateDrawerContainer.isHidden = true
+    candidateDrawerContainer.isUserInteractionEnabled = false
+    candidateDrawerBackdropView.translatesAutoresizingMaskIntoConstraints = false
+    candidateDrawerBackdropView.isUserInteractionEnabled = false
+    // Native iOS 26 keyboard chrome already provides the unified backdrop; hiding the opaque
+    // blur view prevents harsh white seams and multi-row glass artifacts when keyPlane is hidden.
+    candidateDrawerBackdropView.isHidden = true
+    candidateDrawerContainer.addSubview(candidateDrawerBackdropView)
+    candidateDrawerBackdropView.dictusFill(superview: candidateDrawerContainer)
+    view.addSubview(candidateDrawerContainer)
+
+    clipboardContainer.translatesAutoresizingMaskIntoConstraints = false
+    clipboardContainer.backgroundColor = .clear
+    clipboardContainer.isOpaque = false
+    clipboardContainer.isHidden = true
+    clipboardContainer.isUserInteractionEnabled = false
+    clipboardBackdropView.translatesAutoresizingMaskIntoConstraints = false
+    clipboardBackdropView.isUserInteractionEnabled = false
+    clipboardBackdropView.isHidden = true
+    clipboardBackdropView.layer.cornerRadius = 16
+    clipboardBackdropView.layer.cornerCurve = .continuous
+    clipboardBackdropView.clipsToBounds = true
+    clipboardContainer.addSubview(clipboardBackdropView)
+    clipboardBackdropView.dictusFill(superview: clipboardContainer)
+    view.addSubview(clipboardContainer)
+
+    translationArcView.translatesAutoresizingMaskIntoConstraints = false
+    translationArcView.backgroundColor = currentTheme.colors.surfaceBackground.withAlphaComponent(0.96)
+    translationArcView.isHidden = true
+    translationArcView.isUserInteractionEnabled = false
+    translationArcView.onChoose = { [weak self] targetLang in
+      guard let self else { return }
+      self.hideTranslationArc()
+      self.voiceCoordinator.selectTranslationTarget(targetLang)
+      Task { await self.voiceCoordinator.startVoice(mode: .translation, targetLanguage: targetLang) }
+    }
+    translationArcView.onCancel = { [weak self] in
+      self?.hideTranslationArc()
+    }
+    view.addSubview(translationArcView)
+
+    spaceVoiceOverlay.translatesAutoresizingMaskIntoConstraints = false
+    spaceVoiceOverlay.backgroundColor = currentTheme.colors.surfaceBackground.withAlphaComponent(0.94)
+    view.addSubview(spaceVoiceOverlay)
+
+    NSLayoutConstraint.activate([
+      topBarContainer.topAnchor.constraint(equalTo: view.topAnchor),
+      topBarContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      topBarContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      topBarContainer.heightAnchor.constraint(equalToConstant: KeyPlaneGeometry.toolbarHeight),
+
+      keyPlaneContainer.topAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
+      keyPlaneContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      keyPlaneContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      keyPlaneContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+      candidateDrawerContainer.topAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
+      candidateDrawerContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      candidateDrawerContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      candidateDrawerContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+      clipboardContainer.topAnchor.constraint(equalTo: view.topAnchor),
+      clipboardContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      clipboardContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      clipboardContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+      translationArcView.topAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
+      translationArcView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      translationArcView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      translationArcView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+      spaceVoiceOverlay.topAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
+      spaceVoiceOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      spaceVoiceOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      spaceVoiceOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+    ])
+  }
+
+  // MARK: - Reactive Bindings
+
+  private func wireInputEngine() {
+    inputEngine.$preedit
+      .sink { [weak self] value in
+        guard let self, self.chromeModel.preedit != value else { return }
+        self.chromeModel.preedit = value
+      }
+      .store(in: &cancellables)
+
+    inputEngine.$candidates
+      .sink { [weak self] list in
+        guard let self, self.chromeModel.candidates != list else { return }
+        self.chromeModel.candidates = list
+      }
+      .store(in: &cancellables)
+
+    inputEngine.$hasMoreCandidates
+      .sink { [weak self] value in
+        guard let self, self.chromeModel.hasMoreCandidates != value else { return }
+        self.chromeModel.hasMoreCandidates = value
+      }
+      .store(in: &cancellables)
+
+    inputEngine.$isCandidateDrawerExpanded
+      .sink { [weak self] expanded in
+        guard let self else { return }
+        if self.chromeModel.isCandidateDrawerExpanded != expanded {
+          self.chromeModel.isCandidateDrawerExpanded = expanded
+        }
+        self.setCandidateDrawerVisible(expanded)
+      }
+      .store(in: &cancellables)
+
+    inputEngine.onPageChanged = { [weak self] newPage in
+      self?.keyboardView?.page = newPage
+    }
+
+    inputEngine.onReturnKeyAppearanceChanged = { [weak self] appearance in
+      self?.keyboardView?.updateReturnKey(appearance)
+    }
+
+    inputEngine.onLayoutInvalidated = { [weak self] in
+      self?.refreshKeyboardDefinition()
+    }
+
+    inputEngine.onLanguageChanged = { [weak self] language in
+      guard let self, self.hasFullAccess else { return }
+      var prefs = self.voiceCoordinator.preferences
+      if prefs.language != language {
+        prefs.language = language
+        try? SharedContainer.sharedMailbox().writePreferences(prefs)
+      }
+    }
+
+    inputEngine.onDocumentMutated = { [weak self] in
+      guard let self else { return }
+      self.voiceCoordinator.invalidateUndoIfContextChanged()
+      self.chromeModel.canUndoVoiceInsertion = self.voiceCoordinator.hasValidUndo
+    }
+  }
+
+  private func wireChromeCallbacks() {
+    chromeModel.onSelectCandidate = { [weak self] index in
+      guard let self else { return }
+      KeyboardClickSounds.playSelectionFeedback(hapticStrength: self.voiceCoordinator.preferences.hapticStrength)
+      self.inputEngine.selectCandidate(at: index, proxy: self.textDocumentProxy)
+    }
+    chromeModel.onToggleCandidateDrawer = { [weak self] in
+      self?.inputEngine.toggleCandidateDrawer()
+    }
+    chromeModel.onLoadMoreCandidates = { [weak self] in
+      self?.inputEngine.loadMoreCandidates()
+    }
+    chromeModel.onOpenClipboard = { [weak self] in
+      self?.openClipboardPanel()
+    }
+    chromeModel.onUndoVoiceInsertion = { [weak self] in
+      guard let self else { return }
+      KeyboardClickSounds.playSelectionFeedback(hapticStrength: self.voiceCoordinator.preferences.hapticStrength)
+      _ = self.voiceCoordinator.performUndo()
+      self.chromeModel.canUndoVoiceInsertion = self.voiceCoordinator.hasValidUndo
+    }
+    chromeModel.onSelectStyle = { [weak self] styleID in
+      guard let self else { return }
+      KeyboardClickSounds.playSelectionFeedback(hapticStrength: self.voiceCoordinator.preferences.hapticStrength)
+      self.voiceCoordinator.selectStyle(styleID)
+    }
+    chromeModel.onSelectTranslationTarget = { [weak self] language in
+      guard let self else { return }
+      KeyboardClickSounds.playSelectionFeedback(hapticStrength: self.voiceCoordinator.preferences.hapticStrength)
+      self.voiceCoordinator.selectTranslationTarget(language)
+    }
+    chromeModel.onOpenTranslationArc = { [weak self] in
+      self?.showTranslationArc()
+    }
+    chromeModel.onVoiceTap = { [weak self] in
+      guard let self else { return }
+      KeyboardClickSounds.playVoiceBoundaryFeedback(hapticStrength: self.voiceCoordinator.preferences.hapticStrength)
+      self.voiceCoordinator.toggleVoice()
+    }
+    chromeModel.onVoiceHoldBegan = { [weak self] in
+      guard let self else { return }
+      KeyboardClickSounds.playVoiceBoundaryFeedback(hapticStrength: self.voiceCoordinator.preferences.hapticStrength)
+      Task { await self.voiceCoordinator.startVoice() }
+    }
+    chromeModel.onVoiceHoldEnded = { [weak self] cancelled in
+      guard let self else { return }
+      KeyboardClickSounds.playVoiceBoundaryFeedback(hapticStrength: self.voiceCoordinator.preferences.hapticStrength)
+      Task {
+        if cancelled {
+          await self.voiceCoordinator.cancelVoice()
+        } else {
+          await self.voiceCoordinator.finishVoice()
+        }
+      }
+    }
+    chromeModel.onVoiceCancel = { [weak self] in
+      guard let self else { return }
+      KeyboardClickSounds.playSelectionFeedback(hapticStrength: self.voiceCoordinator.preferences.hapticStrength)
+      Task { await self.voiceCoordinator.cancelVoice() }
+    }
+    chromeModel.onVoiceConfirm = { [weak self] in
+      guard let self else { return }
+      KeyboardClickSounds.playVoiceBoundaryFeedback(hapticStrength: self.voiceCoordinator.preferences.hapticStrength)
+      Task { await self.voiceCoordinator.finishVoice() }
+    }
+  }
+
+  private func wireVoiceCoordinator() {
+    voiceCoordinator.$phase
+      .sink { [weak self] phase in
+        guard let self else { return }
+        self.chromeModel.voicePhase = phase
+        self.keyboardView?.updateVoiceRecording(phase == .recording)
+        if self.holdVoiceViaSpacebar {
+          if phase.isBusy {
+            self.spaceVoiceOverlay.update(
+              phase: phase,
+              level: self.voiceCoordinator.audioLevel,
+              elapsedSeconds: self.voiceCoordinator.elapsedSeconds
+            )
+          } else {
+            self.holdVoiceViaSpacebar = false
+            self.spaceVoiceOverlay.dismiss()
+          }
+        }
+      }
+      .store(in: &cancellables)
+
+    voiceCoordinator.$audioLevel
+      .sink { [weak self] level in
+        guard let self else { return }
+        self.chromeModel.audioLevel = level
+        if self.holdVoiceViaSpacebar {
+          self.spaceVoiceOverlay.update(
+            phase: self.voiceCoordinator.phase,
+            level: level,
+            elapsedSeconds: self.voiceCoordinator.elapsedSeconds
+          )
+        }
+      }
+      .store(in: &cancellables)
+
+    voiceCoordinator.$elapsedSeconds
+      .sink { [weak self] seconds in
+        guard let self else { return }
+        self.chromeModel.elapsedSeconds = seconds
+        if self.holdVoiceViaSpacebar {
+          self.spaceVoiceOverlay.update(
+            phase: self.voiceCoordinator.phase,
+            level: self.voiceCoordinator.audioLevel,
+            elapsedSeconds: seconds
+          )
+        }
+      }
+      .store(in: &cancellables)
+
+    voiceCoordinator.$partialText
+      .sink { [weak self] text in self?.chromeModel.partialText = text }
+      .store(in: &cancellables)
+
+    voiceCoordinator.$statusBanner
+      .sink { [weak self] banner in self?.chromeModel.statusBanner = banner }
+      .store(in: &cancellables)
+
+    voiceCoordinator.$capabilities
+      .sink { [weak self] caps in
+        guard let self else { return }
+        // IMPORTANT: Combine `@Published` emits in `willSet` BEFORE `voiceCoordinator.capabilities` updates.
+        // Always compute the effective style using the incoming `caps` value (and reconciled state)
+        // so reopening the keyboard never flashes or sticks on "原样"/"原文".
+        self.chromeModel.capabilities = caps
+        let reconciled = KeyboardStyleSelection.reconcile(
+          state: self.voiceCoordinator.styleState,
+          appActiveStyleID: caps.activeStyleID
+        )
+        let resolved = self.voiceCoordinator.resolveEffectiveStyle(capabilities: caps, state: reconciled)
+        if self.chromeModel.activeStyleID != resolved.id {
+          self.chromeModel.activeStyleID = resolved.id
+        }
+        if self.chromeModel.activeStyleTitle != resolved.title {
+          self.chromeModel.activeStyleTitle = resolved.title
+        }
+      }
+      .store(in: &cancellables)
+
+    voiceCoordinator.$styleState
+      .sink { [weak self] newState in
+        guard let self else { return }
+        let resolved = self.voiceCoordinator.resolveEffectiveStyle(
+          capabilities: self.voiceCoordinator.capabilities,
+          state: newState
+        )
+        if self.chromeModel.activeStyleID != resolved.id {
+          self.chromeModel.activeStyleID = resolved.id
+        }
+        if self.chromeModel.activeStyleTitle != resolved.title {
+          self.chromeModel.activeStyleTitle = resolved.title
+        }
+      }
+      .store(in: &cancellables)
+
+    voiceCoordinator.$activeMode
+      .sink { [weak self] mode in
+        guard let self, self.chromeModel.activeMode != mode else { return }
+        self.chromeModel.activeMode = mode
+      }
+      .store(in: &cancellables)
+
+    voiceCoordinator.$selectedTranslationTarget
+      .sink { [weak self] target in
+        guard let self, self.chromeModel.selectedTranslationTarget != target else { return }
+        self.chromeModel.selectedTranslationTarget = target
+      }
+      .store(in: &cancellables)
+
+    voiceCoordinator.$undoRecord
+      .sink { [weak self] _ in
+        guard let self else { return }
+        self.chromeModel.canUndoVoiceInsertion = self.voiceCoordinator.hasValidUndo
+      }
+      .store(in: &cancellables)
+
+    voiceCoordinator.onPreferencesChanged = { [weak self] prefs in
+      guard let self else { return }
+      self.inputEngine.preferences = prefs
+      self.chromeModel.voiceButtonPlacement = prefs.voiceButtonPlacement
+      self.keyboardView?.spaceHoldUsesRecording = prefs.longPressSpaceRecords
+        || prefs.voiceButtonPlacement == .spaceLongPress
+      self.refreshKeyboardDefinition()
+      self.updateKeyboardHeight()
+    }
+
+    voiceCoordinator.onTextInserted = { [weak self] _ in
+      guard let self else { return }
+      self.inputEngine.markExternalTextInserted(proxy: self.textDocumentProxy)
+      self.chromeModel.canUndoVoiceInsertion = self.voiceCoordinator.hasValidUndo
+    }
+
+    voiceCoordinator.onPrepareForHeavyVoiceProcessing = { [weak self] in
+      guard let self else { return }
+      KeyboardClickSounds.releaseGenerators()
+      self.inputEngine.handleMemoryWarning()
+      if !self.isClipboardVisible {
+        self.unmountClipboardHost()
+      }
+      if !self.isCandidateDrawerVisible {
+        self.unmountCandidateDrawerHost()
+      }
+    }
+  }
+
+  private func wireClipboardCallbacks() {
+    clipboardModel.onClose = { [weak self] in self?.closeClipboardPanel() }
+    clipboardModel.onRefreshSystemClipboard = { [weak self] in
+      self?.syncSystemPasteboardIntoHistory(reportEmpty: true)
+    }
+    clipboardModel.onImport = { [weak self] items in
+      guard let self else { return }
+      self.mutateClipboardHistory { history in
+        var added = false
+        for text in items where history.save(text) {
+          added = true
+        }
+        self.clipboardModel.feedback = added ? nil : "当前剪贴板无有效文本"
+      }
+    }
+    clipboardModel.onInsert = { [weak self] item in
+      guard let self else { return }
+      self.closeClipboardPanel()
+      self.textDocumentProxy.insertText(item.text)
+      self.inputEngine.markExternalTextInserted(proxy: self.textDocumentProxy)
+    }
+    clipboardModel.onTogglePin = { [weak self] id in
+      self?.mutateClipboardHistory { history in
+        _ = history.togglePin(id)
+      }
+    }
+    clipboardModel.onDelete = { [weak self] id in
+      self?.mutateClipboardHistory { history in
+        history.remove(id)
+      }
+    }
+    clipboardModel.onClearHistory = { [weak self] keepPinned in
+      self?.mutateClipboardHistory { history in
+        history.clear(keepPinned: keepPinned)
+      }
+    }
+  }
+
+  // MARK: - Orthogonal Overlays (Strict Non-Hijacking Lifecycle)
+
+  private func setCandidateDrawerVisible(_ visible: Bool) {
+    // Store explicit local state BEFORE updating underlying visibility: Combine `@Published`
+    // fires in `willSet` before `inputEngine.isCandidateDrawerExpanded` updates, so reading
+    // `inputEngine.isCandidateDrawerExpanded` here previously left `keyPlaneContainer` visible!
+    isCandidateDrawerVisible = visible
+    if visible {
+      keyboardView?.cancelActiveInteractions()
+      if candidateDrawerHost == nil {
+        let host = UIHostingController(rootView: KeyboardCandidateDrawerView(model: chromeModel))
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        host.view.backgroundColor = .clear
+        addChild(host)
+        candidateDrawerContainer.addSubview(host.view)
+        host.view.dictusFill(superview: candidateDrawerContainer)
+        candidateDrawerContainer.sendSubviewToBack(candidateDrawerBackdropView)
+        host.didMove(toParent: self)
+        candidateDrawerHost = host
+      }
+      candidateDrawerContainer.isHidden = false
+      candidateDrawerContainer.isUserInteractionEnabled = true
+    } else {
+      candidateDrawerContainer.isHidden = true
+      candidateDrawerContainer.isUserInteractionEnabled = false
+      unmountCandidateDrawerHost()
+    }
+    updateUnderlyingLayerVisibility()
+  }
+
+  private func unmountCandidateDrawerHost() {
+    guard let host = candidateDrawerHost else { return }
+    host.willMove(toParent: nil)
+    host.view.removeFromSuperview()
+    host.removeFromParent()
+    candidateDrawerHost = nil
+  }
+
+  private func openClipboardPanel() {
+    guard canShowClipboardButton else { return }
+    keyboardView?.cancelActiveInteractions()
+    inputEngine.clearComposition()
+    loadClipboardHistory()
+    clipboardModel.reset()
+    syncSystemPasteboardIntoHistory(reportEmpty: false)
+
+    if clipboardHost == nil {
+      let host = UIHostingController(rootView: KeyboardClipboardPanel(model: clipboardModel, localizer: currentLocalizer))
+      host.view.translatesAutoresizingMaskIntoConstraints = false
+      host.view.backgroundColor = .clear
+      addChild(host)
+      clipboardContainer.addSubview(host.view)
+      host.view.dictusFill(superview: clipboardContainer)
+      clipboardContainer.sendSubviewToBack(clipboardBackdropView)
+      host.didMove(toParent: self)
+      clipboardHost = host
+    } else {
+      clipboardHost?.rootView = KeyboardClipboardPanel(model: clipboardModel, localizer: currentLocalizer)
+    }
+
+    isClipboardVisible = true
+    clipboardContainer.isHidden = false
+    clipboardContainer.isUserInteractionEnabled = true
+    updateUnderlyingLayerVisibility()
+  }
+
+  private func closeClipboardPanel() {
+    isClipboardVisible = false
+    clipboardContainer.isHidden = true
+    clipboardContainer.isUserInteractionEnabled = false
+    clipboardModel.reset()
+    unmountClipboardHost()
+    updateUnderlyingLayerVisibility()
+  }
+
+  private func unmountClipboardHost() {
+    guard let host = clipboardHost else { return }
+    host.willMove(toParent: nil)
+    host.view.removeFromSuperview()
+    host.removeFromParent()
+    clipboardHost = nil
+  }
+
+  private func updateUnderlyingLayerVisibility() {
+    topBarContainer.isHidden = isClipboardVisible
+    keyPlaneContainer.isHidden = isCandidateDrawerVisible || isClipboardVisible
+    clipboardBackdropView.isHidden = true
+    candidateDrawerBackdropView.isHidden = true
+  }
+
+  private func showTranslationArc() {
+    let targets = voiceCoordinator.capabilities.translationTargets
+    guard !targets.isEmpty else { return }
+    isTranslationArcVisible = true
+    translationArcView.appLanguage = interfacePreferences.language
+    translationArcView.backgroundColor = currentTheme.colors.surfaceBackground.withAlphaComponent(0.96)
+    translationArcView.configure(
+      targets: targets,
+      activeLanguage: voiceCoordinator.selectedTranslationTarget,
+      startGesture: false
+    )
+    translationArcView.isHidden = false
+    translationArcView.isUserInteractionEnabled = true
+    view.bringSubviewToFront(translationArcView)
+  }
+
+  private func hideTranslationArc() {
+    isTranslationArcVisible = false
+    translationArcView.interrupt()
+    translationArcView.isHidden = true
+    translationArcView.isUserInteractionEnabled = false
+  }
+
+  // MARK: - Layout, Theme & Shared Data Helpers
+
+  private var currentLocalizer: InterfaceLocalizer {
+    InterfaceLocalizer(language: interfacePreferences.language)
+  }
+
+  private var canShowClipboardButton: Bool {
+    hasFullAccess && textDocumentProxy.isSecureTextEntry != true
+  }
+
+  private func buildKeyboardLayout() -> KeyboardLayoutDefinition {
+    let needsGlobe = needsInputModeSwitchKey
+    return OpenLessKeyboardLayouts.build(
+      language: inputEngine.language,
+      needsGlobe: needsGlobe,
+      voiceButtonPlacement: voiceCoordinator.preferences.voiceButtonPlacement,
+      localizer: currentLocalizer
+    )
+  }
+
+  private func refreshKeyboardDefinition() {
+    keyboardView?.localizer = currentLocalizer
+    keyboardView?.updateDefinition(buildKeyboardLayout())
+  }
+
+  private func refreshThemeAndLayout() {
+    let resolvedStyle: UIUserInterfaceStyle
+    let resolvedTraits: UITraitCollection
+    switch interfacePreferences.appearance {
+    case .light:
+      resolvedStyle = .light
+      resolvedTraits = UITraitCollection(traitsFrom: [traitCollection, UITraitCollection(userInterfaceStyle: .light)])
+    case .dark:
+      resolvedStyle = .dark
+      resolvedTraits = UITraitCollection(traitsFrom: [traitCollection, UITraitCollection(userInterfaceStyle: .dark)])
+    case .system:
+      resolvedStyle = .unspecified
+      resolvedTraits = traitCollection
+    }
+    KeyboardThemeColors.setAccentColor(interfacePreferences.accentColor)
+    currentTheme = DictusTheme.current(for: resolvedTraits)
+    chromeModel.localizer = currentLocalizer
+    chromeModel.accentColor = interfacePreferences.accentColor
+    keyboardView?.localizer = currentLocalizer
+    keyboardView?.updateTheme(currentTheme)
+    refreshKeyboardDefinition()
+    candidateDrawerContainer.overrideUserInterfaceStyle = resolvedStyle
+    candidateDrawerBackdropView.overrideUserInterfaceStyle = resolvedStyle
+    clipboardContainer.overrideUserInterfaceStyle = resolvedStyle
+    clipboardBackdropView.overrideUserInterfaceStyle = resolvedStyle
+    translationArcView.backgroundColor = currentTheme.colors.surfaceBackground.withAlphaComponent(0.96)
+    spaceVoiceOverlay.backgroundColor = currentTheme.colors.surfaceBackground.withAlphaComponent(0.94)
+  }
+
+  private func updateKeyboardHeight() {
+    let geometry = KeyPlaneGeometry.current(for: .current, traitCollection: traitCollection)
+    let totalHeight = geometry.totalKeyboardHeight(scale: voiceCoordinator.preferences.heightScale)
+    if let existing = heightConstraint {
+      if existing.constant != totalHeight {
+        existing.constant = totalHeight
+      }
+    } else {
+      let constraint = view.heightAnchor.constraint(equalToConstant: totalHeight)
+      constraint.priority = UILayoutPriority(999)
+      constraint.isActive = true
+      heightConstraint = constraint
+    }
+  }
+
+  private func loadInterfaceAndSharedPreferences() {
+    guard hasFullAccess, let mailbox = try? SharedContainer.sharedMailbox() else {
+      interfacePreferences = InterfacePreferences()
+      return
+    }
+    interfacePreferences = mailbox.interfacePreferences(hasFullAccess: true)
+    if let prefs = try? mailbox.preferences() {
+      inputEngine.preferences = prefs
+      chromeModel.voiceButtonPlacement = prefs.voiceButtonPlacement
+      keyboardView?.spaceHoldUsesRecording = prefs.longPressSpaceRecords
+        || prefs.voiceButtonPlacement == .spaceLongPress
+    }
+  }
+
+  private func publishKeyboardHeartbeatIfAllowed() {
+    guard hasFullAccess, let mailbox = try? SharedContainer.sharedMailbox() else { return }
+    if let existing = try? mailbox.value(KeyboardExtensionStatus.self, for: KeyboardExtensionStatus.mailboxKey),
+       existing.hasFullAccess,
+       Date().timeIntervalSince(existing.lastActiveAt) < 60
+    {
+      return
+    }
+    try? mailbox.set(
+      KeyboardExtensionStatus(hasFullAccess: true),
+      for: KeyboardExtensionStatus.mailboxKey
+    )
+  }
+
+  private func requestSystemSupplementaryLexicon() {
+    OLRequestSupplementaryLexicon(self) { [weak self] pairs in
+      self?.inputEngine.updateSupplementaryLexicon(pairs: pairs)
+    }
+  }
+
+  private func startObservingVocabularyUpdates() {
+    vocabularyToken?.cancel()
+    guard hasFullAccess, SharedContainer.location != nil else { return }
+    vocabularyToken = SharedContainer.observe(.vocabularyChanged) { [weak self] in
+      self?.syncVocabularySnapshotFromSharedContainer()
+    }
+  }
+
+  private func syncVocabularySnapshotFromSharedContainer() {
+    guard hasFullAccess, let mailbox = try? SharedContainer.sharedMailbox() else { return }
+    let snapshot = try? mailbox.vocabularySnapshot()
+    inputEngine.applyVocabularySnapshot(snapshot)
+  }
+
+  private func syncSystemPasteboardIntoHistory(reportEmpty: Bool) {
+    guard hasFullAccess else { return }
+    let pasteboard = UIPasteboard.general
+    guard pasteboard.hasStrings || pasteboard.hasURLs else {
+      clipboardModel.currentSystemText = nil
+      if reportEmpty {
+        clipboardModel.feedback = "当前剪贴板无有效文本"
+      }
+      return
+    }
+
+    var extracted: [String] = []
+    if let strings = pasteboard.strings {
+      extracted.append(contentsOf: strings)
+    } else if let single = pasteboard.string {
+      extracted.append(single)
+    }
+    if let urls = pasteboard.urls {
+      for url in urls {
+        let abs = url.absoluteString
+        if !abs.isEmpty && !extracted.contains(abs) {
+          extracted.append(abs)
+        }
+      }
+    } else if let url = pasteboard.url?.absoluteString, !url.isEmpty, !extracted.contains(url) {
+      extracted.append(url)
+    }
+
+    let cleaned = extracted
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+    clipboardModel.currentSystemText = cleaned.first
+
+    guard !cleaned.isEmpty else {
+      if reportEmpty {
+        clipboardModel.feedback = "当前剪贴板无有效文本"
+      }
+      return
+    }
+
+    // Save oldest-to-newest so the primary system clipboard entry appears at the very top.
+    mutateClipboardHistory { history in
+      for text in cleaned.reversed() {
+        _ = history.save(text)
+      }
+    }
+    clipboardModel.feedback = nil
+  }
+
+  private func loadClipboardHistory() {
+    guard hasFullAccess, let mailbox = try? SharedContainer.openKeyboardClipboard() else {
+      clipboardModel.history = KeyboardClipboardHistory()
+      return
+    }
+    defer { mailbox.close(checkpoint: false) }
+    clipboardModel.history = (try? mailbox.clipboardHistory()) ?? KeyboardClipboardHistory()
+  }
+
+  private func mutateClipboardHistory(_ mutation: (inout KeyboardClipboardHistory) -> Void) {
+    guard hasFullAccess, let mailbox = try? SharedContainer.openKeyboardClipboard() else { return }
+    defer { mailbox.close(checkpoint: false) }
+    if let updated = try? mailbox.updateClipboardHistory(mutation) {
+      clipboardModel.history = updated
+    }
+  }
+}
+
+// MARK: - GiellaKeyboardViewDelegate
+
+extension KeyboardViewController: GiellaKeyboardViewDelegate {
+  func didSwipeKey(_ key: KeyDefinition) {
+    if case let .input(_, alternate) = key.type, let alternate {
+      inputEngine.handleKey(KeyDefinition(type: .input(key: alternate)), proxy: textDocumentProxy)
+    }
+  }
+
+  func didTriggerKey(_ key: KeyDefinition) {
+    if case .voiceMic = key.type {
+      KeyboardClickSounds.playVoiceBoundaryFeedback(hapticStrength: voiceCoordinator.preferences.hapticStrength)
+      voiceCoordinator.toggleVoice()
+      return
+    }
+    inputEngine.handleKey(key, proxy: textDocumentProxy)
+  }
+
+  func didTriggerDoubleTap(forKey key: KeyDefinition) {
+    inputEngine.handleDoubleTap(for: key)
+  }
+
+  func didTriggerHoldKey(_ key: KeyDefinition) {
+    if case .languageSwitch = key.type {
+      showTranslationArc()
+    }
+  }
+
+  func didTriggerRepeat(_ key: KeyDefinition, wordMode: Bool) -> DictusKeyRepeatOutcome {
+    guard key.type == .backspace else { return .unavailable }
+    return inputEngine.handleBackspace(wordMode: wordMode, proxy: textDocumentProxy)
+  }
+
+  func didMoveCursor(_ movement: Int) {
+    guard movement != 0 else { return }
+    textDocumentProxy.adjustTextPosition(byCharacterOffset: movement)
+  }
+
+  func trackpadTextContext() -> (before: String, after: String) {
+    (
+      textDocumentProxy.documentContextBeforeInput ?? "",
+      textDocumentProxy.documentContextAfterInput ?? ""
+    )
+  }
+
+  func didTriggerKeyFeedback(for key: KeyDefinition) {
+    let prefs = voiceCoordinator.preferences
+    KeyboardClickSounds.playKeyFeedback(
+      clickEnabled: prefs.keyClickSound,
+      hapticStrength: prefs.hapticStrength,
+      isModifier: key.type.isSpecialKeyStyle
+    )
+  }
+
+  func didBeginVoiceMicHold() {
+    KeyboardClickSounds.playVoiceBoundaryFeedback(hapticStrength: voiceCoordinator.preferences.hapticStrength)
+    holdVoiceViaSpacebar = keyboardView.spaceHoldUsesRecording
+    if holdVoiceViaSpacebar {
+      spaceVoiceOverlay.begin(language: interfacePreferences.language)
+      view.bringSubviewToFront(spaceVoiceOverlay)
+    }
+    Task { await voiceCoordinator.startVoice() }
+  }
+
+  func didMoveVoiceMicHold(offsetY: CGFloat) {
+    guard holdVoiceViaSpacebar else { return }
+    if spaceVoiceOverlay.updateDrag(offsetY: offsetY) {
+      KeyboardClickSounds.playSelectionFeedback(hapticStrength: voiceCoordinator.preferences.hapticStrength)
+    }
+  }
+
+  func didEndVoiceMicHold(cancelled: Bool) {
+    KeyboardClickSounds.playVoiceBoundaryFeedback(hapticStrength: voiceCoordinator.preferences.hapticStrength)
+    if holdVoiceViaSpacebar {
+      spaceVoiceOverlay.dismiss()
+      holdVoiceViaSpacebar = false
+    }
+    Task {
+      if cancelled {
+        await voiceCoordinator.cancelVoice()
+      } else {
+        await voiceCoordinator.finishVoice()
+      }
+    }
+  }
+
+  func didTriggerKeyboardButton(sender: UIView, forEvent event: UIEvent) {
+    handleInputModeList(from: sender, with: event)
+  }
+}
+
+// MARK: - KeyboardVoiceContextProviding & KeyboardVoiceURLOpening
+
+extension KeyboardViewController: KeyboardVoiceContextProviding, KeyboardVoiceURLOpening {
+  func currentInputTarget() -> InputTarget {
+    currentInputTarget(includeHostBundle: false)
+  }
+
+  func currentInputTarget(includeHostBundle: Bool) -> InputTarget {
+    let docID = DocumentIdentity.read(from: textDocumentProxy)?.uuidString ?? "detached"
+    let hostBundle: String?
+    if includeHostBundle {
+      if !hasResolvedHostBundleID {
+        cachedHostBundleID = HostAppResolver.resolveCurrentHostBundleID(for: self)
+        hasResolvedHostBundleID = true
+      }
+      hostBundle = cachedHostBundleID
+    } else {
+      hostBundle = cachedHostBundleID
+    }
+    return InputTarget(
+      documentIdentifier: docID,
+      beforeHash: InputTarget.contextHash(textDocumentProxy.documentContextBeforeInput),
+      afterHash: InputTarget.contextHash(textDocumentProxy.documentContextAfterInput),
+      hostBundleHint: hostBundle
+    )
+  }
+
+  func currentBeforeContext() -> String? {
+    textDocumentProxy.documentContextBeforeInput
+  }
+
+  func currentAfterContext() -> String? {
+    textDocumentProxy.documentContextAfterInput
+  }
+
+  func currentSelectedText() -> String? {
+    textDocumentProxy.selectedText
+  }
+
+  func insertVoiceText(_ text: String) {
+    textDocumentProxy.insertText(text)
+    inputEngine.markExternalTextInserted(proxy: textDocumentProxy)
+  }
+
+  func deleteCharactersBackward(_ count: Int) {
+    for _ in 0..<max(0, count) {
+      textDocumentProxy.deleteBackward()
+    }
+  }
+
+  func openVoiceURL(_ url: URL) async -> Bool {
+    await withCheckedContinuation { continuation in
+      urlBridge.open(url, from: self) { accepted in
+        continuation.resume(returning: accepted)
+      }
+    }
+  }
+}

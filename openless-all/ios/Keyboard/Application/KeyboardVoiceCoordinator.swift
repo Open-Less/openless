@@ -1,0 +1,1138 @@
+import Combine
+import Foundation
+import OpenLessShared
+
+// MARK: - Dependency Ports (Clean Architecture / Testable in OpenLessAppTests)
+
+@MainActor
+protocol KeyboardVoiceContextProviding: AnyObject {
+  var hasFullAccess: Bool { get }
+  func currentInputTarget() -> InputTarget
+  func currentInputTarget(includeHostBundle: Bool) -> InputTarget
+  func currentBeforeContext() -> String?
+  func currentAfterContext() -> String?
+  func currentSelectedText() -> String?
+  func insertVoiceText(_ text: String)
+  func deleteCharactersBackward(_ count: Int)
+}
+
+extension KeyboardVoiceContextProviding {
+  func currentInputTarget(includeHostBundle: Bool) -> InputTarget {
+    currentInputTarget()
+  }
+}
+
+@MainActor
+protocol KeyboardVoiceURLOpening: AnyObject {
+  func openVoiceURL(_ url: URL) async -> Bool
+}
+
+protocol KeyboardHostLivenessChecking: Sendable {
+  func checkFast() -> HostLivenessState
+  func probeResponsive(timeout: TimeInterval) async -> HostLivenessState
+}
+
+struct LiveHostLivenessAdapter: KeyboardHostLivenessChecking {
+  let probe: HostLivenessProbe
+  let center: DarwinNotificationCenter
+
+  init(probe: HostLivenessProbe, center: DarwinNotificationCenter = .shared) {
+    self.probe = probe
+    self.center = center
+  }
+
+  func checkFast() -> HostLivenessState {
+    probe.checkLiveness()
+  }
+
+  func probeResponsive(timeout: TimeInterval) async -> HostLivenessState {
+    await probe.probeResponsiveness(timeout: timeout, center: center)
+  }
+}
+
+// MARK: - KeyboardVoiceCoordinator
+
+/// Clean, unit-testable voice state machine for the OpenLess iOS keyboard extension.
+///
+/// Complementary Dual-Channel Routing:
+/// 1. Sub-20ms `HostLivenessProbe` check determines whether the Main Host App is hot (PiP or foreground).
+/// 2. If hot (and strategy allows): routes directly to Host App via `VoiceIPCCommand(.startPiP)`
+///    with ZERO `WKWebView` allocation, streaming live levels, elapsed timer, and partial transcript.
+/// 3. If not hot (and strategy allows): captures on-demand via `AudioCapturePort` (`WebViewAudioCapture`)
+///    into `StreamingStagedAudio`, IMMEDIATELY tears down WebKit on stop, and hands off via
+///    `VoiceIPCCommand(.processStagedAudio)` (plus instant URL wake if host is cold — zero 1.35s blind wait).
+/// 4. Transactional claim-and-ack insertion via `Mailbox` prevents double-inserts and wrong-field inserts,
+///    recording a `KeyboardUndoRecord` for the 1-tap Undo toolbar capsule.
+@MainActor
+final class KeyboardVoiceCoordinator: ObservableObject {
+  enum ActiveChannel: Equatable {
+    case none
+    case pipHost
+    case webView
+    case coldHostLaunch
+  }
+
+  @Published private(set) var phase: VoicePhase = .idle
+  @Published private(set) var activeChannel: ActiveChannel = .none
+  @Published private(set) var audioLevel: Float = 0
+  @Published private(set) var elapsedSeconds: TimeInterval = 0
+  @Published private(set) var partialText: String = ""
+  @Published private(set) var statusBanner: String?
+  @Published private(set) var capabilities: KeyboardVoiceCapabilities = .defaultLocal
+  @Published private(set) var preferences: KeyboardPreferences = KeyboardPreferences()
+  @Published private(set) var styleState: KeyboardStyleSelection.State
+  @Published private(set) var activeMode: VoiceIntentMode = .dictation
+  @Published private(set) var selectedTranslationTarget: String = "English"
+  @Published private(set) var undoRecord: KeyboardUndoRecord?
+
+  var onCapabilitiesChanged: ((KeyboardVoiceCapabilities) -> Void)?
+  var onPreferencesChanged: ((KeyboardPreferences) -> Void)?
+  var onTextInserted: ((String) -> Void)?
+  var onPrepareForHeavyVoiceProcessing: (() -> Void)?
+
+  private let mailboxProvider: () -> Mailbox?
+  private let livenessProvider: () -> (any KeyboardHostLivenessChecking)?
+  private let capturePort: (any AudioCapturePort)?
+  private let localTranscriber: (any KeyboardSpeechTranscribing)?
+  private let appGroupIdentifierProvider: () -> String?
+  private let notificationCenter: DarwinNotificationCenter
+  private let defaults: UserDefaults
+
+  weak var contextProvider: (any KeyboardVoiceContextProviding)?
+  weak var urlOpener: (any KeyboardVoiceURLOpening)?
+
+  private var activeIntent: KeyboardVoiceIntent?
+  private var needsPendingInsertionCheck = true
+  private var notificationTokens: [DarwinNotificationToken] = []
+  private var statusSyncTask: Task<Void, Never>?
+  private var bannerDismissTask: Task<Void, Never>?
+  private var timeoutTask: Task<Void, Never>?
+  private var hotHostFallbackTask: Task<Void, Never>?
+  private var localTranscribeTask: Task<String, Error>?
+
+  private static let livenessProbeTimeout: TimeInterval = 0.080
+  private static let hotHostStartFallbackSeconds: TimeInterval = 1.4
+  private static let hostPrepareTimeoutSeconds: TimeInterval = 10.0
+  private static let hostProcessingTimeoutSeconds: TimeInterval = 45.0
+  private static let bannerAutoClearSeconds: TimeInterval = 4.0
+
+  init(
+    mailboxProvider: @escaping () -> Mailbox?,
+    livenessProvider: @escaping () -> (any KeyboardHostLivenessChecking)?,
+    capturePort: (any AudioCapturePort)? = nil,
+    localTranscriber: (any KeyboardSpeechTranscribing)? = nil,
+    appGroupIdentifierProvider: @escaping () -> String?,
+    notificationCenter: DarwinNotificationCenter = .shared,
+    defaults: UserDefaults = .standard
+  ) {
+    self.mailboxProvider = mailboxProvider
+    self.livenessProvider = livenessProvider
+    self.capturePort = capturePort
+    self.localTranscriber = localTranscriber
+    self.appGroupIdentifierProvider = appGroupIdentifierProvider
+    self.notificationCenter = notificationCenter
+    self.defaults = defaults
+    self.styleState = KeyboardStyleSelection.loadState(from: defaults)
+    self.activeMode = KeyboardStyleSelection.loadMode(from: defaults)
+    if let savedTarget = KeyboardStyleSelection.loadTranslationTarget(from: defaults) {
+      self.selectedTranslationTarget = savedTarget
+    }
+  }
+
+  // MARK: - Computed Presentation Helpers
+
+  var isOverlayVisible: Bool {
+    phase.isBusy
+  }
+
+  var isRecording: Bool {
+    phase == .recording
+  }
+
+  var effectiveStyleID: String {
+    KeyboardStyleSelection.effectiveStyleID(state: styleState, capabilities: capabilities)
+  }
+
+  var effectiveStyleTitle: String {
+    KeyboardStyleSelection.resolveEffectiveStyle(state: styleState, capabilities: capabilities).title
+  }
+
+  func resolveEffectiveStyle(
+    capabilities: KeyboardVoiceCapabilities,
+    state: KeyboardStyleSelection.State
+  ) -> (id: String, title: String) {
+    KeyboardStyleSelection.resolveEffectiveStyle(state: state, capabilities: capabilities)
+  }
+
+  var formattedElapsedTime: String {
+    VoiceWaveform.formatTimer(seconds: elapsedSeconds)
+  }
+
+  var hasValidUndo: Bool {
+    guard let undoRecord, let contextProvider else { return false }
+    return undoRecord.matches(
+      target: contextProvider.currentInputTarget(includeHostBundle: false),
+      beforeContext: contextProvider.currentBeforeContext(),
+      afterContext: contextProvider.currentAfterContext(),
+      selectedText: contextProvider.currentSelectedText()
+    )
+  }
+
+  // MARK: - Lifecycle & Cross-Process Observation
+
+  func activate() {
+    needsPendingInsertionCheck = true
+    refreshSharedState()
+    startObservingDarwinNotifications()
+    tryDeliverPendingInsertions()
+  }
+
+  func deactivate() {
+    stopObservingDarwinNotifications()
+    stopTimers()
+    if activeChannel == .webView {
+      let port = capturePort
+      Task { await port?.cancel() }
+      resetVoiceState(to: .idle)
+    }
+    mailboxProvider()?.close(checkpoint: false)
+  }
+
+  func handleMemoryWarning() {
+    if !phase.isBusy {
+      partialText = ""
+      statusBanner = nil
+      if activeChannel == .webView {
+        let port = capturePort
+        Task { await port?.cancel() }
+        activeChannel = .none
+      }
+    }
+    if let undoRecord, undoRecord.isExpired() {
+      self.undoRecord = nil
+    }
+  }
+
+  func refreshSharedState() {
+    guard let mailbox = mailboxProvider() else { return }
+    if let loadedPreferences = try? mailbox.preferences() {
+      if loadedPreferences != preferences {
+        preferences = loadedPreferences
+        onPreferencesChanged?(loadedPreferences)
+      }
+    }
+    if let loadedCapabilities = try? mailbox.capabilities(), loadedCapabilities.isValid {
+      applyCapabilities(loadedCapabilities)
+    }
+    if let status = try? mailbox.hostStatus(), status.isFresh() {
+      reconcileHostStatus(status)
+    }
+  }
+
+  func selectStyle(_ styleID: String) {
+    let isRaw = styleID == "builtin.raw"
+    styleState = KeyboardStyleSelection.State(
+      selectedStyleID: isRaw ? nil : styleID,
+      explicitRaw: isRaw,
+      lastSyncedAppStyleID: styleState.lastSyncedAppStyleID
+    )
+    KeyboardStyleSelection.saveState(styleState, to: defaults)
+    activeMode = .dictation
+    KeyboardStyleSelection.saveMode(.dictation, to: defaults)
+    publishSelectionOverrideToHost(mode: .dictation, stylePackID: styleID, targetLanguage: nil)
+  }
+
+  func selectTranslationTarget(_ targetLanguage: String) {
+    let trimmed = targetLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    selectedTranslationTarget = trimmed
+    KeyboardStyleSelection.saveTranslationTarget(trimmed, to: defaults)
+    activeMode = .translation
+    KeyboardStyleSelection.saveMode(.translation, to: defaults)
+    publishSelectionOverrideToHost(mode: .translation, stylePackID: nil, targetLanguage: trimmed)
+  }
+
+  func setMode(_ mode: VoiceIntentMode) {
+    if mode == .translation && !capabilities.canTranslate {
+      showTransientBanner("请先在主应用中配置翻译模型")
+      return
+    }
+    activeMode = mode
+    KeyboardStyleSelection.saveMode(mode, to: defaults)
+  }
+
+  private func publishSelectionOverrideToHost(
+    mode: VoiceIntentMode,
+    stylePackID: String?,
+    targetLanguage: String?
+  ) {
+    guard let mailbox = mailboxProvider() else { return }
+    let override = KeyboardSelectionOverride(
+      mode: mode,
+      stylePackID: stylePackID,
+      targetLanguage: targetLanguage
+    )
+    try? mailbox.set(override, for: KeyboardSelectionOverride.mailboxKey)
+    if let appGroupID = appGroupIdentifierProvider() {
+      notificationCenter.post(.preferencesChanged, appGroupIdentifier: appGroupID)
+    }
+  }
+
+  // MARK: - Primary Voice Actions
+
+  func toggleVoice() {
+    switch phase {
+    case .idle, .failed:
+      Task { await startVoice(mode: activeMode, targetLanguage: activeMode == .translation ? selectedTranslationTarget : nil) }
+    case .recording:
+      Task { await finishVoice() }
+    case .preparing:
+      Task { await cancelVoice() }
+    case .processing, .inserting:
+      break
+    }
+  }
+
+  func startVoice(mode: VoiceIntentMode? = nil, targetLanguage: String? = nil) async {
+    guard !phase.isBusy else { return }
+    guard let contextProvider else { return }
+    guard contextProvider.hasFullAccess else {
+      failVoice("请在系统设置中开启完全访问以使用语音输入")
+      return
+    }
+    guard let mailbox = mailboxProvider() else {
+      failVoice("共享容器不可用，请启用键盘完整访问")
+      return
+    }
+
+    let resolvedMode = mode ?? activeMode
+    if resolvedMode == .translation && !capabilities.canTranslate {
+      failVoice("请先在主应用中配置翻译模型")
+      return
+    }
+    let resolvedTargetLanguage: String?
+    if resolvedMode == .translation {
+      let candidate = targetLanguage ?? selectedTranslationTarget
+      resolvedTargetLanguage = candidate.isEmpty ? capabilities.defaultTranslationLanguage : candidate
+      if let lang = resolvedTargetLanguage {
+        selectedTranslationTarget = lang
+      }
+      activeMode = .translation
+    } else {
+      resolvedTargetLanguage = nil
+      activeMode = .dictation
+    }
+
+    let inputTarget = contextProvider.currentInputTarget(includeHostBundle: true)
+    let intent = KeyboardVoiceIntent(
+      sessionID: UUID(),
+      mode: resolvedMode,
+      stylePackID: effectiveStyleID,
+      targetLanguage: resolvedTargetLanguage,
+      inputTarget: inputTarget
+    )
+
+    activeIntent = intent
+    partialText = ""
+    audioLevel = 0
+    elapsedSeconds = 0
+    statusBanner = nil
+    phase = .preparing
+
+    let strategy = preferences.captureStrategy
+    let hostState: HostLivenessState
+    if let liveness = livenessProvider() {
+      // Fast-path heartbeat check avoids burning the full 80ms Darwin probe timeout when host is already cold.
+      let quick = liveness.checkFast()
+      if quick.isReadyForInstantCapture {
+        hostState = await liveness.probeResponsive(timeout: Self.livenessProbeTimeout)
+      } else {
+        hostState = quick
+      }
+    } else {
+      hostState = .inactive(nil)
+    }
+    let hostHot = hostState.isReadyForInstantCapture
+
+    // Route 1: Hot Host App (PiP / Foreground active) -> Zero WebKit overhead!
+    if hostHot && (strategy == .automatic || strategy == .pipHostOnly) {
+      startViaHotHost(intent: intent, mailbox: mailbox)
+      return
+    }
+
+    // Route 2: Zero-jump on-demand WebView capture when host is not hot (or webViewOnly)
+    if (strategy == .automatic || strategy == .webViewOnly),
+       let capturePort,
+       await capturePort.isAvailable
+    {
+      let started = await startViaWebView(intent: intent, capturePort: capturePort)
+      if started { return }
+      // On `.webViewOnly`, error is already surfaced; on `.automatic`, fall back to cold host launch.
+      if strategy == .webViewOnly { return }
+    }
+
+    if strategy == .webViewOnly {
+      failVoice("当前无法在键盘内启动免跳转录音，请稍后重试")
+      return
+    }
+
+    // Route 3: Instant cold Host App handoff (zero 1.35s blind wait!)
+    await startViaColdHostLaunch(intent: intent, mailbox: mailbox)
+  }
+
+  func finishVoice() async {
+    guard phase == .recording || phase == .preparing else { return }
+    guard let intent = activeIntent else {
+      resetVoiceState(to: .idle)
+      return
+    }
+
+    switch activeChannel {
+    case .webView:
+      if phase == .preparing {
+        await cancelVoice()
+        return
+      }
+      phase = .processing
+      audioLevel = 0
+      stopTimers()
+
+      let stagedURL = await capturePort?.stopAndDrain()
+      // WebKit has ALREADY been torn down synchronously inside `stopAndDrain()`!
+      guard let stagedURL else {
+        failVoice("未检测到有效语音，请重试")
+        return
+      }
+      // Shed transient keyboard caches immediately (no artificial sleep delay!).
+      onPrepareForHeavyVoiceProcessing?()
+      guard activeIntent?.sessionID == intent.sessionID, phase == .processing else {
+        StreamingStagedAudio.remove(at: stagedURL)
+        return
+      }
+      guard let mailbox = mailboxProvider() else {
+        StreamingStagedAudio.remove(at: stagedURL)
+        failVoice("共享容器不可用，请启用键盘完整访问")
+        return
+      }
+
+      let hostState: HostLivenessState
+      if let liveness = livenessProvider() {
+        // Fast check: only run Darwin ping if heartbeat actually indicates a live host;
+        // avoids burning 80ms when host is already known cold.
+        let quick = liveness.checkFast()
+        if quick.isReadyForInstantCapture {
+          hostState = await liveness.probeResponsive(timeout: Self.livenessProbeTimeout)
+        } else {
+          hostState = quick
+        }
+      } else {
+        hostState = .inactive(nil)
+      }
+
+      // Hot Host (PiP / foreground active): zero-jump IPC handoff directly to Host CoreHost.
+      if hostState.isReadyForInstantCapture {
+        handoffStagedAudioToHotHost(stagedURL: stagedURL, intent: intent, mailbox: mailbox)
+        return
+      }
+
+      // Cold Host routing:
+      // - When the active ASR is local (SenseVoice / Apple Speech), ALWAYS try 100% zero-jump
+      //   in-keyboard transcription first so tapping `✓` never unexpectedly leaves the host app.
+      // - When the user explicitly selected a Cloud ASR / Omni pipeline (e.g. Volcengine, OpenAI,
+      //   DashScope Omni) in a returnable host app, hand off staged audio to CoreHost (which runs
+      //   cloud ASR + polish + re-arms PiP for future zero-jump runs), falling back to local only
+      //   if URL wake fails.
+      let hostIsStateLosing = intent.inputTarget.hostBundleHint.map {
+        KnownHostAppSchemes.stateLosingBundleIDs.contains($0)
+      } ?? false
+      let canAutoReturnToHost = !hostIsStateLosing
+        && (intent.inputTarget.hostBundleHint.flatMap {
+          KnownHostAppSchemes.returnURL(forHostBundleID: $0)
+        } != nil)
+      let prefersCloudHostPipeline =
+        !capabilities.isLocalProvider
+        && preferences.captureStrategy != .webViewOnly
+        && canAutoReturnToHost
+
+      if prefersCloudHostPipeline {
+        await handoffStagedAudioToColdHost(
+          stagedURL: stagedURL,
+          intent: intent,
+          mailbox: mailbox,
+          allowLocalFallback: true
+        )
+        return
+      }
+
+      if await tryLocalZeroJumpTranscription(
+        stagedURL: stagedURL,
+        intent: intent,
+        mailbox: mailbox,
+        banner: nil
+      ) {
+        return
+      }
+
+      // Only wake the cold host if local in-keyboard recognition failed AND we have a verified
+      // auto-return URL scheme back to the caller app (preventing stranding in OpenLess).
+      if preferences.captureStrategy != .webViewOnly && canAutoReturnToHost {
+        await handoffStagedAudioToColdHost(
+          stagedURL: stagedURL,
+          intent: intent,
+          mailbox: mailbox,
+          allowLocalFallback: false
+        )
+        return
+      }
+
+      StreamingStagedAudio.remove(at: stagedURL)
+      failVoice("请先在主应用开启语音识别权限或后台保活")
+      return
+
+    case .pipHost, .coldHostLaunch:
+      phase = .processing
+      audioLevel = 0
+      if let mailbox = mailboxProvider() {
+        let command = VoiceIPCCommand(action: .stopPiP, intent: intent)
+        try? mailbox.writeCommand(command)
+        postDarwin(.voiceCommand)
+      }
+      scheduleTimeout(seconds: Self.hostProcessingTimeoutSeconds, sessionID: intent.sessionID)
+
+    case .none:
+      resetVoiceState(to: .idle)
+    }
+  }
+
+  func cancelVoice() async {
+    let previousChannel = activeChannel
+    let previousIntent = activeIntent
+    stopTimers()
+
+    if previousChannel == .webView {
+      await capturePort?.cancel()
+    }
+    if (previousChannel == .pipHost || previousChannel == .coldHostLaunch),
+       let previousIntent,
+       let mailbox = mailboxProvider()
+    {
+      let command = VoiceIPCCommand(action: .cancel, intent: previousIntent)
+      try? mailbox.writeCommand(command)
+      postDarwin(.voiceCommand)
+    }
+
+    resetVoiceState(to: .idle)
+  }
+
+  // MARK: - Transactional Text Insertion & 1-Tap Undo
+
+  /// Fast-path guard for `textDidChange`: performs zero SQLite or KVC work during normal typing
+  /// unless an insertion notification arrived or the keyboard just activated.
+  @discardableResult
+  func tryDeliverPendingInsertionsIfNeeded() -> Bool {
+    guard needsPendingInsertionCheck || phase.isBusy else { return false }
+    return tryDeliverPendingInsertions()
+  }
+
+  @discardableResult
+  func tryDeliverPendingInsertions() -> Bool {
+    guard let contextProvider, let mailbox = mailboxProvider() else { return false }
+    let currentTarget = contextProvider.currentInputTarget(includeHostBundle: true)
+
+    let claimed: InsertionRequest?
+    if let sessionID = activeIntent?.sessionID,
+       let match = try? mailbox.claimLatestPendingInsertion(
+         for: currentTarget,
+         sessionID: sessionID,
+         allowSameHostFallback: true
+       )
+    {
+      claimed = match
+    } else if let match = try? mailbox.claimLatestPendingInsertion(
+      for: currentTarget,
+      sessionID: nil,
+      allowSameHostFallback: true
+    ) {
+      claimed = match
+    } else {
+      claimed = nil
+    }
+
+    guard let request = claimed else {
+      needsPendingInsertionCheck = false
+      return false
+    }
+
+    phase = .inserting
+    let hadSelection = !(contextProvider.currentSelectedText()?.isEmpty ?? true)
+    contextProvider.insertVoiceText(request.text)
+    try? mailbox.acknowledgeInsertion(request.id)
+    needsPendingInsertionCheck = false
+
+    undoRecord = KeyboardUndoRecord(
+      sessionID: request.sessionID,
+      target: currentTarget,
+      insertedText: request.text,
+      beforeContextAfterInsertion: contextProvider.currentBeforeContext(),
+      afterContextAfterInsertion: contextProvider.currentAfterContext(),
+      replacedSelection: hadSelection
+    )
+
+    onTextInserted?(request.text)
+    if activeIntent?.sessionID == request.sessionID || activeIntent == nil {
+      resetVoiceState(to: .idle)
+    }
+    return true
+  }
+
+  @discardableResult
+  func performUndo() -> Bool {
+    guard let record = undoRecord, let contextProvider else {
+      undoRecord = nil
+      return false
+    }
+    guard record.matches(
+      target: contextProvider.currentInputTarget(includeHostBundle: false),
+      beforeContext: contextProvider.currentBeforeContext(),
+      afterContext: contextProvider.currentAfterContext(),
+      selectedText: contextProvider.currentSelectedText()
+    ) else {
+      undoRecord = nil
+      return false
+    }
+    contextProvider.deleteCharactersBackward(record.characterCount)
+    undoRecord = nil
+    showTransientBanner("已撤销语音输入")
+    return true
+  }
+
+  func invalidateUndoIfContextChanged() {
+    guard let undoRecord, let contextProvider else { return }
+    if !undoRecord.matches(
+      target: contextProvider.currentInputTarget(includeHostBundle: false),
+      beforeContext: contextProvider.currentBeforeContext(),
+      afterContext: contextProvider.currentAfterContext(),
+      selectedText: contextProvider.currentSelectedText()
+    ) {
+      self.undoRecord = nil
+    }
+  }
+
+  // MARK: - Cold Zero-Jump Local Transcription & Staged Audio Handoff
+
+  private func handoffStagedAudioToHotHost(
+    stagedURL: URL,
+    intent: KeyboardVoiceIntent,
+    mailbox: Mailbox
+  ) {
+    let command = VoiceIPCCommand(
+      action: .processStagedAudio,
+      intent: intent,
+      stagedAudioFilename: stagedURL.lastPathComponent
+    )
+    do {
+      try mailbox.writeCommand(command)
+      postDarwin(.voiceCommand)
+    } catch {
+      StreamingStagedAudio.remove(at: stagedURL)
+      failVoice("发送音频失败，请重试")
+      return
+    }
+    startHostStatusSyncLoop()
+    scheduleTimeout(seconds: Self.hostProcessingTimeoutSeconds, sessionID: intent.sessionID)
+  }
+
+  private func handoffStagedAudioToColdHost(
+    stagedURL: URL,
+    intent: KeyboardVoiceIntent,
+    mailbox: Mailbox,
+    allowLocalFallback: Bool
+  ) async {
+    let filename = stagedURL.lastPathComponent
+    let command = VoiceIPCCommand(
+      action: .processStagedAudio,
+      intent: intent,
+      stagedAudioFilename: filename
+    )
+    do {
+      try mailbox.writeCommand(command)
+      postDarwin(.voiceCommand)
+    } catch {
+      if allowLocalFallback,
+         await tryLocalZeroJumpTranscription(
+           stagedURL: stagedURL,
+           intent: intent,
+           mailbox: mailbox,
+           banner: "已免跳转本地识别上屏"
+         )
+      {
+        return
+      }
+      StreamingStagedAudio.remove(at: stagedURL)
+      failVoice("发送音频失败，请重试")
+      return
+    }
+
+    let deepLink = VoiceStartDeepLink(
+      sessionID: intent.sessionID,
+      hostBundleID: intent.inputTarget.hostBundleHint,
+      documentIdentifier: intent.inputTarget.documentIdentifier,
+      mode: intent.mode,
+      stylePackID: intent.stylePackID,
+      targetLanguage: intent.targetLanguage,
+      stagedAudioFilename: filename
+    )
+
+    let opened: Bool
+    if let url = deepLink.makeURL(), let urlOpener {
+      opened = await urlOpener.openVoiceURL(url)
+    } else {
+      opened = false
+    }
+
+    if !opened {
+      try? mailbox.clearCommand()
+      if allowLocalFallback,
+         await tryLocalZeroJumpTranscription(
+           stagedURL: stagedURL,
+           intent: intent,
+           mailbox: mailbox,
+           banner: "已免跳转本地识别上屏"
+         )
+      {
+        return
+      }
+      StreamingStagedAudio.remove(at: stagedURL)
+      failVoice("无法唤起 OpenLess 处理语音")
+      return
+    }
+
+    startHostStatusSyncLoop()
+    scheduleTimeout(seconds: Self.hostProcessingTimeoutSeconds, sessionID: intent.sessionID)
+  }
+
+  private func tryLocalZeroJumpTranscription(
+    stagedURL: URL,
+    intent: KeyboardVoiceIntent,
+    mailbox: Mailbox,
+    banner: String?
+  ) async -> Bool {
+    guard let localTranscriber else { return false }
+    let localeIdentifier = preferences.preferredSpeechLocale
+    guard await localTranscriber.isAvailable(localeIdentifier: localeIdentifier) else {
+      return false
+    }
+
+    let pcmByteCount = Self.pcmFileSize(at: stagedURL)
+    let transcriber = localTranscriber
+    let task = Task.detached(priority: .userInitiated) {
+      try await transcriber.transcribeStagedPCM(at: stagedURL, localeIdentifier: localeIdentifier)
+    }
+    localTranscribeTask?.cancel()
+    localTranscribeTask = task
+
+    let rawResult: String
+    do {
+      rawResult = try await task.value
+    } catch {
+      if localTranscribeTask == task {
+        localTranscribeTask = nil
+      }
+      if activeIntent?.sessionID != intent.sessionID {
+        StreamingStagedAudio.remove(at: stagedURL)
+        return true
+      }
+      return false
+    }
+
+    if localTranscribeTask == task {
+      localTranscribeTask = nil
+    }
+    guard activeIntent?.sessionID == intent.sessionID else {
+      StreamingStagedAudio.remove(at: stagedURL)
+      return true
+    }
+
+    let rawText = rawResult.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !rawText.isEmpty else { return false }
+
+    let durationMs = pcmByteCount / 32
+    let corrected = (try? mailbox.correctionRules())?.apply(to: rawText) ?? rawText
+    let finalText = corrected.isEmpty ? rawText : corrected
+
+    StreamingStagedAudio.remove(at: stagedURL)
+    deliverLocalZeroJumpText(
+      rawText: rawText,
+      finalText: finalText,
+      durationMs: durationMs,
+      intent: intent,
+      mailbox: mailbox,
+      banner: banner
+    )
+    return true
+  }
+
+  private func deliverLocalZeroJumpText(
+    rawText: String,
+    finalText: String,
+    durationMs: UInt64,
+    intent: KeyboardVoiceIntent,
+    mailbox: Mailbox,
+    banner: String?
+  ) {
+    guard let contextProvider else {
+      resetVoiceState(to: .idle)
+      return
+    }
+    phase = .inserting
+    let currentTarget = contextProvider.currentInputTarget(includeHostBundle: false)
+    let hadSelection = !(contextProvider.currentSelectedText()?.isEmpty ?? true)
+    contextProvider.insertVoiceText(finalText)
+
+    undoRecord = KeyboardUndoRecord(
+      sessionID: intent.sessionID,
+      target: currentTarget,
+      insertedText: finalText,
+      beforeContextAfterInsertion: contextProvider.currentBeforeContext(),
+      afterContextAfterInsertion: contextProvider.currentAfterContext(),
+      replacedSelection: hadSelection
+    )
+
+    let record = PendingColdVoiceRecord(
+      sessionID: intent.sessionID,
+      rawText: rawText,
+      finalText: finalText,
+      durationMs: durationMs,
+      mode: intent.mode
+    )
+    try? mailbox.appendPendingColdVoiceRecord(record)
+
+    onTextInserted?(finalText)
+    resetVoiceState(to: .idle)
+    if let banner, !banner.isEmpty {
+      showTransientBanner(banner)
+    }
+  }
+
+  private static func pcmFileSize(at url: URL) -> UInt64 {
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+          let size = attrs[.size] as? NSNumber
+    else {
+      return 0
+    }
+    return size.uint64Value
+  }
+
+  // MARK: - Channel Starters
+
+  private func startViaHotHost(intent: KeyboardVoiceIntent, mailbox: Mailbox) {
+    activeChannel = .pipHost
+    let command = VoiceIPCCommand(action: .startPiP, intent: intent)
+    do {
+      try mailbox.writeCommand(command)
+      postDarwin(.voiceCommand)
+    } catch {
+      failVoice("无法通知主应用开始录音")
+      return
+    }
+    startHostStatusSyncLoop()
+    scheduleTimeout(seconds: Self.hostPrepareTimeoutSeconds, sessionID: intent.sessionID)
+    scheduleHotHostFallback(intent: intent)
+  }
+
+  /// If a supposedly hot PiP host fails to transition into `.recording` within 2.2s
+  /// (for example iOS suspended it mid-handoff or background mic activation failed),
+  /// automatically cancel the stalled IPC command and fall back to zero-jump WebView capture
+  /// instead of remaining stuck on "准备中…".
+  private func scheduleHotHostFallback(intent: KeyboardVoiceIntent) {
+    hotHostFallbackTask?.cancel()
+    hotHostFallbackTask = Task { @MainActor [weak self] in
+      do {
+        try await Task.sleep(nanoseconds: UInt64(Self.hotHostStartFallbackSeconds * 1_000_000_000))
+      } catch {
+        return
+      }
+      guard let self,
+            self.activeIntent?.sessionID == intent.sessionID,
+            self.activeChannel == .pipHost,
+            self.phase == .preparing
+      else { return }
+
+      if let mailbox = self.mailboxProvider() {
+        let cancelCommand = VoiceIPCCommand(action: .cancel, intent: intent)
+        try? mailbox.writeCommand(cancelCommand)
+        self.postDarwin(.voiceCommand)
+      }
+      self.statusSyncTask?.cancel()
+      self.statusSyncTask = nil
+      self.timeoutTask?.cancel()
+      self.timeoutTask = nil
+
+      if self.preferences.captureStrategy != .pipHostOnly,
+         let capturePort = self.capturePort,
+         await capturePort.isAvailable
+      {
+        let started = await self.startViaWebView(intent: intent, capturePort: capturePort)
+        if started { return }
+      }
+      if let mailbox = self.mailboxProvider() {
+        await self.startViaColdHostLaunch(intent: intent, mailbox: mailbox)
+      } else {
+        self.failVoice("语音处理超时，请重试")
+      }
+    }
+  }
+
+  private func startViaWebView(intent: KeyboardVoiceIntent, capturePort: any AudioCapturePort) async -> Bool {
+    activeChannel = .webView
+    let sessionID = intent.sessionID
+    do {
+      try await capturePort.start(
+        sessionID: sessionID,
+        onPCM: { _ in },
+        onLevel: { [weak self] level in
+          Task { @MainActor [weak self] in
+            guard let self, self.activeIntent?.sessionID == sessionID, self.activeChannel == .webView else { return }
+            if self.phase == .preparing {
+              self.phase = .recording
+            }
+            self.audioLevel = level
+          }
+        },
+        onElapsed: { [weak self] elapsed in
+          Task { @MainActor [weak self] in
+            guard let self, self.activeIntent?.sessionID == sessionID, self.activeChannel == .webView else { return }
+            self.elapsedSeconds = elapsed
+          }
+        },
+        onFailure: { [weak self] message in
+          Task { @MainActor [weak self] in
+            guard let self, self.activeIntent?.sessionID == sessionID, self.activeChannel == .webView else { return }
+            self.failVoice(message)
+          }
+        }
+      )
+      guard activeIntent?.sessionID == sessionID else { return false }
+      phase = .recording
+      return true
+    } catch {
+      activeChannel = .none
+      if preferences.captureStrategy == .webViewOnly {
+        failVoice(error.localizedDescription)
+      }
+      return false
+    }
+  }
+
+  private func startViaColdHostLaunch(intent: KeyboardVoiceIntent, mailbox: Mailbox) async {
+    activeChannel = .coldHostLaunch
+    let command = VoiceIPCCommand(action: .startPiP, intent: intent)
+    try? mailbox.writeCommand(command)
+    postDarwin(.voiceCommand)
+
+    let deepLink = VoiceStartDeepLink(
+      sessionID: intent.sessionID,
+      hostBundleID: intent.inputTarget.hostBundleHint,
+      documentIdentifier: intent.inputTarget.documentIdentifier,
+      mode: intent.mode,
+      stylePackID: intent.stylePackID,
+      targetLanguage: intent.targetLanguage
+    )
+    guard let url = deepLink.makeURL(), let urlOpener else {
+      failVoice("无法唤起 OpenLess 主应用")
+      return
+    }
+    let opened = await urlOpener.openVoiceURL(url)
+    if !opened {
+      failVoice("无法唤起 OpenLess 主应用")
+      return
+    }
+    startHostStatusSyncLoop()
+    scheduleTimeout(seconds: Self.hostPrepareTimeoutSeconds, sessionID: intent.sessionID)
+  }
+
+  // MARK: - Host Status Reconciliation & Darwin Notifications
+
+  private func startObservingDarwinNotifications() {
+    stopObservingDarwinNotifications()
+    guard let groupID = appGroupIdentifierProvider() else { return }
+
+    let hostStatusToken = notificationCenter.observe(.hostStatus, appGroupIdentifier: groupID) { [weak self] in
+      Task { @MainActor [weak self] in
+        self?.pollHostStatusNow()
+      }
+    }
+    let insertionToken = notificationCenter.observe(.insertionReady, appGroupIdentifier: groupID) { [weak self] in
+      Task { @MainActor [weak self] in
+        self?.needsPendingInsertionCheck = true
+        _ = self?.tryDeliverPendingInsertions()
+      }
+    }
+    let capabilitiesToken = notificationCenter.observe(.capabilitiesChanged, appGroupIdentifier: groupID) { [weak self] in
+      Task { @MainActor [weak self] in
+        self?.refreshSharedState()
+      }
+    }
+    let preferencesToken = notificationCenter.observe(.preferencesChanged, appGroupIdentifier: groupID) { [weak self] in
+      Task { @MainActor [weak self] in
+        self?.refreshSharedState()
+      }
+    }
+    notificationTokens = [hostStatusToken, insertionToken, capabilitiesToken, preferencesToken]
+  }
+
+  private func stopObservingDarwinNotifications() {
+    for token in notificationTokens {
+      token.cancel()
+    }
+    notificationTokens.removeAll()
+  }
+
+  private func postDarwin(_ channel: DarwinNotificationChannel) {
+    guard let groupID = appGroupIdentifierProvider() else { return }
+    notificationCenter.post(channel, appGroupIdentifier: groupID)
+  }
+
+  private func pollHostStatusNow() {
+    guard let mailbox = mailboxProvider(),
+          let status = try? mailbox.hostStatus(),
+          status.isFresh()
+    else { return }
+    reconcileHostStatus(status)
+  }
+
+  private func reconcileHostStatus(_ status: VoiceHostStatus) {
+    guard let expectedSession = activeIntent?.sessionID else {
+      // Allow passive recovery if an insertion arrived while keyboard was backgrounded.
+      if status.phase == .inserting {
+        _ = tryDeliverPendingInsertions()
+      }
+      return
+    }
+    if let statusSession = status.sessionID, statusSession != expectedSession {
+      return
+    }
+
+    switch status.phase {
+    case .preparing:
+      if phase == .preparing {
+        if let partial = status.partialText, !partial.isEmpty {
+          partialText = partial
+        }
+      }
+    case .recording:
+      if activeChannel != .webView {
+        if phase != .recording {
+          timeoutTask?.cancel()
+          timeoutTask = nil
+          hotHostFallbackTask?.cancel()
+          hotHostFallbackTask = nil
+        }
+        phase = .recording
+        audioLevel = status.level
+        elapsedSeconds = status.elapsedSeconds
+        if let partial = status.partialText {
+          partialText = partial
+        }
+      }
+    case .processing:
+      phase = .processing
+      audioLevel = 0
+      if let partial = status.partialText {
+        partialText = partial
+      }
+      scheduleTimeout(seconds: Self.hostProcessingTimeoutSeconds, sessionID: expectedSession)
+    case .inserting:
+      _ = tryDeliverPendingInsertions()
+    case .failed(let message):
+      let display = status.errorMessage ?? (message.isEmpty ? "语音识别失败，请重试" : message)
+      failVoice(display)
+    case .idle:
+      if !tryDeliverPendingInsertions(), phase == .processing || phase == .preparing {
+        resetVoiceState(to: .idle)
+      }
+    }
+  }
+
+  private func applyCapabilities(_ loaded: KeyboardVoiceCapabilities) {
+    capabilities = loaded
+    let reconciled = KeyboardStyleSelection.reconcile(state: styleState, appActiveStyleID: loaded.activeStyleID)
+    if reconciled != styleState {
+      styleState = reconciled
+      KeyboardStyleSelection.saveState(reconciled, to: defaults)
+    }
+    if !loaded.translationTargets.isEmpty && !loaded.translationTargets.contains(selectedTranslationTarget) {
+      selectedTranslationTarget = loaded.defaultTranslationLanguage
+      KeyboardStyleSelection.saveTranslationTarget(selectedTranslationTarget, to: defaults)
+    }
+    if activeMode == .translation && !loaded.canTranslate {
+      activeMode = .dictation
+      KeyboardStyleSelection.saveMode(.dictation, to: defaults)
+    }
+    onCapabilitiesChanged?(loaded)
+  }
+
+  // MARK: - Timers & Reset
+
+  private func startHostStatusSyncLoop() {
+    statusSyncTask?.cancel()
+    statusSyncTask = Task { @MainActor [weak self] in
+      while !Task.isCancelled {
+        do { try await Task.sleep(nanoseconds: 150_000_000) } catch { return }
+        guard let self, self.phase.isBusy else { return }
+        self.pollHostStatusNow()
+        _ = self.tryDeliverPendingInsertions()
+      }
+    }
+  }
+
+  private func scheduleTimeout(seconds: TimeInterval, sessionID: UUID) {
+    timeoutTask?.cancel()
+    timeoutTask = Task { @MainActor [weak self] in
+      do { try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) } catch { return }
+      guard let self, self.activeIntent?.sessionID == sessionID, self.phase.isBusy else { return }
+      self.failVoice("语音处理超时，请重试")
+    }
+  }
+
+  private func stopTimers() {
+    statusSyncTask?.cancel()
+    statusSyncTask = nil
+    timeoutTask?.cancel()
+    timeoutTask = nil
+    hotHostFallbackTask?.cancel()
+    hotHostFallbackTask = nil
+    localTranscribeTask?.cancel()
+    localTranscribeTask = nil
+  }
+
+  private func resetVoiceState(to nextPhase: VoicePhase) {
+    stopTimers()
+    activeIntent = nil
+    activeChannel = .none
+    audioLevel = 0
+    elapsedSeconds = 0
+    partialText = ""
+    phase = nextPhase
+  }
+
+  private func failVoice(_ message: String) {
+    resetVoiceState(to: .failed(message))
+    showTransientBanner(message)
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: UInt64(Self.bannerAutoClearSeconds * 1_000_000_000))
+      guard let self, case .failed(let current) = self.phase, current == message else { return }
+      self.phase = .idle
+    }
+  }
+
+  private func showTransientBanner(_ message: String) {
+    bannerDismissTask?.cancel()
+    statusBanner = message
+    bannerDismissTask = Task { @MainActor [weak self] in
+      do { try await Task.sleep(nanoseconds: UInt64(Self.bannerAutoClearSeconds * 1_000_000_000)) } catch { return }
+      guard let self, self.statusBanner == message else { return }
+      self.statusBanner = nil
+    }
+  }
+}

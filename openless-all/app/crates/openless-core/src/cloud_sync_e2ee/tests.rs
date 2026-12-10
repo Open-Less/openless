@@ -638,6 +638,7 @@ impl Fixture {
             SyncServiceConfig {
                 origin: server.origin.clone(),
                 github_client_id: CLIENT.into(),
+                mobile_product_whitelist: false,
             },
             Arc::clone(&marketplace),
             local,
@@ -669,6 +670,7 @@ impl Fixture {
             SyncServiceConfig {
                 origin: server.origin.clone(),
                 github_client_id: CLIENT.into(),
+                mobile_product_whitelist: false,
             },
             self.marketplace.clone(),
             self.local(server),
