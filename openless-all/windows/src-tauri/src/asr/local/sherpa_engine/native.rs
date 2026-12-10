@@ -109,6 +109,15 @@ pub(crate) struct OfflineRecognizer {
 // serializes calls through its offline decode permit or experimental model lock.
 unsafe impl Send for OfflineRecognizer {}
 unsafe impl Sync for OfflineRecognizer {}
+fn model_threads_for(family: SherpaModelFamily, cores: usize) -> i32 {
+    match family {
+        SherpaModelFamily::SenseVoice => {
+            openless_core::asr::decode_threads::sense_voice_decode_threads_for(cores)
+        }
+        _ => 1,
+    }
+}
+
 impl OfflineRecognizer {
     pub(crate) fn create(family: SherpaModelFamily, dir: &Path) -> Result<Self> {
         let api = API.get().context("Sherpa engine has not been prepared")?;
@@ -121,7 +130,12 @@ impl OfflineRecognizer {
         config.max_active_paths = 4;
         config.lm_config.scale = 1.0;
         let model = &mut config.model_config;
-        model.num_threads = 1;
+        model.num_threads = model_threads_for(
+            family,
+            std::thread::available_parallelism()
+                .map(|count| count.get())
+                .unwrap_or(1),
+        );
         model.provider = c"cpu".as_ptr();
         if family != SherpaModelFamily::Qwen3Asr {
             model.tokens = paths.file("tokens.txt")?;
@@ -342,5 +356,19 @@ mod online {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod decode_thread_tests {
+    use super::*;
+
+    #[test]
+    fn sense_voice_unpins_threads_while_other_families_stay_single_threaded() {
+        assert_eq!(model_threads_for(SherpaModelFamily::SenseVoice, 12), 3);
+        assert_eq!(model_threads_for(SherpaModelFamily::SenseVoice, 1), 1);
+        assert_eq!(model_threads_for(SherpaModelFamily::Paraformer, 12), 1);
+        assert_eq!(model_threads_for(SherpaModelFamily::Whisper, 12), 1);
+        assert_eq!(model_threads_for(SherpaModelFamily::Qwen3Asr, 12), 1);
     }
 }
