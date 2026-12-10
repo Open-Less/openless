@@ -6,7 +6,7 @@ import CoreML
 import Accelerate
 #endif
 
-#if canImport(CoreML) && !targetEnvironment(simulator)
+#if canImport(CoreML)
 protocol SenseVoiceCoreMLHandle: AnyObject, Sendable {}
 
 /// Native Apple Neural Engine (ANE) SenseVoice-Small INT8 CoreML backend.
@@ -74,8 +74,12 @@ final class SenseVoiceCoreMLBackend: SenseVoiceCoreMLHandle, @unchecked Sendable
     self.preprocessor = try MLModel(contentsOf: paths.preprocessor, configuration: preConfig)
 
     let encConfig = MLModelConfiguration()
+    #if targetEnvironment(simulator)
+    encConfig.computeUnits = .all
+    #else
     // SenseVoiceSmall_int8 FP16 activations require ANE (`.cpuAndNeuralEngine`).
     encConfig.computeUnits = .cpuAndNeuralEngine
+    #endif
     encConfig.allowLowPrecisionAccumulationOnGPU = true
     self.encoder = try MLModel(contentsOf: paths.encoder, configuration: encConfig)
 

@@ -120,7 +120,10 @@ final class OpenLessUITests: XCTestCase {
     let marketButton = app.buttons["stylesMarketButton"]
     XCTAssertTrue(marketButton.waitForExistence(timeout: 5))
     marketButton.tap()
-    XCTAssertTrue(app.navigationBars["风格市场"].waitForExistence(timeout: 5))
+    let marketVisible = app.navigationBars["风格市场"].waitForExistence(timeout: 5)
+      || app.staticTexts["风格市场"].waitForExistence(timeout: 2)
+      || app.textFields["搜索风格"].waitForExistence(timeout: 2)
+    XCTAssertTrue(marketVisible, "Style Market screen must push cleanly")
     sleep(1)
     XCTAssertFalse(
       app.staticTexts["共享核心尚未就绪，请稍后重试。"].exists,

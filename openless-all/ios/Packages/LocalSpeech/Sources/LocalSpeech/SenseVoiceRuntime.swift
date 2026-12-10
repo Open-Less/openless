@@ -223,7 +223,7 @@ public actor SenseVoiceRuntime {
   private let decodeQueue = DispatchQueue(label: "app.openless.ios.sensevoice.decode", qos: .userInitiated)
   private let prewarmQueue = DispatchQueue(label: "app.openless.ios.sensevoice.prewarm", qos: .userInitiated)
 
-  #if canImport(CoreML) && !targetEnvironment(simulator)
+  #if canImport(CoreML)
   private var coreMLBackendStorage: (any SenseVoiceCoreMLHandle)?
   private var coreMLLoadTask: Task<(any SenseVoiceCoreMLHandle)?, Error>?
   #endif
@@ -264,7 +264,7 @@ public actor SenseVoiceRuntime {
   }
 
   public var isLoaded: Bool {
-    #if canImport(CoreML) && !targetEnvironment(simulator)
+    #if canImport(CoreML)
     if coreMLBackendStorage != nil { return true }
     #endif
     #if canImport(SherpaOnnxC)
@@ -277,7 +277,7 @@ public actor SenseVoiceRuntime {
   /// Non-blocking background pre-warm for CoreML ANE so first-time ANE graph compilation
   /// happens silently during app startup rather than when the user taps Speak.
   public func prewarmInBackground() {
-    #if canImport(CoreML) && !targetEnvironment(simulator)
+    #if canImport(CoreML)
     guard #available(iOS 17.0, macOS 14.0, *) else { return }
     guard coreMLBackendStorage == nil, coreMLLoadTask == nil else { return }
     guard let paths = resolveCoreMLPaths() else { return }
@@ -300,7 +300,7 @@ public actor SenseVoiceRuntime {
     #endif
   }
 
-  #if canImport(CoreML) && !targetEnvironment(simulator)
+  #if canImport(CoreML)
   private func finalizeBackgroundPrewarm() async {
     guard let task = coreMLLoadTask else { return }
     if let loaded = try? await task.value {
@@ -322,7 +322,7 @@ public actor SenseVoiceRuntime {
     let normalizedLang = Self.normalizeLanguage(language)
     touchActivity()
 
-    #if canImport(CoreML) && !targetEnvironment(simulator)
+    #if canImport(CoreML)
     if #available(iOS 17.0, macOS 14.0, *), let paths = resolveCoreMLPaths() {
       if coreMLBackendStorage != nil {
         loadedLanguage = normalizedLang
@@ -448,7 +448,7 @@ public actor SenseVoiceRuntime {
     }
 
     let usingCoreML: Bool = {
-      #if canImport(CoreML) && !targetEnvironment(simulator)
+      #if canImport(CoreML)
       return coreMLBackendStorage != nil
       #else
       return false
@@ -598,7 +598,7 @@ public actor SenseVoiceRuntime {
     idleEvictionTask?.cancel()
     idleEvictionTask = nil
     streamSessions.removeAll()
-    #if canImport(CoreML) && !targetEnvironment(simulator)
+    #if canImport(CoreML)
     coreMLLoadTask?.cancel()
     coreMLLoadTask = nil
     coreMLBackendStorage = nil
@@ -618,7 +618,7 @@ public actor SenseVoiceRuntime {
   ) async throws -> String {
     try cancellation.check()
 
-    #if canImport(CoreML) && !targetEnvironment(simulator)
+    #if canImport(CoreML)
     if #available(iOS 17.0, macOS 14.0, *),
        let backend = coreMLBackendStorage as? SenseVoiceCoreMLBackend
     {
@@ -683,7 +683,7 @@ public actor SenseVoiceRuntime {
     #endif
   }
 
-  #if canImport(CoreML) && !targetEnvironment(simulator)
+  #if canImport(CoreML)
   @available(iOS 17.0, macOS 14.0, *)
   private func resolveCoreMLPaths() -> SenseVoiceCoreMLBackend.ModelPaths? {
     var candidates: [URL] = []
@@ -701,7 +701,7 @@ public actor SenseVoiceRuntime {
   #endif
 
   private func resolveCoreMLDirectory() -> URL? {
-    #if canImport(CoreML) && !targetEnvironment(simulator)
+    #if canImport(CoreML)
     if #available(iOS 17.0, macOS 14.0, *) {
       return resolveCoreMLPaths()?.directory
     }

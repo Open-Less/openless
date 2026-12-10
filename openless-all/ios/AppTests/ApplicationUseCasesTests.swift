@@ -277,12 +277,15 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
     XCTAssertEqual(useCase.partialText, "hello")
     XCTAssertEqual(mailbox.hostStatuses.last?.partialText, "hello")
 
-    // Finish session -> transactional InsertionRequest written & history refreshed
+    // Finish session -> transactional InsertionRequest written & history refreshed asynchronously
     await useCase.handleIPCCommand(VoiceIPCCommand(action: .stopPiP, intent: intent))
     XCTAssertEqual(useCase.phase, .idle)
     XCTAssertEqual(mailbox.storedInsertions.count, 1)
     XCTAssertEqual(mailbox.storedInsertions.first?.text, "Hello, world!")
     XCTAssertEqual(mailbox.storedInsertions.first?.target, target)
+    for _ in 0..<20 where historyRefreshCount < 1 {
+      try await Task.sleep(for: .milliseconds(10))
+    }
     XCTAssertEqual(historyRefreshCount, 1)
 
     // 2. Staged audio processing cleans up staged file and delivers insertion
@@ -300,6 +303,9 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
     XCTAssertEqual(staged.removedURLs, [stagedURL])
     XCTAssertEqual(mailbox.storedInsertions.count, 2)
     XCTAssertEqual(mailbox.storedInsertions.last?.text, "测试语音。")
+    for _ in 0..<20 where historyRefreshCount < 2 {
+      try await Task.sleep(for: .milliseconds(10))
+    }
     XCTAssertEqual(historyRefreshCount, 2)
 
     // 3. Engine & locale switching invalidates preparation and persists preferences

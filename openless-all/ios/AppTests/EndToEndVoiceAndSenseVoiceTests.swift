@@ -729,18 +729,18 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     coordinator.contextProvider = context
     coordinator.urlOpener = opener
 
-    // Hot host -> uses 150ms probe timeout and routes directly to .pipHost without URL jump.
+    // Hot host -> uses 80ms probe timeout and routes directly to .pipHost without URL jump.
     await coordinator.startVoice(mode: .dictation, targetLanguage: nil)
-    XCTAssertEqual(liveness.lastProbeTimeout ?? 0, 0.150, accuracy: 0.001)
+    XCTAssertEqual(liveness.lastProbeTimeout ?? 0, 0.080, accuracy: 0.001)
     XCTAssertEqual(coordinator.activeChannel, .pipHost)
     XCTAssertTrue(opener.openedURLs.isEmpty)
     await coordinator.cancelVoice()
 
-    // Cold host with no WebView capture port -> falls back to .coldHostLaunch and wakes Host via URL.
+    // Cold host with no WebView capture port -> fast-path skips 80ms ping and wakes Host via URL.
     liveness.isHot = false
     liveness.lastProbeTimeout = nil
     await coordinator.startVoice(mode: .dictation, targetLanguage: nil)
-    XCTAssertEqual(liveness.lastProbeTimeout ?? 0, 0.150, accuracy: 0.001)
+    XCTAssertNil(liveness.lastProbeTimeout)
     XCTAssertEqual(coordinator.activeChannel, .coldHostLaunch)
     XCTAssertEqual(opener.openedURLs.count, 1)
     XCTAssertEqual(opener.openedURLs.first?.scheme, VoiceStartDeepLink.scheme)
