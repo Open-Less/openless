@@ -300,8 +300,9 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         val view = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                val host = requireNotNull(composeHost)
-                ComposeMainRoot(state = host.state, onIntent = host::dispatch)
+                composeHost?.let { host ->
+                    ComposeMainRoot(state = host.state, onIntent = host::dispatch)
+                }
             }
         }
         setContentView(view)

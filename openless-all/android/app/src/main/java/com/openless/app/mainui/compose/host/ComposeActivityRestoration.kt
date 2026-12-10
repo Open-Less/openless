@@ -27,7 +27,7 @@ data class ComposeActivityRestoration(
                 route = routes[normalize(value.route)] ?: "OVERVIEW",
                 section = sections[normalize(value.section)] ?: "MY_STYLES",
                 scrollPositions = value.scrollPositions.mapNotNull { (key, position) ->
-                    normalizeScrollKey(key)?.let { it to position.coerceAtLeast(0) }
+                    normalizeActivityScrollKey(key)?.let { it to position.coerceAtLeast(0) }
                 }.toMap(),
                 backStack = mappedBackStack,
                 uncertainMutation = value.uncertainMutation,
@@ -47,13 +47,20 @@ data class ComposeActivityRestoration(
                 route = route,
                 section = section,
                 scrollPositions = value.scrollPositions.mapNotNull { (key, position) ->
-                    normalizeScrollKey(key)?.let { it to position.coerceAtLeast(0) }
+                    normalizeComposeScrollKey(key)?.let { it to position.coerceAtLeast(0) }
                 }.toMap(),
                 backStack = backStack,
             )
         }
 
-        private fun normalizeScrollKey(key: String): String? {
+        private fun normalizeActivityScrollKey(key: String): String? {
+            val parts = key.split(':', limit = 2)
+            val route = routes[normalize(parts.getOrNull(0))] ?: return null
+            val section = sections[normalize(parts.getOrNull(1))] ?: return null
+            return "$route:$section"
+        }
+
+        private fun normalizeComposeScrollKey(key: String): String? {
             val parts = key.split(':', limit = 2)
             val route = normalize(parts.getOrNull(0))?.takeIf { it in routes } ?: return null
             val section = normalize(parts.getOrNull(1))?.takeIf { it in sections } ?: return null
