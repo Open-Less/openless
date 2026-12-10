@@ -366,6 +366,29 @@ class Issue14UiAdapterTest {
         assertEquals(MutationState.IDLE, adapter.state.mutation)
     }
 
+    @Test fun undeliveredInitializeAndVocabularyRequestsLeaveSafeNonLoadingState() {
+        val worker = Steps(); val ui = Steps()
+        val gateway = FixtureGateway(worker, ui)
+        val adapter = Issue14LifecycleAdapter(
+            app(), GatewayIssue14NativePort(gateway), noEvents())
+        gateway.rejectDelivery = true
+        adapter.onStart()
+        worker.next()
+        assertEquals(ConnectionState.FAILED, adapter.state.connection)
+        assertEquals(MutationState.IDLE, adapter.state.mutation)
+        assertFalse(adapter.state.vocabularyLoading)
+
+        gateway.rejectDelivery = false
+        adapter.onStop()
+        adapter.onStart()
+        settle(worker, ui)
+        gateway.rejectDelivery = true
+        adapter.dispatch(Issue14UiIntent.RefreshVocabulary)
+        worker.next()
+        assertFalse(adapter.state.vocabularyLoading)
+        assertEquals(Issue14UiError.ExecutorRejected("Native UI result was not delivered"), adapter.state.error)
+    }
+
     @Test fun linkageErrorMapsToStableUnavailableErrorWithoutRetry() {
         val worker = Steps(); val ui = Steps()
         val adapter = Issue14LifecycleAdapter(

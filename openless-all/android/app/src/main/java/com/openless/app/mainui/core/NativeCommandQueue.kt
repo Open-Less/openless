@@ -56,45 +56,60 @@ class NativeCommandQueue(
     abstract class Call internal constructor(private val scope: Scope) {
         private val terminal = AtomicBoolean(false)
         private val started = AtomicBoolean(false)
-        private val delivered = AtomicBoolean(false)
         private val terminalLock = Any()
         private val terminalListeners = mutableListOf<(Call) -> Unit>()
-        private var undeliveredNotified = false
+        private var terminalState = TerminalState.OPEN
         val isFinished: Boolean get() = terminal.get()
         val wasDispatched: Boolean get() = started.get()
         fun cancel() {
-            val changed = terminal.compareAndSet(false, true)
+            val listeners = synchronized(terminalLock) {
+                if (terminalState != TerminalState.OPEN) emptyList()
+                else {
+                    terminalState = TerminalState.UNDELIVERED
+                    terminal.set(true)
+                    terminalListeners.toList().also { terminalListeners.clear() }
+                }
+            }
             clearReceiver()
             scope.forget(this)
-            if (changed) notifyUndelivered()
+            listeners.forEach { it(this) }
         }
         /** Observes terminal cancellation when no result callback was delivered. */
         fun addTerminalListener(listener: (Call) -> Unit) {
             val invokeNow = synchronized(terminalLock) {
-                if (undeliveredNotified) true
-                else if (!isFinished) { terminalListeners.add(listener); false }
-                else false
+                when (terminalState) {
+                    TerminalState.OPEN -> { terminalListeners.add(listener); false }
+                    TerminalState.UNDELIVERED -> true
+                    TerminalState.DELIVERED -> false
+                }
             }
             if (invokeNow) listener(this)
         }
         internal fun beginDispatch(): Boolean =
             !terminal.get() && started.compareAndSet(false, true)
-        internal fun takeDelivery(): Boolean = terminal.compareAndSet(false, true)
-        internal fun markDelivered() { delivered.set(true) }
-        internal fun finishWithoutDelivery() {
-            val changed = terminal.compareAndSet(false, true)
-            clearReceiver()
-            if (changed) notifyUndelivered()
-        }
-        private fun notifyUndelivered() {
-            val listeners = synchronized(terminalLock) {
-                if (delivered.get() || undeliveredNotified) return
-                undeliveredNotified = true
-                terminalListeners.toList().also { terminalListeners.clear() }
+        internal fun takeDelivery(): Boolean = synchronized(terminalLock) {
+            if (terminalState != TerminalState.OPEN) false
+            else {
+                terminalState = TerminalState.DELIVERED
+                terminal.set(true)
+                true
             }
+        }
+        internal fun finishWithoutDelivery() {
+            val listeners = synchronized(terminalLock) {
+                if (terminalState != TerminalState.OPEN) emptyList()
+                else {
+                    terminalState = TerminalState.UNDELIVERED
+                    terminal.set(true)
+                    terminalListeners.toList().also { terminalListeners.clear() }
+                }
+            }
+            clearReceiver()
             listeners.forEach { it(this) }
         }
         protected abstract fun clearReceiver()
+
+        private enum class TerminalState { OPEN, DELIVERED, UNDELIVERED }
     }
 
     private class Request<T>(scope: Scope, onResult: (Result<T>) -> Unit) : Call(scope) {
@@ -103,7 +118,6 @@ class NativeCommandQueue(
         override fun clearReceiver() { receiver.set(null) }
         fun complete(result: Result<T>) {
             if (takeDelivery()) {
-                markDelivered()
                 receiver.getAndSet(null)?.invoke(result)
             }
         }

@@ -118,6 +118,19 @@ class NativeCommandQueueTest {
         assertTrue(call.wasDispatched); assertSame(call, terminal)
     }
 
+    @Test fun terminalListenerRegisteredAfterCancellationIsNotLostOrRepeated() {
+        val worker = Steps(); val ui = Steps()
+        val queue = NativeCommandQueue(worker, ui) { _, _ -> "ok" }
+        val call = queue.submit(queue.openScope(), "save", "{}") { fail("canceled callback") }
+        call.cancel()
+        var notifications = 0
+        call.addTerminalListener { notifications++ }
+        call.addTerminalListener { notifications++ }
+        assertEquals(2, notifications)
+        call.cancel()
+        assertEquals(2, notifications)
+    }
+
     @Test fun aScopeCannotBeAccidentallyUsedByAnotherTransport() {
         val worker = Steps(); val ui = Steps()
         val first = NativeCommandQueue(worker, ui) { _, _ -> "first" }

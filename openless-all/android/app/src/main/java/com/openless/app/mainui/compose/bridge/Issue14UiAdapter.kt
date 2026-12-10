@@ -2,6 +2,7 @@ package com.openless.app.mainui.compose.bridge
 
 import android.content.Context
 import com.openless.app.mainui.core.NativeCommandQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** Single owner of the Issue #14 state and effect streams. */
@@ -39,9 +40,11 @@ class Issue14UiAdapter(
             mutation = MutationState.IDLE,
             error = null,
         ))
-        val requestRef = AtomicReference<NativeCommandQueue.Call?>()
+        val tracker = RequestTracker(calls) { call ->
+            handleUndelivered(current, RequestKind.INITIALIZE, call)
+        }
         val request = port.initialize(requireNotNull(appContext), requireNotNull(scope)) { result ->
-            complete(requestRef)
+            tracker.callbackReceived()
             if (!isCurrent(current)) return@initialize
             if (result.isFailure) {
                 failStartup(current, result.exceptionOrNull()!!)
@@ -49,8 +52,7 @@ class Issue14UiAdapter(
                 loadCapabilities(current)
             }
         }
-        requestRef.set(request)
-        calls.add(request)
+        tracker.attach(request)
     }
 
     fun dispatch(intent: Issue14UiIntent) {
@@ -144,9 +146,11 @@ class Issue14UiAdapter(
 
 
     private fun loadCapabilities(current: Long) {
-        val requestRef = AtomicReference<NativeCommandQueue.Call?>()
+        val tracker = RequestTracker(calls) { call ->
+            handleUndelivered(current, RequestKind.CAPABILITIES, call)
+        }
         val request = port.loadCapabilities(requireNotNull(scope)) { result ->
-            complete(requestRef)
+            tracker.callbackReceived()
             if (!isCurrent(current)) return@loadCapabilities
             result.fold(
                 onSuccess = { capabilities ->
@@ -171,17 +175,18 @@ class Issue14UiAdapter(
                 onFailure = { failStartup(current, it) },
             )
         }
-        requestRef.set(request)
-        calls.add(request)
+        tracker.attach(request)
     }
 
     private fun loadVocabulary(current: Long) {
         if (!isCurrent(current)) return
         val requestToken = ++vocabularyRequest
         publish(state.copy(vocabularyLoading = true, error = null))
-        val requestRef = AtomicReference<NativeCommandQueue.Call?>()
+        val tracker = RequestTracker(calls) { call ->
+            handleUndelivered(current, RequestKind.VOCABULARY, call, requestToken)
+        }
         val call = port.loadVocabulary(requireNotNull(scope)) { result ->
-            complete(requestRef)
+            tracker.callbackReceived()
             if (!isCurrent(current) || requestToken != vocabularyRequest) return@loadVocabulary
             result.fold(
                 onSuccess = { page -> publish(state.copy(
@@ -197,8 +202,7 @@ class Issue14UiAdapter(
                 )) },
             )
         }
-        requestRef.set(call)
-        calls.add(call)
+        tracker.attach(call)
     }
 
     private fun setVocabularyEnabled(intent: Issue14UiIntent.SetVocabularyEnabled) {
@@ -218,37 +222,28 @@ class Issue14UiAdapter(
         }
         val current = generation
         publish(state.copy(mutation = MutationState.IN_FLIGHT, error = null))
-        val requestRef = AtomicReference<NativeCommandQueue.Call?>()
         var terminalBeforePending = false
-        val request = port.setVocabularyEnabled(requireNotNull(scope), intent.id, intent.enabled) { result ->
-            val wasDispatched = requestRef.get()?.wasDispatched == true
-            complete(requestRef)
-            if (!isCurrent(current)) return@setVocabularyEnabled
-            pendingMutation = null
-            result.fold(
-                onSuccess = {
-                    publish(state.copy(mutation = MutationState.IDLE, uncertainMutation = false, error = null))
-                    loadVocabulary(current)
-                },
-                onFailure = { publish(state.copy(
-                    mutation = MutationState.IDLE,
-                    uncertainMutation = state.uncertainMutation || wasDispatched,
-                    error = Issue14UiErrorMapper.map(it),
-                )) },
-            )
-        }
-        request.addTerminalListener { terminalCall ->
-            if (!terminalCall.wasDispatched) return@addTerminalListener
-            if (pendingMutation === terminalCall) {
-                markUnknownMutation(terminalCall, current)
+        var deferredResult: Result<Boolean>? = null
+        val tracker = RequestTracker(calls) { call ->
+            if (pendingMutation === call) {
+                handleUndelivered(current, RequestKind.MUTATION, call)
             } else {
                 terminalBeforePending = true
             }
         }
-        requestRef.set(request)
+        val request = port.setVocabularyEnabled(requireNotNull(scope), intent.id, intent.enabled) { result ->
+            tracker.callbackReceived()
+            val call = tracker.call
+            if (call == null) {
+                deferredResult = result
+            } else {
+                handleMutationResult(current, result, call.wasDispatched)
+            }
+        }
+        tracker.attach(request)
         pendingMutation = request
-        calls.add(request)
-        if (terminalBeforePending) markUnknownMutation(request, current)
+        if (terminalBeforePending) handleUndelivered(current, RequestKind.MUTATION, request)
+        deferredResult?.let { handleMutationResult(current, it, request.wasDispatched) }
     }
 
     private fun failStartup(current: Long, error: Throwable) {
@@ -266,15 +261,58 @@ class Issue14UiAdapter(
     private fun hasRequiredCommands(): Boolean =
         state.capabilities?.commands?.containsAll(REQUIRED_COMMANDS) == true
 
-    private fun markUnknownMutation(call: NativeCommandQueue.Call, current: Long) {
-        if (!isCurrent(current) || pendingMutation !== call) return
+    private fun handleMutationResult(current: Long, result: Result<Boolean>, wasDispatched: Boolean) {
+        if (!isCurrent(current)) return
         pendingMutation = null
-        calls.remove(call)
-        publish(state.copy(
-            mutation = MutationState.IDLE,
-            uncertainMutation = true,
-            error = Issue14UiError.MutationUncertain,
-        ))
+        result.fold(
+            onSuccess = {
+                publish(state.copy(mutation = MutationState.IDLE, uncertainMutation = false, error = null))
+                loadVocabulary(current)
+            },
+            onFailure = { publish(state.copy(
+                mutation = MutationState.IDLE,
+                uncertainMutation = state.uncertainMutation || wasDispatched,
+                error = Issue14UiErrorMapper.map(it),
+            )) },
+        )
+    }
+
+    private fun handleUndelivered(
+        current: Long,
+        kind: RequestKind,
+        call: NativeCommandQueue.Call,
+        requestToken: Long = 0L,
+    ) {
+        if (!isCurrent(current)) return
+        when (kind) {
+            RequestKind.INITIALIZE, RequestKind.CAPABILITIES -> publish(state.copy(
+                connection = ConnectionState.FAILED,
+                capabilities = null,
+                vocabularyLoading = false,
+                mutation = MutationState.IDLE,
+                error = Issue14UiError.ExecutorRejected("Native UI result was not delivered"),
+            ))
+            RequestKind.VOCABULARY -> if (requestToken == vocabularyRequest) publish(state.copy(
+                vocabularyLoading = false,
+                error = Issue14UiError.ExecutorRejected("Native UI result was not delivered"),
+            ))
+            RequestKind.MUTATION -> if (pendingMutation === call) {
+                if (call.wasDispatched) {
+                    pendingMutation = null
+                    publish(state.copy(
+                        mutation = MutationState.IDLE,
+                        uncertainMutation = true,
+                        error = Issue14UiError.MutationUncertain,
+                    ))
+                } else {
+                    pendingMutation = null
+                    publish(state.copy(
+                        mutation = MutationState.IDLE,
+                        error = Issue14UiError.ExecutorRejected("Native UI request was not dispatched"),
+                    ))
+                }
+            }
+        }
     }
 
     private fun markBackendUnavailable() {
@@ -289,13 +327,6 @@ class Issue14UiAdapter(
             uncertainMutation = state.uncertainMutation || uncertain,
             error = Issue14UiError.NativeUnavailable,
         ))
-    }
-
-    private fun complete(requestRef: AtomicReference<NativeCommandQueue.Call?>) {
-        requestRef.get()?.let { request ->
-            calls.remove(request)
-            if (pendingMutation === request) pendingMutation = null
-        }
     }
 
     private fun closeResources() {
@@ -317,6 +348,32 @@ class Issue14UiAdapter(
         if (disposed && next.lifecycle != LifecycleState.DISPOSED) return
         state = next
         stateSink.onStateChanged(next)
+    }
+
+    private enum class RequestKind { INITIALIZE, CAPABILITIES, VOCABULARY, MUTATION }
+
+    private class RequestTracker(
+        private val calls: MutableSet<NativeCommandQueue.Call>,
+        private val onUndelivered: (NativeCommandQueue.Call) -> Unit,
+    ) {
+        private val callbackSeen = AtomicBoolean(false)
+        private val callRef = AtomicReference<NativeCommandQueue.Call?>()
+        val call: NativeCommandQueue.Call? get() = callRef.get()
+
+        fun callbackReceived() {
+            callbackSeen.set(true)
+            callRef.get()?.let(calls::remove)
+        }
+
+        fun attach(call: NativeCommandQueue.Call) {
+            callRef.set(call)
+            call.addTerminalListener { terminalCall ->
+                calls.remove(terminalCall)
+                if (!callbackSeen.get()) onUndelivered(terminalCall)
+            }
+            calls.add(call)
+            if (call.isFinished) calls.remove(call)
+        }
     }
 
     private companion object {
