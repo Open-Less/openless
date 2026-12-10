@@ -69,6 +69,47 @@ static LESS_COMPUTER_PANEL_EPOCH: std::sync::atomic::AtomicU64 =
 static VOICE_EDIT_PANEL_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 static TRAY_MICROPHONE_WATCHER_STOPPING: AtomicBool = AtomicBool::new(false);
+
+fn tray_microphone_stop_signal() -> &'static (std::sync::Mutex<bool>, std::sync::Condvar) {
+    static SIGNAL: std::sync::OnceLock<(std::sync::Mutex<bool>, std::sync::Condvar)> =
+        std::sync::OnceLock::new();
+    SIGNAL.get_or_init(|| (std::sync::Mutex::new(false), std::sync::Condvar::new()))
+}
+
+fn reset_tray_microphone_watcher_stop() {
+    TRAY_MICROPHONE_WATCHER_STOPPING.store(false, Ordering::Release);
+    let (lock, _) = tray_microphone_stop_signal();
+    let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *stopped = false;
+}
+
+fn signal_tray_microphone_watcher_stop() {
+    TRAY_MICROPHONE_WATCHER_STOPPING.store(true, Ordering::Release);
+    let (lock, cv) = tray_microphone_stop_signal();
+    let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *stopped = true;
+    cv.notify_all();
+}
+
+fn wait_tray_microphone_stop(timeout: Duration) -> bool {
+    let (lock, cv) = tray_microphone_stop_signal();
+    let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let deadline = std::time::Instant::now() + timeout;
+    while !*stopped && !TRAY_MICROPHONE_WATCHER_STOPPING.load(Ordering::Acquire) {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        let (next, res) = cv
+            .wait_timeout(stopped, remaining)
+            .unwrap_or_else(|e| e.into_inner());
+        stopped = next;
+        if res.timed_out() {
+            break;
+        }
+    }
+    *stopped || TRAY_MICROPHONE_WATCHER_STOPPING.load(Ordering::Acquire)
+}
 struct TrayMicrophoneDeviceCache(parking_lot::Mutex<Vec<recorder::MicrophoneDevice>>);
 use tauri::menu::{
     CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder, Submenu, SubmenuBuilder,
@@ -746,7 +787,7 @@ fn run_desktop() {
             }
             RunEvent::Exit => {
                 stop_ask_desktop(app);
-                TRAY_MICROPHONE_WATCHER_STOPPING.store(true, Ordering::Relaxed);
+                signal_tray_microphone_watcher_stop();
                 crate::recorder::warm_capture_hub().stop();
                 let coordinator = app.state::<Arc<coordinator::Coordinator>>();
                 coordinator.tauri_host().stop_native_capsule();
@@ -1236,7 +1277,7 @@ fn make_microphone_change_handler(app: AppHandle) -> impl Fn() + Send + Sync + '
 }
 
 fn start_tray_microphone_watcher(app: AppHandle) {
-    TRAY_MICROPHONE_WATCHER_STOPPING.store(false, Ordering::Relaxed);
+    reset_tray_microphone_watcher_stop();
 
     // 1) OS 原生设备变更通知（issue #470 的最优方案）：空闲零唤醒。
     //    macOS → CoreAudio AudioObjectAddPropertyListener；Windows → IMMNotificationClient。
@@ -1265,19 +1306,10 @@ fn start_tray_microphone_watcher(app: AppHandle) {
             let last_signature = parking_lot::Mutex::new(None);
             // Populate the initially empty tray cache without blocking AppKit startup.
             refresh_microphone_cache_if_changed(&app, &last_signature);
-            while !TRAY_MICROPHONE_WATCHER_STOPPING.load(Ordering::Relaxed) {
-                // 60s (not 10s): native notifications do real-time detection, this thread
-                // is only a fallback, so push it to 60s to further cut idle wakeups.
-                // Sleeping in 1s slices lets the exit flag take effect within 1s, avoiding
-                // a long thread hang on exit.
-                for _ in 0..60 {
-                    if TRAY_MICROPHONE_WATCHER_STOPPING.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_secs(1));
-                }
-                if TRAY_MICROPHONE_WATCHER_STOPPING.load(Ordering::Relaxed) {
-                    break;
+            while !TRAY_MICROPHONE_WATCHER_STOPPING.load(Ordering::Acquire) {
+                // Single 60s condvar sleep instead of 1 Hz polling; exits in <1ms on shutdown.
+                if wait_tray_microphone_stop(Duration::from_secs(60)) {
+                    return;
                 }
                 refresh_microphone_cache_if_changed(&app, &last_signature);
             }

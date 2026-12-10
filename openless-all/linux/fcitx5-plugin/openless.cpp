@@ -386,6 +386,9 @@ public:
     // Let the focused shortcut editor receive the physical events unchanged.
     // Unique-name lifetime, not a sticky global boolean, handles a crashed UI backend.
     void beginShortcutCapture() {
+        if (!captureWatcher_ || !currentMessage()) {
+            return;
+        }
         captureOwner_ = currentMessage()->sender();
         dictationTriggerHeld_ = switchStyleHeld_ = skipAutoStyleHeld_ = false;
         captureWatch_ = captureWatcher_->watchService(captureOwner_,
@@ -461,9 +464,10 @@ public:
         FCITX_LOGC(openless, Debug)
             << "CaptureSelectionTarget: captured " << text.size()
             << " chars (surrounding valid=" << surrounding.isValid() << ")";
-        selectionTargets_[ticket] = {
-            selectionIc_, text, std::string(), surrounding.text(),
-            surrounding.cursor(), surrounding.anchor(), surrounding.isValid()};
+        storeSelectionTarget(
+            ticket,
+            {selectionIc_, text, std::string(), surrounding.text(),
+             surrounding.cursor(), surrounding.anchor(), surrounding.isValid()});
         return text;
     }
 
@@ -476,8 +480,10 @@ public:
         if (!surrounding.isValid()) return {};
         const auto text = surrounding.selectedText();
         if (text.empty()) return {};
-        selectionTargets_[ticket] = {selectionIc_, text, {}, surrounding.text(),
-                                     surrounding.cursor(), surrounding.anchor(), true};
+        storeSelectionTarget(
+            ticket,
+            {selectionIc_, text, {}, surrounding.text(),
+             surrounding.cursor(), surrounding.anchor(), true});
         return text;
     }
 
@@ -535,7 +541,10 @@ public:
 
     bool commitDictationTarget(const std::string &ticket, const std::string &text) {
         auto found = dictationTargets_.find(ticket);
-        if (found == dictationTargets_.end()) return false;
+        if (found == dictationTargets_.end() || !found->second ||
+            found->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
+            return false;
+        }
         found->second->commitString(text);
         return true;
     }
@@ -707,7 +716,7 @@ public:
         }
         auto target = std::move(found->second);
         selectionTargets_.erase(found);
-        selectionTargets_[newTicket] = std::move(target);
+        storeSelectionTarget(newTicket, std::move(target));
         return true;
     }
 
@@ -965,8 +974,9 @@ public:
         selectionIc_->forwardKey(key, false);
         selectionIc_->forwardKey(key, true);
         std::string copied;
-        for (int attempt = 0; attempt < 30; ++attempt) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        // Bound main-loop dwell to <=80ms so fcitx5 never stalls desktop typing.
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
             const std::string now = clipboard->call<IClipboard::clipboard>(selectionIc_);
             if (!now.empty() && now != before) {
                 copied = now;
@@ -1110,53 +1120,23 @@ public:
         // 加载原始 sym/states（由 SetHotkeyRaw / SetQaHotkeyRaw / SetTranslationHotkeyRaw 写入的持久化键值）
         RawConfig raw;
         readAsIni(raw, configFile());
-        {
-            auto *v = raw.valueByPath("TriggerRawSym");
-            triggerRawSym_ = v ? std::stoul(*v, nullptr, 0) : 0;
-        }
-        {
-            auto *v = raw.valueByPath("TriggerRawStates");
-            triggerRawStates_ = v ? std::stoul(*v, nullptr, 0) : 0;
-        }
-        {
-            auto *v = raw.valueByPath("QaRawSym");
-            qaRawSym_ = v ? std::stoul(*v, nullptr, 0) : 0;
-        }
-        {
-            auto *v = raw.valueByPath("QaRawStates");
-            qaRawStates_ = v ? std::stoul(*v, nullptr, 0) : 0;
-        }
-        {
-            auto *v = raw.valueByPath("QuickNoteRawSym");
-            quickNoteRawSym_ = v ? std::stoul(*v, nullptr, 0) : 0;
-        }
-        {
-            auto *v = raw.valueByPath("QuickNoteRawStates");
-            quickNoteRawStates_ = v ? std::stoul(*v, nullptr, 0) : 0;
-        }
-        {
-            auto *v = raw.valueByPath("SelectionPolishRawSym");
-            selectionPolishRawSym_ = v ? std::stoul(*v, nullptr, 0) : 0;
-        }
-        {
-            auto *v = raw.valueByPath("SelectionPolishRawStates");
-            selectionPolishRawStates_ = v ? std::stoul(*v, nullptr, 0) : 0;
-        }
-        {
-            auto *v = raw.valueByPath("TranslationRawSym");
-            translationRawSym_ = v ? std::stoul(*v, nullptr, 0) : 0;
-        }
-        {
-            auto *v = raw.valueByPath("TranslationRawStates");
-            translationRawStates_ = v ? std::stoul(*v, nullptr, 0) : 0;
-        }
+        triggerRawSym_ = parseUlongConfig(raw.valueByPath("TriggerRawSym"));
+        triggerRawStates_ = parseUlongConfig(raw.valueByPath("TriggerRawStates"));
+        qaRawSym_ = parseUlongConfig(raw.valueByPath("QaRawSym"));
+        qaRawStates_ = parseUlongConfig(raw.valueByPath("QaRawStates"));
+        quickNoteRawSym_ = parseUlongConfig(raw.valueByPath("QuickNoteRawSym"));
+        quickNoteRawStates_ = parseUlongConfig(raw.valueByPath("QuickNoteRawStates"));
+        selectionPolishRawSym_ = parseUlongConfig(raw.valueByPath("SelectionPolishRawSym"));
+        selectionPolishRawStates_ = parseUlongConfig(raw.valueByPath("SelectionPolishRawStates"));
+        translationRawSym_ = parseUlongConfig(raw.valueByPath("TranslationRawSym"));
+        translationRawStates_ = parseUlongConfig(raw.valueByPath("TranslationRawStates"));
         loadRawHotkey(raw, "SwitchStyle", switchStyleRawSym_, switchStyleRawStates_);
         loadRawHotkey(raw, "SkipAutoStyle", skipAutoStyleRawSym_, skipAutoStyleRawStates_);
         loadRawHotkey(raw, "OpenApp", openAppRawSym_, openAppRawStates_);
         stylePackHotkeys_.clear();
         if (auto *countValue = raw.valueByPath("StylePackHotkeyCount")) {
             const auto count = std::min<size_t>(
-                std::stoul(*countValue, nullptr, 0), 128);
+                parseUlongConfig(countValue), 128);
             for (size_t index = 0; index < count; ++index) {
                 const auto prefix = "StylePackHotkey" + std::to_string(index);
                 auto *id = raw.valueByPath(prefix + "Id");
@@ -1164,8 +1144,8 @@ public:
                 auto *states = raw.valueByPath(prefix + "States");
                 if (id && sym && states && !id->empty()) {
                     stylePackHotkeys_.emplace_back(
-                        *id, std::stoul(*sym, nullptr, 0),
-                        std::stoul(*states, nullptr, 0));
+                        *id, parseUlongConfig(sym),
+                        parseUlongConfig(states));
                 }
             }
         }
@@ -1414,12 +1394,47 @@ private:
         safeSaveAsIni(raw, configFile());
     }
 
+    static uint32_t parseUlongConfig(const std::string *v) {
+        if (!v || v->empty()) {
+            return 0;
+        }
+        try {
+            return static_cast<uint32_t>(std::stoul(*v, nullptr, 0));
+        } catch (...) {
+            return 0;
+        }
+    }
+
     static void loadRawHotkey(RawConfig &raw, const std::string &name,
                               uint32_t &sym, uint32_t &states) {
-        auto *symValue = raw.valueByPath(name + "RawSym");
-        auto *statesValue = raw.valueByPath(name + "RawStates");
-        sym = symValue ? std::stoul(*symValue, nullptr, 0) : 0;
-        states = statesValue ? std::stoul(*statesValue, nullptr, 0) : 0;
+        sym = parseUlongConfig(raw.valueByPath(name + "RawSym"));
+        states = parseUlongConfig(raw.valueByPath(name + "RawStates"));
+    }
+
+    void storeSelectionTarget(const std::string &ticket, SelectionTarget target) {
+        constexpr size_t kMaxSelectionTargets = 256;
+        auto existing = selectionTargets_.find(ticket);
+        if (existing != selectionTargets_.end()) {
+            existing->second = std::move(target);
+            return;
+        }
+        while (selectionTargets_.size() >= kMaxSelectionTargets &&
+               !selectionTargetOrder_.empty()) {
+            const std::string oldest = std::move(selectionTargetOrder_.front());
+            selectionTargetOrder_.pop_front();
+            selectionTargets_.erase(oldest);
+        }
+        if (selectionTargetOrder_.size() > kMaxSelectionTargets * 4) {
+            std::deque<std::string> compacted;
+            for (auto &queued : selectionTargetOrder_) {
+                if (selectionTargets_.count(queued)) {
+                    compacted.push_back(std::move(queued));
+                }
+            }
+            selectionTargetOrder_ = std::move(compacted);
+        }
+        selectionTargets_.emplace(ticket, std::move(target));
+        selectionTargetOrder_.push_back(ticket);
     }
 
     Instance *instance_;
@@ -1476,6 +1491,7 @@ private:
     /// Core session UUID -> Host 原生目标。map 只保存 effect 所需的句柄和回滚文本；
     /// Preview/Apply/Completed/Cancelled 状态仍由 Core 独占。
     std::unordered_map<std::string, SelectionTarget> selectionTargets_;
+    std::deque<std::string> selectionTargetOrder_;
     std::unordered_map<std::string, InputContext *> dictationTargets_;
     std::unordered_map<std::string, MaterialPosition> dictationInitial_;
     std::unordered_map<std::string, MaterialState> materialTargets_;

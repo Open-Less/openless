@@ -340,14 +340,32 @@ impl AudioProcessor {
         if !self.config.enhancement_enabled && !aec_standalone {
             return self.normalizer.process(input, channels, rate);
         }
+        let mut flushed_tail: Option<NormalizedPcmChunk> = None;
+        if self
+            .enhanced
+            .as_ref()
+            .is_some_and(|stream| stream.channels != channels || stream.rate != rate)
+        {
+            if let Some(old_stream) = self.enhanced.as_mut() {
+                log::warn!(
+                    "audio format changed during enhancement session ({}ch {}Hz -> {}ch {}Hz); rebuilding stream",
+                    old_stream.channels,
+                    old_stream.rate,
+                    channels,
+                    rate
+                );
+                old_stream.working.clear();
+                if let Some(resampler) = &mut old_stream.input_resampler {
+                    resampler.push_into(&[], true, &mut old_stream.working);
+                }
+                flushed_tail = pcm_chunk(old_stream.frames(true));
+            }
+            self.enhanced = Some(EnhancedStream::new(self.config.dsp, channels, rate));
+        }
         let stream = self
             .enhanced
             .get_or_insert_with(|| EnhancedStream::new(self.config.dsp, channels, rate));
         stream.dsp.set_spectrum_enabled(self.monitoring);
-        if stream.channels != channels || stream.rate != rate {
-            log::error!("audio format changed during an enhancement session; reset required");
-            return None;
-        }
         stream.interleaved.extend(input.iter().map(|s| {
             if s.is_finite() {
                 s.clamp(-1.0, 1.0)
@@ -374,7 +392,16 @@ impl AudioProcessor {
         } else {
             stream.working.extend_from_slice(&stream.mono);
         }
-        pcm_chunk(stream.frames(false))
+        let current = pcm_chunk(stream.frames(false));
+        match (flushed_tail, current) {
+            (Some(mut tail), Some(next)) => {
+                tail.pcm_i16_le.extend_from_slice(&next.pcm_i16_le);
+                tail.level = tail.level.max(next.level);
+                Some(tail)
+            }
+            (Some(tail), None) => Some(tail),
+            (None, next) => next,
+        }
     }
 
     /// A playback gap bypasses only cancellation; enhancement keeps its format and tail.

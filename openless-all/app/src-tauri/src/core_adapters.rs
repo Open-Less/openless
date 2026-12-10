@@ -3855,6 +3855,45 @@ impl RecordingArchive for TauriRecordingArchive {
     }
 }
 
+impl Drop for TauriActiveRecording {
+    fn drop(&mut self) {
+        let references = self.reference_lease.take().and_then(|lease| lease.stop());
+        let recorder = self.recorder.take();
+        let warm_capture = self.warm_capture.take();
+        let cold_capture_hub = self.cold_capture_hub.take();
+        let resume_warm_hub = self.resume_warm_hub.take();
+        if recorder.is_none()
+            && warm_capture.is_none()
+            && cold_capture_hub.is_none()
+            && resume_warm_hub.is_none()
+            && references.is_none()
+        {
+            return;
+        }
+        let has_warm_capture = warm_capture.is_some();
+        if let Some(recorder) = recorder {
+            recorder.stop();
+        }
+        if let Some(warm_capture) = warm_capture {
+            warm_capture.stop();
+        }
+        if let Some(archive) = self.archive.as_ref() {
+            archive.invalidate_if_empty();
+        }
+        if let Some(cold_capture_hub) = cold_capture_hub {
+            cold_capture_hub.end_cold_capture();
+        }
+        if !has_warm_capture {
+            if let Some(warm_hub) = resume_warm_hub {
+                warm_hub.resume_after_cold_capture();
+            }
+        }
+        if let Some(references) = references {
+            references.finish();
+        }
+    }
+}
+
 impl ActiveRecording for TauriActiveRecording {
     fn archive(&self) -> Option<Arc<dyn RecordingArchive>> {
         self.archive

@@ -17,6 +17,11 @@ HRESULT ReadOpenLessRangeText(TfEditCookie edit_cookie, ITfRange *range, std::ws
 
 // Owner-thread state of the live composition displaying the in-progress ASR transcript.
 struct OpenLessCompositionState {
+  OpenLessCompositionState() = default;
+  OpenLessCompositionState(const OpenLessCompositionState &) = delete;
+  OpenLessCompositionState &operator=(const OpenLessCompositionState &) = delete;
+  ~OpenLessCompositionState() { Reset(); }
+
   ITfComposition *composition = nullptr;
   ITfContext *context = nullptr;
   bool started = false;

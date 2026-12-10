@@ -1,9 +1,46 @@
 use super::*;
-use std::{collections::HashMap, io::{Read, Write}, os::{fd::{AsFd, AsRawFd}, unix::net::UnixStream}, sync::Arc, time::{Duration, Instant}};
+use std::{
+    collections::HashMap,
+    io::{Read, Write},
+    os::{
+        fd::{AsFd, AsRawFd},
+        unix::net::UnixStream,
+    },
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, Proxy, globals::{registry_queue_init, GlobalListContents}, protocol::{wl_registry, wl_seat}};
 use wayland_protocols_wlr::data_control::v1::client::{zwlr_data_control_manager_v1 as manager, zwlr_data_control_device_v1 as device, zwlr_data_control_offer_v1 as offer, zwlr_data_control_source_v1 as source};
 const OWN: &str = "application/x-openless-clipboard";
 const TEXT: &str = "text/plain;charset=utf-8";
+
+struct SourceData {
+    payload: Mutex<Vec<u8>>,
+    destroyed: AtomicBool,
+}
+
+impl SourceData {
+    fn new(bytes: Vec<u8>) -> Self {
+        Self {
+            payload: Mutex::new(bytes),
+            destroyed: AtomicBool::new(false),
+        }
+    }
+
+    fn destroy_once(&self, proxy: &source::ZwlrDataControlSourceV1) {
+        if !self.destroyed.swap(true, Ordering::AcqRel) {
+            if let Ok(mut payload) = self.payload.lock() {
+                payload.clear();
+                payload.shrink_to_fit();
+            }
+            proxy.destroy();
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     revision: u64,
@@ -14,7 +51,14 @@ struct State {
 pub(in crate::clipboard) struct Clipboard {
     connection: Connection, queue: EventQueue<State>, state: State,
     manager: manager::ZwlrDataControlManagerV1, device: device::ZwlrDataControlDeviceV1,
-    source: Option<source::ZwlrDataControlSourceV1>,
+    source: Option<(source::ZwlrDataControlSourceV1, Arc<SourceData>)>,
+}
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        if let Some((source, data)) = self.source.take() {
+            data.destroy_once(&source);
+        }
+    }
 }
 impl Clipboard {
     pub fn connect() -> Option<Self> {
@@ -32,7 +76,14 @@ impl Clipboard {
     pub fn pump(&mut self) -> bool {
         if let Some(reader) = self.queue.prepare_read() {
             let mut fd = libc::pollfd { fd: reader.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            if unsafe { libc::poll(&mut fd, 1, 0) } > 0 {
+            let ready = loop {
+                let rc = unsafe { libc::poll(&mut fd, 1, 0) };
+                if rc < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break rc;
+            };
+            if ready > 0 {
                 if let Err(error) = reader.read() {
                     if !matches!(error, wayland_client::backend::WaylandError::Io(ref e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted)) { self.state.finished = true; }
                 }
@@ -61,12 +112,20 @@ impl Clipboard {
             let remaining = deadline.saturating_duration_since(Instant::now()).as_millis();
             if remaining == 0 { return None; }
             let mut fd = libc::pollfd { fd: reader.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            if unsafe { libc::poll(&mut fd, 1, remaining as i32) } <= 0 { return None; }
+            let ready = unsafe { libc::poll(&mut fd, 1, remaining.min(i32::MAX as u128) as i32) };
+            if ready < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return None;
+            }
+            if ready == 0 { return None; }
+            if (fd.revents & (libc::POLLERR | libc::POLLNVAL)) != 0 { return None; }
             let mut chunk = [0; 65536];
             match reader.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => { bytes.extend_from_slice(&chunk[..n]); if bytes.len() as u64 > openless_core::dictation_references::MAX_BYTES { break; } }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => continue,
                 Err(_) => return None,
             }
         }
@@ -80,14 +139,17 @@ impl Clipboard {
     pub fn write_bytes(&mut self, mime: &str, bytes: Vec<u8>) -> Option<Receipt> {
         if self.state.finished { return None; }
         let qh = self.queue.handle();
-        let source = self.manager.create_data_source(&qh, Arc::new(bytes));
+        let source_data = Arc::new(SourceData::new(bytes));
+        let source = self.manager.create_data_source(&qh, Arc::clone(&source_data));
         source.offer(mime.into());
         if mime == TEXT { source.offer("text/plain".into()); }
         source.offer(OWN.into());
         let token = format!("{OWN};id={}", uuid::Uuid::new_v4());
         source.offer(token.clone());
         self.device.set_selection(Some(&source));
-        if let Some(old) = self.source.replace(source) { old.destroy(); }
+        if let Some((old, old_data)) = self.source.replace((source, source_data)) {
+            old_data.destroy_once(&old);
+        }
         self.queue.roundtrip(&mut self.state).ok()?;
         let receipt = Receipt { revision: self.state.revision, token };
         self.owns(&receipt).then_some(receipt)
@@ -126,20 +188,46 @@ impl Dispatch<offer::ZwlrDataControlOfferV1, ()> for State {
         if let offer::Event::Offer { mime_type } = event { state.mimes.entry(proxy.id()).or_default().push(mime_type); }
     }
 }
-impl Dispatch<source::ZwlrDataControlSourceV1, Arc<Vec<u8>>> for State {
-    fn event(_: &mut Self, _: &source::ZwlrDataControlSourceV1, event: source::Event, data: &Arc<Vec<u8>>, _: &Connection, _: &QueueHandle<Self>) {
-        if let source::Event::Send { mime_type, fd } = event {
-            let mut bytes = if mime_type == OWN { b"OpenLess".as_slice() } else { data.as_slice() };
-            let mut file = std::fs::File::from(fd);
-            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
-            if flags < 0 || unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 { return; }
-            let deadline = Instant::now() + Duration::from_millis(750);
-            while !bytes.is_empty() && Instant::now() < deadline {
-                let mut fd = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
-                let remaining = deadline.saturating_duration_since(Instant::now()).as_millis() as i32;
-                if unsafe { libc::poll(&mut fd, 1, remaining) } <= 0 { break; }
-                match file.write(bytes) { Ok(0) => break, Ok(n) => bytes = &bytes[n..], Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}, Err(_) => break }
+impl Dispatch<source::ZwlrDataControlSourceV1, Arc<SourceData>> for State {
+    fn event(_: &mut Self, proxy: &source::ZwlrDataControlSourceV1, event: source::Event, data: &Arc<SourceData>, _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            source::Event::Send { mime_type, fd } => {
+                if data.destroyed.load(Ordering::Acquire) {
+                    return;
+                }
+                let Ok(payload_guard) = data.payload.lock() else {
+                    return;
+                };
+                let mut bytes = if mime_type == OWN { b"OpenLess".as_slice() } else { payload_guard.as_slice() };
+                let mut file = std::fs::File::from(fd);
+                let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+                if flags < 0 || unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 { return; }
+                let deadline = Instant::now() + Duration::from_millis(750);
+                while !bytes.is_empty() && Instant::now() < deadline {
+                    let mut pfd = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+                    let remaining = deadline.saturating_duration_since(Instant::now()).as_millis().min(i32::MAX as u128) as i32;
+                    let ready = unsafe { libc::poll(&mut pfd, 1, remaining) };
+                    if ready < 0 {
+                        if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                            continue;
+                        }
+                        break;
+                    }
+                    if ready == 0 || (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+                        break;
+                    }
+                    match file.write(bytes) {
+                        Ok(0) => break,
+                        Ok(n) => bytes = &bytes[n..],
+                        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {},
+                        Err(_) => break,
+                    }
+                }
             }
+            source::Event::Cancelled => {
+                data.destroy_once(proxy);
+            }
+            _ => {}
         }
     }
 }

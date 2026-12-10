@@ -17,8 +17,8 @@ pub(super) use native::FocusRecovery;
 const CAPTURE_TIMEOUT: Duration = Duration::from_millis(1200);
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(2);
 const TARGET_FRESHNESS: Duration = Duration::from_secs(90);
-const OBSERVER_TICK: Duration = Duration::from_millis(25);
-const FOCUS_REFRESH: Duration = Duration::from_millis(175);
+const IDLE_WAIT: Duration = Duration::from_secs(3600);
+const ACTIVE_LEASE_WAIT: Duration = Duration::from_secs(5);
 const MAX_SELECTION_UTF16: usize = 8_000;
 const MAX_SELECTION_SCALARS: usize = 4_000;
 const MAX_DOCUMENT_UTF16: usize = 20_000;
@@ -79,11 +79,13 @@ pub(crate) struct TargetTracker {
 struct Running {
     sender: mpsc::SyncSender<Request>,
     active: Arc<AtomicBool>,
+    waker: Arc<native::WakeHandle>,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         self.active.store(false, Ordering::Release);
+        self.waker.wake();
     }
 }
 
@@ -170,15 +172,21 @@ impl TargetTracker {
         }
         let (sender, receiver) = mpsc::sync_channel(4);
         let active = Arc::new(AtomicBool::new(true));
+        let waker = Arc::new(native::WakeHandle::new());
         let worker_active = active.clone();
+        let worker_waker = waker.clone();
         let scope = self.scope.clone();
         std::thread::Builder::new()
             .name("ask-external-target".into())
             .spawn(move || {
-                run(receiver, &worker_active, &scope);
+                run(receiver, &worker_active, &scope, worker_waker);
                 worker_active.store(false, Ordering::Release);
             })?;
-        *running = Some(Running { sender, active });
+        *running = Some(Running {
+            sender,
+            active,
+            waker,
+        });
         Ok(())
     }
 
@@ -187,11 +195,13 @@ impl TargetTracker {
     }
 
     fn send(&self, request: Request) -> bool {
-        self.running
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|run| run.sender.try_send(request).is_ok())
+        self.running.lock().unwrap().as_ref().is_some_and(|run| {
+            let sent = run.sender.try_send(request).is_ok();
+            if sent {
+                run.waker.wake();
+            }
+            sent
+        })
     }
 
     pub(crate) async fn capture(&self) -> CapturedTarget {
@@ -317,16 +327,14 @@ struct Latest<Key, Identity> {
     front: Foreground<Key>,
     epoch: u64,
     bound: Option<Identity>,
-    refreshed: Instant,
 }
 
 impl<Key: Copy + Eq, Identity> Latest<Key, Identity> {
-    fn new(now: Instant) -> Self {
+    fn new(_now: Instant) -> Self {
         Self {
             front: Foreground::Unknown,
             epoch: 0,
             bound: None,
-            refreshed: now,
         }
     }
 
@@ -334,19 +342,13 @@ impl<Key: Copy + Eq, Identity> Latest<Key, Identity> {
         &mut self,
         front: Foreground<Key>,
         epoch: u64,
-        now: Instant,
+        _now: Instant,
         force: bool,
         bind: impl FnOnce(Key) -> Option<Identity>,
     ) {
         match front {
-            Foreground::External(key)
-                if force
-                    || front != self.front
-                    || epoch != self.epoch
-                    || now.duration_since(self.refreshed) >= FOCUS_REFRESH =>
-            {
+            Foreground::External(key) if force || front != self.front || epoch != self.epoch => {
                 self.bound = bind(key);
-                self.refreshed = now;
             }
             Foreground::Unknown => self.bound = None,
             Foreground::Own if self.epoch != epoch => self.bound = None,
@@ -442,10 +444,15 @@ struct BrowserLease {
     at: Instant,
 }
 
-fn run(receiver: mpsc::Receiver<Request>, active: &AtomicBool, scope: &AtomicU64) {
+fn run(
+    receiver: mpsc::Receiver<Request>,
+    active: &AtomicBool,
+    scope: &AtomicU64,
+    waker: Arc<native::WakeHandle>,
+) {
     IN_BROWSER_OWNER.with(|owner| owner.set(true));
     let epoch = Arc::new(AtomicU64::new(0));
-    let Some(mut platform) = native::Platform::new(epoch.clone()) else {
+    let Some(mut platform) = native::Platform::new(epoch.clone(), waker.clone()) else {
         return;
     };
     let mut latest = Latest::new(Instant::now());
@@ -453,11 +460,36 @@ fn run(receiver: mpsc::Receiver<Request>, active: &AtomicBool, scope: &AtomicU64
     let mut captured_scope: Option<CapturedScope> = None;
 
     let mut browser: Option<BrowserLease> = None;
+    let mut first_pass = true;
     while active.load(Ordering::Acquire) {
-        let request = match receiver.recv_timeout(OBSERVER_TICK) {
-            Ok(request) => Some(request),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        let request = if first_pass {
+            first_pass = false;
+            waker.clear_pending();
+            match receiver.try_recv() {
+                Ok(request) => Some(request),
+                Err(mpsc::TryRecvError::Disconnected) => break,
+                Err(mpsc::TryRecvError::Empty) => None,
+            }
+        } else {
+            let wait = if !targets.is_empty() || captured_scope.is_some() || browser.is_some() {
+                ACTIVE_LEASE_WAIT
+            } else {
+                IDLE_WAIT
+            };
+            let request = match receiver.try_recv() {
+                Ok(request) => Some(request),
+                Err(mpsc::TryRecvError::Disconnected) => break,
+                Err(mpsc::TryRecvError::Empty) => {
+                    platform.wait_for_event(&waker, wait);
+                    match receiver.try_recv() {
+                        Ok(request) => Some(request),
+                        Err(mpsc::TryRecvError::Disconnected) => break,
+                        Err(mpsc::TryRecvError::Empty) => None,
+                    }
+                }
+            };
+            waker.clear_pending();
+            request
         };
         if !active.load(Ordering::Acquire) {
             break;
@@ -466,6 +498,17 @@ fn run(receiver: mpsc::Receiver<Request>, active: &AtomicBool, scope: &AtomicU64
             lease.strong_count() != 0 && at.elapsed() <= TARGET_FRESHNESS
         });
         platform.poll();
+        if request.is_none()
+            && targets.is_empty()
+            && captured_scope.is_none()
+            && browser.is_none()
+        {
+            let front = platform.foreground();
+            let revision = epoch.load(Ordering::Acquire);
+            if front == latest.front && revision == latest.epoch {
+                continue;
+            }
+        }
 
         {
             if browser.as_ref().is_some_and(|lease| {

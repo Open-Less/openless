@@ -12,16 +12,42 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    core::{implement, Interface, Result as WinResult},
+    core::{implement, Interface, Result as WinResult, PCWSTR},
     Win32::{
-        Foundation::HWND,
-        System::Com::{
-            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-            COINIT_MULTITHREADED,
+        Foundation::{CloseHandle, HANDLE, HWND},
+        System::{
+            Com::{
+                CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+                COINIT_MULTITHREADED,
+            },
+            Threading::{CreateEventW, SetEvent},
         },
         UI::{Accessibility::*, WindowsAndMessaging::*},
     },
 };
+
+struct WakeEvent(HANDLE);
+// SAFETY: Win32 Event HANDLE + SetEvent is thread-safe and closed on Drop.
+unsafe impl Send for WakeEvent {}
+unsafe impl Sync for WakeEvent {}
+
+impl WakeEvent {
+    fn new() -> std::io::Result<Self> {
+        unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
+            .map(Self)
+            .map_err(|err| std::io::Error::other(err.to_string()))
+    }
+
+    fn wake(&self) {
+        let _ = unsafe { SetEvent(self.0) };
+    }
+}
+
+impl Drop for WakeEvent {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
 
 const TICK: Duration = Duration::from_millis(25);
 const PROOF_LIFETIME: Duration = Duration::from_millis(150);
@@ -125,12 +151,13 @@ struct Handle {
     shared: Arc<Shared>,
     sender: mpsc::SyncSender<Request>,
     thread: thread::Thread,
+    wake: Arc<WakeEvent>,
 }
 impl Drop for Handle {
     fn drop(&mut self) {
         self.shared.stopped.store(true, Ordering::Release);
         self.shared.clear();
-        self.thread.unpark();
+        self.wake.wake();
     }
 }
 #[derive(Clone)]
@@ -148,12 +175,14 @@ impl Owner {
             observer: Mutex::new(None),
             stopped: AtomicBool::new(false),
         });
+        let wake = Arc::new(WakeEvent::new()?);
         let (sender, receiver) = mpsc::sync_channel::<Request>(8);
         let worker = shared.clone();
+        let worker_wake = wake.clone();
         let thread = thread::Builder::new()
             .name("capsule-focus-mta".into())
             .spawn(move || {
-                run(&worker, receiver, allow_uia);
+                run(&worker, receiver, allow_uia, worker_wake);
                 worker.stopped.store(true, Ordering::Release);
                 worker.clear();
                 worker.notify();
@@ -162,6 +191,7 @@ impl Owner {
             shared,
             sender,
             thread: thread.thread().clone(),
+            wake,
         })))
     }
     #[cfg(test)]
@@ -195,7 +225,7 @@ impl Owner {
             *demand = Some((scope, Instant::now()));
         }
         if thread::current().id() != self.0.thread.id() {
-            self.0.thread.unpark();
+            self.0.wake.wake();
         }
         let proof = (*shared.proof.lock())?;
         let event = shared.events.load(Ordering::Acquire);
@@ -235,7 +265,7 @@ impl Owner {
             })
             .is_ok();
         if accepted {
-            self.0.thread.unpark();
+            self.0.wake.wake();
         }
         accepted
     }
@@ -260,11 +290,15 @@ unsafe extern "system" fn focus_changed(
     });
 }
 #[implement(IUIAutomationFocusChangedEventHandler)]
-struct Changed(Arc<AtomicU64>);
+struct Changed {
+    events: Arc<AtomicU64>,
+    wake: Arc<WakeEvent>,
+}
 impl IUIAutomationFocusChangedEventHandler_Impl for Changed_Impl {
     fn HandleFocusChangedEvent(&self, _: Option<&IUIAutomationElement>) -> WinResult<()> {
         // Callback threads only invalidate; they never call back into UIA.
-        self.0.fetch_add(1, Ordering::AcqRel);
+        self.events.fetch_add(1, Ordering::AcqRel);
+        self.wake.wake();
         Ok(())
     }
 }
@@ -281,7 +315,7 @@ struct Platform {
     _apartment: Apartment,
 }
 impl Platform {
-    fn new(events: Arc<AtomicU64>, allow_uia: bool) -> Option<Self> {
+    fn new(events: Arc<AtomicU64>, allow_uia: bool, wake: Arc<WakeEvent>) -> Option<Self> {
         unsafe {
             // Only this freshly created thread initializes COM. Never change
             // the apartment of a caller (especially Tauri's STA/OLE thread).
@@ -316,7 +350,7 @@ impl Platform {
                 let timeouts: IUIAutomation2 = uia.cast()?;
                 timeouts.SetConnectionTimeout(QUERY_MS)?;
                 timeouts.SetTransactionTimeout(QUERY_MS)?;
-                let handler: IUIAutomationFocusChangedEventHandler = Changed(events).into();
+                let handler: IUIAutomationFocusChangedEventHandler = Changed { events, wake }.into();
                 uia.AddFocusChangedEventHandler(None, &handler)?;
                 Ok((uia, handler))
             };
@@ -467,16 +501,25 @@ fn capture(
         }
     }
 }
-fn run(shared: &Shared, receiver: mpsc::Receiver<Request>, allow_uia: bool) {
-    let Some(platform) = Platform::new(shared.events.clone(), allow_uia) else {
+fn run(
+    shared: &Shared,
+    receiver: mpsc::Receiver<Request>,
+    allow_uia: bool,
+    wake: Arc<WakeEvent>,
+) {
+    let Some(platform) = Platform::new(shared.events.clone(), allow_uia, wake.clone()) else {
         log::warn!("[capsule] MTA focus owner initialization failed; input ownership unavailable");
         return;
     };
     let (mut serial, mut captured) = (0, None);
+    let mut last_events = shared.events.load(Ordering::Acquire);
+    let mut last_pub = shared.publication.load(Ordering::Acquire);
     while !shared.stopped.load(Ordering::Acquire) {
         platform.poll();
+        let mut had_request = false;
         match receiver.try_recv() {
             Ok(request) => {
+                had_request = true;
                 if request.queued.elapsed() <= PROOF_LIFETIME
                     && shared.events.load(Ordering::Acquire) == request.event
                     && Native::current() == Some(request.origin)
@@ -511,16 +554,42 @@ fn run(shared: &Shared, receiver: mpsc::Receiver<Request>, allow_uia: bool) {
             Err(mpsc::TryRecvError::Empty) => {}
         }
         let demand = *shared.demand.lock();
-        if let Some((scope, _)) = demand.filter(|(_, touched)| touched.elapsed() <= DEMAND_LIFETIME)
-        {
+        let active_demand = demand.filter(|(_, touched)| touched.elapsed() <= DEMAND_LIFETIME);
+        let cleared_proof = if let Some((scope, _)) = active_demand {
             capture(&platform, shared, scope, &mut serial, &mut captured);
+            false
         } else {
+            let had_proof = shared.proof.lock().is_some();
             shared.clear();
             captured = None;
+            had_proof
+        };
+        let events_now = shared.events.load(Ordering::Acquire);
+        let pub_now = shared.publication.load(Ordering::Acquire);
+        // Reconcile on active demand, proof expiry, or observed focus transitions —
+        // never wake observers at 40 Hz while completely idle.
+        if active_demand.is_some()
+            || had_request
+            || cleared_proof
+            || events_now != last_events
+            || pub_now != last_pub
+        {
+            last_events = events_now;
+            last_pub = pub_now;
+            shared.notify();
         }
-        // Reconcile on the owner too: a transient invalid view must not stop
-        // the main-thread watch and leave stale geometry/UI without cleanup.
-        shared.notify();
-        thread::park_timeout(TICK);
+        let timeout_ms = if active_demand.is_some() {
+            TICK.as_millis() as u32
+        } else {
+            u32::MAX // INFINITE: 0 Hz idle wakeup until a WinEvent, UIA event, request, or drop
+        };
+        unsafe {
+            let _ = MsgWaitForMultipleObjectsEx(
+                Some(&[wake.0]),
+                timeout_ms,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            );
+        }
     }
 }

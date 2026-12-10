@@ -1191,6 +1191,7 @@ pub(crate) struct WarmActiveCapture {
     hub: Arc<WarmCaptureHub>,
     press_id: u64,
     archive_status: Option<WavArchiveStatus>,
+    stopped: bool,
 }
 
 impl WarmStagedRecorder {
@@ -1270,6 +1271,7 @@ impl WarmStagedRecorder {
                 hub: Arc::clone(&self.hub),
                 press_id: self.press_id,
                 archive_status,
+                stopped: false,
             },
             runtime_errors,
             archive_active,
@@ -1296,8 +1298,20 @@ impl WarmActiveCapture {
         self.archive_status.clone()
     }
 
-    pub(crate) fn stop(self) {
-        self.hub.release_claim(self.press_id);
+    pub(crate) fn stop(mut self) {
+        if !self.stopped {
+            self.stopped = true;
+            self.hub.release_claim(self.press_id);
+        }
+    }
+}
+
+impl Drop for WarmActiveCapture {
+    fn drop(&mut self) {
+        if !self.stopped {
+            self.stopped = true;
+            self.hub.release_claim(self.press_id);
+        }
     }
 }
 
@@ -2129,58 +2143,84 @@ impl Recorder {
     /// Stop capture and wait for the audio thread to exit.
     ///
     /// Takes `self` (consuming), matching the Swift API semantics — a one-shot resource.
-    pub fn stop(self) {
-        let operation = DebugOperation::new(DebugProbe::P5);
-        let _scope = operation.scope();
-        operation.record(
-            DebugEvent::Entered,
-            DebugOutcome::Observed,
-            DebugFacts {
-                kind: DebugKind::Recorder,
-                ..DebugFacts::default()
-            },
-        );
-        let Recorder {
-            stop_flag,
-            join_handle,
-            archive_writer,
-            raw_archive_writer,
-            state,
-        } = self;
-        operation.mark(DebugEvent::ProcessorLock);
-        *state.processor_sender.lock() = None;
-        operation.mark(DebugEvent::ProcessorReleased);
-        stop_flag.store(true, Ordering::SeqCst);
-        operation.mark(DebugEvent::StopSignalled);
-        operation.mark(DebugEvent::JoinLock);
-        if let Some(handle) = join_handle.lock().take() {
-            operation.mark(DebugEvent::JoinEntered);
-            let result = handle.join();
+    /// Dropping `Recorder` without calling `stop` also runs the teardown path via `Drop`.
+    pub fn stop(mut self) {
+        self.stop_inner(true);
+    }
+
+    fn stop_inner(&mut self, observe: bool) {
+        if self.join_handle.lock().is_none()
+            && self.archive_writer.is_none()
+            && self.raw_archive_writer.is_none()
+        {
+            return;
+        }
+        let operation = observe.then(|| DebugOperation::new(DebugProbe::P5));
+        let _scope = operation.map(|op| op.scope());
+        if let Some(operation) = operation {
             operation.record(
-                DebugEvent::JoinReturned,
-                if result.is_ok() {
-                    DebugOutcome::Ok
-                } else {
-                    DebugOutcome::Error
+                DebugEvent::Entered,
+                DebugOutcome::Observed,
+                DebugFacts {
+                    kind: DebugKind::Recorder,
+                    ..DebugFacts::default()
                 },
-                DebugFacts::default(),
             );
-            if let Err(err) = result {
-                log::warn!("recorder 线程 join 失败: {:?}", err);
+            operation.mark(DebugEvent::ProcessorLock);
+        }
+        *self.state.processor_sender.lock() = None;
+        if let Some(operation) = operation {
+            operation.mark(DebugEvent::ProcessorReleased);
+        }
+        self.stop_flag.store(true, Ordering::SeqCst);
+        if let Some(operation) = operation {
+            operation.mark(DebugEvent::StopSignalled);
+            operation.mark(DebugEvent::JoinLock);
+        }
+        if let Some(handle) = self.join_handle.lock().take() {
+            if let Some(operation) = operation {
+                operation.mark(DebugEvent::JoinEntered);
+            }
+            if thread::current().id() != handle.thread().id() {
+                let result = handle.join();
+                if let Some(operation) = operation {
+                    operation.record(
+                        DebugEvent::JoinReturned,
+                        if result.is_ok() {
+                            DebugOutcome::Ok
+                        } else {
+                            DebugOutcome::Error
+                        },
+                        DebugFacts::default(),
+                    );
+                }
+                if let Err(err) = result {
+                    log::warn!("recorder 线程 join 失败: {:?}", err);
+                }
             }
         }
-        if let Some(archive) = archive_writer {
-            operation.mark(DebugEvent::ArchiveFinish);
-            archive.finish_observed(Some(operation));
+        if let Some(archive) = self.archive_writer.take() {
+            if let Some(operation) = operation {
+                operation.mark(DebugEvent::ArchiveFinish);
+            }
+            archive.finish_observed(operation);
         }
-        if let Some(raw_archive) = raw_archive_writer {
+        if let Some(raw_archive) = self.raw_archive_writer.take() {
             raw_archive.finish();
         }
-        operation.record(
-            DebugEvent::Returned,
-            DebugOutcome::Returned,
-            DebugFacts::default(),
-        );
+        if let Some(operation) = operation {
+            operation.record(
+                DebugEvent::Returned,
+                DebugOutcome::Returned,
+                DebugFacts::default(),
+            );
+        }
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.stop_inner(false);
     }
 }
 

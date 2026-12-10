@@ -677,15 +677,17 @@ pub(crate) mod platform {
 
         fn shutdown(&self) {
             // Order: disable the tap first so the OS stops dispatching events to us, then stop the
-            // runloop so the listener thread returns from CFRunLoopRun() and exits. take() makes
-            // this idempotent.
-            let tap = self.handles.tap.lock().ok().and_then(|mut g| g.take());
-            if let Some(tap) = tap {
-                unsafe { CGEventTapEnable(tap, false) };
+            // runloop so the listener thread returns from CFRunLoopRun() and exits. Hold each lock
+            // across the FFI call so the listener thread cannot release the Mach port concurrently.
+            if let Ok(mut guard) = self.handles.tap.lock() {
+                if let Some(tap) = guard.take() {
+                    unsafe { CGEventTapEnable(tap, false) };
+                }
             }
-            let runloop = self.handles.runloop.lock().ok().and_then(|mut g| g.take());
-            if let Some(rl) = runloop {
-                unsafe { CFRunLoopStop(rl) };
+            if let Ok(mut guard) = self.handles.runloop.lock() {
+                if let Some(rl) = guard.take() {
+                    unsafe { CFRunLoopStop(rl) };
+                }
             }
         }
     }
@@ -781,6 +783,7 @@ pub(crate) mod platform {
             user_info: *mut c_void,
         ) -> CfMachPortRef;
         fn CGEventTapEnable(tap: CfMachPortRef, enable: bool);
+        fn CGEventTapIsEnabled(tap: CfMachPortRef) -> bool;
         fn CGEventGetIntegerValueField(event: CgEventRef, field: CgEventField) -> i64;
         fn CGEventGetFlags(event: CgEventRef) -> CgEventFlags;
         fn CGEventCreateCopy(event: CgEventRef) -> CgEventRef;
@@ -800,8 +803,10 @@ pub(crate) mod platform {
             port: CfMachPortRef,
             order: isize,
         ) -> CfRunLoopSourceRef;
+        fn CFMachPortInvalidate(port: CfMachPortRef);
         fn CFRunLoopGetCurrent() -> CfRunLoopRef;
         fn CFRunLoopAddSource(rl: CfRunLoopRef, source: CfRunLoopSourceRef, mode: CfStringRef);
+        fn CFRunLoopRemoveSource(rl: CfRunLoopRef, source: CfRunLoopSourceRef, mode: CfStringRef);
         fn CFRunLoopRun();
         fn CFRunLoopStop(rl: CfRunLoopRef);
         fn CFAbsoluteTimeGetCurrent() -> f64;
@@ -954,6 +959,20 @@ pub(crate) mod platform {
             let _activity_monitor = openless_core::dictation_references::InputMonitorLease::new();
 
             let source = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);
+            if source.is_null() {
+                log::warn!("[hotkey] CFMachPortCreateRunLoopSource 返回空指针");
+                if let Ok(mut guard) = handles.tap.lock() {
+                    *guard = None;
+                }
+                CFMachPortInvalidate(tap);
+                CFRelease(tap.cast());
+                let _ = Box::from_raw(context);
+                let _ = status_tx.send(Err(install_error(
+                    "event_tap_source_failed",
+                    "hotkey event tap runloop source 创建失败",
+                )));
+                return;
+            }
             let runloop = CFRunLoopGetCurrent();
             let mut timer_context = TimerContext {
                 version: 0,
@@ -983,13 +1002,24 @@ pub(crate) mod platform {
             log::info!("[hotkey] CGEventTap 已启动");
             let _ = status_tx.send(Ok(handles));
             // CFRunLoopRun blocks until CFRunLoopStop is called (triggered by
-            // MacHotkeyAdapter::shutdown). After it returns, the listener thread drops the context
-            // and exits naturally.
+            // MacHotkeyAdapter::shutdown). After it returns, clear shared shutdown handles
+            // before invalidating and releasing the Mach port and runloop source.
             CFRunLoopRun();
+            if let Ok(mut guard) = (*context).handles.tap.lock() {
+                *guard = None;
+            }
+            if let Ok(mut guard) = (*context).handles.runloop.lock() {
+                *guard = None;
+            }
+            CGEventTapEnable(tap, false);
+            CFRunLoopRemoveSource(runloop, source, kCFRunLoopCommonModes);
             if !timer.is_null() {
                 CFRunLoopTimerInvalidate(timer);
                 CFRelease(timer);
             }
+            CFMachPortInvalidate(tap);
+            CFRelease(source.cast());
+            CFRelease(tap.cast());
             let _ = Box::from_raw(context);
         }
     }
@@ -1017,8 +1047,15 @@ pub(crate) mod platform {
                 }
                 ctx.space_down.store(false, Ordering::Relaxed);
                 crate::ask_window::hotkey::reset_physical_state();
-                if let Some(tap) = *ctx.handles.tap.lock().unwrap() {
-                    unsafe { CGEventTapEnable(tap, true) };
+                if let Ok(guard) = ctx.handles.tap.lock() {
+                    if let Some(tap) = *guard {
+                        unsafe {
+                            CGEventTapEnable(tap, true);
+                            if !CGEventTapIsEnabled(tap) {
+                                log::error!("[hotkey] CGEventTap 重新启用失败，权限或系统状态可能已变化");
+                            }
+                        }
+                    }
                 }
                 return event;
             }
@@ -1550,6 +1587,26 @@ pub(crate) mod platform {
         }
     }
 
+    fn trigger_selection_prefetch_async() {
+        static PREFETCH_TX: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<()>>> =
+            std::sync::OnceLock::new();
+        let tx = PREFETCH_TX.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+            std::thread::Builder::new()
+                .name("openless-selection-prefetch".into())
+                .spawn(move || {
+                    while rx.recv().is_ok() {
+                        crate::selection::prefetch_selection_workspace_capture();
+                    }
+                })
+                .ok()
+                .map(|_| tx)
+        });
+        if let Some(tx) = tx {
+            let _ = tx.try_send(());
+        }
+    }
+
     fn handle_optional_modifier_trigger(
         ctx: &CallbackContext,
         keycode: i64,
@@ -1570,7 +1627,7 @@ pub(crate) mod platform {
         if active && !was_held {
             held.store(true, Ordering::SeqCst);
             if matches!(press_event, HotkeyEvent::SelectionPolishShortcutPressed) {
-                crate::selection::prefetch_selection_workspace_capture();
+                trigger_selection_prefetch_async();
             }
             send_or_log(&ctx.tx, press_event);
         } else if !active && was_held {
@@ -1615,13 +1672,50 @@ pub(crate) mod platform {
             return system_defined_event_payload_on_main(event);
         }
         // NSEvent conversion can enter HIToolbox's main-thread-only input-source
-        // machinery. Complete classification before the listener handles Fn release.
-        let address = event as usize;
-        let mut payload = None;
-        dispatch2::DispatchQueue::main().exec_sync(|| {
-            payload = system_defined_event_payload_on_main(address as CgEventRef);
+        // machinery. Never use unbounded exec_sync on the event-tap thread (which can
+        // deadlock if the main thread is in a modal menu and trigger TAP_DISABLED_BY_TIMEOUT):
+        // copy the CGEvent and wait at most 50ms on an async dispatch.
+        let copied = unsafe { CGEventCreateCopy(event) };
+        if copied.is_null() {
+            return None;
+        }
+        let address = copied as usize;
+        let state = Arc::new((
+            std::sync::Mutex::new(None::<Option<(i16, isize)>>),
+            std::sync::Condvar::new(),
+        ));
+        let state_for_main = Arc::clone(&state);
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            let raw = address as CgEventRef;
+            let result = std::panic::catch_unwind(|| system_defined_event_payload_on_main(raw))
+                .ok()
+                .flatten();
+            unsafe { CFRelease(raw.cast()) };
+            let (lock, cv) = &*state_for_main;
+            if let Ok(mut slot) = lock.lock() {
+                *slot = Some(result);
+                cv.notify_one();
+            }
         });
-        payload
+        let (lock, cv) = &*state;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+        let Ok(mut slot) = lock.lock() else {
+            return None;
+        };
+        while slot.is_none() {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let Ok((next, timeout)) = cv.wait_timeout(slot, remaining) else {
+                return None;
+            };
+            slot = next;
+            if timeout.timed_out() {
+                return None;
+            }
+        }
+        slot.flatten()
     }
 
     fn system_defined_event_payload_on_main(event: CgEventRef) -> Option<(i16, isize)> {

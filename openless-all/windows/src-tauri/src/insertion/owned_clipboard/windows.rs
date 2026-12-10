@@ -67,6 +67,19 @@ fn write(format_id: u32, bytes: Vec<u8>, expected: Option<u64>) -> Result<Receip
         put(format_id, &bytes)?;
         let token_bytes = token.bytes().chain(Some(0)).collect::<Vec<_>>();
         put(marker, &token_bytes)?;
+        // Exclude transient OpenLess clipboard writes from Windows Clipboard
+        // History, Cloud Clipboard, and third-party clipboard monitors.
+        let zero_dword = 0u32.to_le_bytes();
+        for exclusion_name in [
+            "ExcludeClipboardContentFromMonitorProcessing",
+            "CanIncludeInClipboardHistory",
+            "CanUploadToCloudClipboard",
+        ] {
+            let exclusion_format = format(exclusion_name);
+            if exclusion_format != 0 {
+                let _ = put(exclusion_format, &zero_dword);
+            }
+        }
         // Capture attributable revision while OpenClipboard still excludes
         // external writers. Registration never samples a later global value.
         Ok(Receipt { revision: GetClipboardSequenceNumber() as u64, token, format: format_id.to_string(), digest: digest(&bytes), size: bytes.len() })

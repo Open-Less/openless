@@ -9,12 +9,18 @@ use openless_capsule::{
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 mod frost;
 mod platform;
 
+#[derive(Default)]
+struct IncomingSlot {
+    latest_frame: Option<Box<Frame>>,
+    closed: bool,
+}
+
 struct CapsuleApp {
-    incoming: mpsc::Receiver<Option<HostMessage>>,
+    incoming: Arc<Mutex<IncomingSlot>>,
     outgoing: std::io::Stdout,
     frame: Option<Frame>,
     shown: bool,
@@ -29,41 +35,40 @@ impl eframe::App for CapsuleApp {
         [0.0; 4]
     }
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        while let Ok(message) = self.incoming.try_recv() {
-            match message {
-                Some(HostMessage::Frame { version, frame }) if version == PROTOCOL_VERSION => {
-                    if !frame.visible() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                        return;
-                    }
-                    if self
-                        .frame
-                        .as_ref()
-                        .is_some_and(|current| frame.sequence < current.sequence)
-                    {
-                        continue;
-                    }
-                    // Do not show an empty renderer during font/window initialization.
-                    if let Some(bounds) = frame.bounds {
-                        platform::place(&self.window, bounds);
-                    }
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::MousePassthrough(
-                            !frame.interactive
-                                || frame.leaving
-                                || frame.state.selection_polish
-                                || frame.state.style == "siri",
-                        ));
-                    self.frame = Some(*frame);
-                    if !self.shown {
-                        ui.ctx()
-                            .send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                        self.shown = true;
-                    }
+        let (closed, latest_frame) = {
+            let mut slot = self.incoming.lock().unwrap_or_else(|e| e.into_inner());
+            (slot.closed, slot.latest_frame.take())
+        };
+        if closed {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if let Some(frame) = latest_frame {
+            if !frame.visible() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            if self
+                .frame
+                .as_ref()
+                .map_or(true, |current| frame.sequence >= current.sequence)
+            {
+                // Do not show an empty renderer during font/window initialization.
+                if let Some(bounds) = frame.bounds {
+                    platform::place(&self.window, bounds);
                 }
-                _ => {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                    return;
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::MousePassthrough(
+                        !frame.interactive
+                            || frame.leaving
+                            || frame.state.selection_polish
+                            || frame.state.style == "siri",
+                    ));
+                self.frame = Some(*frame);
+                if !self.shown {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    self.shown = true;
                 }
             }
         }
@@ -282,7 +287,8 @@ fn baseline(bytes: &[u8], face: u32) -> Option<f32> {
 
 fn main() -> eframe::Result<()> {
     platform::configure_early().map_err(eframe::Error::AppCreation)?;
-    let (sender, incoming) = mpsc::sync_channel(2);
+    let incoming = Arc::new(Mutex::new(IncomingSlot::default()));
+    let incoming_for_reader = Arc::clone(&incoming);
     let context = Arc::new(Mutex::new(None::<egui::Context>));
     let context_for_reader = Arc::clone(&context);
     std::thread::spawn(move || {
@@ -290,11 +296,39 @@ fn main() -> eframe::Result<()> {
         let mut input = stdin.lock();
         loop {
             let message = read_message::<HostMessage>(&mut input).ok().flatten();
-            let done = message.is_none() || matches!(message, Some(HostMessage::Shutdown { .. }));
-            if sender.send(message).is_err() {
-                return;
-            }
-            if let Some(ctx) = context_for_reader.lock().unwrap().as_ref() {
+            let done = {
+                let mut slot = incoming_for_reader
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                match message {
+                    Some(HostMessage::Frame { version, frame })
+                        if version == PROTOCOL_VERSION =>
+                    {
+                        if !frame.visible() {
+                            slot.closed = true;
+                            true
+                        } else {
+                            if slot
+                                .latest_frame
+                                .as_ref()
+                                .map_or(true, |current| frame.sequence >= current.sequence)
+                            {
+                                slot.latest_frame = Some(frame);
+                            }
+                            false
+                        }
+                    }
+                    _ => {
+                        slot.closed = true;
+                        true
+                    }
+                }
+            };
+            if let Some(ctx) = context_for_reader
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+            {
                 ctx.request_repaint();
             }
             if done {
