@@ -15,7 +15,6 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.activity.compose.setContent
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -256,14 +255,13 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     override fun onSaveInstanceState(outState: Bundle) {
         if (hostMode == HostMode.COMPOSE) {
             composeHost?.saveRestoration()?.let { restoration ->
-                outState.putBoolean("main.uncertainMutation", restoration.uncertainMutation)
-                outState.putString("main.destination", restoration.route.uppercase())
-                outState.putString("main.section", restoration.section.replace('-', '_').uppercase())
-                outState.putStringArrayList("main.stack", ArrayList(restoration.backStack.map { key ->
-                    key.split(':', limit = 2).joinToString(":") { part -> part.replace('-', '_').uppercase() }
-                }))
+                val mapped = ComposeActivityRestoration.from(restoration)
+                outState.putBoolean("main.uncertainMutation", mapped.uncertainMutation)
+                outState.putString("main.destination", mapped.route)
+                outState.putString("main.section", mapped.section)
+                outState.putStringArrayList("main.stack", ArrayList(mapped.backStack))
                 val positions = Bundle()
-                restoration.scrollPositions.forEach { (key, value) -> positions.putInt(key, value) }
+                mapped.scrollPositions.forEach { (key, value) -> positions.putInt(key, value) }
                 outState.putBundle("main.scrolls", positions)
             }
             super.onSaveInstanceState(outState)
@@ -299,7 +297,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         )
         val view = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
+            this@apply.setContent {
                 composeHost?.let { host ->
                     ComposeMainRoot(state = host.state, onIntent = host::dispatch)
                 }
