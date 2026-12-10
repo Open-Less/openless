@@ -92,7 +92,7 @@ class Issue14UiAdapter(
 
     fun stop() {
         if (!active) return
-        val uncertain = pendingMutation?.let { it.wasDispatched && !it.isFinished } == true
+        val uncertain = pendingMutation?.wasDispatched == true
         active = false
         generation++
         closeResources()
@@ -257,7 +257,7 @@ class Issue14UiAdapter(
         state.capabilities?.commands?.containsAll(REQUIRED_COMMANDS) == true
 
     private fun markBackendUnavailable() {
-        val uncertain = pendingMutation?.let { it.wasDispatched && !it.isFinished } == true
+        val uncertain = pendingMutation?.wasDispatched == true
         generation++
         fenceRequests()
         publish(state.copy(

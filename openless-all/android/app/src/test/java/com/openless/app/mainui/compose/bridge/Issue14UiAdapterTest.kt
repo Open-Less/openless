@@ -6,6 +6,7 @@ import com.openless.app.mainui.core.NativeCommandQueue
 import com.openless.app.mainui.core.NativeUiGateway
 import java.util.ArrayDeque
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -33,9 +34,14 @@ class Issue14UiAdapterTest {
         private val missingVocabularyCommands: Boolean = false,
     ) : NativeUiGateway {
         val commands = mutableListOf<String>()
+        var rejectDelivery = false
         private var vocabularyReply = 0
         private var mutationFailuresRemaining = if (failMutation) 1 else 0
-        private val queue = NativeCommandQueue(worker, ui) { command, _ ->
+        private val delivery = Executor { command ->
+            if (rejectDelivery) throw RejectedExecutionException("fixture delivery rejection")
+            ui.execute(command)
+        }
+        private val queue = NativeCommandQueue(worker, delivery) { command, _ ->
             commands += command
             if (failInitialization && command == "initialize") throw LinkageError("fixture binding")
             if (command == "set_vocab_enabled" && mutationFailuresRemaining > 0) {
@@ -134,6 +140,7 @@ class Issue14UiAdapterTest {
 
     @Test fun malformedAndUnknownNativeEventsAreDroppedBeforeTheAdapterBoundary() {
         assertNull(decodeIssue14CoreEvent("backend:bootstrap", "{}"))
+        assertNull(decodeIssue14CoreEvent("backend:bootstrap", "{\"dataReady\":true,\"dataReady\":false}"))
         assertNull(decodeIssue14CoreEvent("backend:event", "not-json"))
         assertNull(decodeIssue14CoreEvent("backend:unknown", "{}"))
         assertEquals(Issue14CoreEvent.BackendChanged, decodeIssue14CoreEvent("backend:event", "{}"))
@@ -316,6 +323,26 @@ class Issue14UiAdapterTest {
         adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", true))
         settle(worker, ui)
         assertTrue(gateway.commands.count { it == "set_vocab_enabled" } > afterFailure)
+    }
+
+    @Test fun finishedCallWithoutDeliveryStillFencesMutationUntilRefresh() {
+        val worker = Steps(); val ui = Steps()
+        val gateway = FixtureGateway(worker, ui)
+        val adapter = Issue14LifecycleAdapter(
+            app(), GatewayIssue14NativePort(gateway), noEvents())
+        adapter.onStart(); settle(worker, ui)
+        gateway.rejectDelivery = true
+        adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", false))
+        worker.next()
+        adapter.onStop()
+        assertTrue(adapter.state.uncertainMutation)
+        val afterRejectedDelivery = gateway.commands.count { it == "set_vocab_enabled" }
+        gateway.rejectDelivery = false
+        adapter.onStart(); settle(worker, ui)
+        assertFalse(adapter.state.uncertainMutation)
+        adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", true))
+        settle(worker, ui)
+        assertTrue(gateway.commands.count { it == "set_vocab_enabled" } > afterRejectedDelivery)
     }
 
     @Test fun linkageErrorMapsToStableUnavailableErrorWithoutRetry() {
