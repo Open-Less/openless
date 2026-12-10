@@ -219,6 +219,7 @@ class Issue14UiAdapter(
         val current = generation
         publish(state.copy(mutation = MutationState.IN_FLIGHT, error = null))
         val requestRef = AtomicReference<NativeCommandQueue.Call?>()
+        var terminalBeforePending = false
         val request = port.setVocabularyEnabled(requireNotNull(scope), intent.id, intent.enabled) { result ->
             val wasDispatched = requestRef.get()?.wasDispatched == true
             complete(requestRef)
@@ -236,9 +237,18 @@ class Issue14UiAdapter(
                 )) },
             )
         }
+        request.addTerminalListener { terminalCall ->
+            if (!terminalCall.wasDispatched) return@addTerminalListener
+            if (pendingMutation === terminalCall) {
+                markUnknownMutation(terminalCall, current)
+            } else {
+                terminalBeforePending = true
+            }
+        }
         requestRef.set(request)
         pendingMutation = request
         calls.add(request)
+        if (terminalBeforePending) markUnknownMutation(request, current)
     }
 
     private fun failStartup(current: Long, error: Throwable) {
@@ -255,6 +265,17 @@ class Issue14UiAdapter(
 
     private fun hasRequiredCommands(): Boolean =
         state.capabilities?.commands?.containsAll(REQUIRED_COMMANDS) == true
+
+    private fun markUnknownMutation(call: NativeCommandQueue.Call, current: Long) {
+        if (!isCurrent(current) || pendingMutation !== call) return
+        pendingMutation = null
+        calls.remove(call)
+        publish(state.copy(
+            mutation = MutationState.IDLE,
+            uncertainMutation = true,
+            error = Issue14UiError.MutationUncertain,
+        ))
+    }
 
     private fun markBackendUnavailable() {
         val uncertain = pendingMutation?.wasDispatched == true

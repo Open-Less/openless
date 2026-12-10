@@ -56,17 +56,44 @@ class NativeCommandQueue(
     abstract class Call internal constructor(private val scope: Scope) {
         private val terminal = AtomicBoolean(false)
         private val started = AtomicBoolean(false)
+        private val delivered = AtomicBoolean(false)
+        private val terminalLock = Any()
+        private val terminalListeners = mutableListOf<(Call) -> Unit>()
+        private var undeliveredNotified = false
         val isFinished: Boolean get() = terminal.get()
         val wasDispatched: Boolean get() = started.get()
         fun cancel() {
-            terminal.set(true)
+            val changed = terminal.compareAndSet(false, true)
             clearReceiver()
             scope.forget(this)
+            if (changed) notifyUndelivered()
+        }
+        /** Observes terminal cancellation when no result callback was delivered. */
+        fun addTerminalListener(listener: (Call) -> Unit) {
+            val invokeNow = synchronized(terminalLock) {
+                if (undeliveredNotified) true
+                else if (!isFinished) { terminalListeners.add(listener); false }
+                else false
+            }
+            if (invokeNow) listener(this)
         }
         internal fun beginDispatch(): Boolean =
             !terminal.get() && started.compareAndSet(false, true)
         internal fun takeDelivery(): Boolean = terminal.compareAndSet(false, true)
-        internal fun finishWithoutDelivery() { terminal.set(true); clearReceiver() }
+        internal fun markDelivered() { delivered.set(true) }
+        internal fun finishWithoutDelivery() {
+            val changed = terminal.compareAndSet(false, true)
+            clearReceiver()
+            if (changed) notifyUndelivered()
+        }
+        private fun notifyUndelivered() {
+            val listeners = synchronized(terminalLock) {
+                if (delivered.get() || undeliveredNotified) return
+                undeliveredNotified = true
+                terminalListeners.toList().also { terminalListeners.clear() }
+            }
+            listeners.forEach { it(this) }
+        }
         protected abstract fun clearReceiver()
     }
 
@@ -75,7 +102,10 @@ class NativeCommandQueue(
         private val receiver = AtomicReference<((Result<T>) -> Unit)?>(onResult)
         override fun clearReceiver() { receiver.set(null) }
         fun complete(result: Result<T>) {
-            if (takeDelivery()) receiver.getAndSet(null)?.invoke(result)
+            if (takeDelivery()) {
+                markDelivered()
+                receiver.getAndSet(null)?.invoke(result)
+            }
         }
     }
 

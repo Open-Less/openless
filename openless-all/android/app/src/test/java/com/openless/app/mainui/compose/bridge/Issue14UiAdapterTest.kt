@@ -345,6 +345,27 @@ class Issue14UiAdapterTest {
         assertTrue(gateway.commands.count { it == "set_vocab_enabled" } > afterRejectedDelivery)
     }
 
+    @Test fun activeFinishedCallWithoutDeliveryReturnsToUncertainIdleForRecovery() {
+        val worker = Steps(); val ui = Steps()
+        val gateway = FixtureGateway(worker, ui)
+        val adapter = Issue14LifecycleAdapter(
+            app(), GatewayIssue14NativePort(gateway), noEvents())
+        adapter.onStart(); settle(worker, ui)
+        gateway.rejectDelivery = true
+        adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", false))
+        worker.next()
+        assertEquals(MutationState.IDLE, adapter.state.mutation)
+        assertTrue(adapter.state.uncertainMutation)
+
+        gateway.rejectDelivery = false
+        adapter.dispatch(Issue14UiIntent.RefreshVocabulary)
+        settle(worker, ui)
+        assertFalse(adapter.state.uncertainMutation)
+        adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", true))
+        settle(worker, ui)
+        assertEquals(MutationState.IDLE, adapter.state.mutation)
+    }
+
     @Test fun linkageErrorMapsToStableUnavailableErrorWithoutRetry() {
         val worker = Steps(); val ui = Steps()
         val adapter = Issue14LifecycleAdapter(
