@@ -6,6 +6,7 @@ import com.openless.app.mainui.compose.bridge.Issue14LifecycleAdapter
 import com.openless.app.mainui.compose.bridge.Issue14Restoration
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
+import com.openless.app.mainui.compose.bridge.LifecycleState
 import com.openless.app.mainui.compose.bridge.MutationState
 import com.openless.app.mainui.core.NativeUiGateway
 import androidx.compose.runtime.MutableState
@@ -91,10 +92,11 @@ class ComposeMainHost(
             ComposeHostIntent.Retry -> {
                 stateHolder.value = stateHolder.value.copy(hostError = null)
                 if (started) {
+                    val restorationFailure = captureTrustedBeforeRetry()
                     try {
                         adapter.dispatch(Issue14UiIntent.RetryStartup)
                     } catch (error: Throwable) {
-                        failClosedAfterAdapterFailure(error)
+                        failClosedAfterAdapterFailure(error, restorationFailure)
                     }
                 } else {
                     onStart()
@@ -177,22 +179,48 @@ class ComposeMainHost(
         }
     }
 
-    private fun diagnostic(error: Throwable, cleanupFailure: Throwable? = null): String = buildString {
+    private fun diagnostic(
+        error: Throwable,
+        cleanupFailure: Throwable? = null,
+        restorationFailure: Throwable? = null,
+    ): String = buildString {
         append("Compose host initialization failed: ${error.message ?: error::class.java.simpleName}")
         cleanupFailure?.let {
             append("; cleanup failed: ${it.message ?: it::class.java.simpleName}")
         }
+        restorationFailure?.let {
+            append("; restoration capture failed: ${it.message ?: it::class.java.simpleName}")
+        }
     }
 
-    private fun failClosedAfterAdapterFailure(error: Throwable) {
+    private fun failClosedAfterAdapterFailure(error: Throwable, restorationFailure: Throwable? = null) {
+        val trusted = restorationLedger.current
         started = false
         val stopFailure = runCatching { adapter.onStop() }.exceptionOrNull()
         val closeFailure = runCatching { adapter.close() }.exceptionOrNull()
+        val cleanupFailure = closeFailure ?: stopFailure
+        if (shouldRetainTrustedRestoration(restorationFailure, cleanupFailure)) {
+            restorationLedger.capture(trusted.copy(uncertainMutation = true))
+        }
         closed = true
         stateHolder.value = stateHolder.value.copy(
-            hostError = diagnostic(error, closeFailure ?: stopFailure),
+            hostError = diagnostic(
+                error,
+                cleanupFailure = cleanupFailure,
+                restorationFailure = restorationFailure,
+            ),
         )
     }
+
+    private fun captureTrustedBeforeRetry(): Throwable? = runCatching {
+        check(adapter.state.lifecycle == LifecycleState.STARTED) {
+            "Adapter state is not active during retry failure"
+        }
+        check(adapter.state.mutation == MutationState.IDLE) {
+            "Adapter mutation is uncertain during retry failure"
+        }
+        restorationLedger.capture(snapshot())
+    }.exceptionOrNull()
 
     private fun snapshot(): Issue14Restoration {
         val saved = adapter.saveRestoration()
@@ -207,6 +235,11 @@ class ComposeMainHost(
 internal fun canRetryAfterStartFailure(stopFailure: Throwable?): Boolean = stopFailure == null
 
 internal fun shouldFailClosedAfterStopFailure(stopFailure: Throwable?): Boolean = stopFailure != null
+
+internal fun shouldRetainTrustedRestoration(
+    restorationFailure: Throwable?,
+    cleanupFailure: Throwable?,
+): Boolean = restorationFailure != null || cleanupFailure != null
 
 internal fun restorationForOverviewBack(current: Issue14UiState): Issue14Restoration =
     Issue14Restoration(

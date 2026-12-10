@@ -56,6 +56,12 @@ class HostModeTest {
         assertEquals(false, closeOutcome(wasStarted = true, closeSucceeded = false).captureSnapshot)
     }
 
+    @Test fun retryFailureRetainsTrustedLedgerWhenCaptureOrCleanupIsUncertain() {
+        assertEquals(false, shouldRetainTrustedRestoration(null, null))
+        assertEquals(true, shouldRetainTrustedRestoration(IllegalStateException("state"), null))
+        assertEquals(true, shouldRetainTrustedRestoration(null, IllegalStateException("cleanup")))
+    }
+
     @Test fun closedHostKeepsOnlyViewsFallbackEscapeHatch() {
         assertEquals(true, allowsClosedHostIntent(ComposeHostIntent.ReturnToViews))
         assertEquals(false, allowsClosedHostIntent(ComposeHostIntent.Retry))
