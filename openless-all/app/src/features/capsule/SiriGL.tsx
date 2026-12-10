@@ -3,6 +3,7 @@ import { releaseWebGL } from '../../lib/webglResources';
 
 import { useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react';
 import { useReducedMotion } from '../../lib/motion';
+import { mapVoiceLevel } from '../../lib/capsuleSensitivity';
 
 export type SiriGLMode = 'wave' | 'orb';
 
@@ -10,6 +11,8 @@ interface SiriGLProps {
   mode: SiriGLMode;
   /** wave only: raw RMS level 0..1; gated and smoothed (fast attack, slow release) internally. */
   level?: number;
+  /** wave only: user-adjusted sensitivity multiplier [0.5, 2.5]. */
+  sensitivity?: number;
   /** wave only: true = wave expanded (recording), false = converged into a breathing orb (thinking). */
   resolved?: boolean;
   /** wave only: true shows standby breathing while waiting for mic readiness. */
@@ -242,17 +245,10 @@ export function warmUpSiriShaders(): void {
   }
 }
 
-function visualVoice(raw: number): number {
-  const gate = 0.012;
-  const ceiling = 0.34;
-  const gated = Math.min(1, Math.max(0, (raw - gate) / (ceiling - gate)));
-  const eased = gated * gated * (3 - 2 * gated);
-  return Math.pow(eased, 0.42);
-}
-
 export function SiriGL({
   mode,
   level,
+  sensitivity,
   resolved,
   warming,
   warmupMs,
@@ -265,12 +261,14 @@ export function SiriGL({
   const reducedMotion = useReducedMotion();
   const redrawRef = useRef<(() => void) | null>(null);
   const levelRef = useRef(0);
+  const sensitivityRef = useRef(1);
   const resolvedRef = useRef(1);
   const speedRef = useRef(1);
   const mergingRef = useRef(0);
   const warmingRef = useRef(0);
   const warmupMsRef = useRef(150);
   levelRef.current = Math.min(1, Math.max(0, level ?? 0));
+  sensitivityRef.current = sensitivity ?? 1;
   resolvedRef.current = resolved === false ? 0 : 1;
   speedRef.current = speed ?? 1;
   mergingRef.current = merging === true ? 1 : 0;
@@ -279,7 +277,7 @@ export function SiriGL({
 
   useLayoutEffect(() => {
     if (reducedMotion) redrawRef.current?.();
-  }, [level, resolved, warming, warmupMs, speed, merging, reducedMotion]);
+  }, [level, sensitivity, resolved, warming, warmupMs, speed, merging, reducedMotion]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -384,7 +382,7 @@ export function SiriGL({
       if (!inViewport || document.hidden) return;
       const dt = reducedMotion ? 0 : Math.min(0.05, (now - last) / 1000);
       if (reducedMotion) {
-        smoothLevel = visualVoice(levelRef.current);
+        smoothLevel = mapVoiceLevel(levelRef.current, sensitivityRef.current);
         smoothResolved = warmingRef.current > 0.5 ? WARMING_RESOLVED : resolvedRef.current;
         warmProgress = warmingRef.current > 0.5 ? 0 : 1;
         gather = mergingRef.current > 0.5 ? 1 : 0;
@@ -396,25 +394,31 @@ export function SiriGL({
       const t = shaderTime;
 
       const thinking = resolvedRef.current < 0.5;
-      const warmingNow = warmingRef.current > 0.5;
+      const realLevel = mapVoiceLevel(levelRef.current, sensitivityRef.current);
+      // Fast path: if microphone is already feeding active voice, exit warming early so
+      // opening speech isn't trapped in the synthetic breathing pulse.
+      const isVoiceActive = realLevel > 0.01;
+      const warmingNow = !isVoiceActive && warmingRef.current > 0.5;
       const target = warmingNow
         ? 0.12 + 0.06 * Math.sin(t * 3.0)
         : thinking
           ? 0.14 + 0.07 * Math.sin(t * 2.2)
-          : visualVoice(levelRef.current);
-      const attack = target > smoothLevel ? 14 : 5;
+          : realLevel;
+      // High-attack tracking: 36.0 gives <30ms transient response (sharp rise with spoken syllables);
+      // 8.0 smooth decay prevents flickering while preserving natural rhythmic voice flutter.
+      const attack = target > smoothLevel ? 36.0 : 8.0;
       smoothLevel += (target - smoothLevel) * (1 - Math.exp(-dt * attack));
       // Advance warmProgress toward 0.9 while warming, then finish to 1 when ready.
       const warmupSec = Math.max(0.06, warmupMsRef.current / 1000);
       if (warmingNow) {
         warmProgress = Math.min(0.9, warmProgress + dt / warmupSec);
       } else {
-        warmProgress += (1 - warmProgress) * (1 - Math.exp(-dt * 9));
+        warmProgress += (1 - warmProgress) * (1 - Math.exp(-dt * 18.0));
       }
       const targetResolved = thinking
         ? resolvedRef.current
         : WARMING_RESOLVED + (1 - WARMING_RESOLVED) * warmProgress;
-      const resolvedK = thinking ? 2.2 : 9.0;
+      const resolvedK = thinking ? 2.2 : 18.0;
       smoothResolved += (targetResolved - smoothResolved) * (1 - Math.exp(-dt * resolvedK));
       if (mergingRef.current === 1) {
         gather += (1 - gather) * (1 - Math.exp(-dt * 4.0));

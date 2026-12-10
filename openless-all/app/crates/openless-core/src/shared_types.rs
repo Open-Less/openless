@@ -417,6 +417,9 @@ pub struct UserPreferences {
     /// Recording capsule appearance. Preference events sync it to all windows; recording state carries the current style.
     #[serde(default)]
     pub capsule_style: CapsuleStyle,
+    /// Audio wave sensitivity multiplier (`0.5..=2.5`, default `1.0`).
+    #[serde(default = "default_capsule_sensitivity")]
+    pub capsule_sensitivity: f32,
     /// Select the recording display, or mirror recording on every attached display.
     #[serde(default)]
     pub capsule_display_mode: CapsuleDisplayMode,
@@ -1140,6 +1143,7 @@ impl UserPreferences {
             translation_shift_tap_count: None,
             capsule_transcript_enabled: true,
             capsule_transcript_font_size: default_capsule_transcript_font_size(),
+            capsule_sensitivity: default_capsule_sensitivity(),
             mute_during_recording: false,
             audio_enhancement_enabled: false,
             echo_cancellation_enabled: false,
@@ -1909,6 +1913,9 @@ pub struct CapsulePayload {
     /// without an extra request from the capsule webview.
     #[serde(default)]
     pub capsule_style: CapsuleStyle,
+    /// Audio wave sensitivity multiplier (`0.5..=2.5`, default `1.0`).
+    #[serde(default = "default_capsule_sensitivity")]
+    pub capsule_sensitivity: f32,
     /// Lightweight feedback flag for selection polish. Shares the same
     /// non-focus-stealing capsule window as voice/QA sessions, but the
     /// frontend switches to a one-line status hint so existing voice glow
@@ -3132,6 +3139,10 @@ mod tests {
 
 pub(crate) fn default_capsule_transcript_font_size() -> u8 {
     14
+}
+
+pub fn default_capsule_sensitivity() -> f32 {
+    1.0
 }
 
 #[cfg(test)]

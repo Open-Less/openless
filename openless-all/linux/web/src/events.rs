@@ -5,7 +5,11 @@ use openless_core::{
 };
 
 // Keep the Qt shell's phase events separate from the shared React capsule contract.
-pub fn capsule_payload(state: &DictationStateSnapshot, style: CapsuleStyle) -> serde_json::Value {
+pub fn capsule_payload(
+    state: &DictationStateSnapshot,
+    style: CapsuleStyle,
+    sensitivity: f32,
+) -> serde_json::Value {
     use DictationPhase::*;
     let presentation = match state.phase {
         Idle => "idle",
@@ -31,6 +35,7 @@ pub fn capsule_payload(state: &DictationStateSnapshot, style: CapsuleStyle) -> s
         "translation": state.translation_active,
         "warming": state.phase == Starting || (state.phase == Recording && !state.recording_ready),
         "capsuleStyle": style,
+        "capsuleSensitivity": sensitivity,
     })
 }
 
@@ -205,16 +210,18 @@ mod tests {
             translation_active: true,
             ..Default::default()
         };
-        let frame = capsule_payload(&state, CapsuleStyle::default());
+        let frame = capsule_payload(&state, CapsuleStyle::default(), 1.0);
         assert_eq!(frame["state"], "recording");
         assert_eq!(frame["sessionId"], state.session_id.unwrap().to_string());
         assert_eq!(frame["warming"], true);
         assert_eq!(frame["translation"], true);
+        assert_eq!(frame["capsuleSensitivity"], 1.0);
         state.phase = DictationPhase::Recording;
         state.recording_ready = true;
         state.level = 0.5;
-        let frame = capsule_payload(&state, CapsuleStyle::default());
+        let frame = capsule_payload(&state, CapsuleStyle::default(), 1.6);
         assert_eq!(frame["warming"], false);
         assert_eq!(frame["level"], 0.5);
+        assert!((frame["capsuleSensitivity"].as_f64().unwrap() - 1.6).abs() < 1e-5);
     }
 }

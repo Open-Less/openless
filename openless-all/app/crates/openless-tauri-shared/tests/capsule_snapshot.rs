@@ -22,6 +22,7 @@ fn payload(session_id: SessionId, state: CapsuleState) -> CapsulePayload {
         operating: false,
         warming: false,
         capsule_style: CapsuleStyle::Classic,
+        capsule_sensitivity: 1.0,
         selection_polish: false,
         qa: false,
     }

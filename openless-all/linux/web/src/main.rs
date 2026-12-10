@@ -2994,7 +2994,12 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                     }
                 }
             }
-            let mut payload = events::capsule_payload(&dictation, backend.get_preferences().capsule_style);
+            let preferences = backend.get_preferences();
+            let mut payload = events::capsule_payload(
+                &dictation,
+                preferences.capsule_style,
+                preferences.capsule_sensitivity,
+            );
             payload["sequence"] = json!(replay.latest_sequence);
             payload["revision"] = json!(replay.latest_sequence);
             payload["payloadRevision"] = json!(replay.latest_sequence);
@@ -3537,7 +3542,15 @@ fn stream_events(mut stream: TcpStream, host: &Host) -> std::io::Result<()> {
                 Some(("prefs:changed", json_value(backend.get_preferences())))
             }
             openless_core::BackendEventKind::DictationStateChanged(state) => {
-                Some(("capsule:state", events::capsule_payload(state, backend.get_preferences().capsule_style)))
+                let preferences = backend.get_preferences();
+                Some((
+                    "capsule:state",
+                    events::capsule_payload(
+                        state,
+                        preferences.capsule_style,
+                        preferences.capsule_sensitivity,
+                    ),
+                ))
             }
             _ => None,
         };

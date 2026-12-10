@@ -585,6 +585,7 @@ fn capture_preferences(
         capsule_style: Some(preferences.capsule_style),
         capsule_transcript_enabled: Some(preferences.capsule_transcript_enabled),
         capsule_transcript_font_size: Some(preferences.capsule_transcript_font_size),
+        capsule_sensitivity: Some(preferences.capsule_sensitivity),
         capsule_display_mode: None,
         capsule_display_mode_v2: None,
         default_mode: Some(preferences.default_mode),
@@ -700,6 +701,11 @@ fn apply_preferences(preferences: &mut UserPreferences, incoming: &SyncPreferenc
         auto_update_check,
         record_audio_for_debug
     );
+    if let Some(value) = incoming.capsule_sensitivity {
+        if value.is_finite() {
+            preferences.capsule_sensitivity = value.clamp(0.5, 2.5);
+        }
+    }
     if let Some(value) = incoming.history_max_entries {
         preferences.history_max_entries = value;
     }
