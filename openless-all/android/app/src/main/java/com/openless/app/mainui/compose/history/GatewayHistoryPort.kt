@@ -14,8 +14,7 @@ import org.json.JSONObject
 class GatewayHistoryPort(
     private val gateway: NativeUiGateway,
 ) : HistoryPort {
-    private val cache = LinkedHashMap<String, NativeHistoryRecord>()
-    private var cacheGeneration = 0L
+    private val cache = HistoryDetailCache()
 
     override fun loadPage(
         offset: Int,
@@ -24,13 +23,7 @@ class GatewayHistoryPort(
     ): HistoryRequestHandle {
         require(offset >= 0) { "History offset must be non-negative" }
         require(limit in 1..HISTORY_HARD_PAGE_BOUND) { "History limit must be between 1 and 100" }
-        val requestCacheGeneration = synchronized(cache) {
-            if (offset == 0) {
-                cache.clear()
-                cacheGeneration++
-            }
-            cacheGeneration
-        }
+        val requestCacheToken = cache.beginPage(offset)
         val scope = gateway.openScope()
         val call = try {
             gateway.invoke(
@@ -40,23 +33,22 @@ class GatewayHistoryPort(
                 decode = NativeScreenData::historyPage,
             ) { result ->
                 try {
-                    result.onSuccess { page ->
-                        synchronized(cache) {
-                            if (requestCacheGeneration == cacheGeneration) {
-                                page.items.forEach { cache[it.id] = it }
-                            }
-                        }
+                    val admitted = result.mapCatching { page ->
+                        cache.admit(requestCacheToken, offset, page)
+                        page
                     }
-                    onResult(result)
+                    onResult(admitted)
                 } finally {
                     scope.close()
                 }
             }
         } catch (error: Throwable) {
+            cache.cancel(requestCacheToken)
             scope.close()
             throw error
         }
         return HistoryRequestHandle {
+            cache.cancel(requestCacheToken)
             call.cancel()
             scope.close()
         }
@@ -67,11 +59,82 @@ class GatewayHistoryPort(
         onResult: (Result<NativeHistoryRecord>) -> Unit,
     ): HistoryRequestHandle {
         require(recordId.isNotBlank()) { "History identity is required" }
-        val record = synchronized(cache) { cache[recordId] }
+        val record = cache.get(recordId)
         onResult(
             record?.let { Result.success(it) }
                 ?: Result.failure(IllegalStateException("History detail is not in the loaded page cache")),
         )
         return HistoryRequestHandle { }
     }
+}
+
+/**
+ * Admits only pages that satisfy the local bounded history contract. Admission
+ * validates a candidate snapshot first, then commits it atomically so a rejected
+ * page cannot overwrite a DTO already usable by the detail path.
+ */
+internal class HistoryDetailCache {
+    private val lock = Any()
+    private val records = LinkedHashMap<String, NativeHistoryRecord>()
+    private var requestSequence = 0L
+    private var activeRequestToken: Long? = null
+    private var nextOffset = 0
+
+    fun beginPage(offset: Int): Long = synchronized(lock) {
+        require(offset >= 0) { "History offset must be non-negative" }
+        requestSequence++
+        requestSequence.also { activeRequestToken = it }
+    }
+
+    fun cancel(requestToken: Long) = synchronized(lock) {
+        if (activeRequestToken == requestToken) activeRequestToken = null
+    }
+
+    fun admit(
+        requestToken: Long,
+        offset: Int,
+        page: NativeListPage<NativeHistoryRecord>,
+    ) = synchronized(lock) {
+        if (activeRequestToken != requestToken) return@synchronized
+
+        try {
+            require(page.total >= 0) { "Invalid history total" }
+            require(offset == 0 || offset == nextOffset) {
+                "History page offset does not match cache"
+            }
+            require(offset <= page.total) { "History page offset exceeds total" }
+            require(page.items.size <= HISTORY_HARD_PAGE_BOUND) { "History page exceeds hard bound" }
+            require(page.items.size <= page.total - offset) {
+                "History page contains more items than its total permits"
+            }
+
+            val candidate: LinkedHashMap<String, NativeHistoryRecord> = if (offset == 0) {
+                LinkedHashMap()
+            } else {
+                LinkedHashMap(records)
+            }
+            val ids = page.items.map { it.id }
+            require(ids.all { it.isNotBlank() }) { "History page contains a blank record identity" }
+            require(ids.toSet().size == ids.size) {
+                "History page contains duplicate record identities"
+            }
+            require(ids.none(candidate::containsKey)) {
+                "History page repeats an accumulated record identity"
+            }
+            require(candidate.size + page.items.size <= page.total) {
+                "History page total is smaller than accumulated rows"
+            }
+            require(page.items.isNotEmpty() || offset >= page.total) {
+                "Empty history page cannot advance before total"
+            }
+
+            if (offset == 0) records.clear()
+            page.items.forEach { records[it.id] = it }
+            nextOffset = offset + page.items.size
+        } finally {
+            if (activeRequestToken == requestToken) activeRequestToken = null
+        }
+    }
+
+    fun get(recordId: String): NativeHistoryRecord? = synchronized(lock) { records[recordId] }
 }
