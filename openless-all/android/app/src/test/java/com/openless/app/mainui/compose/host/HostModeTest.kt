@@ -30,6 +30,11 @@ class HostModeTest {
         assertEquals(com.openless.app.mainui.compose.bridge.ConnectionState.READY, recovered.bridge.connection)
     }
 
+    @Test fun failedAdapterStopDisablesRetryAfterStartFailure() {
+        assertEquals(true, canRetryAfterStartFailure(null))
+        assertEquals(false, canRetryAfterStartFailure(IllegalStateException("cleanup")))
+    }
+
     @Test fun releaseGateRejectsComposeCandidate() {
         val intent = Intent().putExtra(HostModeResolver.EXTRA_COMPOSE_CANDIDATE, true)
         assertEquals(HostMode.VIEWS, HostModeResolver.resolve(intent, debuggable = false))

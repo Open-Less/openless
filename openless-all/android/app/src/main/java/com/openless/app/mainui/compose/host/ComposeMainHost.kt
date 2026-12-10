@@ -56,9 +56,17 @@ class ComposeMainHost(
             adapter.dispatch(Issue14UiIntent.Restore(restorationLedger.forStart()))
             stateHolder.value = stateHolder.value.afterSuccessfulStart()
         } catch (error: Throwable) {
-            runCatching { adapter.onStop() }
+            val stopFailure = runCatching { adapter.onStop() }.exceptionOrNull()
+            val closeFailure = if (stopFailure != null) {
+                runCatching { adapter.close() }.exceptionOrNull()
+            } else {
+                null
+            }
             started = false
-            stateHolder.value = stateHolder.value.copy(hostError = diagnostic(error))
+            if (!canRetryAfterStartFailure(stopFailure)) closed = true
+            stateHolder.value = stateHolder.value.copy(
+                hostError = diagnostic(error, closeFailure ?: stopFailure),
+            )
         }
     }
 
@@ -151,8 +159,12 @@ class ComposeMainHost(
         closed = true
     }
 
-    private fun diagnostic(error: Throwable): String =
-        "Compose host initialization failed: ${error.message ?: error::class.java.simpleName}"
+    private fun diagnostic(error: Throwable, cleanupFailure: Throwable? = null): String = buildString {
+        append("Compose host initialization failed: ${error.message ?: error::class.java.simpleName}")
+        cleanupFailure?.let {
+            append("; cleanup failed: ${it.message ?: it::class.java.simpleName}")
+        }
+    }
 
     private fun snapshot(): Issue14Restoration {
         val saved = adapter.saveRestoration()
@@ -163,6 +175,8 @@ class ComposeMainHost(
         }
     }
 }
+
+internal fun canRetryAfterStartFailure(stopFailure: Throwable?): Boolean = stopFailure == null
 
 internal fun ComposeHostState.afterSuccessfulStart(): ComposeHostState = copy(hostError = null)
 
