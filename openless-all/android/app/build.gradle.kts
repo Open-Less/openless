@@ -6,6 +6,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
 }
 
 val sharedKotlin = rootProject.file("kotlin")
@@ -32,6 +33,8 @@ val nativeAbis = providers.gradleProperty("openlessAbis").orElse("arm64-v8a").ma
         check(abis.all { it in listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") }) { "Unsupported ABI" }
     }
 }
+val previewAcknowledgement = providers.gradleProperty("openlessPreviewAcceptance").orElse("")
+val previewAcceptance = previewAcknowledgement.get().isNotEmpty()
 val packageRevision = rootProject.file("../linux/egui/package-revision").readText().trim().toInt()
 val packageVersion = Regex("\\\"version\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"")
     .find(rootProject.file("../app/package.json").readText())?.groupValues?.get(1)
@@ -53,6 +56,7 @@ android {
     buildFeatures {
         buildConfig = true
         aidl = true
+        compose = true
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_1_8
@@ -97,6 +101,9 @@ dependencies {
     implementation("androidx.core:core:1.13.1")
     implementation("androidx.activity:activity:1.10.1")
     implementation("androidx.annotation:annotation:1.9.1")
+    implementation("androidx.compose.runtime:runtime:1.8.3")
+    implementation("androidx.compose.ui:ui:1.8.3")
+    implementation("androidx.compose.foundation:foundation:1.8.3")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
@@ -104,6 +111,8 @@ dependencies {
     testRuntimeOnly("org.json:json:20250517") // JVM wire-contract tests only, never packaged in APK
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.8.3")
+    debugImplementation("androidx.compose.ui:ui-test-manifest:1.8.3")
 }
 
 // The Application/MainActivity/native warmup compatibility class are authored
@@ -225,7 +234,7 @@ class NativeHostMetadataJson(private val text: String) {
     }
 }
 
-fun requireDistributionReadyHost(input: InputStream): NativeHostMetadata {
+fun readNativeHostMetadata(input: InputStream): NativeHostMetadata {
     val prefix = "OPENLESS_ANDROID_HOST_META_V1:".toByteArray(Charsets.US_ASCII)
     val failure = IntArray(prefix.size)
     var previous = 0
@@ -266,75 +275,114 @@ fun requireDistributionReadyHost(input: InputStream): NativeHostMetadata {
     }
     check(markerCount == 1) { "Missing native host metadata: old/unknown or incomplete host cannot be packaged" }
     check(!capturing) { "Native host metadata is not NUL terminated" }
-    val result = NativeHostMetadataJson(metadata.toString("US-ASCII")).parse()
-    check(result.readyForDistribution) {
-        "Native host phase '${result.phase}' is not readyForDistribution; partial backend APK distribution is forbidden"
-    }
-    return result
+    return NativeHostMetadataJson(metadata.toString("US-ASCII")).parse()
 }
 // END OPENLESS_NATIVE_HOST_METADATA_VALIDATOR
+
+fun requirePreviewAcceptancePolicy(acknowledgement: String, abis: List<String>, ci: Boolean, releaseSigning: Boolean) {
+    check(acknowledgement == "I_ACCEPT_INCOMPLETE_NATIVE_PREVIEW") {
+        "Explicit incomplete native preview acknowledgement is required"
+    }
+    check(abis == listOf("arm64-v8a")) { "Native frontend preview is arm64-v8a only" }
+    check(ci) { "Native frontend preview must run in GitHub Actions" }
+    check(releaseSigning) { "Native frontend preview requires the fork release signing credentials" }
+}
+
+fun verifyNativePayloadContents(localDebug: Boolean) {
+    check(nativeStagePath.isPresent) { "Packaging requires -PopenlessNativeStage=/absolute/stage; no stub backend APK is allowed" }
+    val stage = nativeStage.get().canonicalFile
+    check(stage.isDirectory) { "Native stage does not exist: $stage" }
+    val failures = mutableListOf<String>()
+    nativeAbis.get().forEach { abi ->
+        val required = mutableListOf("libopenless_lib.so", "libopenless_rime.so", "libc++_shared.so")
+        if (abi == "arm64-v8a") required += listOf("libsherpa-onnx-c-api.so", "libonnxruntime.so")
+        required.forEach { library ->
+            val payload = stage.resolve("jniLibs/$abi/$library")
+            if (!payload.isFile || payload.length() < 64) failures += "missing/truncated $abi/$library"
+            else payload.inputStream().use { input ->
+                val header = ByteArray(64)
+                val expectedClass = if (abi in listOf("arm64-v8a", "x86_64")) 2 else 1
+                val expectedMachine = when (abi) {
+                    "arm64-v8a" -> 183
+                    "armeabi-v7a" -> 40
+                    "x86" -> 3
+                    else -> 62
+                }
+                val read = input.read(header)
+                val machine = (header[18].toInt() and 0xff) or ((header[19].toInt() and 0xff) shl 8)
+                if (read != 64 || !header.copyOfRange(0, 4).contentEquals(byteArrayOf(0x7f, 0x45, 0x4c, 0x46)) ||
+                    header[4].toInt() != expectedClass || header[5].toInt() != 1 || machine != expectedMachine) {
+                    failures += "invalid ELF/ABI: $abi/$library"
+                }
+            }
+        }
+        val host = stage.resolve("jniLibs/$abi/libopenless_lib.so")
+        if (host.isFile) {
+            try {
+                val metadata = host.inputStream().buffered(64 * 1024).use { readNativeHostMetadata(it) }
+                if (localDebug) {
+                    check(metadata.phase == "repository-bootstrap") {
+                        "Native preview requires repository-bootstrap host phase, got '${metadata.phase}'"
+                    }
+                    check(!metadata.readyForDistribution) {
+                        "Native preview requires readyForDistribution=false"
+                    }
+                } else {
+                    check(metadata.readyForDistribution) {
+                        "Native host phase '${metadata.phase}' is not readyForDistribution; partial backend APK distribution is forbidden"
+                    }
+                }
+            } catch (error: IllegalStateException) {
+                failures += "$abi/libopenless_lib.so: ${error.message}"
+            }
+        }
+    }
+    listOf("rime", "rime-prebuilt").forEach { name ->
+        val directory = stage.resolve("generatedAssets/$name")
+        if (!directory.isDirectory || directory.walkTopDown().none { it.isFile && it.length() > 0 }) {
+            failures += "missing generatedAssets/$name payload"
+        }
+    }
+    listOf("manifest.json", "openless_pinyin_learning.schema.yaml", "openless_pinyin_private.schema.yaml",
+        "pinyin_simp.schema.yaml", "openless-data-version.txt", "librime-LICENSE").forEach { name ->
+        val asset = stage.resolve("generatedAssets/rime/$name")
+        if (!asset.isFile || asset.length() == 0L) failures += "missing Rime resource: $name"
+    }
+    val forbidden = listOf(stage.resolve("generatedAssets"), rootProject.file("assets")).flatMap { directory ->
+        if (!directory.isDirectory) emptyList() else directory.walkTopDown().filter { entry ->
+            entry.isFile && (entry.extension.lowercase() in setOf("html", "js", "mjs") ||
+                entry.relativeTo(directory).invariantSeparatorsPath.startsWith("web/"))
+        }.map { it.path }.toList()
+    }
+    if (forbidden.isNotEmpty()) failures += "Web payload forbidden in native APK: ${forbidden.joinToString()}"
+    check(failures.isEmpty()) { failures.joinToString("\n") }
+}
 
 val verifyNativePayload by tasks.registering {
     group = "verification"
     description = "Reject incomplete or WebView-bearing native stage before APK/AAB packaging"
     inputs.property("abis", nativeAbis)
     inputs.property("nativeStage", nativeStagePath.orElse(""))
+    doLast { verifyNativePayloadContents(localDebug = false) }
+}
+
+val verifyPreviewPayload by tasks.registering {
+    group = "verification"
+    description = "Explicit CI frontend preview APK; production readiness remains false"
+    inputs.property("previewAcknowledgement", previewAcknowledgement)
+    inputs.property("abis", nativeAbis)
+    inputs.property("nativeStage", nativeStagePath.orElse(""))
     doLast {
-        check(nativeStagePath.isPresent) { "Packaging requires -PopenlessNativeStage=/absolute/stage; no stub backend APK is allowed" }
-        val stage = nativeStage.get().canonicalFile
-        check(stage.isDirectory) { "Native stage does not exist: $stage" }
-        val failures = mutableListOf<String>()
-        nativeAbis.get().forEach { abi ->
-            val required = mutableListOf("libopenless_lib.so", "libopenless_rime.so", "libc++_shared.so")
-            if (abi == "arm64-v8a") required += listOf("libsherpa-onnx-c-api.so", "libonnxruntime.so")
-            required.forEach { library ->
-                val payload = stage.resolve("jniLibs/$abi/$library")
-                if (!payload.isFile || payload.length() < 64) failures += "missing/truncated $abi/$library"
-                else payload.inputStream().use { input ->
-                    val header = ByteArray(64)
-                    val expectedClass = if (abi in listOf("arm64-v8a", "x86_64")) 2 else 1
-                    val expectedMachine = when (abi) {
-                        "arm64-v8a" -> 183
-                        "armeabi-v7a" -> 40
-                        "x86" -> 3
-                        else -> 62
-                    }
-                    val read = input.read(header)
-                    val machine = (header[18].toInt() and 0xff) or ((header[19].toInt() and 0xff) shl 8)
-                    if (read != 64 || !header.copyOfRange(0, 4).contentEquals(byteArrayOf(0x7f, 0x45, 0x4c, 0x46)) ||
-                        header[4].toInt() != expectedClass || header[5].toInt() != 1 || machine != expectedMachine) {
-                        failures += "invalid ELF/ABI: $abi/$library"
-                    }
-                }
-            }
-            val host = stage.resolve("jniLibs/$abi/libopenless_lib.so")
-            if (host.isFile) {
-                try {
-                    host.inputStream().buffered(64 * 1024).use { requireDistributionReadyHost(it) }
-                } catch (error: IllegalStateException) {
-                    failures += "$abi/libopenless_lib.so: ${error.message}"
-                }
-            }
+        val ci = listOf("CI", "GITHUB_ACTIONS").any { name ->
+            providers.environmentVariable(name).orNull?.lowercase()?.let { it !in listOf("", "false", "0") } == true
         }
-        listOf("rime", "rime-prebuilt").forEach { name ->
-            val directory = stage.resolve("generatedAssets/$name")
-            if (!directory.isDirectory || directory.walkTopDown().none { it.isFile && it.length() > 0 }) {
-                failures += "missing generatedAssets/$name payload"
-            }
+        val releaseSigning = signingNames.all { providers.environmentVariable(it).orNull?.isNotBlank() == true }
+        requirePreviewAcceptancePolicy(previewAcknowledgement.get(), nativeAbis.get(), ci, releaseSigning)
+        check(android.buildTypes.getByName("debug").signingConfig?.name == "openlessRelease") {
+            "Native frontend preview must be signed with the fork release signing config"
         }
-        listOf("manifest.json", "openless_pinyin_learning.schema.yaml", "openless_pinyin_private.schema.yaml",
-            "pinyin_simp.schema.yaml", "openless-data-version.txt", "librime-LICENSE").forEach { name ->
-            val asset = stage.resolve("generatedAssets/rime/$name")
-            if (!asset.isFile || asset.length() == 0L) failures += "missing Rime resource: $name"
-        }
-        val forbidden = listOf(stage.resolve("generatedAssets"), rootProject.file("assets")).flatMap { directory ->
-            if (!directory.isDirectory) emptyList() else directory.walkTopDown().filter { entry ->
-                entry.isFile && (entry.extension.lowercase() in setOf("html", "js", "mjs") ||
-                    entry.relativeTo(directory).invariantSeparatorsPath.startsWith("web/"))
-            }.map { it.path }.toList()
-        }
-        if (forbidden.isNotEmpty()) failures += "Web payload forbidden in native APK: ${forbidden.joinToString()}"
-        check(failures.isEmpty()) { failures.joinToString("\n") }
+        verifyNativePayloadContents(localDebug = true)
+        logger.warn("NATIVE FRONTEND PREVIEW ONLY: incomplete backend; readyForDistribution remains false. Not a production package.")
     }
 }
 
@@ -344,7 +392,8 @@ tasks.configureEach {
     // Do not match packageDebugResources/bundleDebugClassesToCompileJar: those
     // are compile/test prerequisites, not installable application packaging.
     if (name.matches(Regex("(assemble|bundle|package)(Debug|Release)(Bundle)?"))) {
-        dependsOn(verifyNativePayload)
+        if (previewAcceptance && name in listOf("assembleDebug", "packageDebug")) dependsOn(verifyPreviewPayload)
+        else dependsOn(verifyNativePayload)
     }
 }
 
@@ -367,5 +416,6 @@ if (suppliedSigning.all { !it.isNullOrBlank() }) {
             }
         }
         buildTypes.getByName("release").signingConfig = signingConfigs.getByName("openlessRelease")
+        if (previewAcceptance) buildTypes.getByName("debug").signingConfig = signingConfigs.getByName("openlessRelease")
     }
 }
