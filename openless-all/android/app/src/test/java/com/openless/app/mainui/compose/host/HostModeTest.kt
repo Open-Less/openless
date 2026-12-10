@@ -19,6 +19,17 @@ class HostModeTest {
         assertEquals(true, ComposeHostState().nativeControlsUnavailableNotice.contains("Return to Views"))
     }
 
+    @Test fun successfulStartClearsStaleHostError() {
+        val recovered = ComposeHostState(
+            bridge = com.openless.app.mainui.compose.bridge.Issue14UiState(
+                connection = com.openless.app.mainui.compose.bridge.ConnectionState.READY,
+            ),
+            hostError = "stale start failure",
+        ).afterSuccessfulStart()
+        assertEquals(null, recovered.hostError)
+        assertEquals(com.openless.app.mainui.compose.bridge.ConnectionState.READY, recovered.bridge.connection)
+    }
+
     @Test fun releaseGateRejectsComposeCandidate() {
         val intent = Intent().putExtra(HostModeResolver.EXTRA_COMPOSE_CANDIDATE, true)
         assertEquals(HostMode.VIEWS, HostModeResolver.resolve(intent, debuggable = false))

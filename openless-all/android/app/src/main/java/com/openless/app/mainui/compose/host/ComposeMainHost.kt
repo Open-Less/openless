@@ -54,6 +54,7 @@ class ComposeMainHost(
         try {
             adapter.onStart()
             adapter.dispatch(Issue14UiIntent.Restore(restorationLedger.forStart()))
+            stateHolder.value = stateHolder.value.afterSuccessfulStart()
         } catch (error: Throwable) {
             runCatching { adapter.onStop() }
             started = false
@@ -162,6 +163,8 @@ class ComposeMainHost(
         }
     }
 }
+
+internal fun ComposeHostState.afterSuccessfulStart(): ComposeHostState = copy(hostError = null)
 
 /** Latest presentation snapshot across Activity stop/start; not a backend or UI state owner. */
 internal class ComposeHostRestorationLedger(initial: Issue14Restoration) {
