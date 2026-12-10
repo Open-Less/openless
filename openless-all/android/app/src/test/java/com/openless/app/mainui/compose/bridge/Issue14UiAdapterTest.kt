@@ -9,6 +9,8 @@ import java.util.concurrent.Executor
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.robolectric.RuntimeEnvironment
@@ -78,12 +80,12 @@ class Issue14UiAdapterTest {
     }
 
     private class TestEvents : Issue14EventSource {
-        private var listener: com.openless.app.mainui.core.NativeCoreEvents.Listener? = null
-        override fun observe(listener: com.openless.app.mainui.core.NativeCoreEvents.Listener): Issue14EventSubscription {
+        private var listener: Issue14EventListener? = null
+        override fun observe(listener: Issue14EventListener): Issue14EventSubscription {
             this.listener = listener
             return Issue14EventSubscription { this.listener = null }
         }
-        fun emit(kind: String, payload: String = "{}") { listener?.onCoreEvent(kind, payload) }
+        fun emit(event: Issue14CoreEvent) { listener?.onEvent(event) }
     }
 
     private fun noEvents() = Issue14EventSource { Issue14EventSubscription { } }
@@ -93,7 +95,7 @@ class Issue14UiAdapterTest {
         val gateway = FixtureGateway(worker, ui)
         val adapter = Issue14LifecycleAdapter(app(), GatewayIssue14NativePort(gateway), events)
         adapter.onStart()
-        events.emit("backend:event")
+        events.emit(Issue14CoreEvent.BackendChanged)
         worker.drain()
         assertEquals(listOf("initialize"), gateway.commands)
     }
@@ -115,9 +117,28 @@ class Issue14UiAdapterTest {
         val adapter = Issue14LifecycleAdapter(app(), GatewayIssue14NativePort(gateway), events)
         adapter.onStart(); settle(worker, ui)
         val before = gateway.commands.toList()
-        events.emit("backend:bootstrap", "{\"dataReady\":false}")
+        events.emit(Issue14CoreEvent.Bootstrap(false, null, null))
         worker.drain()
         assertEquals(before, gateway.commands)
+    }
+
+    @Test fun malformedAndUnknownNativeEventsAreDroppedBeforeTheAdapterBoundary() {
+        assertNull(decodeIssue14CoreEvent("backend:bootstrap", "{}"))
+        assertNull(decodeIssue14CoreEvent("backend:event", "not-json"))
+        assertNull(decodeIssue14CoreEvent("backend:unknown", "{}"))
+        assertEquals(Issue14CoreEvent.BackendChanged, decodeIssue14CoreEvent("backend:event", "{}"))
+    }
+
+    @Test fun typedReadyBootstrapRefreshesReadyAdapter() {
+        val worker = Steps(); val ui = Steps(); val events = TestEvents()
+        val gateway = FixtureGateway(worker, ui)
+        val adapter = Issue14LifecycleAdapter(app(), GatewayIssue14NativePort(gateway), events)
+        adapter.onStart(); settle(worker, ui)
+        val before = gateway.commands.size
+        events.emit(Issue14CoreEvent.Bootstrap(true, false, null))
+        worker.drain()
+        assertEquals(before + 1, gateway.commands.size)
+        assertEquals("list_vocab", gateway.commands.last())
     }
 
     @Test fun completedRequestsAreRemovedFromAdapterCallSet() {
@@ -154,6 +175,25 @@ class Issue14UiAdapterTest {
         adapter.onStop()
         assertTrue(adapter.state.uncertainMutation)
         assertEquals(Issue14UiError.MutationUncertain, adapter.state.error)
+    }
+
+    @Test fun successfulRefreshAfterStopReconcilesUncertainMutation() {
+        val worker = Steps(); val ui = Steps()
+        val gateway = FixtureGateway(worker, ui)
+        val adapter = Issue14LifecycleAdapter(
+            app(), GatewayIssue14NativePort(gateway), noEvents())
+        adapter.onStart(); settle(worker, ui)
+        adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", false))
+        worker.next()
+        adapter.onStop()
+        assertTrue(adapter.state.uncertainMutation)
+
+        adapter.onStart(); settle(worker, ui)
+        assertFalse(adapter.state.uncertainMutation)
+        adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", false))
+        settle(worker, ui)
+        assertEquals(MutationState.IDLE, adapter.state.mutation)
+        assertTrue(gateway.commands.count { it == "set_vocab_enabled" } >= 1)
     }
 
     @Test fun olderVocabularyReplyCannotOverwriteNewerReplyInSameLifecycle() {

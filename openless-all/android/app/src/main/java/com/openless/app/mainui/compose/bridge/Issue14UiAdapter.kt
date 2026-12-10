@@ -2,9 +2,7 @@ package com.openless.app.mainui.compose.bridge
 
 import android.content.Context
 import com.openless.app.mainui.core.NativeCommandQueue
-import com.openless.app.mainui.core.NativeCoreEvents
 import java.util.concurrent.atomic.AtomicReference
-import org.json.JSONObject
 
 /** Single owner of the Issue #14 state and effect streams. */
 class Issue14UiAdapter(
@@ -12,7 +10,7 @@ class Issue14UiAdapter(
     private val eventSource: Issue14EventSource = NativeIssue14EventSource,
     private val stateSink: Issue14StateSink = Issue14StateSink { },
     private val effectSink: Issue14EffectSink = Issue14EffectSink { },
-) : NativeCoreEvents.Listener, AutoCloseable {
+) : Issue14EventListener, AutoCloseable {
     var state: Issue14UiState = Issue14UiState()
         private set
 
@@ -118,14 +116,11 @@ class Issue14UiAdapter(
         publish(state.copy(lifecycle = LifecycleState.DISPOSED, connection = ConnectionState.IDLE))
     }
 
-    override fun onCoreEvent(kind: String, payloadJson: String) {
+    override fun onEvent(event: Issue14CoreEvent) {
         if (!active || disposed) return
-        // NativeCoreEvents has already bounded and filtered payloadJson. The raw
-        // wire value never crosses the presentation boundary.
-        val readiness = if (kind == "backend:bootstrap") {
-            runCatching { JSONObject(payloadJson).getBoolean("dataReady") }.getOrDefault(false)
-        } else {
-            kind == "backend:event" || kind == "backend:resync"
+        val readiness = when (event) {
+            is Issue14CoreEvent.Bootstrap -> event.dataReady
+            Issue14CoreEvent.BackendChanged, Issue14CoreEvent.Resync -> true
         }
         if (readiness && state.connection == ConnectionState.READY && state.mutation == MutationState.IDLE) {
             loadVocabulary(generation)
@@ -173,6 +168,7 @@ class Issue14UiAdapter(
                     vocabulary = page.items,
                     vocabularyTotal = page.total,
                     vocabularyLoading = false,
+                    uncertainMutation = false,
                     error = null,
                 )) },
                 onFailure = { publish(state.copy(
