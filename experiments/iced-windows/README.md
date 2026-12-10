@@ -1,43 +1,20 @@
 # OpenLess · Iced Windows Probe
 
-这是独立的 Windows 框架可行性 demo，位于 `experiment/iced-windows-probe` 分支。使用 Iced 0.14、tiny-skia 软件渲染和 Win32，不链接 Tauri、WebView 或生产 Core，不读取生产配置或账号。ASR、LLM、问答、历史初始内容均使用 mock。
+独立的 Windows 原生 UI 框架可行性实验 Demo（Iced 0.14 + tiny-skia 软件渲染 + Win32），不链接 Tauri、WebView 或生产 `openless-core`，不读取生产配置/账号，ASR/LLM/问答/历史均使用 mock。现阶段不发布正式版、不替换原应用。
 
-## 在 Windows 上使用
+## 运行、安装与验证
 
-1. 在 Windows 上构建独立运行目录后（如通过本地构建包解压），无需安装 Node、Rust 或 WebView2 即可便携运行。
-2. 双击 `install.cmd`，按当前用户安装到 `%LOCALAPPDATA%\Programs\OpenLess-Iced-Probe`，之后从桌面或开始菜单启动。无需管理员权限。也可直接双击解压目录里的 `openless-iced-probe.exe` 便携运行。如需将报告保存在应用目录，在 PowerShell 运行 `./run.ps1`；直接启动 exe 的报告在 `%TEMP%/openless-iced-probe-<进程号>.jsonl`。
-3. 在主窗口修改模拟识别结果；默认包含中文和 emoji。将焦点放到记事本等外部输入框，按下并松开 **Ctrl+Alt+F8**。经过约 4.2 秒的模拟录音、转写与润色，结果通过真实 `SendInput` 写入输入框。
-4. 按 **Ctrl+Alt+F9** 取消。选中外部输入框中的文本，按 **Ctrl+Alt+F11**，使用固定 mock 改写结果替换真实选区。
-5. **Ctrl+Alt+F10** 打开可输入的独立问答窗口；输入问题后回车，显示 mock 回答。问答窗口会主动获取焦点；语音浮窗应一直保留原输入框焦点，包括点击浮窗空白区域或取消按钮时。
-6. 主窗口支持中文/英文切换、100%—150% UI 缩放、可调整窗口尺寸、滚动历史与复制结果。继续按 F8 会取消当前任务，待任务完成后可再次输入。
+- **本地参考命令**（仅在 Windows 云端/目标机运行）：`cargo test --release --locked`、`cargo build --release --locked`、`scripts/smoke.ps1`。
+- **便携运行 / 安装卸载**：解压后可直接运行 `openless-iced-probe.exe`（日志输出 `%TEMP%/openless-iced-probe-<pid>.jsonl`，用 `./run.ps1` 则写回应用目录）；或运行 `install.cmd`（兼容 PowerShell 5.1，校验 exe SHA256 后安装至 `%LOCALAPPDATA%\Programs\OpenLess-Iced-Probe`），通过 `uninstall.cmd` 或 Windows「设置 → 应用」卸载（保留 `reports` 目录）。
+- **快捷键**（请先退出生产 OpenLess 避免冲突）：`Ctrl+Alt+F8` 模拟录音并经真实 `SendInput` 落字；`Ctrl+Alt+F9` 取消；`Ctrl+Alt+F11` 替换真实选区；`Ctrl+Alt+F10` 打开独立问答窗口（聚焦输入；语音浮窗全程保活原输入框焦点）。
 
-快捷键均需同时按 Ctrl+Alt。请先退出生产 OpenLess，避免快捷键冲突。主窗口出现 `Hotkey` 错误表示注册失败，不能当作通过。
+## 核心 Win32 机制与边界矩阵
 
-## 安装与卸载脚本
+- **非激活浮窗**：隐藏创建 + `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`、`SWP_NOACTIVATE`、`WM_MOUSEACTIVATE → MA_NOACTIVATE` + 窗口子类防止 winit 覆写样式；按 `MonitorFromWindow`/`GetMonitorInfo` 工作区定位避开任务栏。
+- **写回安全**：完成前切应用、切同窗口原生控件（`GetGUIThreadInfo` 焦点 HWND）或按住修饰键时阻止写回，结果保留在内存历史可手动复制；`SendInput` 非原子事务，同 HWND 下的浏览器多 DOM 控件需靠后续 UIA 集成区分。
 
-解压后双击 `install.cmd` 安装；双击 `uninstall.cmd`、开始菜单的 `Uninstall OpenLess Iced Probe`，或 Windows 设置 → 应用 → `OpenLess Iced Probe` 卸载。脚本兼容系统自带的 Windows PowerShell 5.1，`.cmd` 仅为本次进程设置执行策略，不修改机器的长期策略。
-
-也可在解压目录的 PowerShell 中执行：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1
-```
-
-安装脚本校验包内 exe 的 SHA256，复制独立 Demo 文件，创建当前用户的快捷方式与卸载条目。卸载只停止该安装路径下的 Demo 进程，删除有归属标记的 Demo 文件和对应快捷方式/注册项；额外放入的文件及 `reports` 目录保留。便携运行无须安装，退出后直接删除解压文件夹即可。重装前先关闭已安装的 Demo。
-
-结果完成前切换应用或切换到同一窗口内另一个原生输入控件时，写回被阻止，结果仍保存在本次运行的内存历史里，可复制恢复。程序不自动抢回焦点，也不改动剪贴板来完成输入；复制历史是显式的剪贴板操作。按住 Ctrl/Alt/Shift/Win 到完成时也会阻止写回。
-
-## 如何判断迁移是否可行
-
-先看 [TEST-MATRIX.md](TEST-MATRIX.md) 的真实实现、mock 和未覆盖边界，再在 Windows 实机逐项验收。浏览器 DOM 输入框、管理员窗口、中文输入法、跨屏 DPI 与特定编辑器需要实测。
-
-浮窗使用 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`、`SWP_NOACTIVATE`、`WM_MOUSEACTIVATE → MA_NOACTIVATE`，并通过窗口子类保护被 winit 重写的扩展样式。窗口以隐藏状态创建，完成配置后才显示。显示位置使用目标窗口所在显示器的工作区，避开任务栏。独立问答通过统一 `Popups` API 创建、聚焦、关闭与释放。
-
-`SendInput` 返回成功表示系统接受输入事件，不等于任意软件已经消费文本。因此报告使用 `input_sent`；自动烟测会额外读取外部文本框的最终内容，核对中文、emoji 和选区替换。
-
-## 构建约束与范围说明
-
-内存样本没有同条件的 Tauri 基线，不能据此声称降低了多少内存；tiny-skia 与未来 wgpu 的性能也需要分别测量。现阶段不发布正式版本、不替换原应用、不修改生产工作区。
-
-本地参考构建命令：`cargo test --release --locked`、`cargo build --release --locked`，随后执行 `scripts/smoke.ps1`。
+| 维度 | 当前 Demo 实现 | 验证状态与未覆盖边界 |
+| :--- | :--- | :--- |
+| 快捷键 / 浮窗不抢焦点 / 取消与过期校验 / 独立问答窗口 | 真实 Win32 `RegisterHotKey`、非激活工具窗复用、generation 校验与 `Popups` API | 云端烟测覆盖单屏/WinForms；需实机核对多屏混合 DPI、负坐标、400px 窄窗与 100–200% 缩放 |
+| 文本与选区落字 / 中文排版 | 真实 Unicode `SendInput` + Iced `advanced-shaping`（Microsoft YaHei UI） | 云端验证中文/emoji 消费；微软拼音候选窗、VS Code、浏览器 DOM、Word 与 UIPI 管理员目标需实机 |
+| 生产能力与桌面shell | 业务阶段/问答/历史均 mock；无连续并发队列、按住说话低级钩子、托盘/开机自启、透明胶囊、真实音频/ASR/LLM/云同步、签名与 ARM64 | 本 Demo 仅验证 Win32 窗口与输入基座，不替代生产链路验收，内存样本亦不与 Tauri 直接类比 |
