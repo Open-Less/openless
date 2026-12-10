@@ -55,14 +55,7 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
                     )?;
 
                     crate::net::set_use_system_proxy(work_target.use_system_proxy);
-                    coord
-                        .inner
-                        .host
-                        .cache_capsule_display_mode(work_target.capsule_display_mode);
-                    coord
-                        .inner
-                        .host
-                        .cache_capsule_style(work_target.capsule_style);
+                    cache_restored_capsule_preferences(&coord.inner.host, &work_target);
                     Ok::<_, BackendError>(())
                 })
                 .await
@@ -272,6 +265,15 @@ fn reconcile_hotkeys_on_main(
     Ok(())
 }
 
+fn cache_restored_capsule_preferences(
+    host: &crate::tauri_coordinator_host::TauriCoordinatorHost,
+    target: &crate::types::UserPreferences,
+) {
+    host.cache_capsule_display_mode(target.capsule_display_mode);
+    host.cache_capsule_style(target.capsule_style);
+    host.cache_capsule_sensitivity(target.capsule_sensitivity);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,5 +338,21 @@ mod tests {
         assert!(reconcile_remote_input(&unsupported, true, 8443)
             .await
             .is_err());
+    }
+
+    #[test]
+    fn restore_host_caches_restored_capsule_style_and_sensitivity() {
+        let host = crate::tauri_coordinator_host::TauriCoordinatorHost::new(
+            Arc::default(),
+            Arc::default(),
+        );
+        let prefs = crate::types::UserPreferences {
+            capsule_style: crate::types::CapsuleStyle::Classic,
+            capsule_sensitivity: 1.9,
+            ..crate::types::UserPreferences::default()
+        };
+        cache_restored_capsule_preferences(&host, &prefs);
+        assert_eq!(host.cached_capsule_style(), crate::types::CapsuleStyle::Classic);
+        assert_eq!(host.cached_capsule_sensitivity(), 1.9);
     }
 }

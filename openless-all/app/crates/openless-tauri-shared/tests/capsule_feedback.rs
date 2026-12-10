@@ -178,3 +178,27 @@ fn both_capsule_styles_use_done_message_and_the_existing_two_second_hide() {
     assert_eq!(core_capsule_hide_delay(CapsuleState::Error), Some(2000));
     assert_eq!(core_capsule_hide_delay(CapsuleState::Cancelled), Some(0));
 }
+
+#[test]
+fn entering_capsule_preferences_sync_both_style_and_clamped_sensitivity() {
+    let mut payload = voice_activation_payload(true, CapsuleStyle::Classic);
+    let mut preferences = openless_core::UserPreferences {
+        capsule_style: CapsuleStyle::Typeless,
+        capsule_sensitivity: 1.85,
+        ..openless_core::UserPreferences::default()
+    };
+
+    apply_entering_capsule_preferences(&mut payload, &preferences);
+    assert_eq!(payload.capsule_style, CapsuleStyle::Typeless);
+    assert_eq!(payload.capsule_sensitivity, 1.85);
+
+    preferences.capsule_style = CapsuleStyle::Siri;
+    preferences.capsule_sensitivity = f32::NAN;
+    apply_entering_capsule_preferences(&mut payload, &preferences);
+    assert_eq!(payload.capsule_style, CapsuleStyle::Siri);
+    assert_eq!(payload.capsule_sensitivity, 1.0);
+
+    preferences.capsule_sensitivity = 9.0;
+    apply_entering_capsule_preferences(&mut payload, &preferences);
+    assert_eq!(payload.capsule_sensitivity, 2.5);
+}

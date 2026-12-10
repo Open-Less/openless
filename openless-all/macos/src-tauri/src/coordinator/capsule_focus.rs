@@ -293,7 +293,10 @@ fn present_capsule_payload(
         }
         let preferences = inner_for_window.backend.get_preferences();
         if entering {
-            window_payload.capsule_style = preferences.capsule_style;
+            openless_tauri_shared::capsule::capsule_feedback::apply_entering_capsule_preferences(
+                &mut window_payload,
+                &preferences,
+            );
         } else {
             inner_for_window
                 .host

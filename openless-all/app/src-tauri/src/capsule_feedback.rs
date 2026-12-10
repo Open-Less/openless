@@ -1,10 +1,24 @@
 //! Noninteractive feedback on the existing shared capsule surface.
 use openless_core::{
+    shared_types::{default_capsule_sensitivity, UserPreferences},
     CapsulePayload, CapsuleState, CapsuleStyle, DictationInsertStatus, DictationPhase,
     DictationResult, DictationStateSnapshot, VoiceActivationPhase, VoiceActivationStateSnapshot,
 };
 
 pub(crate) const CAPSULE_AUTO_HIDE_DELAY_MS: u64 = 2000;
+
+/// Sync entering WebView capsule frames with latest style and sensitivity preferences.
+pub(crate) fn apply_entering_capsule_preferences(
+    payload: &mut CapsulePayload,
+    preferences: &UserPreferences,
+) {
+    payload.capsule_style = preferences.capsule_style;
+    payload.capsule_sensitivity = if preferences.capsule_sensitivity.is_finite() {
+        preferences.capsule_sensitivity.clamp(0.5, 2.5)
+    } else {
+        default_capsule_sensitivity()
+    };
+}
 
 pub(crate) fn core_capsule_hide_delay(state: CapsuleState) -> Option<u64> {
     match state {
@@ -329,5 +343,29 @@ mod tests {
         assert_eq!(core_capsule_hide_delay(CapsuleState::Recording), None);
         assert_eq!(core_capsule_hide_delay(CapsuleState::Error), Some(2000));
         assert_eq!(core_capsule_hide_delay(CapsuleState::Cancelled), Some(0));
+    }
+
+    #[test]
+    fn entering_capsule_preferences_sync_both_style_and_clamped_sensitivity() {
+        let mut payload = voice_activation_payload(true, CapsuleStyle::Classic);
+        let mut preferences = UserPreferences {
+            capsule_style: CapsuleStyle::Typeless,
+            capsule_sensitivity: 1.85,
+            ..UserPreferences::default()
+        };
+
+        apply_entering_capsule_preferences(&mut payload, &preferences);
+        assert_eq!(payload.capsule_style, CapsuleStyle::Typeless);
+        assert_eq!(payload.capsule_sensitivity, 1.85);
+
+        preferences.capsule_style = CapsuleStyle::Siri;
+        preferences.capsule_sensitivity = f32::NAN;
+        apply_entering_capsule_preferences(&mut payload, &preferences);
+        assert_eq!(payload.capsule_style, CapsuleStyle::Siri);
+        assert_eq!(payload.capsule_sensitivity, 1.0);
+
+        preferences.capsule_sensitivity = 9.0;
+        apply_entering_capsule_preferences(&mut payload, &preferences);
+        assert_eq!(payload.capsule_sensitivity, 2.5);
     }
 }

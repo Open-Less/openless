@@ -1,10 +1,24 @@
 //! Noninteractive feedback on the existing shared capsule surface.
 use openless_core::{
+    shared_types::{default_capsule_sensitivity, UserPreferences},
     CapsulePayload, CapsuleState, CapsuleStyle, DictationInsertStatus, DictationPhase,
     DictationResult, DictationStateSnapshot, VoiceActivationPhase, VoiceActivationStateSnapshot,
 };
 
 pub const CAPSULE_AUTO_HIDE_DELAY_MS: u64 = 2000;
+
+/// Sync entering WebView capsule frames with latest style and sensitivity preferences.
+pub fn apply_entering_capsule_preferences(
+    payload: &mut CapsulePayload,
+    preferences: &UserPreferences,
+) {
+    payload.capsule_style = preferences.capsule_style;
+    payload.capsule_sensitivity = if preferences.capsule_sensitivity.is_finite() {
+        preferences.capsule_sensitivity.clamp(0.5, 2.5)
+    } else {
+        default_capsule_sensitivity()
+    };
+}
 
 pub fn core_capsule_hide_delay(state: CapsuleState) -> Option<u64> {
     match state {

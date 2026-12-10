@@ -3115,6 +3115,20 @@ mod tests {
     }
 
     #[test]
+    fn capsule_sensitivity_cache_clamps_and_roundtrips() {
+        let state = CapsuleWindowState::default();
+        assert_eq!(state.cached_sensitivity(), 1.0);
+        state.cache_sensitivity(1.85);
+        assert_eq!(state.cached_sensitivity(), 1.85);
+        state.cache_sensitivity(0.1);
+        assert_eq!(state.cached_sensitivity(), 0.5);
+        state.cache_sensitivity(9.0);
+        assert_eq!(state.cached_sensitivity(), 2.5);
+        state.cache_sensitivity(f32::NAN);
+        assert_eq!(state.cached_sensitivity(), 1.0);
+    }
+
+    #[test]
     fn capsule_layout_cache_notices_work_area_and_style_changes() {
         let initial = CapsuleLayoutState {
             clip_spec: CapsuleClipSpec::default(),
