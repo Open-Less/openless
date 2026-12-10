@@ -42,7 +42,7 @@ jobs:
         run: swift test --package-path openless-all/ios/Packages/OpenLessShared
       - name: Test mobile Core and iOS Host
         timeout-minutes: 12
-        run: cargo test --manifest-path openless-all/ios/CoreHost/Cargo.toml --workspace --lib --locked
+        run: cargo test --manifest-path openless-all/ios/CoreHost/Cargo.toml --workspace --lib --locked -- --test-threads 2
       - name: Clippy mobile Core
         timeout-minutes: 5
         run: cargo clippy --manifest-path openless-all/ios/CoreHost/Cargo.toml -p openless-core --all-targets --locked -- -D warnings -A clippy::collapsible_if
@@ -64,31 +64,26 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Prepare isolated mobile Core
-        run: python3 openless-all/ios/scripts/prepare-core.py
-      - name: Resolve Xcode cache identity
-        id: xcode
-        run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/cache-ios-native
-        with:
-          xcode-version: ${{ steps.xcode.outputs.version }}
-      - uses: ./.github/actions/setup-rust
-        with:
-          targets: aarch64-apple-ios
-          cache-key: ios-device-${{ steps.xcode.outputs.version }}
-          profile: release
-          workspaces: openless-all/ios/CoreHost -> ../.build/core-ios16
       - name: Build, validate and package unsigned IPA
+        working-directory: openless-all/ios
         env:
           IPA_OUT_DIR: ${{ runner.temp }}/openless-ios-ipa
         run: |
           set -euo pipefail
-          node scripts/cicd/cli.mjs ios --target device --mode release --signing unsigned --output-dir "$IPA_OUT_DIR"
+          command -v cmake >/dev/null || brew install cmake
+          bash scripts/bootstrap-rime.sh
+          bash scripts/build-rime.sh host
+          bash scripts/test-rime.sh
+          bash scripts/build-rime.sh device
+          xcodebuild -project OpenLess.xcodeproj -scheme OpenLess -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/openless-ios-build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
           SHORT_SHA="$(git rev-parse --short=8 HEAD)"
-          IPA_PATH="$IPA_OUT_DIR/OpenLess-iOS-Dev-${SHORT_SHA}-unsigned.ipa"
-          mv "$IPA_OUT_DIR"/OpenLess_*_ios_arm64-*-unsigned.ipa "$IPA_PATH"
-          rm "$IPA_OUT_DIR/SHA256SUMS"
-          shasum -a 256 "$IPA_PATH" > "$IPA_OUT_DIR/SHA256SUMS.txt"
+          IPA_NAME="OpenLess-iOS-Dev-${SHORT_SHA}-unsigned.ipa"
+          python3 scripts/package-ipa.py \
+            "$RUNNER_TEMP/openless-ios-build/Build/Products/Release-iphoneos/OpenLess.app" \
+            "$IPA_OUT_DIR/$IPA_NAME"
+          (cd "$IPA_OUT_DIR" && shasum -a 256 "$IPA_NAME" > SHA256SUMS.txt)
       - name: Verify shared sources untouched
         run: git diff --exit-code -- openless-all/app
       - name: Upload unsigned iOS Dev IPA

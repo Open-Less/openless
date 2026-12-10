@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+<g data-l="all">
+<g data-l="axis">
+<path d="M4 20L20 20" fill="none" stroke="#18191D" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/>
+</g>
+<g data-l="b0">
+<path d="M7 17L7 13" fill="none" stroke="#18191D" stroke-width="1.85" stroke-linecap="butt" stroke-linejoin="round" pathLength="1"/>
+</g>
+<g data-l="b1">
+<path d="M12 17L12 8" fill="none" stroke="#18191D" stroke-width="1.85" stroke-linecap="butt" stroke-linejoin="round" pathLength="1"/>
+</g>
+<g data-l="b2">
+<path d="M17 17L17 3" fill="none" stroke="#18191D" stroke-width="1.85" stroke-linecap="butt" stroke-linejoin="round" pathLength="1"/>
+</g>
+</g>
+</svg>

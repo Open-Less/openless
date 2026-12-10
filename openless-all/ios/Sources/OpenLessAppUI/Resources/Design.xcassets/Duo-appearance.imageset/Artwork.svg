@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none">
+<defs>
+<clipPath id="Duo-appearance-c1">
+<path d="M8 0L17 0L17 16L8 16Z"/>
+</clipPath>
+</defs>
+<g data-dl="all">
+<g data-dl="0">
+<path d="M1 8A7 7 0 1 1 15 8A7 7 0 1 1 1 8Z" fill="#5856D6" fill-opacity="0.46"/>
+</g>
+<g clip-path="url(#Duo-appearance-c1)">
+<g data-dl="1">
+<path d="M1 8A7 7 0 1 1 15 8A7 7 0 1 1 1 8Z" fill="#5856D6"/>
+</g>
+</g>
+</g>
+</svg>

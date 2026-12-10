@@ -1,0 +1,1261 @@
+//! iOS Keychain-backed CredentialStore with in-memory test fallback.
+//!
+//! All provider secrets, channel directory metadata, Omni channel metadata,
+//! shared GitHub OAuth credentials, and E2EE local sync keys are stored inside
+//! iOS Keychain generic-password items (never written to plaintext files in the
+//! app data directory).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use futures_util::future::BoxFuture;
+use openless_core::cloud_sync_e2ee_documents::registry::{
+    credential_accounts, public_credential_account, public_credential_value_safe,
+};
+use openless_core::credentials::{
+    ChangeOrigin, ChannelKind, ChannelMutation, ChannelMutationResult, ChannelSummary,
+    CredentialDirectory, CredentialKey, CredentialMetadata, CredentialMetadataStore,
+    CredentialNamespace, CredentialStore, ExclusivePermit, ProviderSlot, SecretValue, SyncChannel,
+    SyncCredentialRecord, SyncCredentials, SyncNamespace, SyncSecretAccount, SyncWriteGate,
+};
+use openless_core::errors::{BackendError, BackendErrorCode};
+use openless_core::provider_rules::{self, CredentialConfiguration};
+use openless_core::shared_types::{CredentialsStatus, UserPreferences};
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
+
+pub const IOS_SENSEVOICE_CHANNEL_ID: &str = "ios-sensevoice";
+pub const IOS_SENSEVOICE_PROVIDER_TYPE: &str = "sherpa-onnx-local";
+pub const APPLE_SPEECH_CHANNEL_ID: &str = "apple-speech";
+pub const APPLE_SPEECH_PROVIDER_TYPE: &str = "apple-speech";
+
+#[cfg(all(any(target_os = "ios", target_os = "macos"), not(test)))]
+const CREDENTIALS_KEYCHAIN_SERVICE: &str = "app.openless.ios.corehost.credentials.v2";
+#[cfg(all(any(target_os = "ios", target_os = "macos"), not(test)))]
+const SHARED_ACCOUNT_KEYCHAIN_SERVICE: &str = "app.openless.ios.corehost.account.v2";
+#[cfg(all(any(target_os = "ios", target_os = "macos"), not(test)))]
+const SYNC_SECRET_KEYCHAIN_SERVICE: &str = "app.openless.ios.corehost.sync.v2";
+
+/// Persistence abstraction for Keychain items so tests stay completely isolated
+/// from the host macOS Keychain.
+pub trait VaultStorage: Send + Sync {
+    fn load(&self) -> Result<Option<Vec<u8>>, BackendError>;
+    fn save(&self, bytes: &[u8]) -> Result<(), BackendError>;
+    fn read_named(&self, account: &str) -> Result<Option<Vec<u8>>, BackendError>;
+    fn write_named(&self, account: &str, bytes: &[u8]) -> Result<(), BackendError>;
+    fn remove_named(&self, account: &str) -> Result<(), BackendError>;
+}
+
+#[cfg(all(any(target_os = "ios", target_os = "macos"), not(test)))]
+struct KeychainStorage {
+    service: &'static str,
+    account: String,
+    named_service: &'static str,
+}
+
+#[cfg(all(any(target_os = "ios", target_os = "macos"), not(test)))]
+impl KeychainStorage {
+    fn vault(developer_mode: bool) -> Self {
+        Self {
+            service: CREDENTIALS_KEYCHAIN_SERVICE,
+            account: if developer_mode {
+                "developer"
+            } else {
+                "standard"
+            }
+            .into(),
+            named_service: SYNC_SECRET_KEYCHAIN_SERVICE,
+        }
+    }
+
+    fn shared_account() -> Self {
+        Self {
+            service: SHARED_ACCOUNT_KEYCHAIN_SERVICE,
+            account: "shared".into(),
+            named_service: SHARED_ACCOUNT_KEYCHAIN_SERVICE,
+        }
+    }
+
+    fn load_item(service: &str, account: &str) -> Result<Option<Vec<u8>>, BackendError> {
+        match security_framework::passwords::get_generic_password(service, account) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(err) if err.code() == -25300 => Ok(None), // errSecItemNotFound
+            Err(err) => Err(BackendError::new(
+                BackendErrorCode::Platform,
+                format!("credential Keychain read failed ({})", err.code()),
+            )),
+        }
+    }
+
+    fn save_item(service: &str, account: &str, bytes: &[u8]) -> Result<(), BackendError> {
+        match security_framework::passwords::set_generic_password(service, account, bytes) {
+            Ok(()) => Ok(()),
+            // Only replace on errSecDuplicateItem (-25299); never wipe on lock errors.
+            Err(err) if err.code() == -25299 => {
+                let _ = security_framework::passwords::delete_generic_password(service, account);
+                security_framework::passwords::set_generic_password(service, account, bytes)
+                    .map_err(|retry| {
+                        BackendError::new(
+                            BackendErrorCode::Platform,
+                            format!("credential Keychain write failed ({})", retry.code()),
+                        )
+                    })
+            }
+            Err(err) => Err(BackendError::new(
+                BackendErrorCode::Platform,
+                format!("credential Keychain write failed ({})", err.code()),
+            )),
+        }
+    }
+
+    fn delete_item(service: &str, account: &str) -> Result<(), BackendError> {
+        match security_framework::passwords::delete_generic_password(service, account) {
+            Ok(()) => Ok(()),
+            Err(err) if err.code() == -25300 => Ok(()),
+            Err(err) => Err(BackendError::new(
+                BackendErrorCode::Platform,
+                format!("credential Keychain delete failed ({})", err.code()),
+            )),
+        }
+    }
+}
+
+#[cfg(all(any(target_os = "ios", target_os = "macos"), not(test)))]
+impl VaultStorage for KeychainStorage {
+    fn load(&self) -> Result<Option<Vec<u8>>, BackendError> {
+        Self::load_item(self.service, &self.account)
+    }
+
+    fn save(&self, bytes: &[u8]) -> Result<(), BackendError> {
+        Self::save_item(self.service, &self.account, bytes)
+    }
+
+    fn read_named(&self, account: &str) -> Result<Option<Vec<u8>>, BackendError> {
+        Self::load_item(self.named_service, account)
+    }
+
+    fn write_named(&self, account: &str, bytes: &[u8]) -> Result<(), BackendError> {
+        Self::save_item(self.named_service, account, bytes)
+    }
+
+    fn remove_named(&self, account: &str) -> Result<(), BackendError> {
+        Self::delete_item(self.named_service, account)
+    }
+}
+
+#[cfg(any(test, target_abi = "sim", not(any(target_os = "ios", target_os = "macos"))))]
+#[derive(Default)]
+pub struct MemoryVaultStorage {
+    primary: Mutex<Option<Vec<u8>>>,
+    named: Mutex<BTreeMap<String, Vec<u8>>>,
+}
+
+#[cfg(any(test, target_abi = "sim", not(any(target_os = "ios", target_os = "macos"))))]
+impl VaultStorage for MemoryVaultStorage {
+    fn load(&self) -> Result<Option<Vec<u8>>, BackendError> {
+        Ok(self.primary.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+
+    fn save(&self, bytes: &[u8]) -> Result<(), BackendError> {
+        *self.primary.lock().unwrap_or_else(|e| e.into_inner()) = Some(bytes.to_vec());
+        Ok(())
+    }
+
+    fn read_named(&self, account: &str) -> Result<Option<Vec<u8>>, BackendError> {
+        Ok(self
+            .named
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(account)
+            .cloned())
+    }
+
+    fn write_named(&self, account: &str, bytes: &[u8]) -> Result<(), BackendError> {
+        self.named
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(account.to_owned(), bytes.to_vec());
+        Ok(())
+    }
+
+    fn remove_named(&self, account: &str) -> Result<(), BackendError> {
+        self.named
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(account);
+        Ok(())
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OmniChannelRecord {
+    pub id: String,
+    #[serde(default)]
+    pub provider_type: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub order: u32,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct VaultDocument {
+    metadata: CredentialMetadata,
+    #[serde(default)]
+    omni_channels: Vec<OmniChannelRecord>,
+    values: Vec<(CredentialKey, String)>,
+}
+
+impl Drop for VaultDocument {
+    fn drop(&mut self) {
+        for (_, value) in &mut self.values {
+            value.zeroize();
+        }
+    }
+}
+
+struct VaultInner {
+    storage: Arc<dyn VaultStorage>,
+    shared_account: Option<Arc<dyn VaultStorage>>,
+    document: Mutex<VaultDocument>,
+}
+
+impl VaultInner {
+    fn open(
+        storage: Arc<dyn VaultStorage>,
+        shared_account: Option<Arc<dyn VaultStorage>>,
+    ) -> Result<Self, BackendError> {
+        let mut document = match storage.load()? {
+            Some(bytes) if !bytes.is_empty() => serde_json::from_slice::<VaultDocument>(&bytes)
+                .map_err(|_| {
+                    BackendError::new(
+                        BackendErrorCode::Persistence,
+                        "corrupted credential Keychain payload",
+                    )
+                })?,
+            _ => VaultDocument::default(),
+        };
+        if let Some(shared) = &shared_account {
+            if let Some(bytes) = shared.load()? {
+                if !bytes.is_empty() {
+                    if let Ok(entries) = serde_json::from_slice::<Vec<(CredentialKey, String)>>(&bytes)
+                    {
+                        for (key, value) in entries {
+                            upsert_value(&mut document.values, key, value);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            storage,
+            shared_account,
+            document: Mutex::new(document),
+        })
+    }
+
+    fn read_document<T>(&self, f: impl FnOnce(&VaultDocument) -> T) -> T {
+        let guard = self.document.lock().unwrap_or_else(|e| e.into_inner());
+        f(&guard)
+    }
+
+    fn update<T>(&self, f: impl FnOnce(&mut VaultDocument) -> Result<T, BackendError>) -> Result<T, BackendError> {
+        let mut guard = self.document.lock().unwrap_or_else(|e| e.into_inner());
+        let mut draft = guard.clone();
+        let output = f(&mut draft)?;
+        let serialized = serde_json::to_vec(&draft).map_err(|_| {
+            BackendError::new(
+                BackendErrorCode::Persistence,
+                "failed to encode credential vault",
+            )
+        })?;
+        self.storage.save(&serialized)?;
+        if let Some(shared) = &self.shared_account {
+            let marketplace: Vec<(CredentialKey, String)> = draft
+                .values
+                .iter()
+                .filter(|(key, _)| key.namespace == CredentialNamespace::Marketplace)
+                .cloned()
+                .collect();
+            let encoded = serde_json::to_vec(&marketplace).map_err(|_| {
+                BackendError::new(
+                    BackendErrorCode::Persistence,
+                    "failed to encode shared account credentials",
+                )
+            })?;
+            shared.save(&encoded)?;
+        }
+        *guard = draft;
+        Ok(output)
+    }
+}
+
+fn upsert_value(values: &mut Vec<(CredentialKey, String)>, key: CredentialKey, value: String) {
+    if let Some((_, existing)) = values.iter_mut().find(|(k, _)| k == &key) {
+        existing.zeroize();
+        *existing = value;
+    } else {
+        values.push((key, value));
+    }
+}
+
+fn build_credential_configuration(
+    doc: &VaultDocument,
+    namespace: CredentialNamespace,
+    channel_id: &str,
+) -> CredentialConfiguration {
+    let has = |account: &str| {
+        doc.values.iter().any(|(k, v)| {
+            k.namespace == namespace
+                && k.provider_id.as_deref() == Some(channel_id)
+                && k.account == account
+                && !v.trim().is_empty()
+        })
+    };
+    let get = |account: &str| {
+        doc.values
+            .iter()
+            .find(|(k, v)| {
+                k.namespace == namespace
+                    && k.provider_id.as_deref() == Some(channel_id)
+                    && k.account == account
+                    && !v.trim().is_empty()
+            })
+            .map(|(_, v)| v.clone())
+    };
+    CredentialConfiguration {
+        asr_api_key: has("asr.api_key"),
+        asr_endpoint: has("asr.endpoint"),
+        asr_model: has("asr.model"),
+        volcengine_service: get("volcengine.service"),
+        volcengine_auth_mode: get("volcengine.auth_mode"),
+        volcengine_app_key: has("volcengine.app_key"),
+        volcengine_access_key: has("volcengine.access_key"),
+        volcengine_api_key: has("volcengine.api_key"),
+        volcengine_resource_id: has("volcengine.resource_id"),
+        xfyun_app_id: has("xfyun.app_id"),
+        xfyun_api_key: has("xfyun.api_key"),
+        tencent_cloud_app_id: has("tencent_cloud.app_id"),
+        tencent_cloud_secret_id: has("tencent_cloud.secret_id"),
+        tencent_cloud_secret_key: has("tencent_cloud.secret_key"),
+        llm_api_key: has("ark.api_key"),
+        llm_endpoint: has("ark.endpoint"),
+        llm_api_key_required: false,
+        llm_model: has("ark.model_id"),
+        codex_oauth: false,
+        omni_api_key: has("omni.api_key"),
+        omni_endpoint: has("omni.endpoint"),
+        omni_model: has("omni.model"),
+    }
+}
+
+fn gate_mutation_error(
+    err: openless_core::cloud_sync_e2ee_documents::DocumentError,
+) -> BackendError {
+    if err == openless_core::cloud_sync_e2ee_documents::DocumentError::SourceChanged {
+        BackendError::new(BackendErrorCode::Busy, "sync restore is active")
+    } else {
+        BackendError::new(BackendErrorCode::InvalidState, err.to_string())
+    }
+}
+
+struct VaultMetadataStore(Arc<VaultInner>);
+
+impl CredentialMetadataStore for VaultMetadataStore {
+    fn load_metadata(&self) -> BoxFuture<'static, Result<CredentialMetadata, BackendError>> {
+        let vault = Arc::clone(&self.0);
+        Box::pin(async move { Ok(vault.read_document(|doc| doc.metadata.clone())) })
+    }
+
+    fn save_metadata(
+        &self,
+        metadata: CredentialMetadata,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let vault = Arc::clone(&self.0);
+        Box::pin(async move {
+            vault.update(|doc| {
+                doc.metadata = metadata;
+                Ok(())
+            })
+        })
+    }
+
+    fn channel_has_secrets(
+        &self,
+        kind: ChannelKind,
+        channel_id: String,
+    ) -> BoxFuture<'static, Result<bool, BackendError>> {
+        let vault = Arc::clone(&self.0);
+        let namespace = match kind {
+            ChannelKind::Asr => CredentialNamespace::Asr,
+            ChannelKind::Llm => CredentialNamespace::Llm,
+        };
+        Box::pin(async move {
+            Ok(vault.read_document(|doc| {
+                doc.values.iter().any(|(key, val)| {
+                    key.namespace == namespace
+                        && key.provider_id.as_deref() == Some(channel_id.as_str())
+                        && !val.trim().is_empty()
+                })
+            }))
+        })
+    }
+}
+
+pub struct IosCredentialStore {
+    vault: Arc<VaultInner>,
+    directory: CredentialDirectory,
+    sync_gate: Mutex<Option<Arc<SyncWriteGate>>>,
+}
+
+#[cfg(all(target_os = "ios", target_abi = "sim", not(test)))]
+struct SimulatorKeychainOrMemory {
+    keychain: KeychainStorage,
+    fallback: MemoryVaultStorage,
+    use_fallback: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(all(target_os = "ios", target_abi = "sim", not(test)))]
+impl SimulatorKeychainOrMemory {
+    fn new(keychain: KeychainStorage) -> Self {
+        Self {
+            keychain,
+            fallback: MemoryVaultStorage::default(),
+            use_fallback: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn is_missing_entitlement(err: &BackendError) -> bool {
+        err.message.contains("-34018")
+    }
+}
+
+#[cfg(all(target_os = "ios", target_abi = "sim", not(test)))]
+impl VaultStorage for SimulatorKeychainOrMemory {
+    fn load(&self) -> Result<Option<Vec<u8>>, BackendError> {
+        if self.use_fallback.load(std::sync::atomic::Ordering::Acquire) {
+            return self.fallback.load();
+        }
+        match self.keychain.load() {
+            Err(ref err) if Self::is_missing_entitlement(err) => {
+                self.use_fallback.store(true, std::sync::atomic::Ordering::Release);
+                self.fallback.load()
+            }
+            other => other,
+        }
+    }
+
+    fn save(&self, bytes: &[u8]) -> Result<(), BackendError> {
+        if self.use_fallback.load(std::sync::atomic::Ordering::Acquire) {
+            return self.fallback.save(bytes);
+        }
+        match self.keychain.save(bytes) {
+            Err(ref err) if Self::is_missing_entitlement(err) => {
+                self.use_fallback.store(true, std::sync::atomic::Ordering::Release);
+                self.fallback.save(bytes)
+            }
+            other => other,
+        }
+    }
+
+    fn read_named(&self, account: &str) -> Result<Option<Vec<u8>>, BackendError> {
+        if self.use_fallback.load(std::sync::atomic::Ordering::Acquire) {
+            return self.fallback.read_named(account);
+        }
+        match self.keychain.read_named(account) {
+            Err(ref err) if Self::is_missing_entitlement(err) => {
+                self.use_fallback.store(true, std::sync::atomic::Ordering::Release);
+                self.fallback.read_named(account)
+            }
+            other => other,
+        }
+    }
+
+    fn write_named(&self, account: &str, bytes: &[u8]) -> Result<(), BackendError> {
+        if self.use_fallback.load(std::sync::atomic::Ordering::Acquire) {
+            return self.fallback.write_named(account, bytes);
+        }
+        match self.keychain.write_named(account, bytes) {
+            Err(ref err) if Self::is_missing_entitlement(err) => {
+                self.use_fallback.store(true, std::sync::atomic::Ordering::Release);
+                self.fallback.write_named(account, bytes)
+            }
+            other => other,
+        }
+    }
+
+    fn remove_named(&self, account: &str) -> Result<(), BackendError> {
+        if self.use_fallback.load(std::sync::atomic::Ordering::Acquire) {
+            return self.fallback.remove_named(account);
+        }
+        match self.keychain.remove_named(account) {
+            Err(ref err) if Self::is_missing_entitlement(err) => {
+                self.use_fallback.store(true, std::sync::atomic::Ordering::Release);
+                self.fallback.remove_named(account)
+            }
+            other => other,
+        }
+    }
+}
+
+impl IosCredentialStore {
+    #[cfg(all(target_os = "ios", target_abi = "sim", not(test)))]
+    pub fn open_keychain(developer_mode: bool) -> Result<Self, BackendError> {
+        Self::with_storage(
+            Arc::new(SimulatorKeychainOrMemory::new(KeychainStorage::vault(
+                developer_mode,
+            ))),
+            Some(Arc::new(SimulatorKeychainOrMemory::new(
+                KeychainStorage::shared_account(),
+            ))),
+        )
+    }
+
+    #[cfg(all(any(all(target_os = "ios", not(target_abi = "sim")), target_os = "macos"), not(test)))]
+    pub fn open_keychain(developer_mode: bool) -> Result<Self, BackendError> {
+        Self::with_storage(
+            Arc::new(KeychainStorage::vault(developer_mode)),
+            Some(Arc::new(KeychainStorage::shared_account())),
+        )
+    }
+
+    #[cfg(not(all(any(target_os = "ios", target_os = "macos"), not(test))))]
+    pub fn open_keychain(_developer_mode: bool) -> Result<Self, BackendError> {
+        Self::in_memory()
+    }
+
+    #[cfg(any(test, target_abi = "sim", not(any(target_os = "ios", target_os = "macos"))))]
+    pub fn in_memory() -> Result<Self, BackendError> {
+        Self::with_storage(Arc::new(MemoryVaultStorage::default()), None)
+    }
+
+    pub fn with_storage(
+        storage: Arc<dyn VaultStorage>,
+        shared_account: Option<Arc<dyn VaultStorage>>,
+    ) -> Result<Self, BackendError> {
+        let vault = Arc::new(VaultInner::open(storage, shared_account)?);
+        let directory = CredentialDirectory::new(Arc::new(VaultMetadataStore(Arc::clone(&vault))));
+        Ok(Self {
+            vault,
+            directory,
+            sync_gate: Mutex::new(None),
+        })
+    }
+
+    fn bound_gate(&self) -> Option<Arc<SyncWriteGate>> {
+        self.sync_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Ensures the built-in local iOS ASR channels exist in metadata with
+    /// stable IDs (`"ios-sensevoice"` backed by `"sherpa-onnx-local"` and
+    /// `"apple-speech"` backed by `"apple-speech"`), WITHOUT changing whichever
+    /// active ASR provider the user has already selected.
+    pub fn ensure_local_asr_channels(&self) -> Result<(), BackendError> {
+        let needs_update = self.vault.read_document(|doc| {
+            let channels = doc.metadata.list_channels(ChannelKind::Asr);
+            !channels.iter().any(|c| c.id == IOS_SENSEVOICE_CHANNEL_ID)
+                || !channels.iter().any(|c| c.id == APPLE_SPEECH_CHANNEL_ID)
+        });
+        if !needs_update {
+            return Ok(());
+        }
+        self.vault.update(|doc| {
+            let mut asr_channels = doc.metadata.list_channels(ChannelKind::Asr);
+            let llm_channels = doc.metadata.list_channels(ChannelKind::Llm);
+            let active_asr = doc.metadata.active_provider(ProviderSlot::Asr);
+            let active_llm = doc.metadata.active_provider(ProviderSlot::Llm);
+            let active_omni = doc.metadata.active_provider(ProviderSlot::Omni);
+            let revision = doc.metadata.revision();
+
+            let next_order = |list: &[ChannelSummary]| {
+                list.iter()
+                    .map(|c| c.order)
+                    .max()
+                    .map(|v| v.saturating_add(1))
+                    .unwrap_or(0)
+            };
+
+            if !asr_channels.iter().any(|c| c.id == IOS_SENSEVOICE_CHANNEL_ID) {
+                let order = next_order(&asr_channels);
+                asr_channels.push(ChannelSummary {
+                    id: IOS_SENSEVOICE_CHANNEL_ID.into(),
+                    name: "SenseVoice (本机)".into(),
+                    provider_type: IOS_SENSEVOICE_PROVIDER_TYPE.into(),
+                    enabled: true,
+                    order,
+                    last_test: None,
+                });
+            }
+            if !asr_channels.iter().any(|c| c.id == APPLE_SPEECH_CHANNEL_ID) {
+                let order = next_order(&asr_channels);
+                asr_channels.push(ChannelSummary {
+                    id: APPLE_SPEECH_CHANNEL_ID.into(),
+                    name: "Apple 语音识别".into(),
+                    provider_type: APPLE_SPEECH_PROVIDER_TYPE.into(),
+                    enabled: true,
+                    order,
+                    last_test: None,
+                });
+            }
+
+            doc.metadata = CredentialMetadata::from_parts(
+                asr_channels,
+                llm_channels,
+                active_asr,
+                active_llm,
+                active_omni,
+                revision,
+            );
+            Ok(())
+        })
+    }
+
+    pub fn list_omni_channels(&self) -> Vec<OmniChannelRecord> {
+        self.vault.read_document(|doc| {
+            let mut list = doc.omni_channels.clone();
+            // Also surface any Omni provider IDs that exist solely via credentials.
+            let mut known: BTreeSet<String> = list.iter().map(|c| c.id.clone()).collect();
+            for (key, value) in &doc.values {
+                if key.namespace == CredentialNamespace::Omni && !value.trim().is_empty() {
+                    if let Some(id) = &key.provider_id {
+                        if known.insert(id.clone()) {
+                            let order = list.len() as u32;
+                            list.push(OmniChannelRecord {
+                                id: id.clone(),
+                                provider_type: id.clone(),
+                                name: id.clone(),
+                                enabled: true,
+                                order,
+                            });
+                        }
+                    }
+                }
+            }
+            list.sort_by_key(|c| (c.order, c.id.clone()));
+            list
+        })
+    }
+
+    pub fn upsert_omni_channel(&self, record: OmniChannelRecord) -> Result<(), BackendError> {
+        let permit = match self.bound_gate() {
+            Some(gate) => Some(gate.begin_mutation().map_err(gate_mutation_error)?),
+            None => None,
+        };
+        let result = self.vault.update(|doc| {
+            if let Some(existing) = doc.omni_channels.iter_mut().find(|c| c.id == record.id) {
+                *existing = record;
+            } else {
+                doc.omni_channels.push(record);
+            }
+            Ok(())
+        });
+        if let Some(permit) = permit {
+            if result.is_ok() {
+                let _ = permit.commit(ChangeOrigin::User);
+            } else {
+                let _ = permit.abort_unmodified();
+            }
+        }
+        result
+    }
+
+    pub fn delete_omni_channel(&self, id: &str) -> Result<(), BackendError> {
+        let permit = match self.bound_gate() {
+            Some(gate) => Some(gate.begin_mutation().map_err(gate_mutation_error)?),
+            None => None,
+        };
+        let result = self.vault.update(|doc| {
+            doc.omni_channels.retain(|c| c.id != id);
+            doc.values.retain(|(key, _)| {
+                !(key.namespace == CredentialNamespace::Omni
+                    && key.provider_id.as_deref() == Some(id))
+            });
+            if doc.metadata.active_provider(ProviderSlot::Omni) == id {
+                let fallback = doc
+                    .omni_channels
+                    .iter()
+                    .find(|c| c.enabled)
+                    .map(|c| c.id.clone())
+                    .unwrap_or_default();
+                let asr_channels = doc.metadata.list_channels(ChannelKind::Asr);
+                let llm_channels = doc.metadata.list_channels(ChannelKind::Llm);
+                let asr = doc.metadata.active_provider(ProviderSlot::Asr);
+                let llm = doc.metadata.active_provider(ProviderSlot::Llm);
+                doc.metadata = CredentialMetadata::from_parts(
+                    asr_channels,
+                    llm_channels,
+                    asr,
+                    llm,
+                    fallback,
+                    doc.metadata.revision().saturating_add(1),
+                );
+            }
+            Ok(())
+        });
+        if let Some(permit) = permit {
+            if result.is_ok() {
+                let _ = permit.commit(ChangeOrigin::User);
+            } else {
+                let _ = permit.abort_unmodified();
+            }
+        }
+        result
+    }
+
+    /// Returns safe, redacted public configuration fields for a channel plus
+    /// whether a secret API key/credential is configured. Never exposes secrets.
+    pub fn channel_public_summary(
+        &self,
+        namespace: SyncNamespace,
+        channel_id: &str,
+    ) -> (BTreeMap<String, String>, bool) {
+        let cred_ns = match namespace {
+            SyncNamespace::Asr => CredentialNamespace::Asr,
+            SyncNamespace::Llm => CredentialNamespace::Llm,
+            SyncNamespace::Omni => CredentialNamespace::Omni,
+        };
+        self.vault.read_document(|doc| {
+            let mut public = BTreeMap::new();
+            let mut has_secret = false;
+            for (key, value) in &doc.values {
+                if key.namespace == cred_ns
+                    && key.provider_id.as_deref() == Some(channel_id)
+                    && !value.trim().is_empty()
+                {
+                    if public_credential_account(namespace, &key.account)
+                        && public_credential_value_safe(&key.account, value)
+                    {
+                        public.insert(key.account.clone(), value.clone());
+                    } else {
+                        has_secret = true;
+                    }
+                }
+            }
+            (public, has_secret)
+        })
+    }
+
+    pub fn credential_configuration(
+        &self,
+        namespace: CredentialNamespace,
+        channel_id: &str,
+    ) -> CredentialConfiguration {
+        self.vault
+            .read_document(|doc| build_credential_configuration(doc, namespace, channel_id))
+    }
+
+    fn export_sync_credentials_inner(&self) -> SyncCredentials {
+        self.vault.read_document(|doc| {
+            let mut channels = Vec::new();
+            let mut credentials = Vec::new();
+
+            let active_asr = doc.metadata.active_provider(ProviderSlot::Asr);
+            let active_llm = doc.metadata.active_provider(ProviderSlot::Llm);
+            let active_omni = doc.metadata.active_provider(ProviderSlot::Omni);
+
+            let collect_accounts = |ns: SyncNamespace, channel_id: &str| -> BTreeMap<String, String> {
+                let cred_ns = match ns {
+                    SyncNamespace::Asr => CredentialNamespace::Asr,
+                    SyncNamespace::Llm => CredentialNamespace::Llm,
+                    SyncNamespace::Omni => CredentialNamespace::Omni,
+                };
+                let allowed = credential_accounts(ns);
+                let mut accounts = BTreeMap::new();
+                for (key, value) in &doc.values {
+                    if key.namespace == cred_ns
+                        && key.provider_id.as_deref() == Some(channel_id)
+                        && allowed.contains(&key.account.as_str())
+                    {
+                        accounts.insert(key.account.clone(), value.clone());
+                    }
+                }
+                accounts
+            };
+
+            let public_config = |ns: SyncNamespace, accounts: &BTreeMap<String, String>| {
+                accounts
+                    .iter()
+                    .filter(|(account, value)| {
+                        public_credential_account(ns, account)
+                            && public_credential_value_safe(account, value)
+                    })
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<BTreeMap<String, String>>()
+            };
+
+            for (kind, ns, active_id) in [
+                (ChannelKind::Asr, SyncNamespace::Asr, active_asr.as_str()),
+                (ChannelKind::Llm, SyncNamespace::Llm, active_llm.as_str()),
+            ] {
+                for ch in doc.metadata.raw_channels(kind) {
+                    let accounts = collect_accounts(ns, &ch.id);
+                    let configuration = public_config(ns, &accounts);
+                    channels.push(SyncChannel {
+                        id: ch.id.clone(),
+                        namespace: ns,
+                        provider_type: ch.provider_type.clone(),
+                        name: ch.name.clone(),
+                        enabled: ch.enabled,
+                        order: ch.order,
+                        active: ch.id == active_id && ch.enabled,
+                        configuration,
+                    });
+                    credentials.push(SyncCredentialRecord {
+                        channel_id: ch.id.clone(),
+                        namespace: ns,
+                        accounts,
+                    });
+                }
+            }
+
+            for omni in &doc.omni_channels {
+                let accounts = collect_accounts(SyncNamespace::Omni, &omni.id);
+                let configuration = public_config(SyncNamespace::Omni, &accounts);
+                channels.push(SyncChannel {
+                    id: omni.id.clone(),
+                    namespace: SyncNamespace::Omni,
+                    provider_type: if omni.provider_type.is_empty() {
+                        omni.id.clone()
+                    } else {
+                        omni.provider_type.clone()
+                    },
+                    name: omni.name.clone(),
+                    enabled: omni.enabled,
+                    order: omni.order,
+                    active: omni.id == active_omni && omni.enabled,
+                    configuration,
+                });
+                credentials.push(SyncCredentialRecord {
+                    channel_id: omni.id.clone(),
+                    namespace: SyncNamespace::Omni,
+                    accounts,
+                });
+            }
+
+            SyncCredentials {
+                channels,
+                credentials,
+            }
+        })
+    }
+
+    fn replace_sync_credentials_inner(
+        &self,
+        snapshot: SyncCredentials,
+    ) -> Result<(), BackendError> {
+        snapshot.validate()?;
+        self.vault.update(|doc| {
+            let mut asr_channels = Vec::new();
+            let mut llm_channels = Vec::new();
+            let mut omni_channels = Vec::new();
+            let mut active_asr = String::new();
+            let mut active_llm = String::new();
+            let mut active_omni = String::new();
+
+            for ch in &snapshot.channels {
+                match ch.namespace {
+                    SyncNamespace::Asr => {
+                        if ch.active {
+                            active_asr = ch.id.clone();
+                        }
+                        asr_channels.push(ChannelSummary {
+                            id: ch.id.clone(),
+                            name: ch.name.clone(),
+                            provider_type: ch.provider_type.clone(),
+                            enabled: ch.enabled,
+                            order: ch.order,
+                            last_test: None,
+                        });
+                    }
+                    SyncNamespace::Llm => {
+                        if ch.active {
+                            active_llm = ch.id.clone();
+                        }
+                        llm_channels.push(ChannelSummary {
+                            id: ch.id.clone(),
+                            name: ch.name.clone(),
+                            provider_type: ch.provider_type.clone(),
+                            enabled: ch.enabled,
+                            order: ch.order,
+                            last_test: None,
+                        });
+                    }
+                    SyncNamespace::Omni => {
+                        if ch.active {
+                            active_omni = ch.id.clone();
+                        }
+                        omni_channels.push(OmniChannelRecord {
+                            id: ch.id.clone(),
+                            provider_type: ch.provider_type.clone(),
+                            name: ch.name.clone(),
+                            enabled: ch.enabled,
+                            order: ch.order,
+                        });
+                    }
+                }
+            }
+
+            // Preserve non-provider namespaces (Marketplace, Application, etc.).
+            doc.values.retain(|(key, _)| {
+                !matches!(
+                    key.namespace,
+                    CredentialNamespace::Asr
+                        | CredentialNamespace::Llm
+                        | CredentialNamespace::Omni
+                )
+            });
+
+            for record in &snapshot.credentials {
+                let ns = match record.namespace {
+                    SyncNamespace::Asr => CredentialNamespace::Asr,
+                    SyncNamespace::Llm => CredentialNamespace::Llm,
+                    SyncNamespace::Omni => CredentialNamespace::Omni,
+                };
+                for (account, value) in &record.accounts {
+                    let key = CredentialKey::new(
+                        ns,
+                        Some(record.channel_id.clone()),
+                        account.clone(),
+                    )?;
+                    upsert_value(&mut doc.values, key, value.clone());
+                }
+            }
+
+            doc.metadata = CredentialMetadata::from_parts(
+                asr_channels,
+                llm_channels,
+                active_asr,
+                active_llm,
+                active_omni,
+                doc.metadata.revision().saturating_add(1),
+            );
+            doc.omni_channels = omni_channels;
+            Ok(())
+        })
+    }
+}
+
+impl CredentialStore for IosCredentialStore {
+    fn bind_sync_gate(&self, gate: Arc<SyncWriteGate>) -> Result<(), BackendError> {
+        *self.sync_gate.lock().unwrap_or_else(|e| e.into_inner()) = Some(gate);
+        Ok(())
+    }
+
+    fn export_sync_credentials_readonly(
+        &self,
+    ) -> BoxFuture<'static, Result<SyncCredentials, BackendError>> {
+        let snapshot = self.export_sync_credentials_inner();
+        Box::pin(async move { Ok(snapshot) })
+    }
+
+    fn export_sync_credentials(
+        &self,
+        _permit: &ExclusivePermit,
+    ) -> BoxFuture<'static, Result<SyncCredentials, BackendError>> {
+        let snapshot = self.export_sync_credentials_inner();
+        Box::pin(async move { Ok(snapshot) })
+    }
+
+    fn replace_sync_credentials(
+        &self,
+        snapshot: SyncCredentials,
+        _permit: &ExclusivePermit,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let result = self.replace_sync_credentials_inner(snapshot);
+        Box::pin(async move { result })
+    }
+
+    fn read_sync_secret(
+        &self,
+        account: SyncSecretAccount,
+    ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+        let vault = Arc::clone(&self.vault);
+        Box::pin(async move {
+            let bytes = vault.storage.read_named(account.as_str())?;
+            Ok(bytes.and_then(|raw| String::from_utf8(raw).ok()).map(SecretValue::new))
+        })
+    }
+
+    fn write_sync_secret(
+        &self,
+        account: SyncSecretAccount,
+        value: SecretValue,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let vault = Arc::clone(&self.vault);
+        Box::pin(async move {
+            vault
+                .storage
+                .write_named(account.as_str(), value.expose_secret().as_bytes())
+        })
+    }
+
+    fn remove_sync_secret(
+        &self,
+        account: SyncSecretAccount,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let vault = Arc::clone(&self.vault);
+        Box::pin(async move { vault.storage.remove_named(account.as_str()) })
+    }
+
+    fn status(
+        &self,
+        preferences: UserPreferences,
+    ) -> BoxFuture<'static, Result<CredentialsStatus, BackendError>> {
+        let vault = Arc::clone(&self.vault);
+        Box::pin(async move {
+            let status = vault.read_document(|doc| {
+                let asr_channels = doc.metadata.list_channels(ChannelKind::Asr);
+                let active_asr_id = {
+                    let id = doc.metadata.active_provider(ProviderSlot::Asr);
+                    if id.is_empty() {
+                        preferences.active_asr_provider.clone()
+                    } else {
+                        id
+                    }
+                };
+                let active_asr_type = asr_channels
+                    .iter()
+                    .find(|c| c.id == active_asr_id)
+                    .map(|c| c.provider_type.as_str())
+                    .unwrap_or(active_asr_id.as_str());
+
+                let llm_channels = doc.metadata.list_channels(ChannelKind::Llm);
+                let active_llm_id = {
+                    let id = doc.metadata.active_provider(ProviderSlot::Llm);
+                    if id.is_empty() {
+                        preferences.active_llm_provider.clone()
+                    } else {
+                        id
+                    }
+                };
+                let active_llm_type = llm_channels
+                    .iter()
+                    .find(|c| c.id == active_llm_id)
+                    .map(|c| c.provider_type.as_str())
+                    .unwrap_or(active_llm_id.as_str());
+
+                let active_omni_id = {
+                    let id = doc.metadata.active_provider(ProviderSlot::Omni);
+                    if id.is_empty() {
+                        preferences.active_omni_provider.clone()
+                    } else {
+                        id
+                    }
+                };
+                let active_omni_type = doc
+                    .omni_channels
+                    .iter()
+                    .find(|c| c.id == active_omni_id)
+                    .map(|c| c.provider_type.as_str())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or(active_omni_id.as_str());
+
+                let local_ready = matches!(
+                    active_asr_type,
+                    IOS_SENSEVOICE_PROVIDER_TYPE | APPLE_SPEECH_PROVIDER_TYPE
+                )
+                .then_some(true);
+                let asr_cfg =
+                    build_credential_configuration(doc, CredentialNamespace::Asr, &active_asr_id);
+                let asr_configured =
+                    provider_rules::asr_configured(active_asr_type, &asr_cfg, local_ready);
+
+                let llm_cfg =
+                    build_credential_configuration(doc, CredentialNamespace::Llm, &active_llm_id);
+                let llm_configured = !active_llm_id.is_empty()
+                    && provider_rules::llm_configured(active_llm_type, &llm_cfg);
+
+                let omni_cfg =
+                    build_credential_configuration(doc, CredentialNamespace::Omni, &active_omni_id);
+                let omni_configured = !active_omni_id.is_empty()
+                    && provider_rules::omni_configured(active_omni_type, &omni_cfg);
+
+                CredentialsStatus {
+                    asr_configured,
+                    llm_configured,
+                    omni_configured,
+                    ..CredentialsStatus::default()
+                }
+            });
+            Ok(status)
+        })
+    }
+
+    fn read(
+        &self,
+        key: CredentialKey,
+    ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+        let vault = Arc::clone(&self.vault);
+        Box::pin(async move {
+            Ok(vault.read_document(|doc| {
+                doc.values
+                    .iter()
+                    .find(|(k, _)| k == &key)
+                    .map(|(_, value)| SecretValue::new(value.clone()))
+            }))
+        })
+    }
+
+    fn write(
+        &self,
+        key: CredentialKey,
+        value: SecretValue,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let vault = Arc::clone(&self.vault);
+        let gate = self.bound_gate();
+        let track_sync = matches!(
+            key.namespace,
+            CredentialNamespace::Asr | CredentialNamespace::Llm | CredentialNamespace::Omni
+        );
+        Box::pin(async move {
+            let permit = if track_sync {
+                match gate {
+                    Some(gate) => Some(gate.begin_mutation().map_err(gate_mutation_error)?),
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let result = vault.update(|doc| {
+                if key.namespace == CredentialNamespace::Omni {
+                    if let Some(id) = &key.provider_id {
+                        if !doc.omni_channels.iter().any(|c| c.id == *id) {
+                            let order = doc.omni_channels.len() as u32;
+                            doc.omni_channels.push(OmniChannelRecord {
+                                id: id.clone(),
+                                provider_type: id.clone(),
+                                name: id.clone(),
+                                enabled: true,
+                                order,
+                            });
+                        }
+                    }
+                }
+                upsert_value(&mut doc.values, key, value.into_exposed());
+                Ok(())
+            });
+            if let Some(permit) = permit {
+                if result.is_ok() {
+                    let _ = permit.commit(ChangeOrigin::User);
+                } else {
+                    let _ = permit.abort_unmodified();
+                }
+            }
+            result
+        })
+    }
+
+    fn remove(&self, key: CredentialKey) -> BoxFuture<'static, Result<(), BackendError>> {
+        let vault = Arc::clone(&self.vault);
+        let gate = self.bound_gate();
+        let track_sync = matches!(
+            key.namespace,
+            CredentialNamespace::Asr | CredentialNamespace::Llm | CredentialNamespace::Omni
+        );
+        Box::pin(async move {
+            let permit = if track_sync {
+                match gate {
+                    Some(gate) => Some(gate.begin_mutation().map_err(gate_mutation_error)?),
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let result = vault.update(|doc| {
+                doc.values.retain(|(k, _)| k != &key);
+                Ok(())
+            });
+            if let Some(permit) = permit {
+                if result.is_ok() {
+                    let _ = permit.commit(ChangeOrigin::User);
+                } else {
+                    let _ = permit.abort_unmodified();
+                }
+            }
+            result
+        })
+    }
+
+    fn list_channels(
+        &self,
+        kind: ChannelKind,
+    ) -> BoxFuture<'static, Result<Vec<ChannelSummary>, BackendError>> {
+        let directory = self.directory.clone();
+        Box::pin(async move { directory.list_channels(kind).await })
+    }
+
+    fn mutate_channel(
+        &self,
+        mutation: ChannelMutation,
+    ) -> BoxFuture<'static, Result<ChannelMutationResult, BackendError>> {
+        let directory = self.directory.clone();
+        let gate = self.bound_gate();
+        Box::pin(async move {
+            let permit = match gate {
+                Some(gate) => Some(gate.begin_mutation().map_err(gate_mutation_error)?),
+                None => None,
+            };
+            let result = directory.mutate_channel(mutation).await;
+            if let Some(permit) = permit {
+                if result.is_ok() {
+                    let _ = permit.commit(ChangeOrigin::User);
+                } else {
+                    let _ = permit.abort_unmodified();
+                }
+            }
+            result
+        })
+    }
+
+    fn active_provider(
+        &self,
+        slot: ProviderSlot,
+    ) -> BoxFuture<'static, Result<String, BackendError>> {
+        let directory = self.directory.clone();
+        Box::pin(async move { directory.active_provider(slot).await })
+    }
+
+    fn set_active_provider(
+        &self,
+        slot: ProviderSlot,
+        provider_id: String,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let directory = self.directory.clone();
+        let vault = Arc::clone(&self.vault);
+        let gate = self.bound_gate();
+        Box::pin(async move {
+            let permit = match gate {
+                Some(gate) => Some(gate.begin_mutation().map_err(gate_mutation_error)?),
+                None => None,
+            };
+            let result = directory.set_active_provider(slot, provider_id.clone()).await;
+            if result.is_ok() && slot == ProviderSlot::Omni && !provider_id.is_empty() {
+                let _ = vault.update(|doc| {
+                    if let Some(entry) = doc.omni_channels.iter_mut().find(|c| c.id == provider_id)
+                    {
+                        entry.enabled = true;
+                    }
+                    Ok(())
+                });
+            }
+            if let Some(permit) = permit {
+                if result.is_ok() {
+                    let _ = permit.commit(ChangeOrigin::User);
+                } else {
+                    let _ = permit.abort_unmodified();
+                }
+            }
+            result
+        })
+    }
+}

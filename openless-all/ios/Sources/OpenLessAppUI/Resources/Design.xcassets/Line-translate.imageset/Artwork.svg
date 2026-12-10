@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+<g data-l="all">
+<g data-l="dot">
+<path d="M9 3L9 6" fill="none" stroke="#18191D" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/>
+</g>
+<g data-l="bar">
+<path d="M3 6L15 6" fill="none" stroke="#18191D" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/>
+</g>
+<g data-l="pie">
+<path d="M12.5 6C11 9.5 8 13.6 3.25 16.5" fill="none" stroke="#18191D" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/>
+</g>
+<g data-l="na">
+<path d="M5.75 9.5L11 14.75" fill="none" stroke="#18191D" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/>
+</g>
+<g data-l="A">
+<path d="M12.5 21L16.75 11L21 21M14.2 17L19.3 17" fill="none" stroke="#18191D" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/>
+</g>
+</g>
+</svg>

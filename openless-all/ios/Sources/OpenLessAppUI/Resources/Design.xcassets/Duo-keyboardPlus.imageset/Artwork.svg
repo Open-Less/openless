@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none">
+<defs>
+<mask id="Duo-keyboardPlus-m0" maskUnits="userSpaceOnUse" x="-4" y="-4" width="24" height="24">
+<rect x="-4" y="-4" width="24" height="24" fill="#fff"/>
+<path d="M9.3 12.2A3.7 3.7 0 1 1 16.7 12.2A3.7 3.7 0 1 1 9.3 12.2Z" fill="#000"/>
+</mask>
+<mask id="Duo-keyboardPlus-m1" maskUnits="userSpaceOnUse" x="-4" y="-4" width="24" height="24">
+<rect x="-4" y="-4" width="24" height="24" fill="#fff"/>
+<path d="M9.3 12.2A3.7 3.7 0 1 1 16.7 12.2A3.7 3.7 0 1 1 9.3 12.2Z" fill="#000"/>
+</mask>
+<mask id="Duo-keyboardPlus-m2" maskUnits="userSpaceOnUse" x="-4" y="-4" width="24" height="24">
+<rect x="-4" y="-4" width="24" height="24" fill="#fff"/>
+<path d="M9.3 12.2A3.7 3.7 0 1 1 16.7 12.2A3.7 3.7 0 1 1 9.3 12.2Z" fill="#000"/>
+</mask>
+<mask id="Duo-keyboardPlus-m3" maskUnits="userSpaceOnUse" x="-4" y="-4" width="24" height="24">
+<rect x="-4" y="-4" width="24" height="24" fill="#fff"/>
+<path d="M9.3 12.2A3.7 3.7 0 1 1 16.7 12.2A3.7 3.7 0 1 1 9.3 12.2Z" fill="#000"/>
+</mask>
+</defs>
+<g data-dl="all">
+<g mask="url(#Duo-keyboardPlus-m0)">
+<g data-dl="0">
+<path d="M1 7C1 5.143 1 3.964 1.732 3.232C2.464 2.5 3.643 2.5 5.5 2.5L10.5 2.5C12.357 2.5 13.536 2.5 14.268 3.232C15 3.964 15 5.143 15 7L15 9C15 10.857 15 12.036 14.268 12.768C13.536 13.5 12.357 13.5 10.5 13.5L5.5 13.5C3.643 13.5 2.464 13.5 1.732 12.768C1 12.036 1 10.857 1 9Z" fill="#239758" fill-opacity="0.46"/>
+</g>
+</g>
+<g mask="url(#Duo-keyboardPlus-m1)">
+<g data-dl="1">
+<path d="M3.25 5.5A0.75 0.75 0 1 1 4.75 5.5A0.75 0.75 0 1 1 3.25 5.5ZM5.917 5.5A0.75 0.75 0 1 1 7.417 5.5A0.75 0.75 0 1 1 5.917 5.5ZM8.583 5.5A0.75 0.75 0 1 1 10.083 5.5A0.75 0.75 0 1 1 8.583 5.5ZM11.25 5.5A0.75 0.75 0 1 1 12.75 5.5A0.75 0.75 0 1 1 11.25 5.5Z" fill="#239758"/>
+</g>
+</g>
+<g mask="url(#Duo-keyboardPlus-m2)">
+<g data-dl="2">
+<path d="M3.25 8A0.75 0.75 0 1 1 4.75 8A0.75 0.75 0 1 1 3.25 8ZM5.917 8A0.75 0.75 0 1 1 7.417 8A0.75 0.75 0 1 1 5.917 8ZM8.583 8A0.75 0.75 0 1 1 10.083 8A0.75 0.75 0 1 1 8.583 8ZM11.25 8A0.75 0.75 0 1 1 12.75 8A0.75 0.75 0 1 1 11.25 8Z" fill="#239758"/>
+</g>
+</g>
+<g mask="url(#Duo-keyboardPlus-m3)">
+<g data-dl="3">
+<path d="M5.5 10.5C5.5 10.155 5.78 9.875 6.125 9.875L9.875 9.875C10.22 9.875 10.5 10.155 10.5 10.5L10.5 10.5C10.5 10.845 10.22 11.125 9.875 11.125L6.125 11.125C5.78 11.125 5.5 10.845 5.5 10.5Z" fill="#239758"/>
+</g>
+</g>
+<g data-dl="badge">
+<path d="M13 10.2V14.2M11 12.2H15" fill="none" stroke="#239758" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/>
+</g>
+</g>
+</svg>

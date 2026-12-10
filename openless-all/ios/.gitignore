@@ -1,0 +1,10 @@
+Config/Local.xcconfig
+DerivedData/
+xcuserdata/
+.build/
+.vendor/
+Frameworks/
+Resources/Prediction/lexicon.sqlite3
+Resources/Rime/build/
+Resources/Rime/pinyin_simp.dict.yaml
+Resources/Rime/user.yaml

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+<g data-l="all">
+<g data-l="arc">
+<path d="M4.764 10.369A7.75 7.75 0 1 1 6.77 17.855" fill="none" stroke="#18191D" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/>
+</g>
+<g data-l="head">
+<path d="M3.518 7.098L4.764 10.369L8.035 9.123" fill="none" stroke="#18191D" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/>
+</g>
+<g data-l="min">
+<path d="M12 12.375L12 8.125" fill="none" stroke="#18191D" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/>
+</g>
+<g data-l="hour">
+<path d="M12 12.375L15.312 14.287" fill="none" stroke="#18191D" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/>
+</g>
+</g>
+</svg>
