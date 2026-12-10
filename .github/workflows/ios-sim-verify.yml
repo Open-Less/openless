@@ -48,16 +48,15 @@ jobs:
           cargo test --manifest-path openless-all/ios/CoreHost/Cargo.toml --lib
           cargo clippy --manifest-path openless-all/ios/CoreHost/Cargo.toml --all-targets -- -D warnings
 
-      - name: Run OpenLessShared SwiftPM tests & compliance validators
+      - name: Run OpenLessShared SwiftPM tests & resource checks
         timeout-minutes: 5
         run: |
           set -euo pipefail
           swift test --package-path openless-all/ios/Packages/OpenLessShared
-          python3 openless-all/ios/scripts/validate-project.py
           python3 openless-all/ios/scripts/test-interface-resources.py
 
       - name: Bootstrap simulator dependencies & build static libs
-        timeout-minutes: 20
+        timeout-minutes: 25
         working-directory: openless-all/ios
         run: |
           set -euo pipefail
@@ -71,6 +70,7 @@ jobs:
           fi
           python3 scripts/build-predictions.py
           bash scripts/build-core.sh simulator
+          python3 scripts/validate-project.py
 
       - name: Run OpenLessAppTests and OpenLessUITests on Cloud iOS Simulator
         timeout-minutes: 20
