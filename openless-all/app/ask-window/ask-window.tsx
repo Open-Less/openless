@@ -225,7 +225,7 @@ function AskScreen({ client }: { client: AskClient }) {
       feed.current?.disconnect();
       setConnected(false);
       if (shown.current && document.visibilityState === 'visible') startTailCheck();
-      let pendingView: AskView | null | undefined;
+      let pendingView: AskSnapshot | null | undefined;
       let viewFrame = 0;
       const flushView = () => {
         viewFrame = 0;
