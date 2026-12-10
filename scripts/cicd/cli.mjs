@@ -12,6 +12,11 @@ import {
   writeGithubOutput,
 } from './lib/context.mjs';
 import { computeImpact } from './lib/impact.mjs';
+import {
+  COMPILING_BUILD_TARGETS,
+  COMPILING_CHECK_AREAS,
+  assertLocalBuildAllowed,
+} from './lib/local-build-guard.mjs';
 import { ANDROID_ABI_MATRIX, buildAndroid, checkAndroid, parseAndroidAbis } from './lib/platforms/android.mjs';
 import { ensureFrontendDist, runFrontendChecks } from './lib/platforms/frontend.mjs';
 import { buildHarmony, checkHarmony } from './lib/platforms/harmony.mjs';
@@ -107,6 +112,15 @@ async function handlePlatformBuild(platformArg, flags) {
       reuse: asBool(flags.reuse),
       downloadDir: typeof flags.download === 'string' ? flags.download : '',
       dryRun,
+    });
+  }
+
+  if (COMPILING_BUILD_TARGETS.has(platformArg)) {
+    assertLocalBuildAllowed({
+      action: `build ${platformArg}`,
+      suggestedCommand: `./build ${platformArg} --cloud`,
+      dryRun,
+      cloud: false,
     });
   }
 
@@ -212,37 +226,63 @@ async function handleCheck(areaArg, flags) {
       return;
     }
     case 'frontend':
+      if (!prebuiltDist) {
+        assertLocalBuildAllowed({
+          action: 'check frontend (builds frontend bundle locally)',
+          suggestedCommand: 'node openless-all/app/scripts/frontend-test-runner.mjs',
+          dryRun,
+          cloud: false,
+        });
+      }
       return runFrontendChecks({
         platformOnly: typeof flags['platform-only'] === 'string' ? flags['platform-only'] : '',
         prebuiltDist,
         dryRun,
       });
     case 'macos':
-      return checkMacos({
-        prebuiltDist,
-        runFrontend: asBool(flags['with-frontend']),
-        dryRun,
-      });
     case 'windows':
-      return checkWindows({
-        prebuiltDist,
-        runPlatformContracts: !asBool(flags['skip-contracts']),
-        dryRun,
-      });
     case 'linux':
-      return checkLinux({ dryRun, packageArtifacts: !asBool(flags['no-package']) });
     case 'android':
-      return checkAndroid({
-        runEmulator: asBool(flags.emulator),
-        prebuiltDist,
-        dryRun,
-      });
     case 'ios':
-      return checkIos({ dryRun });
     case 'harmony':
-      return checkHarmony({ dryRun });
     case 'capsule':
-      return checkCapsule({ dryRun });
+      if (COMPILING_CHECK_AREAS.has(area)) {
+        assertLocalBuildAllowed({
+          action: `check ${area}`,
+          suggestedCommand: `gh workflow run ci.yml -f platform=${area}`,
+          dryRun,
+          cloud: false,
+        });
+      }
+      switch (area) {
+        case 'macos':
+          return checkMacos({
+            prebuiltDist,
+            runFrontend: asBool(flags['with-frontend']),
+            dryRun,
+          });
+        case 'windows':
+          return checkWindows({
+            prebuiltDist,
+            runPlatformContracts: !asBool(flags['skip-contracts']),
+            dryRun,
+          });
+        case 'linux':
+          return checkLinux({ dryRun, packageArtifacts: !asBool(flags['no-package']) });
+        case 'android':
+          return checkAndroid({
+            runEmulator: asBool(flags.emulator),
+            prebuiltDist,
+            dryRun,
+          });
+        case 'ios':
+          return checkIos({ dryRun });
+        case 'harmony':
+          return checkHarmony({ dryRun });
+        case 'capsule':
+          return checkCapsule({ dryRun });
+      }
+      break;
     default:
       throw new Error(`Unknown check area "${area}".`);
   }

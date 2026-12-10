@@ -4,13 +4,50 @@ use std::fmt;
 
 use rhai::{Dynamic, Engine, Map, Scope};
 
-const MAX_SCRIPT_BYTES: usize = 32 * 1024;
-const MAX_INPUT_TEXT_BYTES: usize = 128 * 1024;
-const MAX_OPERATIONS: u64 = 50_000;
-const MAX_CALL_LEVELS: usize = 16;
-const MAX_STRING_BYTES: usize = 256 * 1024;
-const MAX_COLLECTION_ITEMS: usize = 256;
-const MAX_OUTPUT_TOKENS: u32 = 1_000_000;
+pub const ENTRY_POINT: &str = "strategy";
+pub const MAX_SCRIPT_BYTES: usize = 32 * 1024;
+pub const MAX_INPUT_TEXT_BYTES: usize = 128 * 1024;
+pub const MAX_OPERATIONS: u64 = 50_000;
+pub const MAX_CALL_LEVELS: usize = 16;
+pub const MAX_STRING_BYTES: usize = 256 * 1024;
+pub const MAX_COLLECTION_ITEMS: usize = 256;
+pub const MIN_TEMPERATURE: f64 = 0.0;
+pub const MAX_TEMPERATURE: f64 = 2.0;
+pub const MIN_OUTPUT_TOKENS: u32 = 1;
+pub const MAX_OUTPUT_TOKENS: u32 = 1_000_000;
+
+pub const INPUT_KEY_TEXT: &str = "text";
+pub const INPUT_KEY_CHAR_COUNT: &str = "charCount";
+pub const INPUT_KEY_AUDIO_DURATION_MS: &str = "audioDurationMs";
+pub const INPUT_KEY_LANGUAGE: &str = "language";
+pub const INPUT_KEY_CONFIDENCE: &str = "confidence";
+pub const INPUT_KEY_ASR_PROVIDER: &str = "asrProvider";
+pub const INPUT_KEY_ASR_MODEL: &str = "asrModel";
+pub const INPUT_KEYS: [&str; 7] = [
+    INPUT_KEY_TEXT,
+    INPUT_KEY_CHAR_COUNT,
+    INPUT_KEY_AUDIO_DURATION_MS,
+    INPUT_KEY_LANGUAGE,
+    INPUT_KEY_CONFIDENCE,
+    INPUT_KEY_ASR_PROVIDER,
+    INPUT_KEY_ASR_MODEL,
+];
+
+pub const RETURN_ACTION_KEY: &str = "action";
+pub const OVERRIDE_KEY_TEMPERATURE: &str = "temperature";
+pub const OVERRIDE_KEY_MAX_TOKENS: &str = "maxTokens";
+pub const OVERRIDE_KEY_REASONING_EFFORT: &str = "reasoningEffort";
+pub const OVERRIDE_KEYS: [&str; 3] = [
+    OVERRIDE_KEY_TEMPERATURE,
+    OVERRIDE_KEY_MAX_TOKENS,
+    OVERRIDE_KEY_REASONING_EFFORT,
+];
+pub const ALLOWED_RETURN_KEYS: [&str; 4] = [
+    RETURN_ACTION_KEY,
+    OVERRIDE_KEY_TEMPERATURE,
+    OVERRIDE_KEY_MAX_TOKENS,
+    OVERRIDE_KEY_REASONING_EFFORT,
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PolishStrategyConfig {
@@ -54,6 +91,57 @@ pub enum ReasoningEffort {
     Low,
     Medium,
     High,
+}
+
+impl ReasoningEffort {
+    pub const ALL: [Self; 4] = [Self::None, Self::Low, Self::Medium, Self::High];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "none" => Some(Self::None),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolishStrategyAction {
+    Skip,
+    Polish,
+    Request,
+}
+
+impl PolishStrategyAction {
+    pub const ALL: [Self; 3] = [Self::Skip, Self::Polish, Self::Request];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Skip => "skip",
+            Self::Polish => "polish",
+            Self::Request => "request",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "skip" => Some(Self::Skip),
+            "polish" => Some(Self::Polish),
+            "request" => Some(Self::Request),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,7 +220,7 @@ fn evaluate_inner(
 
     let mut scope = Scope::new();
     scope.push("input", input_map(input));
-    let expression = format!("{}\nstrategy(input)", config.script);
+    let expression = format!("{}\n{ENTRY_POINT}(input)", config.script);
     let result = engine
         .eval_with_scope::<Dynamic>(&mut scope, &expression)
         .map_err(|_| StrategyError::Runtime)?;
@@ -141,14 +229,17 @@ fn evaluate_inner(
 
 fn input_map(input: &PolishStrategyInput) -> Map {
     let mut map = Map::new();
-    map.insert("text".into(), input.text.clone().into());
-    map.insert("charCount".into(), (input.char_count as i64).into());
+    map.insert(INPUT_KEY_TEXT.into(), input.text.clone().into());
     map.insert(
-        "audioDurationMs".into(),
+        INPUT_KEY_CHAR_COUNT.into(),
+        (input.char_count as i64).into(),
+    );
+    map.insert(
+        INPUT_KEY_AUDIO_DURATION_MS.into(),
         (input.audio_duration_ms as i64).into(),
     );
     map.insert(
-        "language".into(),
+        INPUT_KEY_LANGUAGE.into(),
         input
             .language
             .clone()
@@ -156,15 +247,18 @@ fn input_map(input: &PolishStrategyInput) -> Map {
             .unwrap_or(Dynamic::UNIT),
     );
     map.insert(
-        "confidence".into(),
+        INPUT_KEY_CONFIDENCE.into(),
         input
             .confidence
             .map(|value| Dynamic::from(value as f64))
             .unwrap_or(Dynamic::UNIT),
     );
-    map.insert("asrProvider".into(), input.asr_provider.clone().into());
     map.insert(
-        "asrModel".into(),
+        INPUT_KEY_ASR_PROVIDER.into(),
+        input.asr_provider.clone().into(),
+    );
+    map.insert(
+        INPUT_KEY_ASR_MODEL.into(),
         input
             .asr_model
             .clone()
@@ -178,65 +272,59 @@ fn parse_decision(result: Dynamic) -> Result<PolishStrategyDecision, StrategyErr
     let map = result
         .try_cast::<Map>()
         .ok_or(StrategyError::InvalidReturn)?;
-    if map.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "action" | "temperature" | "maxTokens" | "reasoningEffort"
-        )
-    }) {
+    if map
+        .keys()
+        .any(|key| !ALLOWED_RETURN_KEYS.contains(&key.as_str()))
+    {
         return Err(StrategyError::InvalidReturn);
     }
     let action = map
-        .get("action")
+        .get(RETURN_ACTION_KEY)
         .and_then(|value| value.clone().try_cast::<String>())
         .ok_or(StrategyError::InvalidReturn)?;
     let overrides = parse_overrides(&map)?;
-    match action.trim() {
-        "skip" if overrides.is_empty() => Ok(PolishStrategyDecision::Skip),
-        "polish" if overrides.is_empty() => Ok(PolishStrategyDecision::Polish),
-        "request" => Ok(PolishStrategyDecision::Request(overrides)),
+    match PolishStrategyAction::parse(&action) {
+        Some(PolishStrategyAction::Skip) if overrides.is_empty() => Ok(PolishStrategyDecision::Skip),
+        Some(PolishStrategyAction::Polish) if overrides.is_empty() => {
+            Ok(PolishStrategyDecision::Polish)
+        }
+        Some(PolishStrategyAction::Request) => Ok(PolishStrategyDecision::Request(overrides)),
         _ => Err(StrategyError::InvalidReturn),
     }
 }
 
 fn parse_overrides(map: &Map) -> Result<PolishRequestOverrides, StrategyError> {
-    let temperature_milli = match map.get("temperature") {
+    let temperature_milli = match map.get(OVERRIDE_KEY_TEMPERATURE) {
         None => None,
         Some(value) => {
             let value = numeric_f64(value).ok_or(StrategyError::InvalidReturn)?;
-            if !value.is_finite() || !(0.0..=2.0).contains(&value) {
+            if !value.is_finite() || !(MIN_TEMPERATURE..=MAX_TEMPERATURE).contains(&value) {
                 return Err(StrategyError::InvalidReturn);
             }
             Some((value * 1_000.0).round() as u32)
         }
     };
-    let max_tokens = match map.get("maxTokens") {
+    let max_tokens = match map.get(OVERRIDE_KEY_MAX_TOKENS) {
         None => None,
         Some(value) => {
             let value = value
                 .clone()
                 .try_cast::<i64>()
                 .ok_or(StrategyError::InvalidReturn)?;
-            if !(1..=i64::from(MAX_OUTPUT_TOKENS)).contains(&value) {
+            if !(i64::from(MIN_OUTPUT_TOKENS)..=i64::from(MAX_OUTPUT_TOKENS)).contains(&value) {
                 return Err(StrategyError::InvalidReturn);
             }
             Some(value as u32)
         }
     };
-    let reasoning_effort = match map.get("reasoningEffort") {
+    let reasoning_effort = match map.get(OVERRIDE_KEY_REASONING_EFFORT) {
         None => None,
         Some(value) => {
             let value = value
                 .clone()
                 .try_cast::<String>()
                 .ok_or(StrategyError::InvalidReturn)?;
-            Some(match value.trim() {
-                "none" => ReasoningEffort::None,
-                "low" => ReasoningEffort::Low,
-                "medium" => ReasoningEffort::Medium,
-                "high" => ReasoningEffort::High,
-                _ => return Err(StrategyError::InvalidReturn),
-            })
+            Some(ReasoningEffort::parse(&value).ok_or(StrategyError::InvalidReturn)?)
         }
     };
     Ok(PolishRequestOverrides {
@@ -365,5 +453,117 @@ mod tests {
     fn script_size_limit_fails_open() {
         let script = "x".repeat(MAX_SCRIPT_BYTES + 1);
         assert_eq!(evaluate(&config(&script), &input("hello")), None);
+    }
+
+    #[test]
+    fn input_size_limit_and_infinite_loop_fail_open() {
+        let huge = input(&"a".repeat(MAX_INPUT_TEXT_BYTES + 1));
+        assert_eq!(
+            evaluate(&config(r#"fn strategy(input) { #{ action: "skip" } }"#), &huge),
+            None
+        );
+        assert_eq!(
+            evaluate(
+                &config(r#"fn strategy(input) { while true {} #{ action: "skip" } }"#),
+                &input("hello"),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn documented_override_bounds_and_incompatible_actions_are_enforced() {
+        // Exact boundary values succeed.
+        assert_eq!(
+            evaluate(
+                &config(
+                    r#"fn strategy(input) { #{ action: "request", temperature: 0, maxTokens: 1, reasoningEffort: "none" } }"#
+                ),
+                &input("hello"),
+            ),
+            Some(PolishStrategyDecision::Request(PolishRequestOverrides {
+                temperature_milli: Some(0),
+                max_tokens: Some(1),
+                reasoning_effort: Some(ReasoningEffort::None),
+            }))
+        );
+        assert_eq!(
+            evaluate(
+                &config(
+                    r#"fn strategy(input) { #{ action: "request", temperature: 2.0, maxTokens: 1000000, reasoningEffort: "high" } }"#
+                ),
+                &input("hello"),
+            ),
+            Some(PolishStrategyDecision::Request(PolishRequestOverrides {
+                temperature_milli: Some(2_000),
+                max_tokens: Some(MAX_OUTPUT_TOKENS),
+                reasoning_effort: Some(ReasoningEffort::High),
+            }))
+        );
+
+        // Out-of-bounds values and overrides on skip/polish fail open.
+        for script in [
+            r#"fn strategy(input) { #{ action: "request", temperature: -0.01 } }"#,
+            r#"fn strategy(input) { #{ action: "request", temperature: 2.01 } }"#,
+            r#"fn strategy(input) { #{ action: "request", maxTokens: 0 } }"#,
+            r#"fn strategy(input) { #{ action: "request", maxTokens: 1000001 } }"#,
+            r#"fn strategy(input) { #{ action: "request", reasoningEffort: "ultra" } }"#,
+            r#"fn strategy(input) { #{ action: "skip", temperature: 0.4 } }"#,
+            r#"fn strategy(input) { #{ action: "polish", maxTokens: 100 } }"#,
+        ] {
+            assert_eq!(evaluate(&config(script), &input("hello")), None, "{script}");
+        }
+
+        // Typed enums round-trip cleanly.
+        for effort in ReasoningEffort::ALL {
+            assert_eq!(ReasoningEffort::parse(effort.as_str()), Some(effort));
+        }
+        for action in PolishStrategyAction::ALL {
+            assert_eq!(PolishStrategyAction::parse(action.as_str()), Some(action));
+        }
+    }
+
+    #[test]
+    fn agent_skill_examples_evaluate_as_documented() {
+        let short_skip = r#"
+fn strategy(input) {
+    if input["charCount"] <= 3 {
+        #{ action: "skip" }
+    } else {
+        #{ action: "polish" }
+    }
+}
+"#;
+        assert_eq!(
+            evaluate(&config(short_skip), &input("ok")),
+            Some(PolishStrategyDecision::Skip)
+        );
+        assert_eq!(
+            evaluate(&config(short_skip), &input("hello world")),
+            Some(PolishStrategyDecision::Polish)
+        );
+
+        let long_en_low_effort = r#"
+fn strategy(input) {
+    if input["language"] == "en" && input["charCount"] > 160 {
+        #{ action: "request", reasoningEffort: "low" }
+    } else {
+        #{ action: "polish" }
+    }
+}
+"#;
+        let long_en = input(&"a".repeat(161));
+        assert_eq!(
+            evaluate(&config(long_en_low_effort), &long_en),
+            Some(PolishStrategyDecision::Request(PolishRequestOverrides {
+                temperature_milli: None,
+                max_tokens: None,
+                reasoning_effort: Some(ReasoningEffort::Low),
+            }))
+        );
+        assert_eq!(
+            evaluate(&config(long_en_low_effort), &input("short")),
+            Some(PolishStrategyDecision::Polish)
+        );
     }
 }
