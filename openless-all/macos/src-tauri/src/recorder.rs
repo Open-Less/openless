@@ -2193,6 +2193,7 @@ impl Recorder {
     }
 }
 
+
 impl Recorder {
     pub(crate) fn start_staged(
         microphone_device_name: Option<String>,
@@ -3107,6 +3108,7 @@ fn build_stream_for_format(
                             samples: floats,
                             channels,
                             input_sample_rate: input_sr,
+                            generation,
                         })) {
                             Ok(()) => {}
                             Err(TrySendError::Disconnected(_)) => {
@@ -3170,6 +3172,8 @@ struct RawAudioFrame {
     samples: Vec<f32>,
     channels: usize,
     input_sample_rate: u32,
+    /// Generation of the stream that captured this frame.
+    generation: u64,
 }
 
 enum AudioProcessingMessage {
@@ -3464,6 +3468,10 @@ fn handle_input_reopen_request<S>(
     // Stop waits for an in-flight build: cpal cannot cancel one.
     let built = build(generation);
     match built {
+        Ok((reopened, _)) if stop_flag.load(Ordering::SeqCst) => {
+            // Stop arrived during the build: keep the old stream for the normal shutdown.
+            release(reopened);
+        }
         Ok((reopened, detail)) => {
             state
                 .current_stream_generation
@@ -3483,13 +3491,14 @@ fn handle_input_reopen_request<S>(
                 attempt,
                 MAX_INPUT_REOPENS
             );
+            // The old stream stays current, so no generation boundary re-arms the detector.
+            state.input_reopen_rearms.fetch_add(1, Ordering::AcqRel);
         }
     }
     // The build can outlast the watchdog timeout.
     *state.last_callback_time.lock() = Some(std::time::Instant::now());
     // Zeros the old stream delivered during the build must not fire a second request.
     state.input_reopen_requested.store(false, Ordering::Release);
-    state.input_reopen_rearms.fetch_add(1, Ordering::AcqRel);
 }
 
 struct AudioProcessingWorker {
@@ -3552,6 +3561,7 @@ impl AudioProcessingWorker {
                 let summary = WorkerAudioSummary::default();
                 let mut dropout = InputDropoutDetector::default();
                 let mut dropout_armed_at = 0;
+                let mut newest_generation = 0;
                 let mut input_format: Option<(u32, usize)> = None;
                 let deliver = |chunk: openless_core::audio::NormalizedPcmChunk| {
                     state.note_first_pcm(true);
@@ -3570,6 +3580,15 @@ impl AudioProcessingWorker {
                     let QueuedAudioProcessingMessage { message, _reservation } = queued;
                     match message {
                         AudioProcessingMessage::Frame(frame) => {
+                            // A callback of the replaced stream can enqueue after the new one's
+                            // first frames; its audio must not splice into the recovered stream.
+                            if frame.generation < newest_generation {
+                                continue;
+                            }
+                            if frame.generation > newest_generation {
+                                newest_generation = frame.generation;
+                                dropout.rearm();
+                            }
                             update_peak(&state.peak_input_rms_milli, rms(&frame.samples));
                             let rearms = state.input_reopen_rearms.load(Ordering::Acquire);
                             if rearms != dropout_armed_at {
@@ -3718,8 +3737,8 @@ struct StreamState {
     input_reopen_requested: AtomicBool,
     /// Reopen attempts used in this capture; reset at each Flush (capture boundary).
     input_reopen_attempts: AtomicU32,
-    /// Bumped once a reopen build has finished; the worker re-arms its dropout detector then,
-    /// not while the old stream is still delivering during the build.
+    /// Bumped when a reopen build fails; the worker then re-arms its dropout detector for the
+    /// next attempt on the same stream. A successful reopen re-arms at its generation boundary.
     input_reopen_rearms: AtomicU32,
     /// Off for the warm stream and under Voice Isolation.
     input_dropout_detection: AtomicBool,
@@ -4270,6 +4289,7 @@ mod tests {
                     samples: [0.2_f32, 0.4].repeat(480),
                     channels: 2,
                     input_sample_rate: 48_000,
+                    generation: 0,
                 }))
                 .unwrap();
         }
@@ -4306,6 +4326,7 @@ mod tests {
                     samples: vec![0.3; 1001],
                     channels: 1,
                     input_sample_rate: 44_100,
+                    generation: 0,
                 }))
                 .unwrap();
             let (done, ack) = channel();
@@ -4335,6 +4356,7 @@ mod tests {
                     samples: vec![0.25; samples],
                     channels: 1,
                     input_sample_rate: 48_000,
+                    generation: 0,
                 })
             };
             let frames = 3 * 48_000 / samples;
@@ -4371,6 +4393,7 @@ mod tests {
             samples: vec![0.0; 48_000 * 64],
             channels: 64,
             input_sample_rate: 48_000,
+            generation: 0,
         });
         assert!(matches!(sender.try_send(frame), Err(TrySendError::Full(_))));
         assert_eq!(sender.backlog.micros.load(Ordering::Acquire), 0);
@@ -4413,6 +4436,7 @@ mod tests {
                     samples: vec![0.25; 997],
                     channels: 1,
                     input_sample_rate: TARGET_SAMPLE_RATE,
+                    generation: 0,
                 }))
                 .unwrap();
             entered_rx
@@ -4426,6 +4450,7 @@ mod tests {
                         samples: vec![0.5; 160],
                         channels: 1,
                         input_sample_rate: TARGET_SAMPLE_RATE,
+                        generation: 0,
                     }))
                     .is_ok());
             }
@@ -4488,6 +4513,7 @@ mod tests {
                     samples: vec![0.25; 160],
                     channels: 1,
                     input_sample_rate: 16_000,
+                    generation: 0,
                 }))
                 .unwrap();
         }
@@ -4545,6 +4571,7 @@ mod tests {
                 samples: vec![0.25, -0.25],
                 channels: 1,
                 input_sample_rate: TARGET_SAMPLE_RATE,
+                generation: 0,
             }))
             .unwrap();
         drop(sender);
@@ -4584,6 +4611,7 @@ mod tests {
                 samples: vec![0.15; 317],
                 channels: 1,
                 input_sample_rate: TARGET_SAMPLE_RATE,
+                generation: 0,
             }))
             .unwrap();
         let (done_tx, done_rx) = channel();
@@ -4607,6 +4635,7 @@ mod tests {
                 samples: vec![-0.15; 211],
                 channels: 1,
                 input_sample_rate: TARGET_SAMPLE_RATE,
+                generation: 0,
             }))
             .unwrap();
         worker.finish();
@@ -4646,6 +4675,7 @@ mod tests {
                     samples: vec![0.25, -0.25],
                     channels: 1,
                     input_sample_rate: TARGET_SAMPLE_RATE,
+                    generation: 0,
                 }))
                 .unwrap();
         }
@@ -5109,6 +5139,7 @@ mod tests {
                         samples: dropout_signal(0.01, 1, rate, 0.25),
                         channels: 1,
                         input_sample_rate: rate,
+                        generation: 0,
                     }))
                     .unwrap();
                 // Keep the backlog empty so the worker never sheds enhancement.
@@ -5147,6 +5178,10 @@ mod tests {
     }
 
     fn send_mono_16k(sender: &AudioProcessingSender, samples: Vec<f32>) {
+        send_mono_16k_from(sender, 0, samples);
+    }
+
+    fn send_mono_16k_from(sender: &AudioProcessingSender, generation: u64, samples: Vec<f32>) {
         // 100 ms callbacks, each settled, so long zero runs stay under the backlog limit.
         for callback in samples.chunks(1_600) {
             let frame = RawAudioFrame {
@@ -5154,6 +5189,7 @@ mod tests {
                 samples: callback.to_vec(),
                 channels: 1,
                 input_sample_rate: 16_000,
+                generation,
             };
             sender.send(AudioProcessingMessage::Frame(frame)).unwrap();
             settle(sender);
@@ -5218,7 +5254,8 @@ mod tests {
             },
             |_| {},
         );
-        send_mono_16k(&sender, dropout_zeros(0.1, 1, 16_000));
+        // The first frames of the new stream (generation 1).
+        send_mono_16k_from(&sender, 1, dropout_zeros(0.1, 1, 16_000));
         settle(&sender);
         handle_input_reopen_request(
             &state,
@@ -5250,6 +5287,7 @@ mod tests {
                     samples: callback.to_vec(),
                     channels: 1,
                     input_sample_rate: 24_000,
+                    generation: 0,
                 };
                 sender.send(AudioProcessingMessage::Frame(frame)).unwrap();
                 settle(&sender);
@@ -5397,6 +5435,95 @@ mod tests {
         harness.request(Ok("first"));
         assert!(harness.built.is_empty());
         assert_eq!(harness.attempts(), 0);
+    }
+
+    #[test]
+    fn queued_zeros_of_the_old_stream_do_not_count_toward_the_new_streams_silence() {
+        let (state, worker, sender) = dropout_worker();
+        send_mono_16k(&sender, dropout_signal(0.5, 1, 16_000, 0.25));
+        send_mono_16k(&sender, dropout_zeros(2.5, 1, 16_000));
+        settle(&sender);
+        assert!(state.input_reopen_requested.load(Ordering::Acquire));
+        let (stop, mut stream) = (AtomicBool::new(false), "old");
+        handle_input_reopen_request(
+            &state,
+            &stop,
+            &mut stream,
+            |_| Ok(("new", String::new())),
+            |_| {},
+        );
+        // The worker only now reaches zeros the old stream queued before the switch.
+        send_mono_16k(&sender, dropout_zeros(2.5, 1, 16_000));
+        send_mono_16k_from(&sender, 1, dropout_signal(0.5, 1, 16_000, 0.25));
+        settle(&sender);
+        assert!(
+            !state.input_reopen_requested.load(Ordering::Acquire),
+            "stale zeros requested a reopen on a healthy stream"
+        );
+        assert_eq!(state.input_reopen_attempts.load(Ordering::Acquire), 1);
+        drop(sender);
+        worker.finish();
+    }
+
+    #[test]
+    fn late_frames_of_the_old_stream_are_dropped_after_the_switch() {
+        let path = archive_test_path("openless-late-old-frames");
+        let writer = Arc::new(WavArchiveWriter::create(&path).unwrap());
+        let consumer = Arc::new(RecordingConsumer::default());
+        let (worker, sender) = AudioProcessingWorker::start_with_targets(
+            Default::default(),
+            consumer.clone(),
+            Arc::new(|_| {}),
+            Some(writer.clone()),
+            None,
+            Arc::new(StreamState::new()),
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        // Old stream, new stream, then an old callback that enqueues after the switch.
+        for (generation, level) in [(0, 0.7_f32), (1, 0.3), (0, 0.7), (1, 0.3)] {
+            send_mono_16k_from(&sender, generation, vec![level; 1_600]);
+        }
+        drop(sender);
+        worker.finish();
+        writer.finish();
+        let loud = |pcm: &[u8]| {
+            pcm.chunks_exact(2)
+                .filter(|s| i16::from_le_bytes([s[0], s[1]]) > 16_000)
+                .count()
+        };
+        let delivered = consumer.chunks.lock().unwrap().concat();
+        assert_eq!(delivered.len(), 3 * 1_600 * 2, "the late frame is not delivered");
+        assert_eq!(loud(&delivered), 1_600);
+        let wav = std::fs::read(&path).unwrap();
+        assert_eq!(&wav[44..], delivered, "the archive matches the delivered audio");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn stop_during_a_reopen_build_releases_the_new_stream_unused() {
+        let mut harness = ReopenHarness::new();
+        harness
+            .state
+            .input_reopen_requested
+            .store(true, Ordering::Release);
+        handle_input_reopen_request(
+            &harness.state,
+            &harness.stop,
+            &mut harness.stream,
+            |generation| {
+                harness.built.push(generation);
+                harness.stop.store(true, Ordering::SeqCst);
+                Ok(("new", String::new()))
+            },
+            |unused| harness.released.push(unused),
+        );
+        assert_eq!(harness.stream, "original", "the old stream stays for the normal shutdown");
+        assert_eq!(harness.released, vec!["new"]);
+        assert!(harness.state.is_current_stream(0));
+        assert!(!harness.state.is_current_stream(harness.built[0]));
     }
 
     #[test]
