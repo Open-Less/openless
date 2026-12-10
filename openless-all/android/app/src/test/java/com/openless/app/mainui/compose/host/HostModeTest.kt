@@ -62,6 +62,23 @@ class HostModeTest {
         assertEquals(false, allowsClosedHostIntent(ComposeHostIntent.DismissMigrationNotice))
     }
 
+    @Test fun overviewBackPreservesStyleSubsection() {
+        val restored = restorationForOverviewBack(
+            com.openless.app.mainui.compose.bridge.Issue14UiState(
+                route = "style",
+                section = "translation",
+                scrollPositions = mapOf("style:translation" to 8),
+                backStack = listOf("overview:my-styles"),
+                uncertainMutation = true,
+            ),
+        )
+        assertEquals("overview", restored.route)
+        assertEquals("translation", restored.section)
+        assertEquals(mapOf("style:translation" to 8), restored.scrollPositions)
+        assertEquals(listOf("overview:my-styles"), restored.backStack)
+        assertEquals(true, restored.uncertainMutation)
+    }
+
     @Test fun releaseGateRejectsComposeCandidate() {
         val intent = Intent().putExtra(HostModeResolver.EXTRA_COMPOSE_CANDIDATE, true)
         assertEquals(HostMode.VIEWS, HostModeResolver.resolve(intent, debuggable = false))

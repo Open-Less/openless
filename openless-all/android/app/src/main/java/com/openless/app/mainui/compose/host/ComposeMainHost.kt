@@ -146,13 +146,7 @@ class ComposeMainHost(
             return true
         }
         if (current.route != "overview") {
-            adapter.dispatch(Issue14UiIntent.Restore(Issue14Restoration(
-                route = "overview",
-                section = "my-styles",
-                scrollPositions = current.scrollPositions,
-                backStack = current.backStack,
-                uncertainMutation = current.uncertainMutation,
-            )))
+            adapter.dispatch(Issue14UiIntent.Restore(restorationForOverviewBack(current)))
             return true
         }
         return false
@@ -213,6 +207,15 @@ class ComposeMainHost(
 internal fun canRetryAfterStartFailure(stopFailure: Throwable?): Boolean = stopFailure == null
 
 internal fun shouldFailClosedAfterStopFailure(stopFailure: Throwable?): Boolean = stopFailure != null
+
+internal fun restorationForOverviewBack(current: Issue14UiState): Issue14Restoration =
+    Issue14Restoration(
+        route = "overview",
+        section = current.section,
+        scrollPositions = current.scrollPositions,
+        backStack = current.backStack,
+        uncertainMutation = current.uncertainMutation,
+    )
 
 internal fun allowsClosedHostIntent(intent: ComposeHostIntent): Boolean =
     intent == ComposeHostIntent.ReturnToViews
