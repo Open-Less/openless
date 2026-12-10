@@ -29,12 +29,12 @@ class HostModeTest {
 
     @Test fun composeRestorationMapsBackToViewsAndPreservesUncertainMutation() {
         val mapped = ComposeActivityRestoration.from(Issue14Restoration(
-            "settings", "my-styles", mapOf("settings" to -4, "history" to 12),
+            "settings", "my-styles", mapOf("settings:my-styles" to -4, "history:my-styles" to 12, "invalid" to 99),
             listOf("overview:my-styles", "history:my-styles"), true,
         ))
         assertEquals("SETTINGS", mapped.route)
         assertEquals("MY_STYLES", mapped.section)
-        assertEquals(mapOf("settings" to 0, "history" to 12), mapped.scrollPositions)
+        assertEquals(mapOf("SETTINGS:MY_STYLES" to 0, "HISTORY:MY_STYLES" to 12), mapped.scrollPositions)
         assertEquals(listOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES"), mapped.backStack)
         assertEquals(true, mapped.uncertainMutation)
     }
@@ -50,21 +50,23 @@ class HostModeTest {
 
     @Test fun restorationMappingAcceptsActivityUppercaseBackStack() {
         val mapped = ComposeActivityRestoration.from(Issue14Restoration(
-            "SETTINGS", "MY_STYLES", emptyMap(),
+            "SETTINGS", "MY_STYLES", mapOf("SETTINGS:MY_STYLES" to 7, "invalid" to 9),
             listOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES"), false,
         ))
         assertEquals("SETTINGS", mapped.route)
         assertEquals("MY_STYLES", mapped.section)
         assertEquals(listOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES"), mapped.backStack)
+        assertEquals(mapOf("SETTINGS:MY_STYLES" to 7), mapped.scrollPositions)
     }
 
     @Test fun restorationMappingNormalizesActivityFormatForCompose() {
         val mapped = ComposeActivityRestoration.toCompose(Issue14Restoration(
-            "SETTINGS", "MY_STYLES", emptyMap(),
+            "SETTINGS", "MY_STYLES", mapOf("SETTINGS:MY_STYLES" to 7, "invalid" to 9),
             listOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES"), false,
         ))
         assertEquals("settings", mapped.route)
         assertEquals("my-styles", mapped.section)
         assertEquals(listOf("overview:my-styles", "history:my-styles"), mapped.backStack)
+        assertEquals(mapOf("settings:my-styles" to 7), mapped.scrollPositions)
     }
 }

@@ -14,12 +14,14 @@ import androidx.compose.runtime.mutableStateOf
 sealed interface ComposeHostIntent {
     data object Retry : ComposeHostIntent
     data object ReturnToViews : ComposeHostIntent
+    data object DismissMigrationNotice : ComposeHostIntent
     data class Bridge(val value: Issue14UiIntent) : ComposeHostIntent
 }
 
 data class ComposeHostState(
     val bridge: Issue14UiState = Issue14UiState(),
     val hostError: String? = null,
+    val migrationNotice: String? = null,
 )
 
 /** Owns only the Compose candidate's lifecycle-bound typed presentation adapter. */
@@ -27,9 +29,12 @@ class ComposeMainHost(
     context: Context,
     gateway: NativeUiGateway,
     private val initialRestoration: Issue14Restoration,
+    initialMigrationNotice: String? = null,
     private val onReturnToViews: (String) -> Unit,
 ) : AutoCloseable {
-    private val stateHolder: MutableState<ComposeHostState> = mutableStateOf(ComposeHostState())
+    private val stateHolder: MutableState<ComposeHostState> = mutableStateOf(
+        ComposeHostState(migrationNotice = initialMigrationNotice),
+    )
     private val adapter = Issue14LifecycleAdapter(
         context = context.applicationContext,
         port = GatewayIssue14NativePort(gateway),
@@ -67,8 +72,28 @@ class ComposeMainHost(
                 adapter.dispatch(Issue14UiIntent.RetryStartup)
             }
             ComposeHostIntent.ReturnToViews -> onReturnToViews(state.hostError ?: "Explicit candidate rollback")
+            ComposeHostIntent.DismissMigrationNotice -> stateHolder.value = stateHolder.value.copy(migrationNotice = null)
             is ComposeHostIntent.Bridge -> adapter.dispatch(intent.value)
         }
+    }
+
+    fun showMigrationNotice() {
+        if (!closed) stateHolder.value = stateHolder.value.copy(
+            migrationNotice = "Voice edit is being migrated. No external text will be read, replaced, or written.",
+        )
+    }
+
+    /** External NativeEntryPoints replace the route without creating navigation history. */
+    fun replaceRoute(route: String, section: String) {
+        if (closed) return
+        val current = state.bridge
+        adapter.dispatch(Issue14UiIntent.Restore(Issue14Restoration(
+            route = route,
+            section = section,
+            scrollPositions = current.scrollPositions,
+            backStack = current.backStack,
+            uncertainMutation = current.uncertainMutation,
+        )))
     }
 
     fun handleBack(): Boolean {

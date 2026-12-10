@@ -222,12 +222,11 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             if (composeHost?.state?.bridge?.mutation == com.openless.app.mainui.compose.bridge.MutationState.IN_FLIGHT) return
             setIntent(intent)
             readEntryIntent(intent)
-            composeHost?.dispatch(ComposeHostIntent.Bridge(
-                com.openless.app.mainui.compose.bridge.Issue14UiIntent.Navigate(
-                    route = composeRoute(destination),
-                    section = composeSection(section),
-                )
-            ))
+            composeHost?.replaceRoute(composeRoute(destination), composeSection(section))
+            if (voiceEditNotice) {
+                composeHost?.showMigrationNotice()
+                voiceEditNotice = false
+            }
             return
         }
         if (screen?.isBusy == true || screen?.hasModal == true || noticeDialog != null) return
@@ -285,6 +284,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             context = applicationContext,
             gateway = gateway,
             initialRestoration = ComposeActivityRestoration.toCompose(restoration),
+            initialMigrationNotice = if (voiceEditNotice) {
+                voiceEditNotice = false
+                "Voice edit is being migrated. No external text will be read, replaced, or written."
+            } else null,
             onReturnToViews = { returnToViews() },
         )
         val view = ComposeView(this).apply {

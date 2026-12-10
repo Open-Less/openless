@@ -24,6 +24,14 @@ fun ComposeMainRoot(
             modifier = modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
         ) {
             BasicText("OpenLess Compose candidate")
+            if (state.migrationNotice != null) {
+                BasicText(state.migrationNotice, modifier = Modifier.padding(vertical = 16.dp))
+                OpenLessSemanticAction(
+                    label = "OK",
+                    state = com.openless.app.mainui.compose.foundation.OpenLessComponentState(),
+                    onClick = { onIntent(ComposeHostIntent.DismissMigrationNotice) },
+                )
+            }
             BasicText(
                 state.hostError
                     ?: when (state.bridge.connection) {
