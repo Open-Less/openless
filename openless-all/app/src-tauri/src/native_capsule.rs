@@ -318,6 +318,8 @@ impl NativeCapsule {
         let processing_jobs: Vec<_> = snapshot.processing_dictations.into_iter()
             .filter(|job| job.session_id.map(|id| id.to_string()) != payload.session_id).collect();
         let reference_notice_meta = payload.session_id.as_deref().and_then(crate::dictation_references::notice_meta);
+        let (text, labels) =
+            native_text_and_labels(&self.locale, payload.message.as_deref());
         let mut frame = Frame {
             session_id: payload.session_id.clone().unwrap_or_default(),
             sequence,
@@ -327,7 +329,7 @@ impl NativeCapsule {
                 reference_notice_id: reference_notice_meta.as_ref().map(|meta| meta.0.clone()),
                 reference_notice_expires_at_ms: reference_notice_meta.as_ref().map(|meta| meta.1),
                 phase: phase.into(),
-                text: openless_capsule::message_text(payload.message.as_deref(), &self.locale.lock()),
+                text,
                 audio_level: (!payload.warming).then_some(payload.level),
                 translation_active: payload.translation,
                 skip_auto_style: payload.skip_auto_style,
@@ -349,7 +351,7 @@ impl NativeCapsule {
             processing_count: processing_jobs.len(),
             processing_translation: processing_jobs.first().is_some_and(|job| job.translation_active),
             processing_session_id: processing_jobs.first().and_then(|task| task.session_id).map(|id| id.to_string()),
-            labels: CapsuleLabels::for_locale(&self.locale.lock()),
+            labels,
             theme: match preferences.theme_mode {
                 ThemeMode::System => openless_capsule::ThemeMode::System,
                 ThemeMode::Light => openless_capsule::ThemeMode::Light,
@@ -511,6 +513,20 @@ impl NativeCapsule {
     }
 }
 
+/// Frame text and labels for the current UI locale. Read in their own
+/// statement so no locale guard is alive while the frame literal runs
+/// (`translation_target` locks `locale` again; `parking_lot` is not reentrant).
+fn native_text_and_labels(
+    locale: &parking_lot::Mutex<String>,
+    message: Option<&str>,
+) -> (String, CapsuleLabels) {
+    let locale = locale.lock().clone();
+    (
+        openless_capsule::message_text(message, &locale),
+        CapsuleLabels::for_locale(&locale),
+    )
+}
+
 #[cfg(target_os = "macos")]
 fn localized_language_name(code: &str, locale: &str) -> Option<String> {
     use objc2::{msg_send, runtime::AnyClass, runtime::AnyObject};
@@ -562,6 +578,25 @@ pub(crate) fn native_capsule_set_locale(app: tauri::AppHandle, locale: String) {
 #[cfg(test)]
 mod theme_tests {
     use super::*;
+
+    #[test]
+    fn native_text_and_labels_does_not_deadlock_and_releases_the_locale() {
+        let locale = Arc::new(parking_lot::Mutex::new("zh-CN".to_string()));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker_locale = Arc::clone(&locale);
+        std::thread::spawn(move || {
+            let _ = sender.send(native_text_and_labels(
+                &worker_locale,
+                Some(openless_capsule::STYLE_LLM_MISSING_MESSAGE),
+            ));
+        });
+        let (text, labels) = receiver
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("native_text_and_labels deadlocked on the locale lock");
+        assert_eq!(text, "未配置语言模型");
+        assert_eq!(labels, CapsuleLabels::for_locale("zh-CN"));
+        assert!(locale.try_lock().is_some());
+    }
 
     #[test]
     fn input_owner_projects_the_first_job_only_after_capture_releases() {
