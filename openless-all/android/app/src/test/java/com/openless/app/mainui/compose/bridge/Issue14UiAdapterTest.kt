@@ -195,6 +195,34 @@ class Issue14UiAdapterTest {
         assertEquals(Issue14UiError.MutationUncertain, adapter.state.error)
     }
 
+    @Test fun staleRestoreCannotClearUncertainMutationFence() {
+        val worker = Steps(); val ui = Steps()
+        val adapter = Issue14LifecycleAdapter(
+            app(), GatewayIssue14NativePort(FixtureGateway(worker, ui)), noEvents())
+        adapter.onStart(); settle(worker, ui)
+        adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", false))
+        worker.next()
+        adapter.onStop()
+        adapter.dispatch(Issue14UiIntent.Restore(Issue14Restoration(
+            route = "overview", section = "my-styles", scrollPositions = emptyMap(),
+            backStack = emptyList(), uncertainMutation = false)))
+        assertTrue(adapter.state.uncertainMutation)
+    }
+
+    @Test fun mutationDoesNotDispatchWhileVocabularyReconciliationLoads() {
+        val worker = Steps(); val ui = Steps()
+        val gateway = FixtureGateway(worker, ui)
+        val adapter = Issue14LifecycleAdapter(
+            app(), GatewayIssue14NativePort(gateway), noEvents())
+        adapter.onStart(); settle(worker, ui)
+        adapter.dispatch(Issue14UiIntent.RefreshVocabulary)
+        assertTrue(adapter.state.vocabularyLoading)
+        val before = gateway.commands.toList()
+        adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", false))
+        assertEquals(MutationState.IDLE, adapter.state.mutation)
+        assertEquals(before, gateway.commands)
+    }
+
     @Test fun successfulRefreshAfterStopReconcilesUncertainMutation() {
         val worker = Steps(); val ui = Steps()
         val gateway = FixtureGateway(worker, ui)

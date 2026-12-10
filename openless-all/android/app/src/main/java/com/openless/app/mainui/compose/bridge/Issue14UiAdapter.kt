@@ -75,7 +75,7 @@ class Issue14UiAdapter(
                 section = intent.value.section,
                 scrollPositions = intent.value.scrollPositions.mapValues { it.value.coerceAtLeast(0) },
                 backStack = intent.value.backStack.takeLast(32),
-                uncertainMutation = intent.value.uncertainMutation,
+                uncertainMutation = state.uncertainMutation || intent.value.uncertainMutation,
             ))
             Issue14UiIntent.DismissError -> publish(state.copy(error = null))
         }
@@ -188,7 +188,9 @@ class Issue14UiAdapter(
     }
 
     private fun setVocabularyEnabled(intent: Issue14UiIntent.SetVocabularyEnabled) {
-        if (!active || state.connection != ConnectionState.READY || state.mutation != MutationState.IDLE) return
+        if (!active || state.connection != ConnectionState.READY ||
+            state.mutation != MutationState.IDLE || state.vocabularyLoading
+        ) return
         if (intent.id.isBlank()) {
             val error = Issue14UiError.ContractViolation("Vocabulary identity is required")
             publish(state.copy(error = error))
