@@ -1,4 +1,10 @@
+#[cfg(target_os = "linux")]
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(target_os = "linux")]
+use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
 #[cfg(target_os = "linux")]
 use std::time::Duration;
@@ -319,7 +325,16 @@ impl CredentialStore for LinuxCredentialStore {
         &self,
         account: openless_core::credentials::SyncSecretAccount,
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
-        Box::pin(async move { read_sync_secret_value(&account) })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || read_sync_secret_value(&account))
+                .await
+                .map_err(|_| {
+                    BackendError::new(
+                        BackendErrorCode::Internal,
+                        "sync secret read worker panicked",
+                    )
+                })?
+        })
     }
 
     fn write_sync_secret(
@@ -327,14 +342,32 @@ impl CredentialStore for LinuxCredentialStore {
         account: openless_core::credentials::SyncSecretAccount,
         value: SecretValue,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
-        Box::pin(async move { write_sync_secret_value(&account, &value) })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || write_sync_secret_value(&account, &value))
+                .await
+                .map_err(|_| {
+                    BackendError::new(
+                        BackendErrorCode::Internal,
+                        "sync secret write worker panicked",
+                    )
+                })?
+        })
     }
 
     fn remove_sync_secret(
         &self,
         account: openless_core::credentials::SyncSecretAccount,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
-        Box::pin(async move { remove_sync_secret_value(&account) })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || remove_sync_secret_value(&account))
+                .await
+                .map_err(|_| {
+                    BackendError::new(
+                        BackendErrorCode::Internal,
+                        "sync secret remove worker panicked",
+                    )
+                })?
+        })
     }
 
 
@@ -350,37 +383,94 @@ impl CredentialStore for LinuxCredentialStore {
             .expect("credential metadata lock poisoned")
             .clone();
         Box::pin(async move {
-            use openless_core::credentials::{
-                SyncChannel, SyncCredentialRecord, SyncCredentials, SyncNamespace,
-            };
-            eprintln!("[linux-creds] capture start: channels={}", state.metadata.list_channels(ChannelKind::Asr).len() + state.metadata.list_channels(ChannelKind::Llm).len());
-            let mut snapshot = SyncCredentials {
-                channels: Vec::new(),
-                credentials: Vec::new(),
-            };
-            for (kind, namespace, slot) in [
-                (ChannelKind::Asr, SyncNamespace::Asr, ProviderSlot::Asr),
-                (ChannelKind::Llm, SyncNamespace::Llm, ProviderSlot::Llm),
-            ] {
-                let active = state.metadata.active_provider(slot);
-                for channel in state.metadata.list_channels(kind) {
+            tokio::task::spawn_blocking(move || {
+                use openless_core::credentials::{
+                    SyncChannel, SyncCredentialRecord, SyncCredentials, SyncNamespace,
+                };
+                eprintln!("[linux-creds] capture start: channels={}", state.metadata.list_channels(ChannelKind::Asr).len() + state.metadata.list_channels(ChannelKind::Llm).len());
+                let mut snapshot = SyncCredentials {
+                    channels: Vec::new(),
+                    credentials: Vec::new(),
+                };
+                for (kind, namespace, slot) in [
+                    (ChannelKind::Asr, SyncNamespace::Asr, ProviderSlot::Asr),
+                    (ChannelKind::Llm, SyncNamespace::Llm, ProviderSlot::Llm),
+                ] {
+                    let active = state.metadata.active_provider(slot);
+                    for channel in state.metadata.list_channels(kind) {
+                        snapshot.channels.push(SyncChannel {
+                            id: channel.id.clone(),
+                            namespace,
+                            provider_type: channel.provider_type.clone(),
+                            name: channel.name.clone(),
+                            enabled: channel.enabled,
+                            order: channel.order,
+                            active: channel.id == active,
+                            configuration: state
+                                .channel_configuration
+                                .get(&format!("{}:{}", namespace.as_str(), channel.id))
+                                .cloned()
+                                .unwrap_or_default(),
+                        });
+                        let mut accounts = std::collections::BTreeMap::new();
+                        for key in state.keys.iter().filter(|key| {
+                            key.namespace == credential_namespace(namespace)
+                                && key.provider_id.as_deref() == Some(channel.id.as_str())
+                        }) {
+                            if let Some(secret) = read_secret(key)? {
+                                accounts.insert(key.account.clone(), secret.expose_secret().to_string());
+                            }
+                        }
+                        snapshot.credentials.push(SyncCredentialRecord {
+                            channel_id: channel.id.clone(),
+                            namespace,
+                            accounts,
+                        });
+                    }
+                }
+                // Omni 渠道：优先用元数据里保存的记录；没有就从 key 里推导。
+                let active_omni = state.metadata.active_provider(ProviderSlot::Omni);
+                let mut omni_channels = state.omni_channels.clone();
+                if omni_channels.is_empty() {
+                    let mut ids: Vec<String> = state
+                        .keys
+                        .iter()
+                        .filter(|key| key.namespace == CredentialNamespace::Omni)
+                        .filter_map(|key| key.provider_id.clone())
+                        .collect();
+                    if !active_omni.is_empty() {
+                        ids.push(active_omni.clone());
+                    }
+                    ids.sort();
+                    ids.dedup();
+                    for (order, id) in ids.into_iter().enumerate() {
+                        omni_channels.push(StoredOmniChannel {
+                            provider_type: id.clone(),
+                            name: id.clone(),
+                            enabled: true,
+                            order: order as u32,
+                            id,
+                        });
+                    }
+                }
+                for channel in &omni_channels {
                     snapshot.channels.push(SyncChannel {
                         id: channel.id.clone(),
-                        namespace,
+                        namespace: SyncNamespace::Omni,
                         provider_type: channel.provider_type.clone(),
                         name: channel.name.clone(),
                         enabled: channel.enabled,
                         order: channel.order,
-                        active: channel.id == active,
+                        active: channel.id == active_omni,
                         configuration: state
                             .channel_configuration
-                            .get(&format!("{}:{}", namespace.as_str(), channel.id))
+                            .get(&format!("omni:{}", channel.id))
                             .cloned()
                             .unwrap_or_default(),
                     });
                     let mut accounts = std::collections::BTreeMap::new();
                     for key in state.keys.iter().filter(|key| {
-                        key.namespace == credential_namespace(namespace)
+                        key.namespace == CredentialNamespace::Omni
                             && key.provider_id.as_deref() == Some(channel.id.as_str())
                     }) {
                         if let Some(secret) = read_secret(key)? {
@@ -389,74 +479,26 @@ impl CredentialStore for LinuxCredentialStore {
                     }
                     snapshot.credentials.push(SyncCredentialRecord {
                         channel_id: channel.id.clone(),
-                        namespace,
+                        namespace: SyncNamespace::Omni,
                         accounts,
                     });
                 }
-            }
-            // Omni 渠道：优先用元数据里保存的记录；没有就从 key 里推导。
-            let active_omni = state.metadata.active_provider(ProviderSlot::Omni);
-            let mut omni_channels = state.omni_channels.clone();
-            if omni_channels.is_empty() {
-                let mut ids: Vec<String> = state
-                    .keys
-                    .iter()
-                    .filter(|key| key.namespace == CredentialNamespace::Omni)
-                    .filter_map(|key| key.provider_id.clone())
-                    .collect();
-                if !active_omni.is_empty() {
-                    ids.push(active_omni.clone());
-                }
-                ids.sort();
-                ids.dedup();
-                for (order, id) in ids.into_iter().enumerate() {
-                    omni_channels.push(StoredOmniChannel {
-                        provider_type: id.clone(),
-                        name: id.clone(),
-                        enabled: true,
-                        order: order as u32,
-                        id,
-                    });
-                }
-            }
-            for channel in &omni_channels {
-                snapshot.channels.push(SyncChannel {
-                    id: channel.id.clone(),
-                    namespace: SyncNamespace::Omni,
-                    provider_type: channel.provider_type.clone(),
-                    name: channel.name.clone(),
-                    enabled: channel.enabled,
-                    order: channel.order,
-                    active: channel.id == active_omni,
-                    configuration: state
-                        .channel_configuration
-                        .get(&format!("omni:{}", channel.id))
-                        .cloned()
-                        .unwrap_or_default(),
-                });
-                let mut accounts = std::collections::BTreeMap::new();
-                for key in state.keys.iter().filter(|key| {
-                    key.namespace == CredentialNamespace::Omni
-                        && key.provider_id.as_deref() == Some(channel.id.as_str())
-                }) {
-                    if let Some(secret) = read_secret(key)? {
-                        accounts.insert(key.account.clone(), secret.expose_secret().to_string());
-                    }
-                }
-                snapshot.credentials.push(SyncCredentialRecord {
-                    channel_id: channel.id.clone(),
-                    namespace: SyncNamespace::Omni,
-                    accounts,
-                });
-            }
-            eprintln!(
-                "[linux-creds] capture done: channels={} (base={}) credentials={}",
-                snapshot.channels.len(),
-                snapshot.channels.len() - omni_channels.len(),
-                snapshot.credentials.len()
-            );
-            snapshot.validate()?;
-            Ok(snapshot)
+                eprintln!(
+                    "[linux-creds] capture done: channels={} (base={}) credentials={}",
+                    snapshot.channels.len(),
+                    snapshot.channels.len() - omni_channels.len(),
+                    snapshot.credentials.len()
+                );
+                snapshot.validate()?;
+                Ok(snapshot)
+            })
+            .await
+            .map_err(|_| {
+                BackendError::new(
+                    BackendErrorCode::Internal,
+                    "sync credential export worker panicked",
+                )
+            })?
         })
     }
 
@@ -492,96 +534,105 @@ impl CredentialStore for LinuxCredentialStore {
             .cloned()
             .collect();
         Box::pin(async move {
-            use openless_core::credentials::{
-                ChannelSummary, CredentialKey, CredentialMetadata, SyncNamespace,
-            };
-            eprintln!(
-                "[linux-creds] replace start: channels={} credentials={}",
-                snapshot.channels.len(),
-                snapshot.credentials.len()
-            );
-            snapshot.validate()?;
-            let mut asr = Vec::new();
-            let mut llm = Vec::new();
-            let mut omni_channels: Vec<StoredOmniChannel> = Vec::new();
-            let mut active = std::collections::HashMap::new();
-            for channel in &snapshot.channels {
-                let summary = ChannelSummary {
-                    id: channel.id.clone(),
-                    name: channel.name.clone(),
-                    provider_type: channel.provider_type.clone(),
-                    enabled: channel.enabled,
-                    order: channel.order,
-                    last_test: None,
+            tokio::task::spawn_blocking(move || {
+                use openless_core::credentials::{
+                    ChannelSummary, CredentialKey, CredentialMetadata, SyncNamespace,
                 };
-                match channel.namespace {
-                    SyncNamespace::Asr => asr.push(summary),
-                    SyncNamespace::Llm => llm.push(summary),
-                    SyncNamespace::Omni => omni_channels.push(StoredOmniChannel {
+                eprintln!(
+                    "[linux-creds] replace start: channels={} credentials={}",
+                    snapshot.channels.len(),
+                    snapshot.credentials.len()
+                );
+                snapshot.validate()?;
+                let mut asr = Vec::new();
+                let mut llm = Vec::new();
+                let mut omni_channels: Vec<StoredOmniChannel> = Vec::new();
+                let mut active = std::collections::HashMap::new();
+                for channel in &snapshot.channels {
+                    let summary = ChannelSummary {
                         id: channel.id.clone(),
-                        provider_type: channel.provider_type.clone(),
                         name: channel.name.clone(),
+                        provider_type: channel.provider_type.clone(),
                         enabled: channel.enabled,
                         order: channel.order,
-                    }),
+                        last_test: None,
+                    };
+                    match channel.namespace {
+                        SyncNamespace::Asr => asr.push(summary),
+                        SyncNamespace::Llm => llm.push(summary),
+                        SyncNamespace::Omni => omni_channels.push(StoredOmniChannel {
+                            id: channel.id.clone(),
+                            provider_type: channel.provider_type.clone(),
+                            name: channel.name.clone(),
+                            enabled: channel.enabled,
+                            order: channel.order,
+                        }),
+                    }
+                    if channel.active {
+                        active.insert(channel.namespace.as_str().to_string(), channel.id.clone());
+                    }
                 }
-                if channel.active {
-                    active.insert(channel.namespace.as_str().to_string(), channel.id.clone());
-                }
-            }
-            let mut channel_configuration = std::collections::BTreeMap::new();
-            for channel in &snapshot.channels {
-                if !channel.configuration.is_empty() {
-                    channel_configuration.insert(
-                        format!("{}:{}", channel.namespace.as_str(), channel.id),
-                        channel.configuration.clone(),
-                    );
-                }
-            }
-            let mut keys: Vec<CredentialKey> = preserved_keys.clone();
-            for record in &snapshot.credentials {
-                for (account, value) in &record.accounts {
-                    let key = CredentialKey::new(
-                        credential_namespace(record.namespace),
-                        Some(record.channel_id.clone()),
-                        account.clone(),
-                    )
-                    .inspect_err(|error| {
-                        eprintln!(
-                            "[linux-creds] restore failed at key build: ns={:?} channel={} account={} err={:?}",
-                            record.namespace, record.channel_id, account, error.code
+                let mut channel_configuration = std::collections::BTreeMap::new();
+                for channel in &snapshot.channels {
+                    if !channel.configuration.is_empty() {
+                        channel_configuration.insert(
+                            format!("{}:{}", channel.namespace.as_str(), channel.id),
+                            channel.configuration.clone(),
                         );
-                    })?;
-                    write_secret(&key, &SecretValue::new(value.clone())).inspect_err(|error| {
-                        eprintln!(
-                            "[linux-creds] restore failed writing secret: channel={} account={} err={:?} {}",
-                            record.channel_id, account, error.code, error.message
-                        );
-                    })?;
-                    keys.push(key);
+                    }
                 }
-            }
-            // No active Omni channel is a valid snapshot state. Selecting a fallback
-            // changes the recaptured document and makes restore verification roll back.
-            let active_omni = active.get("omni").cloned().unwrap_or_default();
-            let metadata = CredentialMetadata::from_parts(
-                asr,
-                llm,
-                active.get("asr").cloned().unwrap_or_default(),
-                active.get("llm").cloned().unwrap_or_default(),
-                active_omni,
-                0,
-            );
-            let mut state = state_handle
-                .lock()
-                .expect("credential metadata lock poisoned");
-            state.metadata = metadata;
-            state.omni_channels = omni_channels;
-            state.channel_configuration = channel_configuration;
-            state.keys = keys;
-            let result = persist_metadata(&metadata_path, &state);
-            eprintln!("[linux-creds] replace done: keys={} ok={:?}", state.keys.len(), result.is_ok());
-            result
+                let mut keys: Vec<CredentialKey> = preserved_keys.clone();
+                for record in &snapshot.credentials {
+                    for (account, value) in &record.accounts {
+                        let key = CredentialKey::new(
+                            credential_namespace(record.namespace),
+                            Some(record.channel_id.clone()),
+                            account.clone(),
+                        )
+                        .inspect_err(|error| {
+                            eprintln!(
+                                "[linux-creds] restore failed at key build: ns={:?} channel={} account={} err={:?}",
+                                record.namespace, record.channel_id, account, error.code
+                            );
+                        })?;
+                        write_secret(&key, &SecretValue::new(value.clone())).inspect_err(|error| {
+                            eprintln!(
+                                "[linux-creds] restore failed writing secret: channel={} account={} err={:?} {}",
+                                record.channel_id, account, error.code, error.message
+                            );
+                        })?;
+                        keys.push(key);
+                    }
+                }
+                // No active Omni channel is a valid snapshot state. Selecting a fallback
+                // changes the recaptured document and makes restore verification roll back.
+                let active_omni = active.get("omni").cloned().unwrap_or_default();
+                let metadata = CredentialMetadata::from_parts(
+                    asr,
+                    llm,
+                    active.get("asr").cloned().unwrap_or_default(),
+                    active.get("llm").cloned().unwrap_or_default(),
+                    active_omni,
+                    0,
+                );
+                let mut state = state_handle
+                    .lock()
+                    .expect("credential metadata lock poisoned");
+                state.metadata = metadata;
+                state.omni_channels = omni_channels;
+                state.channel_configuration = channel_configuration;
+                state.keys = keys;
+                let result = persist_metadata(&metadata_path, &state);
+                eprintln!("[linux-creds] replace done: keys={} ok={:?}", state.keys.len(), result.is_ok());
+                result
+            })
+            .await
+            .map_err(|_| {
+                BackendError::new(
+                    BackendErrorCode::Internal,
+                    "sync credential replace worker panicked",
+                )
+            })?
         })
     }
 
@@ -1143,6 +1194,28 @@ where
 }
 
 #[cfg(target_os = "linux")]
+const MAX_ACTIVE_VAULT_THREADS: usize = 4;
+#[cfg(target_os = "linux")]
+static ACTIVE_VAULT_THREADS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_os = "linux")]
+static SECRET_CACHE: OnceLock<Mutex<HashMap<String, Option<SecretValue>>>> = OnceLock::new();
+
+#[cfg(target_os = "linux")]
+fn secret_cache() -> &'static Mutex<HashMap<String, Option<SecretValue>>> {
+    SECRET_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(target_os = "linux")]
+struct VaultThreadGuard;
+
+#[cfg(target_os = "linux")]
+impl Drop for VaultThreadGuard {
+    fn drop(&mut self) {
+        ACTIVE_VAULT_THREADS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn run_with_vault_timeout_for<T, F>(
     label: &'static str,
     timeout: Duration,
@@ -1152,13 +1225,23 @@ where
     F: FnOnce() -> Result<T, BackendError> + Send + 'static,
     T: Send + 'static,
 {
+    let previous = ACTIVE_VAULT_THREADS.fetch_add(1, Ordering::AcqRel);
+    if previous >= MAX_ACTIVE_VAULT_THREADS {
+        ACTIVE_VAULT_THREADS.fetch_sub(1, Ordering::AcqRel);
+        log::warn!(
+            "Secret Service worker limit ({MAX_ACTIVE_VAULT_THREADS}) reached; failing fast instead of leaking OS threads"
+        );
+        return Err(crate::linux_access::vault_locked_error());
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name(format!("openless-vault-{label}"))
         .spawn(move || {
+            let _guard = VaultThreadGuard;
             let _ = tx.send(work());
         });
     if spawned.is_err() {
+        ACTIVE_VAULT_THREADS.fetch_sub(1, Ordering::AcqRel);
         return Err(BackendError::new(
             BackendErrorCode::Internal,
             "failed to start the credential vault worker",
@@ -1209,26 +1292,74 @@ fn read_legacy_file(home_dir: &Path) -> Result<Option<SecretValue>, BackendError
 
 #[cfg(target_os = "linux")]
 fn read_secret(key: &CredentialKey) -> Result<Option<SecretValue>, BackendError> {
-    let account = serde_json::to_string(key).map_err(|_| BackendError::new(BackendErrorCode::Internal, "failed to encode credential key"))?;
-    run_with_vault_timeout("read", move || crate::passive_secret::read(KEYRING_SERVICE, &account))
+    let account = serde_json::to_string(key).map_err(|_| {
+        BackendError::new(BackendErrorCode::Internal, "failed to encode credential key")
+    })?;
+    if let Some(cached) = secret_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&account)
+        .cloned()
+    {
+        return Ok(cached);
+    }
+    let account_for_read = account.clone();
+    let value = run_with_vault_timeout("read", move || {
+        crate::passive_secret::read(KEYRING_SERVICE, &account_for_read)
+    })?;
+    secret_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(account, value.clone());
+    Ok(value)
 }
 
 #[cfg(target_os = "linux")]
 fn write_secret(key: &CredentialKey, value: &SecretValue) -> Result<(), BackendError> {
+    let account = serde_json::to_string(key).map_err(|_| {
+        BackendError::new(BackendErrorCode::Internal, "failed to encode credential key")
+    })?;
     let entry = keyring_entry(key)?;
     let secret = value.expose_secret().to_string();
-    run_with_vault_timeout("write", move || {
+    let result = run_with_vault_timeout("write", move || {
         entry.set_password(&secret).map_err(keyring_error)
-    })
+    });
+    if result.is_ok() {
+        secret_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(account, Some(value.clone()));
+    } else {
+        secret_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&account);
+    }
+    result
 }
 
 #[cfg(target_os = "linux")]
 fn remove_secret(key: &CredentialKey) -> Result<(), BackendError> {
+    let account = serde_json::to_string(key).map_err(|_| {
+        BackendError::new(BackendErrorCode::Internal, "failed to encode credential key")
+    })?;
     let entry = keyring_entry(key)?;
-    run_with_vault_timeout("remove", move || match entry.delete_credential() {
+    let result = run_with_vault_timeout("remove", move || match entry.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(error) => Err(keyring_error(error)),
-    })
+    });
+    if result.is_ok() {
+        secret_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(account, None);
+    } else {
+        secret_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&account);
+    }
+    result
 }
 
 /// `SyncNamespace` ↔ `CredentialNamespace`（枚举名一致，只是分属两个模块）。

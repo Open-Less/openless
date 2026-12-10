@@ -391,7 +391,10 @@ async fn websocket_upgrade(
     axum::Extension(PeerIp(peer)): axum::Extension<PeerIp>,
     websocket: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    websocket.on_upgrade(move |socket| websocket_session(socket, state, peer))
+    websocket
+        .max_message_size(128 * 1024)
+        .max_frame_size(128 * 1024)
+        .on_upgrade(move |socket| websocket_session(socket, state, peer))
 }
 
 #[cfg(target_os = "linux")]
@@ -415,12 +418,16 @@ async fn start_server(
         .map(|address| address.port())
         .unwrap_or(port);
     let (connections_shutdown, receiver) = tokio::sync::watch::channel(false);
+    let conn_shutdown_rx_accept = receiver.clone();
     let state = Arc::new(WebState {
         backend,
         cert_der,
         connections_shutdown: receiver,
     });
     let app = router(state);
+    const MAX_CONCURRENT_CONNECTIONS: usize = 32;
+    const TLS_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+    let connection_slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
     let (shutdown, mut shutdown_rx) = tokio::sync::oneshot::channel();
     let join = tokio::spawn(async move {
         loop {
@@ -428,15 +435,24 @@ async fn start_server(
                 _ = &mut shutdown_rx => break,
                 accepted = listener.accept() => {
                     let Ok((tcp, peer)) = accepted else { continue };
+                    let Ok(permit) = connection_slots.clone().try_acquire_owned() else {
+                        drop(tcp);
+                        continue;
+                    };
                     let acceptor = acceptor.clone();
                     let service = app.clone().layer(axum::Extension(PeerIp(peer.ip())));
+                    let mut conn_shutdown = conn_shutdown_rx_accept.clone();
                     tokio::spawn(async move {
-                        let Ok(tls) = acceptor.accept(tcp).await else { return };
+                        let _permit = permit;
+                        let Ok(Ok(tls)) = tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await else { return };
                         let io = TokioIo::new(tls);
                         let service = hyper_util::service::TowerToHyperService::new(service);
-                        let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
-                            .serve_connection_with_upgrades(io, service)
-                            .await;
+                        let builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+                        let conn = builder.serve_connection_with_upgrades(io, service);
+                        tokio::select! {
+                            _ = conn => {}
+                            _ = conn_shutdown.changed() => {}
+                        }
                     });
                 }
             }

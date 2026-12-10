@@ -85,15 +85,7 @@ pub struct GeminiProvider {
 impl GeminiProvider {
     pub fn new(config: GeminiConfig) -> Self {
         let timeout = config.request_timeout_secs;
-        let no_proxy =
-            crate::net::should_bypass_proxy(&config.base_url, crate::net::use_system_proxy());
-        let client = crate::net::cached_client((timeout, no_proxy), || {
-            let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(timeout));
-            if no_proxy {
-                builder = builder.no_proxy();
-            }
-            builder.build().unwrap_or_else(|_| reqwest::Client::new())
-        });
+        let client = crate::net::credential_http_with_timeout(&config.base_url, timeout);
         Self { config, client }
     }
 
@@ -465,7 +457,20 @@ impl GeminiProvider {
         F: Fn(&str) + Send + Sync,
         C: Fn() -> bool + Send + Sync,
     {
-        let mut response = self.post(url, body, true).await?;
+        if should_cancel() {
+            return Err(LLMError::Network("cancelled".into()));
+        }
+        let cancellation = async {
+            while !should_cancel() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        };
+        tokio::pin!(cancellation);
+        let mut response = tokio::select! {
+            biased;
+            _ = &mut cancellation => return Err(LLMError::Network("cancelled".into())),
+            result = self.post(url, body, true) => result?,
+        };
         let status = response.status();
         if !status.is_success() {
             let body_text = response.text().await.map_err(llm_error_from_reqwest)?;
@@ -473,14 +478,9 @@ impl GeminiProvider {
             if should_cancel() {
                 return Err(LLMError::Network("cancelled".into()));
             }
-            let cancellation = async {
-                while !should_cancel() {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                }
-            };
             let thinking_required = tokio::select! {
                 biased;
-                _ = cancellation => return Err(LLMError::Network("cancelled".into())),
+                _ = &mut cancellation => return Err(LLMError::Network("cancelled".into())),
                 rejected = self.rejects_thinking_off(url, status, body, true) => rejected,
             };
             if thinking_required {
@@ -495,10 +495,22 @@ impl GeminiProvider {
         loop {
             if should_cancel() {
                 log::info!("[llm] gemini stream cancelled by caller; breaking SSE loop");
-                break;
+                return Err(LLMError::Network("cancelled".into()));
             }
-            let chunk_opt = response.chunk().await.map_err(llm_error_from_reqwest)?;
+            let chunk_opt = tokio::select! {
+                biased;
+                _ = &mut cancellation => {
+                    log::info!("[llm] gemini stream cancelled while reading chunk");
+                    return Err(LLMError::Network("cancelled".into()));
+                }
+                chunk = response.chunk() => chunk.map_err(llm_error_from_reqwest)?,
+            };
             let Some(chunk) = chunk_opt else { break };
+            if byte_buffer.len().saturating_add(chunk.len()) > crate::polish::MAX_SSE_BUFFER_BYTES {
+                return Err(LLMError::Network(
+                    "gemini SSE response buffer exceeded size limit".into(),
+                ));
+            }
             byte_buffer.extend_from_slice(&chunk);
 
             for event in drain_complete_sse_events(&mut byte_buffer) {

@@ -233,7 +233,10 @@ impl AppStyleStore {
     }
 
     pub(crate) fn snapshot(&self) -> Result<AppStyleRouting, BackendError> {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        if state.is_err() && !self.path.as_os_str().is_empty() {
+            *state = read_or_default(&self.path);
+        }
         state
             .as_ref()
             .map(|state| state.snapshot(&self.catalog.snapshot()))
@@ -245,7 +248,10 @@ impl AppStyleStore {
         app: &InputApp,
         location: Option<&str>,
     ) -> (Vec<String>, String) {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        if state.is_err() && !self.path.as_os_str().is_empty() {
+            *state = read_or_default(&self.path);
+        }
         let Ok(state) = state.as_ref() else {
             return (
                 Vec::new(),
@@ -394,6 +400,9 @@ impl AppStyleStore {
         change: impl FnOnce(&mut RoutingState) -> Result<bool, BackendError>,
     ) -> Result<(), BackendError> {
         let mut state = self.state.lock().unwrap();
+        if state.is_err() && !self.path.as_os_str().is_empty() {
+            *state = read_or_default(&self.path);
+        }
         let mut next = state.as_ref().map_err(Clone::clone)?.clone();
         if change(&mut next)? {
             if !self.path.as_os_str().is_empty() {

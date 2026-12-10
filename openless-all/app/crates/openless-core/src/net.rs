@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -13,9 +13,46 @@ pub use reqwest::Client as HttpClient;
 /// Global toggle controlling whether shared HTTP clients follow the system proxy.
 static USE_SYSTEM_PROXY: AtomicBool = AtomicBool::new(true);
 
-/// Shared reqwest::Client cache keyed by (discriminator, no_proxy).
-static CACHE: Lazy<Mutex<HashMap<(u64, bool), reqwest::Client>>> =
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum HttpClientProfile {
+    Shared,
+    CredentialNoRedirect,
+    AnonymousNoRedirect,
+    ModelDownload,
+    CredentialTimeoutSecs(u64),
+    CustomTimeoutSecs(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct HttpClientKey {
+    pub(crate) profile: HttpClientProfile,
+    pub(crate) no_proxy: bool,
+}
+
+/// Shared reqwest::Client cache keyed by typed security/timeout profile and proxy bypass.
+static CACHE: Lazy<Mutex<HashMap<HttpClientKey, reqwest::Client>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// Fast, non-blocking PRNG jitter for retry backoff (50%–100% of base_ms) to prevent
+/// synchronized thundering herds across large fleets.
+pub fn jittered_backoff_ms(base_ms: u64) -> u64 {
+    if base_ms <= 1 {
+        return base_ms;
+    }
+    static STATE: AtomicU64 = AtomicU64::new(0);
+    let mut prev = STATE.load(Ordering::Relaxed);
+    if prev == 0 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0x9E37_79B9_7F4A_7C15, |d| d.as_nanos() as u64);
+        prev = nanos ^ 0xA076_1D64_78BD_642F;
+    }
+    let next = prev.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    STATE.store(next, Ordering::Relaxed);
+    let half = base_ms / 2;
+    let span = (base_ms - half).max(1);
+    half + ((next >> 17) % span)
+}
 
 pub fn use_system_proxy() -> bool {
     USE_SYSTEM_PROXY.load(Ordering::Relaxed)
@@ -60,10 +97,26 @@ fn base_client_builder(no_proxy: bool) -> reqwest::ClientBuilder {
     builder
 }
 
+fn build_fallback_no_redirect_client(no_proxy: bool) -> reqwest::Client {
+    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    if no_proxy {
+        builder = builder.no_proxy();
+    }
+    builder.build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
+fn cached_profile<F>(profile: HttpClientProfile, no_proxy: bool, build: F) -> reqwest::Client
+where
+    F: FnOnce() -> reqwest::Client,
+{
+    let key = HttpClientKey { profile, no_proxy };
+    CACHE.lock().entry(key).or_insert_with(build).clone()
+}
+
 /// Returns the process-wide shared HTTP client.
 pub fn http() -> reqwest::Client {
     let no_proxy = !use_system_proxy();
-    cached_client((0, no_proxy), || {
+    cached_profile(HttpClientProfile::Shared, no_proxy, || {
         base_client_builder(no_proxy)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
@@ -78,43 +131,74 @@ pub fn credential_http() -> reqwest::Client {
 /// No-redirect HTTP client respecting per-URL loopback proxy bypass.
 pub fn credential_http_for_url(base_url: &str) -> reqwest::Client {
     let no_proxy = should_bypass_proxy(base_url, use_system_proxy());
-    cached_client((1, no_proxy), || {
+    cached_profile(HttpClientProfile::CredentialNoRedirect, no_proxy, || {
         base_client_builder(no_proxy)
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .expect("build no-redirect credential HTTP client")
+            .unwrap_or_else(|err| {
+                log::error!("[net] failed to build credential HTTP client: {err}");
+                build_fallback_no_redirect_client(no_proxy)
+            })
     })
+}
+
+/// No-redirect pooled HTTP client with explicit total request timeout for credential-bearing APIs.
+pub fn credential_http_with_timeout(base_url: &str, timeout_secs: u64) -> reqwest::Client {
+    let no_proxy = should_bypass_proxy(base_url, use_system_proxy());
+    cached_profile(
+        HttpClientProfile::CredentialTimeoutSecs(timeout_secs),
+        no_proxy,
+        || {
+            base_client_builder(no_proxy)
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(timeout_secs.max(1)))
+                .build()
+                .unwrap_or_else(|err| {
+                    log::error!("[net] failed to build timed credential HTTP client: {err}");
+                    build_fallback_no_redirect_client(no_proxy)
+                })
+        },
+    )
 }
 
 /// Anonymous HTTP client for public endpoints that must fail closed on redirects.
 pub fn anonymous_no_redirect_http() -> reqwest::Client {
     let no_proxy = !use_system_proxy();
-    cached_client((2, no_proxy), || {
+    cached_profile(HttpClientProfile::AnonymousNoRedirect, no_proxy, || {
         base_client_builder(no_proxy)
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .expect("build anonymous no-redirect HTTP client")
+            .unwrap_or_else(|err| {
+                log::error!("[net] failed to build anonymous no-redirect HTTP client: {err}");
+                build_fallback_no_redirect_client(no_proxy)
+            })
     })
 }
 
 /// Shared HTTP client for model metadata and ranged downloads.
+/// Uses an idle read timeout (instead of a total request cap) so slow links
+/// making steady forward progress never fail mid-chunk.
 pub fn model_http() -> reqwest::Client {
     let no_proxy = !use_system_proxy();
-    cached_client((3, no_proxy), || {
+    cached_profile(HttpClientProfile::ModelDownload, no_proxy, || {
         base_client_builder(no_proxy)
             .redirect(reqwest::redirect::Policy::limited(5))
-            .timeout(Duration::from_secs(120))
+            .read_timeout(Duration::from_secs(60))
             .build()
-            .expect("build model HTTP client")
+            .unwrap_or_else(|err| {
+                log::error!("[net] failed to build model HTTP client: {err}");
+                reqwest::Client::new()
+            })
     })
 }
 
 /// Returns a cached reqwest::Client for (timeout_secs, no_proxy), building on miss.
+/// Keys are namespaced separately from built-in security profiles to prevent collisions.
 pub fn cached_client<F>(key: (u64, bool), build: F) -> reqwest::Client
 where
     F: FnOnce() -> reqwest::Client,
 {
-    CACHE.lock().entry(key).or_insert_with(build).clone()
+    cached_profile(HttpClientProfile::CustomTimeoutSecs(key.0), key.1, build)
 }
 
 /// Render a user-configured URL for logs without credentials or secret-bearing components.
@@ -163,7 +247,8 @@ where
                 if !retryable || attempt >= MAX_ATTEMPTS {
                     return Err(err);
                 }
-                let backoff = (150u64 * 2u64.pow((attempt - 1).min(3))).min(900);
+                let base_backoff = (150u64 * 2u64.pow((attempt - 1).min(3))).min(900);
+                let backoff = jittered_backoff_ms(base_backoff);
                 let failure = request_error_kind(&err);
                 log::warn!(
                     "[net] transient {failure} failure (attempt {attempt}/{MAX_ATTEMPTS}), retry in {backoff}ms"
@@ -206,7 +291,10 @@ mod tests {
 
     #[test]
     fn system_proxy_toggle_updates_flag_and_rebuilds_shared_client() {
-        use super::{http, model_http, set_use_system_proxy, use_system_proxy, CACHE};
+        use super::{
+            http, model_http, set_use_system_proxy, use_system_proxy, HttpClientKey,
+            HttpClientProfile, CACHE,
+        };
         set_use_system_proxy(true);
         CACHE.lock().clear();
         let _ = http();
@@ -216,8 +304,14 @@ mod tests {
         assert!(!use_system_proxy());
         let _ = http();
         let _ = model_http();
-        assert!(CACHE.lock().contains_key(&(0, true)));
-        assert!(CACHE.lock().contains_key(&(3, true)));
+        assert!(CACHE.lock().contains_key(&HttpClientKey {
+            profile: HttpClientProfile::Shared,
+            no_proxy: true,
+        }));
+        assert!(CACHE.lock().contains_key(&HttpClientKey {
+            profile: HttpClientProfile::ModelDownload,
+            no_proxy: true,
+        }));
         set_use_system_proxy(true);
         assert!(use_system_proxy());
     }

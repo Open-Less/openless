@@ -15,11 +15,8 @@ impl SiwcVault for Vault {
     fn read(&self, key: &str) -> Result<Option<SecretValue>, SiwcError> {
         #[cfg(target_os = "linux")]
         {
-            match entry(key)?.get_password() {
-                Ok(s) => Ok(Some(SecretValue::new(s))),
-                Err(keyring::Error::NoEntry) => Ok(None),
-                Err(_) => Err(error("storage_unavailable")),
-            }
+            crate::passive_secret::read("top.openless.linux.siwc", key)
+                .map_err(|_| error("storage_unavailable"))
         }
         #[cfg(not(target_os = "linux"))]
         {

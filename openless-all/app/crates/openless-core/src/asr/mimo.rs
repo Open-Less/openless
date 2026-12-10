@@ -99,7 +99,7 @@ impl MimoBatchASR {
         let wav = encode_wav_16k_mono(&samples);
         let body = audio_input_chat_body(&self.model, &wav, self.prompt, self.audio_data_url);
         let url = mimo_chat_completions_url(&self.base_url)?;
-        let client = crate::net::http();
+        let client = crate::net::credential_http_with_timeout(&url, 120);
         let resp = client
             .post(&url)
             .header("Authorization", format!("Bearer {}", self.api_key.trim()))

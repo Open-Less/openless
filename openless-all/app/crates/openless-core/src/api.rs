@@ -171,6 +171,7 @@ struct DictationProviderWarmth {
     revision: (u64, u64),
     until: std::time::Instant,
     providers: Option<ResolvedDictationProviders>,
+    expiry_task_active: bool,
 }
 
 const DICTATION_PROVIDER_WARMTH: std::time::Duration = std::time::Duration::from_millis(1500);
@@ -1858,6 +1859,7 @@ struct MutableState {
     transcripts: HashMap<SessionId, crate::types::TranscriptAccumulator>,
     recording_fault_cleanup: Option<SessionId>,
     silence_monitor: Option<SilenceMonitor>,
+    dictation_last_level_publish: Option<(SessionId, u64)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2733,21 +2735,47 @@ impl EngineProgressSink for BackendEngineProgress {
                             monitor.started_at + std::time::Duration::from_millis(elapsed_ms),
                         )
                     });
-                if !state.dictation.recording_ready
+                let was_ready = state.dictation.recording_ready;
+                let prev_level = state.dictation.level;
+                let changed_values = !was_ready
                     || state.dictation.elapsed_ms != elapsed_ms
-                    || state.dictation.level != level
-                {
+                    || prev_level != level;
+                let publish_event = if changed_values {
                     // A silent first frame at 0 ms is still proof that capture
                     // is live. Do not deduplicate it against initial zeroes.
                     state.dictation.recording_ready = true;
                     state.dictation.elapsed_ms = elapsed_ms;
                     state.dictation.level = level;
-                    self.events.publish(
-                        Some(session_id),
-                        BackendEventKind::DictationStateChanged(state.dictation.clone()),
-                    );
-                }
+                    let should_broadcast = if !was_ready {
+                        true
+                    } else {
+                        let last_ms = state
+                            .dictation_last_level_publish
+                            .filter(|(id, _)| *id == session_id)
+                            .map(|(_, ms)| ms);
+                        let silence_edge = (prev_level == 0.0) != (level == 0.0);
+                        silence_edge
+                            || last_ms.is_none_or(|prev| elapsed_ms.saturating_sub(prev) >= 33)
+                    };
+                    if should_broadcast {
+                        state.dictation_last_level_publish = Some((session_id, elapsed_ms));
+                        Some((!was_ready, state.dictation.clone()))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 drop(state);
+                if let Some((durable, snapshot)) = publish_event {
+                    let kind = BackendEventKind::DictationStateChanged(snapshot);
+                    if durable {
+                        self.events.publish(Some(session_id), kind);
+                    } else {
+                        self.events
+                            .publish_coalesced_dictation_level(Some(session_id), kind);
+                    }
+                }
                 if let Some(decision) = silence_decision {
                     let action = match decision {
                         crate::silence_auto_stop::SilenceDecision::Stop => {
@@ -3603,7 +3631,7 @@ impl OpenLessBackend {
                 &config.platform_profile,
             )
         };
-        let events = Arc::new(EventBus::new(256));
+        let events = Arc::new(EventBus::new(1024));
         // 保留裁剪与「最近 N 分钟」必须跟着注入的时钟走：同一个后端里
         // `created_at` 已经用 `clock` 生成，裁剪却偷读系统时钟的话，测试/
         // 回放的固定时钟下刚写入的条目会在写入瞬间被判超期。
@@ -3947,6 +3975,7 @@ impl OpenLessBackend {
                 transcripts: HashMap::new(),
                 recording_fault_cleanup: None,
                 silence_monitor: None,
+                dictation_last_level_publish: None,
             })),
             phase_changed: Arc::new(tokio::sync::Notify::new()),
             hotkey: Mutex::new(crate::hotkey_interpreter::HotkeyInterpreter::default()),
@@ -6204,6 +6233,8 @@ impl OpenLessBackend {
     pub async fn wait_for_dictation_submission(&self, session_id: SessionId) {
         loop {
             let changed = self.phase_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
             if self.submitted_dictation_context(session_id).is_some() {
                 return;
             }
@@ -6943,50 +6974,61 @@ impl OpenLessBackend {
             .settings_write_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut state = self.state.write().expect("backend state lock poisoned");
-        ensure_running(&state)?;
-        if state.dictation.session_id != Some(session_id)
-            || state.dictation.phase != DictationPhase::Recording
-        {
-            return Err(BackendError::new(
-                BackendErrorCode::InvalidState,
-                "translation picker belongs to a recording that has ended",
-            ));
-        }
-        let context = state.dictation_context.as_ref().ok_or_else(|| {
-            BackendError::new(
-                BackendErrorCode::InvalidState,
-                "recording context is not ready",
-            )
-        })?;
-        if !context.polish.translation_active
-            || !crate::shared_types::translation_effective(
-                true,
-                &target,
-                &context.polish.working_languages,
-            )
-        {
-            return Err(BackendError::new(
-                BackendErrorCode::InvalidArgument,
-                "translation is inactive or the target matches the only working language",
-            ));
-        }
-        let mut updated = (**context).clone();
-        updated.polish.translation_target_language = target.clone();
-        let result = DictationTranslationTarget {
-            session_id,
-            target_language: target.clone(),
-            working_languages: updated.polish.working_languages.clone(),
-            mutable: true,
+        let result = {
+            let state = self.state.read().expect("backend state lock poisoned");
+            ensure_running(&state)?;
+            if state.dictation.session_id != Some(session_id)
+                || state.dictation.phase != DictationPhase::Recording
+            {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "translation picker belongs to a recording that has ended",
+                ));
+            }
+            let context = state.dictation_context.as_ref().ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "recording context is not ready",
+                )
+            })?;
+            if !context.polish.translation_active
+                || !crate::shared_types::translation_effective(
+                    true,
+                    &target,
+                    &context.polish.working_languages,
+                )
+            {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "translation is inactive or the target matches the only working language",
+                ));
+            }
+            DictationTranslationTarget {
+                session_id,
+                target_language: target.clone(),
+                working_languages: context.polish.working_languages.clone(),
+                mutable: true,
+            }
         };
-        // Keep finalization outside this critical section. A failed save changes neither
-        // the active target nor the remembered choice, and no other preference is overwritten.
+        // Persist outside `self.state.write()` so disk fsyncs never block real-time
+        // audio progress updates, hotkeys, or snapshot readers.
+        let target_for_save = target.clone();
         self.preferences
-            .update(|preferences| preferences.translation_target_language = target)?;
-        state.dictation_context = Some(Arc::new(updated));
-        // The common stop boundary must also send the changed context to a streaming engine.
-        state.dictation_translation_requested = Some(true);
-        drop(state);
+            .update(|preferences| preferences.translation_target_language = target_for_save)?;
+        {
+            let mut state = self.state.write().expect("backend state lock poisoned");
+            if state.dictation.session_id == Some(session_id)
+                && state.dictation.phase == DictationPhase::Recording
+            {
+                if let Some(context) = state.dictation_context.as_ref() {
+                    let mut updated = (**context).clone();
+                    updated.polish.translation_target_language = target;
+                    state.dictation_context = Some(Arc::new(updated));
+                    // The common stop boundary must also send the changed context to a streaming engine.
+                    state.dictation_translation_requested = Some(true);
+                }
+            }
+        }
         self.publish_preferences_changed();
         Ok(result)
     }
@@ -9457,7 +9499,25 @@ impl OpenLessBackend {
             // keep its prompt additions and fallback state intact.
             let context = match state.dictation_style_selection.clone() {
                 Some(selection) if selection != context.style_choices.selection => {
-                    Arc::new(context.with_style_selection(selection)?)
+                    match context.with_style_selection(selection) {
+                        Ok(updated) => Arc::new(updated),
+                        Err(error) => {
+                            state.retire_dictation_style(session_id);
+                            state.dictation = DictationStateSnapshot::default();
+                            state.dictation_context = None;
+                            state.dictation_style_selection = None;
+                            state.dictation_style_needs_update = false;
+                            state.dictation_start_output_target = None;
+                            state.silence_monitor = None;
+                            state.transcripts.remove(&session_id);
+                            self.phase_changed.notify_waiters();
+                            drop(state);
+                            let _ = self.hide_dictation_feedback(session_id);
+                            self.schedule_pending_audio_capture_discard(pending_capture.take());
+                            self.voice_sessions.release(session_id);
+                            return Err(error);
+                        }
+                    }
                 }
                 _ => context,
             };
@@ -9622,6 +9682,9 @@ impl OpenLessBackend {
             if let Err(error) = self.persist_recording_started_if_starting(
                 Arc::clone(&context), session_id, Arc::clone(&starting_resources),
             ).await {
+                if context.insertion.enabled {
+                    let _ = self.cancel_text_insertion(session_id).await;
+                }
                 self.schedule_pending_audio_capture_discard(pending_capture.take());
                 return Err(error);
             }
@@ -9786,6 +9849,8 @@ impl OpenLessBackend {
             // Register before inspecting the phase so a Starting -> Recording
             // transition cannot be lost between the state read and await.
             let changed = self.phase_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
             let ready = {
                 let mut state = self.state.write().expect("backend state lock poisoned");
                 ensure_running(&state)?;
@@ -9892,6 +9957,8 @@ impl OpenLessBackend {
                     let _resources = resources;
                     loop {
                         let changed = phase_changed.notified();
+                        tokio::pin!(changed);
+                        changed.as_mut().enable();
                         match engine.stop_recording(session_id).await {
                             Ok(false) => {}
                             // finish() reports cached stop errors without discarding recovery audio.
@@ -9906,7 +9973,7 @@ impl OpenLessBackend {
                             }
                         }
                         tokio::select! {
-                            _ = changed => {}
+                            _ = &mut changed => {}
                             _ = _resources.cancel.cancelled() => return Ok(()),
                         }
                     }
@@ -9998,7 +10065,13 @@ impl OpenLessBackend {
                 .lock()
                 .expect("hotkey interpreter lock poisoned");
             let mut state = self.state.write().expect("backend state lock poisoned");
-            ensure_active_session(&state, session_id)?;
+            if let Err(error) = ensure_active_session(&state, session_id) {
+                drop(state);
+                drop(hotkey);
+                let _ = self.hide_dictation_feedback(session_id);
+                self.cleanup_voice_activation_after_dictation(session_id).await;
+                return Err(error);
+            }
             let ticket = self.dictation_delivery_queue.claim();
             let snapshot = std::mem::take(&mut state.dictation);
             state.processing_dictations.insert(
@@ -10299,7 +10372,12 @@ impl OpenLessBackend {
 
         {
             let mut state = self.state.write().expect("backend state lock poisoned");
-            ensure_active_session(&state, session_id)?;
+            if let Err(error) = ensure_active_session(&state, session_id) {
+                drop(state);
+                let _ = self.hide_dictation_feedback(session_id);
+                self.cleanup_voice_activation_after_dictation(session_id).await;
+                return Err(error);
+            }
             state.session_mut(session_id).unwrap().phase = if context.insertion.enabled {
                 DictationPhase::Inserting
             } else {
@@ -10943,6 +11021,7 @@ impl OpenLessBackend {
         hotkey.terminal(std::time::Instant::now());
         self.phase_changed.notify_waiters();
         drop(state);
+        drop(hotkey);
         if let Err(error) = self.cleanup_cloud_note(session_id, false) {
             log::warn!("{error}");
         }
@@ -11071,6 +11150,9 @@ impl OpenLessBackend {
                 task_spawner.spawn(Box::pin(async move {
                     const CLEANUP_RETRY_WINDOW: std::time::Duration =
                         std::time::Duration::from_secs(30);
+                    const CLEANUP_MAX_TOTAL_WINDOW: std::time::Duration =
+                        std::time::Duration::from_secs(120);
+                    let started_at = std::time::Instant::now();
                     let mut target_unavailable_since = None;
                     let mut delay_ms = 50u64;
                     loop {
@@ -11117,11 +11199,28 @@ impl OpenLessBackend {
                                 retry_insertion.abandon_cleanup_retry();
                                 return;
                             }
-                            Err(_) => {
-                                // A native cleanup failure may still represent a live composition.
-                                // Keep its resource hold and retry indefinitely rather than releasing
-                                // it beside a composition that the host may still own.
+                            Err(error) => {
                                 target_unavailable_since = None;
+                                if started_at.elapsed() >= CLEANUP_MAX_TOTAL_WINDOW {
+                                    log::error!(
+                                        "[insertion] abandoning native cleanup after {}s: {error}",
+                                        CLEANUP_MAX_TOTAL_WINDOW.as_secs()
+                                    );
+                                    let mut insertions = retry_map
+                                        .lock()
+                                        .expect("text insertion registry lock poisoned");
+                                    if insertions
+                                        .get(&retry_session_id)
+                                        .and_then(|current| current.peek())
+                                        .is_some_and(|current| {
+                                            matches!(current, Ok(current) if Arc::ptr_eq(current, &retry_insertion))
+                                        })
+                                    {
+                                        insertions.remove(&retry_session_id);
+                                    }
+                                    retry_insertion.abandon_cleanup_retry();
+                                    return;
+                                }
                                 delay_ms = delay_ms.saturating_mul(2).min(30_000);
                             }
                         }
@@ -11572,26 +11671,39 @@ impl OpenLessBackend {
     pub async fn warm_dictation_provider(self: &Arc<Self>) {
         let revision = self.dictation_provider_revision();
         let until = std::time::Instant::now() + DICTATION_PROVIDER_WARMTH;
-        let token = {
+        let (token, should_spawn_expiry) = {
             let mut warm = self.dictation_provider_warmth.lock().unwrap();
             if let Some(existing) = warm
                 .as_mut()
                 .filter(|warm| warm.revision == revision && warm.until > std::time::Instant::now())
             {
                 existing.until = until;
-                self.expire_dictation_warmth(until);
+                let spawn = !existing.expiry_task_active;
+                if spawn {
+                    existing.expiry_task_active = true;
+                }
+                drop(warm);
+                if spawn {
+                    self.expire_dictation_warmth();
+                }
                 return;
             }
             let token = Arc::new(());
+            let expiry_task_active = warm
+                .as_ref()
+                .is_some_and(|existing| existing.expiry_task_active);
             *warm = Some(DictationProviderWarmth {
                 token: token.clone(),
                 revision,
                 until,
                 providers: None,
+                expiry_task_active: true,
             });
-            token
+            (token, !expiry_task_active)
         };
-        self.expire_dictation_warmth(until);
+        if should_spawn_expiry {
+            self.expire_dictation_warmth();
+        }
         let preferences = self.get_preferences();
         let mode = crate::shared_types::effective_pipeline_mode(
             preferences.multimodal_pipeline_enabled,
@@ -11621,37 +11733,48 @@ impl OpenLessBackend {
     }
 
     pub fn retain_dictation_warmth(self: &Arc<Self>) {
-        let Some(until) = self
-            .dictation_provider_warmth
-            .lock()
-            .unwrap()
-            .as_mut()
-            .and_then(|warm| {
-                let now = std::time::Instant::now();
-                if warm.until <= now || warm.revision != self.dictation_provider_revision() {
-                    return None;
-                }
-                warm.until = now + DICTATION_PROVIDER_WARMTH;
-                Some(warm.until)
-            })
-        else {
-            return;
+        let should_spawn = {
+            let mut guard = self.dictation_provider_warmth.lock().unwrap();
+            let Some(warm) = guard.as_mut() else {
+                return;
+            };
+            let now = std::time::Instant::now();
+            if warm.until <= now || warm.revision != self.dictation_provider_revision() {
+                return;
+            }
+            warm.until = now + DICTATION_PROVIDER_WARMTH;
+            if warm.expiry_task_active {
+                false
+            } else {
+                warm.expiry_task_active = true;
+                true
+            }
         };
-        self.expire_dictation_warmth(until);
+        if should_spawn {
+            self.expire_dictation_warmth();
+        }
     }
 
-    fn expire_dictation_warmth(self: &Arc<Self>, until: std::time::Instant) {
+    fn expire_dictation_warmth(self: &Arc<Self>) {
         let backend = Arc::downgrade(self);
         self.deps.task_spawner.spawn(Box::pin(async move {
-            tokio::time::sleep_until(until.into()).await;
-            if let Some(backend) = backend.upgrade() {
-                let mut warm = backend.dictation_provider_warmth.lock().unwrap();
-                if warm
-                    .as_ref()
-                    .is_some_and(|warm| warm.until <= std::time::Instant::now())
-                {
-                    warm.take();
-                }
+            loop {
+                let next_until = {
+                    let Some(backend) = backend.upgrade() else {
+                        return;
+                    };
+                    let mut warm = backend.dictation_provider_warmth.lock().unwrap();
+                    let Some(entry) = warm.as_mut() else {
+                        return;
+                    };
+                    let now = std::time::Instant::now();
+                    if entry.until <= now {
+                        warm.take();
+                        return;
+                    }
+                    entry.until
+                };
+                tokio::time::sleep_until(next_until.into()).await;
             }
         }));
     }

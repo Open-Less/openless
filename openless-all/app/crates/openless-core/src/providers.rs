@@ -83,6 +83,8 @@ impl OpenAiBatchTranscriptionEngine {
     pub fn new(config: OpenAiTranscriptionConfig) -> Result<Self, BackendError> {
         config.validate()?;
         let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(8))
             .build()
             .map_err(request_build_error)?;
         Ok(Self {
@@ -313,6 +315,8 @@ impl OpenAiChatPolisher {
         config.validate()?;
         Ok(Self {
             client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(std::time::Duration::from_secs(8))
                 .build()
                 .map_err(request_build_error)?,
             config: Arc::new(config),

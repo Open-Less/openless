@@ -54,7 +54,19 @@ static SYNC_WRITE_GATE: OnceLock<
 #[cfg(not(target_os = "android"))]
 static SINGLE_ITEM_MIGRATION_ATTEMPTED: AtomicBool = AtomicBool::new(false);
 #[cfg(not(target_os = "android"))]
-static LEGACY_KEYRING_PROBE: OnceLock<Result<Option<CredsRoot>, String>> = OnceLock::new();
+static LEGACY_KEYRING_PROBE: OnceLock<Mutex<Option<Option<CredsRoot>>>> = OnceLock::new();
+static VAULT_READ_FAILURE_AT: OnceLock<Mutex<Option<std::time::Instant>>> = OnceLock::new();
+#[cfg(not(test))]
+const VAULT_READ_FAILURE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[cfg(not(target_os = "android"))]
+fn legacy_keyring_probe_slot() -> &'static Mutex<Option<Option<CredsRoot>>> {
+    LEGACY_KEYRING_PROBE.get_or_init(|| Mutex::new(None))
+}
+
+fn vault_read_failure_at_slot() -> &'static Mutex<Option<std::time::Instant>> {
+    VAULT_READ_FAILURE_AT.get_or_init(|| Mutex::new(None))
+}
 #[cfg(any(not(target_os = "android"), test))]
 static VAULT_SOURCE_LOGGED: AtomicBool = AtomicBool::new(false);
 
@@ -525,6 +537,7 @@ fn record_vault_read_failure(error: &anyhow::Error) {
         format!("{error:#}")
     };
     *last_vault_read_error_slot().lock() = Some(chain.clone());
+    *vault_read_failure_at_slot().lock() = Some(std::time::Instant::now());
     let mut logged = last_vault_read_error_logged_slot().lock();
     if logged.as_deref() != Some(chain.as_str()) {
         log::warn!("[vault] credential read failed: {chain}");
@@ -553,6 +566,7 @@ fn android_credentials_root_for_update(
 fn clear_vault_read_error() {
     *last_vault_read_error_slot().lock() = None;
     *last_vault_read_error_logged_slot().lock() = None;
+    *vault_read_failure_at_slot().lock() = None;
 }
 
 #[cfg(test)]
@@ -2038,14 +2052,13 @@ fn migrate_legacy_sources_for_update() -> Result<CredsRoot> {
 
     #[cfg(not(target_os = "android"))]
     {
-        let probe = LEGACY_KEYRING_PROBE.get_or_init(|| {
-            migrate_legacy_keyring_accounts().map_err(|error| format!("{error:#}"))
-        });
-        return match probe {
-            Ok(Some(root)) => Ok(root.clone()),
-            Ok(None) => Ok(CredsRoot::default()),
-            Err(message) => Err(anyhow!(message.clone())),
-        };
+        let mut slot = legacy_keyring_probe_slot().lock();
+        if let Some(cached) = slot.as_ref() {
+            return Ok(cached.clone().unwrap_or_default());
+        }
+        let probed = migrate_legacy_keyring_accounts()?;
+        *slot = Some(probed.clone());
+        return Ok(probed.unwrap_or_default());
     }
 
     #[cfg(target_os = "android")]
@@ -2219,6 +2232,13 @@ fn load_credentials_readonly_into_cache_with(
 fn load_credentials_raw() -> CredsRoot {
     if let Some(cached) = credentials_cache().lock().as_ref().cloned() {
         return cached;
+    }
+    #[cfg(not(test))]
+    if vault_read_failure_at_slot()
+        .lock()
+        .is_some_and(|at| at.elapsed() < VAULT_READ_FAILURE_COOLDOWN)
+    {
+        return CredsRoot::default();
     }
 
     if sync_write_gate().is_some() {

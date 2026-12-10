@@ -404,6 +404,13 @@ impl RemoteInputService {
             expected.expose_secret().as_bytes(),
         );
         if pin_ok {
+            const MAX_AUTHENTICATED_CONNECTIONS: usize = 8;
+            if state.connections.len() >= MAX_AUTHENTICATED_CONNECTIONS {
+                return Err(BackendError::new(
+                    BackendErrorCode::Busy,
+                    "too many active remote input connections",
+                ));
+            }
             state.pin_fails.remove(&peer);
             state.global_pin_fails.0 = 0;
             state.connections.insert(

@@ -79,19 +79,22 @@ impl ElevenLabsBatchASR {
             .text("tag_audio_events", "false")
             .text("timestamps_granularity", "none");
 
-        let mut client_builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(transcribe_timeout(duration_ms as f64 / 1000.0));
-        if !crate::net::use_system_proxy() {
-            client_builder = client_builder.no_proxy();
-        }
-        if let Some(resolved) = &resolved {
-            client_builder = client_builder.resolve_to_addrs(&resolved.host, &resolved.addrs);
-        }
-        let client = client_builder
-            .build()
-            .context("build ElevenLabs ASR HTTP client")?;
+        let timeout = transcribe_timeout(duration_ms as f64 / 1000.0);
+        let client = if let Some(resolved) = &resolved {
+            let mut client_builder = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(timeout)
+                .resolve_to_addrs(&resolved.host, &resolved.addrs);
+            if crate::net::should_bypass_proxy(&url, crate::net::use_system_proxy()) {
+                client_builder = client_builder.no_proxy();
+            }
+            client_builder
+                .build()
+                .context("build ElevenLabs ASR HTTP client")?
+        } else {
+            crate::net::credential_http_with_timeout(&url, timeout.as_secs().max(1))
+        };
         let resp = client
             .post(&url)
             .header("xi-api-key", self.api_key.trim())

@@ -292,12 +292,17 @@ pub async fn start(cfg: RemoteServerConfig) -> Result<RemoteServerHandle, String
     let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(cfg.port);
 
     let (conn_shutdown_tx, conn_shutdown_rx) = tokio::sync::watch::channel(false);
+    let conn_shutdown_rx_accept = conn_shutdown_rx.clone();
     let state = Arc::new(WsState {
         backend: cfg.backend,
         cert_der,
         conn_shutdown_rx,
     });
     let router = build_router(state);
+
+    const MAX_CONCURRENT_CONNECTIONS: usize = 32;
+    const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+    let connection_slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
 
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let join = tauri::async_runtime::spawn(async move {
@@ -315,22 +320,36 @@ pub async fn start(cfg: RemoteServerConfig) -> Result<RemoteServerHandle, String
                             continue;
                         }
                     };
+                    let Ok(permit) = connection_slots.clone().try_acquire_owned() else {
+                        log::warn!("[remote-input] connection limit reached, rejecting {peer}");
+                        drop(tcp);
+                        continue;
+                    };
                     log::info!("[remote-input] 收到 TCP 连接，来自 {peer}");
                     let acceptor = acceptor.clone();
                     let router = router.clone().layer(axum::Extension(PeerIp(peer.ip())));
+                    let mut conn_shutdown = conn_shutdown_rx_accept.clone();
                     tokio::spawn(async move {
-                        let tls = match acceptor.accept(tcp).await {
-                            Ok(t) => t,
-                            Err(e) => {
+                        let _permit = permit;
+                        let tls = match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await {
+                            Ok(Ok(t)) => t,
+                            Ok(Err(e)) => {
                                 log::warn!("[remote-input] 来自 {peer} 的 TLS 握手失败（证书没被接受）：{e}");
+                                return;
+                            }
+                            Err(_) => {
+                                log::warn!("[remote-input] 来自 {peer} 的 TLS 握手超时");
                                 return;
                             }
                         };
                         let io = TokioIo::new(tls);
                         let svc = hyper_util::service::TowerToHyperService::new(router);
-                        let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
-                            .serve_connection_with_upgrades(io, svc)
-                            .await;
+                        let builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+                        let conn = builder.serve_connection_with_upgrades(io, svc);
+                        tokio::select! {
+                            _ = conn => {}
+                            _ = conn_shutdown.changed() => {}
+                        }
                     });
                 }
             }
@@ -352,7 +371,9 @@ async fn ws_upgrade(
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
     log::info!("[remote-input] WS 已升级：手机已通过 wss 接入（TLS/证书 OK）");
-    ws.on_upgrade(move |socket| handle_ws(socket, state, peer_ip))
+    ws.max_message_size(128 * 1024)
+        .max_frame_size(128 * 1024)
+        .on_upgrade(move |socket| handle_ws(socket, state, peer_ip))
 }
 
 fn send_json<T: Serialize>(value: &T) -> Message {

@@ -1,8 +1,10 @@
 //! Bounded local Rhai policy evaluation between ASR and LLM polish.
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fmt;
 
-use rhai::{Dynamic, Engine, Map, Scope};
+use rhai::{AST, Dynamic, Engine, Map, Scope};
 
 pub const ENTRY_POINT: &str = "strategy";
 pub const MAX_SCRIPT_BYTES: usize = 32 * 1024;
@@ -190,6 +192,64 @@ pub fn evaluate(
     }
 }
 
+const AST_CACHE_CAPACITY: usize = 16;
+
+struct StrategyRuntime {
+    engine: Engine,
+    ast_cache: VecDeque<(String, AST)>,
+}
+
+impl StrategyRuntime {
+    fn new() -> Self {
+        let mut engine = Engine::new();
+        engine.set_module_resolver(rhai::module_resolvers::StaticModuleResolver::new());
+        engine.disable_symbol("import");
+        engine.on_print(|_| {});
+        engine.on_debug(|_, _, _| {});
+        engine.set_max_operations(MAX_OPERATIONS);
+        engine.set_max_call_levels(MAX_CALL_LEVELS);
+        engine.set_max_string_size(MAX_STRING_BYTES);
+        engine.set_max_array_size(MAX_COLLECTION_ITEMS);
+        engine.set_max_map_size(MAX_COLLECTION_ITEMS);
+        Self {
+            engine,
+            ast_cache: VecDeque::with_capacity(AST_CACHE_CAPACITY),
+        }
+    }
+
+    fn eval(&mut self, script: &str, input: &PolishStrategyInput) -> Result<Dynamic, StrategyError> {
+        let Self { engine, ast_cache } = self;
+        let idx = if let Some(pos) = ast_cache.iter().position(|(cached, _)| cached == script) {
+            if pos > 0 {
+                if let Some(entry) = ast_cache.remove(pos) {
+                    ast_cache.push_front(entry);
+                }
+            }
+            0
+        } else {
+            let expression = format!("{script}\n{ENTRY_POINT}(input)");
+            let ast = engine
+                .compile(&expression)
+                .map_err(|_| StrategyError::Runtime)?;
+            if ast_cache.len() >= AST_CACHE_CAPACITY {
+                ast_cache.pop_back();
+            }
+            ast_cache.push_front((script.to_string(), ast));
+            0
+        };
+        let ast = &ast_cache[idx].1;
+        let mut scope = Scope::new();
+        scope.push("input", input_map(input));
+        engine
+            .eval_ast_with_scope::<Dynamic>(&mut scope, ast)
+            .map_err(|_| StrategyError::Runtime)
+    }
+}
+
+thread_local! {
+    static STRATEGY_RUNTIME: RefCell<StrategyRuntime> = RefCell::new(StrategyRuntime::new());
+}
+
 fn evaluate_inner(
     config: &PolishStrategyConfig,
     input: &PolishStrategyInput,
@@ -207,23 +267,14 @@ fn evaluate_inner(
         return Err(StrategyError::InputTooLarge);
     }
 
-    let mut engine = Engine::new();
-    engine.set_module_resolver(rhai::module_resolvers::StaticModuleResolver::new());
-    engine.disable_symbol("import");
-    engine.on_print(|_| {});
-    engine.on_debug(|_, _, _| {});
-    engine.set_max_operations(MAX_OPERATIONS);
-    engine.set_max_call_levels(MAX_CALL_LEVELS);
-    engine.set_max_string_size(MAX_STRING_BYTES);
-    engine.set_max_array_size(MAX_COLLECTION_ITEMS);
-    engine.set_max_map_size(MAX_COLLECTION_ITEMS);
-
-    let mut scope = Scope::new();
-    scope.push("input", input_map(input));
-    let expression = format!("{}\n{ENTRY_POINT}(input)", config.script);
-    let result = engine
-        .eval_with_scope::<Dynamic>(&mut scope, &expression)
-        .map_err(|_| StrategyError::Runtime)?;
+    let result = STRATEGY_RUNTIME.with(|cell| {
+        if let Ok(mut runtime) = cell.try_borrow_mut() {
+            runtime.eval(&config.script, input)
+        } else {
+            let mut runtime = StrategyRuntime::new();
+            runtime.eval(&config.script, input)
+        }
+    })?;
     parse_decision(result)
 }
 

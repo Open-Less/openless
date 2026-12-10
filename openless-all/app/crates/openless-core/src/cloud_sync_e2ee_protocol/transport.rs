@@ -846,7 +846,8 @@ async fn send_idempotent_get(mut make_request: impl FnMut() -> RequestBuilder) -
                 if transient {
                     if let Some(&delay_ms) = delays.get(attempt) {
                         attempt += 1;
-                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        let jittered = crate::net::jittered_backoff_ms(delay_ms);
+                        tokio::time::sleep(Duration::from_millis(jittered)).await;
                         continue;
                     }
                 }
@@ -892,7 +893,24 @@ fn response_etag(headers: &HeaderMap) -> Result<StrongEtag> {
 }
 
 fn private_response_headers(headers: &HeaderMap, json: bool) -> Result<()> {
-    if !single_header(headers, CACHE_CONTROL.as_str())?.eq_ignore_ascii_case("no-store") {
+    let cache_control = single_header(headers, CACHE_CONTROL.as_str())?;
+    let directives: Vec<&str> = cache_control
+        .split(',')
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .collect();
+    let has_no_store = directives
+        .iter()
+        .any(|token| token.eq_ignore_ascii_case("no-store"));
+    let all_private_non_cacheable = !directives.is_empty()
+        && directives.iter().all(|token| {
+            token.eq_ignore_ascii_case("no-store")
+                || token.eq_ignore_ascii_case("no-cache")
+                || token.eq_ignore_ascii_case("private")
+                || token.eq_ignore_ascii_case("must-revalidate")
+                || token.eq_ignore_ascii_case("max-age=0")
+        });
+    if !has_no_store || !all_private_non_cacheable {
         return Err(Error::InvalidResponse("response must be no-store"));
     }
     if headers.contains_key(CONTENT_ENCODING)

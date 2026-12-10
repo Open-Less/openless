@@ -364,9 +364,9 @@ impl UsageLedger {
         Self::open(path)
     }
 
-    pub fn open(path: PathBuf) -> Result<Self, BackendError> {
+    fn load_records_from_path(path: &std::path::Path) -> Result<Vec<UsageRecord>, BackendError> {
         let mut records = Vec::new();
-        match std::fs::File::open(&path) {
+        match std::fs::File::open(path) {
             Ok(file) => {
                 let mut bytes = Vec::new();
                 file.take(MAX_BYTES as u64 + 1)
@@ -394,6 +394,11 @@ impl UsageLedger {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err(persistence_error("read service usage")),
         }
+        Ok(records)
+    }
+
+    pub fn open(path: PathBuf) -> Result<Self, BackendError> {
+        let records = Self::load_records_from_path(&path)?;
         Ok(Self {
             path,
             records: Mutex::new(Some(records)),
@@ -425,6 +430,9 @@ impl UsageLedger {
         if self.generation.load(Ordering::Acquire) != expected_generation {
             return Ok(false);
         }
+        if state.is_none() {
+            *state = Some(Self::load_records_from_path(&self.path)?);
+        }
         let current = state
             .as_ref()
             .ok_or_else(|| persistence_error("service usage needs reload"))?;
@@ -440,9 +448,14 @@ impl UsageLedger {
     }
 
     pub fn list(&self) -> Result<Vec<UsageRecord>, BackendError> {
-        self.records
+        let mut state = self
+            .records
             .lock()
-            .map_err(|_| persistence_error("lock service usage"))?
+            .map_err(|_| persistence_error("lock service usage"))?;
+        if state.is_none() {
+            *state = Some(Self::load_records_from_path(&self.path)?);
+        }
+        state
             .clone()
             .ok_or_else(|| persistence_error("service usage needs reload"))
     }
@@ -453,9 +466,6 @@ impl UsageLedger {
             .lock()
             .map_err(|_| persistence_error("lock service usage"))?;
         self.generation.fetch_add(1, Ordering::AcqRel);
-        if state.is_none() {
-            return Err(persistence_error("service usage needs reload"));
-        }
         if let Err(error) = atomic_write(&self.path, EMPTY_DOCUMENT) {
             *state = None;
             return Err(error);

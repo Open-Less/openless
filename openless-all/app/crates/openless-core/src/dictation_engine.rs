@@ -258,12 +258,19 @@ impl DictationEngine for PipelineDictationEngine {
                     "provisional capture is missing its physical generation",
                 ));
             };
-            let replaced = pending_captures
-                .lock()
-                .expect("pending capture lock poisoned")
-                .insert(generation, capture);
-            if let Some(replaced) = replaced {
-                let _ = replaced.discard().await;
+            let duplicate_capture = {
+                let mut pending = pending_captures
+                    .lock()
+                    .expect("pending capture lock poisoned");
+                if pending.contains_key(&generation) {
+                    Some(capture)
+                } else {
+                    pending.insert(generation, capture);
+                    None
+                }
+            };
+            if let Some(duplicate) = duplicate_capture {
+                let _ = duplicate.discard().await;
                 return Err(BackendError::new(
                     BackendErrorCode::Busy,
                     "a provisional capture already owns this physical generation",
@@ -916,8 +923,22 @@ impl PipelineDictationEngine {
                 )
                 .into());
             }
+            struct SessionRemoveGuard {
+                sessions: Arc<Mutex<HashMap<SessionId, Arc<PipelineSession>>>>,
+                session_id: SessionId,
+                session: Arc<PipelineSession>,
+            }
+            impl Drop for SessionRemoveGuard {
+                fn drop(&mut self) {
+                    remove_session(&self.sessions, self.session_id, &self.session);
+                }
+            }
+            let _session_guard = SessionRemoveGuard {
+                sessions: Arc::clone(&sessions),
+                session_id,
+                session: Arc::clone(&session),
+            };
             if session.cancelled.load(Ordering::Acquire) {
-                remove_session(&sessions, session_id, &session);
                 return Err(cancelled_error("dictation was cancelled before finishing").into());
             }
             let mut context = session.context();
@@ -989,7 +1010,9 @@ impl PipelineDictationEngine {
             }
             if session.cancelled.load(Ordering::Acquire) {
                 let _ = cancel_transcription_once(&session, transcription).await;
-                remove_session(&sessions, session_id, &session);
+                if !context.recording.archive_successful_recording && !long_recording {
+                    discard_ephemeral_archive(archive.as_ref(), &mut has_audio_recording).await;
+                }
                 return Err(cancelled_error(
                     "dictation was cancelled before transcription finished",
                 )
@@ -1042,12 +1065,21 @@ impl PipelineDictationEngine {
             let mut asr_metadata = transcription.transcript_metadata();
             asr_call_label = transcription.asr_call_label().or(asr_call_label);
             for notification in transcription.take_progress_notifications() {
-                publish_progress(
+                if let Err(error) = publish_progress(
                     &session,
                     session_id,
                     &progress,
                     EngineProgress::Notification(notification),
-                )?;
+                ) {
+                    if let AsrRace::Cloud {
+                        standby: Some(standby),
+                        ..
+                    } = race
+                    {
+                        standby.abandon().await;
+                    }
+                    return Err(error.into());
+                }
             }
             // Set when the cloud ASR failed or was too slow and the local
             // fallback produced the transcript: the network is most likely down
@@ -1104,12 +1136,16 @@ impl PipelineDictationEngine {
                     standby,
                 } => {
                     let cancelled = session.cancelled.load(Ordering::Acquire);
-                    let prepared = prepared.clone().ok_or_else(|| {
-                        BackendError::new(
+                    let Some(prepared) = prepared.clone() else {
+                        if let Some(standby) = standby {
+                            standby.abandon().await;
+                        }
+                        return Err(BackendError::new(
                             BackendErrorCode::Internal,
                             "transcription provider preparation is unavailable",
                         )
-                    })?;
+                        .into());
+                    };
                     // The recording is replayed for a cloud retry (retryable
                     // errors only).
                     let recover_long = long_recording
@@ -1290,16 +1326,27 @@ impl PipelineDictationEngine {
                 &transcript.text,
                 &context.correction_rules,
             );
-            log::info!(
-                "[asr-diagnostics] session_id={} asr_chars={} asr_hash={} asr_near_duplicates={} corrected_chars={} corrected_hash={} corrected_near_duplicates={}",
-                session_id,
-                original_asr_text.chars().count(),
-                crate::output_cleaning::privacy_text_hash(&original_asr_text),
-                crate::output_cleaning::find_adjacent_near_duplicates(&original_asr_text).len(),
-                transcript.text.chars().count(),
-                crate::output_cleaning::privacy_text_hash(&transcript.text),
-                crate::output_cleaning::find_adjacent_near_duplicates(&transcript.text).len(),
-            );
+            if log::log_enabled!(log::Level::Debug) {
+                log::debug!(
+                    "[asr-diagnostics] session_id={} asr_chars={} asr_hash={} asr_near_duplicates={} corrected_chars={} corrected_hash={} corrected_near_duplicates={}",
+                    session_id,
+                    original_asr_text.chars().count(),
+                    crate::output_cleaning::privacy_text_hash(&original_asr_text),
+                    crate::output_cleaning::find_adjacent_near_duplicates(&original_asr_text).len(),
+                    transcript.text.chars().count(),
+                    crate::output_cleaning::privacy_text_hash(&transcript.text),
+                    crate::output_cleaning::find_adjacent_near_duplicates(&transcript.text).len(),
+                );
+            } else {
+                log::info!(
+                    "[asr-diagnostics] session_id={} asr_chars={} asr_hash={} corrected_chars={} corrected_hash={}",
+                    session_id,
+                    original_asr_text.chars().count(),
+                    crate::output_cleaning::privacy_text_hash(&original_asr_text),
+                    transcript.text.chars().count(),
+                    crate::output_cleaning::privacy_text_hash(&transcript.text),
+                );
+            }
             let asr_transcript =
                 (transcript.text != original_asr_text).then_some(original_asr_text);
             if long_recording {
@@ -1641,45 +1688,65 @@ impl PipelineDictationEngine {
             }
 
             if uses_polisher {
-                let findings =
-                    crate::output_cleaning::find_adjacent_near_duplicates(&polish_output.text);
-                let finding_summary = findings
-                    .iter()
-                    .map(|finding| {
-                        format!(
-                            "{}x{}:{:.4}/{:.4}",
-                            finding.left_chars,
-                            finding.right_chars,
-                            finding.similarity,
-                            finding.length_adjusted_similarity
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(",");
-                log::info!(
-                    "[polish-diagnostics] session_id={} input_chars={} input_hash={} final_chars={} final_hash={} near_duplicate_count={} near_duplicates={} polish_failed={} provider={} model={}",
-                    session_id,
-                    transcript.text.chars().count(),
-                    crate::output_cleaning::privacy_text_hash(&transcript.text),
-                    polish_output.text.chars().count(),
-                    crate::output_cleaning::privacy_text_hash(&polish_output.text),
-                    findings.len(),
-                    finding_summary,
-                    polish_failed,
-                    polish_output
-                        .llm_call_label
-                        .as_ref()
-                        .map_or("", |label| label.provider.as_str()),
-                    polish_output
-                        .llm_call_label
-                        .as_ref()
-                        .map_or("", |label| label.model.as_str()),
-                );
-                if !findings.is_empty() {
-                    log::warn!(
-                        "[polish-diagnostics] adjacent near-duplicate output detected for session_id={} count={}",
+                if log::log_enabled!(log::Level::Debug) {
+                    let findings =
+                        crate::output_cleaning::find_adjacent_near_duplicates(&polish_output.text);
+                    let finding_summary = findings
+                        .iter()
+                        .map(|finding| {
+                            format!(
+                                "{}x{}:{:.4}/{:.4}",
+                                finding.left_chars,
+                                finding.right_chars,
+                                finding.similarity,
+                                finding.length_adjusted_similarity
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    log::debug!(
+                        "[polish-diagnostics] session_id={} input_chars={} input_hash={} final_chars={} final_hash={} near_duplicate_count={} near_duplicates={} polish_failed={} provider={} model={}",
                         session_id,
-                        findings.len()
+                        transcript.text.chars().count(),
+                        crate::output_cleaning::privacy_text_hash(&transcript.text),
+                        polish_output.text.chars().count(),
+                        crate::output_cleaning::privacy_text_hash(&polish_output.text),
+                        findings.len(),
+                        finding_summary,
+                        polish_failed,
+                        polish_output
+                            .llm_call_label
+                            .as_ref()
+                            .map_or("", |label| label.provider.as_str()),
+                        polish_output
+                            .llm_call_label
+                            .as_ref()
+                            .map_or("", |label| label.model.as_str()),
+                    );
+                    if !findings.is_empty() {
+                        log::warn!(
+                            "[polish-diagnostics] adjacent near-duplicate output detected for session_id={} count={}",
+                            session_id,
+                            findings.len()
+                        );
+                    }
+                } else {
+                    log::info!(
+                        "[polish-diagnostics] session_id={} input_chars={} input_hash={} final_chars={} final_hash={} polish_failed={} provider={} model={}",
+                        session_id,
+                        transcript.text.chars().count(),
+                        crate::output_cleaning::privacy_text_hash(&transcript.text),
+                        polish_output.text.chars().count(),
+                        crate::output_cleaning::privacy_text_hash(&polish_output.text),
+                        polish_failed,
+                        polish_output
+                            .llm_call_label
+                            .as_ref()
+                            .map_or("", |label| label.provider.as_str()),
+                        polish_output
+                            .llm_call_label
+                            .as_ref()
+                            .map_or("", |label| label.model.as_str()),
                     );
                 }
             }
@@ -2465,6 +2532,37 @@ struct BufferedTranscriptionInner {
     state: Mutex<BufferedTranscriptionState>,
 }
 
+struct AttachWaiter {
+    done: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl AttachWaiter {
+    fn new() -> Self {
+        Self {
+            done: AtomicBool::new(false),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn mark_done(&self) {
+        self.done.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    async fn wait(&self) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.done.load(Ordering::Acquire) {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
 enum BufferedTranscriptionState {
     Buffering(Vec<u8>),
     SpilledToArchive {
@@ -2472,7 +2570,7 @@ enum BufferedTranscriptionState {
     },
     Attaching {
         pcm: Vec<u8>,
-        waiter: Arc<tokio::sync::Notify>,
+        waiter: Arc<AttachWaiter>,
     },
     Direct(Arc<dyn TranscriptionSession>),
     Failed(BackendError),
@@ -2563,7 +2661,7 @@ impl BufferedTranscriptionSession {
     }
 
     fn attach(&self) -> BoxFuture<'static, Result<Arc<dyn TranscriptionSession>, BackendError>> {
-        let waiter = Arc::new(tokio::sync::Notify::new());
+        let waiter = Arc::new(AttachWaiter::new());
         let start = {
             let mut state = self
                 .inner
@@ -2611,43 +2709,38 @@ impl BufferedTranscriptionSession {
                     };
                     let inner = Arc::clone(&self.inner);
                     return Box::pin(async move {
-                        loop {
-                            let notified = waiter.notified();
-                            tokio::pin!(notified);
-                            notified.as_mut().enable();
-                            match &*inner
-                                .state
-                                .lock()
-                                .expect("buffered transcription lock poisoned")
-                            {
-                                BufferedTranscriptionState::Direct(session) => {
-                                    return Ok(Arc::clone(session));
-                                }
-                                BufferedTranscriptionState::Failed(error) => {
-                                    return Err(error.clone());
-                                }
-                                BufferedTranscriptionState::Cancelled => {
-                                    return Err(cancelled_error(
-                                        "transcription buffer was cancelled",
-                                    ));
-                                }
-                                BufferedTranscriptionState::Attaching { .. } => {}
-                                BufferedTranscriptionState::Buffering(_)
-                                | BufferedTranscriptionState::SpilledToArchive { .. } => {
-                                    return Err(BackendError::new(
-                                        BackendErrorCode::Internal,
-                                        "transcription attachment did not settle",
-                                    ));
-                                }
+                        waiter.wait().await;
+                        match &*inner
+                            .state
+                            .lock()
+                            .expect("buffered transcription lock poisoned")
+                        {
+                            BufferedTranscriptionState::Direct(session) => Ok(Arc::clone(session)),
+                            BufferedTranscriptionState::Failed(error) => Err(error.clone()),
+                            BufferedTranscriptionState::Cancelled => Err(cancelled_error(
+                                "transcription buffer was cancelled",
+                            )),
+                            BufferedTranscriptionState::Attaching { .. }
+                            | BufferedTranscriptionState::Buffering(_)
+                            | BufferedTranscriptionState::SpilledToArchive { .. } => {
+                                Err(BackendError::new(
+                                    BackendErrorCode::Internal,
+                                    "transcription attachment did not settle",
+                                ))
                             }
-                            notified.await;
                         }
                     });
                 }
             }
         };
         let inner = Arc::clone(&self.inner);
-        Box::pin(async move { attach_buffered_transcription(inner, start, waiter).await })
+        // Construct NotifyOnDrop eagerly before returning the future so dropping
+        // an unpolled attach() future still transitions state and wakes waiters.
+        let notify = NotifyOnDrop {
+            inner: Arc::clone(&inner),
+            waiter,
+        };
+        Box::pin(async move { attach_buffered_transcription(inner, start, notify).await })
     }
 
     fn attach_in_background(&self, task_spawner: Arc<dyn crate::TaskSpawner>) {
@@ -2679,10 +2772,10 @@ impl BufferedTranscriptionSession {
 fn attach_buffered_transcription(
     inner: Arc<BufferedTranscriptionInner>,
     source: AttachSource,
-    waiter: Arc<tokio::sync::Notify>,
+    notify: NotifyOnDrop,
 ) -> BoxFuture<'static, Result<Arc<dyn TranscriptionSession>, BackendError>> {
     Box::pin(async move {
-        let _notify = NotifyOnDrop { waiter };
+        let _notify = notify;
         if matches!(
             *inner
                 .state
@@ -2888,13 +2981,20 @@ fn set_buffer_failed_unless_cancelled(inner: &BufferedTranscriptionInner, error:
 }
 
 struct NotifyOnDrop {
-    waiter: Arc<tokio::sync::Notify>,
+    inner: Arc<BufferedTranscriptionInner>,
+    waiter: Arc<AttachWaiter>,
 }
 
 impl Drop for NotifyOnDrop {
     fn drop(&mut self) {
-        self.waiter.notify_waiters();
-        self.waiter.notify_one();
+        if let Ok(mut state) = self.inner.state.lock() {
+            if matches!(*state, BufferedTranscriptionState::Attaching { .. }) {
+                *state = BufferedTranscriptionState::Failed(cancelled_error(
+                    "transcription attachment was aborted before completing",
+                ));
+            }
+        }
+        self.waiter.mark_done();
     }
 }
 
@@ -3022,7 +3122,7 @@ impl TranscriptionSession for BufferedTranscriptionSession {
         let (downstream, waiter) = self.take_cancel_state();
         Box::pin(async move {
             if let Some(waiter) = waiter {
-                waiter.notified().await;
+                waiter.wait().await;
             }
             match downstream {
                 Some(session) => session.cancel().await,
@@ -3041,7 +3141,7 @@ impl BufferedTranscriptionSession {
         &self,
     ) -> (
         Option<Arc<dyn TranscriptionSession>>,
-        Option<Arc<tokio::sync::Notify>>,
+        Option<Arc<AttachWaiter>>,
     ) {
         let mut state = self
             .inner

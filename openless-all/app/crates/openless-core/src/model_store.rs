@@ -1539,8 +1539,9 @@ impl ModelStore {
                         Err(error) => last_error = Some(error.message),
                     }
                     if attempt < self.config.max_retries {
+                        let base_ms = 50u64.saturating_mul(1u64 << attempt.min(6));
                         tokio::time::sleep(Duration::from_millis(
-                            50u64.saturating_mul(1u64 << attempt.min(6)),
+                            crate::net::jittered_backoff_ms(base_ms),
                         ))
                         .await;
                     }
@@ -1558,6 +1559,7 @@ impl ModelStore {
                     return Err(cancelled_error());
                 }
                 output.write_all(&response.bytes).map_err(platform_error)?;
+                output.sync_data().map_err(platform_error)?;
                 let received = response.bytes.len() as u64;
                 offset = offset.saturating_add(received);
                 downloaded_before = downloaded_before.saturating_add(received);
@@ -1573,10 +1575,17 @@ impl ModelStore {
                 );
             }
             output.flush().map_err(platform_error)?;
+            output.sync_data().map_err(platform_error)?;
+            drop(output);
             if let Some(expected) = &file.sha256 {
-                let actual = sha256_file(&path)?;
+                let hash_path = path.clone();
+                let actual = tokio::task::spawn_blocking(move || sha256_file(&hash_path))
+                    .await
+                    .map_err(|error| BackendError::new(BackendErrorCode::Internal, error.to_string()))??;
                 if !actual.eq_ignore_ascii_case(expected) {
                     let _ = std::fs::remove_file(&path);
+                    partial.files.remove(&file.path);
+                    let _ = write_partial_index(&staging, &partial);
                     return Err(BackendError::new(
                         BackendErrorCode::Provider,
                         format!("checksum mismatch for {}", file.path),
@@ -1586,19 +1595,35 @@ impl ModelStore {
             partial.files.insert(file.path.clone(), file.size_bytes);
             write_partial_index(&staging, &partial)?;
         }
-        if let Some(archive) = &manifest.archive {
-            expand_tar_bz2_archive(
-                &staging,
-                archive,
-                self.config.max_file_bytes,
-                self.config.max_total_bytes,
-            )?;
+        if let Some(archive) = manifest.archive.clone() {
+            let staging_for_archive = staging.clone();
+            let max_file_bytes = self.config.max_file_bytes;
+            let max_total_bytes = self.config.max_total_bytes;
+            tokio::task::spawn_blocking(move || {
+                expand_tar_bz2_archive(
+                    &staging_for_archive,
+                    &archive,
+                    max_file_bytes,
+                    max_total_bytes,
+                )
+            })
+            .await
+            .map_err(|error| BackendError::new(BackendErrorCode::Internal, error.to_string()))??;
         }
-        let sentinel = staging.join(MODEL_READY_SENTINEL);
-        std::fs::write(&sentinel, b"ready\n").map_err(platform_error)?;
-        let _ = std::fs::remove_file(staging.join(MODEL_PARTIAL_INDEX));
         let destination = self.model_dir(&manifest.target)?;
-        commit_staging(&staging, &destination)?;
+        let staging_for_commit = staging.clone();
+        let destination_for_commit = destination.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), BackendError> {
+            let sentinel = staging_for_commit.join(MODEL_READY_SENTINEL);
+            let mut sentinel_file = std::fs::File::create(&sentinel).map_err(platform_error)?;
+            sentinel_file.write_all(b"ready\n").map_err(platform_error)?;
+            sentinel_file.sync_all().map_err(platform_error)?;
+            let _ = std::fs::remove_file(staging_for_commit.join(MODEL_PARTIAL_INDEX));
+            let _ = crate::fs_ops::sync_directory(&staging_for_commit);
+            commit_staging(&staging_for_commit, &destination_for_commit)
+        })
+        .await
+        .map_err(|error| BackendError::new(BackendErrorCode::Internal, error.to_string()))??;
         self.emit(
             &manifest,
             "",
@@ -2162,9 +2187,22 @@ fn restore_partial_index(
         valid &= expected
             .get(path.as_str())
             .is_some_and(|size| offset <= size);
-        valid &= std::fs::metadata(staging.join(path))
-            .map(|metadata| metadata.is_file() && metadata.len() == *offset)
-            .unwrap_or(false);
+        let file_path = staging.join(path);
+        valid &= match std::fs::metadata(&file_path) {
+            Ok(metadata) if metadata.is_file() && metadata.len() == *offset => true,
+            // Recover cleanly from ENOSPC or crash mid-chunk by truncating extra uncommitted tail bytes.
+            Ok(metadata) if metadata.is_file() && metadata.len() > *offset => {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&file_path)
+                    .and_then(|file| {
+                        file.set_len(*offset)?;
+                        file.sync_data()
+                    })
+                    .is_ok()
+            }
+            _ => false,
+        };
     }
     let mut staged_files = Vec::new();
     collect_relative_files(staging, staging, &mut staged_files).map_err(platform_error)?;
@@ -2323,6 +2361,21 @@ fn truncate_description(text: &str) -> String {
     )
 }
 
+fn atomic_replace_file(temporary: &Path, path: &Path) -> Result<(), BackendError> {
+    if let Err(rename_err) = std::fs::rename(temporary, path) {
+        if path.exists() {
+            std::fs::remove_file(path).map_err(platform_error)?;
+            std::fs::rename(temporary, path).map_err(platform_error)?;
+        } else {
+            return Err(platform_error(rename_err));
+        }
+    }
+    if let Some(parent) = path.parent() {
+        let _ = crate::fs_ops::sync_directory(parent);
+    }
+    Ok(())
+}
+
 fn write_partial_index(staging: &Path, partial: &PartialIndex) -> Result<(), BackendError> {
     let path = staging.join(MODEL_PARTIAL_INDEX);
     let temporary = staging.join(format!("{MODEL_PARTIAL_INDEX}.tmp"));
@@ -2331,10 +2384,8 @@ fn write_partial_index(staging: &Path, partial: &PartialIndex) -> Result<(), Bac
     let mut file = std::fs::File::create(&temporary).map_err(platform_error)?;
     file.write_all(&bytes).map_err(platform_error)?;
     file.sync_all().map_err(platform_error)?;
-    if path.exists() {
-        std::fs::remove_file(&path).map_err(platform_error)?;
-    }
-    std::fs::rename(temporary, path).map_err(platform_error)
+    drop(file);
+    atomic_replace_file(&temporary, &path)
 }
 
 fn copy_dir_missing(source: &Path, destination: &Path) -> std::io::Result<()> {
@@ -2503,10 +2554,8 @@ fn write_relocation_journal(root: &Path, source: &Path) -> Result<(), BackendErr
     let mut file = std::fs::File::create(&temporary).map_err(platform_error)?;
     file.write_all(&bytes).map_err(platform_error)?;
     file.sync_all().map_err(platform_error)?;
-    if path.exists() {
-        std::fs::remove_file(&path).map_err(platform_error)?;
-    }
-    std::fs::rename(temporary, path).map_err(platform_error)
+    drop(file);
+    atomic_replace_file(&temporary, &path)
 }
 
 fn commit_staging(staging: &Path, destination: &Path) -> Result<(), BackendError> {
@@ -2531,8 +2580,17 @@ fn commit_staging(staging: &Path, destination: &Path) -> Result<(), BackendError
         }
         return Err(platform_error(error));
     }
+    if let Some(parent) = destination.parent() {
+        let _ = crate::fs_ops::sync_directory(parent);
+    }
     if had_previous {
-        std::fs::remove_dir_all(backup).map_err(platform_error)?;
+        if let Err(error) = std::fs::remove_dir_all(&backup) {
+            log::warn!(
+                "[model-store] committed {} but could not remove previous backup {}: {error}",
+                destination.display(),
+                backup.display()
+            );
+        }
     }
     Ok(())
 }
@@ -3027,12 +3085,12 @@ fn expand_tar_bz2_archive(
             )));
         }
     }
-    std::fs::remove_file(staging.join(&spec.file_path)).map_err(platform_error)?;
     for entry in std::fs::read_dir(&extraction).map_err(platform_error)? {
         let entry = entry.map_err(platform_error)?;
         std::fs::rename(entry.path(), staging.join(entry.file_name())).map_err(platform_error)?;
     }
     std::fs::remove_dir(&extraction).map_err(platform_error)?;
+    let _ = std::fs::remove_file(staging.join(&spec.file_path));
     extraction_guard.committed = true;
     Ok(())
 }
@@ -3090,18 +3148,23 @@ pub fn extract_archive_safely(
         if entry.size() > max_file_bytes {
             return Err(invalid("archive entry exceeds the configured size limit"));
         }
-        total = total
-            .checked_add(entry.size())
-            .ok_or_else(|| invalid("archive size overflowed"))?;
-        if total > DEFAULT_MODEL_MAX_TOTAL_BYTES {
-            return Err(invalid("archive exceeds the configured total size limit"));
-        }
         let output = staging.join(name);
         if let Some(parent) = output.parent() {
             std::fs::create_dir_all(parent).map_err(platform_error)?;
         }
         let mut file = std::fs::File::create(output).map_err(platform_error)?;
-        std::io::copy(&mut entry, &mut file).map_err(platform_error)?;
+        // Enforce actual decompressed byte limits rather than trusting ZIP header sizes.
+        let mut limited = std::io::Read::take(&mut entry, max_file_bytes.saturating_add(1));
+        let written = std::io::copy(&mut limited, &mut file).map_err(platform_error)?;
+        if written > max_file_bytes {
+            return Err(invalid("archive entry exceeds the configured size limit"));
+        }
+        total = total
+            .checked_add(written)
+            .ok_or_else(|| invalid("archive size overflowed"))?;
+        if total > DEFAULT_MODEL_MAX_TOTAL_BYTES {
+            return Err(invalid("archive exceeds the configured total size limit"));
+        }
     }
     commit_staging(&staging, destination)?;
     staging_guard.committed = true;

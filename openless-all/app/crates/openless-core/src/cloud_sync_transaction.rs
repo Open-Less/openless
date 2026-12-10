@@ -84,7 +84,13 @@ impl RestoreTransaction {
                 return Err(failure("云端恢复失败，本地数据已回滚。"));
             }
         }
+        let mut synced_dirs = std::collections::HashSet::new();
         for file in &self.files {
+            if let Some(parent) = file.target.parent() {
+                if synced_dirs.insert(parent.to_path_buf()) {
+                    let _ = crate::fs_ops::sync_directory(parent);
+                }
+            }
             crate::cloud_sync_e2ee_store::gate::note_successful_write(&file.target);
         }
         Ok(())
