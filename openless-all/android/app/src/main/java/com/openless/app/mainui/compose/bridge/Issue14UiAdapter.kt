@@ -1,7 +1,10 @@
 package com.openless.app.mainui.compose.bridge
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import com.openless.app.mainui.core.NativeCommandQueue
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -11,6 +14,7 @@ class Issue14UiAdapter(
     private val eventSource: Issue14EventSource = NativeIssue14EventSource,
     private val stateSink: Issue14StateSink = Issue14StateSink { },
     private val effectSink: Issue14EffectSink = Issue14EffectSink { },
+    private val uiExecutor: Executor = Issue14UiExecutors.main,
 ) : Issue14EventListener, AutoCloseable {
     var state: Issue14UiState = Issue14UiState()
         private set
@@ -41,7 +45,7 @@ class Issue14UiAdapter(
             error = null,
         ))
         val tracker = RequestTracker(calls) { call ->
-            handleUndelivered(current, RequestKind.INITIALIZE, call)
+            uiExecutor.execute { handleUndelivered(current, RequestKind.INITIALIZE, call) }
         }
         val request = port.initialize(requireNotNull(appContext), requireNotNull(scope)) { result ->
             tracker.callbackReceived()
@@ -58,7 +62,7 @@ class Issue14UiAdapter(
     fun dispatch(intent: Issue14UiIntent) {
         if (disposed) return
         when (intent) {
-            Issue14UiIntent.RetryStartup -> restart()
+            Issue14UiIntent.RetryStartup -> if (active) restart()
             Issue14UiIntent.RefreshVocabulary -> if (
                 active && state.connection == ConnectionState.READY && state.mutation == MutationState.IDLE &&
                     hasRequiredCommands()
@@ -147,7 +151,7 @@ class Issue14UiAdapter(
 
     private fun loadCapabilities(current: Long) {
         val tracker = RequestTracker(calls) { call ->
-            handleUndelivered(current, RequestKind.CAPABILITIES, call)
+            uiExecutor.execute { handleUndelivered(current, RequestKind.CAPABILITIES, call) }
         }
         val request = port.loadCapabilities(requireNotNull(scope)) { result ->
             tracker.callbackReceived()
@@ -183,7 +187,7 @@ class Issue14UiAdapter(
         val requestToken = ++vocabularyRequest
         publish(state.copy(vocabularyLoading = true, error = null))
         val tracker = RequestTracker(calls) { call ->
-            handleUndelivered(current, RequestKind.VOCABULARY, call, requestToken)
+            uiExecutor.execute { handleUndelivered(current, RequestKind.VOCABULARY, call, requestToken) }
         }
         val call = port.loadVocabulary(requireNotNull(scope)) { result ->
             tracker.callbackReceived()
@@ -225,10 +229,12 @@ class Issue14UiAdapter(
         var terminalBeforePending = false
         var deferredResult: Result<Boolean>? = null
         val tracker = RequestTracker(calls) { call ->
-            if (pendingMutation === call) {
-                handleUndelivered(current, RequestKind.MUTATION, call)
-            } else {
-                terminalBeforePending = true
+            uiExecutor.execute {
+                if (pendingMutation === call) {
+                    handleUndelivered(current, RequestKind.MUTATION, call)
+                } else {
+                    terminalBeforePending = true
+                }
             }
         }
         val request = port.setVocabularyEnabled(requireNotNull(scope), intent.id, intent.enabled) { result ->
@@ -242,7 +248,9 @@ class Issue14UiAdapter(
         }
         tracker.attach(request)
         pendingMutation = request
-        if (terminalBeforePending) handleUndelivered(current, RequestKind.MUTATION, request)
+        if (terminalBeforePending) uiExecutor.execute {
+            handleUndelivered(current, RequestKind.MUTATION, request)
+        }
         deferredResult?.let { handleMutationResult(current, it, request.wasDispatched) }
     }
 
@@ -380,4 +388,8 @@ class Issue14UiAdapter(
         val REQUIRED_COMMANDS = setOf("list_vocab", "set_vocab_enabled")
     }
 
+}
+
+internal object Issue14UiExecutors {
+    val main: Executor = Executor { command -> Handler(Looper.getMainLooper()).post(command) }
 }
