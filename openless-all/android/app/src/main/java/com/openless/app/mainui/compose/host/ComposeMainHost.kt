@@ -90,7 +90,15 @@ class ComposeMainHost(
         when (intent) {
             ComposeHostIntent.Retry -> {
                 stateHolder.value = stateHolder.value.copy(hostError = null)
-                if (started) adapter.dispatch(Issue14UiIntent.RetryStartup) else onStart()
+                if (started) {
+                    try {
+                        adapter.dispatch(Issue14UiIntent.RetryStartup)
+                    } catch (error: Throwable) {
+                        failClosedAfterAdapterFailure(error)
+                    }
+                } else {
+                    onStart()
+                }
             }
             ComposeHostIntent.ReturnToViews -> onReturnToViews(state.hostError ?: "Explicit candidate rollback")
             ComposeHostIntent.DismissMigrationNotice -> stateHolder.value = stateHolder.value.copy(migrationNotice = null)
@@ -180,6 +188,20 @@ class ComposeMainHost(
         cleanupFailure?.let {
             append("; cleanup failed: ${it.message ?: it::class.java.simpleName}")
         }
+    }
+
+    private fun failClosedAfterAdapterFailure(error: Throwable) {
+        started = false
+        val stopFailure = runCatching { adapter.onStop() }.exceptionOrNull()
+        val closeFailure = if (stopFailure != null) {
+            runCatching { adapter.close() }.exceptionOrNull()
+        } else {
+            null
+        }
+        closed = true
+        stateHolder.value = stateHolder.value.copy(
+            hostError = diagnostic(error, closeFailure ?: stopFailure),
+        )
     }
 
     private fun snapshot(): Issue14Restoration {
