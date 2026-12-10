@@ -107,6 +107,30 @@ class NativeCommandQueueTest {
         assertEquals(1, effects); assertEquals(0, callbacks); assertTrue(call.isFinished)
     }
 
+    @Test fun rejectedUiNotifiesTerminalListenerAfterNativeDispatchWithoutCallback() {
+        val worker = Steps(); var effects = 0; var callbacks = 0; var terminal: NativeCommandQueue.Call? = null
+        val reject = Executor { throw RejectedExecutionException("fixture reject") }
+        val queue = NativeCommandQueue(worker, reject) { _, _ -> effects++; "ok" }
+        val call = queue.submit(queue.openScope(), "save", "{}") { callbacks++ }
+        call.addTerminalListener { terminal = it }
+        worker.drain()
+        assertEquals(1, effects); assertEquals(0, callbacks); assertTrue(call.isFinished)
+        assertTrue(call.wasDispatched); assertSame(call, terminal)
+    }
+
+    @Test fun terminalListenerRegisteredAfterCancellationIsNotLostOrRepeated() {
+        val worker = Steps(); val ui = Steps()
+        val queue = NativeCommandQueue(worker, ui) { _, _ -> "ok" }
+        val call = queue.submit(queue.openScope(), "save", "{}") { fail("canceled callback") }
+        call.cancel()
+        var notifications = 0
+        call.addTerminalListener { notifications++ }
+        call.addTerminalListener { notifications++ }
+        assertEquals(2, notifications)
+        call.cancel()
+        assertEquals(2, notifications)
+    }
+
     @Test fun aScopeCannotBeAccidentallyUsedByAnotherTransport() {
         val worker = Steps(); val ui = Steps()
         val first = NativeCommandQueue(worker, ui) { _, _ -> "first" }
