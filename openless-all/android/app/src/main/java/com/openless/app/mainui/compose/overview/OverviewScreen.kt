@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -104,7 +105,7 @@ private fun OverviewActivity(state: OverviewActivityState, onIntent: (OverviewIn
 }
 
 @Composable
-private fun OverviewCard(content: @Composable () -> Unit) {
+private fun OverviewCard(content: @Composable ColumnScope.() -> Unit) {
     val tokens = OpenLessTheme.tokens
     Column(
         modifier = Modifier
