@@ -206,6 +206,7 @@ class Issue14UiAdapter(
         publish(state.copy(mutation = MutationState.IN_FLIGHT, error = null))
         val requestRef = AtomicReference<NativeCommandQueue.Call?>()
         val request = port.setVocabularyEnabled(requireNotNull(scope), intent.id, intent.enabled) { result ->
+            val wasDispatched = requestRef.get()?.wasDispatched == true
             complete(requestRef)
             if (!isCurrent(current)) return@setVocabularyEnabled
             pendingMutation = null
@@ -216,6 +217,7 @@ class Issue14UiAdapter(
                 },
                 onFailure = { publish(state.copy(
                     mutation = MutationState.IDLE,
+                    uncertainMutation = state.uncertainMutation || wasDispatched,
                     error = Issue14UiErrorMapper.map(it),
                 )) },
             )

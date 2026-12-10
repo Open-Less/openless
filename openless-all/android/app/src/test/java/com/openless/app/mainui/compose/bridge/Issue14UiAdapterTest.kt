@@ -29,12 +29,18 @@ class Issue14UiAdapterTest {
         private val worker: Steps,
         private val ui: Steps,
         private val failInitialization: Boolean = false,
+        failMutation: Boolean = false,
     ) : NativeUiGateway {
         val commands = mutableListOf<String>()
         private var vocabularyReply = 0
+        private var mutationFailuresRemaining = if (failMutation) 1 else 0
         private val queue = NativeCommandQueue(worker, ui) { command, _ ->
             commands += command
             if (failInitialization && command == "initialize") throw LinkageError("fixture binding")
+            if (command == "set_vocab_enabled" && mutationFailuresRemaining > 0) {
+                mutationFailuresRemaining--
+                throw IllegalStateException("fixture mutation reply failure")
+            }
             JSONObject().put("value", when (command) {
                 "initialize" -> JSONObject()
                 "get_native_capabilities" -> JSONObject()
@@ -268,6 +274,29 @@ class Issue14UiAdapterTest {
         assertEquals(MutationState.IDLE, adapter.state.mutation)
         assertEquals(Issue14UiError.ContractViolation("Vocabulary identity is required"), adapter.state.error)
         assertEquals(before, gateway.commands)
+    }
+
+    @Test fun dispatchedMutationFailureFencesNextMutationUntilRefresh() {
+        val worker = Steps(); val ui = Steps()
+        val gateway = FixtureGateway(worker, ui, failMutation = true)
+        val adapter = Issue14LifecycleAdapter(
+            app(), GatewayIssue14NativePort(gateway), noEvents())
+        adapter.onStart(); settle(worker, ui)
+        adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", false))
+        worker.next()
+        ui.next()
+        assertTrue(adapter.state.uncertainMutation)
+        assertEquals(MutationState.IDLE, adapter.state.mutation)
+        val afterFailure = gateway.commands.count { it == "set_vocab_enabled" }
+
+        adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", true))
+        assertEquals(afterFailure, gateway.commands.count { it == "set_vocab_enabled" })
+        adapter.dispatch(Issue14UiIntent.RefreshVocabulary)
+        settle(worker, ui)
+        assertFalse(adapter.state.uncertainMutation)
+        adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", true))
+        settle(worker, ui)
+        assertTrue(gateway.commands.count { it == "set_vocab_enabled" } > afterFailure)
     }
 
     @Test fun linkageErrorMapsToStableUnavailableErrorWithoutRetry() {
