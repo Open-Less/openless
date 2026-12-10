@@ -22,6 +22,8 @@ data class ComposeHostState(
     val bridge: Issue14UiState = Issue14UiState(),
     val hostError: String? = null,
     val migrationNotice: String? = null,
+    val nativeControlsUnavailableNotice: String =
+        "Recording, microphone permission, and overlay controls are unavailable in this shell candidate. Return to Views for the existing native surface.",
 )
 
 /** Owns only the Compose candidate's lifecycle-bound typed presentation adapter. */

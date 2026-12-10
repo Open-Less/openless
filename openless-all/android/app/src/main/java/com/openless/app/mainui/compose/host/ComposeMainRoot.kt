@@ -33,6 +33,15 @@ fun ComposeMainRoot(
                 )
             }
             BasicText(
+                state.nativeControlsUnavailableNotice,
+                modifier = Modifier.padding(vertical = 16.dp),
+            )
+            OpenLessSemanticAction(
+                label = "Return to Views",
+                state = com.openless.app.mainui.compose.foundation.OpenLessComponentState(),
+                onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
+            )
+            BasicText(
                 state.hostError
                     ?: when (state.bridge.connection) {
                         ConnectionState.IDLE -> "Compose host is idle."
@@ -47,12 +56,6 @@ fun ComposeMainRoot(
                     label = "Retry Compose host",
                     state = com.openless.app.mainui.compose.foundation.OpenLessComponentState(),
                     onClick = { onIntent(ComposeHostIntent.Retry) },
-                )
-                OpenLessSemanticAction(
-                    label = "Return to Views",
-                    state = com.openless.app.mainui.compose.foundation.OpenLessComponentState(),
-                    onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
-                    modifier = Modifier.padding(top = 12.dp),
                 )
             }
         }

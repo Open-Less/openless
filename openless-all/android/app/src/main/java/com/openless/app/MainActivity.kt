@@ -167,6 +167,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         super.onStart()
         active = true
         if (hostMode == HostMode.COMPOSE) {
+            recording?.setVisible(recordingVisibilityToken, false)
             composeHost?.onStart()
             return
         }
@@ -176,6 +177,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     override fun onResume() {
         super.onResume()
         resumed = true
+        if (hostMode == HostMode.COMPOSE) {
+            recording?.setVisible(recordingVisibilityToken, false)
+            return
+        }
         screen?.bindRecordingPermission(microphoneGranted(), microphoneRequestPending)
         updateRecordingVisibility()
     }
@@ -187,6 +192,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     override fun onStop() {
         active = false
         if (hostMode == HostMode.COMPOSE) {
+            recording?.setVisible(recordingVisibilityToken, false)
             composeHost?.onStop()
             super.onStop()
             return
@@ -204,6 +210,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     override fun onDestroy() {
         main.removeCallbacks(refresh)
         if (hostMode == HostMode.COMPOSE) {
+            recording?.setVisible(recordingVisibilityToken, false)
             composeHost?.close()
             composeHost = null
             super.onDestroy()

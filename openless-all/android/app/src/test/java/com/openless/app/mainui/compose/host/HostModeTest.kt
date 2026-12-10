@@ -15,6 +15,10 @@ class HostModeTest {
         assertEquals(HostMode.COMPOSE, HostModeResolver.resolve(intent, debuggable = true))
     }
 
+    @Test fun composeStateDeclaresNativeControlsUnavailable() {
+        assertEquals(true, ComposeHostState().nativeControlsUnavailableNotice.contains("Return to Views"))
+    }
+
     @Test fun releaseGateRejectsComposeCandidate() {
         val intent = Intent().putExtra(HostModeResolver.EXTRA_COMPOSE_CANDIDATE, true)
         assertEquals(HostMode.VIEWS, HostModeResolver.resolve(intent, debuggable = false))
