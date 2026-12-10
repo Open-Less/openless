@@ -1,6 +1,7 @@
 package com.openless.app.mainui.compose.bridge
 
 import android.content.Context
+
 /** Lifecycle boundary for the presentation adapter; the UI receives only typed state/intents. */
 class Issue14LifecycleAdapter(
     context: Context,
