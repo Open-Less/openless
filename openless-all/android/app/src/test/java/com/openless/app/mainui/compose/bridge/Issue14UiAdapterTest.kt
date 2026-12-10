@@ -18,6 +18,7 @@ class Issue14UiAdapterTest {
         private val tasks = ArrayDeque<Runnable>()
         override fun execute(command: Runnable) { tasks.addLast(command) }
         fun next() { tasks.removeFirst().run() }
+        fun last() { tasks.removeLast().run() }
         fun drain() { while (tasks.isNotEmpty()) next() }
         fun isEmpty() = tasks.isEmpty()
     }
@@ -27,7 +28,10 @@ class Issue14UiAdapterTest {
         private val ui: Steps,
         private val failInitialization: Boolean = false,
     ) : NativeUiGateway {
+        val commands = mutableListOf<String>()
+        private var vocabularyReply = 0
         private val queue = NativeCommandQueue(worker, ui) { command, _ ->
+            commands += command
             if (failInitialization && command == "initialize") throw LinkageError("fixture binding")
             JSONObject().put("value", when (command) {
                 "initialize" -> JSONObject()
@@ -37,7 +41,7 @@ class Issue14UiAdapterTest {
                     .put("platform", JSONObject())
                     .put("portStatus", JSONObject().put("readyForDistribution", false))
                 "list_vocab" -> JSONArray().put(JSONObject()
-                    .put("id", "v1").put("phrase", "hello").put("note", "").put("enabled", true))
+                    .put("id", "v${++vocabularyReply}").put("phrase", "hello").put("note", "").put("enabled", true))
                 "set_vocab_enabled" -> JSONObject.NULL
                 else -> error("unexpected command: $command")
             }).toString()
@@ -73,7 +77,26 @@ class Issue14UiAdapterTest {
         }
     }
 
+    private class TestEvents : Issue14EventSource {
+        private var listener: com.openless.app.mainui.core.NativeCoreEvents.Listener? = null
+        override fun observe(listener: com.openless.app.mainui.core.NativeCoreEvents.Listener): Issue14EventSubscription {
+            this.listener = listener
+            return Issue14EventSubscription { this.listener = null }
+        }
+        fun emit(kind: String) { listener?.onCoreEvent(kind, "{}") }
+    }
+
     private fun noEvents() = Issue14EventSource { Issue14EventSubscription { } }
+
+    @Test fun backendEventBeforeReadyDoesNotSubmitVocabularyCommand() {
+        val worker = Steps(); val ui = Steps(); val events = TestEvents()
+        val gateway = FixtureGateway(worker, ui)
+        val adapter = Issue14LifecycleAdapter(app(), GatewayIssue14NativePort(gateway), events)
+        adapter.onStart()
+        events.emit("backend:event")
+        worker.drain()
+        assertEquals(listOf("initialize"), gateway.commands)
+    }
 
     @Test fun staleReplyFromStoppedGenerationCannotOverwriteNewGeneration() {
         val worker = Steps(); val ui = Steps()
@@ -99,6 +122,21 @@ class Issue14UiAdapterTest {
         adapter.onStop()
         assertTrue(adapter.state.uncertainMutation)
         assertEquals(Issue14UiError.MutationUncertain, adapter.state.error)
+    }
+
+    @Test fun olderVocabularyReplyCannotOverwriteNewerReplyInSameLifecycle() {
+        val worker = Steps(); val ui = Steps()
+        val adapter = Issue14LifecycleAdapter(
+            app(), GatewayIssue14NativePort(FixtureGateway(worker, ui)), noEvents())
+        adapter.onStart(); settle(worker, ui)
+        adapter.dispatch(Issue14UiIntent.RefreshVocabulary)
+        adapter.dispatch(Issue14UiIntent.RefreshVocabulary)
+        worker.next()
+        worker.next()
+        ui.last()
+        assertEquals(listOf("v3"), adapter.state.vocabulary.map { it.id })
+        ui.next()
+        assertEquals(listOf("v3"), adapter.state.vocabulary.map { it.id })
     }
 
     @Test fun linkageErrorMapsToStableUnavailableErrorWithoutRetry() {

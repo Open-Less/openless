@@ -20,6 +20,7 @@ class Issue14UiAdapter(
     private val calls = LinkedHashSet<NativeCommandQueue.Call>()
     private var pendingMutation: NativeCommandQueue.Call? = null
     private var generation = 0L
+    private var vocabularyRequest = 0L
     private var active = false
     private var disposed = false
 
@@ -115,7 +116,9 @@ class Issue14UiAdapter(
         // NativeCoreEvents has already bounded and filtered payloadJson. The raw
         // wire value never crosses the presentation boundary.
         if (kind == "backend:event" || kind == "backend:resync" || kind == "backend:bootstrap") {
-            if (state.mutation == MutationState.IDLE) loadVocabulary(generation)
+            if (state.connection == ConnectionState.READY && state.mutation == MutationState.IDLE) {
+                loadVocabulary(generation)
+            }
         }
     }
 
@@ -146,9 +149,10 @@ class Issue14UiAdapter(
 
     private fun loadVocabulary(current: Long) {
         if (!isCurrent(current)) return
+        val requestToken = ++vocabularyRequest
         publish(state.copy(vocabularyLoading = true, error = null))
-        val request = port.loadVocabulary(requireNotNull(scope)) { result ->
-            if (!isCurrent(current)) return@loadVocabulary
+        val call = port.loadVocabulary(requireNotNull(scope)) { result ->
+            if (!isCurrent(current) || requestToken != vocabularyRequest) return@loadVocabulary
             result.fold(
                 onSuccess = { page -> publish(state.copy(
                     vocabulary = page.items,
@@ -162,7 +166,7 @@ class Issue14UiAdapter(
                 )) },
             )
         }
-        calls.add(request)
+        calls.add(call)
     }
 
     private fun setVocabularyEnabled(intent: Issue14UiIntent.SetVocabularyEnabled) {
@@ -205,6 +209,7 @@ class Issue14UiAdapter(
     private fun isCurrent(current: Long): Boolean = active && !disposed && current == generation
 
     private fun closeResources() {
+        vocabularyRequest++
         subscription?.close()
         subscription = null
         calls.toList().forEach { it.cancel() }
