@@ -77,7 +77,7 @@ if [ ! -d "$FRAMEWORKS/sherpa-onnx.xcframework" ]; then
 fi
 
 if [ ! -d "$FRAMEWORKS/onnxruntime.xcframework" ]; then
-  fetch 2c2299acbb461d26d4bac4bc85985d40e7c177ed6072703ae0846d88b0b4599 "$CACHE/onnxruntime.zip" \
+  fetch 2c2299acbb461d26d4bac4bc85985d40e7c7177ed6072703ae0846d88b0b4599 "$CACHE/onnxruntime.zip" \
     "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.28.2/onnxruntime-ios-static-xcframework-1.28.2.xcframework.zip"
   unzip -oq "$CACHE/onnxruntime.zip" -d "$FRAMEWORKS"
   rm -f "$CACHE/onnxruntime.zip"
