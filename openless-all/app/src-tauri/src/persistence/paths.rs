@@ -138,9 +138,17 @@ pub fn prune_recordings(retention_days: u32, max_entries: Option<u32>) -> Result
         Ok(d) => d.join("recordings"),
         Err(_) => return Ok(()),
     };
+    prune_recordings_in_dir(&dir, retention_days, max_entries)
+}
+
+fn prune_recordings_in_dir(
+    dir: &Path,
+    retention_days: u32,
+    max_entries: Option<u32>,
+) -> Result<()> {
     let keep = openless_core::recording_retention::session_cap(max_entries);
     let doomed = openless_core::recording_retention::recordings_to_prune(
-        &dir,
+        dir,
         retention_days,
         keep,
     )
@@ -200,7 +208,7 @@ pub fn foundry_logs_root() -> Result<PathBuf> {
 mod tests {
     use super::{
         acquire_recording_archive_lease, is_recording_archive_leased, models_root_for_base_dir,
-        prune_recordings,
+        prune_recordings_in_dir,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -247,18 +255,18 @@ mod tests {
         let lease = acquire_recording_archive_lease(&leased_path);
         assert!(is_recording_archive_leased(&leased_path));
 
-        prune_recordings(1, None).unwrap();
+        prune_recordings_in_dir(&dir, 1, None).unwrap();
         assert!(leased_path.exists());
         assert!(!expired_unleased.exists());
         assert!(newer_unleased.exists());
 
-        prune_recordings(0, Some(1)).unwrap();
+        prune_recordings_in_dir(&dir, 0, Some(1)).unwrap();
         assert!(leased_path.exists());
         assert!(newer_unleased.exists());
 
         drop(lease);
         assert!(!is_recording_archive_leased(&leased_path));
-        prune_recordings(0, Some(1)).unwrap();
+        prune_recordings_in_dir(&dir, 0, Some(1)).unwrap();
         assert!(!leased_path.exists());
         assert!(newer_unleased.exists());
 

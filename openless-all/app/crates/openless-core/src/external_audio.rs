@@ -415,7 +415,7 @@ mod tests {
             "openless-remote-split-retention-{}",
             uuid::Uuid::new_v4()
         ));
-        std::fs::create_dir_all(&directory).unwrap();
+        crate::fs_ops::create_dir_all(&directory).unwrap();
         let recorder = ExternalAudioRecorder::with_recordings_directory(directory.clone());
         let mut context = DictationContext {
             audio_source: DictationAudioSource::External,
@@ -445,17 +445,21 @@ mod tests {
 
         // cap = 2 sessions, each with a processed and a raw file.
         assert_eq!(
-            std::fs::read_dir(&directory).unwrap().count(),
+            crate::fs_ops::read_dir(&directory).unwrap().count(),
             4,
             "two sessions must keep both of their files"
         );
         for id in sessions {
             for suffix in [".wav", ".raw.wav"] {
                 let path = directory.join(format!("{id}{suffix}"));
-                assert!(path.is_file(), "missing {}", path.display());
+                assert!(
+                    crate::fs_ops::is_file(&path),
+                    "missing {}",
+                    path.display()
+                );
             }
         }
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = crate::fs_ops::remove_dir_all(directory);
     }
 
     #[tokio::test]

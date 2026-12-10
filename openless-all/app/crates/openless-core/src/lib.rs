@@ -26,7 +26,7 @@ pub use audio_dsp::{AecMode, AudioDspConfig, AudioDspStage, NoiseReduction};
 pub mod auxiliary;
 pub mod cli;
 mod cloud_providers;
-pub use cloud_providers::{omni_prompt_for_context, parse_temperature};
+pub use cloud_providers::parse_temperature;
 pub mod cloud_sync;
 pub mod cloud_sync_e2ee;
 pub mod cloud_sync_e2ee_documents;
@@ -150,7 +150,8 @@ pub mod contract {
         AndroidOverlayLeftSwipeAction, AndroidOverlayTrigger,
     };
     pub use crate::auxiliary::{
-        AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionFailure, RetranscriptionResult,
+        AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionChannel,
+        RetranscriptionFailure, RetranscriptionRequest, RetranscriptionResult,
     };
     pub use crate::coding_agent::{
         CodingAgentAvailability, CodingAgentDetectRequest, CodingAgentModelsRequest,
@@ -261,7 +262,8 @@ pub use audio::{
     NormalizedPcmChunk, PcmNormalizer, ReferenceAudioBuffer, DICTATION_SAMPLE_RATE,
 };
 pub use auxiliary::{
-    AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionFailure, RetranscriptionResult,
+    AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionChannel, RetranscriptionFailure,
+    RetranscriptionRequest, RetranscriptionResult,
 };
 pub use cli::{
     decode_launch_intent, encode_launch_intent, parse_cli_intent, CliIntent, LaunchIntent,

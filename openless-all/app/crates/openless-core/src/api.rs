@@ -8607,6 +8607,7 @@ impl OpenLessBackend {
         &self,
         session_id: &str,
         text: String,
+        source_text: Option<String>,
         channel: crate::auxiliary::RetranscriptionChannel,
         provider_label: &crate::auxiliary::AsrCallLabel,
         elapsed_ms: u64,
@@ -8633,8 +8634,9 @@ impl OpenLessBackend {
                 "history entry is not a failed transcription",
             ));
         }
-        entry.raw_transcript = text.clone();
+        entry.raw_transcript = source_text.clone().unwrap_or_else(|| text.clone());
         entry.final_text = text;
+        entry.polish_source = source_text;
         entry.error_code = None;
         match channel {
             crate::auxiliary::RetranscriptionChannel::Omni => {
@@ -15145,6 +15147,7 @@ mod tests {
             .apply_history_retranscription(
                 &entry.id,
                 "must not replace history".into(),
+                None,
                 crate::auxiliary::RetranscriptionChannel::Asr,
                 &asr_call,
                 1,
@@ -15156,7 +15159,14 @@ mod tests {
         entry.error_code = Some("polishFailed".to_string());
         assert!(backend.update_history_entry(entry.clone()).unwrap());
         let polish_error = backend
-            .apply_history_retranscription(&entry.id, "must remain a preview".into(), crate::auxiliary::RetranscriptionChannel::Asr, &asr_call, 1)
+            .apply_history_retranscription(
+                &entry.id,
+                "must remain a preview".into(),
+                None,
+                crate::auxiliary::RetranscriptionChannel::Asr,
+                &asr_call,
+                1,
+            )
             .unwrap_err();
         assert_eq!(polish_error.code, BackendErrorCode::InvalidState);
 
@@ -15166,10 +15176,18 @@ mod tests {
             .update_history_entry(history_session("missing"))
             .unwrap());
         let retranscribed = backend
-            .apply_history_retranscription(&entry.id, "retranscribed".into(), crate::auxiliary::RetranscriptionChannel::Asr, &asr_call, 480)
+            .apply_history_retranscription(
+                &entry.id,
+                "retranscribed".into(),
+                None,
+                crate::auxiliary::RetranscriptionChannel::Asr,
+                &asr_call,
+                480,
+            )
             .unwrap();
         assert_eq!(retranscribed.raw_transcript, "retranscribed");
         assert_eq!(retranscribed.final_text, "retranscribed");
+        assert!(retranscribed.polish_source.is_none());
         assert_eq!(retranscribed.asr_provider.as_deref(), Some("channel-b"));
         assert_eq!(retranscribed.asr_model.as_deref(), Some("model-b"));
         assert_eq!(retranscribed.asr_ms, Some(480));
@@ -15193,11 +15211,15 @@ mod tests {
             .apply_history_retranscription(
                 &entry.id,
                 "omni retranscribed".into(),
+                Some("omni source".into()),
                 crate::auxiliary::RetranscriptionChannel::Omni,
                 &omni_call,
                 960,
             )
             .unwrap();
+        assert_eq!(omni_retranscribed.raw_transcript, "omni source");
+        assert_eq!(omni_retranscribed.final_text, "omni retranscribed");
+        assert_eq!(omni_retranscribed.polish_source.as_deref(), Some("omni source"));
         assert_eq!(omni_retranscribed.asr_provider, None);
         assert_eq!(omni_retranscribed.asr_model, None);
         assert_eq!(omni_retranscribed.asr_ms, None);

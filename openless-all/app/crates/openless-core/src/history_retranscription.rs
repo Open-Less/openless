@@ -120,6 +120,7 @@ pub async fn retranscribe_recording_with_path(
             pipeline_mode: entry.pipeline_mode.clone(),
             style_pack_id: entry.style_pack_id.clone(),
             omni_provider_id: entry.llm_provider.clone(),
+            translation_active: entry.translation_active,
             front_app: entry.app_name.clone(),
         })
         .await
@@ -135,9 +136,13 @@ pub async fn retranscribe_recording_with_path(
             );
             reason.to_string()
         })?;
-    let text = retranscription.text;
-    let asr_call_label = retranscription.asr;
-    let channel = retranscription.channel;
+    let crate::auxiliary::RetranscriptionResult {
+        text,
+        source_text,
+        channel,
+        asr: asr_call_label,
+        ..
+    } = retranscription;
     if text.trim().is_empty() {
         if signal_stats.is_upstream_gated() {
             log::info!(
@@ -167,6 +172,7 @@ pub async fn retranscribe_recording_with_path(
             core.apply_history_retranscription(
                 &session_id,
                 text.clone(),
+                source_text,
                 channel,
                 &asr_call_label,
                 retranscribe_ms,
@@ -458,5 +464,200 @@ mod archive_tests {
         drop(archive);
         drop(file);
         crate::fs_ops::remove_file(path).unwrap();
+    }
+
+    #[derive(Default)]
+    struct TestHostActions;
+
+    impl crate::ports::HostActions for TestHostActions {
+        fn request(&self, _action: crate::HostAction) -> Result<(), crate::BackendError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn retranscribe_recording_replays_translation_active_and_persists_polish_source() {
+        use crate::credentials::{
+            CredentialKey, CredentialNamespace, CredentialStore, InMemoryCredentialStore,
+            ProviderSlot, SecretValue, OMNI_API_KEY_ACCOUNT, OMNI_ENDPOINT_ACCOUNT,
+            OMNI_MODEL_ACCOUNT,
+        };
+        use crate::prompt_compose::{POLISH_TRANSLATE_SRC_MARKER, POLISH_TRANSLATE_TGT_MARKER};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        let reply = format!(
+            "{POLISH_TRANSLATE_SRC_MARKER}\n你好，世界。\n{POLISH_TRANSLATE_TGT_MARKER}\nHello, world."
+        );
+        let response_body = serde_json::json!({
+            "choices": [{ "message": { "content": reply } }]
+        })
+        .to_string();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0_u8; 4096];
+            let body = loop {
+                let read = socket.read(&mut buf).await.unwrap();
+                assert_ne!(read, 0, "request ended before body");
+                request.extend_from_slice(&buf[..read]);
+                let Some(end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") else {
+                    continue;
+                };
+                let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                let length: usize = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse().ok())
+                    .unwrap();
+                if request.len() >= end + 4 + length {
+                    break serde_json::from_slice::<serde_json::Value>(
+                        &request[end + 4..end + 4 + length],
+                    )
+                    .unwrap();
+                }
+            };
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(),
+                response_body
+            );
+            socket.write_all(http.as_bytes()).await.unwrap();
+            body
+        });
+
+        let credentials = std::sync::Arc::new(InMemoryCredentialStore::default());
+        for (provider, account, value) in [
+            ("openai", OMNI_API_KEY_ACCOUNT, "openai-secret"),
+            ("openai", OMNI_ENDPOINT_ACCOUNT, endpoint.as_str()),
+            ("openai", OMNI_MODEL_ACCOUNT, "gpt-audio-test"),
+            ("gemini", OMNI_API_KEY_ACCOUNT, "gemini-secret"),
+            ("gemini", OMNI_MODEL_ACCOUNT, "gemini-omni-test"),
+        ] {
+            credentials
+                .write(
+                    CredentialKey::new(
+                        CredentialNamespace::Omni,
+                        Some(provider.into()),
+                        account,
+                    )
+                    .unwrap(),
+                    SecretValue::new(value),
+                )
+                .await
+                .unwrap();
+        }
+        credentials
+            .set_active_provider(ProviderSlot::Omni, "gemini".into())
+            .await
+            .unwrap();
+
+        let data_dir = std::env::temp_dir().join(format!(
+            "openless-retranscribe-translation-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut services = crate::domains::BackendServices::unsupported();
+        services.configure_auxiliary_runtime(
+            std::sync::Arc::new(crate::testing::FixtureTextPolisher::successful("unused")),
+            std::sync::Arc::new(crate::testing::FixtureTranscriptionEngine::successful(
+                "unused", 0,
+            )),
+        );
+        let backend = crate::OpenLessBackend::new(
+            crate::BackendConfig {
+                data_dir: data_dir.clone(),
+                ..crate::BackendConfig::default()
+            },
+            crate::BackendDependencies {
+                host_actions: std::sync::Arc::new(TestHostActions),
+                text_inserter: std::sync::Arc::new(crate::testing::FixtureTextInserter::with_outcome(
+                    crate::ports::InsertOutcome::Inserted,
+                )),
+                dictation_engine: std::sync::Arc::new(
+                    crate::testing::FixtureDictationEngine::successful("unused", "unused"),
+                ),
+                task_spawner: std::sync::Arc::new(crate::TokioTaskSpawner),
+                credential_store: credentials,
+                services,
+                local_asr_runtime: None,
+                voice_activation_runtime: None,
+                marketplace_config: None,
+                selection_runtime: None,
+                selection_polisher: None,
+                qa_runtime: None,
+            },
+        )
+        .unwrap();
+
+        let mut prefs = backend.get_preferences();
+        prefs.translation_target_language = "English".into();
+        prefs.working_languages = vec!["zh".into()];
+        backend
+            .update_settings(
+                prefs,
+                crate::SettingsUpdateOptions::STRICT,
+                &crate::settings::NoopSettingsRuntime,
+            )
+            .unwrap();
+
+        let session_id = "omni-translation-session".to_string();
+        let entry = DictationSession {
+            id: session_id.clone(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            source: crate::types::HistorySource::Voice,
+            raw_transcript: String::new(),
+            asr_transcript: None,
+            final_text: String::new(),
+            mode: crate::types::PolishMode::Light,
+            style_pack_id: Some("deleted-style-pack".into()),
+            translation_active: true,
+            polish_source: None,
+            app_bundle_id: None,
+            app_name: Some("Notes".into()),
+            insert_status: crate::types::HistoryInsertStatus::Failed,
+            error_code: Some("transcribeFailed".into()),
+            duration_ms: Some(1200),
+            dictionary_entry_count: None,
+            has_audio_recording: Some(true),
+            asr_provider: None,
+            asr_model: None,
+            llm_provider: Some("openai".into()),
+            llm_model: Some("gpt-audio-test".into()),
+            pipeline_mode: Some("multimodal".into()),
+            asr_ms: None,
+            polish_ms: None,
+            references: Vec::new(),
+        };
+        backend.append_history(entry, 30, Some(20)).unwrap();
+
+        let wav_path = data_dir.join("recordings").join(format!("{session_id}.wav"));
+        crate::fs_ops::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        let mut pcm = Vec::new();
+        for _ in 0..8000 {
+            pcm.extend_from_slice(&12_000i16.to_le_bytes());
+        }
+        let wav = crate::audio::encode_dictation_wav(&pcm).unwrap();
+        crate::fs_ops::write(&wav_path, &wav).unwrap();
+
+        let result = retranscribe_recording_with_path(&backend, session_id.clone(), |_| {
+            Ok(wav_path.clone())
+        })
+        .await
+        .unwrap();
+
+        let request_body = server.await.unwrap();
+        assert_eq!(result.text, "Hello, world.");
+        let updated = result.updated_entry.expect("updated history entry");
+        assert_eq!(updated.final_text, "Hello, world.");
+        assert_eq!(updated.raw_transcript, "你好，世界。");
+        assert_eq!(updated.polish_source.as_deref(), Some("你好，世界。"));
+        assert_eq!(updated.llm_provider.as_deref(), Some("openai"));
+        assert_eq!(updated.llm_model.as_deref(), Some("gpt-audio-test"));
+        assert!(
+            request_body.to_string().contains("[[OPENLESS_TRANSLATION]]"),
+            "omni translation prompt must be used when entry.translation_active is true: {request_body}"
+        );
+        let _ = crate::fs_ops::remove_dir_all(&data_dir);
     }
 }

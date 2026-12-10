@@ -317,6 +317,22 @@ impl StylePackStore {
         self.get_for_dictation([], active_id)
     }
 
+    /// Resolve a recorded style pack for history retranscription, falling back to
+    /// the current active/default style when the imported pack was deleted.
+    pub(crate) fn get_or_fallback_active(
+        &self,
+        id: &str,
+        active_id: &str,
+    ) -> Result<StylePack, BackendError> {
+        if let Some(pack) = self.lock()?.iter().find(|pack| pack.id == id).cloned() {
+            return Ok(pack);
+        }
+        log::warn!(
+            "retranscription: recorded style pack {id:?} was deleted; falling back to active style"
+        );
+        self.get_or_default_active(active_id)
+    }
+
     pub(crate) fn capture_dictation_styles<'a>(
         &self,
         assigned_ids: impl IntoIterator<Item = &'a str>,

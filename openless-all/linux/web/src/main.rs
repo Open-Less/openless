@@ -832,6 +832,7 @@ fn finish_retranscription(
                 .apply_history_retranscription(
                     &entry.id,
                     result.text.clone(),
+                    result.source_text.clone(),
                     result.channel,
                     &result.asr,
                     elapsed_ms,
@@ -3715,7 +3716,9 @@ mod http_resource_tests {
             if source == "voice" {
                 let result = |text: &str| openless_core::RetranscriptionResult {
                     text: text.into(),
+                    source_text: None,
                     duration_ms: 8,
+                    channel: openless_core::RetranscriptionChannel::Asr,
                     asr: openless_core::AsrCallLabel::new("provider", Some("model".into())),
                 };
                 assert!(finish_retranscription(backend, &entry, result(" "), 25).is_err());

@@ -66,7 +66,7 @@ pub fn expired_recordings(
     if sessions.len() > keep_sessions {
         let mut ordered: Vec<(SystemTime, Vec<PathBuf>)> = sessions.into_values().collect();
         // Newest first; everything past the cap is dropped.
-        ordered.sort_by(|a, b| b.0.cmp(&a.0));
+        ordered.sort_by_key(|a| std::cmp::Reverse(a.0));
         for (_, paths) in ordered.into_iter().skip(keep_sessions) {
             doomed.extend(paths);
         }
@@ -80,10 +80,10 @@ pub fn recordings_to_prune(
     retention_days: u32,
     keep_sessions: usize,
 ) -> std::io::Result<Vec<PathBuf>> {
-    if !dir.exists() {
+    if !crate::fs_ops::exists(dir)? {
         return Ok(Vec::new());
     }
-    let entries = std::fs::read_dir(dir)?
+    let entries = crate::fs_ops::read_dir(dir)?
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
