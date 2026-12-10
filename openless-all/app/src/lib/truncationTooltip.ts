@@ -1,8 +1,11 @@
 import { HoverLabelController } from './hoverIntent';
 
+let installed = false;
+
 /** Install shared floating tooltips for clipped single-line ellipsis labels. */
 export function installTruncationTooltips() {
-  if (typeof document === 'undefined') return;
+  if (typeof document === 'undefined' || installed) return;
+  installed = true;
   let activeEl: HTMLElement | undefined;
   let bubble: HTMLDivElement | null = null;
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
@@ -73,10 +76,35 @@ export function installTruncationTooltips() {
     node.style.opacity = '1';
   });
 
+  const CONTAINER_TAGS = new Set([
+    'HTML',
+    'BODY',
+    'MAIN',
+    'SECTION',
+    'ARTICLE',
+    'ASIDE',
+    'NAV',
+    'HEADER',
+    'FOOTER',
+    'FORM',
+    'TABLE',
+    'TBODY',
+    'THEAD',
+    'UL',
+    'OL',
+  ]);
+
   function findTruncated(target: EventTarget | null): { el: HTMLElement; text: string } | null {
     if (!(target instanceof Element)) return null;
-    for (let node: Element | null = target; node; node = node.parentElement) {
+    let depth = 0;
+    for (let node: Element | null = target; node && depth < 5; node = node.parentElement, depth++) {
       if (!(node instanceof HTMLElement)) continue;
+      if (CONTAINER_TAGS.has(node.tagName)) break;
+      const likelyTruncated =
+        node.classList.contains('ol-text-ellipsis') ||
+        node.style.textOverflow === 'ellipsis' ||
+        node.childElementCount <= 1;
+      if (!likelyTruncated) continue;
       if (getComputedStyle(node).textOverflow !== 'ellipsis') continue;
       if (node.hasAttribute('title')) return null;
       const text = node.textContent?.trim();

@@ -38,7 +38,11 @@ declare global {
   }
 }
 
-type Pending = { resolve: (value: string) => void; reject: (error: Error) => void };
+type Pending = {
+  resolve: (value: string) => void;
+  reject: (error: Error) => void;
+  timer: number;
+};
 const pending = new Map<string, Pending>();
 let nextId = 1;
 
@@ -53,6 +57,7 @@ if (isGtkHost && typeof window !== 'undefined') {
     const entry = pending.get(id);
     if (!entry) return;
     pending.delete(id);
+    window.clearTimeout(entry.timer);
     entry.resolve(wire);
   };
 }
@@ -62,10 +67,10 @@ export async function invokeGtk<T>(command: string, args?: Record<string, unknow
   if (!handler) throw new Error('GTK 宿主桥尚未就绪');
   const id = `r${nextId++}`;
   const wire = await new Promise<string>((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
       if (pending.delete(id)) reject(new Error(`GTK 命令超时：${command}`));
     }, 120_000);
+    pending.set(id, { resolve, reject, timer });
     // WebKit 的 script message handler 只能可靠地取到字符串，所以整条消息
     // 先 JSON.stringify 再发；原生侧再解析一次。
     handler.postMessage(JSON.stringify({ id, command, args: JSON.stringify(args ?? {}) }));

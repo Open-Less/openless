@@ -1,6 +1,6 @@
 // Main window shell: sidebar navigation, page switching, and settings modal.
 
-import { Suspense, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { afterPaint } from '../../lib/startupMetrics';
 import { guideFinishedThisSession } from '../../lib/desktopOnboarding';
 import { useTranslation } from 'react-i18next';
@@ -9,8 +9,14 @@ import { WindowChrome } from './WindowChrome';
 import { DesktopSidebar } from './DesktopSidebar';
 import './shell-navigation.css';
 import { getRuntimeOS, getShortcutPlatform, type OS } from '../../runtime/environment';
-import { SettingsModal, type SettingsSectionId } from '../../features/settings/shell/SettingsModal';
+import type { SettingsSectionId } from '../../features/settings/shell/navigation';
 import type { ServiceViewId } from '../../features/settings/shell/navigation';
+
+const SettingsModal = lazy(() =>
+  import('../../features/settings/shell/SettingsModal').then((module) => ({
+    default: module.SettingsModal,
+  })),
+);
 import { CloudSyncSetupPrompt } from '../../features/cloud-sync/CloudSyncSetupPrompt';
 import {
   HOTKEY_MODE_MIGRATION_ACK_KEY,
@@ -40,7 +46,7 @@ import {
   useNavigation,
   type AppTab,
 } from './navigation';
-import { getPage, preloadAllPages, preloadPage, Overview } from './pages';
+import { getPage, preloadPage, Overview } from './pages';
 import { Button } from '../../ui/controls/Button';
 
 interface FloatingShellProps {
@@ -102,20 +108,6 @@ function FloatingShellBody({
   useEffect(() => {
     if (prefs) return afterPaint('interactive');
   }, [!!prefs]);
-
-  useEffect(() => {
-    if (mobile) return;
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (typeof win.requestIdleCallback === 'function') {
-      const id = win.requestIdleCallback(preloadAllPages, { timeout: 600 });
-      return () => win.cancelIdleCallback?.(id);
-    }
-    const timer = window.setTimeout(preloadAllPages, 250);
-    return () => window.clearTimeout(timer);
-  }, [mobile]);
 
   useEffect(() => {
     applyStackedLayoutFromPrefs(prefs?.stackedRowLayout);

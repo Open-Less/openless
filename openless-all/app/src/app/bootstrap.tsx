@@ -40,9 +40,14 @@ export function bootstrap() {
   initThemeMode();
   initInteractionMode();
   installImeEnterGuard();
-  const typographyReady = isLinuxHost(environment)
-    ? initLinuxTypography(kind === 'main')
-    : initTypography();
+  // Apply cached/default typography synchronously so first paint is never blocked
+  // on Linux host IPC; hydrate device-persisted Linux typography asynchronously.
+  initTypography();
+  if (isLinuxHost(environment)) {
+    void initLinuxTypography(kind === 'main').catch((error: unknown) => {
+      console.warn('[typography] async Linux hydration failed', error);
+    });
+  }
   installTruncationTooltips();
   if (kind === 'main') applyFontScale(readFontScale());
   markStartup('frontend');
@@ -64,7 +69,7 @@ export function bootstrap() {
     );
 
   // The selected language chunk must be ready before any React screen is shown.
-  void Promise.all([i18nReady, typographyReady])
+  void i18nReady
     .then(() => {
       render();
       afterPaint('react');

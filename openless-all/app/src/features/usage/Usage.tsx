@@ -33,7 +33,11 @@ export function Usage() {
         (!row.source || row.source === 'voice') && new Date(row.createdAt).getTime() >= cutoff,
     );
   }, [history.data, days]);
-  const dashboard = buildUsageDashboard(rows, serviceUsage.data?.records ?? null, days, text);
+  const serviceRecords = serviceUsage.data?.records ?? null;
+  const dashboard = useMemo(
+    () => buildUsageDashboard(rows, serviceRecords, days, text),
+    [rows, serviceRecords, days, text],
+  );
 
   const clear = async () => {
     if (clearPending.current) return;

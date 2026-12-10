@@ -9,6 +9,8 @@ export class SnapshotQuery<T> {
   private subscribers = new Set<() => void>();
   private wanted = 0;
   private published = 0;
+  private stale = false;
+  private visibilityListenerAttached = false;
   private running: Promise<QuerySnapshot<T>> | null = null;
 
   constructor(
@@ -24,22 +26,60 @@ export class SnapshotQuery<T> {
 
   subscribe = (listener: () => void): (() => void) => {
     this.subscribers.add(listener);
-    if (this.wanted === 0) void this.refresh();
+    if (this.wanted === 0) {
+      void this.refresh();
+    } else if (this.stale && !this.isHiddenDocument()) {
+      this.stale = false;
+      void this.refresh();
+    }
     return () => {
       this.subscribers.delete(listener);
     };
   };
 
-  load = (): Promise<QuerySnapshot<T>> =>
-    this.running ?? (this.wanted === 0 ? this.refresh() : Promise.resolve(this.snapshot));
+  load = (): Promise<QuerySnapshot<T>> => {
+    if (this.running) return this.running;
+    if (this.wanted === 0 || (this.stale && !this.isHiddenDocument())) {
+      this.stale = false;
+      return this.refresh();
+    }
+    return Promise.resolve(this.snapshot);
+  };
 
   refresh = (): Promise<QuerySnapshot<T>> => {
+    this.stale = false;
     this.wanted++;
     return this.run();
   };
 
   invalidate(): void {
-    if (this.wanted > 0) void this.refresh();
+    if (this.wanted === 0) return;
+    // Do not fire IPC fetches from a hidden tray window; defer until visible.
+    if (this.isHiddenDocument()) {
+      this.stale = true;
+      this.attachVisibilityResume();
+      return;
+    }
+    void this.refresh();
+  }
+
+  private isHiddenDocument(): boolean {
+    return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  }
+
+  private attachVisibilityResume(): void {
+    if (this.visibilityListenerAttached || typeof document === 'undefined') return;
+    this.visibilityListenerAttached = true;
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      this.visibilityListenerAttached = false;
+      if (this.stale && this.wanted > 0) {
+        this.stale = false;
+        void this.refresh();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
   }
 
   private publish(snapshot: QuerySnapshot<T>): void {

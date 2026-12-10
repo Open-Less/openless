@@ -8,7 +8,7 @@ import { markTutorialSeen } from '../../api/onboarding';
 import { Button } from '../../ui/controls/Button';
 import { HeadingText } from '../../ui/layout/HeadingText';
 import { getRuntimeOS } from '../../runtime/environment';
-import { preloadGuideVideos } from './guideVideoPool';
+import { preloadGuideVideos, releaseGuideVideos } from './guideVideoPool';
 import { GuideProgressDots, GuideTutorialPoints, GuideTutorialVideo } from './GuideTutorialStep';
 import { buildTutorialLabels } from './tutorialLabels';
 import type { TutorialManifest } from './tutorialManifest';
@@ -28,7 +28,10 @@ export function TutorialPlayer({
   const { prefs } = useHotkeySettings();
   const [index, setIndex] = useState(0);
   const [leaving, setLeaving] = useState(false);
-  useEffect(() => preloadGuideVideos(tutorial.pages), [tutorial.pages]);
+  useEffect(() => {
+    preloadGuideVideos(tutorial.pages);
+    return () => releaseGuideVideos();
+  }, [tutorial.pages]);
   const labels = buildTutorialLabels(prefs, t);
   const ids = [...tutorial.pages.map((page) => page.id), CLOSING];
   const id = ids[index];

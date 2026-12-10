@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { DictationSession, PolishMode } from '../../api/contracts';
 import { copyTextToClipboard } from '../../api/files';
 import { formatHistoryTime, formatLocaleDecimal } from '../../lib/localeFormat';
-import { useInitialListRows } from '../../lib/useInitialListRows';
+import { useProgressiveListRows } from '../../lib/useInitialListRows';
 import { Button } from '../../ui/controls/Button';
 import { CopyIconButton } from '../../ui/controls/CopyIconButton';
 import { EmptyState } from '../../ui/feedback/EmptyState';
@@ -30,7 +30,12 @@ export function RecentHistory({
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage || i18n.language;
-  const rows = useInitialListRows(history);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const { visibleRows: rows, hasMore, sentinelRef } = useProgressiveListRows(history, {
+    initialCount: 40,
+    batchSize: 40,
+    scrollRootRef: scrollRef,
+  });
   const modeLabel: Record<PolishMode, string> = {
     raw: t('style.modes.raw.name'),
     light: t('style.modes.light.name'),
@@ -73,6 +78,7 @@ export function RecentHistory({
         </Button>
       </div>
       <div
+        ref={scrollRef}
         className="ol-thinscroll ol-overview-recent"
         tabIndex={0}
         style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}
@@ -129,6 +135,9 @@ export function RecentHistory({
             {rows.map((s) => (
               <RecentRow key={s.id} session={s} modeLabel={modeLabel[s.mode]} t={t} locale={locale} />
             ))}
+            {hasMore && (
+              <div ref={sentinelRef} aria-hidden="true" style={{ height: 1, flexShrink: 0 }} />
+            )}
           </>
         )}
       </div>

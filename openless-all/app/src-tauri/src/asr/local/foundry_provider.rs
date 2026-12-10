@@ -18,6 +18,7 @@ use parking_lot::Mutex;
 #[cfg(target_os = "windows")]
 use uuid::Uuid;
 
+#[cfg(test)]
 use crate::asr::wav::encode_wav_16k_mono;
 use crate::asr::RawTranscript;
 
@@ -154,10 +155,16 @@ impl FoundryLocalWhisperAsr {
                 );
             }
 
-            let wav_files = chunks
-                .iter()
-                .map(|chunk| TempWavFile::create(chunk))
-                .collect::<Result<Vec<_>>>()?;
+            let chunk_count = chunks.len();
+            let owned_chunks: Vec<Vec<u8>> = chunks.into_iter().map(|c| c.to_vec()).collect();
+            let wav_files = tokio::task::spawn_blocking(move || {
+                owned_chunks
+                    .iter()
+                    .map(|chunk| TempWavFile::create(chunk))
+                    .collect::<Result<Vec<_>>>()
+            })
+            .await
+            .context("join temp WAV creation task")??;
             let audio_paths = wav_files
                 .iter()
                 .map(|wav_file| wav_file.path().to_path_buf())
@@ -177,7 +184,7 @@ impl FoundryLocalWhisperAsr {
                 .with_context(|| {
                     format!(
                         "transcribe Foundry Local Whisper recording ({} chunks) with model {}",
-                        chunks.len(),
+                        chunk_count,
                         self.model_alias
                     )
                 })?;
@@ -224,7 +231,15 @@ impl FoundryLocalWhisperAsr {
 
 impl crate::recorder::AudioConsumer for FoundryLocalWhisperAsr {
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
-        self.buffer.lock().extend_from_slice(pcm);
+        if pcm.is_empty() {
+            return;
+        }
+        let mut buffer = self.buffer.lock();
+        let remaining = openless_core::ports::MAX_CAPTURED_PCM_BYTES.saturating_sub(buffer.len());
+        let allowed = (remaining / 2) * 2;
+        if allowed > 0 {
+            buffer.extend_from_slice(&pcm[..pcm.len().min(allowed)]);
+        }
     }
 }
 
@@ -232,12 +247,32 @@ fn pcm_duration_ms(pcm: &[u8]) -> u64 {
     crate::asr::pcm::pcm_duration_ms(pcm)
 }
 
+#[cfg(test)]
 fn pcm_to_wav(pcm: &[u8]) -> Vec<u8> {
     let samples: Vec<i16> = pcm
         .chunks_exact(2)
         .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
         .collect();
     encode_wav_16k_mono(&samples)
+}
+
+#[cfg(target_os = "windows")]
+fn wav_16k_mono_header(data_len: u32) -> [u8; 44] {
+    let mut header = [0u8; 44];
+    header[0..4].copy_from_slice(b"RIFF");
+    header[4..8].copy_from_slice(&data_len.saturating_add(36).to_le_bytes());
+    header[8..12].copy_from_slice(b"WAVE");
+    header[12..16].copy_from_slice(b"fmt ");
+    header[16..20].copy_from_slice(&16u32.to_le_bytes());
+    header[20..22].copy_from_slice(&1u16.to_le_bytes());
+    header[22..24].copy_from_slice(&1u16.to_le_bytes());
+    header[24..28].copy_from_slice(&16_000u32.to_le_bytes());
+    header[28..32].copy_from_slice(&32_000u32.to_le_bytes());
+    header[32..34].copy_from_slice(&2u16.to_le_bytes());
+    header[34..36].copy_from_slice(&16u16.to_le_bytes());
+    header[36..40].copy_from_slice(b"data");
+    header[40..44].copy_from_slice(&data_len.to_le_bytes());
+    header
 }
 
 #[cfg(target_os = "windows")]
@@ -251,19 +286,28 @@ impl TempWavFile {
         let dir = foundry_temp_dir();
         fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
         let path = dir.join(format!("foundry-whisper-{}.wav", Uuid::new_v4()));
-        let wav = pcm_to_wav(pcm);
+        let even_len = (pcm.len() / 2) * 2;
+        let data_len = u32::try_from(even_len).context("PCM chunk exceeds WAV 4 GiB limit")?;
+        let header = wav_16k_mono_header(data_len);
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
             .with_context(|| format!("create {}", path.display()))?;
 
-        if let Err(err) = file.write_all(&wav) {
+        let write_result = (|| -> std::io::Result<()> {
+            file.write_all(&header)?;
+            for chunk in pcm[..even_len].chunks(64 * 1024) {
+                file.write_all(chunk)?;
+            }
+            Ok(())
+        })();
+        if let Err(err) = write_result {
             drop(file);
             remove_partial_temp_wav(&path);
             return Err(err).with_context(|| format!("write {}", path.display()));
         }
-        if let Err(err) = file.sync_all() {
+        if let Err(err) = file.sync_data() {
             drop(file);
             remove_partial_temp_wav(&path);
             return Err(err).with_context(|| format!("sync {}", path.display()));

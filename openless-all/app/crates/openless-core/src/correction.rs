@@ -14,6 +14,7 @@ const NUM_TOKEN: &str = "{num}";
 pub struct CorrectionRuleStore {
     path: PathBuf,
     lock: Mutex<()>,
+    cache: Mutex<Option<(crate::persistence::FileStamp, Vec<CorrectionRule>)>>,
 }
 
 impl CorrectionRuleStore {
@@ -25,6 +26,7 @@ impl CorrectionRuleStore {
         Self {
             path,
             lock: Mutex::new(()),
+            cache: Mutex::new(None),
         }
     }
 
@@ -51,7 +53,11 @@ impl CorrectionRuleStore {
         let _guard = self.lock_store()?;
         let bytes = serde_json::to_vec_pretty(records)
             .map_err(|_| persistence_error("encode restored corrections"))?;
-        crate::persistence::atomic_write_for_sync(&self.path, &bytes, permit)
+        crate::persistence::atomic_write_for_sync(&self.path, &bytes, permit)?;
+        if let Ok(mut cached) = self.cache.lock() {
+            *cached = Some((crate::persistence::file_stamp(&self.path), records.to_vec()));
+        }
+        Ok(())
     }
 
     pub(crate) fn cloud_sync_access(
@@ -151,13 +157,30 @@ impl CorrectionRuleStore {
     }
 
     fn read_locked(&self) -> Result<Vec<CorrectionRule>, BackendError> {
-        crate::persistence::read_lossless_rows(&self.path, &[])
+        let stamp = crate::persistence::file_stamp(&self.path);
+        if let Some(rules) = self.cache.lock().ok().and_then(|cached| {
+            cached
+                .as_ref()
+                .filter(|(cached_stamp, _)| *cached_stamp == stamp)
+                .map(|(_, rules)| rules.clone())
+        }) {
+            return Ok(rules);
+        }
+        let rules = crate::persistence::read_lossless_rows(&self.path, &[])?;
+        if let Ok(mut cached) = self.cache.lock() {
+            *cached = Some((stamp, rules.clone()));
+        }
+        Ok(rules)
     }
 
     fn write_locked(&self, rules: &[CorrectionRule]) -> Result<(), BackendError> {
         let json = serde_json::to_vec_pretty(rules)
             .map_err(|_| persistence_error("encode correction rules"))?;
-        atomic_write(&self.path, &json)
+        atomic_write(&self.path, &json)?;
+        if let Ok(mut cached) = self.cache.lock() {
+            *cached = Some((crate::persistence::file_stamp(&self.path), rules.to_vec()));
+        }
+        Ok(())
     }
 }
 

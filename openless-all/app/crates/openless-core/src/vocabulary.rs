@@ -60,6 +60,7 @@ pub(crate) fn prioritize_vocabulary_for_asr(entries: Vec<DictionaryEntry>) -> Ve
 pub struct DictionaryStore {
     path: PathBuf,
     lock: Mutex<()>,
+    cache: Mutex<Option<(crate::persistence::FileStamp, Vec<DictionaryEntry>)>>,
 }
 
 impl DictionaryStore {
@@ -71,12 +72,13 @@ impl DictionaryStore {
         Self {
             path,
             lock: Mutex::new(()),
+            cache: Mutex::new(None),
         }
     }
 
     pub fn list(&self) -> Result<Vec<DictionaryEntry>, BackendError> {
         let _guard = self.lock_store()?;
-        crate::persistence::read_lossless_rows(&self.path, &["notes", "hitCount"])
+        self.read_locked()
     }
 
     pub(crate) fn selected_group(&self) -> Result<Option<VocabPreset>, BackendError> {
@@ -148,7 +150,11 @@ impl DictionaryStore {
         let _guard = self.lock_store()?;
         let bytes = serde_json::to_vec_pretty(records)
             .map_err(|_| persistence_error("encode restored dictionary"))?;
-        crate::persistence::atomic_write_for_sync(&self.path, &bytes, permit)
+        crate::persistence::atomic_write_for_sync(&self.path, &bytes, permit)?;
+        if let Ok(mut cached) = self.cache.lock() {
+            *cached = Some((crate::persistence::file_stamp(&self.path), records.to_vec()));
+        }
+        Ok(())
     }
 
     pub(crate) fn cloud_sync_access(
@@ -324,13 +330,30 @@ impl DictionaryStore {
     }
 
     fn read_locked(&self) -> Result<Vec<DictionaryEntry>, BackendError> {
-        crate::persistence::read_lossless_rows(&self.path, &["notes", "hitCount"])
+        let stamp = crate::persistence::file_stamp(&self.path);
+        if let Some(entries) = self.cache.lock().ok().and_then(|cached| {
+            cached
+                .as_ref()
+                .filter(|(cached_stamp, _)| *cached_stamp == stamp)
+                .map(|(_, entries)| entries.clone())
+        }) {
+            return Ok(entries);
+        }
+        let entries = crate::persistence::read_lossless_rows(&self.path, &["notes", "hitCount"])?;
+        if let Ok(mut cached) = self.cache.lock() {
+            *cached = Some((stamp, entries.clone()));
+        }
+        Ok(entries)
     }
 
     fn write_locked(&self, entries: &[DictionaryEntry]) -> Result<(), BackendError> {
         let json = serde_json::to_vec_pretty(entries)
             .map_err(|_| persistence_error("encode dictionary entries"))?;
-        atomic_write(&self.path, &json)
+        atomic_write(&self.path, &json)?;
+        if let Ok(mut cached) = self.cache.lock() {
+            *cached = Some((crate::persistence::file_stamp(&self.path), entries.to_vec()));
+        }
+        Ok(())
     }
 }
 

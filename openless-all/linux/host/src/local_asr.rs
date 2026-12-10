@@ -179,17 +179,10 @@ impl LinuxLocalAsrRuntime {
                 match &*recognizer {
                     Recognizer::Offline(r) => {
                         let mut texts = Vec::new();
-                        // Qwen's decoder has a bounded context; match desktop's 30s chunks.
-                        let chunk_size = if state
-                            .model
-                            .as_deref()
-                            .is_some_and(|m| m.starts_with("qwen3"))
-                        {
-                            480_000
-                        } else {
-                            pcm.len().max(1)
-                        };
-                        for samples in pcm.chunks(chunk_size) {
+                        // Bound every offline decoder (Whisper/Qwen3/SenseVoice/Paraformer)
+                        // to 30s windows at 16 kHz so long recordings never OOM or truncate.
+                        const OFFLINE_CHUNK_SAMPLES: usize = 480_000;
+                        for samples in pcm.chunks(OFFLINE_CHUNK_SAMPLES) {
                             let stream = r.create_stream().map_err(failure)?;
                             if let Some(language) = language.as_deref().filter(|s| !s.is_empty()) {
                                 if stream.has_option("language") {
@@ -572,7 +565,7 @@ impl TranscriptionSession for Session {
             });
         }
         let this = self.runtime.clone();
-        let pcm = self.pcm.snapshot();
+        let pcm = self.pcm.take();
         let language = self.language.clone();
         let cancelled = self.cancelled.clone();
         Box::pin(async move {
@@ -588,12 +581,15 @@ impl TranscriptionSession for Session {
             };
             check()?;
             let duration_ms = pcm.len() as u64 / 32;
-            let samples = pcm
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0)
-                .collect();
+            let samples = tokio::task::spawn_blocking(move || {
+                pcm.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0)
+                    .collect::<Vec<f32>>()
+            })
+            .await
+            .map_err(failure)?;
             let text = this.decode(samples, language).await?;
             check()?;
             Ok(TranscriptOutput { text, duration_ms })

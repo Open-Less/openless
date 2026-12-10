@@ -130,8 +130,24 @@ function AskScreen({ client }: { client: AskClient }) {
   const [platform, setPlatform] = useState<string>();
   const onWindows = platform ? platform === 'windows' : /Windows/i.test(navigator.userAgent);
 
+  const checkTailRef = useRef<number | null>(null);
+  const stopTailCheck = useCallback(() => {
+    if (checkTailRef.current !== null) {
+      window.clearInterval(checkTailRef.current);
+      checkTailRef.current = null;
+    }
+  }, []);
+  const startTailCheck = useCallback(() => {
+    if (checkTailRef.current !== null) return;
+    checkTailRef.current = window.setInterval(() => {
+      if (shown.current && document.visibilityState === 'visible') feed.current?.check();
+      else stopTailCheck();
+    }, 3000);
+  }, [stopTailCheck]);
+
   const suspend = useCallback(() => {
     shown.current = false;
+    stopTailCheck();
     feed.current?.disconnect();
     feed.current = undefined;
     if (referencedConversation.current || referenceOperation.current) setSnapshot(null);
@@ -139,7 +155,7 @@ function AskScreen({ client }: { client: AskClient }) {
     setManualReference(undefined);
     setReferenceRecovery(false);
     setConnected(false);
-  }, []);
+  }, [stopTailCheck]);
 
   const clearPresentation = useCallback(() => {
     visibilityGeneration.current++;
@@ -208,6 +224,16 @@ function AskScreen({ client }: { client: AskClient }) {
       const attempt = ++connection;
       feed.current?.disconnect();
       setConnected(false);
+      if (shown.current && document.visibilityState === 'visible') startTailCheck();
+      let pendingView: AskView | null | undefined;
+      let viewFrame = 0;
+      const flushView = () => {
+        viewFrame = 0;
+        if (destroyed || attempt !== connection || pendingView === undefined) return;
+        const nextView = pendingView;
+        pendingView = undefined;
+        setSnapshot(nextView);
+      };
       feed.current = connectAskFeed(
         {
           ...client,
@@ -242,7 +268,19 @@ function AskScreen({ client }: { client: AskClient }) {
             discardedReference.current = undefined;
             setReferenceRecovery(false);
           }
-          setSnapshot(lostReference || discarded ? null : view);
+          const nextSnapshot = lostReference || discarded ? null : view;
+          // Batch high-frequency streaming answer deltas to at most one React commit per animation frame.
+          if (nextSnapshot?.activeTurnId && typeof requestAnimationFrame === 'function') {
+            pendingView = nextSnapshot;
+            if (!viewFrame) viewFrame = requestAnimationFrame(flushView);
+          } else {
+            if (viewFrame) {
+              cancelAnimationFrame(viewFrame);
+              viewFrame = 0;
+              pendingView = undefined;
+            }
+            setSnapshot(nextSnapshot);
+          }
           setConnected(true);
         },
         (cause) => {
@@ -351,23 +389,20 @@ function AskScreen({ client }: { client: AskClient }) {
     window.addEventListener('dragover', preventFileNavigation);
     window.addEventListener('drop', preventFileNavigation);
     document.addEventListener('visibilitychange', onVisibilityChange);
-    const checkTail = window.setInterval(() => {
-      if (document.visibilityState === 'visible') feed.current?.check();
-    }, 3000);
     return () => {
       destroyed = true;
+      stopTailCheck();
       feed.current?.disconnect();
       feed.current = undefined;
       unlisten?.();
       theme.stop();
-      window.clearInterval(checkTail);
       window.removeEventListener('focus', resume);
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('dragover', preventFileNavigation);
       window.removeEventListener('drop', preventFileNavigation);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [clearNotice, clearPresentation, client, notice, suspend]);
+  }, [clearNotice, clearPresentation, client, notice, startTailCheck, stopTailCheck, suspend]);
 
   async function changeReference(run: () => Promise<void>) {
     if (referenceOperation.current || !shown.current) return;

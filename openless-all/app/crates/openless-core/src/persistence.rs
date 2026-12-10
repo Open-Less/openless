@@ -3,10 +3,88 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::time::SystemTime;
 
 use serde::de::DeserializeOwned;
 
 use crate::errors::{BackendError, BackendErrorCode};
+
+/// Lightweight filesystem metadata fingerprint used by in-memory store caches
+/// to detect external modifications or atomic replacements in a single `stat()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct FileStamp {
+    pub exists: bool,
+    pub len: u64,
+    pub modified: Option<SystemTime>,
+    #[cfg(unix)]
+    pub dev: u64,
+    #[cfg(unix)]
+    pub ino: u64,
+    #[cfg(unix)]
+    pub ctime: i64,
+    #[cfg(unix)]
+    pub ctime_nsec: i64,
+}
+
+pub(crate) fn file_stamp(path: &Path) -> FileStamp {
+    if path.as_os_str().is_empty() {
+        return FileStamp::default();
+    }
+    let Ok(meta) = fs::metadata(path) else {
+        return FileStamp::default();
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        FileStamp {
+            exists: true,
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            dev: meta.dev(),
+            ino: meta.ino(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        FileStamp {
+            exists: true,
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        }
+    }
+}
+
+const CRC32_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+};
+
+/// IEEE 802.3 CRC32 checksum (pure Rust, zero dependencies).
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        let idx = ((crc ^ u32::from(b)) & 0xFF) as usize;
+        crc = (crc >> 8) ^ CRC32_TABLE[idx];
+    }
+    !crc
+}
 
 pub(crate) fn read_or_default<T: DeserializeOwned + Default>(
     path: &Path,
@@ -66,7 +144,9 @@ fn atomic_replace(path: &Path, contents: &[u8]) -> Result<bool, BackendError> {
     if path.as_os_str().is_empty() {
         return Err(persistence_error("empty JSON store path"));
     }
-    if fs::read(path).is_ok_and(|existing| existing == contents) {
+    if fs::metadata(path).is_ok_and(|meta| meta.len() == contents.len() as u64)
+        && fs::read(path).is_ok_and(|existing| existing == contents)
+    {
         ensure_durable_file(path)?;
         return Ok(false);
     }
@@ -146,12 +226,36 @@ pub(crate) fn read_lossless_rows<T: DeserializeOwned + serde::Serialize>(
     path: &Path,
     aliases: &[&str],
 ) -> Result<Vec<T>, BackendError> {
+    read_lossless_rows_with_crc(
+        path,
+        aliases,
+        crate::cloud_sync_e2ee_documents::MAX_JSON_BYTES,
+        true,
+    )
+    .map(|(rows, _, _)| rows)
+}
+
+/// Read JSON row array along with its raw byte length and CRC32 fingerprint.
+/// When `strict_lossless` is true (or `bytes.len() <= MAX_JSON_BYTES`), unknown
+/// fields are verified so older app builds never silently drop newer schema keys.
+/// For large local-only snapshots (> `MAX_JSON_BYTES`, up to `limit`), direct
+/// typed deserialization avoids tripling peak RAM and removes the 15 MiB cliff.
+pub(crate) fn read_lossless_rows_with_crc<T: DeserializeOwned + serde::Serialize>(
+    path: &Path,
+    aliases: &[&str],
+    limit: usize,
+    strict_lossless_above_sync_limit: bool,
+) -> Result<(Vec<T>, u64, u32), BackendError> {
+    if path.as_os_str().is_empty() {
+        return Ok((Vec::new(), 0, 0));
+    }
     let file = match fs::File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), 0, 0));
+        }
         Err(_) => return Err(persistence_error("read sync rows")),
     };
-    let limit = crate::cloud_sync_e2ee_documents::MAX_JSON_BYTES;
     let mut bytes = Vec::new();
     file.take((limit + 1) as u64)
         .read_to_end(&mut bytes)
@@ -162,12 +266,22 @@ pub(crate) fn read_lossless_rows<T: DeserializeOwned + serde::Serialize>(
             "payload_too_large",
         ));
     }
+    let byte_len = bytes.len() as u64;
+    let checksum = if bytes.is_empty() { 0 } else { crc32(&bytes) };
     if bytes.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0, 0));
+    }
+    if !strict_lossless_above_sync_limit
+        && bytes.len() > crate::cloud_sync_e2ee_documents::MAX_JSON_BYTES
+    {
+        let rows: Vec<T> =
+            serde_json::from_slice(&bytes).map_err(|_| persistence_error("decode sync rows"))?;
+        return Ok((rows, byte_len, checksum));
     }
     let raw: Vec<serde_json::Value> =
         serde_json::from_slice(&bytes).map_err(|_| persistence_error("decode sync rows"))?;
-    raw.into_iter()
+    let rows = raw
+        .into_iter()
         .map(|value| {
             let row: T = serde_json::from_value(value.clone())
                 .map_err(|_| persistence_error("decode sync row"))?;
@@ -176,7 +290,8 @@ pub(crate) fn read_lossless_rows<T: DeserializeOwned + serde::Serialize>(
             ensure_lossless_value(&value, &canonical, aliases)?;
             Ok(row)
         })
-        .collect()
+        .collect::<Result<Vec<T>, BackendError>>()?;
+    Ok((rows, byte_len, checksum))
 }
 
 pub(crate) fn ensure_lossless_value(

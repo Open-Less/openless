@@ -26,8 +26,6 @@ function sessionToken(): string {
   return token;
 }
 
-type Pending = { resolve: (value: string) => void; reject: (error: Error) => void };
-const pending = new Map<string, Pending>();
 let nextId = 1;
 let eventsAttached = false;
 
@@ -51,28 +49,26 @@ export async function invokeHttp<T>(command: string, args?: Record<string, unkno
   const token = sessionToken();
   attachEvents();
   const id = `r${nextId++}`;
-  const wire = await new Promise<string>((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    fetch('/api/invoke', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-OpenLess-Token': token },
-      body: JSON.stringify({ id, command, args: args ?? {} }),
-    })
-      .then((response) => response.json())
-      .then((reply: { ok: boolean; value?: unknown; error?: string; errorCode?: string; retryable?: boolean }) => {
-        pending.delete(id);
-        if (!reply.ok) {
-          reject(Object.assign(new Error(reply.error ?? '命令失败'), { code: reply.errorCode, retryable: reply.retryable }));
-          return;
-        }
-        resolve(JSON.stringify(reply.value ?? null));
-      })
-      .catch((error: Error) => {
-        pending.delete(id);
-        reject(error);
-      });
+  const response = await fetch('/api/invoke', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-OpenLess-Token': token },
+    body: JSON.stringify({ id, command, args: args ?? {} }),
   });
-  const parsed = JSON.parse(wire) as T;
-  if (parsed === undefined) throw new Error(`命令 ${command} 没有返回`);
-  return parsed;
+  if (response.ok === false) {
+    throw new Error(`命令 ${command} HTTP ${response.status}`);
+  }
+  const reply = (await response.json()) as {
+    ok: boolean;
+    value?: unknown;
+    error?: string;
+    errorCode?: string;
+    retryable?: boolean;
+  };
+  if (!reply.ok) {
+    throw Object.assign(new Error(reply.error ?? '命令失败'), {
+      code: reply.errorCode,
+      retryable: reply.retryable,
+    });
+  }
+  return (reply.value ?? null) as T;
 }
