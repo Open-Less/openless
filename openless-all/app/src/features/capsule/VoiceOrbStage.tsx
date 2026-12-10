@@ -9,6 +9,7 @@ export interface VoiceOrbStageProps {
   os: OS;
   state: CapsuleState;
   level: number;
+  sensitivity?: number;
   warming?: boolean;
   warmupMs?: number;
   message?: string;
@@ -19,6 +20,7 @@ export function VoiceOrbStage({
   os,
   state,
   level,
+  sensitivity,
   warming,
   warmupMs,
   message,
@@ -58,6 +60,7 @@ export function VoiceOrbStage({
         <SiriGL
           mode="wave"
           level={level}
+          sensitivity={sensitivity}
           resolved={!isOrb}
           warming={warming}
           warmupMs={warmupMs}

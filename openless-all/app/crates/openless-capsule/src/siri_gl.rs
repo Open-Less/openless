@@ -69,9 +69,31 @@ pub fn visual_voice(raw: f32) -> f32 {
     eased.max(0.0).powf(0.42)
 }
 
+pub fn clamp_sensitivity(sensitivity: f32) -> f32 {
+    if !sensitivity.is_finite() {
+        return 1.0;
+    }
+    (sensitivity.clamp(0.5, 2.5) * 10.0).round() / 10.0
+}
+
+pub fn map_voice_level(raw: f32, sensitivity: f32) -> f32 {
+    const GATE: f32 = 0.012;
+    if !raw.is_finite() || raw <= GATE {
+        return 0.0;
+    }
+    let sens = clamp_sensitivity(sensitivity);
+    let ceiling = (0.12 / sens.sqrt()).max(0.05);
+    let span = ceiling - GATE;
+    let normalized = ((raw - GATE) / span).clamp(0.0, 1.0);
+    let eased = normalized * normalized * (3.0 - 2.0 * normalized);
+    let exponent = 0.38 / sens.powf(0.25);
+    eased.max(0.0).powf(exponent).clamp(0.0, 1.0)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SiriDrive {
     pub level: f32,
+    pub sensitivity: f32,
     pub resolved: f32,
     pub speed: f32,
     pub warming: bool,
@@ -81,6 +103,7 @@ impl Default for SiriDrive {
     fn default() -> Self {
         Self {
             level: 0.0,
+            sensitivity: 1.0,
             resolved: 1.0,
             speed: 1.0,
             warming: false,
@@ -109,14 +132,17 @@ pub fn tick(ctx: &egui::Context, id: &str, drive: SiriDrive, dt: f32) -> SiriClo
     });
     clock.speed += (drive.speed - clock.speed) * (1.0 - (-dt * 2.5).exp());
     clock.time += dt * clock.speed;
-    let target = if drive.warming {
+    let real_level = map_voice_level(drive.level, drive.sensitivity);
+    let is_voice_active = real_level > 0.01;
+    let warming_now = !is_voice_active && drive.warming;
+    let target = if warming_now {
         0.12 + 0.06 * (clock.time * 3.0).sin()
     } else if drive.resolved < 0.5 {
         0.14 + 0.07 * (clock.time * 2.2).sin()
     } else {
-        visual_voice(drive.level)
+        real_level
     };
-    let attack = if target > clock.level { 14.0 } else { 5.0 };
+    let attack = if target > clock.level { 36.0 } else { 8.0 };
     clock.level += (target - clock.level) * (1.0 - (-dt * attack).exp());
     clock.resolved += (drive.resolved - clock.resolved) * (1.0 - (-dt * 3.0).exp());
     ctx.data_mut(|data| data.insert_temp(key, clock));
@@ -313,5 +339,39 @@ mod tests {
             mid > 0.4 && mid < 1.0,
             "curve stays inside the unit range: {mid}"
         );
+    }
+
+    #[test]
+    fn map_voice_level_suppresses_fan_noise_and_scales_soft_voice_by_sensitivity() {
+        for sens in [0.5, 1.0, 1.8, 2.5] {
+            assert_eq!(map_voice_level(0.0, sens), 0.0);
+            assert_eq!(map_voice_level(0.012, sens), 0.0);
+        }
+        let soft = 0.04;
+        let low = map_voice_level(soft, 0.6);
+        let default = map_voice_level(soft, 1.0);
+        let high = map_voice_level(soft, 2.0);
+        assert!(default >= 0.45, "got {default}");
+        assert!(high > default && default > low);
+        assert_eq!(map_voice_level(0.12, 1.0), 1.0);
+    }
+
+    #[test]
+    fn tick_exits_warming_immediately_when_voice_is_active() {
+        let ctx = egui::Context::default();
+        let clock = tick(
+            &ctx,
+            "warm-fast-exit",
+            SiriDrive {
+                level: 0.12,
+                sensitivity: 1.0,
+                resolved: 1.0,
+                speed: 1.0,
+                warming: true,
+            },
+            1.0 / 60.0,
+        );
+        // Active voice at 0.12 maps to 1.0, driving fast attack (36.0) rather than ~0.12 warming pulse.
+        assert!(clock.level > 0.4, "expected fast attack on active voice, got {}", clock.level);
     }
 }

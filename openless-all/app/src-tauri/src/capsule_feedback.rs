@@ -49,6 +49,7 @@ pub(crate) fn dictation_completion_payload(
         operating: false,
         warming: false,
         capsule_style: style,
+        capsule_sensitivity: 1.0,
         selection_polish: false,
         qa: false,
     })
@@ -143,6 +144,7 @@ pub(crate) fn voice_activation_payload(enabled: bool, style: CapsuleStyle) -> Ca
         operating: false,
         warming: false,
         capsule_style: style,
+        capsule_sensitivity: 1.0,
         selection_polish: false,
         qa: false,
     }

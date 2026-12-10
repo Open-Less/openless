@@ -300,8 +300,9 @@ impl Desktop {
         elapsed: u64,
         warming: bool,
     ) {
+        let preferences = self.backend.get_preferences();
         let payload = json!({"sessionId":id,"state":phase,"level":level,"elapsedMs":elapsed,"warming":warming,
-            "capsuleStyle":self.backend.get_preferences().capsule_style,"referenceCount":0,"translation":false,"qa":false});
+            "capsuleStyle":preferences.capsule_style,"capsuleSensitivity":preferences.capsule_sensitivity,"referenceCount":0,"translation":false,"qa":false});
         state.capsule = Some(payload.clone());
         self.emit("capsule:state", payload);
         self.emit(

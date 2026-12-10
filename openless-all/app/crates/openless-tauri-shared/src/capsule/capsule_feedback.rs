@@ -51,6 +51,7 @@ pub fn dictation_completion_payload(
         operating: false,
         warming: false,
         capsule_style: style,
+        capsule_sensitivity: 1.0,
         selection_polish: false,
         qa: false,
     })
@@ -145,6 +146,7 @@ pub fn voice_activation_payload(enabled: bool, style: CapsuleStyle) -> CapsulePa
         operating: false,
         warming: false,
         capsule_style: style,
+        capsule_sensitivity: 1.0,
         selection_polish: false,
         qa: false,
     }

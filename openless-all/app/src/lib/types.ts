@@ -456,6 +456,8 @@ export interface UserPreferences {
   showCapsule: boolean;
   /** Recording capsule appearance; synced to the capsule window on save. */
   capsuleStyle: CapsuleStyle;
+  /** Audio wave sensitivity multiplier in [0.5, 2.5]. */
+  capsuleSensitivity: number;
   capsuleDisplayMode: 'cursorScreen' | 'primaryScreen' | 'foregroundWindowScreen' | 'allScreens';
   capsuleDisplayModeV2?: UserPreferences['capsuleDisplayMode'];
   capsuleTranscriptEnabled: boolean;
@@ -932,6 +934,8 @@ export interface CapsulePayload {
    * 'siri' when missing, for compatibility with older backend payloads.
    */
   capsuleStyle?: CapsuleStyle;
+  /** Audio wave sensitivity multiplier [0.5, 2.5], defaulting to 1.0 when omitted. */
+  capsuleSensitivity?: number;
   /**
    * Selection polish reuses the capsule's focus-free native window but renders a lightweight status hint; when missing,
    * the original voice/QA capsule behavior is kept, for compatibility with older backend payloads.

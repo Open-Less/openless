@@ -200,6 +200,7 @@ fn emit_capsule_with_context_locked(
         selection_polish,
         qa: false,
         capsule_style: inner.host.cached_capsule_style(),
+        capsule_sensitivity: inner.host.cached_capsule_sensitivity(),
     };
     let captured_revision = inner.host.capsule_revision();
     emit_capsule_payload_locked(inner, payload, captured_revision)
@@ -489,6 +490,7 @@ mod epoch_tests {
                 selection_polish: false,
                 qa: false,
                 capsule_style: CapsuleStyle::Classic,
+                capsule_sensitivity: 1.0,
             };
             // A stale projection must not disarm the displayed receipt's timer.
             assert!(emit_core_capsule(inner, recording.clone(), None, 0).is_none());

@@ -829,6 +829,7 @@ struct CapsuleWindowState {
     hit_test_mode: AtomicU8,
     transcript_visible: AtomicBool,
     style: AtomicU8,
+    sensitivity_bits: std::sync::atomic::AtomicU32,
     display_mode: AtomicU8,
     foreground_monitor: Mutex<Option<crate::capsule_mirrors::MonitorRect>>,
     foreground_session_id: Mutex<Option<String>>,
@@ -856,6 +857,7 @@ impl Default for CapsuleWindowState {
             hit_test_mode: AtomicU8::new(HIT_TEST_MODE_CAPSULE),
             transcript_visible: AtomicBool::new(false),
             style: AtomicU8::new(0),
+            sensitivity_bits: std::sync::atomic::AtomicU32::new(1.0_f32.to_bits()),
             display_mode: AtomicU8::new(0),
             foreground_monitor: Mutex::new(None),
             foreground_session_id: Mutex::new(None),
@@ -962,6 +964,25 @@ impl CapsuleWindowState {
             1 => CapsuleStyle::Classic,
             2 => CapsuleStyle::Typeless,
             _ => CapsuleStyle::Siri,
+        }
+    }
+
+    fn cache_sensitivity(&self, sensitivity: f32) {
+        let clamped = if sensitivity.is_finite() {
+            sensitivity.clamp(0.5, 2.5)
+        } else {
+            1.0
+        };
+        self.sensitivity_bits
+            .store(clamped.to_bits(), Ordering::Relaxed);
+    }
+
+    fn cached_sensitivity(&self) -> f32 {
+        let value = f32::from_bits(self.sensitivity_bits.load(Ordering::Relaxed));
+        if value.is_finite() {
+            value.clamp(0.5, 2.5)
+        } else {
+            1.0
         }
     }
 
@@ -2438,6 +2459,10 @@ impl TauriCoordinatorHost {
         self.capsule.cached_style()
     }
 
+    pub(crate) fn cached_capsule_sensitivity(&self) -> f32 {
+        self.capsule.cached_sensitivity()
+    }
+
     pub(crate) fn capsule_snapshot(&self) -> Option<CapsuleSnapshot> {
         let snapshot = self.capsule.snapshot.lock().clone();
         if snapshot.pending_payload_revision.is_some()
@@ -2534,6 +2559,10 @@ impl TauriCoordinatorHost {
         if let Some(capsule) = self.capsule_window() {
             let _ = capsule.run_on_main_thread(|capsule| capsule.refresh_style());
         }
+    }
+
+    pub(crate) fn cache_capsule_sensitivity(&self, sensitivity: f32) {
+        self.capsule.cache_sensitivity(sensitivity);
     }
 
     pub(crate) fn begin_insert_fallback_card(&self) -> u64 {
