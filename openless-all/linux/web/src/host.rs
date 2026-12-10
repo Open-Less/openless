@@ -14,6 +14,7 @@ pub fn headless_mode(args: &[String], edition: Option<&str>) -> bool {
         || matches!(edition, Some("cli" | "cli-only" | "headless"))
 }
 
+#[derive(Debug)]
 struct DataDirectoryLock(File);
 
 impl Drop for DataDirectoryLock {
