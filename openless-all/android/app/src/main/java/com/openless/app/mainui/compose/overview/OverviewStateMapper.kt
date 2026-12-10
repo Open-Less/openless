@@ -37,7 +37,11 @@ object OverviewStateMapper {
 
     private fun OverviewLoadState<Long>.toHistoryState(): OverviewHistoryState = when (this) {
         OverviewLoadState.Loading -> OverviewHistoryState.Loading
-        is OverviewLoadState.Loaded -> OverviewHistoryState.Loaded(value.coerceAtLeast(0L))
+        is OverviewLoadState.Loaded -> if (value in 0..MAX_HISTORY_COUNT) {
+            OverviewHistoryState.Loaded(value)
+        } else {
+            OverviewHistoryState.Error("Retained record count is unavailable.", canRetry = false)
+        }
         is OverviewLoadState.Error -> OverviewHistoryState.Error(message, canRetry)
     }
 

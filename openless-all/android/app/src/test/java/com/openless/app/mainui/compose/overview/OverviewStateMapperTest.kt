@@ -69,6 +69,23 @@ class OverviewStateMapperTest {
         assertEquals(OverviewActivityState.Loaded(OverviewActivityMetrics.from(2, 30, 4_000)!!), loaded.activity)
     }
 
+    @Test fun invalidHistoryCountBecomesUnavailableInsteadOfZero() {
+        val negative = OverviewStateMapper.map(
+            OverviewNativeSnapshot(history = OverviewLoadState.Loaded(-1L)),
+            "2026-12-10",
+        )
+        val oversized = OverviewStateMapper.map(
+            OverviewNativeSnapshot(history = OverviewLoadState.Loaded(Long.MAX_VALUE)),
+            "2026-12-10",
+        )
+        val expected = OverviewHistoryState.Error(
+            "Retained record count is unavailable.",
+            canRetry = false,
+        )
+        assertEquals(expected, negative.history)
+        assertEquals(expected, oversized.history)
+    }
+
     @Test fun invalidActivityMetricsBecomeUnavailableInsteadOfTrustedDisplay() {
         assertNull(OverviewActivityMetrics.from(-1, 30, 4_000))
         assertNull(OverviewActivityMetrics.from(0, Long.MAX_VALUE, 4_000))

@@ -85,6 +85,7 @@ class OverviewActivityMetrics private constructor(
 internal const val MAX_ACTIVITY_COUNT = 1_000_000_000L
 internal const val MAX_ACTIVITY_CHARS = 1_000_000_000L
 internal const val MAX_ACTIVITY_DURATION_MS = 86_400_000L
+internal const val MAX_HISTORY_COUNT = 1_000_000_000L
 
 /** Reuses the existing 200 Unicode code-point display policy; this is not grapheme-safe. */
 internal fun overviewDisplayPreview(text: String): String = NativeScreenData.preview(text)
