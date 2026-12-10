@@ -113,4 +113,3 @@ fun OverviewRecordingCard(
         }
     }
 }
-EOF

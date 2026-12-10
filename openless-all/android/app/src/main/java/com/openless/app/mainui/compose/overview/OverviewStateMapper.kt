@@ -49,4 +49,3 @@ object OverviewStateMapper {
             ?: OverviewActivityState.Empty
     }
 }
-EOF

@@ -65,4 +65,3 @@ class OverviewStateHolder(
         onStateChanged(next)
     }
 }
-EOF

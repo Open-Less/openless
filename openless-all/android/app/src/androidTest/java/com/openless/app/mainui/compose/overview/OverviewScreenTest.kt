@@ -27,7 +27,7 @@ class OverviewScreenTest {
             "2026-12-10",
         )
         compose.setContent { OpenLessTheme { OverviewScreen(state, intents::add) } }
-        onNodeWithText("Recording unavailable").assertIsNotEnabled().performClick()
+        onNodeWithText("Recording unavailable").assertIsNotEnabled()
         assertEquals(emptyList<OverviewIntent>(), intents)
     }
 

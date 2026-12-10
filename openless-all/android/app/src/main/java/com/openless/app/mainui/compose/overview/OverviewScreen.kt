@@ -131,4 +131,3 @@ private fun Action(
         onClick = { onIntent(intent) },
     )
 }
-EOF

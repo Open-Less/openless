@@ -50,4 +50,3 @@ class OverviewStateHolderTest {
         assertTrue(port.intents.isEmpty())
     }
 }
-EOF

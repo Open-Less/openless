@@ -104,4 +104,3 @@ class OverviewStateMapperTest {
         assertTrue(state.recording.level.isNaN())
     }
 }
-EOF

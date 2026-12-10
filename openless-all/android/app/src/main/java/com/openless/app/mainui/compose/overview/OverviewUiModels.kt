@@ -110,4 +110,3 @@ interface OverviewPort {
     fun openHistory()
     fun openSettings()
 }
-EOF
