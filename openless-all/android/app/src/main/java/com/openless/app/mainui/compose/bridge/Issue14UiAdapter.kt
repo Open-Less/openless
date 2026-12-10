@@ -58,7 +58,8 @@ class Issue14UiAdapter(
         when (intent) {
             Issue14UiIntent.RetryStartup -> restart()
             Issue14UiIntent.RefreshVocabulary -> if (
-                active && state.connection == ConnectionState.READY && state.mutation == MutationState.IDLE
+                active && state.connection == ConnectionState.READY && state.mutation == MutationState.IDLE &&
+                    hasRequiredCommands()
             ) loadVocabulary(generation)
             is Issue14UiIntent.SetVocabularyEnabled -> setVocabularyEnabled(intent)
             is Issue14UiIntent.Navigate -> {
@@ -128,7 +129,9 @@ class Issue14UiAdapter(
         }
         val readiness = event is Issue14CoreEvent.Bootstrap ||
             event == Issue14CoreEvent.BackendChanged || event == Issue14CoreEvent.Resync
-        if (readiness && state.connection == ConnectionState.READY && state.mutation == MutationState.IDLE) {
+        if (readiness && state.connection == ConnectionState.READY && state.mutation == MutationState.IDLE &&
+            hasRequiredCommands()
+        ) {
             loadVocabulary(generation)
         }
     }
@@ -147,12 +150,23 @@ class Issue14UiAdapter(
             if (!isCurrent(current)) return@loadCapabilities
             result.fold(
                 onSuccess = { capabilities ->
-                    publish(state.copy(
-                        connection = ConnectionState.READY,
-                        capabilities = capabilities,
-                        error = null,
-                    ))
-                    loadVocabulary(current)
+                    if (!capabilities.commands.containsAll(REQUIRED_COMMANDS)) {
+                        publish(state.copy(
+                            connection = ConnectionState.FAILED,
+                            capabilities = null,
+                            vocabularyLoading = false,
+                            error = Issue14UiError.ContractViolation(
+                                "Required vocabulary commands are unavailable",
+                            ),
+                        ))
+                    } else {
+                        publish(state.copy(
+                            connection = ConnectionState.READY,
+                            capabilities = capabilities,
+                            error = null,
+                        ))
+                        loadVocabulary(current)
+                    }
                 },
                 onFailure = { failStartup(current, it) },
             )
@@ -188,7 +202,7 @@ class Issue14UiAdapter(
     }
 
     private fun setVocabularyEnabled(intent: Issue14UiIntent.SetVocabularyEnabled) {
-        if (!active || state.connection != ConnectionState.READY ||
+        if (!active || state.connection != ConnectionState.READY || !hasRequiredCommands() ||
             state.mutation != MutationState.IDLE || state.vocabularyLoading
         ) return
         if (intent.id.isBlank()) {
@@ -239,6 +253,9 @@ class Issue14UiAdapter(
 
     private fun isCurrent(current: Long): Boolean = active && !disposed && current == generation
 
+    private fun hasRequiredCommands(): Boolean =
+        state.capabilities?.commands?.containsAll(REQUIRED_COMMANDS) == true
+
     private fun markBackendUnavailable() {
         val uncertain = pendingMutation?.let { it.wasDispatched && !it.isFinished } == true
         generation++
@@ -279,6 +296,10 @@ class Issue14UiAdapter(
         if (disposed && next.lifecycle != LifecycleState.DISPOSED) return
         state = next
         stateSink.onStateChanged(next)
+    }
+
+    private companion object {
+        val REQUIRED_COMMANDS = setOf("list_vocab", "set_vocab_enabled")
     }
 
 }

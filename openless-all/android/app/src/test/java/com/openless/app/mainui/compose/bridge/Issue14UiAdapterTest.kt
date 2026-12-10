@@ -30,6 +30,7 @@ class Issue14UiAdapterTest {
         private val ui: Steps,
         private val failInitialization: Boolean = false,
         failMutation: Boolean = false,
+        private val missingVocabularyCommands: Boolean = false,
     ) : NativeUiGateway {
         val commands = mutableListOf<String>()
         private var vocabularyReply = 0
@@ -45,7 +46,10 @@ class Issue14UiAdapterTest {
                 "initialize" -> JSONObject()
                 "get_native_capabilities" -> JSONObject()
                     .put("contractVersion", "2.0.0")
-                    .put("supportedCommands", JSONArray().put("list_vocab").put("set_vocab_enabled"))
+                    .put("supportedCommands", JSONArray().apply {
+                        put("list_vocab")
+                        if (!missingVocabularyCommands) put("set_vocab_enabled")
+                    })
                     .put("platform", JSONObject())
                     .put("portStatus", JSONObject().put("readyForDistribution", false))
                 "list_vocab" -> JSONArray().put(JSONObject()
@@ -163,6 +167,21 @@ class Issue14UiAdapterTest {
         worker.drain()
         assertEquals(before + 1, gateway.commands.size)
         assertEquals("list_vocab", gateway.commands.last())
+    }
+
+    @Test fun incompleteCapabilitiesFailClosedWithoutVocabularyCommands() {
+        val worker = Steps(); val ui = Steps()
+        val gateway = FixtureGateway(worker, ui, missingVocabularyCommands = true)
+        val adapter = Issue14LifecycleAdapter(
+            app(), GatewayIssue14NativePort(gateway), noEvents())
+        adapter.onStart(); settle(worker, ui)
+        assertEquals(ConnectionState.FAILED, adapter.state.connection)
+        assertEquals(Issue14UiError.ContractViolation("Required vocabulary commands are unavailable"), adapter.state.error)
+        assertEquals(listOf("initialize", "get_native_capabilities"), gateway.commands)
+        adapter.dispatch(Issue14UiIntent.RefreshVocabulary)
+        adapter.dispatch(Issue14UiIntent.SetVocabularyEnabled("v1", false))
+        settle(worker, ui)
+        assertEquals(listOf("initialize", "get_native_capabilities"), gateway.commands)
     }
 
     @Test fun completedRequestsAreRemovedFromAdapterCallSet() {
