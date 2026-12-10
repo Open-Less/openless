@@ -27,6 +27,30 @@ class OverviewStateHolderTest {
         override fun openSettings() { intents += "settings" }
     }
 
+    private class CloseReentrantPort : OverviewPort {
+        var observed = 0
+        var closed = 0
+        var onClose: (() -> Unit)? = null
+
+        override fun observe(listener: (OverviewNativeSnapshot) -> Unit): AutoCloseable {
+            observed++
+            return AutoCloseable {
+                closed++
+                onClose?.invoke()
+            }
+        }
+        override fun retryStartup() = Unit
+        override fun retryHistory() = Unit
+        override fun retryActivity() = Unit
+        override fun requestMicrophonePermission() = Unit
+        override fun startRecording() = Unit
+        override fun stopRecording() = Unit
+        override fun cancelRecording() = Unit
+        override fun copyResult(text: String) = Unit
+        override fun openHistory() = Unit
+        override fun openSettings() = Unit
+    }
+
     @Test fun intentsDispatchExactlyOnceAndBlankCopyIsIgnored() {
         val port = FakePort()
         val holder = OverviewStateHolder(port, "2026-12-10")
@@ -57,5 +81,18 @@ class OverviewStateHolderTest {
         holder = OverviewStateHolder(port, "2026-12-10", onStateChanged = { holder.stop() })
         holder.start()
         assertEquals(1, port.closed)
+    }
+
+    @Test fun subscriptionCloseReentrantStartKeepsNewGenerationOwned() {
+        val port = CloseReentrantPort()
+        lateinit var holder: OverviewStateHolder
+        holder = OverviewStateHolder(port, "2026-12-10")
+        port.onClose = { if (port.closed == 1) holder.start() }
+        holder.start()
+        holder.stop()
+        assertEquals(2, port.observed)
+        assertEquals(1, port.closed)
+        holder.stop()
+        assertEquals(2, port.closed)
     }
 }

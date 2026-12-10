@@ -40,8 +40,9 @@ class OverviewStateHolder(
         if (!active) return
         active = false
         generation++
-        subscription?.close()
+        val ownedSubscription = subscription
         subscription = null
+        ownedSubscription?.close()
     }
 
     fun dispatch(intent: OverviewIntent) {
@@ -62,9 +63,9 @@ class OverviewStateHolder(
 
     override fun close() {
         if (closed) return
-        stop()
         closed = true
         generation++
+        stop()
     }
 
     private fun publish(next: OverviewUiState) {
