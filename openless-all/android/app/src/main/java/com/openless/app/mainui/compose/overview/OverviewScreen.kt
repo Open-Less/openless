@@ -92,7 +92,7 @@ private fun OverviewActivity(state: OverviewActivityState, onIntent: (OverviewIn
             OverviewActivityState.Loading -> BasicText("Loading…", style = tokens.typography.secondary)
             OverviewActivityState.Empty -> BasicText("No recorded activity today", style = tokens.typography.secondary)
             is OverviewActivityState.Loaded -> BasicText(
-                "${state.day.count} records · ${state.day.chars} characters · ${state.day.durationMs / 1000}s",
+                "${state.metrics.count} records · ${state.metrics.chars} characters · ${state.metrics.durationMs / 1000}s",
                 style = tokens.typography.secondary,
             )
             is OverviewActivityState.Error -> {

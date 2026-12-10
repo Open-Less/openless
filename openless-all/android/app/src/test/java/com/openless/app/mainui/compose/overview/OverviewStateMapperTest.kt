@@ -65,7 +65,22 @@ class OverviewStateMapperTest {
             OverviewNativeSnapshot(activity = OverviewLoadState.Loaded(listOf(day))),
             "2026-12-10",
         )
-        assertEquals(OverviewActivityState.Loaded(day), loaded.activity)
+        assertEquals(OverviewActivityState.Loaded(OverviewActivityMetrics(2, 30, 4_000)), loaded.activity)
+    }
+
+    @Test fun invalidActivityMetricsBecomeUnavailableInsteadOfTrustedDisplay() {
+        val invalid = OverviewStateMapper.map(
+            OverviewNativeSnapshot(
+                activity = OverviewLoadState.Loaded(
+                    listOf(NativeActivityDay("2026-12-10", -1, 30, 4_000))
+                )
+            ),
+            "2026-12-10",
+        )
+        assertEquals(
+            OverviewActivityState.Error("Today's activity is unavailable.", canRetry = false),
+            invalid.activity,
+        )
     }
 
     @Test fun perReadErrorDoesNotEraseOtherLoadedData() {
@@ -102,5 +117,12 @@ class OverviewStateMapperTest {
         assertEquals(MainRecordingPhase.RECORDING, state.recording.phase)
         assertEquals(OverviewPermissionState.GrantedWithTapAgain, state.permission)
         assertTrue(state.recording.level.isNaN())
+    }
+
+    @Test fun recordingDisplayPreviewUsesTwoHundredUnicodeCodePoints() {
+        val text = "a".repeat(199) + "😀" + "suffix"
+        val preview = overviewDisplayPreview(text)
+        assertEquals(200, preview.codePointCount(0, preview.length))
+        assertTrue(preview.endsWith("😀"))
     }
 }

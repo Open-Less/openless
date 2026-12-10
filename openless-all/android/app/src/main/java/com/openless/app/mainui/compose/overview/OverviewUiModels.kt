@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import com.openless.app.mainui.capture.MainRecordingState
 import com.openless.app.mainui.screens.NativeActivityDay
 import com.openless.app.mainui.screens.NativeMainCapabilities
+import com.openless.app.mainui.screens.NativeScreenData
 
 /** Typed backend state; connection readiness never implies capability readiness. */
 sealed interface OverviewBackendState {
@@ -51,9 +52,23 @@ sealed interface OverviewHistoryState {
 sealed interface OverviewActivityState {
     data object Loading : OverviewActivityState
     data object Empty : OverviewActivityState
-    data class Loaded(val day: NativeActivityDay) : OverviewActivityState
+    data class Loaded(val metrics: OverviewActivityMetrics) : OverviewActivityState
     data class Error(val message: String, val canRetry: Boolean = true) : OverviewActivityState
 }
+
+@Immutable
+data class OverviewActivityMetrics(
+    val count: Long,
+    val chars: Long,
+    val durationMs: Long,
+)
+
+internal const val MAX_ACTIVITY_COUNT = 1_000_000_000L
+internal const val MAX_ACTIVITY_CHARS = 1_000_000_000L
+internal const val MAX_ACTIVITY_DURATION_MS = 86_400_000L
+
+/** Reuses the existing 200 Unicode code-point display policy; this is not grapheme-safe. */
+internal fun overviewDisplayPreview(text: String): String = NativeScreenData.preview(text)
 
 /** Strictly typed input from the future host/bridge. It contains no JSON or command names. */
 @Immutable

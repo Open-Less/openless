@@ -22,10 +22,17 @@ class OverviewStateHolder(
         if (closed || active) return
         active = true
         val current = ++generation
-        subscription = port.observe { snapshot ->
+        val candidate = port.observe { snapshot ->
             if (active && !closed && current == generation) {
                 publish(OverviewStateMapper.map(snapshot, today))
             }
+        }
+        // observe may synchronously publish and re-enter stop/close before returning.
+        // Install only if this generation is still live; otherwise close immediately.
+        if (active && !closed && current == generation) {
+            subscription = candidate
+        } else {
+            candidate.close()
         }
     }
 

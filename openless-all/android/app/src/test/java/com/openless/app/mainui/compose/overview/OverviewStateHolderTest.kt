@@ -6,12 +6,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverviewStateHolderTest {
-    private class FakePort : OverviewPort {
+    private class FakePort(private val emitOnObserve: Boolean = false) : OverviewPort {
         var listener: ((OverviewNativeSnapshot) -> Unit)? = null
         var closed = 0
         val intents = mutableListOf<String>()
         override fun observe(listener: (OverviewNativeSnapshot) -> Unit): AutoCloseable {
             this.listener = listener
+            if (emitOnObserve) listener(OverviewNativeSnapshot(backend = OverviewBackendState.Error("sync")))
             return AutoCloseable { closed++ }
         }
         override fun retryStartup() { intents += "retry-startup" }
@@ -48,5 +49,13 @@ class OverviewStateHolderTest {
         assertEquals(1, port.closed)
         holder.dispatch(OverviewIntent.RetryStartup)
         assertTrue(port.intents.isEmpty())
+    }
+
+    @Test fun synchronousObserveStopClosesSubscriptionAfterObserveReturns() {
+        val port = FakePort(emitOnObserve = true)
+        lateinit var holder: OverviewStateHolder
+        holder = OverviewStateHolder(port, "2026-12-10", onStateChanged = { holder.stop() })
+        holder.start()
+        assertEquals(1, port.closed)
     }
 }

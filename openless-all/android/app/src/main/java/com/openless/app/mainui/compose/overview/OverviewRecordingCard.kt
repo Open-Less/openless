@@ -54,6 +54,8 @@ fun OverviewRecordingCard(
         else -> OverviewIntent.StartRecording
     }
     val status = when {
+        state.backend is OverviewBackendState.Connecting -> "Connecting to native data service…"
+        state.backend is OverviewBackendState.Error -> "Native data service unavailable: ${(state.backend as OverviewBackendState.Error).message}"
         state.capability is OverviewCapabilityState.Unavailable -> state.capability.reason
         state.capture is OverviewCaptureState.Unavailable -> state.capture.reason
         !recording.available -> recording.error.ifBlank { "Recording service is not ready." }
@@ -100,8 +102,14 @@ fun OverviewRecordingCard(
                 )
             }
         }
-        if (recording.rawText.isNotBlank()) BasicText("Original\n${recording.rawText}", style = tokens.typography.body)
-        if (recording.finalText.isNotBlank()) BasicText("Result\n${recording.finalText}", style = tokens.typography.body)
+        if (recording.rawText.isNotBlank()) BasicText(
+            "Original\n${overviewDisplayPreview(recording.rawText)}",
+            style = tokens.typography.body,
+        )
+        if (recording.finalText.isNotBlank()) BasicText(
+            "Result\n${overviewDisplayPreview(recording.finalText)}",
+            style = tokens.typography.body,
+        )
         val result = recording.finalText.ifBlank { recording.rawText }
         if (result.isNotBlank()) {
             OpenLessSemanticAction(

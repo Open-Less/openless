@@ -44,8 +44,17 @@ object OverviewStateMapper {
     private fun OverviewLoadState<List<NativeActivityDay>>.toActivityState(today: String): OverviewActivityState = when (this) {
         OverviewLoadState.Loading -> OverviewActivityState.Loading
         is OverviewLoadState.Error -> OverviewActivityState.Error(message, canRetry)
-        is OverviewLoadState.Loaded -> value.firstOrNull { it.date == today }
-            ?.let(OverviewActivityState::Loaded)
-            ?: OverviewActivityState.Empty
+        is OverviewLoadState.Loaded -> value.firstOrNull { it.date == today }?.let { day ->
+            if (day.count !in 0..MAX_ACTIVITY_COUNT ||
+                day.chars !in 0..MAX_ACTIVITY_CHARS ||
+                day.durationMs !in 0..MAX_ACTIVITY_DURATION_MS
+            ) {
+                OverviewActivityState.Error("Today's activity is unavailable.", canRetry = false)
+            } else {
+                OverviewActivityState.Loaded(
+                    OverviewActivityMetrics(day.count, day.chars, day.durationMs)
+                )
+            }
+        } ?: OverviewActivityState.Empty
     }
 }
