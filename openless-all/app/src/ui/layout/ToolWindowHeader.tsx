@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
-import { HeadingText } from '../../ui/layout/HeadingText';
+import { HeadingText } from './HeadingText';
 import { X } from 'lucide-react';
-import { Button } from '../../ui/controls/Button';
+import { Button } from '../controls/Button';
 
 export function ToolWindowHeader({
   icon,

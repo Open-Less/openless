@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DictionaryEntry } from '../../api/contracts';
-import { Icon } from '../../components/Icon';
-import { Tooltip } from '../../components/Tooltip';
+import { Icon } from '../../ui/icons/Icon';
+import { Tooltip } from '../../ui/overlays/Tooltip';
 import { PointerSpeedTracker } from '../../lib/hoverIntent';
 import { useReducedMotion } from '../../lib/motion';
 import { useVocabularyLongPress } from './useVocabularyLongPress';

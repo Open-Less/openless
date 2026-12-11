@@ -1,6 +1,6 @@
 import { useId, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { Button as Btn } from '../../ui/controls/Button';
 import { Modal } from '../../ui/overlays/Modal';
 

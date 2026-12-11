@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Icon } from './Icon';
-import { FieldFrame } from '../ui/controls/TextField';
+import { Icon } from '../icons/Icon';
+import { FieldFrame } from './TextField';
 
 interface ExpandingSearchProps {
   value: string;

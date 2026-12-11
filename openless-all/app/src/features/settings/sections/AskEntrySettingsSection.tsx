@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Switch } from '@base-ui/react/switch';
-import { PageSkeleton } from '../../../components/ui/PageSkeleton';
+import { PageSkeleton } from '../../../ui/feedback/PageSkeleton';
 import { Button } from '../../../ui/controls/Button';
 import { SettingRow, Toggle } from '../../../ui/controls/SettingRow';
 import { Card } from '../../../ui/layout/Card';

@@ -1,7 +1,7 @@
 import { ArrowRight, ChevronLeft } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { TransitionViewport } from '../../components/ui/TransitionViewport';
+import { TransitionViewport } from '../../ui/layout/TransitionViewport';
 import { useHotkeySettings } from '../../data/preferences';
 import { APP_VERSION } from '../../lib/appVersion';
 import { markTutorialSeen } from '../../api/onboarding';

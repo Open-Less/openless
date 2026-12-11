@@ -20,9 +20,9 @@ import {
   validateProviderCredentials,
   type ProviderDescriptor,
 } from '../../api/providers';
-import { Icon } from '../../components/Icon';
-import { Hint } from '../../components/Tooltip';
-import { SelectLite } from '../../components/ui/SelectLite';
+import { Icon } from '../../ui/icons/Icon';
+import { Hint } from '../../ui/overlays/Tooltip';
+import { SelectLite } from '../../ui/controls/SelectLite';
 import { useHotkeySettings } from '../../data/preferences';
 import {
   parseAdvancedAsrConfig,

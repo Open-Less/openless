@@ -1,12 +1,12 @@
-import { motion } from 'framer-motion';
+import { motion } from 'motion/react';
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { VoiceOrbStage } from './VoiceOrbStage';
 import { useReducedMotion } from '../../lib/motion';
 import { motionCurve, motionDuration, motionEasing } from '../../lib/motionTiming';
 import { getMotionTokens, scaledDuration, useMotionTokens } from '../../lib/motionTokens';
-import type { OS } from '../../components/WindowChrome';
+import type { OS } from '../../runtime/environment';
 import type { CapsuleState, CapsuleStyle } from '../../lib/types';
 import {
   INITIAL_PROCESSING_WAVE_STATE,

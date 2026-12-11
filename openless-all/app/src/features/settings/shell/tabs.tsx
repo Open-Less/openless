@@ -2,7 +2,7 @@ import { TextField } from '../../../ui/controls/TextField';
 
 import { useTranslation } from 'react-i18next';
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
-import { Icon } from '../../../components/Icon';
+import { Icon } from '../../../ui/icons/Icon';
 import { HeadingText } from '../../../ui/layout/HeadingText';
 import { isRetiredMacAsrProvider } from '../../../lib/experimentalAsr';
 import { getRuntimeOS, isTauriHost } from '../../../runtime/environment';
@@ -51,9 +51,9 @@ import { useHotkeySettings } from '../../../data/preferences';
 import { emitSaved } from '../../../lib/savedEvent';
 import { SettingRow, Toggle } from '../../../ui/controls/SettingRow';
 import { ExperimentalSectionTitle } from '../../../ui/layout/ExperimentalSectionTitle';
-import { Segmented } from '../../../components/ui/Segmented';
+import { Segmented } from '../../../ui/controls/Segmented';
 import { Card } from '../../../ui/layout/Card';
-import { TransitionViewport } from '../../../components/ui/TransitionViewport';
+import { TransitionViewport } from '../../../ui/layout/TransitionViewport';
 import { Tooltip } from '../../../ui/overlays/Tooltip';
 import {
   availableServiceViews,

@@ -8,7 +8,7 @@ import {
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { useHotkeySettings } from '../../data/preferences';
 import { Card } from '../../ui/layout/Card';
-import { PageSkeleton } from '../../components/ui/PageSkeleton';
+import { PageSkeleton } from '../../ui/feedback/PageSkeleton';
 import { ExperimentalSectionTitle } from '../../ui/layout/ExperimentalSectionTitle';
 import { SettingRow, Toggle } from '../../ui/controls/SettingRow';
 import { Button } from '../../ui/controls/Button';

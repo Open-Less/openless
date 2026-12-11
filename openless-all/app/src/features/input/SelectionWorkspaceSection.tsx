@@ -1,7 +1,7 @@
 import type { PlatformCapabilities } from '../../api/contracts';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ShortcutRecorder } from '../../components/ShortcutRecorder';
+import { ShortcutRecorder } from './ShortcutRecorder';
 import { defaultSelectionPolishShortcut, getHotkeyStartStopLabel } from '../../lib/hotkey';
 import { ASK_ANYTHING_AVAILABLE } from '../../lib/appVersion';
 import { openVoiceEditWindow } from '../../api/voice-edit';

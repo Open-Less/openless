@@ -1,6 +1,6 @@
 import { measureTabularDigit } from '../../lib/tabularTextMetrics';
 import { motionCurve } from '../../lib/motionTiming';
-import { animate, motion, useMotionValue, useReducedMotion, useTransform } from 'framer-motion';
+import { animate, motion, useMotionValue, useReducedMotion, useTransform } from 'motion/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import './CapsuleStyles.css';
@@ -18,7 +18,7 @@ import {
   selectInsertRenderWindow,
   type InsertUnit,
 } from '../../lib/insertTextAnimation';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import {
   applyTranscriptEvent,
   applyTranscriptSessionId,

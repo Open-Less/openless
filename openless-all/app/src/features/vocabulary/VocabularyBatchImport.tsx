@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { KubaiLineIcon } from '../../components/KubaiLineIcon';
+import { KubaiLineIcon } from '../../ui/icons/KubaiLineIcon';
 import { Button } from '../../ui/controls/Button';
 import { Segmented } from '../../ui/controls/Segmented';
 import { Select } from '../../ui/controls/Select';

@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { clearServiceUsage, supportsServiceUsage } from '../../api/usage';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { historyStore, useHistoryRecords } from '../../data/history';
 import { refreshServiceUsage, useServiceUsage } from '../../data/usage';
 import { Segmented } from '../../ui/controls/Segmented';

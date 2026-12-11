@@ -21,7 +21,7 @@ import { getStylePackPresentation } from '../../lib/stylePackPresentation';
 import { listenHistoryChanges } from '../../runtime/domain-events';
 import { getShortcutPlatform } from '../../runtime/environment';
 import { listenMainWindowFocus } from '../../runtime/windows/mainWindowFocus';
-import { KubaiLineIcon } from '../../components/KubaiLineIcon';
+import { KubaiLineIcon } from '../../ui/icons/KubaiLineIcon';
 import { ActionMenu } from '../../ui/controls/ActionMenu';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Select } from '../../ui/controls/Select';

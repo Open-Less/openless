@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import {
   getLinuxInputPluginStatus,
   type LinuxInputPluginStatus,

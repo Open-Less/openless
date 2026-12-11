@@ -6,7 +6,7 @@ import type { NotificationHandle } from '../../api/interaction';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { RestoreReview } from './RestoreReview';
 import { matchesRestorePreview } from './restoreContext';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { GithubLoginModal } from '../accounts/GithubLoginModal';
 import { ExitPresence } from '../../ui/overlays/Modal';
@@ -20,7 +20,7 @@ import {
 } from '../../ui/overlays/Dialog';
 import { syncDisclosure } from './disclosure';
 import { SyncPasswordField } from './SyncPasswordField';
-import { Collapse } from '../../components/ui/Disclosure';
+import { Collapse } from '../../ui/controls/Disclosure';
 import { Button as Btn } from '../../ui/controls/Button';
 import { Card } from '../../ui/layout/Card';
 import { useModalActive } from '../../ui/layout/AppViewport';

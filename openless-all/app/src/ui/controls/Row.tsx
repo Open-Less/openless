@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { SettingRow } from '../../ui/controls/SettingRow';
+import { SettingRow } from './SettingRow';
 
 export function Row({
   label,

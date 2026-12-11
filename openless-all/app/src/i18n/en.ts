@@ -6,6 +6,7 @@ import type { zhCN } from './zh-CN';
 import { uiRefinementEn as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
 import { askEntrySettingsEn as askEntrySettings } from './askEntrySettings';
+import { macDictationKeyEn as macDictationKey } from './macDictationKey';
 
 export const en: typeof zhCN = {
   shiftTranslation: {
@@ -312,16 +313,7 @@ export const en: typeof zhCN = {
     scope:
       'Sync dictionary entries, corrections, style icons, and common preferences. API keys, credentials, and device settings stay on this device.',
   },
-  macDictationKey: {
-    Changed: 'The shortcut changed while saving. Please try again.',
-    label: 'Mac Dictation key',
-    description:
-      'Replaces the current dictation shortcut with the microphone key. Quitting OpenLess releases it to macOS.',
-    Permission: 'Allow OpenLess in macOS Privacy & Security → Accessibility, then retry.',
-    Busy: 'Finish the current dictation before changing its shortcut.',
-    Unavailable:
-      'Could not activate this shortcut. The saved binding is unchanged; retry or choose another key.',
-  },
+  macDictationKey,
   app: {
     name: 'OpenLess',
     tagline: 'Speak naturally, write perfectly',

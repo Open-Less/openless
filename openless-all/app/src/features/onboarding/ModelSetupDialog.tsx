@@ -3,7 +3,7 @@ import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 import { PresenceModal } from '../../ui/overlays/Modal';
-import { PageSkeleton } from '../../components/ui/PageSkeleton';
+import { PageSkeleton } from '../../ui/feedback/PageSkeleton';
 import { ProviderLeaveContext, useProviderForm } from '../providers/ProviderForm';
 import { ChannelEditorHostContext } from '../settings/shell/ChannelEditorHostContext';
 import { useSmoothWheelScroll } from '../../lib/useSmoothWheelScroll';

@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { countCodePoints } from '../../lib/unicode';
 import { formatLocaleDecimal, formatLocaleNumber } from '../../lib/localeFormat';
 import type { DictationSession } from '../../api/contracts';

@@ -1,13 +1,15 @@
 import { desktopGuideKo as desktopGuide } from './desktopGuide';
 import { siwcKo as siwc } from './siwc';
 import type { zhCN } from './zh-CN';
-import { en } from './en';
+import { askEntrySettingsEn as askEntrySettings } from './askEntrySettings';
+import { macDictationKeyEn as macDictationKey } from './macDictationKey';
 
 import { uiRefinementKo as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
 
 export const ko: typeof zhCN = {
-  ...en,
+  askEntrySettings,
+  macDictationKey,
   shiftTranslation: {
     title: '녹음 번역',
     description: 'Shift 전환 및 연속 누르기 횟수',

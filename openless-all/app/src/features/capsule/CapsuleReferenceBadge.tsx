@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { motionDuration, motionEasing } from '../../lib/motionTiming';
 import type { referenceBadgeView } from './referenceBadgeView';
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { readStylePackIcon, setStylePackIcon } from '../../api/style-packs';
 import { isStyleIconDataUrl, rasterizeStyleSvg } from '../../lib/stylePackIcon';
 import type { StylePack } from '../../api/contracts';

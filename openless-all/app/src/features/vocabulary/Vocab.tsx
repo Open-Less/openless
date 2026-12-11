@@ -1,9 +1,9 @@
 import { useRef } from 'react';
 import { TextField } from '../../ui/controls/TextField';
 import { useTranslation } from 'react-i18next';
-import { ExpandingSearch } from '../../components/ExpandingSearch';
-import { Icon } from '../../components/Icon';
-import { KubaiLineIcon } from '../../components/KubaiLineIcon';
+import { ExpandingSearch } from '../../ui/controls/ExpandingSearch';
+import { Icon } from '../../ui/icons/Icon';
+import { KubaiLineIcon } from '../../ui/icons/KubaiLineIcon';
 import { Button as Btn } from '../../ui/controls/Button';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Segmented } from '../../ui/controls/Segmented';

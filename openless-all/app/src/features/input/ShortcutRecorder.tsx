@@ -1,27 +1,27 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { isLinuxHost } from '../runtime/environment';
-import { usePopupViewport } from '../ui/layout/AppViewport';
+import { isLinuxHost } from '../../runtime/environment';
+import { usePopupViewport } from '../../ui/layout/AppViewport';
 
-import { Icon } from './Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { Popover } from '@base-ui/react/popover';
-import { Collapse } from './ui/Disclosure';
+import { Collapse } from '../../ui/controls/Disclosure';
 import { useTranslation } from 'react-i18next';
 import {
   chordModifiersFromPressedCodes,
   formatComboParts,
   MODIFIER_CHORD_PRIMARY,
   modifiersFromPressedCodes,
-} from '../lib/hotkey';
+} from '../../lib/hotkey';
 import {
   primaryFromKeyboardEvent,
   formatShortcutSaveError,
   shortcutFromMouseEvent,
-} from '../lib/hotkeyRecorder';
-import { KbdGroup } from './Kbd';
-import { setShortcutRecordingActive, validateShortcutBinding } from '../lib/ipc';
-import type { ShortcutBinding } from '../lib/types';
-import { Button } from '../ui/controls/Button';
-import { Tooltip } from '../ui/overlays/Tooltip';
+} from '../../lib/hotkeyRecorder';
+import { KbdGroup } from '../../ui/controls/Kbd';
+import { setShortcutRecordingActive, validateShortcutBinding } from '../../lib/ipc';
+import type { ShortcutBinding } from '../../lib/types';
+import { Button } from '../../ui/controls/Button';
+import { Tooltip } from '../../ui/overlays/Tooltip';
 
 let captureQueue: Promise<void> = Promise.resolve();
 

@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useHotkeySettings } from '../../../data/preferences';
 import { SettingRow, Toggle } from '../../../ui/controls/SettingRow';
 import { Card } from '../../../ui/layout/Card';
-import { PageSkeleton } from '../../../components/ui/PageSkeleton';
+import { PageSkeleton } from '../../../ui/feedback/PageSkeleton';
 import { ExperimentalSectionTitle } from '../../../ui/layout/ExperimentalSectionTitle';
 import './dictation-references.css';
 

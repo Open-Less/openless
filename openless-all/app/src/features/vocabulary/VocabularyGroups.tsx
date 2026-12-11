@@ -17,9 +17,9 @@ import {
   writeVocabGroup,
 } from '../../api/vocabulary';
 import { listenVocabularyChanges } from '../../api/vocabulary-events';
-import { ExpandingSearch } from '../../components/ExpandingSearch';
-import { Icon } from '../../components/Icon';
-import { KubaiLineIcon } from '../../components/KubaiLineIcon';
+import { ExpandingSearch } from '../../ui/controls/ExpandingSearch';
+import { Icon } from '../../ui/icons/Icon';
+import { KubaiLineIcon } from '../../ui/icons/KubaiLineIcon';
 import { toUserFacingError } from '../../lib/userFacingError';
 import { useProgressiveListRows } from '../../lib/useInitialListRows';
 import { Button } from '../../ui/controls/Button';

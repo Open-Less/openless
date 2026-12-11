@@ -7,7 +7,7 @@ const assert = {
       throw new Error(`${JSON.stringify(actual)} != ${JSON.stringify(expected)}`);
   },
 };
-import { PreferencesWriteGate, preferenceEdits } from './preferencesWriteGate';
+import { PreferencesWriteGate, preferenceEdits } from './preferences-write-gate';
 const gate = new PreferencesWriteGate<{ theme: string; hotkey: { key: string; mode: string } }>();
 const prefs = { theme: 'light', hotkey: { key: 'A', mode: 'hold' } };
 gate.receiveIncoming({ preferences: prefs, revision: 1 });

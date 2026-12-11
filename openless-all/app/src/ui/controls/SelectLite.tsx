@@ -12,7 +12,7 @@ import { Combobox } from '@base-ui/react/combobox';
 import { useTranslation } from 'react-i18next';
 import { usePopupViewport } from '../layout/AppViewport';
 
-import { Icon } from '../../components/Icon';
+import { Icon } from '../icons/Icon';
 import { EmptyState } from '../feedback/EmptyState';
 import { Select } from './Select';
 

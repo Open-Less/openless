@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next';
 import type { buildUsageDashboard, UsageStageKind } from './model';
 import { HeadingText } from '../../ui/layout/HeadingText';
 import { useUsageLabels } from './labels';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { Pill, type PillTone } from '../../ui/controls/Pill';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Card } from '../../ui/layout/Card';

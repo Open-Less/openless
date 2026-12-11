@@ -7,7 +7,7 @@ import {
   stopMicrophoneLevelMonitor,
 } from '../../api/input';
 import type { MicrophoneDevice } from '../../api/contracts';
-import { SelectLite, type SelectOption } from '../../components/ui/SelectLite';
+import { SelectLite, type SelectOption } from '../../ui/controls/SelectLite';
 import { useMobileLayout } from '../../lib/useMobileLayout';
 
 interface MicrophoneSelectProps {

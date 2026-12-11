@@ -13,7 +13,7 @@ import {
   setCapsuleStyleMenu,
   updateDictationStyle,
 } from '../../api/dictation';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { stylePackDisplayName } from '../../lib/stylePackPresentation';
 import { getRuntimeEnvironment } from '../../runtime/environment';

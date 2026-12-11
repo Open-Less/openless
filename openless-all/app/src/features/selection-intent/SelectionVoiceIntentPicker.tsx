@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PencilLine, PenLine, Sparkles } from 'lucide-react';
-import { ToolWindowHeader } from '../../components/ui/ToolWindowHeader';
+import { ToolWindowHeader } from '../../ui/layout/ToolWindowHeader';
 import {
   cancelSelectionVoiceIntentPrompt,
   confirmSelectionVoiceIntentPrompt,

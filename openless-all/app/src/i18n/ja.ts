@@ -1,13 +1,15 @@
 import { desktopGuideJa as desktopGuide } from './desktopGuide';
 import { siwcJa as siwc } from './siwc';
 import type { zhCN } from './zh-CN';
-import { en } from './en';
+import { askEntrySettingsEn as askEntrySettings } from './askEntrySettings';
+import { macDictationKeyEn as macDictationKey } from './macDictationKey';
 
 import { uiRefinementJa as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
 
 export const ja: typeof zhCN = {
-  ...en,
+  askEntrySettings,
+  macDictationKey,
   shiftTranslation: {
     title: '録音の翻訳',
     description: 'Shift 切り替えと連続押下回数',

@@ -1,6 +1,6 @@
 import { useState, type CSSProperties, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../icons/Icon';
 import { HeadingText } from '../layout/HeadingText';
 import { Button, type ButtonVariant } from '../controls/Button';
 import {

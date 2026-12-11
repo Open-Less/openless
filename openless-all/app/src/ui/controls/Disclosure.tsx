@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Collapsible } from '@base-ui/react/collapsible';
-import { Icon } from '../Icon';
+import { Icon } from '../icons/Icon';
 
 export function Collapse({
   open,

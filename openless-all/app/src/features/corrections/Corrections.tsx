@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import { TextField } from '../../ui/controls/TextField';
 import { useTranslation } from 'react-i18next';
 import type { CorrectionRule } from '../../api/contracts';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { useProgressiveListRows } from '../../lib/useInitialListRows';
 import { useMobileLayout } from '../../lib/useMobileLayout';
 import { toUserFacingError } from '../../lib/userFacingError';

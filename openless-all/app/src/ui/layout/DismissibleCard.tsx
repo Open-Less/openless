@@ -6,7 +6,7 @@ import {
   useMotionValue,
   useComposedRefs,
   type HTMLMotionProps,
-} from 'framer-motion';
+} from 'motion/react';
 import { useReducedMotion } from '../../lib/motion';
 
 export const DismissibleCard = forwardRef<
