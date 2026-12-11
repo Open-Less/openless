@@ -196,6 +196,8 @@ impl TouchCollector {
     pub fn clear(&mut self) {
         self.observations.fill(None);
     }
+    // Keep the editor stamp and raw pointer-event evidence explicit at this boundary.
+    #[allow(clippy::too_many_arguments)]
     pub fn tap_final(
         &mut self,
         stamp: Stamp,
@@ -514,6 +516,8 @@ impl Workspace {
         }
     }
     /// Bounded recomputation; no query to Rime, no user learning, no spelling replacement.
+    // Search admission combines privacy, generation, resource, and time-budget inputs.
+    #[allow(clippy::too_many_arguments)]
     pub fn search(
         &mut self,
         raw: &str,

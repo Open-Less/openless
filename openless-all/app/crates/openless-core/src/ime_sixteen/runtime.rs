@@ -508,7 +508,7 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
 /// Accepted external capture PCM is 16kHz mono signed 16-bit. Use original capture samples,
 /// never provider SDK frames or guessed transcript durations. Late/cancelled owners ignore it.
 pub fn accepted_pcm(session: SessionId, byte_count: usize) {
-    if byte_count == 0 || byte_count % 2 != 0 {
+    if byte_count == 0 || !byte_count.is_multiple_of(2) {
         return;
     }
     if let Ok(mut map) = owners().lock() {

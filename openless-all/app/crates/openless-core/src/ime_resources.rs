@@ -9,7 +9,6 @@ use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    fs::File,
     sync::{Arc, OnceLock, Weak},
 };
 
@@ -48,7 +47,7 @@ impl ResourceOwner {
     /// New/untrusted packages require full hash/format validation BEFORE this method.
     /// Mapping is read-only/private, offset zero (OS page size independent), with no populate/lock.
     pub unsafe fn map_installed(
-        file: &File,
+        file: &std::fs::File,
         key: ResourceKey,
         expected_len: u64,
         validate_header: impl FnOnce(&[u8]) -> Result<(), String>,
@@ -227,20 +226,22 @@ impl ResourceRegistry {
             (f, s.epoch, leader)
         };
         let mut state = flight.state.lock();
-        while !leader {
-            match &*state {
-                FlightState::Loading => flight.ready.wait(&mut state),
-                FlightState::Failed(e) => return Err(e.clone()),
-                FlightState::Ready { weak, .. } => {
-                    if let Some(owner) = weak.upgrade() {
-                        drop(state);
-                        let s = self.state.lock();
-                        if optional.is_some_and(|t| t.epoch != s.epoch || !s.optional_allowed) {
-                            return Err("stale optional load".into());
+        if !leader {
+            loop {
+                match &*state {
+                    FlightState::Loading => flight.ready.wait(&mut state),
+                    FlightState::Failed(e) => return Err(e.clone()),
+                    FlightState::Ready { weak, .. } => {
+                        if let Some(owner) = weak.upgrade() {
+                            drop(state);
+                            let s = self.state.lock();
+                            if optional.is_some_and(|t| t.epoch != s.epoch || !s.optional_allowed) {
+                                return Err("stale optional load".into());
+                            }
+                            return Ok(owner);
                         }
-                        return Ok(owner);
+                        return Err("resource expired; request again".into());
                     }
-                    return Err("resource expired; request again".into());
                 }
             }
         }

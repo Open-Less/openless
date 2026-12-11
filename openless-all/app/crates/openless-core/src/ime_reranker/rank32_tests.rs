@@ -262,10 +262,10 @@ fn node16_layout_and_full_schema_contract() {
     assert_eq!(BASE & PERSONAL, 0);
     assert_eq!((BASE | PERSONAL) & POLICY, 0);
     let mut r = Row::default();
-    for i in 0..32 {
+    for (i, range) in RANGES.iter().enumerate() {
         assert!(r.get(i).is_none());
         r.set(i, f32::MAX);
-        assert_eq!(r.get(i), Some(RANGES[i].1));
+        assert_eq!(r.get(i), Some(range.1));
         r.set(i, 0.);
         assert_eq!(r.get(i), Some(0.));
         r.set(i, f32::NAN);

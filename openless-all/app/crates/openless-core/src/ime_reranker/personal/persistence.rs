@@ -2,8 +2,8 @@
 //! snapshot compacts every four mutations. No I/O occurs before the learning privacy gate.
 //! The host must supply an app-private, non-backed-up directory and serialize owners.
 use super::*;
+use crate::fs_ops::{self as fs, File, OpenOptions};
 use std::{
-    fs::{self, File, OpenOptions},
     io::{self, Write},
     path::PathBuf,
 };
@@ -127,7 +127,7 @@ impl Journal {
         f.write_all(data)?;
         f.sync_all()?;
         fs::rename(tmp, self.dir.join(name))?;
-        File::open(&self.dir)?.sync_all()
+        fs::sync_directory(&self.dir)
     }
     fn acquire(&mut self) -> io::Result<()> {
         fs::create_dir_all(&self.dir)?;
@@ -662,7 +662,7 @@ mod tests {
                 .unwrap();
             assert_eq!(restored.len(policy()).unwrap(), 1);
             assert!(restored.events.values().all(|event| event.key.word == "好"));
-            std::fs::remove_dir_all(dir).unwrap();
+            fs::remove_dir_all(dir).unwrap();
         }
     }
     #[test]

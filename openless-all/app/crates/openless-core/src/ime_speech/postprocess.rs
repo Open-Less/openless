@@ -127,17 +127,17 @@ mod tests {
             "https://a.cn/x?a=1",
             "A@example.com",
         ] {
-            let out = process(raw, options(), true, &[0..raw.len()]).unwrap();
+            let out = process(raw, options(), true, std::slice::from_ref(&(0..raw.len()))).unwrap();
             assert!(out.text.starts_with(raw));
         }
         let raw = "嗯 张三,李四";
         assert_eq!(
-            process(raw, options(), false, &[0..raw.len()])
+            process(raw, options(), false, std::slice::from_ref(&(0..raw.len())))
                 .unwrap()
                 .text,
             raw
         );
-        assert!(process("你好", options(), true, &[1..3]).is_err());
+        assert!(process("你好", options(), true, std::slice::from_ref(&(1..3))).is_err());
         assert!(process("你好", options(), true, &[3..6, 0..3]).is_err());
     }
     #[test]

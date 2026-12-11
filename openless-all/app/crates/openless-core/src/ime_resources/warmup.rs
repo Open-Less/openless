@@ -203,7 +203,7 @@ mod tests {
 
         // Exercise real serial dictionary -> validated model prefetch, not a mock job.
         let dir = std::env::temp_dir().join(format!("ime-warmup-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        crate::fs_ops::create_dir_all(&dir).unwrap();
         let dict = dir.join("aux.tsv");
         let model = dir.join("rank.olrt");
         crate::fs_ops::write(&dict, "nihao\t你好\t1\n").unwrap();
@@ -249,6 +249,6 @@ mod tests {
         assert!(s.error.is_none());
         assert_eq!(s.reserved_bytes, 0);
         drop(s);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 }

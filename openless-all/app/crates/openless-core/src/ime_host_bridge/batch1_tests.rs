@@ -261,27 +261,27 @@ fn personal_storage_survives_actor_recreation_editor_switch_and_duplicate_ack() 
     third.bridge.prepare_personal().unwrap();
     assert_eq!(count(&mut third), 0);
     drop(third);
-    std::fs::remove_dir_all(dir).unwrap();
+    crate::fs_ops::remove_dir_all(dir).unwrap();
 }
 #[test]
 fn personal_recovery_never_blocks_startup_or_explicit_commit() {
     for platform in [Platform::Android, Platform::Harmony] {
         for failure in ["invalid-epoch", "oversize-wal", "unwritable-path", "lease"] {
             let dir = std::env::temp_dir().join(format!("ime-optional-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&dir).unwrap();
+            crate::fs_ops::create_dir_all(&dir).unwrap();
             let mut lease = None;
             match failure {
-                "invalid-epoch" => std::fs::write(dir.join("epoch"), b"bad").unwrap(),
-                "oversize-wal" => std::fs::File::create(dir.join("wal"))
+                "invalid-epoch" => crate::fs_ops::write(dir.join("epoch"), b"bad").unwrap(),
+                "oversize-wal" => crate::fs_ops::create_file(dir.join("wal"))
                     .unwrap()
                     .set_len(40 * 1024 * 1024)
                     .unwrap(),
                 "unwritable-path" => {
-                    std::fs::remove_dir(&dir).unwrap();
-                    std::fs::write(&dir, b"not a directory").unwrap();
+                    crate::fs_ops::remove_dir(&dir).unwrap();
+                    crate::fs_ops::write(&dir, b"not a directory").unwrap();
                 }
                 _ => {
-                    let f = std::fs::File::create(dir.join("owner.lock")).unwrap();
+                    let f = crate::fs_ops::create_file(dir.join("owner.lock")).unwrap();
                     f.try_lock().unwrap();
                     lease = Some(f);
                 }
@@ -302,9 +302,9 @@ fn personal_recovery_never_blocks_startup_or_explicit_commit() {
             drop(d);
             drop(lease);
             if dir.is_dir() {
-                std::fs::remove_dir_all(dir).unwrap();
+                crate::fs_ops::remove_dir_all(dir).unwrap();
             } else {
-                std::fs::remove_file(dir).unwrap();
+                crate::fs_ops::remove_file(dir).unwrap();
             }
         }
     }
@@ -322,7 +322,7 @@ fn cold_learning_disabled_actor_can_erase_without_reading_records() {
         assert_eq!(count(&mut first), 1);
         drop(first);
         // An oversized/unreadable-as-ledger WAL proves explicit erase does not read records.
-        std::fs::OpenOptions::new()
+        crate::fs_ops::OpenOptions::new()
             .write(true)
             .open(dir.join("wal"))
             .unwrap()
@@ -351,7 +351,7 @@ fn cold_learning_disabled_actor_can_erase_without_reading_records() {
         restored.bridge.prepare_personal().unwrap();
         assert_eq!(count(&mut restored), 0);
         drop(restored);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 }
 #[test]

@@ -411,6 +411,8 @@ impl Model {
             let mut seen = [false; 63];
             let mut actual = 0;
             let mut leaf_bound = 0f32;
+            // Recursive graph validation carries independent bounds and traversal state.
+            #[allow(clippy::too_many_arguments)]
             fn visit(
                 m: &Model,
                 start: usize,
@@ -601,7 +603,7 @@ impl Models {
     /// deterministic fallback); bounded reads also defend against file-size races.
     pub fn load_file(&mut self, path: &std::path::Path) -> Result<bool, LoadError> {
         use std::io::Read;
-        let file = match std::fs::File::open(path) {
+        let file = match crate::fs_ops::open_file(path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(_) => return Err(LoadError::Header),

@@ -19,7 +19,7 @@ fn source_hash(dir: &std::path::Path, hash: &mut u64) {
             for b in path
                 .to_string_lossy()
                 .bytes()
-                .chain(std::fs::read(&path).expect("core source").into_iter())
+                .chain(std::fs::read(&path).expect("core source"))
             {
                 *hash = (*hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
             }
