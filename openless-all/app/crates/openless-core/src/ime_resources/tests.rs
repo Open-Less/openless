@@ -1,4 +1,48 @@
 use super::*;
+#[test]
+fn portable_asset_owner_singleflight_pressure_and_old_generation_lifetime() {
+    let registry = ResourceRegistry::default();
+    let k = key("dictionary");
+    let a = registry
+        .load(k.clone(), None, || {
+            Ok(ResourceOwner {
+                mapping: ResourceStorage::Owned(Box::from(&b"real dictionary bytes"[..])),
+                key: k.clone(),
+            })
+        })
+        .unwrap();
+    let b = registry
+        .load(k.clone(), None, || panic!("must share actual owner"))
+        .unwrap();
+    assert!(Arc::ptr_eq(&a, &b));
+    assert_eq!(
+        registry.trim(MemorySignal::Critical).deferred_bytes,
+        a.len()
+    );
+    let c = registry
+        .load(k, None, || panic!("referenced owner must not be reloaded"))
+        .unwrap();
+    assert!(Arc::ptr_eq(&a, &c));
+    let mut next = key("dictionary");
+    next.content_hash = "new revision".into();
+    let n = registry
+        .load(next.clone(), None, || {
+            Ok(ResourceOwner {
+                mapping: ResourceStorage::Owned(Box::from(&b"new bytes"[..])),
+                key: next,
+            })
+        })
+        .unwrap();
+    assert_eq!(a.bytes(0, 4), Some(&b"real"[..]));
+    drop(a);
+    drop(b);
+    drop(c);
+    drop(n);
+    let report = registry.trim(MemorySignal::Background);
+    assert_eq!(report.deferred_bytes, 0);
+    assert!(report.cache_freed_bytes > 0);
+    assert_eq!(report.unmapped_bytes, 0); // heap release is never advertised as unmap/PSS
+}
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Barrier,

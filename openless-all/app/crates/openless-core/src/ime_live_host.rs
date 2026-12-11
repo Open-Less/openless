@@ -554,7 +554,14 @@ pub fn native_live_call(operation: &str, handle: &str, payload: &str) -> String 
     if operation == "memory_signal" {
         return crate::ime_resources::memory_signal_json(payload);
     }
+    if operation == "speech_capabilities" {
+        return serde_json::json!({"ok":true,"coordinator":true,"writer":"draft_only",
+            "legacy_writer":false,"independent_deadlines":true})
+        .to_string();
+    }
     if operation.starts_with("speech_") {
+        // The recording mailbox owns SpeechCoordinator and its independent deadline worker.
+        // Production admission is DraftOnly; the old lease writer cannot be enabled by JSON.
         return crate::ime_sixteen::runtime::call(operation, handle, payload);
     }
     native_actors().call(operation, handle, payload)

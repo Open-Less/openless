@@ -10,7 +10,16 @@ use std::{
     time::Instant,
 };
 
+use crate::ime_speech as tx;
+
 struct Owner {
+    coordinator: tx::SpeechCoordinator,
+    stamp: tx::Stamp,
+    draft_only: bool,
+    coordinator_settled: bool,
+    timed_out: bool,
+    cleanup: Vec<String>,
+    sample_end: u64,
     speech: SpeechSession,
     presenter: Presenter,
     backend_session: Option<SessionId>,
@@ -37,7 +46,33 @@ impl Owner {
     fn now(&self) -> u64 {
         self.started.elapsed().as_millis().min(u64::MAX as u128) as u64
     }
+    fn event(&mut self, event: tx::Event) {
+        let actions = self.coordinator.reduce(self.stamp, self.now(), event);
+        self.actions(actions);
+    }
+    fn actions(&mut self, actions: Vec<tx::Action>) {
+        for action in actions {
+            if let tx::Action::TimedOut(stage) = action {
+                self.timed_out = true;
+                self.coordinator_settled = true;
+                if stage == tx::Stage::Microphone {
+                    self.revoked = true;
+                }
+            }
+            if self.cleanup.len() < 32 {
+                self.cleanup.push(format!("{action:?}"));
+            }
+        }
+    }
+    fn advance(&mut self) {
+        let actions = self.coordinator.advance(self.now());
+        self.actions(actions);
+    }
     fn update(&mut self, text: &str) -> Result<(), String> {
+        self.advance();
+        if self.draft_only && (self.revoked || self.coordinator_settled) {
+            return Err("terminal".into());
+        }
         self.partial_revision += 1;
         if let Some(draft) = self
             .speech
@@ -46,6 +81,10 @@ impl Owner {
         {
             self.presenter.accept(&draft);
         }
+        self.event(tx::Event::UnalignedHypothesis {
+            text: self.speech.draft().text.clone(),
+            final_result: false,
+        });
         Ok(())
     }
     fn claim(&mut self) -> Result<String, String> {
@@ -59,8 +98,33 @@ impl Owner {
         if self.speech.draft().settled {
             return Err("expired_or_empty".into());
         }
+        if self.draft_only {
+            self.advance();
+            if self.coordinator_settled || self.revoked {
+                return Err("expired_or_empty".into());
+            }
+            self.event(tx::Event::BeginPolish);
+        }
         self.claimed = true;
         self.final_source.take().ok_or_else(|| "empty".into())
+    }
+    fn complete_coordinator_polish(&mut self, text: Option<&str>) {
+        if !self.draft_only {
+            return;
+        }
+        self.advance();
+        if self.coordinator_settled || self.revoked {
+            return;
+        }
+        if let Some(text) = text {
+            self.event(tx::Event::PolishCompleted {
+                base_revision: self.coordinator.revision(),
+                text: text.into(),
+            });
+        } else {
+            self.event(tx::Event::PolishEof);
+        }
+        self.coordinator_settled = true;
     }
     fn nbest_text(&self) -> String {
         self.nbest
@@ -73,7 +137,17 @@ impl Owner {
             && !(self.lease.is_some() && self.nbest.as_ref().is_some_and(|n| n.active))
     }
     fn snapshot(&mut self) -> Value {
+        self.advance();
         self.frame_sequence += 1;
+        if self.draft_only {
+            return json!({"ok":true,"revision":self.coordinator.revision().to_string(),
+                "text":self.coordinator.text(),"target":self.coordinator.text(),"words":[],
+                "settled":self.coordinator_settled,"final_received":self.final_received,
+                "revoked":self.revoked,"suggestion":null,"generation":self.generation.to_string(),
+                "frame":self.frame_sequence.to_string(),"writer":"draft_only","timed_out":self.timed_out,
+                "coverage_known":false,"gaps":self.coordinator.gaps(),
+                "cleanup":std::mem::take(&mut self.cleanup)});
+        }
         if let Some(draft) = self.speech.timeout(self.now()) {
             self.presenter.accept(&draft);
         }
@@ -104,6 +178,37 @@ fn owners() -> &'static Mutex<BTreeMap<String, Owner>> {
     static OWNERS: OnceLock<Mutex<BTreeMap<String, Owner>>> = OnceLock::new();
     OWNERS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
+/// Independent monotonic timer: no provider/network/poll event is needed to leave waiting.
+/// This worker only reduces state, never performs editor writes or provider I/O under locks.
+fn start_deadline_worker() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        std::thread::Builder::new()
+            .name("ime-speech-deadlines".into())
+            .spawn(|| {
+                let lock = Mutex::new(());
+                let wake = std::sync::Condvar::new();
+                loop {
+                    let delay = {
+                        let mut map = owners().lock().unwrap_or_else(|e| e.into_inner());
+                        let mut delay = 100u64;
+                        for o in map.values_mut().filter(|o| o.draft_only) {
+                            o.advance();
+                            for d in o.coordinator.deadlines() {
+                                delay = delay.min(d.at_ms.saturating_sub(o.now()).max(1));
+                            }
+                        }
+                        delay
+                    };
+                    let _ = wake.wait_timeout(
+                        lock.lock().unwrap(),
+                        std::time::Duration::from_millis(delay),
+                    );
+                }
+            })
+            .expect("speech deadline worker");
+    });
+}
 fn fail(message: &str) -> Value {
     json!({"ok":false,"error":message})
 }
@@ -112,11 +217,17 @@ fn fail(message: &str) -> Value {
 struct Create {
     enabled: bool,
     generation: u64,
+    #[serde(default = "default_draft_only")]
+    draft_only: bool,
     #[serde(default)]
     replacements: Vec<(String, String)>,
 }
+fn default_draft_only() -> bool {
+    true
+}
 /// Called only by native JNI/C ABI recording owners. Renderer text is never write authority.
 pub fn call(operation: &str, handle: &str, payload: &str) -> String {
+    start_deadline_worker();
     if payload.len() > 32768 {
         return fail("limit").to_string();
     }
@@ -126,10 +237,14 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
         map.retain(|_, o| o.started.elapsed().as_secs() < 600);
         if operation == "speech_create" {
             let c: Create = serde_json::from_str(payload).map_err(|_| "config")?;
-            if !c.enabled || c.generation == 0 || map.len() >= 16 {
+            // Legacy writer is retained for unit contract tests only. No production JSON flag
+            // can enable it. New writer needs a separately reviewed HostEditor adapter.
+            if (!c.draft_only && !cfg!(test)) || !c.enabled || c.generation == 0 || map.len() >= 16
+            {
                 return Err("disabled_or_busy".into());
             }
-            let id = uuid::Uuid::new_v4().to_string();
+            let nonce = uuid::Uuid::new_v4();
+            let id = nonce.to_string();
             let speech = SpeechSession::new(
                 c.generation,
                 Config {
@@ -138,9 +253,27 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
                 },
             )
             .map_err(|_| "config")?;
+            let stamp = tx::Stamp {
+                // Exact JSON-number round trips on both mobile JS bridges; combined nonce
+                // domains remain independent of a reused editor generation.
+                session: ((nonce.as_u128() as u64) & ((1u64 << 53) - 1)).max(1),
+                capture_epoch: (((nonce.as_u128() >> 64) as u64) & ((1u64 << 53) - 1)).max(1),
+                editor_epoch: c.generation,
+                draft_token: ((nonce.as_u128() as u64) & ((1u64 << 53) - 1)).max(1),
+                online_generation: 1,
+                offline_generation: 1,
+            };
             map.insert(
                 id.clone(),
                 Owner {
+                    coordinator: tx::SpeechCoordinator::new(stamp, None, 0)
+                        .with_sources(true, false),
+                    stamp,
+                    draft_only: c.draft_only,
+                    coordinator_settled: false,
+                    timed_out: false,
+                    cleanup: Vec::new(),
+                    sample_end: 0,
                     speech,
                     presenter: Presenter::default(),
                     backend_session: None,
@@ -164,7 +297,8 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
                     provider_words: None,
                 },
             );
-            return Ok(json!({"ok":true,"handle":id}));
+            return Ok(json!({"ok":true,"handle":id,"stamp":stamp,
+                "writer":if c.draft_only {"draft_only"} else {"legacy_test_only"}}));
         }
         if operation == "speech_destroy" {
             map.remove(handle);
@@ -172,13 +306,31 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
         }
         let o = map.get_mut(handle).ok_or("destroyed")?;
         let args: Value = serde_json::from_str(payload).map_err(|_| "payload")?;
+        if o.draft_only && operation.starts_with("speech_lease_") {
+            return Err("draft_only".into());
+        }
         match operation {
+            "speech_stop" => {
+                o.event(tx::Event::Stop);
+            }
+            "speech_event" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Frame {
+                    stamp: tx::Stamp,
+                    event: tx::Event,
+                }
+                let frame: Frame = serde_json::from_str(payload).map_err(|_| "speech_event")?;
+                let actions = o.coordinator.reduce(frame.stamp, o.now(), frame.event);
+                o.actions(actions);
+            }
             "speech_bind" => {
                 if o.backend_session.is_some() {
                     return Err("already_bound".into());
                 }
                 o.backend_session =
                     Some(serde_json::from_value(args["session"].clone()).map_err(|_| "session")?);
+                o.event(tx::Event::CaptureStarted);
             }
             // Also used for non-streaming providers' final ASR fallback. Trusted native-only
             // callers must pass the raw stop result, never a second pipeline polish result.
@@ -187,6 +339,14 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
                     // A failed/empty final ASR must not erase a useful on-screen partial.
                     if let Some(text) = args["text"].as_str().filter(|t| !t.is_empty()) {
                         let _ = o.update(text); // Invalid/over-budget final retains valid local draft.
+                    }
+                    if o.draft_only {
+                        let text = o.coordinator.text().to_owned();
+                        o.event(tx::Event::UnalignedHypothesis {
+                            text,
+                            final_result: true,
+                        });
+                        o.event(tx::Event::Stop);
                     }
                     o.final_received = true;
                     // Flush recording-end animation, but leave the generation open for the
@@ -223,6 +383,7 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
                 if !o.claimed {
                     return Err("unclaimed".into());
                 }
+                o.complete_coordinator_polish(args["text"].as_str());
                 match o.speech.polish(o.now(), args["text"].as_str()) {
                     PolishResult::Replace(draft) => {
                         o.presenter.accept(&draft);
@@ -284,6 +445,8 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
                 }
             }
             "speech_revoke" => {
+                o.event(tx::Event::Cancel);
+                o.coordinator_settled = true;
                 o.revoked = true;
                 o.speech.revoke();
                 if let Some(lease) = &mut o.lease {
@@ -339,6 +502,28 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
     .unwrap_or_else(|e| fail(&e));
     value.to_string()
 }
+/// Accepted external capture PCM is 16kHz mono signed 16-bit. Use original capture samples,
+/// never provider SDK frames or guessed transcript durations. Late/cancelled owners ignore it.
+pub fn accepted_pcm(session: SessionId, byte_count: usize) {
+    if byte_count == 0 || byte_count % 2 != 0 {
+        return;
+    }
+    if let Ok(mut map) = owners().lock() {
+        for o in map
+            .values_mut()
+            .filter(|o| o.backend_session == Some(session) && !o.revoked)
+        {
+            let start = o.sample_end;
+            if let Some(end) = start.checked_add((byte_count / 2) as u64) {
+                o.event(tx::Event::Pcm {
+                    samples: start..end,
+                });
+                o.sample_end = end;
+            }
+        }
+    }
+}
+
 /// Provider metadata side channel, scoped solely to an already-bound experimental mobile
 /// owner. No new retention, UI behavior or output changes for the legacy dictation path.
 pub fn publish_provider_words(session: SessionId, raw: &str, words: Vec<super::nbest::Word>) {
@@ -439,6 +624,7 @@ pub fn claim_polish(handle: &str) -> Result<String, String> {
 pub fn finish_polish(handle: &str, text: Option<&str>) -> Result<Value, String> {
     let mut map = owners().lock().map_err(|_| "lock")?;
     let o = map.get_mut(handle).ok_or("destroyed")?;
+    o.complete_coordinator_polish(text);
     match o.speech.polish(o.now(), text) {
         PolishResult::Replace(draft) => {
             o.presenter.accept(&draft);
@@ -458,7 +644,85 @@ pub fn finish_polish(handle: &str, text: Option<&str>) -> Result<Value, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn call_json(op: &str, h: &str, p: Value) -> Value {
+    #[test]
+    fn independent_worker_expires_all_four_stages_without_poll_or_network_events() {
+        let mut handles = Vec::new();
+        for (i, stage) in [
+            tx::Stage::Microphone,
+            tx::Stage::AsrDrain,
+            tx::Stage::PolishFirst,
+            tx::Stage::PolishTotal,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let created: Value = serde_json::from_str(&call(
+                "speech_create",
+                "",
+                &json!({"enabled":true,"generation":800+i as u64}).to_string(),
+            ))
+            .unwrap();
+            let h = created["handle"].as_str().unwrap().to_owned();
+            {
+                let mut map = owners().lock().unwrap();
+                let o = map.get_mut(&h).unwrap();
+                let stamp = o.stamp;
+                if stage != tx::Stage::Microphone {
+                    o.coordinator.reduce(stamp, 0, tx::Event::CaptureStarted);
+                    o.coordinator
+                        .reduce(stamp, 0, tx::Event::Pcm { samples: 0..10 });
+                    if stage != tx::Stage::AsrDrain {
+                        o.coordinator.reduce(
+                            stamp,
+                            0,
+                            tx::Event::UnalignedHypothesis {
+                                text: "draft".into(),
+                                final_result: true,
+                            },
+                        );
+                    }
+                    o.coordinator.reduce(stamp, 0, tx::Event::Stop);
+                    if stage != tx::Stage::AsrDrain {
+                        o.coordinator.reduce(stamp, 0, tx::Event::BeginPolish);
+                        if stage == tx::Stage::PolishTotal {
+                            o.coordinator.reduce(
+                                stamp,
+                                0,
+                                tx::Event::PolishDelta {
+                                    base_revision: o.coordinator.revision(),
+                                    text: "preview".into(),
+                                },
+                            );
+                        }
+                    }
+                }
+                let at = o
+                    .coordinator
+                    .deadlines()
+                    .iter()
+                    .find(|d| d.stage == stage)
+                    .unwrap()
+                    .at_ms;
+                o.started = Instant::now() - std::time::Duration::from_millis(at + 1);
+            }
+            handles.push(h);
+        }
+        // Await the timer worker, not a provider or mailbox operation. Inspect reducer state
+        // directly afterwards: calling speech_poll here would hide a missing timer worker.
+        std::thread::park_timeout(std::time::Duration::from_millis(300));
+        let mut map = owners().lock().unwrap();
+        for h in handles {
+            let o = map.remove(&h).unwrap();
+            assert!(o.timed_out);
+            assert!(o.coordinator_settled);
+            assert!(o.cleanup.iter().any(|a| a.starts_with("TimedOut")));
+        }
+    }
+    fn call_json(op: &str, h: &str, mut p: Value) -> Value {
+        // Explicit test-only coverage for the retired preedit implementation.
+        if op == "speech_create" {
+            p["draft_only"] = json!(false);
+        }
         serde_json::from_str(&call(op, h, &p.to_string())).unwrap()
     }
     #[test]

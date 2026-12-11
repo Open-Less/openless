@@ -163,6 +163,74 @@ pub struct Observation {
     pub point: [f32; 2],
     pub quality: f32,
 }
+/// Bounded, shadow-only TapFinal ledger. Raw input is observed, never changed. Evidence can
+/// cross only a single append at the tail; deletions, cursor edits, scope/layout changes and
+/// ambiguous gestures revoke the whole ledger rather than guessing offset correspondence.
+#[derive(Default)]
+pub struct TouchCollector {
+    stamp: Option<Stamp>,
+    raw: String,
+    observations: Vec<Option<Observation>>,
+    last_sequence: u64,
+}
+impl TouchCollector {
+    pub fn synchronize(&mut self, stamp: Stamp, raw: &str) {
+        let append = self.stamp.is_some_and(|s| {
+            s.editor_epoch == stamp.editor_epoch
+                && s.composition_id == stamp.composition_id
+                && s.layout_gen == stamp.layout_gen
+                && s.schema_gen == stamp.schema_gen
+                && s.model_gen == stamp.model_gen
+        }) && raw.len() == self.raw.len() + 1
+            && raw.starts_with(&self.raw)
+            && raw.bytes().all(|b| b.is_ascii_lowercase());
+        if self.stamp != Some(stamp) || self.raw != raw {
+            if !append {
+                self.observations.clear();
+            }
+            self.observations.resize(raw.len().min(MAX_RAW), None);
+        }
+        self.raw = raw.chars().take(MAX_RAW + 1).collect();
+        self.stamp = Some(stamp);
+    }
+    pub fn clear(&mut self) {
+        self.observations.fill(None);
+    }
+    pub fn tap_final(
+        &mut self,
+        stamp: Stamp,
+        sequence: u64,
+        raw_offset: usize,
+        letter: u8,
+        observation: Observation,
+        pointers: u8,
+        cancelled: bool,
+    ) -> bool {
+        let valid = self.stamp == Some(stamp)
+            && sequence > self.last_sequence
+            && !cancelled
+            && pointers == 1
+            && raw_offset + 1 == self.raw.len()
+            && self.raw.as_bytes().get(raw_offset) == Some(&letter)
+            && raw_offset < self.observations.len()
+            && self.observations[raw_offset].is_none()
+            && observation.layout_gen == stamp.layout_gen
+            && observation.quality.is_finite()
+            && (0. ..=1.).contains(&observation.quality)
+            && observation.point.iter().all(|x| x.is_finite());
+        self.last_sequence = self.last_sequence.max(sequence);
+        if !valid {
+            self.clear();
+            return false;
+        }
+        self.observations[raw_offset] = Some(observation);
+        true
+    }
+    pub fn observations(&self) -> &[Option<Observation>] {
+        &self.observations
+    }
+}
+
 #[derive(Clone)]
 struct TrieNode {
     children: [u16; 26],

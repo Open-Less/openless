@@ -268,15 +268,23 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         speechWriteRevision=0;speechWritten="";speechFinished=false;speechNativeAllowed=true
         val p=AndroidSpeechPreedit(connection,epoch.coerceAtLeast(1),imeRequestId,
             {sessionEpoch==epoch && currentInputConnection===connection && isInputViewShown},
-            {!isSensitiveField(currentInputEditorInfo)},enabled=true)
+            {!isSensitiveField(currentInputEditorInfo)},enabled=false)
         speechPreedit=p
-        speechNativeAllowed=p.acquire()
+        // Round 2 admission: keyboard preview only. Never acquire the retired preedit writer.
+        speechNativeAllowed=false
         lateinit var owner:ImeSpeechDraft
         owner=ImeSpeechDraft(epoch.coerceAtLeast(1),OpenLessNative::nativeImeActorLiveCall,OpenLessNative::nativeInvoke,
             {frame->handler.post {
                 if(speechDraft!==owner || sessionEpoch!=epoch)return@post
                 if(isSensitiveField(currentInputEditorInfo)){cancelImeSession();closeSpeechDraft();return@post}
                 speechFrame=frame
+                if(frame.revoked || frame.timedOut) {
+                    cancelImeSession()
+                    // Retain only a copyable draft after cleanup; never resurrect write authority.
+                    speechFrame=frame
+                    paintSpeechPreview()
+                    return@post
+                }
                 if(speechNativeAllowed && !frame.revoked && !speechFinished && frame.text.isNotEmpty() &&
                     (frame.text!=speechWritten || frame.settled)) {
                     if(p.apply(++speechWriteRevision,frame.text,frame.settled)) {
@@ -290,7 +298,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 else updateStatus("语音草稿保留，润色不可用")
             } }}, {handler.post {if(speechDraft===owner && sessionEpoch==epoch){
                 if(isSensitiveField(currentInputEditorInfo)||currentInputConnection!==connection){cancelImeSession();return@post}
-                speechNativeAllowed=speechNativeAllowed && p.bindCore(owner::lease)
+                // No legacy lease binding while SpeechCoordinator is DraftOnly.
+                speechNativeAllowed=false
                 start()
             }}}, allowed={sessionEpoch==epoch && currentInputConnection===connection && !isSensitiveField(currentInputEditorInfo)})
         speechDraft=owner
@@ -432,6 +441,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun stopImeSession() {
+        speechDraft?.stopCapture()
         if(isSensitiveField(currentInputEditorInfo)){cancelImeSession();return}
         imeStopRequested = true
         imeCaptureEnded = true
@@ -1028,6 +1038,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onDestroy() {
+        signalImeMemory("extension_stopping")
         stopLiveIme(); liveImeSerial++
         draftBar?.cancelInteractions()
         cancelImeSession()
@@ -2407,6 +2418,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        signalImeMemory("visible_idle")
         startLiveImeIfAllowed()
         producerViewActive = true
         updateProducerTarget(info)
@@ -2443,10 +2455,25 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    private fun signalImeMemory(signal: String) {
+        runCatching { OpenLessNative.nativeImeActorLiveCall("memory_signal", "", org.json.JSONObject.quote(signal)) }
+    }
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        signalImeMemory(when {
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> "background"
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> "critical"
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> "background"
+            else -> "moderate"
+        })
+    }
+
     private fun keyboardFootprintKey(): String =
         "${keyboardPanelHeightDp()}:${raiseHeightDp(this)}:$inputMode:$latinInputMode:${personalizedLearningAllowed()}:$isDarkTheme:$englishUi:draft=$draftToken:${draftEdit != null}"
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        signalImeMemory("hidden")
         stopLiveIme(); liveImeSerial++
         draftBar?.cancelInteractions()
         keyboardHeader?.cancelInteractions()

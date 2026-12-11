@@ -3,6 +3,7 @@ import { display } from '@kit.ArkUI';
 import { panelLayout } from './PanelLayout';
 import { imeStorage, inputSession } from './InputSession';
 import { initializeRime } from './RimeClient';
+import nativeHost from 'libopenless_harmony.so';
 
 export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   private engine: inputMethodEngine.InputMethodAbility = inputMethodEngine.getInputMethodAbility();
@@ -25,12 +26,14 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     console.info('[OpenLess IME] inputStart');
   };
   private onStop = (): void => {
+    this.memorySignal('background');
     inputSession.detach();
     this.visible = false;
     this.panel?.hide().catch(() => {});
     console.info('[OpenLess IME] inputStop');
   };
   private onShow = (): void => {
+    this.memorySignal('visible_idle');
     this.visible = true;
     inputSession.resumeActor();
     this.ensurePanel().then(() => {
@@ -44,6 +47,7 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     }).catch(() => { imeStorage.setOrCreate('status', '键盘加载失败'); });
   };
   private onHide = (): void => {
+    this.memorySignal('hidden');
     inputSession.suspendActor();
     inputSession.cancelVoice();
     this.visible = false;
@@ -98,7 +102,15 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     }
   }
 
+  private memorySignal(signal: string): void {
+    nativeHost.imeActorLiveCall('memory_signal', '', JSON.stringify(signal)).catch(() => {});
+  }
+  onMemoryLevel(level: number): void {
+    this.memorySignal(level >= 2 ? 'critical' : 'moderate');
+  }
+
   onDestroy(): void {
+    this.memorySignal('extension_stopping');
     this.active = false;
     this.delegate.off('textChange', this.onText);
     this.delegate.off('selectionChange', this.onSelection);

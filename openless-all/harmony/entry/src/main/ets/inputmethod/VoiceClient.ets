@@ -60,7 +60,10 @@ export class VoiceClient {
     if (preview) run.speech = new ImeSpeechDraft(
       (op: string, handle: string, payload: string): Promise<string> => nativeHost.imeActorLiveCall(op,handle,payload),
       (op: string, payload: string): Promise<string> => {this.admit(run);return nativeHost.invokeAsync(op,payload);},
-      (frame:SpeechFrame):void => {if(run.allowed())preview(frame);});
+      (frame:SpeechFrame):void => {
+        if(run.allowed())preview(frame);
+        if((frame.revoked || frame.timed_out) && this.run===run) this.cancel().catch(()=>{});
+      });
     this.run = run;
     run.startup = this.begin(run, context, level, failed, generation);
     try { await run.startup; } catch (error) {
@@ -205,6 +208,7 @@ export class VoiceClient {
     try {
       await run.startup;
       this.check(run);
+      await run.speech?.stopCapture();
       await this.dispose(run, false);
       this.check(run);
       if (run.failure) throw new Error(run.failure);

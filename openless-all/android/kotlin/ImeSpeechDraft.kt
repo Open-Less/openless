@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class ImeSpeechStaleFrame:RuntimeException()
 data class ImeSpeechWord(val original:String,val alternatives:List<String>)
-data class ImeSpeechFrame(val revision:Long,val text:String,val target:String,val settled:Boolean,val revoked:Boolean,val suggestion:String?,val words:List<ImeSpeechWord> = emptyList())
+data class ImeSpeechFrame(val revision:Long,val text:String,val target:String,val settled:Boolean,val revoked:Boolean,val suggestion:String?,val words:List<ImeSpeechWord> = emptyList(),val timedOut:Boolean = false)
 class ImeSpeechDraft(
     generation:Long,
     private val liveCall:(String,String,String)->String,
@@ -55,8 +55,9 @@ class ImeSpeechDraft(
         val sequence=v.getString("frame").toLong()
         while(true){val old=rendered.get();if(sequence<=old)return;if(rendered.compareAndSet(old,sequence))break}
         if(v.getBoolean("settled"))pollTask?.cancel(false) // Late provider replies paint directly.
-        render(ImeSpeechFrame(v.getString("revision").toLong(),v.getString("text"),v.getString("target"),v.getBoolean("settled"),v.getBoolean("revoked"),v.optString("suggestion").takeUnless{it.isEmpty()||it=="null"},v.optJSONArray("words")?.let{words->(0 until words.length()).map{index->val w=words.getJSONObject(index);val a=w.getJSONArray("alternatives");ImeSpeechWord(w.getString("original"),(0 until a.length()).map{a.getString(it)})}}?:emptyList()))
+        render(ImeSpeechFrame(v.getString("revision").toLong(),v.getString("text"),v.getString("target"),v.getBoolean("settled"),v.getBoolean("revoked"),v.optString("suggestion").takeUnless{it.isEmpty()||it=="null"},v.optJSONArray("words")?.let{words->(0 until words.length()).map{index->val w=words.getJSONObject(index);val a=w.getJSONArray("alternatives");ImeSpeechWord(w.getString("original"),(0 until a.length()).map{a.getString(it)})}}?:emptyList(),v.optBoolean("timed_out",false)))
     }
+    fun stopCapture() { if(!closed.get() && handle.isNotEmpty())runCatching { call("speech_stop") } }
     fun bind(session:String) { if(!closed.get())worker.execute {
         if(closed.get())return@execute
         try {call("speech_bind",JSONObject().put("session",session));bound=true}catch(_:Exception){failed();close()}

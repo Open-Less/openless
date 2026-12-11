@@ -8,7 +8,8 @@ pub struct OfflineCase<'a> {
     pub input: &'a str,
     pub expected: &'a str,
     /// Explicit no-typo corpus annotation, NOT inferred from engine output. Pinyin input may
-    /// differ from expected Chinese; a top-1 deviation from the reference counts as a wrong change.
+    /// differ from expected Chinese. A top-1 deviation is a clean-set ERROR, not evidence of
+    /// a newly introduced automatic rewrite. Use evaluate_paired for that attribution.
     pub clean: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,9 +183,166 @@ pub fn assert_no_regression(
     }
 }
 
+/// One independently annotated corpus case. Never treat repeated timing rounds as independent
+/// quality observations (in particular when computing a future statistical release gate).
+pub struct PairedCase<'a> {
+    pub case: OfflineCase<'a>,
+    pub proper_name: bool,
+}
+pub struct TreatmentOutput {
+    pub candidates: Vec<String>,
+    /// Actual automatic rewrite event, not inferred from a different top-1 ranking.
+    pub automatic_rewrite: bool,
+}
+#[derive(Default, Debug, PartialEq, Eq, Serialize)]
+pub struct PairedStratum {
+    pub cases: usize,
+    pub baseline_errors: usize,
+    pub treatment_errors: usize,
+    pub fixed_baseline_errors: usize,
+    pub introduced_errors: usize,
+    pub automatic_rewrites: usize,
+    pub introduced_automatic_errors: usize,
+    pub changed_existing_errors: usize,
+}
+impl PairedStratum {
+    /// Clean-case denominator, NOT just the (selected) automatic rewrite events.
+    pub fn introduced_automatic_error_ppm(&self) -> u64 {
+        super::ratio_ppm(self.introduced_automatic_errors, self.cases)
+    }
+    fn observe(&mut self, baseline: &str, treatment: &str, gold: &str, automatic: bool) {
+        self.cases += 1;
+        self.baseline_errors += usize::from(baseline != gold);
+        self.treatment_errors += usize::from(treatment != gold);
+        self.fixed_baseline_errors += usize::from(baseline != gold && treatment == gold);
+        let introduced = baseline == gold && treatment != gold;
+        self.introduced_errors += usize::from(introduced);
+        self.automatic_rewrites += usize::from(automatic);
+        self.introduced_automatic_errors += usize::from(automatic && introduced);
+        self.changed_existing_errors +=
+            usize::from(baseline != gold && treatment != gold && baseline != treatment);
+    }
+}
+#[derive(Default, Debug, PartialEq, Eq, Serialize)]
+pub struct PairedReport {
+    pub corpus_sha256: String,
+    pub all: PairedStratum,
+    pub clean: PairedStratum,
+    pub clean_proper_names: PairedStratum,
+}
+/// Pair by case, before aggregating. Callbacks must use isolated/reset engine sessions, identical
+/// resources and the same input. This measures attribution, not on-device latency or PSS.
+/// No confidence-bound release claim is made from a synthetic or non-independent corpus.
+pub fn evaluate_paired(
+    cases: &[PairedCase<'_>],
+    mut baseline: impl FnMut(&str) -> Result<Vec<String>, String>,
+    mut treatment: impl FnMut(&str) -> Result<TreatmentOutput, String>,
+) -> Result<PairedReport, String> {
+    if cases.is_empty()
+        || cases.len() > 1_000_000
+        || cases.iter().any(|c| c.case.expected.is_empty())
+    {
+        return Err("invalid paired corpus".into());
+    }
+    let mut report = PairedReport::default();
+    let mut hash = Sha256::new();
+    for c in cases {
+        let b = baseline(c.case.input)?;
+        let t = treatment(c.case.input)?;
+        let b = b.first().map(String::as_str).unwrap_or("");
+        let top = t.candidates.first().map(String::as_str).unwrap_or("");
+        report
+            .all
+            .observe(b, top, c.case.expected, t.automatic_rewrite);
+        if c.case.clean {
+            report
+                .clean
+                .observe(b, top, c.case.expected, t.automatic_rewrite);
+            if c.proper_name {
+                report
+                    .clean_proper_names
+                    .observe(b, top, c.case.expected, t.automatic_rewrite);
+            }
+        }
+        for text in [c.case.input, c.case.expected] {
+            hash.update((text.len() as u64).to_le_bytes());
+            hash.update(text.as_bytes());
+        }
+        hash.update([u8::from(c.case.clean), u8::from(c.proper_name)]);
+    }
+    report.corpus_sha256 = hex::encode(hash.finalize());
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn paired_attributes_existing_errors_new_auto_errors_and_proper_names_separately() {
+        let cases: Vec<_> = (0..5)
+            .map(|i| PairedCase {
+                case: OfflineCase {
+                    input: ["old", "new", "fixed", "rank", "typo"][i],
+                    expected: "gold",
+                    clean: i != 4,
+                },
+                proper_name: i == 1,
+            })
+            .collect();
+        let report = evaluate_paired(
+            &cases,
+            |input| {
+                Ok(vec![if matches!(input, "old" | "fixed" | "typo") {
+                    "bad"
+                } else {
+                    "gold"
+                }
+                .into()])
+            },
+            |input| {
+                Ok(TreatmentOutput {
+                    candidates: vec![if input == "fixed" { "gold" } else { "other" }.into()],
+                    automatic_rewrite: input != "rank",
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(report.all.baseline_errors, 3);
+        assert_eq!(report.clean.baseline_errors, 2);
+        assert_eq!(report.clean.introduced_errors, 2);
+        assert_eq!(report.clean.introduced_automatic_errors, 1);
+        assert_eq!(report.clean.fixed_baseline_errors, 1);
+        assert_eq!(report.clean.changed_existing_errors, 1);
+        assert_eq!(report.clean.introduced_automatic_error_ppm(), 250_000);
+        assert_eq!(report.clean_proper_names.cases, 1);
+        assert_eq!(report.clean_proper_names.introduced_automatic_errors, 1);
+        assert_eq!(report.corpus_sha256.len(), 64);
+    }
+    #[test]
+    fn paired_errors_propagate_and_empty_output_is_an_error_not_an_auto_event() {
+        let c = [PairedCase {
+            case: OfflineCase {
+                input: "a",
+                expected: "a",
+                clean: true,
+            },
+            proper_name: false,
+        }];
+        assert!(evaluate_paired(&c, |_| Err("engine".into()), |_| unreachable!()).is_err());
+        let r = evaluate_paired(
+            &c,
+            |_| Ok(vec!["a".into()]),
+            |_| {
+                Ok(TreatmentOutput {
+                    candidates: vec![],
+                    automatic_rewrite: false,
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(r.clean.introduced_errors, 1);
+        assert_eq!(r.clean.introduced_automatic_errors, 0);
+    }
     #[test]
     fn unicode_cer_insertion_deletion_substitution_and_empty() {
         assert_eq!(character_distance("你好🙂", "你号🙂"), 1);

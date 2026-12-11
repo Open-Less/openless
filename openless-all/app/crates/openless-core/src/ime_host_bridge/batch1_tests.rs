@@ -399,6 +399,66 @@ fn correction_shadow_keeps_composition_and_host_untouched_and_rejects_old_genera
     );
 }
 #[test]
+fn tap_terminal_runs_shadow_on_both_hosts_and_cancel_clears_without_raw_or_write_effects() {
+    for platform in [Platform::Android, Platform::Harmony] {
+        let mut d = Driver::new(platform);
+        configure_correction(&mut d);
+        d.refresh("ni");
+        let scope = d.bridge.controller.transaction.scope().into();
+        let writes = d.bridge.executor.writes;
+        let r = d.send(Command::CorrectionTapFinal {
+            scope,
+            layout_gen: Id(1),
+            sequence: Id(1),
+            raw_offset: 1,
+            letter: b'i',
+            point: [0., 0.],
+            pointer_count: 1,
+            cancelled: false,
+        });
+        ok(&r);
+        assert!(r
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::CorrectionShadowReady { .. })));
+        assert!(d.bridge.controller.correction_touches.observations()[1].is_some());
+        let r = d.send(Command::CorrectionTapFinal {
+            scope,
+            layout_gen: Id(1),
+            sequence: Id(2),
+            raw_offset: 1,
+            letter: b'i',
+            point: [0., 0.],
+            pointer_count: 2,
+            cancelled: true,
+        });
+        ok(&r);
+        assert!(d
+            .bridge
+            .controller
+            .correction_touches
+            .observations()
+            .iter()
+            .all(Option::is_none));
+        assert_eq!(d.bridge.controller.composition, "ni");
+        assert_eq!(d.bridge.executor.writes, writes);
+        d.refresh("n");
+        rejected(
+            &d.send(Command::CorrectionTapFinal {
+                scope,
+                layout_gen: Id(1),
+                sequence: Id(3),
+                raw_offset: 1,
+                letter: b'i',
+                point: [0., 0.],
+                pointer_count: 1,
+                cancelled: false,
+            }),
+            Error::StaleScope,
+        );
+    }
+}
+#[test]
 fn model_configuration_invalidates_tickets_and_invalid_model_is_atomic() {
     let mut d = Driver::new(Platform::Android);
     enable(&mut d);

@@ -1,6 +1,6 @@
 // Native-only mobile speech coordinator. Renderer receives text, never editor grants.
 export interface SpeechWord { start:number; end:number; original:string; alternatives:string[]; }
-export interface SpeechFrame { words?:SpeechWord[]; ok:boolean; frame?:string; revision:string; text:string; target:string; settled:boolean; revoked:boolean; suggestion?:string; handle?:string; }
+export interface SpeechFrame { timed_out?:boolean; words?:SpeechWord[]; ok:boolean; frame?:string; revision:string; text:string; target:string; settled:boolean; revoked:boolean; suggestion?:string; handle?:string; }
 interface SpeechOuter { ok:boolean; value:SpeechFrame; }
 export class ImeSpeechDraft {
   private handle:string='';
@@ -43,6 +43,7 @@ export class ImeSpeechDraft {
     if(!this.handle)throw Error('speech owner unavailable');
     this.timer=setInterval(()=>{this.poll();},40);
   }
+  async stopCapture():Promise<void> { if(!this.closed&&this.handle)await this.call('speech_stop'); }
   async bind(session:string):Promise<void> {
     await this.call('speech_bind',JSON.stringify({session}));
     if(this.closed)return;

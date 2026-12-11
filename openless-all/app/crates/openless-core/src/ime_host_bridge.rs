@@ -420,6 +420,17 @@ pub enum Command {
         clusters: Vec<CorrectionRectWire>,
     },
     /// Only computes shadow readings. Never replays keys or queries/commits through Rime.
+    /// Ordinary tap terminal event, after raw refresh. CANCEL/multitouch clear all evidence.
+    CorrectionTapFinal {
+        scope: Scope,
+        layout_gen: Id,
+        sequence: Id,
+        raw_offset: u8,
+        letter: u8,
+        point: [f32; 2],
+        pointer_count: u8,
+        cancelled: bool,
+    },
     CorrectionShadow {
         scope: Scope,
         layout_gen: Id,
@@ -947,6 +958,7 @@ struct Controller {
     correction_schema: Option<(u64, crate::ime_correction::Syllables)>,
     correction_geometry: Option<crate::ime_correction::Geometry>,
     correction_work: Option<crate::ime_correction::Workspace>,
+    correction_touches: crate::ime_correction::TouchCollector,
     next_handle: u64,
     last_request: u64,
 }
@@ -1058,6 +1070,7 @@ impl Controller {
             correction_schema: None,
             correction_geometry: None,
             correction_work: None,
+            correction_touches: Default::default(),
             next_handle: 0,
             last_request: 0,
         })
@@ -1091,9 +1104,11 @@ impl Controller {
         if !matches!(&envelope.command, Command::EnterEditor { .. }) {
             self.load_personal(&mut events);
         }
+        self.synchronize_correction_touches();
         if let Err(code) = self.apply(envelope.command, host, &mut events) {
             events.push(Event::Rejected { code });
         }
+        self.synchronize_correction_touches();
         self.load_personal(&mut events);
         if let Some(journal) = self.rank32_journal.as_mut() {
             if journal
@@ -1113,6 +1128,24 @@ impl Controller {
             request: envelope.request,
             events,
         }
+    }
+    fn correction_stamp(&self) -> crate::ime_correction::Stamp {
+        let scope: Scope = self.transaction.scope().into();
+        crate::ime_correction::Stamp {
+            editor_epoch: scope.generation.0,
+            composition_id: scope.session.0,
+            input_rev: scope.revision.0,
+            layout_gen: self
+                .correction_geometry
+                .as_ref()
+                .map_or(0, |g| g.generation),
+            schema_gen: self.correction_schema.as_ref().map_or(0, |(g, _)| *g),
+            model_gen: self.rank32_models.generation,
+        }
+    }
+    fn synchronize_correction_touches(&mut self) {
+        self.correction_touches
+            .synchronize(self.correction_stamp(), &self.composition);
     }
     fn load_personal(&mut self, events: &mut Vec<Event>) {
         if !self.transaction.policy().permits(tx::DataUse::Learning) {
@@ -1318,6 +1351,7 @@ impl Controller {
                 delete_before,
                 text,
             } => {
+                self.correction_touches.clear();
                 let mut chars: Vec<char> = self.composition.chars().collect();
                 let pos = position as usize;
                 let delete = delete_before as usize;
@@ -1370,6 +1404,7 @@ impl Controller {
                 )?;
             }
             Command::Cancel => {
+                self.correction_touches.clear();
                 self.pro.t9_lock = None;
                 self.expire(host);
                 self.composition.clear();
@@ -1804,6 +1839,51 @@ impl Controller {
                 self.correction_work = Some(c::Workspace::default());
                 self.rerank_tickets.clear();
             }
+            Command::CorrectionTapFinal {
+                scope,
+                layout_gen,
+                sequence,
+                raw_offset,
+                letter,
+                point,
+                pointer_count,
+                cancelled,
+            } => {
+                self.advanced(scope)?;
+                let stamp = self.correction_stamp();
+                let accepted = self.correction_touches.tap_final(
+                    stamp,
+                    sequence.0,
+                    raw_offset as usize,
+                    letter,
+                    crate::ime_correction::Observation {
+                        layout_gen: layout_gen.0,
+                        point,
+                        quality: 1.0,
+                    },
+                    pointer_count,
+                    cancelled,
+                );
+                if !accepted {
+                    return Ok(());
+                }
+                if self.correction_geometry.is_none() || self.correction_schema.is_none() {
+                    self.correction_touches.clear();
+                    return Ok(());
+                }
+                // Shadow search only: no resolver, candidate publication, Rime mutation or write.
+                self.apply(
+                    Command::CorrectionShadow {
+                        scope,
+                        layout_gen,
+                        schema_gen: Id(stamp.schema_gen),
+                        model_gen: Id(stamp.model_gen),
+                        observations: Vec::new(),
+                    },
+                    host,
+                    events,
+                )?;
+            }
             Command::CorrectionShadow {
                 scope,
                 layout_gen,
@@ -1837,6 +1917,14 @@ impl Controller {
                     return Err(Error::Limit);
                 }
                 let mut touches = [None; 64];
+                if observations.is_empty() {
+                    for (slot, observation) in touches
+                        .iter_mut()
+                        .zip(self.correction_touches.observations())
+                    {
+                        *slot = *observation;
+                    }
+                }
                 for t in observations {
                     let i = t.raw_offset as usize;
                     if i >= self.composition.len().min(64)

@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub mod nbest;
+#[cfg(test)]
+mod round2_tests;
 pub mod runtime;
 
 const MAX_TEXT: usize = 4096;

@@ -14,6 +14,9 @@ pub(super) struct Lexicon {
     emoji: std::collections::BTreeMap<String, Vec<String>>,
     initials: OnceLock<InitialIndex>,
     words: OnceLock<std::collections::BTreeSet<String>>,
+    // Retain actual installed mappings for the actor lifetime. Registry pressure can evict its
+    // own refs but never invalidates a live actor's dictionary views.
+    owners: Vec<std::sync::Arc<crate::ime_resources::ResourceOwner>>,
 }
 impl Lexicon {
     fn parse(source: &str, en: bool) -> std::io::Result<Vec<Term>> {
@@ -49,33 +52,32 @@ impl Lexicon {
             .collect()
     }
     pub(super) fn load(dir: &Path) -> std::io::Result<Self> {
-        fn read(path: &Path) -> std::io::Result<String> {
-            use std::io::Read;
-            let mut bytes = Vec::new();
-            crate::fs_ops::open_file(path)?
-                .take(8 * 1024 * 1024 + 1)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() > 8 * 1024 * 1024 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "IME asset too large",
-                ));
-            }
-            String::from_utf8(bytes)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        fn read(
+            path: &Path,
+            owners: &mut Vec<std::sync::Arc<crate::ime_resources::ResourceOwner>>,
+        ) -> std::io::Result<String> {
+            let owner = crate::ime_resources::installed_lexicon(path)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            let source = std::str::from_utf8(owner.bytes(0, owner.len()).unwrap())
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?
+                .to_owned();
+            owners.push(owner);
+            Ok(source)
         }
+        let mut owners = Vec::new();
         let mut data = Self {
-            zh: Self::parse(&read(&dir.join("zh.tsv"))?, false)?,
-            en: Self::parse(&read(&dir.join("en.tsv"))?, true)?,
+            zh: Self::parse(&read(&dir.join("zh.tsv"), &mut owners)?, false)?,
+            en: Self::parse(&read(&dir.join("en.tsv"), &mut owners)?, true)?,
             ..Self::default()
         };
         // Reuse the upstream OpenCC tables, not a vendored reduced emoji dictionary.
         // Optional on old installations; malformed/oversized optional assets fail closed.
         for name in ["emoji_word.txt", "emoji_category.txt"] {
-            if let Ok(source) = read(&dir.join(name)) {
+            if let Ok(source) = read(&dir.join(name), &mut owners) {
                 data.add_emoji(&source);
             }
         }
+        data.owners = owners;
         Ok(data)
     }
     fn add_emoji(&mut self, source: &str) {

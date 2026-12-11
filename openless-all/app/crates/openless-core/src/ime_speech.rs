@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 const MAX_TEXT: usize = 512 * 1024;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stamp {
     pub session: u64,
     pub capture_epoch: u64,
@@ -48,19 +48,20 @@ impl SampleMap {
         )
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Source {
     Online,
     Offline,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub enum Stage {
     Microphone,
     AsrDrain,
     PolishFirst,
     PolishTotal,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct Deadline {
     pub stamp: Stamp,
     pub stage: Stage,
@@ -127,6 +128,8 @@ pub struct HostEffect {
 }
 /// A full-source hypothesis, not a suffix. No text-length heuristic or cross-source concatenation.
 /// A provider without trustworthy timestamps must report uncovered audio as a gap.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Hypothesis {
     pub source: Source,
     pub generation: u64,
@@ -138,14 +141,37 @@ pub struct Hypothesis {
     pub text: String,
     pub final_result: bool,
 }
+#[derive(serde::Deserialize)]
+#[serde(
+    tag = "event",
+    content = "data",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum Event {
-    Pcm { samples: Range<u64> },
+    /// Native recording admission, without inventing sample coordinates.
+    CaptureStarted,
+    /// Legacy providers have no trustworthy sample timestamps. Preserve a draft but never
+    /// claim coverage; gaps remain explicit until a timestamped Hypothesis is available.
+    UnalignedHypothesis {
+        text: String,
+        final_result: bool,
+    },
+    Pcm {
+        samples: Range<u64>,
+    },
     Stop,
     Hypothesis(Hypothesis),
     UserEdit(String),
     BeginPolish,
-    PolishDelta { base_revision: u64, text: String },
-    PolishCompleted { base_revision: u64, text: String },
+    PolishDelta {
+        base_revision: u64,
+        text: String,
+    },
+    PolishCompleted {
+        base_revision: u64,
+        text: String,
+    },
     PolishEof,
     EditorChanged,
     Cancel,
@@ -333,6 +359,28 @@ impl SpeechCoordinator {
             return out;
         }
         match event {
+            Event::CaptureStarted if self.capture == Capture::Starting => {
+                self.capture = Capture::Recording;
+                self.disarm(Stage::Microphone);
+            }
+            Event::UnalignedHypothesis { text, final_result }
+                if self.asr != Asr::Ready
+                    && !self.user_edited
+                    && !self.selected_final
+                    && !text.is_empty()
+                    && text.len() <= MAX_TEXT =>
+            {
+                self.text = text;
+                self.revision += 1;
+                self.selected_final = final_result;
+                if final_result {
+                    self.source_final = [true; 2];
+                    if self.capture == Capture::Closed {
+                        self.asr = Asr::Ready;
+                        self.disarm(Stage::AsrDrain);
+                    }
+                }
+            }
             Event::Pcm { samples }
                 if self.capture != Capture::Closed
                     && samples.start == self.sample_end

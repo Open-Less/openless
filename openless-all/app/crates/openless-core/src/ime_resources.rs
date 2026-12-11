@@ -19,8 +19,12 @@ pub struct ResourceKey {
     pub content_hash: String,
     pub format_version: u32,
 }
+enum ResourceStorage {
+    Mapped(Mmap),
+    Owned(Box<[u8]>),
+}
 pub struct ResourceOwner {
-    mapping: Mmap,
+    mapping: ResourceStorage,
     key: ResourceKey,
 }
 impl ResourceOwner {
@@ -42,19 +46,29 @@ impl ResourceOwner {
         let mapping = unsafe { MmapOptions::new().map_copy_read_only(file) }
             .map_err(|_| "resource mapping")?;
         validate_header(&mapping[..mapping.len().min(4096)])?;
-        Ok(Self { mapping, key })
+        Ok(Self {
+            mapping: ResourceStorage::Mapped(mapping),
+            key,
+        })
     }
     pub fn bytes(&self, offset: usize, len: usize) -> Option<&[u8]> {
-        self.mapping.get(offset..offset.checked_add(len)?)
+        let bytes: &[u8] = match &self.mapping {
+            ResourceStorage::Mapped(m) => m,
+            ResourceStorage::Owned(b) => b,
+        };
+        bytes.get(offset..offset.checked_add(len)?)
     }
     pub fn key(&self) -> &ResourceKey {
         &self.key
     }
     pub fn len(&self) -> usize {
-        self.mapping.len()
+        match &self.mapping {
+            ResourceStorage::Mapped(m) => m.len(),
+            ResourceStorage::Owned(b) => b.len(),
+        }
     }
     pub fn is_empty(&self) -> bool {
-        self.mapping.is_empty()
+        self.len() == 0
     }
 }
 
@@ -267,13 +281,18 @@ impl ResourceRegistry {
             }
             if let FlightState::Ready { cache, weak } = &mut *state {
                 // Hidden/Moderate evict optional models first, preserve basic dictionary cache.
-                let optional = weak.upgrade().is_some_and(|o| o.key.kind != "dictionary");
+                let optional = weak.upgrade().is_some_and(|o| {
+                    o.key.kind != "dictionary" || matches!(o.mapping, ResourceStorage::Owned(_))
+                });
                 if !optional && matches!(signal, MemorySignal::Hidden | MemorySignal::Moderate) {
                     continue;
                 }
                 if let Some(owner) = cache.take() {
                     if Arc::strong_count(&owner) == 1 {
-                        report.unmapped_bytes += owner.len();
+                        match owner.mapping {
+                            ResourceStorage::Mapped(_) => report.unmapped_bytes += owner.len(),
+                            ResourceStorage::Owned(_) => report.cache_freed_bytes += owner.len(),
+                        }
                     } else {
                         report.deferred_bytes += owner.len();
                     }
@@ -291,6 +310,42 @@ impl ResourceRegistry {
         report
     }
 }
+/// Portable installed assets use the host filesystem contract (which need not expose an fd).
+/// Retain verified immutable bytes in the same Registry as native mappings, without bypassing
+/// the host sandbox or relying on an installer never mutating an inode. Content identity, not
+/// path/mtime, separates generations. Run on the resource worker, never the editor queue.
+pub fn installed_lexicon(path: &std::path::Path) -> Result<Arc<ResourceOwner>, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = crate::fs_ops::open_file(path).map_err(|_| "asset open")?;
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(8 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "asset read")?;
+    if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
+        return Err("asset size".into());
+    }
+    std::str::from_utf8(&bytes).map_err(|_| "asset utf8")?;
+    let digest = Sha256::digest(&bytes);
+    let key = ResourceKey {
+        kind: "dictionary".into(),
+        locale: path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("asset name")?
+            .into(),
+        content_hash: hex::encode(digest),
+        format_version: 1,
+    };
+    shared_registry().load(key.clone(), None, || {
+        Ok(ResourceOwner {
+            mapping: ResourceStorage::Owned(bytes.into_boxed_slice()),
+            key,
+        })
+    })
+}
+
 pub fn shared_registry() -> &'static ResourceRegistry {
     static REGISTRY: OnceLock<ResourceRegistry> = OnceLock::new();
     REGISTRY.get_or_init(ResourceRegistry::default)

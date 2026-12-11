@@ -1,4 +1,54 @@
 use super::*;
+#[test]
+fn tap_final_append_then_rotation_cancel_multitouch_and_edit_revoke_evidence() {
+    let mut c = TouchCollector::default();
+    let mut s = stamp();
+    let o = Observation {
+        layout_gen: 1,
+        point: [1., 1.],
+        quality: 1.,
+    };
+    c.synchronize(s, "n");
+    assert!(c.tap_final(s, 1, 0, b'n', o, 1, false));
+    s.input_rev += 1;
+    c.synchronize(s, "ni");
+    assert!(c.observations()[0].is_some());
+    assert!(c.tap_final(s, 2, 1, b'i', o, 1, false));
+    assert!(!c.tap_final(s, 2, 1, b'i', o, 1, false)); // duplicate terminal clears
+    assert!(c.observations().iter().all(Option::is_none));
+    assert!(!c.tap_final(s, 3, 1, b'i', o, 2, false));
+    assert!(!c.tap_final(s, 4, 1, b'i', o, 1, true));
+    assert!(c.tap_final(s, 5, 1, b'i', o, 1, false));
+    s.layout_gen += 1;
+    c.synchronize(s, "ni");
+    assert!(c.observations().iter().all(Option::is_none));
+    assert!(!c.tap_final(s, 6, 1, b'i', o, 1, false)); // old rotation
+    s.input_rev += 1;
+    c.synchronize(s, "n"); // backspace
+    assert!(c.observations().iter().all(Option::is_none));
+    s.input_rev += 1;
+    c.synchronize(s, "a"); // middle replacement
+    assert!(c.observations().iter().all(Option::is_none));
+    s.editor_epoch += 1;
+    c.synchronize(s, "a");
+    assert!(c.observations().iter().all(Option::is_none));
+}
+#[test]
+fn bad_offset_nonfinite_and_wrong_letter_never_acquire_evidence() {
+    let s = stamp();
+    let mut c = TouchCollector::default();
+    c.synchronize(s, "ni");
+    let mut o = Observation {
+        layout_gen: 1,
+        point: [0., 0.],
+        quality: 1.,
+    };
+    assert!(!c.tap_final(s, 1, 0, b'n', o, 1, false));
+    assert!(!c.tap_final(s, 2, 1, b'x', o, 1, false));
+    o.point[0] = f32::NAN;
+    assert!(!c.tap_final(s, 3, 1, b'i', o, 1, false));
+    assert_eq!(c.raw, "ni");
+}
 fn stamp() -> Stamp {
     Stamp {
         editor_epoch: 1,
