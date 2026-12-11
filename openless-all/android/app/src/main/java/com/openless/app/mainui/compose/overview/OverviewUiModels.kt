@@ -52,7 +52,13 @@ sealed interface OverviewLoadState<out T> {
 
 sealed interface OverviewHistoryState {
     data object Loading : OverviewHistoryState
-    data class Loaded(val count: Long) : OverviewHistoryState
+    data class Loaded(val count: Long) : OverviewHistoryState {
+        init {
+            require(count in 0..MAX_HISTORY_COUNT) {
+                "Retained record count must be between 0 and $MAX_HISTORY_COUNT"
+            }
+        }
+    }
     data class Error(val message: String, val canRetry: Boolean = true) : OverviewHistoryState
 }
 
@@ -150,18 +156,27 @@ private fun NativeMainCapabilities.defensiveCopy(): NativeMainCapabilities = Nat
 private fun OverviewLoadState<List<NativeActivityDay>>.boundedActivity(): OverviewLoadState<List<NativeActivityDay>> = when (this) {
     OverviewLoadState.Loading -> OverviewLoadState.Loading
     is OverviewLoadState.Error -> OverviewLoadState.Error(message, canRetry)
-    is OverviewLoadState.Loaded -> OverviewLoadState.Loaded(
-        Collections.unmodifiableList(
-            ArrayList(value.asSequence().take(MAX_ACTIVITY_DAYS).map { day ->
-                NativeActivityDay(
-                    date = overviewDateBoundary(day.date).orEmpty(),
-                    count = day.count,
-                    chars = day.chars,
-                    durationMs = day.durationMs,
+    is OverviewLoadState.Loaded -> {
+        // The bridge does not promise newest-first ordering. Keep the work bounded,
+        // but do not silently discard a target day beyond the retained prefix.
+        val boundedInput = value.asSequence().take(MAX_ACTIVITY_DAYS + 1).toList()
+        if (boundedInput.size > MAX_ACTIVITY_DAYS) {
+            OverviewLoadState.Error("Activity data is unavailable.", canRetry = false)
+        } else {
+            OverviewLoadState.Loaded(
+                Collections.unmodifiableList(
+                    ArrayList(boundedInput.map { day ->
+                        NativeActivityDay(
+                            date = overviewDateBoundary(day.date).orEmpty(),
+                            count = day.count,
+                            chars = day.chars,
+                            durationMs = day.durationMs,
+                        )
+                    })
                 )
-            }.toList())
-        )
-    )
+            )
+        }
+    }
 }
 
 /** Strictly typed input from the future host/bridge. It contains no JSON or command names. */

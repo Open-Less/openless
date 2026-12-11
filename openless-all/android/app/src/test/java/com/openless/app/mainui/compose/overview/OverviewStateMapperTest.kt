@@ -72,13 +72,31 @@ class OverviewStateMapperTest {
 
     @Test fun activitySnapshotCopiesOnlyTheBoundedPresentationWindow() {
         val source = ArrayList<NativeActivityDay>()
-        repeat(MAX_ACTIVITY_DAYS + 50) { index ->
+        repeat(MAX_ACTIVITY_DAYS) { index ->
             source += NativeActivityDay("2026-12-${(index % 28) + 1}", 1, 1, 1_000)
         }
         val snapshot = OverviewNativeSnapshot(activity = OverviewLoadState.Loaded(source))
         source.clear()
         val copied = snapshot.activity as OverviewLoadState.Loaded
         assertEquals(MAX_ACTIVITY_DAYS, copied.value.size)
+    }
+
+    @Test fun oversizedActivityFailsClosedInsteadOfDroppingTodayAfterPrefix() {
+        val source = ArrayList<NativeActivityDay>()
+        repeat(MAX_ACTIVITY_DAYS) {
+            source += NativeActivityDay("2026-01-01", 1, 1, 1_000)
+        }
+        source += NativeActivityDay("2026-12-10", 2, 30, 4_000)
+        val snapshot = OverviewNativeSnapshot(activity = OverviewLoadState.Loaded(source))
+
+        assertEquals(
+            OverviewLoadState.Error("Activity data is unavailable.", canRetry = false),
+            snapshot.activity,
+        )
+        assertEquals(
+            OverviewActivityState.Error("Activity data is unavailable.", canRetry = false),
+            OverviewStateMapper.map(snapshot, "2026-12-10").activity,
+        )
     }
 
     @Test fun dateBoundaryRejectsOversizedValuesWithoutUnboundedComparison() {
@@ -125,6 +143,17 @@ class OverviewStateMapperTest {
         )
         assertEquals(expected, negative.history)
         assertEquals(expected, oversized.history)
+    }
+
+    @Test fun publicHistoryLoadedRejectsInvalidCountsAtConstructionBoundary() {
+        assertEquals(0, OverviewHistoryState.Loaded(0).count)
+        assertEquals(MAX_HISTORY_COUNT, OverviewHistoryState.Loaded(MAX_HISTORY_COUNT).count)
+        assertThrows(IllegalArgumentException::class.java) {
+            OverviewHistoryState.Loaded(-1)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            OverviewHistoryState.Loaded(Long.MAX_VALUE)
+        }
     }
 
     @Test fun invalidActivityMetricsBecomeUnavailableInsteadOfTrustedDisplay() {
