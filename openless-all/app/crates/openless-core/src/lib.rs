@@ -254,7 +254,8 @@ pub use shortcut_types::{
     reject_modifier_only_action_shortcut, reject_non_dictation_side_specific_shortcuts,
     reject_side_specific_non_dictation, reject_style_pack_hotkey_conflicts,
     reject_style_pack_hotkey_conflicts_with_rules, sync_dictation_hotkey_legacy_fields,
-    validate_shortcut_binding, ShortcutBindingError, SIDE_SPECIFIC_NON_DICTATION_MSG,
+    validate_shortcut_binding, validate_shortcut_binding_with_rules, ShortcutBindingError,
+    SIDE_SPECIFIC_NON_DICTATION_MSG,
 };
 pub(crate) use shortcut_types::reconcile_hotkey_collisions_with_rules;
 pub use streaming_insert::streaming_insert_eligible;

@@ -1,6 +1,7 @@
 //! Shared parsing/validation for user-configurable shortcut bindings.
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use openless_core::platform_profile::BuiltinShortcutPlatformRules;
 use openless_core::shared_types::ShortcutBinding;
 
 pub use openless_core::{
@@ -38,7 +39,12 @@ pub fn validate_binding_with(
     binding: &ShortcutBinding,
     policy: ShortcutPlatformPolicy,
 ) -> Result<(), ShortcutBindingError> {
-    openless_core::validate_shortcut_binding(binding)?;
+    let rules = if policy.native_dictation_primary.is_some() {
+        BuiltinShortcutPlatformRules::Macos
+    } else {
+        BuiltinShortcutPlatformRules::Windows
+    };
+    openless_core::validate_shortcut_binding_with_rules(binding, &rules)?;
     if binding_requires_mouse_hook(binding) {
         if policy.allows_mouse_hook {
             return Ok(());
@@ -255,6 +261,7 @@ mod tests {
             modifiers: vec![],
         };
         assert!(validate_binding_with(&native, MAC).is_ok());
+        assert!(validate_binding_with(&native, WIN).is_err());
         assert!(parse_global_hotkey_with(&native, MAC).is_err());
         assert!(reject_side_specific_non_dictation(&native).is_err());
         let modified = ShortcutBinding {
