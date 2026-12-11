@@ -1782,37 +1782,20 @@ impl Drop for LinuxWavWriter {
 }
 
 pub(crate) fn wav_header(data_size: u32) -> [u8; 44] {
-    let mut header = [0u8; 44];
-    header[0..4].copy_from_slice(b"RIFF");
-    header[4..8].copy_from_slice(&data_size.saturating_add(36).to_le_bytes());
-    header[8..12].copy_from_slice(b"WAVE");
-    header[12..16].copy_from_slice(b"fmt ");
-    header[16..20].copy_from_slice(&16u32.to_le_bytes());
-    header[20..22].copy_from_slice(&1u16.to_le_bytes());
-    header[22..24].copy_from_slice(&1u16.to_le_bytes());
-    header[24..28].copy_from_slice(&16_000u32.to_le_bytes());
-    header[28..32].copy_from_slice(&32_000u32.to_le_bytes());
-    header[32..34].copy_from_slice(&2u16.to_le_bytes());
-    header[34..36].copy_from_slice(&16u16.to_le_bytes());
-    header[36..40].copy_from_slice(b"data");
-    header[40..44].copy_from_slice(&data_size.to_le_bytes());
-    header
+    openless_core::audio::dictation_wav_header(data_size)
 }
 
 #[cfg(test)]
 fn canonical_wav_pcm(wav: &[u8]) -> Result<&[u8], BackendError> {
-    if wav.len() <= 44
-        || &wav[..4] != b"RIFF"
-        || &wav[8..12] != b"WAVE"
-        || &wav[36..40] != b"data"
-        || !(wav.len() - 44).is_multiple_of(2)
-    {
-        return Err(BackendError::new(
-            BackendErrorCode::Persistence,
-            "Linux recording archive is not canonical 16 kHz mono PCM WAV",
-        ));
-    }
-    Ok(&wav[44..])
+    openless_core::audio::decode_dictation_wav(wav)
+        .ok()
+        .filter(|pcm| !pcm.is_empty())
+        .ok_or_else(|| {
+            BackendError::new(
+                BackendErrorCode::Persistence,
+                "Linux recording archive is not canonical 16 kHz mono PCM WAV",
+            )
+        })
 }
 
 #[cfg(any(target_os = "linux", test))]

@@ -19,7 +19,7 @@ import { BackButton } from '../../ui/controls/BackButton';
 import { Segmented } from '../../ui/controls/Segmented';
 import { Card } from '../../ui/layout/Card';
 import { Pill } from '../../ui/controls/Pill';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { formatBytes } from './helpers';
 import type { RemoteSize } from './types';
 import { useLayoutStack } from '../../lib/useMobileLayout';

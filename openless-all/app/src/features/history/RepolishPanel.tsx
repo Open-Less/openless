@@ -4,7 +4,7 @@ import type { DictationSession, StylePack } from '../../api/contracts';
 import { applyQuickNoteRepolish } from '../../api/history';
 import { repolish } from '../../api/style-packs';
 import { copyTextToClipboard } from '../../api/files';
-import { AssistantMarkdown } from '../../components/chat/markdown';
+import { AssistantMarkdown } from '../qa/chat/markdown';
 import { Button as Btn } from '../../ui/controls/Button';
 import { CopyIconButton } from '../../ui/controls/CopyIconButton';
 import { Select } from '../../ui/controls/Select';

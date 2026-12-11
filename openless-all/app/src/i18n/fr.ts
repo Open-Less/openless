@@ -390,16 +390,6 @@ export const fr: typeof zhCN = {
       failed: 'Échec',
     },
   },
-  selectionPolishPreview: {
-    title: 'Aperçu du texte amélioré',
-    subtitle:
-      'Vous pouvez modifier le résultat. La sélection d’origine ne sera remplacée qu’après confirmation.',
-    cancel: 'Annuler',
-    resultLabel: 'Texte amélioré',
-    sourcePrefix: 'Original : ',
-    applyError: 'Impossible d’appliquer : ',
-    confirmReplace: 'Confirmer et remplacer',
-  },
   selectionVoiceIntent: {
     title: 'Que souhaitez-vous faire ?',
     subtitle: 'Votre instruction vocale a été reconnue. Choisissez comment poursuivre.',
@@ -1261,28 +1251,6 @@ export const fr: typeof zhCN = {
       fallbackTitle: 'Solution de repli',
       fallbackDesc: 'Si la traduction échoue, la transcription brute est insérée à la place.',
     },
-  },
-  askAnything: {
-    shortcutBehavior: {
-      title: 'Action du raccourci de question',
-      desc: 'Utilise le raccourci d’enregistrement et la touche supplémentaire. Le raccourci seul dicte toujours à la position du curseur.',
-      record: 'Ouvrir et enregistrer immédiatement',
-      open: 'Ouvrir, puis appuyer à nouveau pour enregistrer',
-      draft: 'Ouvrir et placer le curseur dans le champ',
-      failed: 'Impossible d’enregistrer le comportement du raccourci.',
-    },
-    dictation: 'Dicter',
-    translation: 'Traduire',
-    question: 'Poser une question',
-    dictationHint: 'Parlez pour saisir du texte',
-    translationHint: 'Choisissez la langue pendant la capture',
-    questionHint: 'Sélectionnez du texte ou posez une question',
-    description:
-      'Appuyez sur la combinaison pour parler, puis à nouveau pour envoyer. La réponse apparaît en bas de l’écran.',
-    auxiliaryKey: 'Touche complémentaire',
-    auxiliaryHint: 'Appuyez avec {{key}}. Tout changement de touche d’enregistrement est suivi.',
-    selectionHint:
-      'Le texte sélectionné sert de contexte. La sélection est facultative. Chaque combinaison commence une nouvelle question.',
   },
   selectionAsk: {
     desktopContext: {
@@ -2746,12 +2714,6 @@ export const fr: typeof zhCN = {
         'Les transcriptions restent sur cet appareil. Les fournisseurs cloud configurés peuvent recevoir l’audio pour le transcrire.',
       localFirst: 'Priorité au traitement local',
     },
-  },
-  windowChrome: {
-    restore: 'Rétablir',
-    minimize: 'Réduire',
-    maximize: 'Agrandir',
-    close: 'Fermer',
   },
   hotkey: {
     triggers: {

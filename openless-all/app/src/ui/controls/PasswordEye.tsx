@@ -4,7 +4,7 @@
  * https://www.rareui.com/components/passwordinput
  */
 import { useId } from 'react';
-import { motion, useReducedMotion } from 'framer-motion';
+import { motion, useReducedMotion } from 'motion/react';
 import { motionCurve, motionDuration } from '../../lib/motionTiming';
 
 const lashes = ['M4.4 14.6 3 16.4', 'M9 16.6 8.5 19', 'M15 16.6l.5 2.4', 'M19.6 14.6l1.4 1.8'];

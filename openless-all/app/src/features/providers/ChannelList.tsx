@@ -17,9 +17,9 @@ import {
   type Channel,
   type ProviderDescriptor,
 } from '../../api/providers';
-import { Icon } from '../../components/Icon';
-import { Tooltip } from '../../components/Tooltip';
-import { PageSkeleton } from '../../components/ui/PageSkeleton';
+import { Icon } from '../../ui/icons/Icon';
+import { Tooltip } from '../../ui/overlays/Tooltip';
+import { PageSkeleton } from '../../ui/feedback/PageSkeleton';
 import { useHotkeySettings } from '../../data/preferences';
 import { isExperimentalAsrProvider, isRetiredMacAsrProvider } from '../../lib/experimentalAsr';
 import { emitSaved } from '../../lib/savedEvent';

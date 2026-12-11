@@ -4,7 +4,7 @@
  * https://www.rareui.com/components/toast
  */
 import { useState, type CSSProperties, type ReactNode } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import type { ToastVariant } from '../../api/interaction';
 import { motionCurve, motionDuration } from '../../lib/motionTiming';
 

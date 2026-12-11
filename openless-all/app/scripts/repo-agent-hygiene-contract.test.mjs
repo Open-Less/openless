@@ -145,7 +145,6 @@ const DOC_FILES_TO_CHECK = [
   'openless-all/README.md',
   'openless-all/README.zh.md',
   'openless-all/android/README.md',
-  'experiments/iced-windows/README.md',
 ];
 
 const brokenLinks = [];

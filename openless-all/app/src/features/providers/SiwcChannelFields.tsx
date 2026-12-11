@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
-import { Modal } from '../../components/ui/Modal';
-import { SelectLite } from '../../components/ui/SelectLite';
+import { Modal } from '../../ui/overlays/Modal';
+import { SelectLite } from '../../ui/controls/SelectLite';
 import { Button as Btn } from '../../ui/controls/Button';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import {

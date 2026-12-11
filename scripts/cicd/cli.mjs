@@ -163,7 +163,6 @@ async function handlePlatformBuild(platformArg, flags) {
         toolchain: typeof flags.toolchain === 'string' ? flags.toolchain : 'msvc',
         mode,
         bundles: typeof flags.bundles === 'string' ? flags.bundles : 'all',
-        diagnostics: asBool(flags.diagnostics),
         smoke,
         prebuiltDist,
         dryRun,

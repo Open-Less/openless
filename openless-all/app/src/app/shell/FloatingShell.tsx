@@ -4,7 +4,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from 
 import { afterPaint } from '../../lib/startupMetrics';
 import { guideFinishedThisSession } from '../../lib/desktopOnboarding';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { WindowChrome } from './WindowChrome';
 import { DesktopSidebar } from './DesktopSidebar';
 import './shell-navigation.css';

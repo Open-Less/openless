@@ -5,7 +5,7 @@ import { toUserFacingError } from '../../lib/userFacingError';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHotkeySettings } from '../../data/preferences';
-import { Segmented } from '../../components/ui/Segmented';
+import { Segmented } from '../../ui/controls/Segmented';
 import { Card } from '../../ui/layout/Card';
 import { SectionTitle } from '../../ui/layout/SectionTitle';
 import { SettingRow, Toggle } from '../../ui/controls/SettingRow';
@@ -16,7 +16,7 @@ import { regenerateRemotePin } from '../../api/input';
 import { useRemoteInputStatus } from './useRemoteInputStatus';
 import { getRemoteInputViewState } from './remoteInputViewState';
 import { Button } from '../../ui/controls/Button';
-import { PageSkeleton } from '../../components/ui/PageSkeleton';
+import { PageSkeleton } from '../../ui/feedback/PageSkeleton';
 
 export function RemoteInputSection() {
   const { t, i18n } = useTranslation();

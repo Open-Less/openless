@@ -1,6 +1,6 @@
 import type { ComponentPropsWithoutRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { IS_BETA_BUILD } from '../../lib/appVersion';
 import type { OS } from '../../runtime/environment';
 import { Tooltip, TooltipGroup } from '../../ui/overlays/Tooltip';

@@ -51,6 +51,8 @@ struct Host {
     host_actions: Option<std::sync::Arc<openless_linux_host::LinuxHostActions>>,
     /// action pump 的唤醒端：core 推一个 action 就 send 一次，线程立刻 drain。
     action_wake_rx: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Serializes concurrent settings read-patch-CAS writes across HTTP worker threads.
+    settings_write_gate: std::sync::Mutex<()>,
 }
 
 /// 恢复（云端同步还原）之后要在宿主编生效的效果。
@@ -593,6 +595,7 @@ fn init_host(headless: bool) -> Host {
         mic_monitor: Default::default(),
         host_actions: None,
         action_wake_rx: std::sync::Mutex::new(None),
+        settings_write_gate: std::sync::Mutex::new(()),
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => std::sync::Arc::new(runtime),
@@ -601,6 +604,13 @@ fn init_host(headless: bool) -> Host {
             return host;
         }
     };
+    #[cfg(feature = "qa-harness")]
+    let home_dir = if openless_core::qa_harness::is_enabled() {
+        None
+    } else {
+        std::env::var("HOME").ok().map(PathBuf::from)
+    };
+    #[cfg(not(feature = "qa-harness"))]
     let home_dir = std::env::var("HOME").ok().map(PathBuf::from);
     let profile = if headless {
         openless_linux_host::default_linux_platform_profile()
@@ -630,9 +640,26 @@ fn init_host(headless: bool) -> Host {
     match openless_linux_host::LinuxBackendBuilder::from_shared_providers_with_usage_listener(config, move || {
         let _ = usage_events.send(("service-usage:changed".into(), "{}".into()));
     })
-        .and_then(|builder| builder.with_host_actions(host_actions.clone())
-            .with_text_inserter(std::sync::Arc::new(openless_linux_host::LinuxTextInserter::new(host.text_access.clone())))
-            .build())
+        .and_then(|builder| {
+            let builder = builder.with_host_actions(host_actions.clone());
+            #[cfg(feature = "qa-harness")]
+            let builder = if openless_core::qa_harness::is_enabled() {
+                let qa = openless_core::qa_harness::global();
+                qa.set_data_dir(data_dir());
+                builder
+                    .with_recorder(qa.recorder())
+                    .with_text_inserter(qa.inserter())
+            } else {
+                builder.with_text_inserter(std::sync::Arc::new(
+                    openless_linux_host::LinuxTextInserter::new(host.text_access.clone()),
+                ))
+            };
+            #[cfg(not(feature = "qa-harness"))]
+            let builder = builder.with_text_inserter(std::sync::Arc::new(
+                openless_linux_host::LinuxTextInserter::new(host.text_access.clone()),
+            ));
+            builder.build()
+        })
     {
         Ok(runtime_parts) => {
             println!("[linux-web] 后端就绪（openless-core 已装配）");
@@ -759,48 +786,6 @@ fn shortcut_arg(args: &Value, optional: bool) -> Result<Option<openless_core::sh
     Ok(Some(binding))
 }
 
-// Linux records directly under recordings; migrated notes may use the second root.
-// Never traverse the user's data tree (including export/model directories).
-fn recording_files(dir: &Path, id: &str) -> Result<Vec<PathBuf>, String> {
-    let canonical = openless_linux_host::recording_path(dir, id).map_err(|e| e.to_string())?;
-    let mut files = Vec::new();
-    for folder in [
-        dir.join("recordings"),
-        dir.join("quick-notes").join("recordings"),
-    ] {
-        // Do not follow a symlink at either component of the archive directory.
-        if folder
-            .ancestors()
-            .take_while(|path| *path != dir)
-            .any(|path| path.is_symlink())
-        {
-            continue;
-        }
-        files.push(folder.join(canonical.file_name().expect("validated recording basename")));
-    }
-    Ok(files)
-}
-
-fn find_recording(dir: &Path, id: &str) -> Option<PathBuf> {
-    recording_files(dir, id)
-        .ok()?
-        .into_iter()
-        .find(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()))
-}
-
-fn remove_recording_files(dir: &Path, id: &str) -> Result<(), String> {
-    for wav in recording_files(dir, id)? {
-        for path in [wav.with_extension("raw.wav"), wav] {
-            match std::fs::remove_file(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.to_string()),
-            }
-        }
-    }
-    Ok(())
-}
-
 fn finish_retranscription(
     backend: &openless_core::OpenLessBackend,
     entry: &openless_core::DictationSession,
@@ -825,30 +810,6 @@ fn finish_retranscription(
         None
     };
     Ok(json!({ "text": result.text, "updatedEntry": updated }))
-}
-
-/// 不引入 base64 crate：录音回放只需要标准字母表 + padding。
-fn base64_encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
-        out.push(ALPHABET[(n >> 18) as usize & 63] as char);
-        out.push(ALPHABET[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
 }
 
 /// 解析 `set_combo_hotkey` / `validate_combo_hotkey` 的 binding 参数。
@@ -890,15 +851,6 @@ fn arg_bool(args: &Value, key: &str) -> Result<bool, String> {
     args.get(key)
         .and_then(|value| value.as_bool())
         .ok_or_else(|| format!("缺少参数 {key}"))
-}
-
-/// `PolishMode` 的 serde 名字（raw / light / structured / formal）。
-fn polish_mode(args: &Value) -> Result<openless_core::PolishMode, String> {
-    let raw = args
-        .get("mode")
-        .cloned()
-        .ok_or_else(|| "缺少参数 mode".to_string())?;
-    serde_json::from_value(raw).map_err(|error| format!("未知的润色模式：{error}"))
 }
 
 /// 从 CDN 拉取更新清单（与 Tauri updater 同一份数据源）。
@@ -994,14 +946,6 @@ fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("缺少参数 {key}"))
 }
 
-fn channel_kind(kind: Option<&str>) -> Option<openless_core::ChannelKind> {
-    match kind {
-        Some("asr") => Some(openless_core::ChannelKind::Asr),
-        Some("llm") => Some(openless_core::ChannelKind::Llm),
-        _ => None,
-    }
-}
-
 mod siwc_api;
 
 fn control_error(error: openless_core::BackendError) -> Value {
@@ -1093,19 +1037,13 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 "revision": backend.snapshot().preferences_revision,
             }))
         }
-        "get_credentials" => {
-            let (backend, runtime) = match (backend, host.runtime.as_ref()) {
-                (Some(backend), Some(runtime)) => (backend, runtime),
-                _ => return Err("后端未就绪".to_string()),
-            };
-            let status = runtime
-                .block_on(backend.get_credentials_status())
-                .map_err(|error| error.to_string())?;
-            Ok(serde_json::to_value(status).unwrap_or(Value::Null))
-        }
         // 设置写回：走 core 的 update_settings（带 revision 冲突检测），
         // 运行时效果（开机自启 / 热键 / 渠道切换）由 LinuxSettingsRuntime 负责。
         "set_settings" | "save_settings" | "update_setting_fields" => {
+            let _settings_guard = host
+                .settings_write_gate
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             let runtime = host
                 .settings_runtime
@@ -1159,28 +1097,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             let saved = typography::set(dir, &_args["typography"])?;
             let _ = host.host_events.send(("linux:typography-changed".into(), json!(saved).to_string()));
             Ok(json!(saved))
-        }
-        "list_history" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let entries = backend.list_history().map_err(|error| error.to_string())?;
-            serde_json::to_value(entries).map_err(|error| error.to_string())
-        }
-        "get_activity_stats" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let days = backend
-                .list_activity()
-                .map_err(|error| error.to_string())?;
-            serde_json::to_value(days).map_err(|error| error.to_string())
-        }
-        // Overview heatmap's per-app breakdown. Without this the Linux page
-        // silently fell back to "unsupported" while the same data existed.
-        "get_activity_apps" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let year = _args.get("year").and_then(Value::as_u64).unwrap_or(0) as u32;
-            let apps = backend
-                .list_activity_apps(year)
-                .map_err(|error| error.to_string())?;
-            serde_json::to_value(apps).map_err(|error| error.to_string())
         }
         // ── QA 面板：停止本轮录音 / 取消本轮 ─────────────────────────────
         "qa_stop_recording" => {
@@ -1339,370 +1255,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             }
             serde_json::to_value(outcome).map_err(|error| error.to_string())
         }
-        "list_provider_descriptors" => {
-            let kind = match _args.get("kind").and_then(|value| value.as_str()) {
-                Some("asr") => openless_core::ProviderKind::Asr,
-                Some("llm") => openless_core::ProviderKind::Llm,
-                Some("omni") => openless_core::ProviderKind::Omni,
-                _ => return Err("kind 必须是 asr / llm".to_string()),
-            };
-            serde_json::to_value(openless_core::provider_rules::provider_descriptors(kind))
-                .map_err(|error| error.to_string())
-        }
-        // ── 渠道 ───────────────────────────────────────────────────────
-        "list_channels" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone();
-            let runtime = runtime.ok_or_else(|| "运行时未就绪".to_string())?;
-            let kind = channel_kind(_args.get("kind").and_then(|v| v.as_str()))
-                .ok_or_else(|| "kind 必须是 asr / llm".to_string())?;
-            let channels = runtime
-                .block_on(backend.list_channels(kind))
-                .map_err(|error| error.to_string())?;
-            serde_json::to_value(channels).map_err(|error| error.to_string())
-        }
-        "create_channel" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone();
-            let runtime = runtime.ok_or_else(|| "运行时未就绪".to_string())?;
-            let kind = channel_kind(_args.get("kind").and_then(|v| v.as_str()))
-                .ok_or_else(|| "kind 必须是 asr / llm".to_string())?;
-            let name = _args
-                .get("name")
-                .and_then(|value| value.as_str())
-                .unwrap_or("新渠道")
-                .to_string();
-            let provider_type = _args
-                .get("providerType")
-                .or_else(|| _args.get("provider_type"))
-                .and_then(|value| value.as_str())
-                .unwrap_or("custom")
-                .to_string();
-            let channel = runtime
-                .block_on(backend.create_channel(kind, provider_type, name))
-                .map_err(|error| error.to_string())?;
-            serde_json::to_value(channel).map_err(|error| error.to_string())
-        }
-        "delete_channel" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone();
-            let runtime = runtime.ok_or_else(|| "运行时未就绪".to_string())?;
-            let kind = channel_kind(_args.get("kind").and_then(|v| v.as_str()))
-                .ok_or_else(|| "kind 必须是 asr / llm".to_string())?;
-            let id = _args
-                .get("id")
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| "缺少 id".to_string())?
-                .to_string();
-            runtime
-                .block_on(backend.delete_channel(kind, id))
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "deleted": true }))
-        }
-        "set_channel_enabled" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone();
-            let runtime = runtime.ok_or_else(|| "运行时未就绪".to_string())?;
-            let kind = channel_kind(_args.get("kind").and_then(|v| v.as_str()))
-                .ok_or_else(|| "kind 必须是 asr / llm".to_string())?;
-            let id = _args
-                .get("id")
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| "缺少 id".to_string())?
-                .to_string();
-            let enabled = _args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-            runtime
-                .block_on(backend.set_channel_enabled(kind, id, enabled))
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "enabled": enabled }))
-        }
-        // ── 凭据读写（映射表在 core: credential_accounts::credential_key）──
-        "read_credential" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let account = _args
-                .get("account")
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| "缺少 account".to_string())?;
-            let provider = _args
-                .get("provider")
-                .and_then(|value| value.as_str())
-                .map(str::to_string);
-            let key = openless_core::credential_accounts::credential_key(account, provider)
-                .map_err(|error| error.to_string())?;
-            let value = runtime
-                .block_on(backend.read_credential(key))
-                .map_err(|error| error.to_string())?;
-            Ok(json!(value.map(|secret| secret.into_exposed())))
-        }
-        "set_credential" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let account = _args
-                .get("account")
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| "缺少 account".to_string())?;
-            let provider = _args
-                .get("provider")
-                .and_then(|value| value.as_str())
-                .map(str::to_string);
-            let value = _args
-                .get("value")
-                .and_then(|value| value.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let key = openless_core::credential_accounts::credential_key(account, provider)
-                .map_err(|error| error.to_string())?;
-            runtime
-                .block_on(backend.set_credential(
-                    key,
-                    openless_core::SecretValue::new(value),
-                ))
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "saved": true }))
-        }
-        "validate_provider_credentials" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let kind = _args
-                .get("kind")
-                .and_then(|value| value.as_str())
-                .and_then(|kind| match kind {
-                    "asr" => Some(openless_core::ProviderKind::Asr),
-                    "llm" => Some(openless_core::ProviderKind::Llm),
-                    "omni" => Some(openless_core::ProviderKind::Omni),
-                    _ => None,
-                })
-                .ok_or_else(|| "kind 必须是 asr / llm / omni".to_string())?;
-            let channel_id = _args
-                .get("channelId")
-                .or_else(|| _args.get("channel_id"))
-                .and_then(|value| value.as_str())
-                .map(str::to_string);
-            let thinking_enabled = backend.get_preferences().llm_thinking_enabled;
-            let result = runtime
-                .block_on(backend.services().provider.validate(openless_core::ProviderRequest {
-                    kind,
-                    channel_id,
-                    thinking_enabled,
-                }))
-                .map_err(|error| {
-                    error
-                        .details
-                        .as_ref()
-                        .and_then(|details| details.get("siwc"))
-                        .map(|details| format!("siwc:{details}"))
-                        .unwrap_or(error.message)
-                })?;
-            serde_json::to_value(result).map_err(|error| error.to_string())
-        }
-        // ── 词库 / 纠错规则（core 全是同步接口）────────────────────────
-        "list_vocab_groups" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            serde_json::to_value(backend.vocabulary_groups().map_err(|error| error.to_string())?)
-                .map_err(|error| error.to_string())
-        }
-        "set_active_vocab_group" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let id: Option<String> = serde_json::from_value(_args.get("id").cloned().unwrap_or(Value::Null))
-                .map_err(|error| error.to_string())?;
-            backend.set_active_vocabulary_group(id.as_deref()).map_err(|error| error.to_string())?;
-            Ok(Value::Null)
-        }
-        "write_vocab_group" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let expected = serde_json::from_value(_args.get("expected").cloned().unwrap_or(Value::Null))
-                .map_err(|error| error.to_string())?;
-            let draft = serde_json::from_value(_args.get("draft").cloned().unwrap_or(Value::Null))
-                .map_err(|error| error.to_string())?;
-            serde_json::to_value(backend.write_vocabulary_group(expected, draft).map_err(|error| error.to_string())?)
-                .map_err(|error| error.to_string())
-        }
-        "append_vocab_phrases" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let group_id: Option<String> = serde_json::from_value(_args.get("groupId").cloned().unwrap_or(Value::Null))
-                .map_err(|error| error.to_string())?;
-            let phrases = serde_json::from_value(_args.get("phrases").cloned().unwrap_or(Value::Null))
-                .map_err(|error| error.to_string())?;
-            serde_json::to_value(backend.append_vocabulary_phrases(group_id.as_deref(), phrases).map_err(|error| error.to_string())?)
-                .map_err(|error| error.to_string())
-        }
-        "list_vocab" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            serde_json::to_value(backend.list_vocabulary().map_err(|error| error.to_string())?)
-                .map_err(|error| error.to_string())
-        }
-        "add_vocab" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let phrase = required_str(_args, "phrase")?;
-            let note = _args.get("note").and_then(|value| value.as_str()).map(str::to_string);
-            serde_json::to_value(
-                backend.add_vocabulary(phrase.to_string(), note).map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())
-        }
-        "remove_vocab" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            backend
-                .remove_vocabulary(required_str(_args, "id")?)
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "removed": true }))
-        }
-        "update_vocab" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            backend
-                .update_vocabulary_phrase(
-                    required_str(_args, "id")?,
-                    required_str(_args, "phrase")?.to_string(),
-                )
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "updated": true }))
-        }
-        "list_vocab_presets" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            serde_json::to_value(
-                backend.list_vocabulary_presets().map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())
-        }
-        "save_vocab_presets" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let store: openless_core::VocabPresetStore =
-                serde_json::from_value(_args.get("store").cloned().unwrap_or(Value::Null))
-                    .map_err(|error| error.to_string())?;
-            backend
-                .save_vocabulary_presets(&store)
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "saved": true }))
-        }
-        "list_correction_rules" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            serde_json::to_value(
-                backend.list_correction_rules().map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())
-        }
-        "add_correction_rule" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let rule = backend
-                .add_correction_rule(
-                    required_str(_args, "pattern")?.to_string(),
-                    required_str(_args, "replacement")?.to_string(),
-                )
-                .map_err(|error| error.to_string())?;
-            serde_json::to_value(rule).map_err(|error| error.to_string())
-        }
-        "remove_correction_rule" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            backend
-                .remove_correction_rule(required_str(_args, "id")?)
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "removed": true }))
-        }
-        "set_correction_rule_enabled" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let enabled = _args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-            backend
-                .set_correction_rule_enabled(required_str(_args, "id")?, enabled)
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "enabled": enabled }))
-        }
-        "accept_pending_correction" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            backend
-                .accept_pending_correction(required_str(_args, "id")?)
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "accepted": true }))
-        }
-        "reject_pending_correction" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            backend.reject_pending_correction(required_str(_args, "id")?);
-            Ok(json!({ "rejected": true }))
-        }
-        "dismiss_vocab_suggestions" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            backend.dismiss_pending_corrections();
-            Ok(json!({ "dismissed": true }))
-        }
-        // ── 风格包 ─────────────────────────────────────────────────────
-        "list_style_packs" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let active = backend.get_preferences().active_style_pack_id;
-            serde_json::to_value(
-                backend
-                    .list_style_packs(&active)
-                    .map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())
-        }
-        "save_style_pack" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let pack: openless_core::StylePack =
-                serde_json::from_value(_args.get("stylePack").cloned().unwrap_or(Value::Null))
-                    .map_err(|error| error.to_string())?;
-            serde_json::to_value(
-                backend
-                    .update_style_pack(pack)
-                    .map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())
-        }
-        "delete_style_pack" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            backend
-                .remove_style_pack(required_str(_args, "id")?)
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "removed": true }))
-        }
-        "set_style_pack_enabled" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let enabled = _args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-            serde_json::to_value(
-                backend
-                    .set_style_pack_enabled(required_str(_args, "id")?, enabled)
-                    .map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())
-        }
-        "reset_builtin_style_pack" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            serde_json::to_value(
-                backend
-                    .reset_builtin_style_pack(required_str(_args, "id")?)
-                    .map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())
-        }
-        "preview_style_pack_runtime" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let pack: openless_core::StylePack =
-                serde_json::from_value(_args.get("stylePack").cloned().unwrap_or(Value::Null))
-                    .map_err(|error| error.to_string())?;
-            serde_json::to_value(backend.preview_style_pack_runtime(&pack))
-                .map_err(|error| error.to_string())
-        }
-        "get_default_style_system_prompts" => {
-            serde_json::to_value(openless_core::StyleSystemPrompts::default())
-                .map_err(|error| error.to_string())
-        }
-        "import_style_pack_from_zip" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let path = std::path::PathBuf::from(required_str(_args, "zipPath")?);
-            serde_json::to_value(
-                backend
-                    .import_style_pack_path(&path)
-                    .map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())
-        }
-        "export_style_pack_to_zip" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let path = std::path::PathBuf::from(required_str(_args, "targetPath")?);
-            backend
-                .export_style_pack_path(required_str(_args, "id")?, &path)
-                .map_err(|error| error.to_string())?;
-            Ok(json!(path.to_string_lossy()))
-        }
         "set_style_pack_hotkeys" => {
             // 与 Tauri 一致：写回偏好里的 style_pack_hotkeys（冲突检测由 core 负责）。
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
@@ -1755,28 +1307,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 .map_err(|error| error.to_string())?;
             serde_json::to_value(devices).map_err(|error| error.to_string())
         }
-        "record_channel_test" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let kind = channel_kind(_args.get("kind").and_then(|v| v.as_str()))
-                .ok_or_else(|| "kind 必须是 asr / llm".to_string())?;
-            let id = required_str(_args, "id")?.to_string();
-            let ok = _args.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-            let latency_ms = _args
-                .get("latencyMs")
-                .or_else(|| _args.get("latency_ms"))
-                .and_then(|v| v.as_u64())
-                .map(|value| value as u32);
-            let error = _args
-                .get("error")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            host.runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?
-                .block_on(backend.record_channel_test(kind, id, ok, latency_ms, error))
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "recorded": true }))
-        }
         // ── 热键 ──────────────────────────────────────────────────────
         "set_dictation_hotkey" | "set_qa_hotkey" | "set_quick_note_hotkey"
         | "set_selection_polish_hotkey" | "set_translation_hotkey"
@@ -1805,15 +1335,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             })?;
             Ok(json!({ "saved": true }))
         }
-        "cloud_sync_e2ee_refresh_backup_metadata" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_refresh_backup_metadata())
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
         // ── 原生文件选择（kdialog，KDE 桌面自带）─────────────────────
         "pick_style_pack_zip" => Ok(json!(system::pick(system::Picker::OpenZip)?)),
         "pick_style_pack_zip_target" => {
@@ -1825,244 +1346,10 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 file_name, filter: "Style Pack ZIP (*.zip)",
             })?))
         }
-        // ── 云同步（sync / async 混用：同步直接调，async 用 block_on）─────
+        // ── 云同步状态缓存（250ms 去重；其余 cloud_sync* 命令走 openless_core::rpc）──
         "cloud_sync_e2ee_status" => {
-            // 只读缓存 + 250ms 去重：界面会高频轮询这个命令（实测 12 分钟
-            // 1.8 万次），既不做网络调用，也不重复序列化。
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             Ok(host.cloud_sync_status_cached(backend))
-        }
-        "cloud_sync_e2ee_cancel" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            Ok(json_value(
-                backend
-                    .cloud_sync_e2ee_cancel(required_str(_args, "taskId")?.to_string())
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_claim_setup_prompt"
-        | "cloud_sync_e2ee_lock"
-        | "cloud_sync_e2ee_sync_now"
-        | "cloud_sync_e2ee_sign_out"
-        | "cloud_sync_e2ee_sign_in_with_token"
-        | "cloud_sync_e2ee_begin_sign_in"
-        | "cloud_sync_e2ee_get_ui_preferences"
-        | "cloud_sync_e2ee_get_ui_preferences_snapshot"
-        | "cloud_sync_status"
-        | "cloud_sync_restore" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            match command {
-                "cloud_sync_e2ee_claim_setup_prompt" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_claim_setup_prompt())
-                        .map_err(|error| error.to_string())?,
-                )),
-                "cloud_sync_e2ee_lock" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_lock())
-                        .map_err(|error| error.to_string())?,
-                )),
-                "cloud_sync_e2ee_sync_now" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_sync_now())
-                        .map_err(|error| error.to_string())?,
-                )),
-                "cloud_sync_e2ee_sign_out" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_sign_out())
-                        .map_err(|error| error.to_string())?,
-                )),
-                "cloud_sync_e2ee_sign_in_with_token" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_sign_in_with_token())
-                        .map_err(|error| error.to_string())?,
-                )),
-                "cloud_sync_e2ee_begin_sign_in" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_begin_sign_in())
-                        .map_err(|error| error.to_string())?,
-                )),
-                "cloud_sync_e2ee_get_ui_preferences" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_get_ui_preferences())
-                        .map_err(|error| error.to_string())?,
-                )),
-                "cloud_sync_e2ee_get_ui_preferences_snapshot" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_get_ui_preferences_snapshot())
-                        .map_err(|error| error.to_string())?,
-                )),
-                "cloud_sync_status" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_status())
-                        .map_err(|error| error.to_string())?,
-                )),
-                _ => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_restore())
-                        .map_err(|error| error.to_string())?,
-                )),
-            }
-        }
-        "cloud_sync_e2ee_prepare_enable" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let consent = required_str(_args, "consentVersion")?.to_string();
-            let expected_scope = serde_json::from_value(
-                _args.get("expectedScope").cloned().unwrap_or(Value::Null),
-            )
-            .map_err(|error| error.to_string())?;
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_prepare_enable(consent, expected_scope))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_create" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let password = required_str(_args, "password")?.to_string();
-            let confirmation = required_str(_args, "passwordConfirmation")?.to_string();
-            let remember = _args.get("rememberKey").and_then(|v| v.as_bool()).unwrap_or(false);
-            let consent = required_str(_args, "consentVersion")?.to_string();
-            let observed_revision = required_str(_args, "observedRevision")?.to_string();
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_create(
-                        password,
-                        confirmation,
-                        remember,
-                        consent,
-                        observed_revision,
-                    ))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_unlock" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let password = required_str(_args, "password")?.to_string();
-            let remember = _args.get("rememberKey").and_then(|v| v.as_bool()).unwrap_or(false);
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_unlock(password, remember))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_set_enabled" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let enabled = _args
-                .get("enabled")
-                .and_then(|v| v.as_bool())
-                .ok_or_else(|| "缺少参数 enabled".to_string())?;
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_set_enabled(enabled))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_preview_restore" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let revision = required_str(_args, "observedRevision")?.to_string();
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_preview_restore(revision))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_change_password" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let current = required_str(_args, "currentPassword")?.to_string();
-            let next = required_str(_args, "newPassword")?.to_string();
-            let confirmation = required_str(_args, "confirmation")?.to_string();
-            let remember = _args.get("rememberKey").and_then(|v| v.as_bool()).unwrap_or(false);
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_change_password(
-                        current,
-                        next,
-                        confirmation,
-                        remember,
-                    ))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_delete_remote" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let vault = required_str(_args, "expectedVaultId")?.to_string();
-            let revision = required_str(_args, "observedRevision")?.to_string();
-            let confirmed = _args.get("confirmed").and_then(|v| v.as_bool()).unwrap_or(false);
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_delete_remote(vault, revision, confirmed))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_configure_server" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let origin = _args.get("origin").and_then(|v| v.as_str()).map(str::to_string);
-            let token = required_str(_args, "token")?.to_string();
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_configure_server(origin, token))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_e2ee_poll_sign_in" | "cloud_sync_e2ee_cancel_sign_in" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let session = required_str(_args, "authorizationSessionId")?.to_string();
-            if command == "cloud_sync_e2ee_poll_sign_in" {
-                Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_poll_sign_in(session))
-                        .map_err(|error| error.to_string())?,
-                ))
-            } else {
-                Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_cancel_sign_in(session))
-                        .map_err(|error| error.to_string())?,
-                ))
-            }
-        }
-        "cloud_sync_e2ee_set_ui_preferences_checked" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let locale = required_str(_args, "locale")?.to_string();
-            let font_scale = required_str(_args, "fontScale")?.to_string();
-            let expected = _args
-                .get("expectedRevision")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_e2ee_set_ui_preferences_checked(
-                        locale,
-                        font_scale,
-                        expected,
-                    ))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "cloud_sync_delete" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let revision = _args
-                .get("baseRevision")
-                .and_then(|value| value.as_u64())
-                .ok_or_else(|| "缺少参数 baseRevision".to_string())?;
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_delete(revision))
-                    .map_err(|error| error.to_string())?,
-            ))
         }
         // ── 杂项：剪贴板 / 网络 / 本地 IP / 日志 / 重启 ────────────────
         "check_network" => {
@@ -2155,12 +1442,17 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
         // ── 录音回放 / 重新转录 ───────────────────────────────────────
         "read_audio_recording" => {
             let session_id = required_str(_args, "sessionId")?.to_string();
-            let path = find_recording(backend.ok_or("Backend unavailable")?.data_dir(), &session_id)
-                .ok_or_else(|| "找不到这次录音".to_string())?;
+            let path = openless_core::history_retranscription::find_recording_file(
+                backend.ok_or("Backend unavailable")?.data_dir(),
+                &session_id,
+            )
+            .ok()
+            .flatten()
+            .ok_or_else(|| "找不到这次录音".to_string())?;
             let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
             Ok(json!(format!(
                 "data:audio/wav;base64,{}",
-                base64_encode(&bytes)
+                openless_core::history_retranscription::encode_base64_standard(&bytes)
             )))
         }
         "retranscribe_recording" => {
@@ -2186,8 +1478,13 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             if entry.has_audio_recording != Some(true) {
                 return Err("这条历史没有归档录音".to_string());
             }
-            let path = find_recording(backend.data_dir(), &session_id)
-                .ok_or_else(|| "找不到这次录音".to_string())?;
+            let path = openless_core::history_retranscription::find_recording_file(
+                backend.data_dir(),
+                &session_id,
+            )
+            .ok()
+            .flatten()
+            .ok_or_else(|| "找不到这次录音".to_string())?;
             let wav = std::fs::read(&path).map_err(|error| error.to_string())?;
             let pcm = openless_linux_host::recording_pcm(&wav).map_err(|e| e.to_string())?.to_vec();
             let started = std::time::Instant::now();
@@ -2228,26 +1525,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             })?;
             Ok(json!({ "saved": true }))
         }
-        // ── 风格包激活（Tauri 里还会刷托盘菜单，这里同样刷一次）─────
-        "set_active_style_pack" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let id = required_str(_args, "id")?.to_string();
-            let pack = backend
-                .activate_style_pack(&id)
-                .map_err(|error| error.to_string())?;
-            // 托盘菜单不缓存「当前风格包」（`LinuxTray` 在下一次风格/麦克风/语言
-            // 变更时重建），所以这里不需要额外刷新调用。
-            Ok(json_value(pack))
-        }
-        "read_style_pack_icon" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let id = required_str(_args, "id")?.to_string();
-            Ok(json_value(
-                backend
-                    .read_style_pack_icon(&id)
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
         "reset_accessibility_permission_and_restart_app" => {
             // Linux 没有辅助功能授权这个概念（Tauri 那条是 macOS 专用的
             // TCC 重置）。这里明确返回「不适用」，而不是假装成功。
@@ -2259,27 +1536,7 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             validate_combo(&binding)?;
             Ok(json!({ "valid": true }))
         }
-        "cloud_sync_e2ee_apply_restore" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let preview_id = required_str(_args, "previewId")?.to_string();
-            let mode: openless_core::cloud_sync_e2ee::RestoreMode =
-                serde_json::from_value(_args.get("mode").cloned().unwrap_or(Value::Null))
-                    .map_err(|error| error.to_string())?;
-            let choices: Vec<openless_core::cloud_sync_e2ee::SyncConflictChoice> =
-                serde_json::from_value(
-                    _args.get("conflictChoices").cloned().unwrap_or_else(|| json!([])),
-                )
-                .map_err(|error| error.to_string())?;
-            Ok(json_value(
-                runtime
-                    .block_on(
-                        backend.cloud_sync_e2ee_apply_restore(preview_id, mode, choices),
-                    )
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        // ── 历史 / 词表 / 风格包 / 频道的变更命令 ─────────────────────
+        // ── 历史清理 ───────────────────────────────────────────────────
         "clear_history" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             if backend.snapshot().dictation.session_id.is_some() {
@@ -2290,7 +1547,11 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             // 归档录音一并删掉，否则数据目录会留下无主 wav。
             for entry in entries {
                 if entry.source != openless_core::HistorySource::QuickNote {
-                    remove_recording_files(backend.data_dir(), &entry.id)?;
+                    openless_core::history_retranscription::remove_recording_files(
+                        backend.data_dir(),
+                        &entry.id,
+                    )
+                    .map_err(|e| e.to_string())?;
                 }
             }
             Ok(json!({ "cleared": true }))
@@ -2306,106 +1567,12 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             {
                 return Err("这条正在录音，先停止或取消再删除".to_string());
             }
-            openless_linux_host::recording_path(backend.data_dir(), &id).map_err(|e| e.to_string())?;
+            openless_core::history_retranscription::validate_session_uuid(&id)
+                .map_err(|e| e.to_string())?;
             backend.delete_history(&id).map_err(|error| error.to_string())?;
-            remove_recording_files(backend.data_dir(), &id)?;
+            openless_core::history_retranscription::remove_recording_files(backend.data_dir(), &id)
+                .map_err(|e| e.to_string())?;
             Ok(json!({ "deleted": true }))
-        }
-        "set_vocab_enabled" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let id = required_str(_args, "id")?.to_string();
-            let enabled = arg_bool(_args, "enabled")?;
-            backend
-                .set_vocabulary_enabled(&id, enabled)
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "enabled": enabled }))
-        }
-        "set_style_enabled" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let mode = polish_mode(_args)?;
-            let enabled = arg_bool(_args, "enabled")?;
-            let pack_id = openless_core::style_packs::builtin_style_pack_id(mode);
-            backend
-                .set_style_pack_enabled(pack_id, enabled)
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "enabled": enabled }))
-        }
-        "set_default_polish_mode" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let mode = polish_mode(_args)?;
-            let pack_id = openless_core::style_packs::builtin_style_pack_id(mode);
-            let pack = backend
-                .activate_style_pack(pack_id)
-                .map_err(|error| error.to_string())?;
-            Ok(json_value(pack))
-        }
-        "set_style_pack_icon" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let id = required_str(_args, "id")?.to_string();
-            let png: Option<Vec<u8>> = match _args.get("png") {
-                None | Some(Value::Null) => None,
-                Some(value) => Some(
-                    serde_json::from_value(value.clone())
-                        .map_err(|error| format!("png 参数不是字节数组：{error}"))?,
-                ),
-            };
-            Ok(json_value(
-                backend
-                    .set_style_pack_icon(&id, png.as_deref())
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "rename_channel" | "reorder_channels" | "set_channel_provider_type" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let kind = channel_kind(_args.get("kind").and_then(|value| value.as_str()))
-                .ok_or_else(|| "未知的频道类型".to_string())?;
-            let result = match command {
-                "rename_channel" => runtime.block_on(backend.rename_channel(
-                    kind,
-                    required_str(_args, "id")?.to_string(),
-                    required_str(_args, "name")?.to_string(),
-                )),
-                "reorder_channels" => runtime.block_on(backend.reorder_channels(
-                    kind,
-                    serde_json::from_value(
-                        _args.get("ids").cloned().unwrap_or_else(|| json!([])),
-                    )
-                    .map_err(|error| error.to_string())?,
-                )),
-                _ => runtime.block_on(backend.set_channel_provider_type(
-                    kind,
-                    required_str(_args, "id")?.to_string(),
-                    required_str(_args, "providerType")?.to_string(),
-                )),
-            };
-            result.map_err(|error| error.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "list_provider_models" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let kind: openless_core::ProviderKind = match required_str(_args, "kind")? {
-                "asr" => openless_core::ProviderKind::Asr,
-                "llm" => openless_core::ProviderKind::Llm,
-                "omni" => openless_core::ProviderKind::Omni,
-                other => return Err(format!("未知的供应商类型：{other}")),
-            };
-            let thinking_enabled = backend.get_preferences().llm_thinking_enabled;
-            Ok(json_value(
-                runtime
-                    .block_on(backend.services().provider.list_models(
-                        openless_core::ProviderRequest {
-                            kind,
-                            thinking_enabled,
-                            channel_id: _args
-                                .get("channelId")
-                                .and_then(|value| value.as_str())
-                                .map(str::to_string),
-                        },
-                    ))
-                    .map_err(|error| error.to_string())?,
-            ))
         }
         "validate_shortcut_binding" => {
             let binding = shortcut_arg(_args, false)?
@@ -2463,57 +1630,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 .spawn();
             Ok(json!({ "opened": program }))
         }
-        "delete_channel_if_blank" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let kind = channel_kind(_args.get("kind").and_then(|value| value.as_str()))
-                .ok_or_else(|| "未知的频道类型".to_string())?;
-            let deleted = runtime
-                .block_on(backend.delete_channel_if_blank(
-                    kind,
-                    required_str(_args, "id")?.to_string(),
-                ))
-                .map_err(|error| error.to_string())?;
-            Ok(json!(deleted))
-        }
-        "create_style_pack_from_template" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let template: openless_core::StylePack =
-                serde_json::from_value(_args.get("template").cloned().unwrap_or(Value::Null))
-                    .map_err(|error| error.to_string())?;
-            Ok(json_value(
-                backend
-                    .create_style_pack(template)
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "get_expression_profile" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            Ok(json_value(
-                backend
-                    .expression_profile_directions()
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "clear_expression_profile" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            backend
-                .clear_expression_profile()
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "cleared": true }))
-        }
-        "get_dictation_style_target" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            Ok(json_value(backend.dictation_style_target()))
-        }
-        "update_dictation_style" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let session = uuid::Uuid::parse_str(required_str(_args, "sessionId")?)
-                .map(openless_core::SessionId::from_uuid).map_err(|error| error.to_string())?;
-            let selection = serde_json::from_value(_args.get("selection").cloned().ok_or("缺少 selection")?)
-                .map_err(|error| error.to_string())?;
-            Ok(json_value(backend.update_dictation_style(session, selection).map_err(|error| error.to_string())?))
-        }
         "set_capsule_style_menu" => {
             // The Linux overlay reserves headroom at creation; React/native hit
             // regions own popup geometry. Still reject events from stale sessions.
@@ -2524,48 +1640,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 return Err("recording_style_required".into());
             }
             Ok(json!({ "open": open }))
-        }
-        "get_dictation_translation_target" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            Ok(json_value(backend.dictation_translation_target()))
-        }
-        "select_dictation_translation_target" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let session = required_str(_args, "sessionId")?;
-            let session = uuid::Uuid::parse_str(session)
-                .map(openless_core::SessionId::from_uuid)
-                .map_err(|error| format!("session id 不合法：{error}"))?;
-            let target = required_str(_args, "targetLanguage")?.to_string();
-            Ok(json_value(
-                backend
-                    .select_dictation_translation_target(session, target)
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        // ── 云同步上传 / 学习词 / 麦克风权限 / 远程输入 ────────────────
-        "cloud_sync_upload" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let base_revision = _args
-                .get("baseRevision")
-                .and_then(|value| value.as_u64())
-                .ok_or_else(|| "缺少参数 baseRevision".to_string())?;
-            let ui_preferences: openless_core::CloudSyncUiPreferences =
-                serde_json::from_value(_args.get("uiPreferences").cloned().unwrap_or(Value::Null))
-                    .map_err(|error| error.to_string())?;
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_upload(base_revision, ui_preferences))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "add_learned_vocab" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let phrase = required_str(_args, "phrase")?.to_string();
-            backend
-                .add_learned_vocabulary(phrase)
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "added": true }))
         }
         "check_microphone_permission" | "request_microphone_permission" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
@@ -2625,25 +1699,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 .map_err(|error| error.message)?;
             Ok(json!(pin.expose_secret()))
         }
-        // ── 当前频道选择 / 更新检查 ──────────────────────────────────
-        "set_active_asr_provider" | "set_active_llm_provider" | "set_active_omni_provider" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let slot = if command == "set_active_asr_provider" {
-                openless_core::ProviderSlot::Asr
-            } else if command == "set_active_llm_provider" {
-                openless_core::ProviderSlot::Llm
-            } else {
-                openless_core::ProviderSlot::Omni
-            };
-            // 前端参数名是 `provider`（不是 id）。
-            let provider = required_str(_args, "provider")?.to_string();
-            Ok(json_value(
-                runtime
-                    .block_on(backend.set_active_provider(slot, provider))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
         "app_check_update_with_channel" | "fetch_latest_beta_release" => {
             let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
             let channel = if command == "fetch_latest_beta_release" {
@@ -2663,31 +1718,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 .block_on(fetch_update_manifest(channel))
                 .map_err(|error| error.to_string())?;
             Ok(json_value(manifest))
-        }
-        // ── 重新润色 / 麦克风电平监视 / 热键状态 ─────────────────────
-        "repolish" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let raw_text = required_str(_args, "rawText")?.to_string();
-            let mode = polish_mode(_args)?;
-            let style_pack_id = _args
-                .get("stylePackId")
-                .and_then(|value| value.as_str())
-                .map(str::to_string);
-            let _ = mode; // 显式 style_pack_id 优先，与 Tauri 一致（mode 只为兼容老调用方）
-            Ok(json_value(
-                runtime
-                    .block_on(backend.services().auxiliary.repolish(
-                        openless_core::RepolishRequest {
-                            raw_text,
-                            style_pack_id,
-                            // Linux 没有「取最前窗口」的端口（Tauri 用平台 API），
-                            // 这里如实留空，不编造上下文。
-                            front_app: None,
-                        },
-                    ))
-                    .map_err(|error| error.to_string())?,
-            ))
         }
         // ── 选区润色的预览 / 确认 / 取消 / 撤销 ───────────────────────────
         // 与 Tauri 的 `*_selection_polish_preview` 同一套语义：预览模式下面板
@@ -2751,20 +1781,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 .block_on(backend.services().selection.cancel(None))
                 .map_err(|error| error.to_string())?;
             Ok(json!({ "cancelled": true }))
-        }
-        "apply_quick_note_repolish" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let session_id = required_str(_args, "sessionId")?.to_string();
-            let text = required_str(_args, "text")?.to_string();
-            let style_pack_id = _args
-                .get("stylePackId")
-                .and_then(|value| value.as_str())
-                .map(str::to_string);
-            Ok(json_value(
-                backend
-                    .apply_history_repolish(&session_id, text, style_pack_id)
-                    .map_err(|error| error.to_string())?,
-            ))
         }
         "plugin:autostart|is_enabled" | "plugin:autostart|enable" | "plugin:autostart|disable" => {
             let manager = openless_linux_host::AutostartManager::detect_gui()
@@ -3017,101 +2033,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             // evdev 权限提示），宿主不要再拼一份，否则两边会漂。
             Ok(json_value(openless_core::shared_types::HotkeyCapability::current()))
         }
-        // ── 风格市场 + GitHub 设备码登录（全部走 core 的 MarketplaceApi）──
-        "marketplace_list" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            // 三个字段都可选，所以缺省就是「不带过滤」，不需要 Default 实现。
-            let query = openless_core::MarketplaceQuery {
-                query: _args.get("query").and_then(|v| v.as_str()).map(str::to_string),
-                sort: _args.get("sort").and_then(|v| v.as_str()).map(str::to_string),
-                limit: _args
-                    .get("limit")
-                    .and_then(|v| v.as_u64())
-                    .map(|v| v as u32),
-            };
-            Ok(json_value(
-                runtime
-                    .block_on(backend.services().marketplace.list(query))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "marketplace_detail" | "marketplace_install" | "marketplace_like"
-        | "marketplace_delete" | "marketplace_my_likes" | "marketplace_my_packs"
-        | "marketplace_auth_status" | "marketplace_logout"
-        | "github_device_flow_start" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let api = &backend.services().marketplace;
-            let pack_id = _args
-                .get("packId")
-                .and_then(|value| value.as_str())
-                .map(str::to_string);
-            let outcome = match command {
-                "marketplace_detail" => {
-                    let id = pack_id.ok_or_else(|| "缺少 packId".to_string())?;
-                    json_value(runtime.block_on(api.detail(id)).map_err(|e| e.to_string())?)
-                }
-                "marketplace_install" => {
-                    let id = pack_id.ok_or_else(|| "缺少 packId".to_string())?;
-                    json_value(runtime.block_on(api.install(id)).map_err(|e| e.to_string())?)
-                }
-                "marketplace_like" => {
-                    let id = pack_id.ok_or_else(|| "缺少 packId".to_string())?;
-                    json_value(
-                        runtime.block_on(api.toggle_like(id)).map_err(|e| e.to_string())?,
-                    )
-                }
-                "marketplace_delete" => {
-                    let id = pack_id.ok_or_else(|| "缺少 packId".to_string())?;
-                    runtime.block_on(api.delete(id)).map_err(|e| e.to_string())?;
-                    Value::Null
-                }
-                "marketplace_my_likes" => json_value(
-                    runtime.block_on(api.my_likes()).map_err(|e| e.to_string())?,
-                ),
-                "marketplace_my_packs" => json_value(
-                    runtime.block_on(api.my_packs()).map_err(|e| e.to_string())?,
-                ),
-                "marketplace_auth_status" => json_value(
-                    runtime.block_on(api.auth_status()).map_err(|e| e.to_string())?,
-                ),
-                "marketplace_logout" => {
-                    runtime.block_on(api.logout()).map_err(|e| e.to_string())?;
-                    Value::Null
-                }
-                // 字段名必须和前端 `GithubDeviceStartResponse` 一致：
-                // core 给的是 `intervalSecs` / `expiresInSecs`，前端读的是
-                // `interval` / `expiresIn`。名字对不上时 expiresAt 会变成 NaN，
-                // 轮询间隔退化成 0 —— 实测 15 分钟里打了 7752 次 poll。
-                _ => {
-                    let start = |runtime: &std::sync::Arc<tokio::runtime::Runtime>| {
-                        runtime.block_on(api.start_device_flow())
-                    };
-                    // 上一次登录被取消后，core 会拒绝立刻重新发起；先清一下再重试。
-                    let flow = match start(&runtime) {
-                        Ok(flow) => flow,
-                        Err(error) => {
-                            let message = error.to_string();
-                            if message.contains("取消") || message.contains("cancel") {
-                                let _ = runtime.block_on(api.cancel_device_flow(None));
-                                start(&runtime).map_err(|retry| retry.to_string())?
-                            } else {
-                                return Err(message);
-                            }
-                        }
-                    };
-                    json!({
-                        "flowId": flow.flow_id,
-                        "userCode": flow.user_code,
-                        "verificationUri": flow.verification_uri,
-                        "interval": flow.interval_secs,
-                        "expiresIn": flow.expires_in_secs,
-                    })
-                }
-            };
-            Ok(outcome)
-        }
         "marketplace_download" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
@@ -3126,73 +2047,79 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             std::fs::write(&target, &bytes).map_err(|error| error.to_string())?;
             Ok(json!({ "written": target, "bytes": bytes.len() }))
         }
-        "marketplace_upload" => {
+        "github_device_flow_poll" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let pack_id = required_str(_args, "packId")?.to_string();
-            let origin = _args
-                .get("originPackId")
-                .and_then(|value| value.as_str())
-                .map(str::to_string);
-            Ok(json_value(
-                runtime
-                    .block_on(backend.services().marketplace.upload(pack_id, origin))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-        "github_device_flow_poll" | "github_device_flow_cancel" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let api = &backend.services().marketplace;
-            // 前端 `githubDeviceFlowCancel(undefined)` 会传 `flowId: null`，
-            // 语义是「取消当前流程」，所以这里是可选参数。
-            let flow_id = _args
-                .get("flowId")
-                .and_then(|value| value.as_str())
-                .map(str::to_string);
-            if command == "github_device_flow_poll" {
-                let flow_id = flow_id.ok_or_else(|| "缺少参数 flowId".to_string())?;
-                let polled = runtime
-                    .block_on(api.poll_device_flow(flow_id))
-                    .map_err(|error| error.to_string())?;
-                // 刚完成授权：云同步缓存的是**旧 token**，清掉会话让它用新
-                // token 重连，否则界面会一直显示「请重新登录」。
-                if matches!(polled, openless_core::OAuthPollResult::Authorized { .. }) {
-                    // spawn 需要 'static 所有权，这里拿一份 Arc。
-                    if let Some(arc) = host.backend.as_ref().map(std::sync::Arc::clone) {
-                        runtime.spawn(async move {
-                            // **不要**在这里调 `cloud_sync_e2ee_sign_out()`：
-                            // core 的 sign_out 会把 Marketplace 的 GitHub token
-                            // 一起删掉并打 tombstone —— 等于刚登录就立刻登出，
-                            // 界面于是永远提示「请重新登录」。
-                            // `sync_now` 自己会发现连接里的 token 与当前
-                            // marketplace token 不一致，从而强制重连。
-                            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-                            match arc.cloud_sync_e2ee_sync_now().await {
-                                Ok(status) => println!(
-                                    "[linux-web] 登录后云同步已重连：auth={:?} account={:?}",
-                                    status.auth_state, status.account
-                                ),
-                                Err(error) => {
-                                    println!("[linux-web] 登录后云同步重连失败：{error}")
-                                }
+            let flow_id = required_str(_args, "flowId")?.to_string();
+            let polled = runtime
+                .block_on(backend.services().marketplace.poll_device_flow(flow_id))
+                .map_err(|error| error.to_string())?;
+            // 刚完成授权：通知云同步用新 token 重连，避免界面停留在「请重新登录」。
+            if matches!(polled, openless_core::OAuthPollResult::Authorized { .. }) {
+                if let Some(arc) = host.backend.as_ref().map(std::sync::Arc::clone) {
+                    runtime.spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                        match arc.cloud_sync_e2ee_sync_now().await {
+                            Ok(status) => println!(
+                                "[linux-web] 登录后云同步已重连：auth={:?} account={:?}",
+                                status.auth_state, status.account
+                            ),
+                            Err(error) => {
+                                println!("[linux-web] 登录后云同步重连失败：{error}")
                             }
-                        });
-                    }
+                        }
+                    });
                 }
-                Ok(json_value(polled))
-            } else {
-                runtime
-                    .block_on(api.cancel_device_flow(flow_id))
-                    .map_err(|error| error.to_string())?;
-                Ok(json!(null))
             }
+            Ok(json_value(polled))
         }
         "get_history" | "history_list" => {
             let history = read_json(&dir.join("history.json")).unwrap_or_else(|| json!([]));
             Ok(json!({ "entries": history, "revision": 0 }))
         }
-        other => Err(format!("未实现的命令：{other}")),
+        other => {
+            if let Some(res) = openless_core::rpc::dispatch_provider_descriptors(other, _args) {
+                return res;
+            }
+            if let Some(b) = backend {
+                if let Some(res) = openless_core::rpc::dispatch_vocabulary_full(b, other, _args)
+                    .or_else(|| openless_core::rpc::dispatch_style_packs_full(b, other, _args))
+                    .or_else(|| {
+                        openless_core::rpc::dispatch_history_and_state_full(b, other, _args)
+                    })
+                {
+                    return res;
+                }
+                if let Some(rt) = host.runtime.as_ref() {
+                    if let Some(res) = rt.block_on(async {
+                        if let Some(r) =
+                            openless_core::rpc::dispatch_channels_full(b, other, _args).await
+                        {
+                            return Some(r);
+                        }
+                        if let Some(r) =
+                            openless_core::rpc::dispatch_providers(b, other, _args).await
+                        {
+                            return Some(r);
+                        }
+                        if let Some(r) =
+                            openless_core::rpc::dispatch_marketplace(b, other, _args).await
+                        {
+                            return Some(r);
+                        }
+                        if let Some(r) =
+                            openless_core::rpc::dispatch_cloud_sync_v1(b, other, _args).await
+                        {
+                            return Some(r);
+                        }
+                        openless_core::rpc::dispatch_cloud_sync_e2ee(b, other, _args).await
+                    }) {
+                        return res;
+                    }
+                }
+            }
+            Err(format!("未实现的命令：{other}"))
+        }
     }
 }
 
@@ -3317,16 +2244,33 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
     let target = parts.next().unwrap_or("/").to_string();
     let path = target.split('?').next().unwrap_or("/").to_string();
 
-    if path.starts_with("/api/") && !token.authenticated(caller_token.as_deref(), &target) {
+    let is_protected = path.starts_with("/api/") || path.starts_with("/qa/");
+    if is_protected && !token.authenticated(caller_token.as_deref(), &target) {
         return stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
     }
-    if path.starts_with("/api/") && !request_origin::allowed(origin.as_deref(), referer.as_deref(), fetch_site.as_deref(), stream.local_addr()?) {
+    if is_protected && !request_origin::allowed(origin.as_deref(), referer.as_deref(), fetch_site.as_deref(), stream.local_addr()?) {
         let body = b"{\"ok\":false,\"error\":\"untrusted browser origin\"}";
         write!(stream, "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;
         return stream.write_all(body);
     }
     if content_length > 8 * 1024 * 1024 {
         return stream.write_all(b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    }
+    #[cfg(feature = "qa-harness")]
+    if path.starts_with("/qa/") && openless_core::qa_harness::is_enabled() {
+        let mut body = vec![0u8; content_length];
+        if content_length > 0 {
+            reader.read_exact(&mut body)?;
+        }
+        let payload = handle_qa_request(host, &method, &path, &body);
+        let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        stream.write_all(header.as_bytes())?;
+        stream.write_all(&bytes)?;
+        return Ok(());
     }
     if path == "/api/events" {
         return stream_events(stream, host);
@@ -3390,6 +2334,54 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
 
 // BackendError's free-form message/details can contain provider credentials,
 // URLs or echoed arguments. Only the typed code is safe for diagnostic logs.
+#[cfg(feature = "qa-harness")]
+fn handle_qa_request(host: &Host, method: &str, path: &str, body: &[u8]) -> Value {
+    let qa = openless_core::qa_harness::global();
+    match (method, path) {
+        ("GET", "/qa/state") => {
+            let Some(backend) = host.backend.as_deref() else {
+                return json!({ "ok": false, "error": "backend not initialized" });
+            };
+            json!({
+                "ok": true,
+                "value": qa.snapshot_json(backend, json!({
+                    "platform": "linux",
+                    "headless": host.headless,
+                })),
+            })
+        }
+        ("POST", "/qa/inject/audio") => {
+            let req: openless_core::qa_harness::QaAudioInjectRequest =
+                match serde_json::from_slice(body) {
+                    Ok(req) => req,
+                    Err(err) => return json!({ "ok": false, "error": format!("invalid json: {err}") }),
+                };
+            match qa.enqueue_audio(req) {
+                Ok(value) => json!({ "ok": true, "value": value }),
+                Err(err) => json!({ "ok": false, "error": err }),
+            }
+        }
+        ("POST", "/qa/inject/fault") => {
+            let faults: openless_core::qa_harness::QaFaultConfig =
+                match serde_json::from_slice(body) {
+                    Ok(cfg) => cfg,
+                    Err(err) => return json!({ "ok": false, "error": format!("invalid json: {err}") }),
+                };
+            let applied = qa.set_faults(faults);
+            json!({ "ok": true, "value": applied })
+        }
+        ("POST", "/qa/reset") => {
+            qa.reset();
+            json!({ "ok": true, "value": { "reset": true } })
+        }
+        ("POST", "/qa/shutdown") => {
+            host.shutdown.request();
+            json!({ "ok": true, "value": { "shutdown": true } })
+        }
+        _ => json!({ "ok": false, "error": format!("unknown qa route: {method} {path}") }),
+    }
+}
+
 fn startup_failure_log(error: &openless_core::BackendError) -> String {
     format!("[linux-web] backend startup failed: stage=backend.start code={:?}", error.code)
 }
@@ -3528,6 +2520,7 @@ mod http_resource_tests {
             text_access: Default::default(), global_shortcuts: Default::default(),
             x11_hotkeys_active: Default::default(), mic_monitor: Default::default(),
             host_actions: None, action_wake_rx: Default::default(),
+            settings_write_gate: Default::default(),
         }
     }
 
@@ -3598,7 +2591,10 @@ mod http_resource_tests {
                 "createdAt":"2026-01-01T00:00:00Z","rawTranscript":"before","finalText":"before","mode":"raw",
                 "insertStatus":"notRequested","errorCode":error,"hasAudioRecording":true})).unwrap();
             backend.append_history(entry.clone(), 0, None).unwrap();
-            for wav in recording_files(&dir, &id).unwrap() {
+            for wav in
+                openless_core::history_retranscription::recording_file_candidates(&dir, &id)
+                    .unwrap()
+            {
                 std::fs::create_dir_all(wav.parent().unwrap()).unwrap();
                 std::fs::write(wav.with_extension("raw.wav"), b"raw").unwrap();
                 std::fs::write(
@@ -3637,7 +2633,9 @@ mod http_resource_tests {
         dispatch(&host, "clear_history", &json!({})).unwrap();
         assert_eq!(backend.list_history().unwrap()[0].id, ids[2]);
         for (idx, id) in ids.iter().enumerate() {
-            for wav in recording_files(&dir, id).unwrap() {
+            for wav in
+                openless_core::history_retranscription::recording_file_candidates(&dir, id).unwrap()
+            {
                 assert_eq!(wav.exists(), idx == 2);
                 assert_eq!(wav.with_extension("raw.wav").exists(), idx == 2);
             }
@@ -3648,7 +2646,9 @@ mod http_resource_tests {
             .unwrap()
             .starts_with("data:audio/wav;base64,UklGR"));
         dispatch(&host, "delete_history_entry", &json!({"id":ids[2]})).unwrap();
-        for wav in recording_files(&dir, &ids[2]).unwrap() {
+        for wav in
+            openless_core::history_retranscription::recording_file_candidates(&dir, &ids[2]).unwrap()
+        {
             assert!(!wav.exists() && !wav.with_extension("raw.wav").exists());
         }
         drop(host);

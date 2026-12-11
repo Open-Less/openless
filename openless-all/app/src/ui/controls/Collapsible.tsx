@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../icons/Icon';
 import { useReducedMotion } from '../../lib/motion';
 import { HeadingText } from '../layout/HeadingText';
 

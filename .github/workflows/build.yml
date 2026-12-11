@@ -47,11 +47,6 @@ on:
         type: boolean
         required: false
         default: false
-      windows_diagnostics:
-        description: Enable Windows issue-1266 hang diagnostics feature (branch builds only)
-        type: boolean
-        required: false
-        default: false
       macos_arm_runner:
         description: Override the configured macOS ARM64 runner with macos-latest or xcode-27
         type: choice
@@ -222,7 +217,7 @@ jobs:
           ')"
 
           need_frontend=false
-          if [ "$build_macos" = true ] || [ "$windows" = true ] || [ "$android" = true ]; then
+          if [ "$build_macos" = true ] || [ "$windows" = true ]; then
             need_frontend=true
           fi
 
@@ -301,7 +296,7 @@ jobs:
           desktop-package: 'true'
           workspaces: |
             openless-all/macos/src-tauri -> target
-            openless-all/macos/native-capsule -> target
+            openless-all/app/crates/openless-native-capsule -> target
 
       - name: Build, ad-hoc sign, strip quarantine & verify macOS DMG
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true'
@@ -382,7 +377,7 @@ jobs:
           desktop-package: 'true'
           workspaces: |
             openless-all/windows/src-tauri -> target
-            openless-all/windows/native-capsule -> target
+            openless-all/app/crates/openless-native-capsule -> target
 
       - name: Build Windows TSF IME, NSIS & MSI installers + provenance
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true'
@@ -393,12 +388,10 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           BUILD_MODE: ${{ needs.plan.outputs.mode }}
           SMOKE_FLAG: ${{ inputs.smoke && '--smoke' || '' }}
-          DIAG_FLAG: ${{ (needs.plan.outputs.release_signing != 'true' && github.event_name == 'workflow_dispatch' && inputs.windows_diagnostics) && '--diagnostics' || '' }}
         run: |
           set -euo pipefail
           args=(windows --mode "$BUILD_MODE" --prebuilt-dist openless-all/app/dist)
           [ -n "$SMOKE_FLAG" ] && args+=("$SMOKE_FLAG")
-          [ -n "$DIAG_FLAG" ] && args+=("$DIAG_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
 
       - name: Upload Windows Cargo timings
@@ -429,7 +422,7 @@ jobs:
 
   android:
     name: Build Android (${{ matrix.abi }})
-    needs: [plan, frontend]
+    needs: [plan]
     if: needs.plan.outputs.build_android == 'true'
     strategy:
       fail-fast: false
@@ -444,12 +437,6 @@ jobs:
           ref: ${{ needs.plan.outputs.source_sha }}
           submodules: false
           persist-credentials: false
-
-      - name: Download shared frontend dist
-        uses: actions/download-artifact@v7
-        with:
-          name: build-frontend-dist
-          path: openless-all/app/dist
 
       - uses: ./.github/actions/setup-linux-deps
         with:
@@ -468,11 +455,12 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: Install Android NDK 26
+      - name: Install Android SDK 37 & NDK 26
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager "ndk;26.1.10909125"
+          sdkmanager "ndk;26.1.10909125" "platforms;android-36" "build-tools;36.0.0"
+          sdkmanager --channel=3 "platforms;android-37" "build-tools;37.0.0" || true
           ndk_dir="$ANDROID_HOME/ndk/26.1.10909125"
           echo "ANDROID_NDK_HOME=$ndk_dir" >> "$GITHUB_ENV"
           echo "NDK_HOME=$ndk_dir" >> "$GITHUB_ENV"
@@ -487,7 +475,7 @@ jobs:
           cache-key: android-${{ matrix.abi }}-${{ needs.plan.outputs.mode }}
           profile: ${{ needs.plan.outputs.mode }}
           cache-on-failure: 'false'
-          workspaces: openless-all/app/src-tauri -> target
+          workspaces: openless-all/android/rust -> target
 
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
@@ -521,8 +509,7 @@ jobs:
             --mode "$BUILD_MODE" \
             --sign "$SIGN_MODE" \
             --label "$RUN_LABEL" \
-            --output-dir "$RUNNER_TEMP/android-out-$GRADLE_ABI" \
-            --prebuilt-dist openless-all/app/dist
+            --output-dir "$RUNNER_TEMP/android-out-$GRADLE_ABI"
 
       - name: Save staged Android Rime JNI and dictionaries (main/beta)
         if: >-

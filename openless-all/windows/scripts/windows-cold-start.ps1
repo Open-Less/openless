@@ -46,7 +46,7 @@ if ($FreshBuild) {
     npm run build
     if ($LASTEXITCODE -ne 0) { throw "Frontend build failed with exit $LASTEXITCODE" }
     Write-Host "Building backend debug exe..."
-    cargo build --locked --manifest-path (Join-Path $windowsRoot "native-capsule/Cargo.toml")
+    cargo build --locked --manifest-path (Join-Path $appRoot "crates/openless-native-capsule/Cargo.toml")
     if ($LASTEXITCODE -ne 0) { throw "Native capsule build failed with exit $LASTEXITCODE" }
     cargo build --locked --manifest-path (Join-Path $windowsRoot "src-tauri/Cargo.toml")
     if ($LASTEXITCODE -ne 0) { throw "Windows host build failed with exit $LASTEXITCODE" }

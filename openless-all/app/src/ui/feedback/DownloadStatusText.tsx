@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'motion/react';
 import type { DownloadStatusContent } from '../../api/interaction';
 import { useReducedMotion } from '../../lib/motion';
 import { motionCurve, motionDuration, motionEasing } from '../../lib/motionTiming';

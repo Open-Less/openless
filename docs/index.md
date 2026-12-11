@@ -19,7 +19,6 @@
 | Linux CLI 模式、多协议回退、双发行版与 Wayland 协议 | [Linux CLI 与回退链路](linux-cli-and-fallbacks.md) |
 | iOS 重写架构、前后端、键盘与外部物料权威规格 | [iOS 权威规格书](design/ios-spec.md) · [交互原型真源](design/mobile-ui-wireframe.html) |
 | Android 独立原生宿主、录音准入与共享 Mobile Rime | [Android 与 Mobile Rime 规格](../openless-all/android/README.md) |
-| Windows Iced 原生框架可行性实验 | [Iced Windows Probe](../experiments/iced-windows/README.md) |
 
 ## 署名与许可
 

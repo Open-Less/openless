@@ -6,7 +6,7 @@ OpenLess 采用 **界面层（UI）→ 平台宿主层（Host）→ 共享核心
 flowchart LR
   UI["React / ArkWeb 界面"] --> API["分域 API / 宿主传输"]
   API --> DesktopHost["macOS / Windows Tauri 宿主\n(macos/src-tauri · windows/src-tauri)"]
-  API --> MobileHost["Android（待回炉重造） / HarmonyOS 宿主\n(android · app/src-tauri · harmony)"]
+  API --> MobileHost["Android（原生 JNI/Kotlin） / HarmonyOS 宿主\n(android · harmony)"]
   API --> LinuxHost["Linux Qt6 WebEngine / GTK / CLI 宿主\n(linux/host · linux/qt · linux/web)"]
   IOSUI["iOS 原生 SwiftUI / UIKit（重写中）"] --> Core
   DesktopHost & MobileHost & LinuxHost --> Core["openless-core (OpenLessBackend)"]
@@ -22,8 +22,8 @@ flowchart LR
 
 | 平台 | 客户端形态与核心模块 | 当前状态 | 对应规格文档 |
 | --- | --- | --- | --- |
-| **macOS 14 Sonoma+** | 独立 Tauri 2 宿主（`macos/src-tauri/`）+ 原生胶囊（`macos/native-capsule/`）+ React | 完整桌面应用（DMG / Homebrew） | [全平台构建与 CI](../openless-all/README.zh.md) · [Homebrew 更新提醒](guides/homebrew.md) |
-| **Windows 10+** | 独立 Tauri 2 宿主（`windows/src-tauri/`）+ 原生胶囊（`windows/native-capsule/`）+ TSF 输入法（`windows/ime/`）+ React | 完整桌面应用（NSIS / MSI） | [全平台构建与 CI](../openless-all/README.zh.md) |
+| **macOS 14 Sonoma+** | 独立 Tauri 2 宿主（`macos/src-tauri/`）+ 统一原生胶囊（`app/crates/openless-native-capsule/`）+ React | 完整桌面应用（DMG / Homebrew） | [全平台构建与 CI](../openless-all/README.zh.md) · [Homebrew 更新提醒](guides/homebrew.md) |
+| **Windows 10+** | 独立 Tauri 2 宿主（`windows/src-tauri/`）+ 统一原生胶囊（`app/crates/openless-native-capsule/`）+ TSF 输入法（`windows/ime/`）+ React | 完整桌面应用（NSIS / MSI） | [全平台构建与 CI](../openless-all/README.zh.md) |
 | **Linux** | Rust 常驻宿主（`linux/host/`、`linux/web/`）+ Qt6 WebEngine（`linux/qt/`，含 `linux/gtk/` 与 CLI 回退）+ `linux/fcitx5-plugin/` | 完整支持 `.deb` / `.rpm` 及 CLI-only 发行版 | [Linux CLI 与回退链路](linux-cli-and-fallbacks.md) |
 | **Android 8.0+** | 原生 Rust JNI 宿主（`android/rust/`）+ Kotlin 服务（`android/kotlin/`）+ 共享 Mobile Rime（`app/mobile-ime/`） | **需回炉重造，暂停分发**（旧产物已清空） | [Android 与 Mobile Rime 规格](../openless-all/android/README.md) |
 | **iOS 16+** | 原生 Swift 主应用 + Dictus/Rime/SymSpell 键盘 + `CoreHost`（`openless-all/ios/`） | 从零重写中，暂停分发 | [iOS 权威规格](design/ios-spec.md) · [交互原型](design/mobile-ui-wireframe.html) |

@@ -1,13 +1,15 @@
 import { desktopGuideKo as desktopGuide } from './desktopGuide';
 import { siwcKo as siwc } from './siwc';
 import type { zhCN } from './zh-CN';
-import { en } from './en';
+import { askEntrySettingsEn as askEntrySettings } from './askEntrySettings';
+import { macDictationKeyEn as macDictationKey } from './macDictationKey';
 
 import { uiRefinementKo as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
 
 export const ko: typeof zhCN = {
-  ...en,
+  askEntrySettings,
+  macDictationKey,
   shiftTranslation: {
     title: '녹음 번역',
     description: 'Shift 전환 및 연속 누르기 횟수',
@@ -364,15 +366,6 @@ export const ko: typeof zhCN = {
       noSelection: '선택된 텍스트 없음',
       failed: '다듬기 실패',
     },
-  },
-  selectionPolishPreview: {
-    title: '선택 영역 다듬기 미리보기',
-    subtitle: '편집 가능합니다. 확인을 클릭한 뒤에만 원래 선택 영역을 교체합니다.',
-    cancel: '취소',
-    resultLabel: '다듬기 결과',
-    sourcePrefix: '원문: ',
-    applyError: '적용하지 못했습니다: ',
-    confirmReplace: '확인 후 교체',
   },
   selectionVoiceIntent: {
     title: '어떻게 하시겠어요?',
@@ -1207,27 +1200,6 @@ export const ko: typeof zhCN = {
       fallbackTitle: '안전 폴백',
       fallbackDesc: '번역 실패 시 원본 전사가 삽입됩니다.',
     },
-  },
-  askAnything: {
-    shortcutBehavior: {
-      title: '질문 단축키 동작',
-      desc: '녹음 단축키와 보조 키를 함께 사용합니다. 녹음 단축키만 누르면 커서 위치에 받아씁니다.',
-      record: '열고 즉시 녹음',
-      open: '열기만 하고 다시 눌러 녹음',
-      draft: '열고 텍스트 입력란에 포커스',
-      failed: '단축키 동작을 저장하지 못했습니다.',
-    },
-    dictation: '받아쓰기',
-    translation: '번역',
-    question: '무엇이든 질문',
-    dictationHint: '말한 내용을 텍스트로 입력',
-    translationHint: '녹음 중 번역 언어 선택',
-    questionHint: '텍스트를 선택하거나 바로 질문',
-    description: '조합 키를 눌러 질문하고 다시 눌러 전송하세요. 답변은 화면 아래에 표시됩니다.',
-    auxiliaryKey: '질문 추가 키',
-    auxiliaryHint: '{{key}} 키와 함께 누르세요. 녹음 키 변경이 자동 반영됩니다.',
-    selectionHint:
-      '선택한 텍스트를 문맥으로 사용합니다. 선택 없이도 질문할 수 있으며 매번 새 질문을 시작합니다.',
   },
   selectionAsk: {
     desktopContext: {
@@ -2599,12 +2571,6 @@ export const ko: typeof zhCN = {
         '인식 결과는 로컬에 저장되며 설정한 클라우드 공급자가 전사를 위해 녹음을 수신할 수 있습니다.',
       localFirst: '로컬 우선',
     },
-  },
-  windowChrome: {
-    restore: '이전 크기로 복원',
-    minimize: '최소화',
-    maximize: '최대화',
-    close: '닫기',
   },
   hotkey: {
     triggers: {

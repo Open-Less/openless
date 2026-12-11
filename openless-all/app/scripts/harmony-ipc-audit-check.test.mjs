@@ -12,6 +12,7 @@ try {
     'harmony/scripts/audit-harmony-ipc.mjs',
     'harmony/ipc-audit.json',
     'harmony/rust/src/lib.rs',
+    'app/crates/openless-core/src/rpc.rs',
     'harmony/entry/src/main/ets/HarmonyApi.ets',
     'app/src/lib/ipc',
     'app/src/api/dictationReferences.ts',

@@ -5,7 +5,7 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{json, Value};
 
-use crate::{find_recording, required_str, Host};
+use crate::{required_str, Host};
 
 pub(crate) enum Picker<'a> {
     Directory { title: &'a str },
@@ -226,7 +226,10 @@ fn app_icons(names: impl IntoIterator<Item = String>) -> BTreeMap<String, String
                 if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
                     continue;
                 }
-                let data = format!("data:image/png;base64,{}", crate::base64_encode(&bytes));
+                let data = format!(
+                    "data:image/png;base64,{}",
+                    openless_core::history_retranscription::encode_base64_standard(&bytes)
+                );
                 for key in &matching {
                     result.entry((*key).clone()).or_insert_with(|| data.clone());
                 }
@@ -342,8 +345,12 @@ pub(crate) fn dispatch(host: &Host, command: &str, args: &Value) -> Option<Resul
                     .into_iter()
                     .find(|entry| entry.id == id)
                     .ok_or("History entry not found")?;
-                let source =
-                    find_recording(backend.data_dir(), id).ok_or("Recording archive not found")?;
+                let source = openless_core::history_retranscription::find_recording_file(
+                    backend.data_dir(),
+                    id,
+                )
+                .map_err(|e| e.to_string())?
+                .ok_or("Recording archive not found")?;
                 let file_name = format!("openless-recording-{id}.wav");
                 let configured = backend.get_preferences().quick_note_export_directory;
                 let destination = if entry.source == openless_core::HistorySource::QuickNote
@@ -411,6 +418,7 @@ mod tests {
             mic_monitor: Arc::new(Mutex::new(None)),
             host_actions: None,
             action_wake_rx: Mutex::new(None),
+            settings_write_gate: Default::default(),
         };
         let config = crate::ctl::handle_request(&host, &json!({"cmd": "config_get"}));
         assert_eq!(config["ok"], true);

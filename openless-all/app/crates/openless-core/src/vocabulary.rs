@@ -8,13 +8,16 @@ use chrono::Utc;
 
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::persistence::{atomic_write, persistence_error};
+#[cfg(test)]
 use crate::shared_types::LEARNED_VOCAB_NOTE;
 use crate::types::{DictionaryEntry, VocabPreset, VocabPresetStore};
 
 /// Number of newest manual entries guaranteed ASR hotword seats before hit-count ranking.
+#[cfg(test)]
 pub(crate) const FRESH_VOCAB_SEATS: usize = 5;
 
 /// Orders enabled vocabulary entries for ASR hotword biasing (recent manual seats, then hit count).
+#[cfg(test)]
 pub(crate) fn prioritize_vocabulary_for_asr(entries: Vec<DictionaryEntry>) -> Vec<String> {
     let mut fresh_manual = Vec::with_capacity(FRESH_VOCAB_SEATS.min(entries.len()));
     let mut ranked = Vec::with_capacity(entries.len());

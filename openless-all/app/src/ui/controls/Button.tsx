@@ -1,5 +1,5 @@
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../icons/Icon';
 import './button.css';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'tertiary' | 'ghost' | 'text' | 'blue' | 'soft';

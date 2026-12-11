@@ -4,15 +4,12 @@ use openless_core::{
 };
 use std::{
     collections::HashMap,
-    io::Write,
     path::PathBuf,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex},
 };
 
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn failure(e: impl std::fmt::Display) -> BackendError {
     BackendError::new(BackendErrorCode::Persistence, e.to_string())
@@ -41,39 +38,8 @@ impl CredentialMetadataStore for DiskMetadata {
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let path = self.path.clone();
         Box::pin(async move {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(failure)?;
-            }
             let payload = serde_json::to_vec(&metadata).map_err(failure)?;
-            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let file_name = path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "channels.json".into());
-            let temporary =
-                path.with_file_name(format!("{file_name}.tmp-{}-{seq}", std::process::id()));
-            let write_result = (|| -> std::io::Result<()> {
-                let mut options = std::fs::OpenOptions::new();
-                options.create_new(true).write(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.mode(0o600);
-                }
-                let mut file = options.open(&temporary)?;
-                file.write_all(&payload)?;
-                file.sync_all()?;
-                Ok(())
-            })();
-            if let Err(err) = write_result {
-                let _ = std::fs::remove_file(&temporary);
-                return Err(failure(err));
-            }
-            if let Err(err) = std::fs::rename(&temporary, &path) {
-                let _ = std::fs::remove_file(&temporary);
-                return Err(failure(err));
-            }
-            Ok(())
+            openless_core::fs_ops::write_private_atomic(&path, &payload).map_err(failure)
         })
     }
     fn channel_has_secrets(
@@ -148,9 +114,7 @@ impl CredentialStore for HarmonyCredentials {
         let values = self.values.clone();
         Box::pin(async move {
             let meta = metadata.load_metadata().await?;
-            let asr = meta.active_provider(ProviderSlot::Asr);
-            let llm = meta.active_provider(ProviderSlot::Llm);
-            let omni = meta.active_provider(ProviderSlot::Omni);
+            let active = ActiveCredentialProviders::resolve(&meta, None, false, false);
             let values = values.lock().map_err(failure)?;
             let get = |provider: &str, account: &str| {
                 values
@@ -161,65 +125,20 @@ impl CredentialStore for HarmonyCredentials {
                     })
                     .map(|(_, v)| v.expose_secret().to_owned())
             };
-            let has = |provider: &str, account: &str| {
+            let has = |_ns, provider: &str, account: &str| {
                 get(provider, account).is_some_and(|v| !v.trim().is_empty())
             };
-            let config = openless_core::provider_rules::CredentialConfiguration {
-                asr_api_key: has(&asr, "asr.api_key"),
-                asr_endpoint: has(&asr, "asr.endpoint"),
-                asr_model: has(&asr, "asr.model"),
-                volcengine_service: get(&asr, "volcengine.service"),
-                volcengine_auth_mode: get(&asr, "volcengine.auth_mode"),
-                volcengine_app_key: has(&asr, "volcengine.app_key"),
-                volcengine_access_key: has(&asr, "volcengine.access_key"),
-                volcengine_api_key: has(&asr, "volcengine.api_key"),
-                volcengine_resource_id: has(&asr, "volcengine.resource_id"),
-                xfyun_app_id: has(&asr, "xfyun.app_id"),
-                xfyun_api_key: has(&asr, "xfyun.api_key"),
-                tencent_cloud_app_id: has(&asr, "tencent_cloud.app_id"),
-                tencent_cloud_secret_id: has(&asr, "tencent_cloud.secret_id"),
-                tencent_cloud_secret_key: has(&asr, "tencent_cloud.secret_key"),
-                llm_api_key: has(&llm, "ark.api_key"),
-                llm_endpoint: has(&llm, "ark.endpoint"),
-                llm_model: has(&llm, "ark.model_id"),
-                llm_api_key_required: true,
-                omni_api_key: has(&omni, "omni.api_key"),
-                omni_endpoint: has(&omni, "omni.endpoint"),
-                omni_model: has(&omni, "omni.model"),
-                ..Default::default()
-            };
-            let provider_type = |kind, id: &str| {
-                meta.list_channels(kind)
-                    .into_iter()
-                    .find(|c| c.id == id)
-                    .map(|c| c.provider_type)
-                    .unwrap_or_else(|| id.into())
-            };
-            let pipeline_mode = openless_core::shared_types::effective_pipeline_mode(
-                prefs.multimodal_pipeline_enabled,
-                prefs.pipeline_mode,
-            );
-            let asr_configured = openless_core::provider_rules::asr_configured(
-                &provider_type(ChannelKind::Asr, &asr),
-                &config,
+            Ok(compute_credentials_status(
+                &active,
+                &prefs,
+                has,
+                get(&active.asr, VOLCENGINE_SERVICE_ACCOUNT),
+                get(&active.asr, VOLCENGINE_AUTH_MODE_ACCOUNT),
+                None,
+                Some(true),
                 Some(false),
-            );
-            let llm_configured = openless_core::provider_rules::llm_configured(
-                &provider_type(ChannelKind::Llm, &llm),
-                &config,
-            );
-            Ok(CredentialsStatus {
-                active_asr_provider: asr,
-                active_llm_provider: llm,
-                pipeline_mode,
-                asr_configured,
-                llm_configured,
-                omni_configured: openless_core::provider_rules::omni_configured(&omni, &config),
-                volcengine_configured: openless_core::provider_rules::volcengine_configured(
-                    &config,
-                ),
-                ark_configured: llm_configured,
-            })
+                false,
+            ))
         })
     }
     fn read(
@@ -534,7 +453,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "openless-harmony-atomic-meta-{}-{}",
             std::process::id(),
-            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+            TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("channels.json");

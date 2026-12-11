@@ -32,7 +32,7 @@ writeFileSync(
       if (cmd === 'get_settings') return {capsuleStyle:railSnapshot.capsuleStyle,capsuleTranscriptEnabled:true,capsuleTranscriptFontSize:14};
     }, {shouldMockEvents:true});
   }
-  const {LiveTranscriptPill, CapsuleTranscriptOverlay}=await import('/src/components/LiveTranscriptPill.tsx');
+  const {LiveTranscriptPill, CapsuleTranscriptOverlay}=await import('/src/features/capsule/LiveTranscriptPill.tsx');
   const {getCapsuleTranscriptRailPosition}=await import('/src/lib/capsuleLayout.ts');
   const {i18nReady}=await import('/src/i18n');
   await i18nReady;

@@ -136,7 +136,7 @@ jobs:
           profile: check
           workspaces: |
             openless-all/macos/src-tauri -> target
-            openless-all/macos/native-capsule -> target
+            openless-all/app/crates/openless-native-capsule -> target
 
       - name: Run macOS Rust unit, core & backend delivery tests
         run: node scripts/cicd/cli.mjs check macos --prebuilt-dist openless-all/app/dist
@@ -221,14 +221,14 @@ jobs:
           profile: check
           workspaces: |
             openless-all/app -> target
-            openless-all/${{ matrix.os == 'windows-latest' && 'windows' || 'macos' }}/native-capsule -> target
+            openless-all/app/crates/openless-native-capsule -> target
 
       - name: Check & test native capsule crates
         run: node scripts/cicd/cli.mjs check capsule
 
   android:
     name: Android Checks
-    needs: [plan, frontend]
+    needs: [plan]
     if: needs.plan.outputs.android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 55
@@ -238,19 +238,13 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - name: Download prebuilt frontend dist
-        uses: actions/download-artifact@v7
-        with:
-          name: ci-frontend-dist
-          path: openless-all/app/dist
-
       - uses: ./.github/actions/setup-linux-deps
         with:
           profile: android-host
 
-      - uses: ./.github/actions/setup-node-deps
+      - uses: actions/setup-node@v6
         with:
-          install: 'true'
+          node-version: '22'
 
       - uses: actions/setup-java@v5
         with:
@@ -261,11 +255,12 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: Install Android SDK 36 & NDK 26
+      - name: Install Android SDK 37 & NDK 26
         shell: bash
         run: |
           set -euo pipefail
           sdkmanager "ndk;26.1.10909125" "platforms;android-36" "build-tools;36.0.0"
+          sdkmanager --channel=3 "platforms;android-37" "build-tools;37.0.0" || true
           ndk_dir="$ANDROID_HOME/ndk/26.1.10909125"
           echo "ANDROID_NDK_HOME=$ndk_dir" >> "$GITHUB_ENV"
           echo "NDK_HOME=$ndk_dir" >> "$GITHUB_ENV"
@@ -276,9 +271,9 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           targets: aarch64-linux-android,x86_64-linux-android
-          cache-key: tauri-android-check
+          cache-key: android-native-check
           profile: check
-          workspaces: openless-all/app/src-tauri -> target
+          workspaces: openless-all/android/rust -> target
 
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
@@ -289,10 +284,10 @@ jobs:
         with:
           abi: x86_64
 
-      - name: Run Android Rust targets, scaffolding & JVM unit tests
+      - name: Run Android native Rust host & Kotlin JVM unit tests
         env:
           OPENLESS_CACHE_ROOT: ${{ runner.temp }}/openless-cache
-        run: node scripts/cicd/cli.mjs check android --prebuilt-dist openless-all/app/dist
+        run: node scripts/cicd/cli.mjs check android
 
       - name: Save staged Android Rime JNI and dictionaries (main/beta)
         if: >-
@@ -320,6 +315,8 @@ jobs:
       - name: Run Android Keystore & IME connected instrumentation tests
         if: needs.plan.outputs.android_emulator == 'true'
         timeout-minutes: 20
+        env:
+          OPENLESS_CACHE_ROOT: ${{ runner.temp }}/openless-cache
         run: bash scripts/cicd/lib/acceptance/android-emulator.sh run
 
   harmony:
@@ -409,8 +406,10 @@ jobs:
         if: inputs.platform != 'linux-x11'
         working-directory: openless-all/app
         run: |
-          cargo test --locked -p openless-core -p openless-harmony-host
+          cargo test --locked -p openless-core --features test-support
+          cargo test --locked -p openless-harmony-host
           cargo clippy --locked -p openless-core --all-targets -- -D warnings
+          cargo clippy --locked -p openless-core --features test-support --all-targets -- -D warnings
           cargo test --locked --manifest-path crates/openless-tauri-shared/Cargo.toml --target-dir target --test remote_tls
           pwsh -NoProfile -File scripts/check-core-deps.ps1
           pwsh -NoProfile -File scripts/check-core-deps.ps1 openless-linux-host

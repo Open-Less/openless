@@ -20,3 +20,4 @@ openless-linux-host = { path = "../host", default-features = false }
 default = ["x11-clipboard", "local-asr"]
 x11-clipboard = ["openless-linux-host/x11-clipboard"]
 local-asr = ["openless-linux-host/local-asr"]
+qa-harness = ["openless-core/qa-harness", "openless-linux-host/qa-harness"]

@@ -1,9 +1,7 @@
-use std::collections::HashMap;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::SystemTime;
 
 use futures_util::future::BoxFuture;
 
@@ -39,63 +37,19 @@ impl ExternalRecordingArchive {
         plan: &RecordingPlan,
     ) -> std::io::Result<Self> {
         std::fs::create_dir_all(directory)?;
-        let mut groups: HashMap<uuid::Uuid, (SystemTime, Vec<PathBuf>)> = HashMap::new();
-        for entry in std::fs::read_dir(directory)?.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("wav") {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
-            };
-            let session_stem = stem.strip_suffix(".raw").unwrap_or(stem);
-            let Ok(session_id) = uuid::Uuid::parse_str(session_stem) else {
-                continue;
-            };
-            let Ok(metadata) = entry.metadata() else {
-                continue;
-            };
-            if !metadata.is_file() {
-                continue;
-            }
-            let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            groups
-                .entry(session_id)
-                .and_modify(|group| {
-                    group.0 = group.0.max(modified);
-                    group.1.push(path.clone());
-                })
-                .or_insert_with(|| (modified, vec![path]));
-        }
-        let now = SystemTime::now();
-        let retention = plan.retention_days;
-        groups.retain(|_, (modified, paths)| {
-            let expired = retention > 0
-                && now
-                    .duration_since(*modified)
-                    .is_ok_and(|age| age.as_secs() > u64::from(retention) * 86_400);
-            if expired {
-                for path in paths {
-                    let _ = std::fs::remove_file(path);
-                }
-            }
-            !expired
-        });
-        let cap = plan
-            .max_entries
-            .map(|count| (count as usize).clamp(1, crate::history::HISTORY_CAP))
-            .unwrap_or(crate::history::HISTORY_CAP);
-        let mut ordered: Vec<_> = groups.into_iter().collect();
-        ordered.sort_by_key(|(_, (modified, _))| std::cmp::Reverse(*modified));
-        for (_, (_, paths)) in ordered.into_iter().skip(cap.saturating_sub(1)) {
-            for path in paths {
-                let _ = std::fs::remove_file(path);
-            }
-        }
+        crate::wav_archive::prune_wav_recordings(
+            directory,
+            plan.retention_days,
+            plan.max_entries,
+            true,
+            1,
+            |_| false,
+            |path| std::fs::remove_file(path),
+        )?;
 
         let path = directory.join(file_name);
         let mut file = crate::fs_ops::create_private_file(&path)?;
-        file.write_all(&crate::audio::encode_dictation_wav(&[]).expect("empty PCM is valid"))?;
+        file.write_all(&crate::audio::dictation_wav_header(0))?;
         Ok(Self {
             path,
             writer: Mutex::new((Some(file), 0)),
@@ -194,17 +148,19 @@ impl RecordingArchive for ExternalRecordingArchive {
             let wav = std::fs::read(path).map_err(|error| {
                 BackendError::new(BackendErrorCode::Persistence, error.to_string())
             })?;
-            if wav.len() <= 44
-                || &wav[..4] != b"RIFF"
-                || &wav[8..12] != b"WAVE"
-                || !(wav.len() - 44).is_multiple_of(2)
-            {
+            let pcm = crate::audio::decode_dictation_wav(&wav).map_err(|_| {
+                BackendError::new(
+                    BackendErrorCode::Persistence,
+                    "remote recording WAV is empty or invalid",
+                )
+            })?;
+            if pcm.is_empty() {
                 return Err(BackendError::new(
                     BackendErrorCode::Persistence,
                     "remote recording WAV is empty or invalid",
                 ));
             }
-            Ok(wav[44..].to_vec())
+            Ok(pcm.to_vec())
         })
     }
 

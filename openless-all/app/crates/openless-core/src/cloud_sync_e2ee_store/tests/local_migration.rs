@@ -142,7 +142,7 @@ async fn android_and_core_roll_back_at_each_android_write_and_recover_failed_rol
     source
         .repo
         .preferences
-        .update(|prefs| prefs.theme_mode = crate::contract::ThemeMode::Dark)
+        .update(|prefs| prefs.theme_mode = crate::shared_types::ThemeMode::Dark)
         .unwrap();
     let artifact = source
         .store
@@ -809,12 +809,12 @@ async fn failed_android_fence_release_keeps_journal_and_recovery_does_not_replay
     target
         .repo
         .preferences
-        .update(|prefs| prefs.theme_mode = crate::contract::ThemeMode::Light)
+        .update(|prefs| prefs.theme_mode = crate::shared_types::ThemeMode::Light)
         .unwrap();
     target.store.recover_registered().await.unwrap();
     assert_eq!(
         target.repo.preferences.get().theme_mode,
-        crate::contract::ThemeMode::Light
+        crate::shared_types::ThemeMode::Light
     );
     assert_eq!(state.value(), portable("dark"));
     assert!(!state.0.lock().unwrap().recovering);

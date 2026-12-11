@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AndroidPermissionsPanel } from '@android/components/AndroidPermissionsPanel';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import {
   getLinuxInputPluginStatus,
   type LinuxInputPluginStatus,
@@ -21,10 +20,6 @@ import { isLinuxHost } from '../../runtime/environment';
 import { LinuxTextAccessSection } from './LinuxTextAccessSection';
 import { LinuxGlobalShortcutsSection } from './LinuxGlobalShortcutsSection';
 import { useLayoutStack, useConservativeLayout } from '../../lib/useMobileLayout';
-import {
-  checkAndroidMicrophoneAccess,
-  requestAndroidMicrophoneAccess,
-} from '@android/lib/androidMicrophonePermission';
 import type {
   HotkeyStatus,
   PermissionStatus,
@@ -37,8 +32,6 @@ import { Button as Btn } from '../../ui/controls/Button';
 import { Card } from '../../ui/layout/Card';
 import { Pill } from '../../ui/controls/Pill';
 import { SettingRow } from '../../ui/controls/SettingRow';
-
-const ANDROID_SETUP_WIZARD_COMPLETE_KEY = 'openless.androidSetupWizardComplete';
 
 export function PermissionsSection() {
   const { t, i18n } = useTranslation();
@@ -88,9 +81,7 @@ export function PermissionsSection() {
     if (pendingPermissions.current) return pendingPermissions.current;
     const request = Promise.all([
       checkAccessibilityPermission(),
-      platformCaps.platform === 'android'
-        ? checkAndroidMicrophoneAccess()
-        : checkMicrophonePermission(),
+      checkMicrophonePermission(),
     ]).then(([a, m]) => {
       if (!active.current) return;
       setAccessibility(a);
@@ -170,17 +161,9 @@ export function PermissionsSection() {
   };
 
   const reRequestMicrophone = async () => {
-    const isAndroid = platformCaps?.platform === 'android';
-    if (isAndroid && (microphone === 'denied' || microphone === 'restricted')) {
-      recheckOnReturn.current = true;
-      await openSystemSettings('microphone');
-      return;
-    }
-    const status = isAndroid
-      ? await requestAndroidMicrophoneAccess()
-      : await requestMicrophonePermission();
+    const status = await requestMicrophonePermission();
     setMicrophone(status);
-    if (!isAndroid && (status === 'denied' || status === 'restricted')) {
+    if (status === 'denied' || status === 'restricted') {
       recheckOnReturn.current = true;
       await openSystemSettings('microphone');
       return;
@@ -209,18 +192,6 @@ export function PermissionsSection() {
             onClick={() => window.dispatchEvent(new Event(REOPEN_ONBOARDING_EVENT))}
           >
             {t('desktopGuide.reopen')}
-          </Btn>
-        )}
-        {platformCaps?.platform === 'android' && (
-          <Btn
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              localStorage.removeItem(ANDROID_SETUP_WIZARD_COMPLETE_KEY);
-              window.location.reload();
-            }}
-          >
-            {t('settings.permissions.rerunAndroidSetup')}
           </Btn>
         )}
       </div>
@@ -342,10 +313,7 @@ export function PermissionsSection() {
           </div>
         </SettingRow>
       )}
-      {platformCaps?.supportsOverlay && platformCaps.platform === 'android' && (
-        <AndroidPermissionsPanel mode="permissionsOnly" />
-      )}
-      {windowsIme?.state !== 'notWindows' && platformCaps?.platform !== 'android' && (
+      {windowsIme?.state !== 'notWindows' && (
         <SettingRow label={t('settings.permissions.windowsImeLabel')}>
           <div style={permissionActionsStyle}>
             {windowsIme && (

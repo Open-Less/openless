@@ -1,4 +1,4 @@
-import { motion, useReducedMotion } from 'framer-motion';
+import { motion, useReducedMotion } from 'motion/react';
 import { motionCurve } from '../../lib/motionTiming';
 import { scaledDuration, useMotionTokens } from '../../lib/motionTokens';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';

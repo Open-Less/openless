@@ -90,12 +90,21 @@ windows = { version = "0.58", features = ["implement", "Win32_UI_Accessibility",
 winreg = "0.52"
 libloading = "0.8.9"
 window-vibrancy = "0.7"
+openless-desktop-tauri = { path = "../../app/crates/openless-desktop-tauri" }
 openless-tauri-shared = { path = "../../app/crates/openless-tauri-shared" }
+openless-sherpa-engine = { path = "../../app/crates/openless-sherpa-engine" }
 
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
-issue-1266-diagnostics = []
+qa-harness = [
+    "openless-core/qa-harness",
+    "openless-tauri-shared/qa-harness",
+    "openless-desktop-tauri/qa-harness",
+]
+
+[dev-dependencies]
+openless-core = { path = "../../app/crates/openless-core", features = ["test-support"] }
 
 [profile.release]
 # 之前没有 [profile.release] —— 发布版走 Cargo 默认（无 LTO、不 strip、

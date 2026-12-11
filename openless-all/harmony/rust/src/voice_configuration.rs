@@ -80,13 +80,11 @@ pub(super) fn import(host: &Host, snapshot: Value) -> Result<Value, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.to_string()),
     }
-    let temporary = directory.join("ime-voice-channels.tmp");
-    std::fs::write(
-        &temporary,
-        serde_json::to_vec(&channels).map_err(|e| e.to_string())?,
+    openless_core::fs_ops::write_private_atomic(
+        &directory.join("channels.json"),
+        &serde_json::to_vec(&channels).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    std::fs::rename(temporary, directory.join("channels.json")).map_err(|e| e.to_string())?;
     let _entered = host.runtime.enter();
     host.backend
         .update_settings(
@@ -95,13 +93,11 @@ pub(super) fn import(host: &Host, snapshot: Value) -> Result<Value, String> {
             &openless_core::settings::NoopSettingsRuntime,
         )
         .map_err(|e| e.to_string())?;
-    let temporary = directory.join("ime-voice-configuration.tmp");
-    std::fs::write(
-        &temporary,
-        serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?,
+    openless_core::fs_ops::write_private_atomic(
+        &marker,
+        &serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    std::fs::rename(temporary, marker).map_err(|e| e.to_string())?;
     Ok(json!(true))
 }
 

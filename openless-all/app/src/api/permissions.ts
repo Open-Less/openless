@@ -21,11 +21,3 @@ export const getLinuxGlobalShortcutsStatus = () => invokeOrPreview<LinuxGlobalSh
 export const enableLinuxGlobalShortcuts = () => invokeOrPreview<LinuxGlobalShortcutsStatus>('enable_linux_global_shortcuts', undefined, () => { throw new Error('Desktop global shortcut portal unavailable'); });
 export const disableLinuxGlobalShortcuts = () => invokeOrPreview<LinuxGlobalShortcutsStatus>('disable_linux_global_shortcuts', undefined, () => ({ enabled: false, authorizing: false, shortcuts: [], error: null }));
 export * from '../lib/ipc/permissions';
-export {
-  getAndroidOverlayStatus,
-  requestAndroidOverlayPermission,
-  showAndroidOverlay,
-  hideAndroidOverlay,
-  getAndroidAccessibilityStatus,
-  requestAndroidAccessibilityPermission,
-} from '../lib/ipc/platform-exports';

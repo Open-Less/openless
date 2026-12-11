@@ -78,7 +78,7 @@
     "active": true,
     "targets": "all",
     "externalBin": [
-      "../native-capsule/target/bundle/openless-native-capsule"
+      "../../app/crates/openless-native-capsule/target/bundle/openless-native-capsule"
     ],
     "resources": {
       "../../app/crates/micyou-dsp/LICENSE": "licenses/micyou/LICENSE",

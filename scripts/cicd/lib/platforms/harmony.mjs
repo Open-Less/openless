@@ -14,6 +14,7 @@ import { ensureNodeModules } from './frontend.mjs';
 const HARMONY_CONTRACT_TESTS = [
   'scripts/harmony-entry-startup.test.mjs',
   'scripts/harmony-app-dictation.test.mjs',
+  'scripts/harmony-siwc.test.mjs',
   'scripts/harmony-voice-configuration.test.mjs',
   'scripts/harmony-panel-layout.test.mjs',
   'scripts/harmony-editor-compat.test.mjs',

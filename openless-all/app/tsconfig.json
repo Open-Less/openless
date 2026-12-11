@@ -19,7 +19,6 @@
     "noFallthroughCasesInSwitch": true,
     "baseUrl": ".",
     "paths": {
-      "@android/*": ["../android/frontend/*"],
       "@/*": ["third_party/rare-ui/*"],
       "react": ["./node_modules/@types/react"],
       "react/*": ["./node_modules/@types/react/*"],
@@ -30,7 +29,7 @@
     },
     "typeRoots": ["./node_modules/@types"]
   },
-  "include": ["src", "../android/frontend", "ask-window"],
+  "include": ["src", "ask-window"],
   "references": [
     {
       "path": "./tsconfig.node.json"

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 MODE="${1:-run}"
-APP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../openless-all/app" && pwd)"
+ANDROID_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../openless-all/android" && pwd)"
 IMAGE_DIR="$ANDROID_HOME/system-images/android-35/google_apis/x86_64"
 
 validate_emulator() {
@@ -122,6 +122,18 @@ for setting in window_animation_scale transition_animation_scale animator_durati
   adb -s emulator-5554 shell settings put global "$setting" 0
 done
 
-cd "$APP_ROOT"
-src-tauri/gen/android/gradlew --project-dir src-tauri/gen/android \
-  :app:connectedX86_64DebugAndroidTest -x :app:rustBuildX86_64Debug --no-daemon
+cd "$ANDROID_ROOT"
+chmod +x ./gradlew
+GRADLE_ARGS=(
+  --project-dir "$ANDROID_ROOT"
+  :app:connectedDebugAndroidTest
+  -PopenlessAbis=x86_64
+  -x :app:verifyNativePayload
+  --no-daemon
+)
+if [ -n "${OPENLESS_ANDROID_EMULATOR_STAGE:-}" ] && [ -d "${OPENLESS_ANDROID_EMULATOR_STAGE}" ]; then
+  GRADLE_ARGS+=("-PopenlessNativeStage=${OPENLESS_ANDROID_EMULATOR_STAGE}")
+elif [ -n "${OPENLESS_CACHE_ROOT:-}" ] && [ -d "${OPENLESS_CACHE_ROOT}/android-native-stage-x86_64" ]; then
+  GRADLE_ARGS+=("-PopenlessNativeStage=${OPENLESS_CACHE_ROOT}/android-native-stage-x86_64")
+fi
+./gradlew "${GRADLE_ARGS[@]}"

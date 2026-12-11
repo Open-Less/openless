@@ -1,7 +1,6 @@
 import { getRuntimeEnvironment } from './environment';
 import { invokeHarmony } from '../lib/harmonyBridge';
-import { invokeHttp, isHttpBridge } from '../lib/httpBridge';
-import { invokeGtk } from '../lib/gtkBridge';
+import { invokeHttp } from '../lib/httpBridge';
 import { listenHostEvent } from '../lib/hostEventBus';
 
 export const BACKEND_CONTRACT_VERSION = '2.0.0';
@@ -41,7 +40,7 @@ async function invokeNative<T>(
   args?: Record<string, unknown>,
 ): Promise<T> {
   if (host === 'harmony') return invokeHarmony<T>(command, args);
-  if (host === 'linux') return isHttpBridge ? invokeHttp<T>(command, args) : invokeGtk<T>(command, args);
+  if (host === 'linux') return invokeHttp<T>(command, args);
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<T>(command, args);
 }

@@ -169,28 +169,10 @@ fn required<'a>(args: &'a Value, field: &str) -> Result<&'a str, String> {
         .as_str()
         .ok_or_else(|| format!("{field} required"))
 }
-fn channel_kind(args: &Value) -> Result<openless_core::ChannelKind, String> {
-    openless_core::ChannelKind::parse(required(args, "kind")?).map_err(|e| e.to_string())
-}
 fn credential_key(args: &Value) -> Result<openless_core::CredentialKey, String> {
-    let account = required(args, "account")?;
-    let namespace = if account == openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT {
-        openless_core::CredentialNamespace::Marketplace
-    } else if account == openless_core::web_search::CONFIG_ACCOUNT
-        || account == openless_core::deepseek_suite::CONFIG_ACCOUNT
-    {
-        openless_core::CredentialNamespace::Application
-    } else if account.starts_with("ark.") {
-        openless_core::CredentialNamespace::Llm
-    } else if account.starts_with("omni.") {
-        openless_core::CredentialNamespace::Omni
-    } else {
-        openless_core::CredentialNamespace::Asr
-    };
-    openless_core::CredentialKey::new(
-        namespace,
+    openless_core::credential_accounts::credential_key(
+        required(args, "account")?,
         args["provider"].as_str().map(str::to_owned),
-        account,
     )
     .map_err(|e| e.to_string())
 }
@@ -206,83 +188,33 @@ fn ime_dictionary_base(host: &Host) -> PathBuf {
 
 fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
     let b = &host.backend;
-    let value = match command {
-        "__export_voice_configuration" => voice_configuration::export(host)?,
-        "__import_voice_configuration" => voice_configuration::import(host, args)?,
-        "ime_dictionary_select" => json!(openless_core::ime_dictionary::select(
-            &ime_dictionary_base(host)
-        )),
-        "ime_dictionary_reject" => json!(openless_core::ime_dictionary::reject(
-            &ime_dictionary_base(host)
-        )),
+    match command {
+        "__export_voice_configuration" => return voice_configuration::export(host),
+        "__import_voice_configuration" => return voice_configuration::import(host, args),
+        "ime_dictionary_select" => {
+            return Ok(json!(openless_core::ime_dictionary::select(
+                &ime_dictionary_base(host)
+            )));
+        }
+        "ime_dictionary_reject" => {
+            return Ok(json!(openless_core::ime_dictionary::reject(
+                &ime_dictionary_base(host)
+            )));
+        }
         "ime_dictionary_update" => {
-            json!(host
+            return Ok(json!(host
                 .runtime
                 .block_on(openless_core::ime_dictionary::update(
                     &ime_dictionary_base(host),
                     args["force"].as_bool().unwrap_or(false)
-                ))?)
+                ))?));
         }
-        "ime_cloud_candidates" => json!(host
-            .runtime
-            .block_on(openless_core::ime_cloud::query(required(&args, "pinyin")?))),
-        "accept_pending_correction" => {
-            b.accept_pending_correction(required(&args, "id")?)
-                .map_err(|e| e.to_string())?;
-            Value::Null
+        "ime_cloud_candidates" => {
+            return Ok(json!(host.runtime.block_on(
+                openless_core::ime_cloud::query(required(&args, "pinyin")?)
+            )));
         }
-        "reject_pending_correction" => {
-            b.reject_pending_correction(required(&args, "id")?);
-            Value::Null
-        }
-        "dismiss_vocab_suggestions" => {
-            b.dismiss_pending_corrections();
-            Value::Null
-        }
-        "record_channel_test" => {
-            host.runtime
-                .block_on(b.record_channel_test(
-                    channel_kind(&args)?,
-                    required(&args, "id")?.into(),
-                    args["ok"].as_bool().ok_or("ok required")?,
-                    serde_json::from_value(args["latencyMs"].clone()).map_err(|e| e.to_string())?,
-                    args["error"].as_str().map(str::to_owned),
-                ))
-                .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "cloud_sync_status" => json!(host
-            .runtime
-            .block_on(b.cloud_sync_status())
-            .map_err(|e| e.to_string())?),
-        "cloud_sync_upload" => json!(host
-            .runtime
-            .block_on(
-                b.cloud_sync_upload(
-                    args["baseRevision"]
-                        .as_u64()
-                        .ok_or("baseRevision required")?,
-                    serde_json::from_value(args["uiPreferences"].clone())
-                        .map_err(|e| e.to_string())?
-                )
-            )
-            .map_err(|e| e.to_string())?),
-        "cloud_sync_restore" => json!(host
-            .runtime
-            .block_on(b.cloud_sync_restore())
-            .map_err(|e| e.to_string())?),
-        "cloud_sync_delete" => json!(host
-            .runtime
-            .block_on(
-                b.cloud_sync_delete(
-                    args["baseRevision"]
-                        .as_u64()
-                        .ok_or("baseRevision required")?
-                )
-            )
-            .map_err(|e| e.to_string())?),
         "__marketplace_download_archive" => {
-            use base64::Engine;
             let bytes = host
                 .runtime
                 .block_on(
@@ -294,44 +226,31 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             if bytes.len() > 512 * 1024 {
                 return Err("风格包 ZIP 最大为 512 KiB".into());
             }
-            json!(base64::engine::general_purpose::STANDARD.encode(bytes))
+            return Ok(json!(
+                openless_core::history_retranscription::encode_base64_standard(&bytes)
+            ));
         }
-        "read_audio_recording" => history::read(host, &args)?,
-        "retranscribe_recording" => history::retranscribe(host, &args)?,
-        "apply_quick_note_repolish" => json!(b
-            .apply_history_repolish(
-                required(&args, "sessionId")?,
-                required(&args, "text")?.into(),
-                args["stylePackId"].as_str().map(str::to_owned)
-            )
-            .map_err(|e| e.to_string())?),
-        "repolish" => json!(host
-            .runtime
-            .block_on(
-                b.services()
-                    .auxiliary
-                    .repolish(openless_core::RepolishRequest {
-                        raw_text: required(&args, "rawText")?.into(),
-                        style_pack_id: args["stylePackId"].as_str().map(str::to_owned),
-                        front_app: None,
-                    })
-            )
-            .map_err(|e| e.to_string())?),
-        "start_dictation" => json!(host
-            .runtime
-            .block_on(b.start_external_dictation_with_options(
-                openless_core::DictationStartOptions {
-                    insert_text: false,
-                    ..Default::default()
-                }
-            ))
-            .map_err(|e| e.to_string())?),
-        "stop_dictation" => json!(host
-            .runtime
-            .block_on(b.stop_dictation_session(
-                serde_json::from_value(args["session"].clone()).map_err(|e| e.to_string())?
-            ))
-            .map_err(|e| e.to_string())?),
+        "read_audio_recording" => return history::read(host, &args),
+        "retranscribe_recording" => return history::retranscribe(host, &args),
+        "start_dictation" => {
+            return Ok(json!(host
+                .runtime
+                .block_on(b.start_external_dictation_with_options(
+                    openless_core::DictationStartOptions {
+                        insert_text: false,
+                        ..Default::default()
+                    }
+                ))
+                .map_err(|e| e.to_string())?));
+        }
+        "stop_dictation" => {
+            return Ok(json!(host
+                .runtime
+                .block_on(b.stop_dictation_session(
+                    serde_json::from_value(args["session"].clone()).map_err(|e| e.to_string())?
+                ))
+                .map_err(|e| e.to_string())?));
+        }
         "cancel_dictation" => {
             let id = serde_json::from_value(args["session"].clone()).map_err(|e| e.to_string())?;
             if let Err(error) = host.runtime.block_on(b.cancel_dictation(id)) {
@@ -342,119 +261,69 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                     return Err(error.to_string());
                 }
             }
-            Value::Null
+            return Ok(Value::Null);
         }
         "get_startup_snapshot" => {
-            json!({"contractVersion":openless_core::BACKEND_CONTRACT_VERSION,"backend":b.snapshot()})
+            return Ok(json!({
+                "contractVersion": openless_core::BACKEND_CONTRACT_VERSION,
+                "backend": b.snapshot(),
+            }));
         }
-        "__test_style_pack_roundtrip" => self_test::styles(host)?,
-        "__test_voice_roundtrip" => self_test::voice(host)?,
-        "__revision_snapshot" => json!(b.snapshot()),
-        "get_platform_capabilities" => json!(capabilities()),
-        "check_network" => host.runtime.block_on(async {
-            let start = std::time::Instant::now();
-            let probe = openless_core::net::http()
-                .get(format!(
-                    "{}/packs?limit=1",
-                    openless_core::MARKETPLACE_BASE_URL
-                ))
-                .timeout(std::time::Duration::from_secs(8))
-                .send()
-                .await;
-            match probe {
-                Ok(_) => json!({"online":true,"latencyMs":start.elapsed().as_millis() as u64}),
-                Err(_) => json!({"online":false,"latencyMs":null}),
-            }
-        }),
-        "siwc_status" | "siwc_models" | "siwc_action" | "__siwc_begin" => {
-            host.runtime.block_on(async {
+        "__test_style_pack_roundtrip" => return self_test::styles(host),
+        "__test_voice_roundtrip" => return self_test::voice(host),
+        "__revision_snapshot" => return Ok(json!(b.snapshot())),
+        "get_platform_capabilities" => return Ok(json!(capabilities())),
+        "check_network" => {
+            return Ok(host.runtime.block_on(async {
+                let start = std::time::Instant::now();
+                let probe = openless_core::net::http()
+                    .get(format!(
+                        "{}/packs?limit=1",
+                        openless_core::MARKETPLACE_BASE_URL
+                    ))
+                    .timeout(std::time::Duration::from_secs(8))
+                    .send()
+                    .await;
+                match probe {
+                    Ok(_) => {
+                        json!({"online":true,"latencyMs":start.elapsed().as_millis() as u64})
+                    }
+                    Err(_) => json!({"online":false,"latencyMs":null}),
+                }
+            }));
+        }
+        "__siwc_begin" => {
+            return host.runtime.block_on(async {
                 let channel = required(&args, "channelId")?.to_string();
-                let service = b
+                let _service = b
                     .siwc_for_channel(&channel)
                     .await
                     .map_err(|e| e.to_string())?;
-                if command == "__siwc_begin"
-                    || (command == "siwc_action"
-                        && matches!(args["action"].as_str(), Some("select" | "disconnect")))
-                {
-                    b.invalidate_channel_test(openless_core::ChannelKind::Llm, channel.clone())
-                        .await
-                        .map_err(|e| e.to_string())?;
-                }
-                let result = match command {
-                    "siwc_status" => {
-                        json!(service.status(&channel).await.map_err(|e| e.to_string())?)
-                    }
-                    "siwc_models" => json!(service
-                        .list_models(&channel)
-                        .await
-                        .map_err(|e| e.to_string())?),
-                    "__siwc_begin" => {
-                        let action = required(&args, "action")?;
-                        let launch = b
-                            .begin_siwc_sign_in(
-                                channel,
-                                action == "add_account",
-                                action == "enable_usage",
-                            )
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        json!({"attemptId": launch.attempt_id, "url": launch.authorization_url()})
-                    }
-                    _ => match required(&args, "action")? {
-                        "cancel" => {
-                            service
-                                .cancel_sign_in(&channel)
-                                .await
-                                .map_err(|e| e.to_string())?;
-                            Value::Null
-                        }
-                        "select" => {
-                            service
-                                .select_account(
-                                    channel,
-                                    required(&args, "registrationId")?.to_string(),
-                                )
-                                .await
-                                .map_err(|e| e.to_string())?;
-                            Value::Null
-                        }
-                        "disconnect" => json!(service
-                            .disconnect(&channel)
-                            .await
-                            .map_err(|e| e.to_string())?),
-                        "acknowledge" => {
-                            service
-                                .acknowledge_welcome(channel)
-                                .await
-                                .map_err(|e| e.to_string())?;
-                            Value::Null
-                        }
-                        "retry" => {
-                            service
-                                .retry_usage(channel)
-                                .await
-                                .map_err(|e| e.to_string())?;
-                            Value::Null
-                        }
-                        _ => return Err("unsupported SIWC action".into()),
-                    },
-                };
+                b.invalidate_channel_test(openless_core::ChannelKind::Llm, channel.clone())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let action = required(&args, "action")?;
+                let launch = b
+                    .begin_siwc_sign_in(
+                        channel,
+                        action == "add_account",
+                        action == "enable_usage",
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
                 b.refresh_and_publish_credentials()
                     .await
                     .map_err(|e| e.to_string())?;
-                Ok::<_, String>(result)
-            })?
+                Ok(json!({"attemptId": launch.attempt_id, "url": launch.authorization_url()}))
+            });
         }
-        "get_settings" => json!(b.get_preferences()),
-        "get_credentials" => json!(host
-            .runtime
-            .block_on(b.get_credentials_status())
-            .map_err(|e| e.to_string())?),
+        "get_settings" => return Ok(json!(b.get_preferences())),
         "get_settings_snapshot" => {
-            json!({"preferences":b.get_preferences(),"revision":b.snapshot().preferences_revision})
+            return Ok(json!({
+                "preferences": b.get_preferences(),
+                "revision": b.snapshot().preferences_revision,
+            }));
         }
-        "list_history" => json!(b.list_history().map_err(|e| e.to_string())?),
         "delete_history_entry" => {
             let id = required(&args, "id")?;
             if b.snapshot()
@@ -466,7 +335,7 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             }
             b.delete_history(id).map_err(|e| e.to_string())?;
             history::remove_audio(host, id)?;
-            Value::Null
+            return Ok(Value::Null);
         }
         "clear_history" => {
             if b.snapshot().dictation.session_id.is_some() {
@@ -479,143 +348,9 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                     history::remove_audio(host, &entry.id)?;
                 }
             }
-            Value::Null
+            return Ok(Value::Null);
         }
-        "list_vocab" => json!(b.list_vocabulary().map_err(|e| e.to_string())?),
-        "get_activity_stats" => json!(b.list_activity().map_err(|e| e.to_string())?),
-        "get_activity_apps" => {
-            let year = args["year"].as_u64().and_then(|value| u32::try_from(value).ok()).ok_or("invalid activity year")?;
-            json!(b.list_activity_apps(year).map_err(|e| e.to_string())?)
-        }
-        "list_correction_rules" => json!(b.list_correction_rules().map_err(|e| e.to_string())?),
-        "add_learned_vocab" => {
-            b.add_learned_vocabulary(required(&args, "phrase")?.into())
-                .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "add_correction_rule" => json!(b
-            .add_correction_rule(
-                required(&args, "pattern")?.into(),
-                required(&args, "replacement")?.into()
-            )
-            .map_err(|e| e.to_string())?),
-        "remove_correction_rule" => {
-            b.remove_correction_rule(required(&args, "id")?)
-                .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "set_correction_rule_enabled" => {
-            b.set_correction_rule_enabled(
-                required(&args, "id")?,
-                args["enabled"].as_bool().ok_or("enabled required")?,
-            )
-            .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "list_vocab_presets" => json!(b.list_vocabulary_presets().map_err(|e| e.to_string())?),
-        "save_vocab_presets" => {
-            let store = serde_json::from_value(args["store"].clone()).map_err(|e| e.to_string())?;
-            b.save_vocabulary_presets(&store)
-                .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "add_vocab" => json!(b
-            .add_vocabulary(
-                args["phrase"].as_str().ok_or("phrase required")?.to_owned(),
-                args["note"].as_str().map(str::to_owned)
-            )
-            .map_err(|e| e.to_string())?),
-        "remove_vocab" => {
-            b.remove_vocabulary(args["id"].as_str().ok_or("id required")?)
-                .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "set_vocab_enabled" => {
-            b.set_vocabulary_enabled(
-                args["id"].as_str().ok_or("id required")?,
-                args["enabled"].as_bool().ok_or("enabled required")?,
-            )
-            .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "update_vocab" => {
-            b.update_vocabulary_phrase(
-                args["id"].as_str().ok_or("id required")?,
-                args["phrase"].as_str().ok_or("phrase required")?.into(),
-            )
-            .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "list_style_packs" => json!(b
-            .list_style_packs(&b.get_preferences().active_style_pack_id)
-            .map_err(|e| e.to_string())?),
-        "create_style_pack_from_template" => json!(b
-            .create_style_pack(
-                serde_json::from_value(args["template"].clone()).map_err(|e| e.to_string())?
-            )
-            .map_err(|e| e.to_string())?),
-        "save_style_pack" => json!(b
-            .update_style_pack(
-                serde_json::from_value(args["stylePack"].clone()).map_err(|e| e.to_string())?
-            )
-            .map_err(|e| e.to_string())?),
-        "preview_style_pack_runtime" => json!(b.preview_style_pack_runtime(
-            &serde_json::from_value(args["stylePack"].clone()).map_err(|e| e.to_string())?
-        )),
-        "set_active_style_pack" => json!(b
-            .activate_style_pack(required(&args, "id")?)
-            .map_err(|e| e.to_string())?),
-        "set_style_pack_enabled" => {
-            b.set_style_pack_enabled(
-                required(&args, "id")?,
-                args["enabled"].as_bool().ok_or("enabled required")?,
-            )
-            .map_err(|e| e.to_string())?;
-            json!(b
-                .list_style_packs(&b.get_preferences().active_style_pack_id)
-                .map_err(|e| e.to_string())?)
-        }
-        "read_style_pack_icon" => json!(b
-            .read_style_pack_icon(required(&args, "id")?)
-            .map_err(|e| e.to_string())?),
-        "set_style_pack_icon" => {
-            let png: Option<Vec<u8>> =
-                serde_json::from_value(args["png"].clone()).map_err(|e| e.to_string())?;
-            json!(b
-                .set_style_pack_icon(required(&args, "id")?, png.as_deref())
-                .map_err(|e| e.to_string())?)
-        }
-        "reset_builtin_style_pack" => json!(b
-            .reset_builtin_style_pack(required(&args, "id")?)
-            .map_err(|e| e.to_string())?),
-        "delete_style_pack" => {
-            b.remove_style_pack(required(&args, "id")?)
-                .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "set_default_polish_mode" | "set_style_enabled" => {
-            let mode = serde_json::from_value(args["mode"].clone()).map_err(|e| e.to_string())?;
-            let id = openless_core::style_packs::builtin_style_pack_id(mode);
-            if command == "set_default_polish_mode" {
-                b.activate_style_pack(id).map_err(|e| e.to_string())?;
-            } else {
-                b.set_style_pack_enabled(id, args["enabled"].as_bool().ok_or("enabled required")?)
-                    .map_err(|e| e.to_string())?;
-            }
-            Value::Null
-        }
-        "import_style_pack_from_zip" => json!(b
-            .import_style_pack_path(std::path::Path::new(required(&args, "zipPath")?))
-            .map_err(|e| e.to_string())?),
-        "export_style_pack_to_zip" => {
-            b.export_style_pack_path(
-                required(&args, "id")?,
-                std::path::Path::new(required(&args, "targetPath")?),
-            )
-            .map_err(|e| e.to_string())?;
-            json!(required(&args, "targetPath")?)
-        }
-        "take_splash_playback" => json!(b.take_splash_playback("2")),
+        "take_splash_playback" => return Ok(json!(b.take_splash_playback("2"))),
         "set_settings" => {
             let prefs = openless_core::UserPreferences::decode_value_with_profile(
                 args["prefs"].clone(),
@@ -623,7 +358,7 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             )
             .map_err(|e| e.to_string())?;
             let _entered = host.runtime.enter();
-            json!(
+            return Ok(json!(
                 b.update_settings(
                     prefs,
                     openless_core::SettingsUpdateOptions::SETTINGS_DOCUMENT,
@@ -631,10 +366,11 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 )
                 .map_err(|e| e.to_string())?
                 .preferences
-            )
+            ));
         }
         "update_setting_fields" => {
-            let edits = serde_json::from_value(args["edits"].clone()).map_err(|e| e.to_string())?;
+            let edits =
+                serde_json::from_value(args["edits"].clone()).map_err(|e| e.to_string())?;
             let preferences = openless_core::preference_patch::patch_preferences_with_profile(
                 &b.get_preferences(),
                 &edits,
@@ -650,213 +386,17 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                     &openless_core::settings::NoopSettingsRuntime,
                 )
                 .map_err(|e| e.to_string())?;
-            json!({"preferences":outcome.preferences,"revision":b.snapshot().preferences_revision})
+            return Ok(json!({
+                "preferences": outcome.preferences,
+                "revision": b.snapshot().preferences_revision,
+            }));
         }
-        "get_default_style_system_prompts" => json!(openless_core::StyleSystemPrompts::default()),
-        "list_provider_models" | "validate_provider_credentials" => {
-            let kind = match required(&args, "kind")? {
-                "asr" => openless_core::ProviderKind::Asr,
-                "llm" => openless_core::ProviderKind::Llm,
-                "omni" => openless_core::ProviderKind::Omni,
-                _ => return Err("invalid provider kind".into()),
-            };
-            let request = openless_core::ProviderRequest {
-                kind,
-                channel_id: args["channelId"].as_str().map(str::to_owned),
-                thinking_enabled: b.get_preferences().llm_thinking_enabled,
-            };
-            if command == "list_provider_models" {
-                json!(host
-                    .runtime
-                    .block_on(b.services().provider.list_models(request))
-                    .map_err(|e| e.to_string())?)
-            } else {
-                json!(host
-                    .runtime
-                    .block_on(b.services().provider.validate(request))
-                    .map_err(|e| e.to_string())?)
-            }
-        }
-        "github_device_flow_start" => {
-            let flow = host
-                .runtime
-                .block_on(b.services().marketplace.start_device_flow())
-                .map_err(|e| e.to_string())?;
-            json!({"flowId":flow.flow_id,"userCode":flow.user_code,"verificationUri":flow.verification_uri,"interval":flow.interval_secs,"expiresIn":flow.expires_in_secs})
-        }
-        "github_device_flow_poll" => json!(host
-            .runtime
-            .block_on(
-                b.services()
-                    .marketplace
-                    .poll_device_flow(required(&args, "flowId")?.into())
-            )
-            .map_err(|e| e.to_string())?),
-        "github_device_flow_cancel" => {
-            host.runtime
-                .block_on(
-                    b.services()
-                        .marketplace
-                        .cancel_device_flow(args["flowId"].as_str().map(str::to_owned)),
-                )
-                .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "marketplace_auth_status" => json!(host
-            .runtime
-            .block_on(b.services().marketplace.auth_status())
-            .map_err(|e| e.to_string())?),
         "marketplace_logout" => {
             host.runtime
                 .block_on(b.sign_out_account())
                 .map_err(|e| e.to_string())?;
-            Value::Null
+            return Ok(Value::Null);
         }
-        "marketplace_upload" => json!(host
-            .runtime
-            .block_on(b.services().marketplace.upload(
-                required(&args, "packId")?.into(),
-                args["originPackId"].as_str().map(str::to_owned)
-            ))
-            .map_err(|e| e.to_string())?),
-        "marketplace_like" => json!(host
-            .runtime
-            .block_on(
-                b.services()
-                    .marketplace
-                    .toggle_like(required(&args, "packId")?.into())
-            )
-            .map_err(|e| e.to_string())?),
-        "marketplace_my_likes" => json!(host
-            .runtime
-            .block_on(b.services().marketplace.my_likes())
-            .map_err(|e| e.to_string())?),
-        "marketplace_my_packs" => json!(host
-            .runtime
-            .block_on(b.services().marketplace.my_packs())
-            .map_err(|e| e.to_string())?),
-        "marketplace_delete" => {
-            host.runtime
-                .block_on(
-                    b.services()
-                        .marketplace
-                        .delete(required(&args, "packId")?.into()),
-                )
-                .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "marketplace_list" => json!(host
-            .runtime
-            .block_on(
-                b.services()
-                    .marketplace
-                    .list(openless_core::MarketplaceQuery {
-                        query: args["query"].as_str().map(str::to_owned),
-                        sort: args["sort"].as_str().map(str::to_owned),
-                        limit: args["limit"].as_u64().map(|v| v as u32)
-                    })
-            )
-            .map_err(|e| e.to_string())?),
-        "marketplace_detail" => json!(host
-            .runtime
-            .block_on(
-                b.services()
-                    .marketplace
-                    .detail(required(&args, "packId")?.into())
-            )
-            .map_err(|e| e.to_string())?),
-        "marketplace_install" => json!(host
-            .runtime
-            .block_on(
-                b.services()
-                    .marketplace
-                    .install(required(&args, "packId")?.into())
-            )
-            .map_err(|e| e.to_string())?),
-        "list_provider_descriptors" => {
-            let kind = match required(&args, "kind")? {
-                "asr" => openless_core::ProviderKind::Asr,
-                "llm" => openless_core::ProviderKind::Llm,
-                "omni" => openless_core::ProviderKind::Omni,
-                _ => return Err("invalid provider kind".into()),
-            };
-            json!(openless_core::provider_rules::provider_descriptors(kind))
-        }
-        "list_channels" => json!(host
-            .runtime
-            .block_on(b.list_channels(channel_kind(&args)?))
-            .map_err(|e| e.to_string())?),
-        "create_channel" => json!(host
-            .runtime
-            .block_on(b.create_channel(
-                channel_kind(&args)?,
-                required(&args, "providerType")?.into(),
-                args["name"].as_str().unwrap_or("").into()
-            ))
-            .map_err(|e| e.to_string())?),
-        "rename_channel" => {
-            host.runtime
-                .block_on(b.rename_channel(
-                    channel_kind(&args)?,
-                    required(&args, "id")?.into(),
-                    required(&args, "name")?.into(),
-                ))
-                .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "delete_channel" => {
-            host.runtime
-                .block_on(b.delete_channel(channel_kind(&args)?, required(&args, "id")?.into()))
-                .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "delete_channel_if_blank" => json!(host
-            .runtime
-            .block_on(
-                b.delete_channel_if_blank(channel_kind(&args)?, required(&args, "id")?.into())
-            )
-            .map_err(|e| e.to_string())?),
-        "set_channel_enabled" => {
-            host.runtime
-                .block_on(b.set_channel_enabled(
-                    channel_kind(&args)?,
-                    required(&args, "id")?.into(),
-                    args["enabled"].as_bool().ok_or("enabled required")?,
-                ))
-                .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "set_channel_provider_type" => {
-            host.runtime
-                .block_on(b.set_channel_provider_type(
-                    channel_kind(&args)?,
-                    required(&args, "id")?.into(),
-                    required(&args, "providerType")?.into(),
-                ))
-                .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "reorder_channels" => {
-            host.runtime
-                .block_on(b.reorder_channels(
-                    channel_kind(&args)?,
-                    serde_json::from_value(args["ids"].clone()).map_err(|e| e.to_string())?,
-                ))
-                .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "read_credential" => json!(host
-            .runtime
-            .block_on(b.read_credential(credential_key(&args)?))
-            .map_err(|e| e.to_string())?
-            .map(|v| v.into_exposed())),
-        "set_credential" => json!(host
-            .runtime
-            .block_on(b.set_credential(
-                credential_key(&args)?,
-                openless_core::SecretValue::new(required(&args, "value")?)
-            ))
-            .map_err(|e| e.to_string())?),
         "__hydrate_credential" => {
             host.credentials
                 .hydrate(
@@ -864,35 +404,50 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                     openless_core::SecretValue::new(required(&args, "value")?),
                 )
                 .map_err(|e| e.to_string())?;
-            json!(host
+            return Ok(json!(host
                 .runtime
                 .block_on(b.refresh_and_publish_credentials())
-                .map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?));
         }
-        "__credential_writes" => host
-            .credentials
-            .dirty_records()
-            .map_err(|e| e.to_string())?,
+        "__credential_writes" => {
+            return host.credentials.dirty_records().map_err(|e| e.to_string());
+        }
         "__ack_credential_writes" => {
             host.credentials
                 .acknowledge_dirty()
                 .map_err(|e| e.to_string())?;
-            Value::Null
+            return Ok(Value::Null);
         }
-        "set_active_asr_provider" | "set_active_llm_provider" | "set_active_omni_provider" => {
-            let slot = match command {
-                "set_active_asr_provider" => openless_core::ProviderSlot::Asr,
-                "set_active_llm_provider" => openless_core::ProviderSlot::Llm,
-                _ => openless_core::ProviderSlot::Omni,
-            };
-            json!(host
-                .runtime
-                .block_on(b.set_active_provider(slot, required(&args, "provider")?.into()))
-                .map_err(|e| e.to_string())?)
+        _ => {}
+    }
+    if let Some(res) = openless_core::rpc::dispatch_vocabulary_full(b, command, &args)
+        .or_else(|| openless_core::rpc::dispatch_style_packs_full(b, command, &args))
+        .or_else(|| openless_core::rpc::dispatch_history_and_state_full(b, command, &args))
+        .or_else(|| openless_core::rpc::dispatch_provider_descriptors(command, &args))
+    {
+        return res;
+    }
+    if let Some(res) = host.runtime.block_on(async {
+        if let Some(r) = openless_core::rpc::dispatch_channels_full(b, command, &args).await {
+            return Some(r);
         }
-        _ => return Err(format!("HarmonyOS command not implemented: {command}")),
-    };
-    Ok(value)
+        if let Some(r) = openless_core::rpc::dispatch_providers(b, command, &args).await {
+            return Some(r);
+        }
+        if let Some(r) = openless_core::rpc::dispatch_marketplace(b, command, &args).await {
+            return Some(r);
+        }
+        if let Some(r) = openless_core::rpc::dispatch_cloud_sync_v1(b, command, &args).await {
+            return Some(r);
+        }
+        openless_core::rpc::dispatch_siwc_common(b, command, &args).await
+    }) {
+        return res;
+    }
+    if command == "siwc_action" {
+        return Err("unsupported SIWC action".into());
+    }
+    Err(format!("HarmonyOS command not implemented: {command}"))
 }
 #[no_mangle]
 pub unsafe extern "C" fn openless_invoke(

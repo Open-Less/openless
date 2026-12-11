@@ -208,6 +208,21 @@ pub(crate) fn backend_dependencies(
             Arc::clone(&credential_store),
             Arc::clone(&polisher),
         ));
+    #[cfg(feature = "qa-harness")]
+    let host_recorder: Arc<dyn AudioRecorder> = if openless_core::qa_harness::is_enabled() {
+        let qa = openless_core::qa_harness::global();
+        if let Ok(dir) = crate::persistence::data_dir() {
+            qa.set_data_dir(dir);
+        }
+        qa.recorder()
+    } else {
+        Arc::new(TauriAudioRecorder {
+            app: Arc::clone(&app),
+            backend: Arc::clone(&backend),
+            warm_hub,
+        })
+    };
+    #[cfg(not(feature = "qa-harness"))]
     let host_recorder: Arc<dyn AudioRecorder> = Arc::new(TauriAudioRecorder {
         app: Arc::clone(&app),
         backend: Arc::clone(&backend),
@@ -296,7 +311,16 @@ pub(crate) fn backend_dependencies(
             Some(Arc::new(TauriSelectionRuntime::new(Arc::clone(&app))));
         dependencies.selection_polisher = Some(polisher);
     }
-    dependencies.text_inserter = Arc::new(TauriTextInserter::new(Arc::clone(&app), backend));
+    #[cfg(feature = "qa-harness")]
+    let text_inserter: Arc<dyn openless_core::TextInserter> = if openless_core::qa_harness::is_enabled() {
+        openless_core::qa_harness::global().inserter()
+    } else {
+        Arc::new(TauriTextInserter::new(Arc::clone(&app), backend))
+    };
+    #[cfg(not(feature = "qa-harness"))]
+    let text_inserter: Arc<dyn openless_core::TextInserter> =
+        Arc::new(TauriTextInserter::new(Arc::clone(&app), backend));
+    dependencies.text_inserter = text_inserter;
     dependencies.host_actions = Arc::new(TauriHostActions::new(app, qa_host_context));
     dependencies.dictation_engine = dictation;
     dependencies.credential_store = credential_store;
@@ -1235,6 +1259,10 @@ impl LegacyAudioConsumer for AudioConsumerBridge {
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
         self.inner.consume_pcm_chunk(pcm);
     }
+
+    fn finish_segment(&self) {
+        self.inner.finish_segment();
+    }
 }
 
 enum TauriStagedCapture {
@@ -2043,17 +2071,6 @@ impl ActiveRecording for TauriActiveRecording {
     fn stop(mut self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
         Box::pin(async move {
             let references = self.reference_lease.take().and_then(|lease| lease.stop());
-            use crate::issue1266_debug::{Event, Facts, Kind, Operation, Outcome, Probe};
-            let operation = Operation::new(Probe::P5);
-            let _scope = operation.scope();
-            operation.record(
-                Event::Requested,
-                Outcome::Observed,
-                Facts {
-                    kind: Kind::ActiveRecording,
-                    ..Facts::default()
-                },
-            );
             let recorder = self.recorder.take();
             let warm_capture = self.warm_capture.take();
             let archive = self.archive.clone();
@@ -2068,7 +2085,6 @@ impl ActiveRecording for TauriActiveRecording {
                 ));
             }
             let stop_result = tauri::async_runtime::spawn_blocking(move || {
-                operation.mark(Event::Entered);
                 if let Some(recorder) = recorder {
                     recorder.stop();
                 }
@@ -2090,7 +2106,6 @@ impl ActiveRecording for TauriActiveRecording {
                 if let Some(references) = references {
                     references.finish();
                 }
-                operation.record(Event::Returned, Outcome::Returned, Facts::default());
                 Ok(())
             })
             .await
@@ -2100,7 +2115,6 @@ impl ActiveRecording for TauriActiveRecording {
                     format!("join Tauri recorder stop task: {error}"),
                 )
             })?;
-            operation.mark(Event::AckReceived);
             if reconfigure_voice_activation {
                 let backend = {
                     let slot = backend.lock();

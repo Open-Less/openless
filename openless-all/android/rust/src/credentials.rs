@@ -765,51 +765,55 @@ fn status_with_models(
 ) -> Result<CredentialsStatus, BackendError> {
     use openless_core::provider_rules::*;
     let meta = metadata(root)?;
-    let asr = meta.selected_provider(ProviderSlot::Asr);
-    let llm = meta.selected_provider(ProviderSlot::Llm);
-    let omni = meta.active_provider(ProviderSlot::Omni);
-    let a = entry(root, ProviderSlot::Asr, &asr);
-    let l = entry(root, ProviderSlot::Llm, &llm);
-    let o = entry(root, ProviderSlot::Omni, &omni);
+    let mut active = ActiveCredentialProviders::resolve(&meta, None, true, false);
+    let a = entry(root, ProviderSlot::Asr, &active.asr);
+    let l = entry(root, ProviderSlot::Llm, &active.llm);
+    let o = entry(root, ProviderSlot::Omni, &active.omni);
+    if let Some(t) = a["providerType"].as_str() {
+        active.asr_provider_type = t.to_owned();
+    }
+    if let Some(t) = l["providerType"].as_str() {
+        active.llm_provider_type = t.to_owned();
+    }
+    if active.llm_provider_type == openless_core::siwc::PROVIDER_ID {
+        return unsupported();
+    }
     let present = |v: &Value, key: &str| v[key].as_str().is_some_and(|s| !s.trim().is_empty());
-    let asr_type = a["providerType"].as_str().unwrap_or(&asr);
-    let llm_type = l["providerType"].as_str().unwrap_or(&llm);
-    let config = CredentialConfiguration {
-        asr_api_key: present(a, "apiKey"),
-        asr_endpoint: present(a, "baseURL"),
-        asr_model: present(a, "model"),
-        volcengine_service: a["volcengineService"].as_str().map(str::to_owned),
-        volcengine_auth_mode: a["authMode"].as_str().map(str::to_owned),
-        volcengine_app_key: present(a, "appKey"),
-        volcengine_access_key: present(a, "accessKey"),
-        volcengine_api_key: present(a, "volcengineApiKey"),
-        volcengine_resource_id: present(a, "resourceId"),
-        xfyun_app_id: present(a, "xfyunAppId"),
-        xfyun_api_key: present(a, "xfyunApiKey"),
-        tencent_cloud_app_id: present(a, "tencentCloudAppId"),
-        tencent_cloud_secret_id: present(a, "tencentCloudSecretId"),
-        tencent_cloud_secret_key: present(a, "tencentCloudSecretKey"),
-        llm_api_key: present(l, "apiKey"),
-        llm_endpoint: present(l, "baseURL"),
-        llm_api_key_required: api_key_required(
-            openless_core::ProviderKind::Llm,
-            llm_type,
-            l["baseURL"].as_str(),
-        ),
-        llm_model: present(l, "model"),
-        omni_api_key: present(o, "apiKey"),
-        omni_endpoint: present(o, "baseURL"),
-        omni_model: present(o, "model"),
-        ..Default::default()
+    let has = |ns, _provider: &str, account: &str| match (ns, account) {
+        (CredentialNamespace::Asr, ASR_API_KEY_ACCOUNT) => present(a, "apiKey"),
+        (CredentialNamespace::Asr, ASR_ENDPOINT_ACCOUNT) => present(a, "baseURL"),
+        (CredentialNamespace::Asr, ASR_MODEL_ACCOUNT) => present(a, "model"),
+        (CredentialNamespace::Asr, VOLCENGINE_APP_KEY_ACCOUNT) => present(a, "appKey"),
+        (CredentialNamespace::Asr, VOLCENGINE_ACCESS_KEY_ACCOUNT) => present(a, "accessKey"),
+        (CredentialNamespace::Asr, VOLCENGINE_API_KEY_ACCOUNT) => present(a, "volcengineApiKey"),
+        (CredentialNamespace::Asr, VOLCENGINE_RESOURCE_ID_ACCOUNT) => present(a, "resourceId"),
+        (CredentialNamespace::Asr, XFYUN_APP_ID_ACCOUNT) => present(a, "xfyunAppId"),
+        (CredentialNamespace::Asr, XFYUN_API_KEY_ACCOUNT) => present(a, "xfyunApiKey"),
+        (CredentialNamespace::Asr, TENCENT_CLOUD_APP_ID_ACCOUNT) => present(a, "tencentCloudAppId"),
+        (CredentialNamespace::Asr, TENCENT_CLOUD_SECRET_ID_ACCOUNT) => {
+            present(a, "tencentCloudSecretId")
+        }
+        (CredentialNamespace::Asr, TENCENT_CLOUD_SECRET_KEY_ACCOUNT) => {
+            present(a, "tencentCloudSecretKey")
+        }
+        (CredentialNamespace::Llm, LLM_API_KEY_ACCOUNT) => present(l, "apiKey"),
+        (CredentialNamespace::Llm, LLM_ENDPOINT_ACCOUNT) => present(l, "baseURL"),
+        (CredentialNamespace::Llm, LLM_MODEL_ACCOUNT) => present(l, "model"),
+        (CredentialNamespace::Omni, OMNI_API_KEY_ACCOUNT) => present(o, "apiKey"),
+        (CredentialNamespace::Omni, OMNI_ENDPOINT_ACCOUNT) => present(o, "baseURL"),
+        (CredentialNamespace::Omni, OMNI_MODEL_ACCOUNT) => present(o, "model"),
+        _ => false,
     };
-    let local = if provider_descriptor(openless_core::ProviderKind::Asr, asr_type)
+    let local = if provider_descriptor(openless_core::ProviderKind::Asr, &active.asr_provider_type)
         .is_some_and(|d| d.auth_requirement == AuthRequirement::None)
     {
         Some(if let Some(models) = models {
-            if matches!(asr_type, "sherpa-onnx-local" | "sherpa-onnx")
-                && models
-                    .runtime
-                    .engine_available(openless_core::LocalAsrRuntime::SherpaOnnx)
+            if matches!(
+                active.asr_provider_type.as_str(),
+                "sherpa-onnx-local" | "sherpa-onnx"
+            ) && models
+                .runtime
+                .engine_available(openless_core::LocalAsrRuntime::SherpaOnnx)
             {
                 let target = openless_core::LocalAsrTarget::parse(
                     openless_core::LocalAsrRuntime::SherpaOnnx,
@@ -825,22 +829,15 @@ fn status_with_models(
     } else {
         None
     };
-    if llm_type == openless_core::siwc::PROVIDER_ID {
-        return unsupported();
-    }
-    let llm_configured = llm_configured(llm_type, &config);
-    let asr_configured = asr_configured(asr_type, &config, local);
-    Ok(CredentialsStatus {
-        active_asr_provider: asr,
-        active_llm_provider: llm,
-        pipeline_mode: openless_core::shared_types::effective_pipeline_mode(
-            prefs.multimodal_pipeline_enabled,
-            prefs.pipeline_mode,
-        ),
-        asr_configured,
-        llm_configured,
-        omni_configured: omni_configured(&omni, &config),
-        volcengine_configured: volcengine_configured(&config),
-        ark_configured: llm_configured,
-    })
+    Ok(compute_credentials_status(
+        &active,
+        &prefs,
+        has,
+        a["volcengineService"].as_str().map(str::to_owned),
+        a["authMode"].as_str().map(str::to_owned),
+        l["baseURL"].as_str(),
+        None,
+        local,
+        false,
+    ))
 }

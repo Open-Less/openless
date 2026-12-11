@@ -5,7 +5,8 @@ $appRoot = Split-Path -Parent $PSScriptRoot
 $coreRoot = Join-Path $appRoot "crates/openless-core/src"
 
 $surfaceFiles = @(
-  Join-Path $coreRoot "api.rs"
+  Get-ChildItem -LiteralPath (Join-Path $coreRoot "api") -Filter "*.rs" -Recurse -File |
+    Select-Object -ExpandProperty FullName
   Join-Path $coreRoot "events.rs"
   Join-Path $coreRoot "types.rs"
 )

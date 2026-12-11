@@ -7,16 +7,19 @@ use std::{
         Arc,
     },
 };
-#[path = "asr/blocking_decode.rs"]
-mod blocking_decode;
 #[path = "asr/models.rs"]
 mod models;
-#[path = "asr/sherpa.rs"]
-pub mod sherpa;
-#[path = "asr/sherpa_provider.rs"]
-pub mod sherpa_provider;
-#[path = "asr/sherpa_runtime.rs"]
-pub mod sherpa_runtime;
+#[path = "asr/sherpa_backend.rs"]
+mod sherpa_backend;
+pub use openless_core::asr::sherpa;
+pub mod sherpa_provider {
+    pub use super::sherpa_backend::SherpaOnnxAsr;
+    #[allow(unused_imports)]
+    pub use openless_core::asr::sherpa::SherpaTokenHandler;
+}
+pub mod sherpa_runtime {
+    pub use super::sherpa_backend::{SherpaOnnxRuntime, SherpaTokenEmission};
+}
 
 pub struct AsrPorts {
     pub transcription: Arc<dyn TranscriptionEngine>,
@@ -121,15 +124,6 @@ fn unsupported() -> BackendError {
 }
 fn native_error(error: anyhow::Error) -> BackendError {
     BackendError::new(BackendErrorCode::Provider, format!("{error:#}"))
-}
-fn diagnostic(
-    probe: &str,
-    hypotheses: &[&str],
-    component: &str,
-    stage: &str,
-    metadata: serde_json::Value,
-) {
-    log::debug!("[native-sherpa] {probe} {hypotheses:?} {component} {stage} {metadata}");
 }
 
 struct NativeEngine {
@@ -265,6 +259,9 @@ struct NativeSession {
 impl AudioConsumer for NativeSession {
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
         self.inner.provider.consume_pcm_chunk(pcm);
+    }
+    fn finish_segment(&self) {
+        self.inner.provider.finish_segment();
     }
 }
 impl TranscriptionSession for NativeSession {

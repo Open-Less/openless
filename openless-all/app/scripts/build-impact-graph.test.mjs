@@ -85,13 +85,13 @@ assert.equal(tauriSharedChange.android, false);
 assert.equal(Object.hasOwn(tauriSharedChange, 'ios'), false);
 assert.equal(tauriSharedChange.linux, false);
 
-const androidShellOnly = computeImpact({ changedFiles: ['openless-all/app/src-tauri/Cargo.toml'] });
+const androidShellOnly = computeImpact({ changedFiles: ['openless-all/android/rust/Cargo.toml'] });
 assert.equal(androidShellOnly.android, true);
 assert.equal(androidShellOnly.macos, false);
 assert.equal(androidShellOnly.windows, false);
 assert.equal(Object.hasOwn(androidShellOnly, 'ios'), false);
 
-const coreChange = computeImpact({ changedFiles: ['openless-all/app/crates/openless-core/src/api.rs'] });
+const coreChange = computeImpact({ changedFiles: ['openless-all/app/crates/openless-core/src/api/mod.rs'] });
 assert.equal(coreChange.macos, true);
 assert.equal(coreChange.windows, true);
 assert.equal(coreChange.android, true);
@@ -106,12 +106,19 @@ assert.equal(capsuleChange.capsule, true);
 assert.equal(capsuleChange.macos, true);
 assert.equal(capsuleChange.windows, true);
 
-const nativeCapsuleChange = computeImpact({
-  changedFiles: ['openless-all/macos/native-capsule/src/main.rs'],
+const nativeCapsuleShared = computeImpact({
+  changedFiles: ['openless-all/app/crates/openless-native-capsule/src/main.rs'],
 });
-assert.equal(nativeCapsuleChange.capsule, true);
-assert.equal(nativeCapsuleChange.macos, true);
-assert.equal(nativeCapsuleChange.windows, false);
+assert.equal(nativeCapsuleShared.capsule, true);
+assert.equal(nativeCapsuleShared.macos, true);
+assert.equal(nativeCapsuleShared.windows, true);
+
+const nativeCapsuleMacOnly = computeImpact({
+  changedFiles: ['openless-all/app/crates/openless-native-capsule/src/platform/macos.rs'],
+});
+assert.equal(nativeCapsuleMacOnly.capsule, true);
+assert.equal(nativeCapsuleMacOnly.macos, true);
+assert.equal(nativeCapsuleMacOnly.windows, false);
 
 // 4. Distinguish a known empty diff from an unavailable base.
 const noChange = computeImpact({ baseRef: 'HEAD', compareTrees: true });

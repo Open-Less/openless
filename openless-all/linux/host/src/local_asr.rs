@@ -12,9 +12,7 @@ use std::{
 };
 
 #[cfg(all(target_os = "linux", feature = "local-asr"))]
-#[allow(dead_code)]
-#[path = "../../../app/shared/local-asr/sherpa_engine/mod.rs"]
-mod engine;
+use openless_sherpa_engine as engine;
 #[cfg(all(target_os = "linux", feature = "local-asr"))]
 use engine::native;
 

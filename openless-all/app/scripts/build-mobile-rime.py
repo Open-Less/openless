@@ -130,9 +130,10 @@ def build_prediction_data(src, boost, rime_build, data):
 
 
 def stage_android_rime(opts, root, library, data):
-    destination = APP / 'src-tauri/gen/android/app/src/main'
-    if not destination.exists():
-        raise RuntimeError('Run tauri android init before staging Rime Android assets')
+    if not opts.stage_dir:
+        raise RuntimeError('Android staging requires --stage-dir <path>')
+    destination = Path(opts.stage_dir)
+    destination.mkdir(parents=True, exist_ok=True)
     libraries = destination / ('jniLibs/' + opts.abi)
     libraries.mkdir(parents=True, exist_ok=True)
     shutil.copy2(library, libraries)
@@ -141,7 +142,7 @@ def stage_android_rime(opts, root, library, data):
     if not stl:
         raise RuntimeError('Android libc++_shared.so missing')
     shutil.copy2(stl[0], libraries)
-    shutil.copytree(data, destination / 'assets/rime', dirs_exist_ok=True)
+    shutil.copytree(data, destination / 'generatedAssets/rime', dirs_exist_ok=True)
     deployer = shutil.which('rime_deployer')
     if deployer:
         pre_user = root / 'prebuilt-user'
@@ -155,7 +156,7 @@ def stage_android_rime(opts, root, library, data):
             encoding='utf-8',
         )
         run(deployer, '--build', pre_user, data)
-        prebuilt_dest = destination / 'assets/rime-prebuilt'
+        prebuilt_dest = destination / 'generatedAssets/rime-prebuilt'
         if prebuilt_dest.exists():
             shutil.rmtree(prebuilt_dest)
         shutil.copytree(pre_user / 'build', prebuilt_dest)
@@ -167,7 +168,8 @@ def main():
     parser.add_argument('--ndk', default=os.environ.get('ANDROID_NDK_HOME'))
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--abi', choices=['arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'], default='arm64-v8a')
-    parser.add_argument('--stage', action='store_true', help='Stage JNI and data into the generated Android app')
+    parser.add_argument('--stage', action='store_true', help='Stage JNI and data into the Android native stage directory')
+    parser.add_argument('--stage-dir', default=os.environ.get('OPENLESS_ANDROID_NATIVE_STAGE'), help='Absolute destination directory for Android jniLibs and generatedAssets')
     opts = parser.parse_args()
     root = CACHE / opts.platform
     stage_cache = None

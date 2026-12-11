@@ -13,7 +13,7 @@ import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip';
 import { usePopupViewport } from '../layout/AppViewport';
 import { HoverLabelController } from '../../lib/hoverIntent';
 import { motionCurve, motionDuration, motionEasing } from '../../lib/motionTiming';
-import { motion, useReducedMotion, type Transition } from 'framer-motion';
+import { motion, useReducedMotion, type Transition } from 'motion/react';
 import '../styles/github-activity.css';
 
 export type ContributionLevel = 0 | 1 | 2 | 3 | 4;

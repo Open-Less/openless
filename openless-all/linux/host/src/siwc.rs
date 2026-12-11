@@ -13,6 +13,12 @@ fn entry(key: &str) -> Result<keyring::Entry, SiwcError> {
 }
 impl SiwcVault for Vault {
     fn read(&self, key: &str) -> Result<Option<SecretValue>, SiwcError> {
+        #[cfg(feature = "qa-harness")]
+        if openless_core::qa_harness::is_enabled() {
+            return openless_core::qa_harness::QaFileVault::read(&self.0, "siwc", key)
+                .map(|opt| opt.map(SecretValue::new))
+                .map_err(|_| error("storage_unavailable"));
+        }
         #[cfg(target_os = "linux")]
         {
             crate::passive_secret::read("top.openless.linux.siwc", key)
@@ -25,6 +31,11 @@ impl SiwcVault for Vault {
         }
     }
     fn write(&self, key: &str, value: &str) -> Result<(), SiwcError> {
+        #[cfg(feature = "qa-harness")]
+        if openless_core::qa_harness::is_enabled() {
+            return openless_core::qa_harness::QaFileVault::write(&self.0, "siwc", key, value)
+                .map_err(|_| error("storage_failed"));
+        }
         #[cfg(target_os = "linux")]
         {
             entry(key)?
@@ -38,6 +49,11 @@ impl SiwcVault for Vault {
         }
     }
     fn remove(&self, key: &str) -> Result<(), SiwcError> {
+        #[cfg(feature = "qa-harness")]
+        if openless_core::qa_harness::is_enabled() {
+            return openless_core::qa_harness::QaFileVault::remove(&self.0, "siwc", key)
+                .map_err(|_| error("storage_failed"));
+        }
         #[cfg(target_os = "linux")]
         {
             match entry(key)?.delete_credential() {
@@ -52,6 +68,13 @@ impl SiwcVault for Vault {
         }
     }
     fn compare_head(&self, expected: Option<&str>, next: &str) -> Result<bool, SiwcError> {
+        #[cfg(feature = "qa-harness")]
+        if openless_core::qa_harness::is_enabled() {
+            return openless_core::qa_harness::QaFileVault::compare_and_swap(
+                &self.0, "siwc", "head", expected, next,
+            )
+            .map_err(|_| error("storage_failed"));
+        }
         locked_head(&self.0.join("siwc-transaction.lock"), || {
             if self.read("head")?.as_ref().map(SecretValue::expose_secret) != expected {
                 return Ok(false);

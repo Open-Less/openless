@@ -654,6 +654,10 @@ impl AudioConsumer for CapturedPcm {
 /// Sink for canonical 16 kHz / mono / signed 16-bit little-endian PCM chunks.
 pub trait AudioConsumer: Send + Sync {
     fn consume_pcm_chunk(&self, pcm: &[u8]);
+
+    /// Mark the end of the current VAD-gated segment without stopping the consumer.
+    /// Consumers that do not maintain streaming endpoint state can ignore this boundary.
+    fn finish_segment(&self) {}
 }
 
 /// Recording-time progress. Implementations must keep callbacks non-blocking.

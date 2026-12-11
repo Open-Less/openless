@@ -41,7 +41,7 @@ runs:
           sleep 3
         done
         if [ "$INSTALL_PROFILE" = "android-host" ]; then
-          candidate_pkgs=(libpulse0 libssl-dev)
+          candidate_pkgs=(libpulse0 libssl-dev librime-bin)
           for cmd_pkg in "gcc:build-essential" "cmake:cmake" "curl:curl" "file:file" "ninja:ninja-build" "pkg-config:pkg-config" "unzip:unzip" "wget:wget"; do
             command -v "${cmd_pkg%%:*}" >/dev/null 2>&1 || candidate_pkgs+=("${cmd_pkg##*:}")
           done
