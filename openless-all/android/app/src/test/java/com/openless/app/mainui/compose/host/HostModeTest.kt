@@ -60,6 +60,8 @@ class HostModeTest {
         assertEquals(false, shouldRetainTrustedRestoration(null, null))
         assertEquals(true, shouldRetainTrustedRestoration(IllegalStateException("state"), null))
         assertEquals(true, shouldRetainTrustedRestoration(null, IllegalStateException("cleanup")))
+        assertEquals(false, shouldAttemptSecondClose(null))
+        assertEquals(true, shouldAttemptSecondClose(IllegalStateException("close")))
     }
 
     @Test fun closedHostKeepsOnlyViewsFallbackEscapeHatch() {

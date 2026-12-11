@@ -73,15 +73,17 @@ class ComposeMainHost(
 
     fun onStop() {
         if (!started) return
+        val restorationFailure = captureTrustedActiveRestoration()
         started = false
         try {
             adapter.onStop()
             restorationLedger.capture(snapshot())
         } catch (error: Throwable) {
-            val closeFailure = runCatching { adapter.close() }.exceptionOrNull()
+            val closeFailure = closeAdapterWithFallback()
+            restorationLedger.capture(restorationLedger.current.copy(uncertainMutation = true))
             if (shouldFailClosedAfterStopFailure(error)) closed = true
             stateHolder.value = stateHolder.value.copy(
-                hostError = diagnostic(error, closeFailure),
+                hostError = diagnostic(error, closeFailure, restorationFailure),
             )
         }
     }
@@ -92,7 +94,7 @@ class ComposeMainHost(
             ComposeHostIntent.Retry -> {
                 stateHolder.value = stateHolder.value.copy(hostError = null)
                 if (started) {
-                    val restorationFailure = captureTrustedBeforeRetry()
+                    val restorationFailure = captureTrustedActiveRestoration()
                     try {
                         adapter.dispatch(Issue14UiIntent.RetryStartup)
                     } catch (error: Throwable) {
@@ -163,8 +165,7 @@ class ComposeMainHost(
         if (closed) return
         val wasStarted = started
         started = false
-        var closeFailure: Throwable? = null
-        runCatching { adapter.close() }.onFailure { closeFailure = it }
+        val closeFailure = closeAdapterWithFallback()
         val outcome = closeOutcome(wasStarted, closeFailure == null)
         closed = outcome.closed
         val snapshotFailure = if (outcome.captureSnapshot) {
@@ -197,7 +198,7 @@ class ComposeMainHost(
         val trusted = restorationLedger.current
         started = false
         val stopFailure = runCatching { adapter.onStop() }.exceptionOrNull()
-        val closeFailure = runCatching { adapter.close() }.exceptionOrNull()
+        val closeFailure = closeAdapterWithFallback()
         val cleanupFailure = closeFailure ?: stopFailure
         if (shouldRetainTrustedRestoration(restorationFailure, cleanupFailure)) {
             restorationLedger.capture(trusted.copy(uncertainMutation = true))
@@ -212,15 +213,22 @@ class ComposeMainHost(
         )
     }
 
-    private fun captureTrustedBeforeRetry(): Throwable? = runCatching {
+    private fun captureTrustedActiveRestoration(): Throwable? = runCatching {
         check(adapter.state.lifecycle == LifecycleState.STARTED) {
-            "Adapter state is not active during retry failure"
+            "Adapter state is not active during restoration capture"
         }
         check(adapter.state.mutation == MutationState.IDLE) {
             "Adapter mutation is uncertain during retry failure"
         }
         restorationLedger.capture(snapshot())
     }.exceptionOrNull()
+
+    private fun closeAdapterWithFallback(): Throwable? {
+        val firstFailure = runCatching { adapter.close() }.exceptionOrNull() ?: return null
+        if (!shouldAttemptSecondClose(firstFailure)) return firstFailure
+        val secondFailure = runCatching { adapter.close() }.exceptionOrNull()
+        return secondFailure ?: firstFailure
+    }
 
     private fun snapshot(): Issue14Restoration {
         val saved = adapter.saveRestoration()
@@ -235,6 +243,8 @@ class ComposeMainHost(
 internal fun canRetryAfterStartFailure(stopFailure: Throwable?): Boolean = stopFailure == null
 
 internal fun shouldFailClosedAfterStopFailure(stopFailure: Throwable?): Boolean = stopFailure != null
+
+internal fun shouldAttemptSecondClose(firstFailure: Throwable?): Boolean = firstFailure != null
 
 internal fun shouldRetainTrustedRestoration(
     restorationFailure: Throwable?,
