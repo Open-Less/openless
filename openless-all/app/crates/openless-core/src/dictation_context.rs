@@ -637,16 +637,18 @@ impl DictationContext {
         self
     }
 
-    pub(crate) fn apply_session_translation_target(
+    pub fn apply_session_translation_target(
         &mut self,
         target: String,
         translation_requested: bool,
     ) {
         let was_active = self.polish.translation_active;
         self.polish.translation_target_language = target;
-        if translation_requested {
-            self.polish.translation_active = true;
-        }
+        self.polish.translation_active = translation_effective(
+            translation_requested,
+            &self.polish.translation_target_language,
+            &self.polish.working_languages,
+        );
         if self.polish.translation_active != was_active {
             // Re-sync expression instructions and unconfigured-LLM downgrade state,
             // and drop prior turns captured under the opposite translation mode.

@@ -19,4 +19,13 @@ public protocol AudioCapturePort: Sendable {
 
   /// Aborts capture immediately and discards any uncommitted buffers.
   func cancel() async
+
+  /// Cancels a specific capture without interrupting a replacement session.
+  func cancel(sessionID: UUID) async
+}
+
+public extension AudioCapturePort {
+  func cancel(sessionID: UUID) async {
+    await cancel()
+  }
 }

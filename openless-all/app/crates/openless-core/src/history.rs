@@ -563,6 +563,10 @@ impl HistoryStore {
     }
 
     pub fn clear(&self) -> Result<(), BackendError> {
+        self.clear_with_removed_ids().map(|_| ())
+    }
+
+    pub(crate) fn clear_with_removed_ids(&self) -> Result<Vec<String>, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
             self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
@@ -573,11 +577,11 @@ impl HistoryStore {
                     crate::store::history_rows::delete_except_source(tx, "quick_note")
                 })?;
                 if let Some(data_dir) = self.data_dir() {
-                    for id in removed_ids {
-                        remove_history_materials(data_dir, &id);
+                    for id in &removed_ids {
+                        remove_history_materials(data_dir, id);
                     }
                 }
-                Ok(())
+                Ok(removed_ids)
             },
         )
     }

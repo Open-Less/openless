@@ -4,26 +4,39 @@ import OpenLessShared
 import XCTest
 @testable import OpenLess
 
-/// Real end-to-end tests running on the iOS Simulator against:
-/// 1. The bundled ~228 MiB SenseVoice-Small int8 ONNX model + sherpa-onnx + onnxruntime
-/// 2. Apple SpeechAnalyzer (iOS 26+ ANE) dynamic locale resolution & availability
-/// 3. The live Rust `CoreHost` (`libOpenLessCore.a`) SQLite WAL + post-processing / polish pipeline
-/// 4. 12 consecutive dual-channel `KeyboardVoiceCoordinator` sessions (zero WebKit leak / zero double-insert)
+/// Simulator tests for speech availability, live CoreHost, and keyboard voice routing.
 nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
+
+  // Opt in via the scheme's Test action environment. The CoreML fixture can be prepared
+  // with ios/scripts/bootstrap-local-speech.sh --with-test-model.
+  @MainActor
+  private static func makeSenseVoiceFixtureService() async throws -> NativeSpeechService {
+    guard let path = ProcessInfo.processInfo.environment["OPENLESS_TEST_SENSEVOICE_MODEL_DIR"], !path.isEmpty else {
+      throw XCTSkip("Set OPENLESS_TEST_SENSEVOICE_MODEL_DIR to run real SenseVoice transcription tests")
+    }
+    let directory = URL(fileURLWithPath: path, isDirectory: true)
+    let speech = NativeSpeechService(bundleModelDirectory: directory, downloadedModelDirectory: nil)
+    let availability = await speech.engineAvailability(for: .senseVoice, locale: "auto")
+    return try XCTUnwrap(
+      availability == .ready ? speech : nil,
+      "SenseVoice model fixture is unavailable at \(directory.path): \(availability)"
+    )
+  }
 
   private static func loadSenseVoiceFixturePCM16() throws -> Data {
     let testBundle = Bundle(for: EndToEndVoiceAndSenseVoiceTests.self)
-    let url = testBundle.url(forResource: "sensevoice-zh", withExtension: "wav", subdirectory: "Fixtures")
-      ?? testBundle.url(forResource: "sensevoice-zh", withExtension: "wav")
-    guard let wavURL = url else {
-      throw XCTSkip("Fixture sensevoice-zh.wav not bundled in test target")
-    }
+    let wavURL = try XCTUnwrap(
+      testBundle.url(forResource: "sensevoice-zh", withExtension: "wav", subdirectory: "Fixtures")
+        ?? testBundle.url(forResource: "sensevoice-zh", withExtension: "wav"),
+      "Fixture sensevoice-zh.wav must be bundled in the test target"
+    )
     let wav = try Data(contentsOf: wavURL)
-    XCTAssertGreaterThan(wav.count, 44, "WAV fixture must contain header + PCM data")
-    if let dataRange = wav.range(of: Data("data".utf8)), dataRange.upperBound + 4 <= wav.count {
-      return wav.subdata(in: (dataRange.upperBound + 4)..<wav.count)
-    }
-    return wav.subdata(in: 44..<wav.count)
+    let dataRange = try XCTUnwrap(wav.range(of: Data("data".utf8)), "WAV fixture must contain a data chunk")
+    let pcmOffset = dataRange.upperBound + 4
+    return try XCTUnwrap(
+      pcmOffset < wav.count ? wav.subdata(in: pcmOffset..<wav.count) : nil,
+      "WAV fixture must contain PCM data"
+    )
   }
 
   private static func makeTempDir(_ label: String) throws -> URL {
@@ -33,15 +46,12 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     return dir
   }
 
-  // MARK: - 1. Real 228 MiB SenseVoice-Small int8 On-Device Transcription & Idle Release
+  // MARK: - 1. Real SenseVoice-Small On-Device Transcription
 
   @MainActor
   func testSenseVoiceRealAudioTranscriptionAndMemoryRelease() async throws {
+    let speech = try await Self.makeSenseVoiceFixtureService()
     let pcm = try Self.loadSenseVoiceFixturePCM16()
-    let speech = NativeSpeechService()
-
-    let availability = await speech.engineAvailability(for: .senseVoice, locale: "auto")
-    XCTAssertEqual(availability, .ready, "Bundled ~228 MiB SenseVoice-Small int8 model must be available in OpenLess.app")
 
     let sessionID = UUID().uuidString.lowercased()
     let startedAt = CFAbsoluteTimeGetCurrent()
@@ -65,7 +75,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
   // MARK: - 2. Apple SpeechAnalyzer (iOS 26+ ANE) Dynamic Locale & Dual Engine Availability
 
   @MainActor
-  func testAppleSpeechDynamicLocaleResolutionAndDualAvailability() async {
+  func testAppleSpeechDynamicLocaleResolutionAndDualAvailability() async throws {
     let zh = SpeechLocaleResolver.candidateLocales(preferred: "zh-Hans").first
     let zhTW = SpeechLocaleResolver.candidateLocales(preferred: "zh-Hant").first
     let en = SpeechLocaleResolver.candidateLocales(preferred: "en-US").first
@@ -78,9 +88,22 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     XCTAssertTrue(ja?.identifier.lowercased().hasPrefix("ja") == true)
     XCTAssertTrue(ko?.identifier.lowercased().hasPrefix("ko") == true)
 
-    let speech = NativeSpeechService()
+    let modelDirectory = try Self.makeTempDir("sensevoice-uninstalled")
+    defer { try? FileManager.default.removeItem(at: modelDirectory) }
+    let speech = NativeSpeechService(downloadedModelDirectory: modelDirectory)
     let svStatus = await speech.engineAvailability(for: .senseVoice, locale: "auto")
-    XCTAssertEqual(svStatus, .ready)
+    XCTAssertEqual(svStatus, .modelMissing)
+    let installStatus = await speech.senseVoiceInstallStatus()
+    XCTAssertEqual(
+      installStatus,
+      .notInstalled(expectedBytes: SenseVoiceModelFormat.preferredForCurrentDevice.totalExpectedBytes)
+    )
+    do {
+      try await speech.prepareEngine(.senseVoice, locale: "auto", allowDownload: false)
+      XCTFail("Preparing an uninstalled SenseVoice model requires explicit download permission")
+    } catch let error as LocalSpeechError {
+      XCTAssertEqual(error, .modelMissing)
+    }
 
     let appleStatus = await speech.engineAvailability(for: .appleSpeechAnalyzer, locale: "zh-Hans")
     switch appleStatus {
@@ -91,10 +114,26 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     }
   }
 
+  func testSenseVoiceModelManagerRejectsNonEmptyPartialInstall() async throws {
+    let modelDirectory = try Self.makeTempDir("sensevoice-partial")
+    defer { try? FileManager.default.removeItem(at: modelDirectory) }
+    let format = SenseVoiceModelFormat.onnxINT8
+    let manager = SenseVoiceModelManager(installDirectory: modelDirectory, format: format)
+    for file in format.files {
+      try Data([0]).write(to: modelDirectory.appendingPathComponent(file.relativePath))
+    }
+
+    let isInstalled = await manager.isInstalled
+    let validates = await manager.validateInstalledModel()
+    XCTAssertFalse(isInstalled)
+    XCTAssertFalse(validates)
+  }
+
   // MARK: - 3. Live Rust CoreHost (`libOpenLessCore.a`) + SenseVoice + Post-Processing + History
 
   @MainActor
   func testLiveCoreHostSenseVoicePostProcessingAndProviderPersistence() async throws {
+    let speech = try await Self.makeSenseVoiceFixtureService()
     let pcm = try Self.loadSenseVoiceFixturePCM16()
     let tempDir = try Self.makeTempDir("corehost")
     defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -104,7 +143,6 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
     try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
 
-    let speech = NativeSpeechService()
     let bridge = try CoreBridge(dataDirectory: dataDir, cacheDirectory: cacheDir, developerMode: false)
     defer {
       bridge.close()
@@ -177,6 +215,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
       "session": sessionID.uuidString.lowercased(),
       "audioPath": descriptor.fileURL.path,
       "mode": "dictation",
+      "stylePackId": "builtin.raw",
     ])
     let resultObj = try XCTUnwrap(JSONSerialization.jsonObject(with: resultData) as? [String: Any])
     let rawText = resultObj["rawText"] as? String ?? ""
@@ -193,6 +232,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     let polishedData = try await bridge.send(action: "polishText", payload: [
       "text": "欢迎使用 open less 语音输入法",
       "mode": "dictation",
+      "stylePackId": "builtin.raw",
       "recordHistory": false,
     ])
     let polishedObj = try XCTUnwrap(JSONSerialization.jsonObject(with: polishedData) as? [String: Any])
@@ -235,19 +275,26 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     coordinator.contextProvider = context
     coordinator.urlOpener = opener
 
-    // Run 12 alternating cycles: even = hot PiP (0 WebKit), odd = cold WebView (start -> immediate teardown)
+    // Alternate hot PiP and cold WebView capture. With no local transcriber, the cold
+    // capture hands off staged audio to CoreHost and returns to the same keyboard.
     for cycle in 0..<12 {
       let useHotPiP = (cycle % 2 == 0)
       liveness.isHot = useHotPiP
 
       await coordinator.startVoice(mode: .dictation, targetLanguage: nil)
+      let hotSessionID: UUID?
       if useHotPiP {
         XCTAssertEqual(coordinator.activeChannel, .pipHost, "Cycle \(cycle): Hot PiP must bypass WebView")
         let startCmd = try XCTUnwrap(mailbox.consumeCommand(), "Cycle \(cycle): Expected .startPiP IPC command")
         XCTAssertEqual(startCmd.action, .startPiP)
+        try mailbox.writeHostStatus(VoiceHostStatus(sessionID: startCmd.sessionID, phase: .recording))
+        coordinator.pollHostStatusNow()
+        hotSessionID = startCmd.sessionID
       } else {
         XCTAssertEqual(coordinator.activeChannel, .webView, "Cycle \(cycle): Cold host should use on-demand WebView")
+        hotSessionID = nil
       }
+      XCTAssertEqual(coordinator.phase, .recording, "Cycle \(cycle): Capture must be confirmed before stopping")
 
       await coordinator.finishVoice()
       if !useHotPiP {
@@ -255,7 +302,19 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
         XCTAssertEqual(activeWebViews, 0, "Cycle \(cycle): WebView must be torn down immediately on confirm")
       }
 
-      let command = try XCTUnwrap(mailbox.consumeCommand(), "Cycle \(cycle): Expected stop/process IPC command")
+      let command: VoiceIPCCommand
+      if let hotSessionID {
+        command = try XCTUnwrap(mailbox.consumeCommand(), "Cycle \(cycle): Expected stop IPC command")
+        XCTAssertEqual(command.action, .stopPiP)
+        XCTAssertEqual(command.sessionID, hotSessionID)
+      } else {
+        XCTAssertNil(try mailbox.consumeCommand(), "A Darwin drain must leave cold staged audio reserved")
+        let url = try XCTUnwrap(opener.openedURLs.last)
+        let sessionID = try XCTUnwrap(VoiceStartDeepLink.parse(url)?.sessionID)
+        command = try XCTUnwrap(mailbox.consumeColdLaunchCommand(sessionID: sessionID))
+        XCTAssertEqual(command.action, .processStagedAudio)
+        XCTAssertEqual(command.stagedAudioFilename, StreamingStagedAudio.filename(for: command.sessionID))
+      }
       let insertedText = "第\(cycle + 1)轮语音润色结果"
       let insertion = InsertionRequest(
         id: UUID(),
@@ -284,6 +343,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     let teardowns = await capture.teardownCount
     XCTAssertEqual(starts, 6, "Only the 6 cold cycles should touch WebView")
     XCTAssertEqual(teardowns, 6, "Every single WebView capture must tear down cleanly (0 leaks)")
+    XCTAssertEqual(opener.openedURLs.count, 6, "Only cold staged-audio handoffs should open the Host")
     XCTAssertEqual(context.insertedTexts.count, 12)
   }
 
@@ -427,11 +487,11 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     XCTAssertNil(try mailbox.latestCommand())
   }
 
-  // MARK: - 7. Cold-Host Cloud Polish in WeChat Prefers Zero-Jump Local Transcriber First (Zero Unexpected Jumps)
+  // MARK: - 7. Cold-Host Cloud Polish in WeChat Hands Off Staged Audio
 
   @MainActor
-  func testColdHostCloudPolishReturnableAppPrefersZeroJumpLocalFirst() async throws {
-    let tempDir = try Self.makeTempDir("cold-wechat-zero-jump")
+  func testColdHostCloudPolishReturnableAppHandsOffStagedAudio() async throws {
+    let tempDir = try Self.makeTempDir("cold-wechat-polish")
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
     let mailbox = try Mailbox(url: tempDir.appendingPathComponent("mailbox.sqlite3"))
@@ -460,7 +520,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     liveness.isHot = false
     let context = RecordingMockKeyboardContext(hostBundleHint: "com.tencent.xin", trackContext: true)
     let opener = RecordingMockURLOpener()
-    let transcriber = MockKeyboardSpeechTranscriber(result: "微信消息免跳转直接识别上屏")
+    let transcriber = MockKeyboardSpeechTranscriber(result: "微信消息本地原文")
 
     let suiteName = "openless.cold.wechat.\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -479,16 +539,44 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     coordinator.refreshSharedState()
 
     await coordinator.startVoice(mode: .dictation, targetLanguage: nil)
+    XCTAssertEqual(coordinator.activeChannel, .webView)
+    XCTAssertEqual(coordinator.phase, .recording)
     await coordinator.finishVoice()
 
-    XCTAssertTrue(opener.openedURLs.isEmpty, "Cold host must try zero-jump local transcription first without jumping to OpenLess")
-    XCTAssertNil(try mailbox.latestCommand(), "Zero-jump local path must not leave an orphan IPC command")
-    XCTAssertEqual(context.insertedTexts, ["微信消息免跳转直接识别上屏"])
-    XCTAssertEqual(coordinator.phase, .idle)
+    let localCalls = await transcriber.callCount
+    let activeCaptures = await capture.currentlyActiveCount
+    XCTAssertEqual(localCalls, 0)
+    XCTAssertEqual(activeCaptures, 0)
+    XCTAssertEqual(coordinator.phase, .processing)
+    XCTAssertEqual(coordinator.activeChannel, .coldHostLaunch)
+    XCTAssertTrue(context.insertedTexts.isEmpty)
+    XCTAssertTrue(try mailbox.drainPendingColdVoiceRecords().isEmpty)
 
-    let queued = try mailbox.drainPendingColdVoiceRecords()
-    XCTAssertEqual(queued.count, 1)
-    XCTAssertEqual(queued.first?.finalText, "微信消息免跳转直接识别上屏")
+    XCTAssertNil(try mailbox.consumeCommand())
+    XCTAssertEqual(opener.openedURLs.count, 1)
+    let url = try XCTUnwrap(opener.openedURLs.first)
+    let deepLink = try XCTUnwrap(VoiceStartDeepLink.parse(url))
+    let command = try XCTUnwrap(mailbox.consumeColdLaunchCommand(sessionID: deepLink.sessionID))
+    let filename = try XCTUnwrap(command.stagedAudioFilename)
+    let stagedURL = try XCTUnwrap(StreamingStagedAudio.fileURL(in: tempDir, filename: filename))
+    XCTAssertEqual(command.action, .processStagedAudio)
+    XCTAssertEqual(command.intent.stylePackID, "builtin.light")
+    XCTAssertEqual(filename, StreamingStagedAudio.filename(for: command.sessionID))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: stagedURL.path))
+
+    XCTAssertEqual(deepLink.sessionID, command.sessionID)
+    XCTAssertEqual(deepLink.hostBundleID, "com.tencent.xin")
+    XCTAssertEqual(deepLink.stagedAudioFilename, filename)
+
+    try mailbox.storeInsertion(InsertionRequest(
+      sessionID: command.sessionID,
+      text: "微信消息润色结果",
+      rawText: "微信消息原文",
+      target: command.intent.inputTarget
+    ))
+    XCTAssertTrue(coordinator.tryDeliverPendingInsertions())
+    XCTAssertEqual(context.insertedTexts, ["微信消息润色结果"])
+    XCTAssertEqual(coordinator.phase, .idle)
   }
 
   @MainActor
@@ -621,10 +709,15 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
 
     let startCmd = try XCTUnwrap(mailbox.consumeCommand())
     XCTAssertEqual(startCmd.action, .startPiP)
+    XCTAssertEqual(coordinator.phase, .preparing)
+    try mailbox.writeHostStatus(VoiceHostStatus(sessionID: startCmd.sessionID, phase: .recording))
+    coordinator.pollHostStatusNow()
+    XCTAssertEqual(coordinator.phase, .recording)
 
     await coordinator.finishVoice()
     let stopCmd = try XCTUnwrap(mailbox.consumeCommand())
     XCTAssertEqual(stopCmd.action, .stopPiP)
+    XCTAssertEqual(stopCmd.sessionID, startCmd.sessionID)
     let startsAfterFinish = await capture.startCount
     let localCallsAfterFinish = await transcriber.callCount
     XCTAssertEqual(startsAfterFinish, 0)
@@ -698,11 +791,11 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(contentUseCase.activityState.value?.totalDurationMs ?? 0, 1_800)
   }
 
-  // MARK: - 10. Hot-Host 150ms Liveness Probe & Cold Host Launch Fallback
+  // MARK: - 10. Hot-Host Liveness Probe & Cold Host Launch Fallback
 
   @MainActor
-  func testKeyboardVoiceCoordinatorUses150msLivenessProbeAndColdFallback() async throws {
-    let tempDir = try Self.makeTempDir("liveness-150ms")
+  func testKeyboardVoiceCoordinatorUses45msLivenessProbeAndColdFallback() async throws {
+    let tempDir = try Self.makeTempDir("liveness")
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
     let mailbox = try Mailbox(url: tempDir.appendingPathComponent("mailbox.sqlite3"))
@@ -714,7 +807,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     let opener = RecordingMockURLOpener()
     opener.shouldSucceed = true
 
-    let suiteName = "openless.liveness150.\(UUID().uuidString)"
+    let suiteName = "openless.liveness.\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
 
@@ -729,25 +822,132 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     coordinator.contextProvider = context
     coordinator.urlOpener = opener
 
-    // Hot host -> uses 80ms probe timeout and routes directly to .pipHost without URL jump.
+    // The hot heartbeat is confirmed by a 45 ms probe before using PiP.
     await coordinator.startVoice(mode: .dictation, targetLanguage: nil)
-    XCTAssertEqual(liveness.lastProbeTimeout ?? 0, 0.080, accuracy: 0.001)
+    XCTAssertEqual(liveness.lastProbeTimeout ?? 0, 0.045, accuracy: 0.001)
     XCTAssertEqual(coordinator.activeChannel, .pipHost)
     XCTAssertTrue(opener.openedURLs.isEmpty)
     await coordinator.cancelVoice()
 
-    // Cold host with no WebView capture port -> fast-path skips 80ms ping and wakes Host via URL.
+    // A cold heartbeat with no local capture skips the probe and opens the Host.
     liveness.isHot = false
     liveness.lastProbeTimeout = nil
     await coordinator.startVoice(mode: .dictation, targetLanguage: nil)
     XCTAssertNil(liveness.lastProbeTimeout)
     XCTAssertEqual(coordinator.activeChannel, .coldHostLaunch)
     XCTAssertEqual(opener.openedURLs.count, 1)
-    XCTAssertEqual(opener.openedURLs.first?.scheme, VoiceStartDeepLink.scheme)
+    let url = try XCTUnwrap(opener.openedURLs.first)
+    let deepLink = try XCTUnwrap(VoiceStartDeepLink.parse(url))
+    XCTAssertNil(try mailbox.consumeCommand())
+    let start = try XCTUnwrap(mailbox.consumeColdLaunchCommand(sessionID: deepLink.sessionID))
+    XCTAssertEqual(start.action, .startPiP)
+    XCTAssertNil(try mailbox.consumeColdLaunchCommand(sessionID: deepLink.sessionID))
     await coordinator.cancelVoice()
   }
 
+  @MainActor
+  func testCancellingDuringHostProbePreventsCaptureAndHandoff() async throws {
+    let tempDir = try Self.makeTempDir("cancel-host-probe")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let mailbox = try Mailbox(url: tempDir.appendingPathComponent("mailbox.sqlite3"))
+    defer { mailbox.close(checkpoint: false) }
+
+    let capture = CountingMockAudioCapturePort(stagedDir: tempDir)
+    let liveness = ToggleableMockLiveness()
+    let context = RecordingMockKeyboardContext()
+    let opener = RecordingMockURLOpener()
+    let suiteName = "openless.cancel-probe.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let coordinator = KeyboardVoiceCoordinator(
+      mailboxProvider: { mailbox },
+      livenessProvider: { liveness },
+      capturePort: capture,
+      appGroupIdentifierProvider: { nil },
+      defaults: defaults
+    )
+    coordinator.contextProvider = context
+    coordinator.urlOpener = opener
+    liveness.onProbe = { [weak coordinator] in
+      await coordinator?.cancelVoice()
+    }
+
+    await coordinator.startVoice(mode: .dictation)
+
+    XCTAssertEqual(coordinator.phase, .idle)
+    XCTAssertEqual(coordinator.activeChannel, .none)
+    XCTAssertNil(try mailbox.latestCommand())
+    XCTAssertTrue(opener.openedURLs.isEmpty)
+    let captureStarts = await capture.startCount
+    XCTAssertEqual(captureStarts, 0)
+  }
+
+  @MainActor
+  func testCancellingWhileWebViewStartsClosesLateCaptureWithoutHostHandoff() async throws {
+    let tempDir = try Self.makeTempDir("cancel-webview-start")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let mailbox = try Mailbox(url: tempDir.appendingPathComponent("mailbox.sqlite3"))
+    defer { mailbox.close(checkpoint: false) }
+
+    let capture = CountingMockAudioCapturePort(stagedDir: tempDir)
+    let context = RecordingMockKeyboardContext()
+    let opener = RecordingMockURLOpener()
+    let suiteName = "openless.cancel-webview.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let coordinator = KeyboardVoiceCoordinator(
+      mailboxProvider: { mailbox },
+      livenessProvider: { nil },
+      capturePort: capture,
+      appGroupIdentifierProvider: { nil },
+      defaults: defaults
+    )
+    coordinator.contextProvider = context
+    coordinator.urlOpener = opener
+    await capture.setBeforeStart { [weak coordinator] in
+      await coordinator?.cancelVoice()
+    }
+
+    await coordinator.startVoice(mode: .dictation)
+
+    let starts = await capture.startCount
+    let teardowns = await capture.teardownCount
+    let activeCaptures = await capture.currentlyActiveCount
+    XCTAssertEqual(starts, 1)
+    XCTAssertEqual(teardowns, 1)
+    XCTAssertEqual(activeCaptures, 0)
+    XCTAssertEqual(coordinator.phase, .idle)
+    XCTAssertEqual(coordinator.activeChannel, .none)
+    XCTAssertNil(try mailbox.latestCommand())
+    XCTAssertTrue(opener.openedURLs.isEmpty)
+  }
+
   // MARK: - 11. CoreBridge Self-Heal on Corrupt encrypted-sync (Missing device-id)
+
+  @MainActor
+  func testCoreBridgeRetriesInitializationAfterStorageBecomesAvailable() async throws {
+    let root = try Self.makeTempDir("corehost-retry")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let blocked = root.appendingPathComponent("blocked")
+    try Data().write(to: blocked)
+    let bridge = try CoreBridge(
+      dataDirectory: blocked.appendingPathComponent("data", isDirectory: true),
+      cacheDirectory: root.appendingPathComponent("cache", isDirectory: true)
+    )
+    defer { bridge.close() }
+
+    do {
+      _ = try await bridge.send(action: "listVocabulary")
+      XCTFail("CoreHost must reject inaccessible storage")
+    } catch let error as CoreBridgeError {
+      XCTAssertEqual(error.code, "init_failed")
+    }
+    try FileManager.default.removeItem(at: blocked)
+    let result = try await bridge.send(action: "listVocabulary")
+    XCTAssertFalse(result.isEmpty)
+  }
 
   @MainActor
   func testCoreBridgeRecoversFromOrphanEncryptedSyncWithoutDeviceID() async throws {
@@ -907,12 +1107,17 @@ private actor CountingMockAudioCapturePort: AudioCapturePort {
   private(set) var teardownCount = 0
   private(set) var currentlyActiveCount = 0
   private var activeSession: UUID?
+  private var beforeStart: (@Sendable () async -> Void)?
 
   init(stagedDir: URL) {
     self.stagedDir = stagedDir
   }
 
   var isAvailable: Bool { true }
+
+  func setBeforeStart(_ beforeStart: @escaping @Sendable () async -> Void) {
+    self.beforeStart = beforeStart
+  }
 
   func start(
     sessionID: UUID,
@@ -921,6 +1126,9 @@ private actor CountingMockAudioCapturePort: AudioCapturePort {
     onElapsed: @escaping @Sendable (TimeInterval) -> Void,
     onFailure: @escaping @Sendable (String) -> Void
   ) async throws {
+    if let beforeStart {
+      await beforeStart()
+    }
     startCount += 1
     currentlyActiveCount += 1
     activeSession = sessionID
@@ -949,11 +1157,16 @@ private actor CountingMockAudioCapturePort: AudioCapturePort {
       teardownCount += 1
     }
   }
+
+  func cancel(sessionID: UUID) async {
+    if activeSession == sessionID { await cancel() }
+  }
 }
 
 private nonisolated final class ToggleableMockLiveness: KeyboardHostLivenessChecking, @unchecked Sendable {
   var isHot = true
   var lastProbeTimeout: TimeInterval?
+  var onProbe: (@Sendable () async -> Void)?
 
   func checkFast() -> HostLivenessState {
     isHot
@@ -963,6 +1176,7 @@ private nonisolated final class ToggleableMockLiveness: KeyboardHostLivenessChec
 
   func probeResponsive(timeout: TimeInterval) async -> HostLivenessState {
     lastProbeTimeout = timeout
+    await onProbe?()
     return checkFast()
   }
 }

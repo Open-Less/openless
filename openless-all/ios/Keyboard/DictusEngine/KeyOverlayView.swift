@@ -45,17 +45,14 @@ final class DictusKeyOverlayView: UIView {
       .constraint(equalTo: topAnchor, constant: theme.popupCornerRadius)
       .dictusEnable(priority: .required)
     overlayContentView.bottomAnchor
-      .constraint(greaterThanOrEqualTo: bottomAnchor, constant: -ghostKeyView.frame.height - theme.popupCornerRadius)
-      .dictusEnable(priority: .defaultHigh)
+      .constraint(equalTo: bottomAnchor, constant: -ghostKeyView.frame.height - theme.popupCornerRadius)
+      .dictusEnable(priority: .required)
     overlayContentView.leftAnchor
       .constraint(equalTo: leftAnchor, constant: theme.popupCornerRadius)
       .dictusEnable(priority: .required)
     overlayContentView.rightAnchor
       .constraint(equalTo: rightAnchor, constant: -theme.popupCornerRadius)
       .dictusEnable(priority: .required)
-    overlayContentView.heightAnchor
-      .constraint(greaterThanOrEqualToConstant: max(1, ghostKeyView.frame.height - theme.popupCornerRadius * 2))
-      .dictusEnable(priority: .defaultHigh)
     overlayContentView.widthAnchor
       .constraint(greaterThanOrEqualToConstant: max(1, ghostKeyView.frame.width))
       .dictusEnable(priority: .required)

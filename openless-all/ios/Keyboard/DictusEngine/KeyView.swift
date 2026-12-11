@@ -20,7 +20,7 @@ final class DictusKeyView: UIView {
   private var labelCenterYConstraint: NSLayoutConstraint?
   private var fontSize: CGFloat = 0.0
   private var altFontSize: CGFloat = 0.0
-  private let device = DictusDeviceContext.current
+  private var device: DictusDeviceContext { .current }
 
   var swipeLayoutConstraint: NSLayoutConstraint?
   var imageView: UIImageView?

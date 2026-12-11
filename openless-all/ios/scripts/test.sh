@@ -13,6 +13,7 @@ if [ "$SUITE" = unit ] || [ "$SUITE" = all ]; then
   swift test --package-path "$ROOT/Packages/OpenLessShared"
   rustup run 1.99.0 cargo test --manifest-path "$ROOT/CoreHost/Cargo.toml" --workspace --lib --locked
   "$ROOT/scripts/test-rime.sh"
+  bash "$ROOT/scripts/test-rime-vocabulary.sh"
   bash "$ROOT/scripts/test-predictions.sh"
   "$ROOT/scripts/test-audio.sh"
 fi
@@ -33,9 +34,13 @@ if [ "$SUITE" = ui ] || [ "$SUITE" = all ]; then
   trap cleanup_ui_runner EXIT
   GENERATOR="$(bash "$ROOT/scripts/resolve-xcodegen.sh")"
   (cd "$ROOT"; "$GENERATOR" generate)
+  if [ -n "${OPENLESS_TEST_SENSEVOICE_MODEL_DIR:-}" ]; then
+    export TEST_RUNNER_OPENLESS_TEST_SENSEVOICE_MODEL_DIR="$OPENLESS_TEST_SENSEVOICE_MODEL_DIR"
+  fi
   xcodebuild -project "$ROOT/OpenLess.xcodeproj" -scheme OpenLess -configuration Personal \
     -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID" \
     -resultBundlePath "$RESULT" -collect-test-diagnostics never \
+    -jobs "${OPENLESS_BUILD_JOBS:-4}" \
     -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
     -derivedDataPath "$ROOT/DerivedData" CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= test
   python3 "$ROOT/scripts/validate-product.py" \

@@ -72,6 +72,10 @@ final class MailboxApplicationAdapter: VoiceMailboxPort, ContentMailboxPort {
     SharedContainer.post(.preferencesChanged)
   }
 
+  func currentVocabularyGeneration() throws -> UInt64 {
+    try mailbox?.vocabularySnapshot()?.generation ?? 0
+  }
+
   func publishVocabulary(_ snapshot: VocabularySnapshot) throws {
     guard let mailbox else { return }
     try mailbox.writeVocabularySnapshot(snapshot)
@@ -83,9 +87,12 @@ final class MailboxApplicationAdapter: VoiceMailboxPort, ContentMailboxPort {
     try mailbox.writeCorrectionRules(snapshot)
   }
 
-  func clearKeyboardSelectionOverride() throws {
-    guard let mailbox else { return }
-    try mailbox.clearKeyboardSelectionOverride()
+  func currentKeyboardSelectionOverride() throws -> KeyboardSelectionOverride? {
+    try mailbox?.keyboardSelectionOverride()
+  }
+
+  func clearKeyboardSelectionOverride(matchingID: UUID) throws {
+    try mailbox?.clearKeyboardSelectionOverride(matchingID: matchingID)
   }
 
   func drainPendingColdVoiceRecords() throws -> [PendingColdVoiceRecord] {
@@ -350,11 +357,14 @@ final class ApplicationServices {
   private var returnTask: Task<Void, Never>?
   private var voiceReadyTask: Task<Void, Never>?
   private var bootstrapTask: Task<Void, Never>?
-  private var handledDeepLinkSessions: Set<UUID> = []
+  private var coreEventTask: Task<Void, Never>?
+  private var backgroundFlushTask: Task<Void, Never>?
+  private var backgroundFlushToken: UUID?
+  private var backgroundFlushID: UIBackgroundTaskIdentifier = .invalid
   private var isClosed = false
 
   init(developerMode: Bool) {
-    let dataDir = Self.resolveDataDirectory(developerMode: developerMode)
+    let dataDir = Self.resolveDataDirectory()
     let appGroupDir = SharedContainer.containerURL
     let openedMailbox = try? SharedContainer.sharedMailbox()
     self.mailbox = openedMailbox
@@ -366,28 +376,11 @@ final class ApplicationServices {
     self.pipController = pip
     self.audioController = audio
 
-    let bridge: CoreBridge?
-    do {
-      bridge = try CoreBridge(
-        dataDirectory: dataDir,
-        appGroupDirectory: appGroupDir,
-        developerMode: developerMode
-      )
-    } catch {
-      NSLog("[ApplicationServices] CoreBridge primary init failed: %@; clearing corrupt sync cache and retrying", error.localizedDescription)
-      let syncDir = dataDir.appendingPathComponent("encrypted-sync", isDirectory: true)
-      try? FileManager.default.removeItem(at: syncDir)
-      do {
-        bridge = try CoreBridge(
-          dataDirectory: dataDir,
-          appGroupDirectory: appGroupDir,
-          developerMode: developerMode
-        )
-      } catch let retryError {
-        NSLog("[ApplicationServices] CoreBridge retry init failed: %@", retryError.localizedDescription)
-        bridge = nil
-      }
-    }
+    let bridge = try? CoreBridge(
+      dataDirectory: dataDir,
+      appGroupDirectory: appGroupDir,
+      developerMode: developerMode
+    )
     self.coreBridge = bridge
     let corePort: any CoreControlPort = bridge ?? UnavailableCoreControlPort()
 
@@ -434,14 +427,17 @@ final class ApplicationServices {
           }
         }
       }
-      bridge.onEvent = { [weak self] event in
-        Task { @MainActor [weak self] in
+      let (events, input) = AsyncStream<CoreHostEvent>.makeStream()
+      bridge.onEvent = { event in input.yield(event) }
+      coreEventTask = Task { @MainActor [weak self] in
+        for await event in events {
+          guard let self, !self.isClosed else { return }
           if event.name == "nativeTranscribeFinish" || event.name == "nativeTranscribeCancel",
              let remaining = mainCoalescer.drain()
           {
             try? speechRef.feedPCM(sessionID: remaining.sessionID, data: remaining.pcm)
           }
-          await self?.voice.handleCoreEvent(event)
+          await self.voice.handleCoreEvent(event)
         }
       }
     }
@@ -509,7 +505,15 @@ final class ApplicationServices {
       await self?.content.loadActivityStats()
     }
 
-    // 4b. Reload all synced product libraries immediately after E2EE cloud sync commits.
+    // Capture the current override before a restore can replace the referenced data.
+    account.captureRestoreOverrideCleanup = { [weak self] in
+      guard let mailbox = self?.mailbox,
+            let pending = try? mailbox.keyboardSelectionOverride()
+      else { return nil }
+      return { try? mailbox.clearKeyboardSelectionOverride(matchingID: pending.id) }
+    }
+
+    // Reload synced product libraries after E2EE cloud sync commits.
     account.onSyncDataChanged = { [weak self] in
       guard let self else { return }
       await self.content.flushPendingDeletionsImmediately()
@@ -528,15 +532,17 @@ final class ApplicationServices {
     // Execute voice IPC immediately (intent already carries stylePackID/targetLanguage) without blocking on UI override sync.
     voiceCommandToken = SharedContainer.observe(.voiceCommand) { [weak self] in
       Task { @MainActor [weak self] in
-        await self?.voice.processPendingIPCCommand()
-        Task { @MainActor [weak self] in
-          await self?.syncKeyboardSelectionOverrideFromMailbox()
-        }
+        guard let self, !self.isClosed else { return }
+        async let selections: Void = self.syncKeyboardSelectionOverrideFromMailbox()
+        await self.voice.processPendingIPCCommand()
+        await selections
       }
     }
     keyboardSelectionToken = SharedContainer.observe(.preferencesChanged) { [weak self] in
       Task { @MainActor [weak self] in
-        await self?.syncKeyboardSelectionOverrideFromMailbox()
+        guard let self, !self.isClosed else { return }
+        self.voice.reloadPreferences()
+        await self.syncKeyboardSelectionOverrideFromMailbox()
       }
     }
 
@@ -549,42 +555,31 @@ final class ApplicationServices {
   /// Keyboard into CoreHost and clears the override ONLY AFTER commit succeeds — so stale overrides
   /// never revert Main App choices on cold launch and transient boot errors are safely retried.
   func syncKeyboardSelectionOverrideFromMailbox() async {
-    guard !isClosed, !isSyncingKeyboardOverride,
-          let mailbox,
-          let override = try? mailbox.keyboardSelectionOverride()
-    else {
-      return
-    }
+    guard !isClosed, !isSyncingKeyboardOverride, let mailbox else { return }
     isSyncingKeyboardOverride = true
     defer { isSyncingKeyboardOverride = false }
 
-    // Drop expired overrides older than 12 hours so ancient unconsumed records never ambush Main App.
-    if Date().timeIntervalSince(override.updatedAt) > 12 * 3600 {
-      try? mailbox.clearKeyboardSelectionOverride(matchingID: override.id)
-      return
-    }
-
-    var allSucceeded = true
-    if let styleID = override.stylePackID, !styleID.isEmpty,
-       content.installedStylesState.value?.activeStylePackId != styleID
-    {
+    while !isClosed, let pending = try? mailbox.keyboardSelectionOverride() {
       do {
-        try await content.setActiveStylePack(id: styleID, clearKeyboardOverride: false)
+        if Date().timeIntervalSince(pending.updatedAt) <= 12 * 3600 {
+          if let styleID = pending.stylePackID, !styleID.isEmpty,
+             content.installedStylesState.value?.activeStylePackId != styleID,
+             content.installedStylesState.value?.packs.contains(where: { $0.id == styleID && $0.enabled }) != false
+          {
+            try await content.setActiveStylePack(id: styleID, clearKeyboardOverride: false)
+          }
+          if let target = pending.targetLanguage, !target.isEmpty,
+             content.translationState.value?.targetLanguage != target,
+             content.translationState.value?.orderedTargets.contains(target) != false
+          {
+            try await content.setTranslationDefault(language: target, clearKeyboardOverride: false)
+          }
+        }
+        try mailbox.clearKeyboardSelectionOverride(matchingID: pending.id)
       } catch {
-        allSucceeded = false
+        // A failed command stays pending for a future retry unless the keyboard replaced it.
+        guard let next = try? mailbox.keyboardSelectionOverride(), next.id != pending.id else { return }
       }
-    }
-    if let target = override.targetLanguage, !target.isEmpty,
-       content.translationState.value?.targetLanguage != target
-    {
-      do {
-        try await content.setTranslationDefault(language: target, clearKeyboardOverride: false)
-      } catch {
-        allSucceeded = false
-      }
-    }
-    if allSucceeded {
-      try? mailbox.clearKeyboardSelectionOverride(matchingID: override.id)
     }
   }
 
@@ -638,12 +633,6 @@ final class ApplicationServices {
       _ = await (historyLoad, statsLoad, vocabLoad, correctionsLoad, accountLoad, engineLoad)
       // Keep keyboard vocabulary snapshot warm right after home boot.
       try? await self.content.syncVocabularyToKeyboard()
-      // Only consume pending IPC command if a deep-link handler isn't already driving that session.
-      if let latest = try? self.mailbox?.latestCommand(),
-         !self.handledDeepLinkSessions.contains(latest.sessionID)
-      {
-        await self.voice.processPendingIPCCommand()
-      }
       // Warm Style Market in the background without blocking local bootstrap completion.
       Task { @MainActor [weak self] in
         guard let self, !self.isClosed else { return }
@@ -658,133 +647,84 @@ final class ApplicationServices {
   /// and schedules safe public-scheme return back to the originating host app.
   @discardableResult
   func handleVoiceDeepLink(_ url: URL) -> Bool {
-    guard let deepLink = VoiceStartDeepLink.parse(url) else { return false }
-    handledDeepLinkSessions.insert(deepLink.sessionID)
+    guard !isClosed,
+          let deepLink = VoiceStartDeepLink.parse(url),
+          let command = try? mailbox?.consumeColdLaunchCommand(sessionID: deepLink.sessionID)
+    else { return false }
 
-    let fallbackDocID: String = {
-      if let doc = deepLink.documentIdentifier, !doc.isEmpty { return doc }
-      if let host = deepLink.hostBundleID, !host.isEmpty { return "host:\(host)" }
-      return "host:unknown"
-    }()
-
-    if let stagedFilename = deepLink.stagedAudioFilename, !stagedFilename.isEmpty {
-      // Arm PiP immediately on cold wake so all subsequent sessions stay 0-jump!
+    let sessionID = command.sessionID
+    let hostBundleID = VoiceStartDeepLink.validatedBundleID(command.intent.inputTarget.hostBundleHint)
+    switch command.action {
+    case .processStagedAudio:
+      guard let filename = command.stagedAudioFilename, !filename.isEmpty else { return false }
       voice.activatePiPKeepAlive()
-
-      let existingCommand: VoiceIPCCommand?
-      if let latest = try? mailbox?.latestCommand(),
-         latest.sessionID == deepLink.sessionID,
-         latest.action == .processStagedAudio
-      {
-        existingCommand = try? mailbox?.consumeCommand(id: latest.id)
-      } else {
-        existingCommand = nil
+      prepareVoicePipelineInBackground()
+      let processing = Task { @MainActor [weak self] in
+        guard let self, !self.isClosed else { return }
+        await self.voice.handleIPCCommand(command)
       }
-
-      let alreadyProcessingSameSession = (existingCommand == nil && voice.activeSessionID == deepLink.sessionID)
-      let command = existingCommand ?? VoiceIPCCommand(
-        sessionID: deepLink.sessionID,
-        action: .processStagedAudio,
-        intent: KeyboardVoiceIntent(
-          sessionID: deepLink.sessionID,
-          mode: deepLink.mode,
-          stylePackID: deepLink.stylePackID,
-          targetLanguage: deepLink.targetLanguage,
-          inputTarget: InputTarget(documentIdentifier: fallbackDocID, hostBundleHint: deepLink.hostBundleID)
-        ),
-        stagedAudioFilename: stagedFilename
-      )
-
-      Task { @MainActor [weak self] in
-        guard let self else { return }
-        defer { self.handledDeepLinkSessions.remove(deepLink.sessionID) }
-        // Never block cold staged audio behind UI library/provider RPCs (`ensureVoicePipelineReady`);
-        // CoreBridge is already live and the deep link carries exact mode/style/targetLanguage.
-        Task { @MainActor [weak self] in
-          await self?.ensureVoicePipelineReady()
-        }
-        if alreadyProcessingSameSession {
-          await self.voice.waitForSessionCompletion(sessionID: deepLink.sessionID)
-        } else {
-          await self.voice.handleIPCCommand(command)
-        }
-        // Guarantee PiP keep-alive is armed & started before returning to the host app.
+      returnTask?.cancel()
+      returnTask = Task { @MainActor [weak self] in
+        await processing.value
+        guard let self, !Task.isCancelled, !self.isClosed else { return }
         self.voice.activatePiPKeepAlive()
         self.pipController.startIfPossible()
         self.voice.publishLiveness()
-        if let bundleID = deepLink.hostBundleID {
-          _ = await HostAppReturner.returnToHost(bundleID: bundleID)
+        if let hostBundleID {
+          _ = await HostAppReturner.returnToHost(bundleID: hostBundleID)
         }
       }
-      return true
-    }
 
-    // Arm PiP keep-alive and start capture IMMEDIATELY (run UI readiness in parallel!).
-    voice.activatePiPKeepAlive()
-    let intent: KeyboardVoiceIntent
-    if let latest = try? mailbox?.latestCommand(),
-       latest.sessionID == deepLink.sessionID,
-       latest.action == .startPiP,
-       let consumed = try? mailbox?.consumeCommand(id: latest.id)
-    {
-      intent = consumed.intent
-    } else {
-      intent = KeyboardVoiceIntent(
-        sessionID: deepLink.sessionID,
-        mode: deepLink.mode,
-        stylePackID: deepLink.stylePackID,
-        targetLanguage: deepLink.targetLanguage,
-        inputTarget: InputTarget(documentIdentifier: fallbackDocID, hostBundleHint: deepLink.hostBundleID)
-      )
-    }
-    Task { @MainActor [weak self] in
-      guard let self else { return }
-      defer { self.handledDeepLinkSessions.remove(deepLink.sessionID) }
+    case .startPiP:
+      voice.activatePiPKeepAlive()
+      prepareVoicePipelineInBackground()
       Task { @MainActor [weak self] in
-        await self?.ensureVoicePipelineReady()
+        guard let self, !self.isClosed else { return }
+        await self.voice.handleIPCCommand(command)
       }
-      await self.voice.startSession(intent: intent)
-    }
+      returnTask?.cancel()
+      returnTask = HostAppReturner.scheduleReturn(
+        hostBundleID: hostBundleID,
+        isRecordingReady: { [weak self] in
+          self?.voice.activeSessionID == sessionID && self?.voice.phase == .recording
+        },
+        waitUntilReady: { [weak self] maxWaitMs in
+          guard let self else { return false }
+          return await self.voice.waitForRecordingReady(sessionID: sessionID, maxWaitMilliseconds: maxWaitMs)
+        },
+        onBeforeBackground: { [weak self] in
+          self?.pipController.startIfPossible()
+          self?.voice.publishLiveness()
+        },
+        onManualReturnNeeded: {}
+      )
 
-    returnTask?.cancel()
-    returnTask = HostAppReturner.scheduleReturn(
-      hostBundleID: deepLink.hostBundleID,
-      isRecordingReady: { [weak self] in
-        self?.voice.activeSessionID == deepLink.sessionID && self?.voice.phase == .recording
-      },
-      waitUntilReady: { [weak self] maxWaitMs in
-        guard let self else { return false }
-        return await self.voice.waitForRecordingReady(
-          sessionID: deepLink.sessionID,
-          maxWaitMilliseconds: maxWaitMs
-        )
-      },
-      onBeforeBackground: { [weak self] in
-        self?.pipController.startIfPossible()
-        self?.voice.publishLiveness()
-      },
-      onManualReturnNeeded: {}
-    )
+    case .stopPiP, .cancel:
+      return false
+    }
     return true
+  }
+
+  private func prepareVoicePipelineInBackground() {
+    Task { @MainActor [weak self] in
+      await self?.ensureVoicePipelineReady()
+    }
   }
 
   func handleSceneActiveChanged(isForeground: Bool, isBackground: Bool = false) {
     pipController.handleScenePhaseChanged(isForeground: isForeground)
     voice.handleSceneActiveChanged(isForeground: isForeground)
     if isForeground {
+      voice.reloadPreferences()
       account.handleSceneForegrounded()
       Task { @MainActor [weak self] in
         guard let self else { return }
         await self.ensureVoicePipelineReady()
         await self.syncKeyboardSelectionOverrideFromMailbox()
-        // Brief runloop yield (20ms instead of 150ms) so `.onOpenURL` registers `handledDeepLinkSessions`
-        // before foreground recovery inspects `latestCommand()`.
-        try? await Task.sleep(for: .milliseconds(20))
         guard !self.isClosed else { return }
-        if let latest = try? self.mailbox?.latestCommand(),
-           !self.handledDeepLinkSessions.contains(latest.sessionID),
-           !self.voice.phase.isBusy
-        {
+        // Only the notification queue is drained here. Cold launches are
+        // reserved separately for the matching onOpenURL handler.
+        if !self.voice.phase.isBusy {
           await self.voice.processPendingIPCCommand()
         }
         await self.voice.ingestPendingColdVoiceRecords()
@@ -792,23 +732,38 @@ final class ApplicationServices {
       }
     } else if isBackground {
       account.handleSceneBackgrounded()
-      let bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "OpenLessBackgroundFlush")
-      Task { @MainActor [weak self] in
-        defer {
-          if bgTaskID != .invalid {
-            UIApplication.shared.endBackgroundTask(bgTaskID)
-          }
-        }
-        guard let self else { return }
-        await self.content.flushPendingDeletionsImmediately()
-        // Always close the App Group SQLite WAL descriptor when idle on background so iOS
-        // never terminates the process with 0xDEAD10CC; Mailbox lazily reopens on next IPC access.
-        if !self.voice.phase.isBusy {
-          await Task.detached(priority: .utility) {
-            SharedContainer.closeSharedMailbox(checkpoint: true)
-          }.value
-        }
+      startBackgroundFlush()
+    }
+  }
+
+  private func startBackgroundFlush() {
+    guard backgroundFlushToken == nil else { return }
+    let token = UUID()
+    backgroundFlushToken = token
+    backgroundFlushID = UIApplication.shared.beginBackgroundTask(withName: "OpenLessBackgroundFlush") { [weak self] in
+      if self?.backgroundFlushToken == token { self?.finishBackgroundFlush() }
+    }
+    backgroundFlushTask = Task { @MainActor [weak self] in
+      guard let self, self.backgroundFlushToken == token else { return }
+      defer {
+        if self.backgroundFlushToken == token { self.finishBackgroundFlush() }
       }
+      await self.content.flushPendingDeletionsImmediately()
+      guard !Task.isCancelled, !self.voice.phase.isBusy else { return }
+      await Task.detached(priority: .utility) {
+        SharedContainer.closeSharedMailbox(checkpoint: true)
+      }.value
+    }
+  }
+
+  private func finishBackgroundFlush() {
+    backgroundFlushToken = nil
+    backgroundFlushTask?.cancel()
+    backgroundFlushTask = nil
+    let id = backgroundFlushID
+    backgroundFlushID = .invalid
+    if id != .invalid {
+      UIApplication.shared.endBackgroundTask(id)
     }
   }
 
@@ -825,18 +780,24 @@ final class ApplicationServices {
     voiceCommandToken = nil
     keyboardSelectionToken?.cancel()
     keyboardSelectionToken = nil
+    voiceReadyTask?.cancel()
+    voiceReadyTask = nil
+    bootstrapTask?.cancel()
+    bootstrapTask = nil
+    finishBackgroundFlush()
+    coreEventTask?.cancel()
+    coreEventTask = nil
+    coreBridge?.onEvent = nil
     account.close()
     pipController.deactivate()
     livenessAdapter.markInactive()
     coreBridge?.close()
   }
 
-  private static func resolveDataDirectory(developerMode _: Bool) -> URL {
+  private static func resolveDataDirectory() -> URL {
     let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
       ?? FileManager.default.temporaryDirectory
-    let dir = base.appendingPathComponent("OpenLessCore", isDirectory: true)
-    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    return dir
+    return base.appendingPathComponent("OpenLessCore", isDirectory: true)
   }
 }
 

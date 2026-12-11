@@ -3002,7 +3002,13 @@
     "version": "3.3.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/rhaiscript/rhai",
-    "files": []
+    "files": [
+      {
+        "file": "rhai_codegen-3.3.0-UPSTREAM-NOTICE.txt",
+        "sha256": "33f65e67d2ae45589807bf4e2a4611a097eec84b3f07a5639b93f2d2a7199668",
+        "source": "upstream package metadata and SPDX standard text"
+      }
+    ]
   },
   {
     "name": "ring",

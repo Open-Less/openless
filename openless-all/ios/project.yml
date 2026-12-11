@@ -6,20 +6,23 @@ options:
     iOS: "16.0"
   xcodeVersion: "27.0"
   createIntermediateGroups: true
+  defaultConfig: Debug
 configs:
   Debug: debug
   Personal: debug
   Release: release
+  AppStore: release
 configFiles:
   Debug: Config/Base.xcconfig
   Personal: Config/Personal.xcconfig
   Release: Config/Base.xcconfig
+  AppStore: Config/AppStore.xcconfig
 settings:
   base:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-    TARGETED_DEVICE_FAMILY: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
     GENERATE_INFOPLIST_FILE: NO
     CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: YES
@@ -58,6 +61,9 @@ targets:
         SWIFT_APPROACHABLE_CONCURRENCY: YES
         OTHER_LDFLAGS: "$(inherited) -lOpenLessCore -lc++ -lz -liconv -framework Security -framework SystemConfiguration"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        AppStore:
+          INFOPLIST_FILE: Config/AppStore-Info.plist
     info:
       path: Config/App-Info.plist
       properties:
@@ -65,7 +71,6 @@ targets:
         CFBundleLocalizations: [zh-Hans, en]
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        ITSAppUsesNonExemptEncryption: false
         OLAppGroupIdentifier: "$(OL_APP_GROUP)"
         NSMicrophoneUsageDescription: "仅在你点按或按住录音时采集声音，结束后立即释放麦克风。"
         NSSpeechRecognitionUsageDescription: "使用 Apple 语音识别将你主动录制的声音转换成文字。"
@@ -73,6 +78,7 @@ targets:
         UILaunchScreen:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         CFBundleURLTypes:
           - CFBundleURLName: app.openless.ios
             CFBundleURLSchemes: [openless-ios]
@@ -181,6 +187,10 @@ schemes:
       targets: [OpenLessAppTests, OpenLessUITests]
     run:
       config: Debug
+    profile:
+      config: Release
+    archive:
+      config: Release
   OpenLessPersonal:
     build:
       targets:
@@ -189,3 +199,13 @@ schemes:
       config: Personal
     archive:
       config: Personal
+  OpenLessAppStore:
+    build:
+      targets:
+        OpenLess: all
+    run:
+      config: AppStore
+    profile:
+      config: AppStore
+    archive:
+      config: AppStore

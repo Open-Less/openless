@@ -6,7 +6,7 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -68,7 +68,8 @@ fn default_true() -> bool {
 
 /// Thread-safe event/request/PCM bridge between Rust CoreHost and Swift.
 pub struct NativeBroker {
-    callbacks: Mutex<Option<NativeCallbacks>>,
+    // Hold a read lease through the FFI call so close drains in-flight callbacks.
+    callbacks: RwLock<Option<NativeCallbacks>>,
     pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, BackendError>>>>,
     closed: AtomicBool,
 }
@@ -76,7 +77,7 @@ pub struct NativeBroker {
 impl NativeBroker {
     pub fn new(callbacks: NativeCallbacks) -> Self {
         Self {
-            callbacks: Mutex::new(Some(callbacks)),
+            callbacks: RwLock::new(Some(callbacks)),
             pending: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
         }
@@ -84,7 +85,7 @@ impl NativeBroker {
 
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        *self.callbacks.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.callbacks.write().unwrap_or_else(|e| e.into_inner()) = None;
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         for (_, tx) in pending.drain() {
             let _ = tx.send(Err(BackendError::new(
@@ -98,12 +99,12 @@ impl NativeBroker {
         if self.closed.load(Ordering::Acquire) {
             return;
         }
-        let cb = *self.callbacks.lock().unwrap_or_else(|e| e.into_inner());
+        let cb = self.callbacks.read().unwrap_or_else(|e| e.into_inner());
         if let Some(NativeCallbacks {
             event: Some(callback),
             context,
             ..
-        }) = cb
+        }) = *cb
         {
             if let Ok(bytes) = serde_json::to_vec(&payload) {
                 callback(context, bytes.as_ptr(), bytes.len());
@@ -152,12 +153,12 @@ impl NativeBroker {
         if self.closed.load(Ordering::Acquire) || pcm.is_empty() {
             return;
         }
-        let cb = *self.callbacks.lock().unwrap_or_else(|e| e.into_inner());
+        let cb = self.callbacks.read().unwrap_or_else(|e| e.into_inner());
         if let Some(NativeCallbacks {
             audio: Some(callback),
             context,
             ..
-        }) = cb
+        }) = *cb
         {
             callback(context, session_cstr.as_ptr(), pcm.as_ptr(), pcm.len());
         }
@@ -179,10 +180,16 @@ impl NativeBroker {
             obj.insert("requestId".into(), json!(request_id));
         }
         let (tx, rx) = oneshot::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(request_id.clone(), tx);
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if self.closed.load(Ordering::Acquire) {
+                return Err(BackendError::new(
+                    BackendErrorCode::Cancelled,
+                    "core host closed",
+                ));
+            }
+            pending.insert(request_id.clone(), tx);
+        }
         self.emit_event(event, payload);
 
         let awaited = tokio::time::timeout(Duration::from_secs(30), rx).await;
@@ -333,10 +340,13 @@ impl SessionRegistry {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&core_session)
         {
-            self.client_to_core
+            let mut clients = self
+                .client_to_core
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&client);
+                .unwrap_or_else(|e| e.into_inner());
+            if clients.get(&client) == Some(&core_session) {
+                clients.remove(&client);
+            }
         }
     }
 }
@@ -727,7 +737,13 @@ fn resolve_explicit_translation_target(
 
 /// Extracts raw 16kHz Int16 mono PCM bytes from either a raw `.pcm` file or a
 /// canonical RIFF/WAV file.
-pub fn read_staged_pcm_bytes(path: &std::path::Path) -> Result<Vec<u8>, BackendError> {
+pub async fn read_staged_pcm_bytes(path: PathBuf) -> Result<Vec<u8>, BackendError> {
+    tokio::task::spawn_blocking(move || read_pcm_file(&path))
+        .await
+        .map_err(|_| BackendError::new(BackendErrorCode::Internal, "staged audio reader failed"))?
+}
+
+fn read_pcm_file(path: &std::path::Path) -> Result<Vec<u8>, BackendError> {
     let bytes = std::fs::read(path).map_err(|err| {
         BackendError::new(
             BackendErrorCode::InvalidArgument,
@@ -796,18 +812,46 @@ impl VoiceController {
         }
     }
 
+    fn resolve_session(&self, session: &str) -> Option<SessionId> {
+        if session.is_empty() {
+            self.backend.snapshot().dictation.session_id
+        } else {
+            self.sessions.resolve_core(session)
+        }
+    }
+
     pub fn feed_pcm(&self, session: &str, pcm: &[u8]) -> Result<(), BackendError> {
-        let core_session = self
-            .sessions
-            .resolve_core(session)
-            .or_else(|| self.backend.snapshot().dictation.session_id)
-            .ok_or_else(|| {
-                BackendError::new(
-                    BackendErrorCode::InvalidState,
-                    "no active dictation session for PCM feed",
-                )
-            })?;
+        let core_session = self.resolve_session(session).ok_or_else(|| {
+            BackendError::new(
+                BackendErrorCode::InvalidState,
+                "no matching dictation session for PCM feed",
+            )
+        })?;
         self.backend.feed_external_pcm(core_session, pcm)
+    }
+
+    async fn begin_session(
+        &self,
+        client_session: &str,
+        options: DictationStartOptions,
+        target_language: Option<String>,
+        staged: bool,
+    ) -> Result<SessionId, BackendError> {
+        let mut reserved = None;
+        let result = self
+            .backend
+            .start_dictation_with_translation_target_and_observer(options, target_language, |id| {
+                self.sessions.bind(client_session.to_owned(), id, staged);
+                reserved = Some(id);
+                Ok(())
+            })
+            .await;
+        if result.is_err() {
+            if let Some(id) = reserved {
+                self.sessions.remove_by_core(id);
+            }
+        }
+        result
     }
 
     pub async fn start_dictation(&self, args: Value) -> Result<Value, BackendError> {
@@ -847,6 +891,13 @@ impl VoiceController {
         }
 
         let resolved_target_language = if is_translation {
+            resolve_explicit_translation_target(&self.backend, target_language)
+        } else {
+            target_language
+        };
+        let is_translation =
+            self.is_effective_translation(is_translation, resolved_target_language.as_deref());
+        if is_translation {
             let (_, can_translate) =
                 evaluate_polish_translate_capabilities(&self.backend, &self.credentials).await;
             if !can_translate {
@@ -856,13 +907,9 @@ impl VoiceController {
                 ));
             }
             ensure_usable_polish_slot(&self.backend, &self.credentials).await?;
-            resolve_explicit_translation_target(&self.backend, target_language)
-        } else {
-            if style_pack_id.as_deref() != Some("builtin.raw") {
-                let _ = ensure_usable_polish_slot(&self.backend, &self.credentials).await;
-            }
-            target_language
-        };
+        } else if style_pack_id.as_deref() != Some("builtin.raw") {
+            let _ = ensure_usable_polish_slot(&self.backend, &self.credentials).await;
+        }
 
         if let Some(audio_path) = staged_audio_path {
             return self
@@ -885,18 +932,8 @@ impl VoiceController {
             ..DictationStartOptions::default()
         };
 
-        let sessions_for_bind = Arc::clone(&self.sessions);
-        let client_for_bind = client_session.clone();
         let core_session = self
-            .backend
-            .start_dictation_with_translation_target_and_observer(
-                options,
-                resolved_target_language,
-                move |reserved_id| {
-                    sessions_for_bind.bind(client_for_bind, reserved_id, false);
-                    Ok(())
-                },
-            )
+            .begin_session(&client_session, options, resolved_target_language, false)
             .await?;
         // Fire-and-forget DNS + TCP + TLS + HTTP/2 pre-warm for cloud polish/translate
         // while the user is speaking so post-stop LLM latency skips handshake RTT (~150-400ms).
@@ -936,27 +973,27 @@ impl VoiceController {
         };
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
-                openless_core::net::prewarm_llm_origin(&base_url).await;
+                match mode {
+                    PipelineMode::Traditional | PipelineMode::Deepseek => {
+                        openless_core::net::prewarm_llm_origin(&base_url).await
+                    }
+                    PipelineMode::Multimodal => {
+                        openless_core::net::prewarm_omni_origin(&base_url).await
+                    }
+                }
             });
         }
     }
 
     pub async fn finish_dictation(&self, args: Value) -> Result<Value, BackendError> {
-        let client_session = args["session"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_owned);
-        let core_session = client_session
-            .as_deref()
-            .and_then(|s| self.sessions.resolve_core(s))
-            .or_else(|| self.backend.snapshot().dictation.session_id)
-            .ok_or_else(|| {
-                BackendError::new(
-                    BackendErrorCode::InvalidState,
-                    "no active dictation session to finish",
-                )
-            })?;
-        let label = client_session.unwrap_or_else(|| self.sessions.client_label(core_session));
+        let requested = args["session"].as_str().unwrap_or_default();
+        let core_session = self.resolve_session(requested).ok_or_else(|| {
+            BackendError::new(
+                BackendErrorCode::InvalidState,
+                "no matching dictation session to finish",
+            )
+        })?;
+        let label = self.sessions.client_label(core_session);
 
         self.broker.emit_event(
             "dictationProgress",
@@ -1000,11 +1037,8 @@ impl VoiceController {
     }
 
     pub async fn cancel_dictation(&self, args: Value) -> Result<Value, BackendError> {
-        let client_session = args["session"].as_str();
-        let core_session = client_session
-            .and_then(|s| self.sessions.resolve_core(s))
-            .or_else(|| self.backend.snapshot().dictation.session_id);
-        if let Some(session_id) = core_session {
+        let requested = args["session"].as_str().unwrap_or_default();
+        if let Some(session_id) = self.resolve_session(requested) {
             let _ = self.backend.cancel_dictation(Some(session_id)).await;
             self.sessions.remove_by_core(session_id);
         }
@@ -1040,6 +1074,13 @@ impl VoiceController {
             .map(str::to_owned);
 
         let resolved_target_language = if is_translation {
+            resolve_explicit_translation_target(&self.backend, target_language)
+        } else {
+            target_language
+        };
+        let is_translation =
+            self.is_effective_translation(is_translation, resolved_target_language.as_deref());
+        if is_translation {
             let (_, can_translate) =
                 evaluate_polish_translate_capabilities(&self.backend, &self.credentials).await;
             if !can_translate {
@@ -1049,13 +1090,9 @@ impl VoiceController {
                 ));
             }
             ensure_usable_polish_slot(&self.backend, &self.credentials).await?;
-            resolve_explicit_translation_target(&self.backend, target_language)
-        } else {
-            if style_pack_id.as_deref() != Some("builtin.raw") {
-                let _ = ensure_usable_polish_slot(&self.backend, &self.credentials).await;
-            }
-            target_language
-        };
+        } else if style_pack_id.as_deref() != Some("builtin.raw") {
+            let _ = ensure_usable_polish_slot(&self.backend, &self.credentials).await;
+        }
 
         self.process_staged_audio_inner(
             client_session,
@@ -1075,7 +1112,7 @@ impl VoiceController {
         style_pack_id: Option<String>,
         target_language: Option<String>,
     ) -> Result<Value, BackendError> {
-        let pcm = read_staged_pcm_bytes(&audio_path)?;
+        let pcm = read_staged_pcm_bytes(audio_path).await?;
 
         let options = DictationStartOptions {
             translation_requested: is_translation,
@@ -1086,18 +1123,8 @@ impl VoiceController {
             ..DictationStartOptions::default()
         };
 
-        let sessions_for_bind = Arc::clone(&self.sessions);
-        let client_for_bind = client_session.clone();
         let core_session = self
-            .backend
-            .start_dictation_with_translation_target_and_observer(
-                options,
-                target_language,
-                move |reserved_id| {
-                    sessions_for_bind.bind(client_for_bind, reserved_id, true);
-                    Ok(())
-                },
-            )
+            .begin_session(&client_session, options, target_language, true)
             .await?;
 
         self.broker.emit_event(
@@ -1156,6 +1183,15 @@ impl VoiceController {
         }
     }
 
+    fn is_effective_translation(&self, requested: bool, target: Option<&str>) -> bool {
+        requested
+            && openless_core::shared_types::translation_effective(
+                requested,
+                target.unwrap_or_default(),
+                &self.backend.get_preferences().working_languages,
+            )
+    }
+
     pub async fn polish_text(&self, args: Value) -> Result<Value, BackendError> {
         let raw_input = args["text"]
             .as_str()
@@ -1207,6 +1243,8 @@ impl VoiceController {
             apply_correction_rules(&raw_trimmed, &rules)
         };
 
+        let target = resolve_explicit_translation_target(&self.backend, target_language);
+        let is_translation = self.is_effective_translation(is_translation, target.as_deref());
         let (can_polish, can_translate) =
             evaluate_polish_translate_capabilities(&self.backend, &self.credentials).await;
         if is_translation && !can_translate {
@@ -1251,11 +1289,8 @@ impl VoiceController {
                 effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode);
 
             if is_translation {
-                let target = resolve_explicit_translation_target(&self.backend, target_language)
-                    .unwrap_or_else(|| "English".into());
-                ctx.polish.translation_target_language = target;
-                ctx.polish.translation_active = true;
-                if ctx.polish.mode == PolishMode::Raw {
+                ctx.apply_session_translation_target(target.unwrap_or_default(), true);
+                if ctx.polish.translation_active && ctx.polish.mode == PolishMode::Raw {
                     ctx.polish.mode = PolishMode::Light;
                 }
             }

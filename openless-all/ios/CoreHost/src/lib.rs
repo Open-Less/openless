@@ -1,6 +1,6 @@
 //! Clean-slate OpenLess iOS Rust CoreHost FFI entry point.
 //!
-//! Owns ONLY the C ABI surface (`OpenLessCore.h`), a bounded 2-thread Tokio
+//! Owns ONLY the C ABI surface (`OpenLessCore.h`), a bounded Tokio
 //! runtime, iOS Keychain `CredentialStore`, native capture/ASR callback bridges,
 //! and JSON command dispatch over the shared `openless-core` engine.
 
@@ -21,6 +21,7 @@ use std::os::raw::c_char;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use host_profiles::HostProfiles;
 use openless_core::cloud_sync_e2ee::{EncryptedSyncConfig, DEFAULT_SYNC_SERVICE_ORIGIN};
@@ -54,10 +55,10 @@ const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PCM_CHUNK_BYTES: usize = 256 * 1024;
 
 static NEXT_HOST_ID: AtomicU64 = AtomicU64::new(1);
-static HOSTS: OnceLock<Mutex<HashMap<u64, Arc<CoreHost>>>> = OnceLock::new();
+static HOSTS: OnceLock<Mutex<HashMap<u64, CoreHostHandle>>> = OnceLock::new();
 static LAST_CREATE_ERROR: OnceLock<Mutex<String>> = OnceLock::new();
 
-fn hosts() -> &'static Mutex<HashMap<u64, Arc<CoreHost>>> {
+fn hosts() -> &'static Mutex<HashMap<u64, CoreHostHandle>> {
     HOSTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -214,8 +215,12 @@ impl CommandEnvelope {
     }
 }
 
-pub struct CoreHost {
-    runtime: Arc<Runtime>,
+struct CoreHostHandle {
+    runtime: Runtime,
+    inner: Arc<CoreHost>,
+}
+
+struct CoreHost {
     backend: Arc<OpenLessBackend>,
     credentials: Arc<IosCredentialStore>,
     broker: Arc<NativeBroker>,
@@ -224,7 +229,10 @@ pub struct CoreHost {
 }
 
 impl CoreHost {
-    fn create(config: InitConfig, callbacks: NativeCallbacks) -> Result<Arc<Self>, BackendError> {
+    fn create(
+        config: InitConfig,
+        callbacks: NativeCallbacks,
+    ) -> Result<CoreHostHandle, BackendError> {
         host_filesystem::install();
         let data_dir = PathBuf::from(config.data_dir.trim());
         let cache_dir = PathBuf::from(config.cache_dir.trim());
@@ -255,7 +263,7 @@ impl CoreHost {
         config: InitConfig,
         callbacks: NativeCallbacks,
         credentials: Arc<IosCredentialStore>,
-    ) -> Result<Arc<Self>, BackendError> {
+    ) -> Result<CoreHostHandle, BackendError> {
         host_filesystem::install();
         host_profiles::platform_policy::install();
         let data_dir = PathBuf::from(config.data_dir.trim());
@@ -273,19 +281,17 @@ impl CoreHost {
             )
         })?;
 
-        let runtime = Arc::new(
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(4)
-                .thread_name("openless-ios-core")
-                .enable_all()
-                .build()
-                .map_err(|err| {
-                    BackendError::new(
-                        BackendErrorCode::Platform,
-                        format!("failed to start CoreHost Tokio runtime: {err}"),
-                    )
-                })?,
-        );
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .thread_name("openless-ios-core")
+            .enable_all()
+            .build()
+            .map_err(|err| {
+                BackendError::new(
+                    BackendErrorCode::Platform,
+                    format!("failed to start CoreHost Tokio runtime: {err}"),
+                )
+            })?;
 
         sanitize_corrupt_sync_dir_before_open(&data_dir);
 
@@ -471,6 +477,22 @@ impl CoreHost {
                         Err(openless_core::EventRecvError::Closed) => break,
                     };
                     match event.kind {
+                        openless_core::BackendEventKind::DictationStateChanged(state) => {
+                            use openless_core::types::DictationPhase;
+                            match state.phase {
+                                DictationPhase::Starting | DictationPhase::Idle => {
+                                    accumulators.clear()
+                                }
+                                DictationPhase::Cancelled
+                                | DictationPhase::Failed
+                                | DictationPhase::Completed => {
+                                    if let Some(id) = state.session_id.or(event.session_id) {
+                                        accumulators.remove(&id);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                         openless_core::BackendEventKind::TranscriptDelta(delta) => {
                             let Some(session_id) = event.session_id else {
                                 continue;
@@ -529,17 +551,37 @@ impl CoreHost {
             credentials.clone(),
         ));
 
-        Ok(Arc::new(Self {
+        Ok(CoreHostHandle {
             runtime,
-            backend,
-            credentials,
-            broker,
-            voice,
-            account_sync,
-        }))
+            inner: Arc::new(Self {
+                backend,
+                credentials,
+                broker,
+                voice,
+                account_sync,
+            }),
+        })
     }
 
-    async fn dispatch(self: &Arc<Self>, action: &str, args: Value) -> Result<Value, BackendError> {
+    async fn dispatch(&self, action: &str, args: Value) -> Result<Value, BackendError> {
+        if matches!(
+            action,
+            "bootstrapSnapshot"
+                | "startDictation"
+                | "processStagedAudio"
+                | "polishText"
+                | "listVocabulary"
+                | "listVocabularyGroups"
+                | "exportKeyboardVocabularySnapshot"
+                | "enableEncryptedSync"
+                | "unlockEncryptedSync"
+                | "syncNow"
+                | "previewSyncConflicts"
+                | "resolveSyncConflicts"
+                | "resetLocalSyncState"
+        ) {
+            self.backend.flush_pending_persistence().await;
+        }
         match action {
             // Bootstrap & Preferences
             "bootstrapSnapshot" => self.bootstrap_snapshot().await,
@@ -782,12 +824,21 @@ impl CoreHost {
         })
     }
 
-    fn shutdown(&self) {
-        self.broker.close();
+}
+
+impl CoreHostHandle {
+    fn shutdown(self) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        self.inner.broker.close();
         let _ = self.runtime.block_on(async {
-            self.backend.flush_pending_persistence().await;
-            self.backend.shutdown().await
+            tokio::time::timeout(Duration::from_secs(1), async {
+                self.inner.backend.flush_pending_persistence().await;
+                self.inner.backend.shutdown().await
+            })
+            .await
         });
+        self.runtime
+            .shutdown_timeout(deadline.saturating_duration_since(Instant::now()));
     }
 }
 
@@ -819,7 +870,10 @@ pub unsafe extern "C" fn ol_ios_last_error(buf: *mut u8, cap: usize) -> usize {
         if buf.is_null() || cap == 0 {
             return bytes.len();
         }
-        let copy_len = bytes.len().min(cap);
+        let mut copy_len = bytes.len().min(cap);
+        while !msg.is_char_boundary(copy_len) {
+            copy_len -= 1;
+        }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, copy_len);
         copy_len
     })
@@ -889,18 +943,16 @@ pub unsafe extern "C" fn ol_ios_command(host: u64, json: *const u8, length: usiz
         let Ok(envelope) = serde_json::from_slice::<CommandEnvelope>(bytes) else {
             return -2;
         };
-        let Some(instance) = hosts()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&host)
-            .cloned()
-        else {
-            return -3;
+        let (runtime, instance) = {
+            let hosts = hosts().lock().unwrap_or_else(|e| e.into_inner());
+            let Some(host) = hosts.get(&host) else {
+                return -3;
+            };
+            (host.runtime.handle().clone(), Arc::clone(&host.inner))
         };
         let request_id = envelope.id.clone();
         let action = envelope.action.clone();
         let args = envelope.args();
-        let runtime = Arc::clone(&instance.runtime);
         runtime.spawn(async move {
             let result = instance.dispatch(&action, args).await;
             instance.broker.emit_response(&request_id, result);
@@ -922,7 +974,7 @@ pub unsafe extern "C" fn ol_ios_reply(host: u64, json: *const u8, length: usize)
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&host)
-            .cloned()
+            .map(|host| Arc::clone(&host.inner))
         else {
             return -3;
         };
@@ -961,7 +1013,7 @@ pub unsafe extern "C" fn ol_ios_feed_pcm(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&host)
-            .cloned()
+            .map(|host| Arc::clone(&host.inner))
         else {
             return -3;
         };
@@ -1022,7 +1074,7 @@ mod tests {
         dir
     }
 
-    fn make_test_host(root: &std::path::Path, storage: Arc<MemoryVaultStorage>) -> Arc<CoreHost> {
+    fn make_test_host(root: &std::path::Path, storage: Arc<MemoryVaultStorage>) -> CoreHostHandle {
         let creds = Arc::new(IosCredentialStore::with_storage(storage, None).unwrap());
         let cfg = InitConfig {
             data_dir: root.join("data").to_string_lossy().into_owned(),
@@ -1041,6 +1093,55 @@ mod tests {
     }
 
     #[test]
+    fn destroy_with_inflight_native_request_releases_host_and_closes_broker() {
+        let root = temp_dir("destroy-inflight");
+        let host = make_test_host(&root, Arc::new(MemoryVaultStorage::default()));
+        let id = NEXT_HOST_ID.fetch_add(1, Ordering::Relaxed);
+        let inner = Arc::clone(&host.inner);
+        let weak = Arc::downgrade(&inner);
+        let (started, wait) = std::sync::mpsc::channel();
+        host.runtime.spawn(async move {
+            started.send(()).unwrap();
+            let _ = inner.broker.request("nativeCaptureStart", json!({})).await;
+        });
+        hosts().lock().unwrap().insert(id, host);
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        ol_ios_destroy(id);
+        assert!(weak.upgrade().is_none());
+        assert!(!hosts().lock().unwrap().contains_key(&id));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn same_language_translation_does_not_require_a_model() {
+        let root = temp_dir("same-language");
+        let host = make_test_host(&root, Arc::new(MemoryVaultStorage::default()));
+        host.runtime.block_on(async {
+            host.inner
+                .dispatch(
+                    "updatePreferences",
+                    json!({"workingLanguages": ["English"]}),
+                )
+                .await
+                .unwrap();
+            let result = host
+                .inner
+                .dispatch(
+                    "polishText",
+                    json!({
+                        "text": "hello", "mode": "translation", "targetLanguage": "English",
+                        "stylePackId": "builtin.raw", "recordHistory": false,
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(result["finalText"], "hello");
+        });
+        host.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn cold_boot_initializes_apple_speech_and_subsequent_restart_preserves_user_selection() {
         let root = temp_dir("provider-persist");
         let storage = Arc::new(MemoryVaultStorage::default());
@@ -1050,7 +1151,7 @@ mod tests {
             let host = make_test_host(&root, Arc::clone(&storage));
             let summary = host
                 .runtime
-                .block_on(host.dispatch("getProviderSummary", json!({})))
+                .block_on(host.inner.dispatch("getProviderSummary", json!({})))
                 .unwrap();
             assert_eq!(summary["activeProviderID"], APPLE_SPEECH_CHANNEL_ID);
             assert_eq!(summary["isLocalProvider"], true);
@@ -1058,7 +1159,7 @@ mod tests {
             // Switch to ios-sensevoice.
             let switched = host
                 .runtime
-                .block_on(host.dispatch(
+                .block_on(host.inner.dispatch(
                     "setActiveProvider",
                     json!({ "kind": "asr", "channelId": IOS_SENSEVOICE_CHANNEL_ID }),
                 ))
@@ -1072,14 +1173,14 @@ mod tests {
             let host = make_test_host(&root, Arc::clone(&storage));
             let summary = host
                 .runtime
-                .block_on(host.dispatch("getProviderSummary", json!({})))
+                .block_on(host.inner.dispatch("getProviderSummary", json!({})))
                 .unwrap();
             assert_eq!(summary["activeProviderID"], IOS_SENSEVOICE_CHANNEL_ID);
 
             // Create and switch to a cloud ASR provider and restart again.
             let upserted = host
                 .runtime
-                .block_on(host.dispatch(
+                .block_on(host.inner.dispatch(
                     "upsertChannel",
                     json!({
                         "kind": "asr",
@@ -1096,7 +1197,7 @@ mod tests {
             let host2 = make_test_host(&root, Arc::clone(&storage));
             let summary2 = host2
                 .runtime
-                .block_on(host2.dispatch("getProviderSummary", json!({})))
+                .block_on(host2.inner.dispatch("getProviderSummary", json!({})))
                 .unwrap();
             assert_eq!(summary2["activeProviderID"], cloud_id);
             assert_eq!(summary2["isLocalProvider"], false);
@@ -1115,14 +1216,14 @@ mod tests {
         // Initially no LLM or Omni configured -> canPolish & canTranslate false.
         let initial = host
             .runtime
-            .block_on(host.dispatch("getProviderSummary", json!({})))
+            .block_on(host.inner.dispatch("getProviderSummary", json!({})))
             .unwrap();
         assert_eq!(initial["canPolish"], false);
         assert_eq!(initial["canTranslate"], false);
 
         // Configure an LLM channel (even without switching away from local ASR).
         host.runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "upsertChannel",
                 json!({
                     "kind": "llm",
@@ -1136,7 +1237,7 @@ mod tests {
 
         let with_llm = host
             .runtime
-            .block_on(host.dispatch("getProviderSummary", json!({})))
+            .block_on(host.inner.dispatch("getProviderSummary", json!({})))
             .unwrap();
         assert_eq!(with_llm["canPolish"], true);
         assert_eq!(with_llm["canTranslate"], true);
@@ -1147,19 +1248,19 @@ mod tests {
             .unwrap()
             .to_owned();
         host.runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "deleteChannel",
                 json!({ "kind": "llm", "channelId": llm_id }),
             ))
             .unwrap();
         let after_del = host
             .runtime
-            .block_on(host.dispatch("getProviderSummary", json!({})))
+            .block_on(host.inner.dispatch("getProviderSummary", json!({})))
             .unwrap();
         assert_eq!(after_del["canPolish"], false);
 
         host.runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "upsertChannel",
                 json!({
                     "kind": "omni",
@@ -1175,17 +1276,20 @@ mod tests {
         // must NOT falsely advertise polish/translate capability until switched to Multimodal.
         let with_omni_in_traditional = host
             .runtime
-            .block_on(host.dispatch("getProviderSummary", json!({})))
+            .block_on(host.inner.dispatch("getProviderSummary", json!({})))
             .unwrap();
         assert_eq!(with_omni_in_traditional["canPolish"], false);
         assert_eq!(with_omni_in_traditional["canTranslate"], false);
 
         host.runtime
-            .block_on(host.dispatch("setPipelineMode", json!({ "mode": "multimodal" })))
+            .block_on(
+                host.inner
+                    .dispatch("setPipelineMode", json!({ "mode": "multimodal" })),
+            )
             .unwrap();
         let with_omni = host
             .runtime
-            .block_on(host.dispatch("getProviderSummary", json!({})))
+            .block_on(host.inner.dispatch("getProviderSummary", json!({})))
             .unwrap();
         assert_eq!(with_omni["canPolish"], true);
         assert_eq!(with_omni["canTranslate"], true);
@@ -1202,21 +1306,25 @@ mod tests {
 
         let saved = host
             .runtime
-            .block_on(host.dispatch("saveVocabulary", json!({ "phrase": "OpenLess" })))
+            .block_on(
+                host.inner
+                    .dispatch("saveVocabulary", json!({ "phrase": "OpenLess" })),
+            )
             .unwrap();
         let id = saved["entry"]["id"].as_str().unwrap().to_owned();
 
         // Case-insensitive duplicate MUST be rejected!
-        let dup = host
-            .runtime
-            .block_on(host.dispatch("saveVocabulary", json!({ "phrase": "openless" })));
+        let dup = host.runtime.block_on(
+            host.inner
+                .dispatch("saveVocabulary", json!({ "phrase": "openless" })),
+        );
         assert!(dup.is_err());
         assert!(dup.unwrap_err().message.contains("duplicate_vocabulary"));
 
         // Updating the same entry with different casing succeeds.
         let updated = host
             .runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "saveVocabulary",
                 json!({ "id": id, "phrase": "OpenLess iOS" }),
             ))
@@ -1225,7 +1333,10 @@ mod tests {
 
         let snapshot = host
             .runtime
-            .block_on(host.dispatch("exportKeyboardVocabularySnapshot", json!({})))
+            .block_on(
+                host.inner
+                    .dispatch("exportKeyboardVocabularySnapshot", json!({})),
+            )
             .unwrap();
         let phrases = snapshot["phrases"].as_array().unwrap();
         assert!(phrases.iter().any(|v| v == "OpenLess iOS"));
@@ -1243,17 +1354,23 @@ mod tests {
         // Translation target CRUD
         let added = host
             .runtime
-            .block_on(host.dispatch("addTranslationTarget", json!({ "language": "en" })))
+            .block_on(
+                host.inner
+                    .dispatch("addTranslationTarget", json!({ "language": "en" })),
+            )
             .unwrap();
         assert_eq!(added["languages"], json!(["English"]));
         assert_eq!(added["defaultLanguage"], "English");
 
         host.runtime
-            .block_on(host.dispatch("addTranslationTarget", json!({ "language": "ja" })))
+            .block_on(
+                host.inner
+                    .dispatch("addTranslationTarget", json!({ "language": "ja" })),
+            )
             .unwrap();
         let reordered = host
             .runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "reorderTranslationTargets",
                 json!({ "languages": ["ja", "en"] }),
             ))
@@ -1262,27 +1379,33 @@ mod tests {
 
         let defaulted = host
             .runtime
-            .block_on(host.dispatch("setTranslationDefault", json!({ "language": "ja" })))
+            .block_on(
+                host.inner
+                    .dispatch("setTranslationDefault", json!({ "language": "ja" })),
+            )
             .unwrap();
         assert_eq!(defaulted["defaultLanguage"], "日本語");
 
         let deleted = host
             .runtime
-            .block_on(host.dispatch("deleteTranslationTarget", json!({ "language": "ja" })))
+            .block_on(
+                host.inner
+                    .dispatch("deleteTranslationTarget", json!({ "language": "ja" })),
+            )
             .unwrap();
         assert_eq!(deleted["languages"], json!(["English"]));
         assert_eq!(deleted["defaultLanguage"], "English");
 
         // Correction rule + direct polishText (raw mode with no LLM configured -> applies correction + logs history!)
         host.runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "saveCorrection",
                 json!({ "pattern": "open less", "replacement": "OpenLess" }),
             ))
             .unwrap();
         let polished = host
             .runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "polishText",
                 json!({ "text": "hello open less", "mode": "dictation" }),
             ))
@@ -1292,7 +1415,7 @@ mod tests {
         assert!(polished["historyId"].as_str().is_some());
 
         // Translation without any configured LLM/Omni MUST return a clear error.
-        let trans_err = host.runtime.block_on(host.dispatch(
+        let trans_err = host.runtime.block_on(host.inner.dispatch(
             "polishText",
             json!({ "text": "hello", "mode": "translation", "targetLanguage": "English" }),
         ));
@@ -1631,7 +1754,7 @@ mod tests {
 
         let sync = host
             .runtime
-            .block_on(host.dispatch("getSyncStatus", json!({})))
+            .block_on(host.inner.dispatch("getSyncStatus", json!({})))
             .unwrap();
         assert_eq!(sync["mobileWhitelistEnabled"], true);
         let whitelist = sync["whitelistedDocuments"].as_array().unwrap();
@@ -1643,7 +1766,7 @@ mod tests {
 
         let polished = host
             .runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "polishText",
                 json!({ "text": "hello world", "mode": "dictation", "durationMs": 2000 }),
             ))
@@ -1652,20 +1775,23 @@ mod tests {
 
         let history = host
             .runtime
-            .block_on(host.dispatch("listHistory", json!({ "query": "hello" })))
+            .block_on(
+                host.inner
+                    .dispatch("listHistory", json!({ "query": "hello" })),
+            )
             .unwrap();
         assert_eq!(history["total"], 1);
         assert_eq!(history["items"][0]["id"], history_id);
 
         let stats = host
             .runtime
-            .block_on(host.dispatch("getActivityStats", json!({})))
+            .block_on(host.inner.dispatch("getActivityStats", json!({})))
             .unwrap();
         assert_eq!(stats["totalCount"], 1);
         assert!(stats["totalChars"].as_u64().unwrap() >= 11);
 
         // Date range validation rejects inverted dates
-        let bad_dates = host.runtime.block_on(host.dispatch(
+        let bad_dates = host.runtime.block_on(host.inner.dispatch(
             "listHistory",
             json!({ "fromDate": "2026-12-10", "toDate": "2026-12-01" }),
         ));
@@ -1729,6 +1855,7 @@ mod tests {
         };
 
         let encoded_unlock = host
+            .inner
             .account_sync
             .encode_sync_status(sample.clone(), Some(EnableStep::Unlock))
             .unwrap();
@@ -1739,18 +1866,26 @@ mod tests {
         assert_eq!(encoded_unlock["nextStep"], "unlock");
 
         let encoded_restore = host
+            .inner
             .account_sync
             .encode_sync_status(sample.clone(), Some(EnableStep::RestoreReview))
             .unwrap();
         assert_eq!(encoded_restore["nextStep"], "restore_review");
 
-        let encoded_none = host.account_sync.encode_sync_status(sample, None).unwrap();
+        let encoded_none = host
+            .inner
+            .account_sync
+            .encode_sync_status(sample, None)
+            .unwrap();
         assert!(encoded_none.get("nextStep").is_none());
 
         // 2. Without credentials, getSyncStatus(refresh: true) skips probing and succeeds locally.
         let no_cred = host
             .runtime
-            .block_on(host.dispatch("getSyncStatus", json!({ "refresh": true })))
+            .block_on(
+                host.inner
+                    .dispatch("getSyncStatus", json!({ "refresh": true })),
+            )
             .unwrap();
         assert_eq!(no_cred["syncState"], "disabled");
         assert_eq!(no_cred["mobileWhitelistEnabled"], true);
@@ -1766,14 +1901,18 @@ mod tests {
         .unwrap();
         host.runtime
             .block_on(
-                host.credentials
+                host.inner
+                    .credentials
                     .write(token_key, SecretValue::new("offline-test-token")),
             )
             .unwrap();
 
         let offline_probe = host
             .runtime
-            .block_on(host.dispatch("getSyncStatus", json!({ "refresh": true })))
+            .block_on(
+                host.inner
+                    .dispatch("getSyncStatus", json!({ "refresh": true })),
+            )
             .unwrap();
         assert_eq!(offline_probe["mobileWhitelistEnabled"], true);
         assert!(offline_probe["whitelistedDocuments"].is_array());
@@ -1802,6 +1941,7 @@ mod tests {
         // channel with lower order, an Omni channel, and an empty-string account value.
         src_host.runtime.block_on(async {
             let _ = src_host
+                .inner
                 .dispatch(
                     "saveVocabulary",
                     json!({ "phrase": "OpenLessCloud", "note": "sync" }),
@@ -1810,6 +1950,7 @@ mod tests {
                 .unwrap();
 
             let mut seeded = src_host
+                .inner
                 .credentials
                 .export_sync_credentials_readonly()
                 .await
@@ -1874,11 +2015,12 @@ mod tests {
             });
 
             let gate = openless_core::cloud_sync_e2ee_store::gate::open_for_data_dir(
-                src_host.backend.data_dir(),
+                src_host.inner.backend.data_dir(),
             )
             .unwrap();
             let permit = gate.try_exclusive().unwrap();
             src_host
+                .inner
                 .credentials
                 .replace_sync_credentials(seeded, &permit)
                 .await
@@ -1890,12 +2032,11 @@ mod tests {
         // This exercises the exact same CoreSyncStore::restore_scope -> runtime_effects() ->
         // apply_sync_restore -> replace_and_verify pipeline used by E2EE cloud sync.
         let password = BundlePassword::new("SyncTestPass!2026").unwrap();
-        let artifact = src_host
-            .runtime
-            .block_on(
-                src_host
-                    .backend
-                    .export_local_migration_bundle(BundleExportOptions {
+        let artifact =
+            src_host
+                .runtime
+                .block_on(src_host.inner.backend.export_local_migration_bundle(
+                    BundleExportOptions {
                         mode: BundleMode::PersonalMigration,
                         credential_policy: CredentialPolicy::PasswordEncrypted,
                         password: Some(password.clone()),
@@ -1909,7 +2050,7 @@ mod tests {
         let dst_host = make_test_host(&dst_root, Arc::clone(&dst_storage));
         let preview = dst_host
             .runtime
-            .block_on(dst_host.backend.preview_local_migration_bundle(
+            .block_on(dst_host.inner.backend.preview_local_migration_bundle(
                 &artifact.bytes,
                 Some(password.clone()),
                 RestoreMode::Replace,
@@ -1925,7 +2066,7 @@ mod tests {
             .collect();
         dst_host
             .runtime
-            .block_on(dst_host.backend.import_local_migration_bundle(
+            .block_on(dst_host.inner.backend.import_local_migration_bundle(
                 &artifact.bytes,
                 Some(password),
                 RestoreMode::Replace,
@@ -1938,7 +2079,7 @@ mod tests {
         // Verify synced data, exact channel orders, and secret credentials survived restore_scope.
         let vocab = dst_host
             .runtime
-            .block_on(dst_host.dispatch("listVocabulary", json!({})))
+            .block_on(dst_host.inner.dispatch("listVocabulary", json!({})))
             .unwrap();
         assert!(vocab["items"]
             .as_array()
@@ -1948,7 +2089,12 @@ mod tests {
 
         let exported: SyncCredentials = dst_host
             .runtime
-            .block_on(dst_host.credentials.export_sync_credentials_readonly())
+            .block_on(
+                dst_host
+                    .inner
+                    .credentials
+                    .export_sync_credentials_readonly(),
+            )
             .unwrap();
         let volc = exported
             .channels
@@ -1979,14 +2125,14 @@ mod tests {
             .any(|c| c.id == IOS_SENSEVOICE_CHANNEL_ID || c.id == APPLE_SPEECH_CHANNEL_ID));
         let local_asr = dst_host
             .runtime
-            .block_on(dst_host.credentials.list_channels(ChannelKind::Asr))
+            .block_on(dst_host.inner.credentials.list_channels(ChannelKind::Asr))
             .unwrap();
         assert!(local_asr.iter().any(|c| c.id == IOS_SENSEVOICE_CHANNEL_ID));
         assert!(local_asr.iter().any(|c| c.id == APPLE_SPEECH_CHANNEL_ID));
         let api_key = dst_host
             .runtime
             .block_on(
-                dst_host.credentials.read(
+                dst_host.inner.credentials.read(
                     CredentialKey::new(
                         CredentialNamespace::Llm,
                         Some("llm-main".into()),
@@ -2002,12 +2148,17 @@ mod tests {
         // Also confirm regular list_channels and active_provider still work seamlessly.
         let asr_channels = dst_host
             .runtime
-            .block_on(dst_host.credentials.list_channels(ChannelKind::Asr))
+            .block_on(dst_host.inner.credentials.list_channels(ChannelKind::Asr))
             .unwrap();
         assert!(asr_channels.iter().any(|c| c.id == "volc-main"));
         let active_asr = dst_host
             .runtime
-            .block_on(dst_host.credentials.active_provider(ProviderSlot::Asr))
+            .block_on(
+                dst_host
+                    .inner
+                    .credentials
+                    .active_provider(ProviderSlot::Asr),
+            )
             .unwrap();
         assert_eq!(active_asr, "volc-main");
 
@@ -2089,14 +2240,14 @@ mod tests {
         // Builtin official styles and vocabulary must load normally after self-heal.
         let styles = host
             .runtime
-            .block_on(host.dispatch("listStylePacks", json!({})))
+            .block_on(host.inner.dispatch("listStylePacks", json!({})))
             .expect("listStylePacks must succeed");
         let packs = styles["items"].as_array().expect("items array");
         assert!(packs.len() >= 4, "expected official builtin styles, got {}", packs.len());
 
         let vocab = host
             .runtime
-            .block_on(host.dispatch("listVocabulary", json!({})))
+            .block_on(host.inner.dispatch("listVocabulary", json!({})))
             .expect("listVocabulary must succeed");
         assert!(vocab["items"].is_array());
 
@@ -2142,7 +2293,7 @@ mod tests {
 
         let reset = host
             .runtime
-            .block_on(host.dispatch("resetLocalSyncState", json!({})))
+            .block_on(host.inner.dispatch("resetLocalSyncState", json!({})))
             .expect("resetLocalSyncState must succeed");
         assert_eq!(reset["reset"], true);
         assert!(!protected_dir.exists(), "protected cache should be cleared");
@@ -2158,7 +2309,7 @@ mod tests {
         let restarted = make_host();
         let styles = restarted
             .runtime
-            .block_on(restarted.dispatch("listStylePacks", json!({})))
+            .block_on(restarted.inner.dispatch("listStylePacks", json!({})))
             .expect("listStylePacks after restart");
         assert!(styles["items"].as_array().is_some_and(|p| p.len() >= 4));
         restarted.shutdown();
@@ -2361,13 +2512,13 @@ mod tests {
             Arc::clone(&credentials),
         )
         .expect("CoreHost boot");
-        *slot.lock().unwrap() = Some(Arc::clone(&host.broker));
+        *slot.lock().unwrap() = Some(Arc::clone(&host.inner.broker));
 
         // 0. Before configuring LLM, verify Traditional mode reports canPolish=false, canTranslate=false
         //    EVEN IF an Omni channel is configured (no cross-pipeline false positive).
         let mock_base = format!("http://{addr}/v1");
         host.runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "upsertChannel",
                 json!({
                     "kind": "omni",
@@ -2385,7 +2536,7 @@ mod tests {
             .expect("upsert omni");
         let providers_before_llm = host
             .runtime
-            .block_on(host.dispatch("listProviders", json!({})))
+            .block_on(host.inner.dispatch("listProviders", json!({})))
             .expect("listProviders");
         assert_eq!(providers_before_llm["pipelineMode"], "traditional");
         assert_eq!(
@@ -2399,7 +2550,7 @@ mod tests {
 
         // 1. Configure a real custom OpenAI-compatible LLM pointing to our local mock server.
         host.runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "upsertChannel",
                 json!({
                     "kind": "llm",
@@ -2417,7 +2568,7 @@ mod tests {
 
         let providers_after_llm = host
             .runtime
-            .block_on(host.dispatch("listProviders", json!({})))
+            .block_on(host.inner.dispatch("listProviders", json!({})))
             .expect("listProviders after llm");
         assert_eq!(providers_after_llm["canPolish"], true);
         assert_eq!(providers_after_llm["canTranslate"], true);
@@ -2425,7 +2576,7 @@ mod tests {
         // 2. Verify custom prompt creation, activation, actual HTTP injection, and live prompt update!
         let saved_alpha = host
             .runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "saveStylePack",
                 json!({
                     "name": "测试自定义风格",
@@ -2446,7 +2597,7 @@ mod tests {
 
         let alpha_outcome = host
             .runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "processStagedAudio",
                 json!({
                     "session": uuid::Uuid::new_v4().to_string(),
@@ -2471,7 +2622,7 @@ mod tests {
         // Update prompt to BETA and update baseMode to formal, confirm StylePackStore::update persists both!
         let saved_beta = host
             .runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "saveStylePack",
                 json!({
                     "id": custom_id,
@@ -2486,7 +2637,7 @@ mod tests {
 
         let beta_outcome = host
             .runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "processStagedAudio",
                 json!({
                     "session": uuid::Uuid::new_v4().to_string(),
@@ -2509,10 +2660,16 @@ mod tests {
             );
         }
 
-        // 3. Verify Translation to English AND Translation to 简体中文 (even when default working_languages = ["简体中文"])!
+        // Both targets are effective when the user works in multiple languages.
+        host.runtime
+            .block_on(host.inner.dispatch(
+                "updatePreferences",
+                json!({"workingLanguages": ["简体中文", "English"]}),
+            ))
+            .unwrap();
         let en_outcome = host
             .runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "processStagedAudio",
                 json!({
                     "session": uuid::Uuid::new_v4().to_string(),
@@ -2536,7 +2693,7 @@ mod tests {
 
         let zh_outcome = host
             .runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "processStagedAudio",
                 json!({
                     "session": uuid::Uuid::new_v4().to_string(),
@@ -2550,11 +2707,14 @@ mod tests {
 
         // 4. Verify Multimodal / Omni `polishText` translation actually compiles translation prompt!
         host.runtime
-            .block_on(host.dispatch("setPipelineMode", json!({ "mode": "multimodal" })))
+            .block_on(
+                host.inner
+                    .dispatch("setPipelineMode", json!({ "mode": "multimodal" })),
+            )
             .expect("switch to multimodal");
         let omni_tr = host
             .runtime
-            .block_on(host.dispatch(
+            .block_on(host.inner.dispatch(
                 "polishText",
                 json!({
                     "text": "你好世界",
@@ -2589,7 +2749,7 @@ mod tests {
         // 6. Verify listTranslationTargets returns full canonical catalog!
         let targets = host
             .runtime
-            .block_on(host.dispatch("listTranslationTargets", json!({})))
+            .block_on(host.inner.dispatch("listTranslationTargets", json!({})))
             .expect("listTranslationTargets");
         assert!(
             targets["catalog"].as_array().is_some_and(|c| c.len() >= 20),
@@ -2717,11 +2877,11 @@ mod tests {
             credentials,
         )
         .expect("create bench host");
-        *slot.lock().unwrap() = Some(Arc::clone(&host.broker));
+        *slot.lock().unwrap() = Some(Arc::clone(&host.inner.broker));
 
         // Seed 150 history entries + 100 vocabulary entries
         for i in 0..100 {
-            let _ = host.runtime.block_on(host.dispatch(
+            let _ = host.runtime.block_on(host.inner.dispatch(
                 "addVocabulary",
                 json!({ "phrase": format!("词条测试Term{i}") }),
             ));
@@ -2755,11 +2915,11 @@ mod tests {
                 polish_ms: None,
                 references: Vec::new(),
             };
-            let _ = host.backend.append_history(entry, 30, Some(200));
+            let _ = host.inner.backend.append_history(entry, 30, Some(200));
         }
 
         // Enable RNNoise DSP matching iOS default
-        let _ = host.runtime.block_on(host.dispatch(
+        let _ = host.runtime.block_on(host.inner.dispatch(
             "updatePreferences",
             json!({
                 "audioEnhancementEnabled": true,
@@ -2790,13 +2950,19 @@ mod tests {
         // Warm 1 iteration
         let warm_id = uuid::Uuid::new_v4().to_string();
         host.runtime
-            .block_on(host.dispatch("startDictation", json!({ "session": warm_id, "stylePackId": "builtin.raw" })))
+            .block_on(host.inner.dispatch(
+                "startDictation",
+                json!({ "session": warm_id, "stylePackId": "builtin.raw" }),
+            ))
             .unwrap();
         for _ in 0..25 {
-            host.voice.feed_pcm(&warm_id, &chunk_10ms).unwrap();
+            host.inner.voice.feed_pcm(&warm_id, &chunk_10ms).unwrap();
         }
         host.runtime
-            .block_on(host.dispatch("finishDictation", json!({ "session": warm_id })))
+            .block_on(
+                host.inner
+                    .dispatch("finishDictation", json!({ "session": warm_id })),
+            )
             .unwrap();
 
         // Measure 5 iterations with 150ms simulated ASR startup (e.g. SpeechAnalyzer / Cloud WS)
@@ -2815,25 +2981,31 @@ mod tests {
 
             let t0 = Instant::now();
             host.runtime
-                .block_on(host.dispatch("startDictation", json!({ "session": sid, "stylePackId": "builtin.raw" })))
+                .block_on(host.inner.dispatch(
+                    "startDictation",
+                    json!({ "session": sid, "stylePackId": "builtin.raw" }),
+                ))
                 .unwrap();
             start_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
 
             let t1 = Instant::now();
             for _ in 0..300 {
-                host.voice.feed_pcm(&sid, &chunk_10ms).unwrap();
+                host.inner.voice.feed_pcm(&sid, &chunk_10ms).unwrap();
             }
             feed_rnnoise_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
 
             let t2 = Instant::now();
             host.runtime
-                .block_on(host.dispatch("finishDictation", json!({ "session": sid })))
+                .block_on(
+                    host.inner
+                        .dispatch("finishDictation", json!({ "session": sid })),
+                )
                 .unwrap();
             finish_ms.push(t2.elapsed().as_secs_f64() * 1000.0);
         }
 
         // Also measure steady-state start/feed/finish when ASR startup already completed during speech
-        let _ = host.runtime.block_on(host.dispatch(
+        let _ = host.runtime.block_on(host.inner.dispatch(
             "updatePreferences",
             json!({ "audioEnhancementEnabled": false }),
         ));
@@ -2845,19 +3017,25 @@ mod tests {
             let sid = uuid::Uuid::new_v4().to_string();
             let t0 = Instant::now();
             host.runtime
-                .block_on(host.dispatch("startDictation", json!({ "session": sid, "stylePackId": "builtin.raw" })))
+                .block_on(host.inner.dispatch(
+                    "startDictation",
+                    json!({ "session": sid, "stylePackId": "builtin.raw" }),
+                ))
                 .unwrap();
             start_no_delay_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
 
             let t1 = Instant::now();
             for _ in 0..300 {
-                host.voice.feed_pcm(&sid, &chunk_10ms).unwrap();
+                host.inner.voice.feed_pcm(&sid, &chunk_10ms).unwrap();
             }
             feed_raw_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
 
             let t2 = Instant::now();
             host.runtime
-                .block_on(host.dispatch("finishDictation", json!({ "session": sid })))
+                .block_on(
+                    host.inner
+                        .dispatch("finishDictation", json!({ "session": sid })),
+                )
                 .unwrap();
             finish_steady_ms.push(t2.elapsed().as_secs_f64() * 1000.0);
         }
@@ -2875,7 +3053,7 @@ mod tests {
             let sid = uuid::Uuid::new_v4().to_string();
             let t0 = Instant::now();
             host.runtime
-                .block_on(host.dispatch(
+                .block_on(host.inner.dispatch(
                     "processStagedAudio",
                     json!({
                         "session": sid,

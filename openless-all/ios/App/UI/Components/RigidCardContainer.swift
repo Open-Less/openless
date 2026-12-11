@@ -5,14 +5,25 @@ import UIKit
 /// without triggering SwiftUI `PreferenceKey` or `@State` churn during 120Hz scrolling.
 @MainActor
 final class GlobalFrameRegistry {
-  private var providers: [String: () -> CGRect] = [:]
+  private final class WeakView {
+    weak var view: UIView?
+    init(_ view: UIView) { self.view = view }
+  }
 
-  func register(id: String, provider: @escaping () -> CGRect) {
-    providers[id] = provider
+  private var views: [String: WeakView] = [:]
+
+  func register(id: String, view: UIView) {
+    if views[id]?.view !== view { views[id] = WeakView(view) }
+  }
+
+  func unregister(id: String, view: UIView) {
+    if views[id]?.view === view { views.removeValue(forKey: id) }
   }
 
   func frame(for id: String) -> CGRect? {
-    guard let rect = providers[id]?(), rect.width > 1, rect.height > 1 else { return nil }
+    guard let view = views[id]?.view, view.window != nil else { return nil }
+    let rect = view.convert(view.bounds, to: nil)
+    guard rect.width > 1, rect.height > 1 else { return nil }
     return rect
   }
 }
@@ -21,18 +32,29 @@ private struct GlobalFrameProbeView: UIViewRepresentable {
   let id: String
   let registry: GlobalFrameRegistry
 
-  func makeUIView(context: Context) -> UIView {
-    let view = UIView(frame: .zero)
+  final class Probe: UIView {
+    weak var registry: GlobalFrameRegistry?
+    var id = ""
+  }
+
+  func makeUIView(context: Context) -> Probe {
+    let view = Probe(frame: .zero)
     view.isUserInteractionEnabled = false
     view.backgroundColor = .clear
     return view
   }
 
-  func updateUIView(_ uiView: UIView, context: Context) {
-    registry.register(id: id) { [weak uiView] in
-      guard let uiView, uiView.window != nil else { return .zero }
-      return uiView.convert(uiView.bounds, to: nil)
+  func updateUIView(_ uiView: Probe, context: Context) {
+    if uiView.registry !== registry || uiView.id != id {
+      uiView.registry?.unregister(id: uiView.id, view: uiView)
+      uiView.registry = registry
+      uiView.id = id
     }
+    registry.register(id: id, view: uiView)
+  }
+
+  static func dismantleUIView(_ uiView: Probe, coordinator: ()) {
+    uiView.registry?.unregister(id: uiView.id, view: uiView)
   }
 }
 

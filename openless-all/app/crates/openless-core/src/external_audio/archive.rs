@@ -29,7 +29,12 @@ enum ArchiveBackend {
     /// Finalized on disk (closed file at `path`).
     ClosedDisk,
     /// Finalized in RAM (never touched disk; discarded in O(1) on success).
-    FinalizedMemory(Vec<u8>),
+    FinalizedMemory {
+        directory: PathBuf,
+        retention_days: u32,
+        max_entries: Option<u32>,
+        pcm: Vec<u8>,
+    },
     /// Failed or discarded.
     Inactive,
 }
@@ -43,23 +48,24 @@ pub(super) struct ExternalRecordingArchive {
 
 fn prune_recordings_directory(
     directory: &Path,
+    current_path: &Path,
     retention_days: u32,
     max_entries: Option<u32>,
 ) -> std::io::Result<()> {
     crate::fs_ops::create_dir_all(directory)?;
+    let current_session = recording_session(current_path);
     let mut groups: HashMap<uuid::Uuid, (SystemTime, Vec<PathBuf>)> = HashMap::new();
     for entry in crate::fs_ops::read_dir(directory)?.flatten() {
         let path = entry.path();
         if path.extension().and_then(|ext| ext.to_str()) != Some("wav") {
             continue;
         }
-        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        let Some(session_id) = recording_session(&path) else {
             continue;
         };
-        let session_stem = stem.strip_suffix(".raw").unwrap_or(stem);
-        let Ok(session_id) = uuid::Uuid::parse_str(session_stem) else {
+        if Some(session_id) == current_session {
             continue;
-        };
+        }
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
@@ -101,18 +107,37 @@ fn prune_recordings_directory(
     Ok(())
 }
 
-fn write_complete_wav_file(
+fn recording_session(path: &Path) -> Option<uuid::Uuid> {
+    let stem = path.file_stem()?.to_str()?;
+    uuid::Uuid::parse_str(stem.strip_suffix(".raw").unwrap_or(stem)).ok()
+}
+
+fn open_buffered_wav(
     directory: &Path,
     path: &Path,
     retention_days: u32,
     max_entries: Option<u32>,
     pcm: &[u8],
-) -> std::io::Result<()> {
-    prune_recordings_directory(directory, retention_days, max_entries)?;
-    let wav = crate::audio::encode_dictation_wav(pcm)
-        .map_err(|err| std::io::Error::other(err.message))?;
+) -> std::io::Result<BufWriter<crate::fs_ops::File>> {
+    prune_recordings_directory(directory, path, retention_days, max_entries)?;
     let mut file = crate::fs_ops::create_private_file(path)?;
-    file.write_all(&wav)?;
+    file.write_all(&crate::audio::encode_dictation_wav(&[]).expect("empty PCM is valid"))?;
+    let mut writer = BufWriter::with_capacity(64 * 1024, file);
+    writer.write_all(pcm)?;
+    Ok(writer)
+}
+
+fn flush_buffered_wav(
+    writer: &mut BufWriter<crate::fs_ops::File>,
+    pcm_bytes: u32,
+) -> std::io::Result<()> {
+    writer.flush()?;
+    let file = writer.get_mut();
+    file.seek(SeekFrom::Start(4))?;
+    file.write_all(&(36 + pcm_bytes).to_le_bytes())?;
+    file.seek(SeekFrom::Start(40))?;
+    file.write_all(&pcm_bytes.to_le_bytes())?;
+    file.seek(SeekFrom::End(0))?;
     Ok(())
 }
 
@@ -151,12 +176,11 @@ impl ExternalRecordingArchive {
         };
         let path = directory.join(file_name);
         if plan.archive_successful_recording {
-            prune_recordings_directory(directory, plan.retention_days, plan.max_entries)?;
-            let mut file = crate::fs_ops::create_private_file(&path)?;
-            file.write_all(&crate::audio::encode_dictation_wav(&[]).expect("empty PCM is valid"))?;
+            let writer =
+                open_buffered_wav(directory, &path, plan.retention_days, plan.max_entries, &[])?;
             Ok(Self {
                 path,
-                writer: Mutex::new((ArchiveBackend::BufferedDisk(BufWriter::with_capacity(64 * 1024, file)), 0)),
+                writer: Mutex::new((ArchiveBackend::BufferedDisk(writer), 0)),
                 cleanup_paths: Mutex::new(Vec::new()),
                 available: AtomicBool::new(false),
             })
@@ -183,8 +207,8 @@ impl ExternalRecordingArchive {
         file_name: String,
         plan: &RecordingPlan,
     ) -> std::io::Result<Self> {
-        prune_recordings_directory(directory, plan.retention_days, plan.max_entries)?;
         let path = directory.join(file_name);
+        prune_recordings_directory(directory, &path, plan.retention_days, plan.max_entries)?;
         let mut file = crate::fs_ops::create_private_file(&path)?;
         file.write_all(&crate::audio::encode_dictation_wav(&[]).expect("empty PCM is valid"))?;
         Ok(Self {
@@ -223,7 +247,9 @@ impl ExternalRecordingArchive {
         };
 
         let result: std::io::Result<()> = match &mut writer.0 {
-            ArchiveBackend::Inactive | ArchiveBackend::ClosedDisk | ArchiveBackend::FinalizedMemory(_) => {
+            ArchiveBackend::Inactive
+            | ArchiveBackend::ClosedDisk
+            | ArchiveBackend::FinalizedMemory { .. } => {
                 return;
             }
             ArchiveBackend::Memory {
@@ -237,20 +263,12 @@ impl ExternalRecordingArchive {
                     Ok(())
                 } else {
                     // Long recording (>128s): transparently spill to a buffered disk WAV.
-                    let dir = directory.clone();
-                    let ret = *retention_days;
-                    let max_e = *max_entries;
-                    let existing = std::mem::take(mem);
-                    (|| -> std::io::Result<()> {
-                        prune_recordings_directory(&dir, ret, max_e)?;
-                        let file = crate::fs_ops::create_private_file(&self.path)?;
-                        let mut bw = BufWriter::with_capacity(64 * 1024, file);
-                        bw.write_all(&crate::audio::encode_dictation_wav(&[]).expect("empty PCM is valid"))?;
-                        bw.write_all(&existing)?;
-                        bw.write_all(pcm)?;
-                        writer.0 = ArchiveBackend::BufferedDisk(bw);
-                        Ok(())
-                    })()
+                    open_buffered_wav(directory, &self.path, *retention_days, *max_entries, mem)
+                        .and_then(|mut disk| {
+                            disk.write_all(pcm)?;
+                            Ok(disk)
+                        })
+                        .map(|disk| writer.0 = ArchiveBackend::BufferedDisk(disk))
                 }
             }
             ArchiveBackend::BufferedDisk(bw) => bw.write_all(pcm),
@@ -280,11 +298,21 @@ impl ExternalRecordingArchive {
         let total = writer.1;
         let current = std::mem::replace(&mut writer.0, ArchiveBackend::Inactive);
         match current {
-            ArchiveBackend::Memory { pcm, .. } => {
+            ArchiveBackend::Memory {
+                directory,
+                retention_days,
+                max_entries,
+                pcm,
+            } => {
                 if total == 0 || pcm.is_empty() {
                     self.available.store(false, Ordering::Release);
                 } else {
-                    writer.0 = ArchiveBackend::FinalizedMemory(pcm);
+                    writer.0 = ArchiveBackend::FinalizedMemory {
+                        directory,
+                        retention_days,
+                        max_entries,
+                        pcm,
+                    };
                     self.available.store(true, Ordering::Release);
                 }
             }
@@ -295,16 +323,7 @@ impl ExternalRecordingArchive {
                     self.available.store(false, Ordering::Release);
                     return;
                 }
-                let finalize_res = (|| -> std::io::Result<()> {
-                    bw.flush()?;
-                    let mut file = bw.into_inner().map_err(|e| e.into_error())?;
-                    file.seek(SeekFrom::Start(4))?;
-                    file.write_all(&(36 + total).to_le_bytes())?;
-                    file.seek(SeekFrom::Start(40))?;
-                    file.write_all(&total.to_le_bytes())?;
-                    Ok(())
-                })();
-                if let Err(error) = finalize_res {
+                if let Err(error) = flush_buffered_wav(&mut bw, total) {
                     log::warn!("[remote-input] 写入缓冲录音归档失败：{error}");
                     self.available.store(false, Ordering::Release);
                 } else {
@@ -333,46 +352,39 @@ impl ExternalRecordingArchive {
 
     fn flush_memory_to_disk_locked(&self, writer: &mut (ArchiveBackend, u32)) -> Result<(), BackendError> {
         let current = std::mem::replace(&mut writer.0, ArchiveBackend::Inactive);
-        match current {
-            ArchiveBackend::FinalizedMemory(pcm) => {
-                let dir = self
-                    .path
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| PathBuf::from("."));
-                write_complete_wav_file(&dir, &self.path, 30, None, &pcm).map_err(|err| {
-                    self.available.store(false, Ordering::Release);
-                    BackendError::new(BackendErrorCode::Persistence, err.to_string())
-                })?;
-                writer.0 = ArchiveBackend::ClosedDisk;
-                self.available.store(true, Ordering::Release);
-                Ok(())
-            }
+        let result = match current {
+            ArchiveBackend::FinalizedMemory {
+                directory,
+                retention_days,
+                max_entries,
+                pcm,
+            } => open_buffered_wav(&directory, &self.path, retention_days, max_entries, &pcm)
+                .and_then(|mut disk| flush_buffered_wav(&mut disk, writer.1))
+                .map(|()| ArchiveBackend::ClosedDisk),
             ArchiveBackend::Memory {
                 directory,
                 retention_days,
                 max_entries,
                 pcm,
-            } => {
-                if pcm.is_empty() {
-                    self.available.store(false, Ordering::Release);
-                    return Ok(());
-                }
-                write_complete_wav_file(&directory, &self.path, retention_days, max_entries, &pcm)
-                    .map_err(|err| {
-                        self.available.store(false, Ordering::Release);
-                        BackendError::new(BackendErrorCode::Persistence, err.to_string())
-                    })?;
-                writer.0 = ArchiveBackend::ClosedDisk;
-                self.available.store(true, Ordering::Release);
+            } => open_buffered_wav(&directory, &self.path, retention_days, max_entries, &pcm)
+                .map(ArchiveBackend::BufferedDisk),
+            other => Ok(other),
+        };
+        match result {
+            Ok(backend) => {
+                writer.0 = backend;
                 Ok(())
             }
-            other => {
-                writer.0 = other;
-                Ok(())
+            Err(error) => {
+                self.available.store(false, Ordering::Release);
+                Err(archive_persistence_error(error))
             }
         }
     }
+}
+
+fn archive_persistence_error(error: std::io::Error) -> BackendError {
+    BackendError::new(BackendErrorCode::Persistence, error.to_string())
 }
 
 impl RecordingArchive for ExternalRecordingArchive {
@@ -398,11 +410,18 @@ impl RecordingArchive for ExternalRecordingArchive {
 
     fn pcm_byte_len(&self) -> BoxFuture<'static, Result<u64, BackendError>> {
         {
-            let writer = self.writer.lock().expect("external archive lock poisoned");
-            match &writer.0 {
-                ArchiveBackend::Memory { pcm, .. } | ArchiveBackend::FinalizedMemory(pcm) => {
+            let mut writer = self.writer.lock().expect("external archive lock poisoned");
+            let (backend, pcm_bytes) = &mut *writer;
+            match backend {
+                ArchiveBackend::Memory { pcm, .. }
+                | ArchiveBackend::FinalizedMemory { pcm, .. } => {
                     let len = pcm.len() as u64;
                     return Box::pin(async move { Ok(len) });
+                }
+                ArchiveBackend::BufferedDisk(disk) => {
+                    if let Err(error) = flush_buffered_wav(disk, *pcm_bytes) {
+                        return Box::pin(async move { Err(archive_persistence_error(error)) });
+                    }
                 }
                 _ => {}
             }
@@ -422,9 +441,11 @@ impl RecordingArchive for ExternalRecordingArchive {
         len: usize,
     ) -> BoxFuture<'static, Result<Vec<u8>, BackendError>> {
         {
-            let writer = self.writer.lock().expect("external archive lock poisoned");
-            match &writer.0 {
-                ArchiveBackend::Memory { pcm, .. } | ArchiveBackend::FinalizedMemory(pcm) => {
+            let mut writer = self.writer.lock().expect("external archive lock poisoned");
+            let (backend, pcm_bytes) = &mut *writer;
+            match backend {
+                ArchiveBackend::Memory { pcm, .. }
+                | ArchiveBackend::FinalizedMemory { pcm, .. } => {
                     let start = usize::try_from(offset).unwrap_or(usize::MAX);
                     let end = start.checked_add(len);
                     let slice = match end {
@@ -435,6 +456,11 @@ impl RecordingArchive for ExternalRecordingArchive {
                         )),
                     };
                     return Box::pin(async move { slice });
+                }
+                ArchiveBackend::BufferedDisk(disk) => {
+                    if let Err(error) = flush_buffered_wav(disk, *pcm_bytes) {
+                        return Box::pin(async move { Err(archive_persistence_error(error)) });
+                    }
                 }
                 _ => {}
             }
@@ -450,9 +476,11 @@ impl RecordingArchive for ExternalRecordingArchive {
 
     fn read_pcm(&self) -> BoxFuture<'static, Result<Vec<u8>, BackendError>> {
         {
-            let writer = self.writer.lock().expect("external archive lock poisoned");
-            match &writer.0 {
-                ArchiveBackend::Memory { pcm, .. } | ArchiveBackend::FinalizedMemory(pcm) => {
+            let mut writer = self.writer.lock().expect("external archive lock poisoned");
+            let (backend, pcm_bytes) = &mut *writer;
+            match backend {
+                ArchiveBackend::Memory { pcm, .. }
+                | ArchiveBackend::FinalizedMemory { pcm, .. } => {
                     let out = if pcm.is_empty() || !pcm.len().is_multiple_of(2) {
                         Err(BackendError::new(
                             BackendErrorCode::Persistence,
@@ -462,6 +490,11 @@ impl RecordingArchive for ExternalRecordingArchive {
                         Ok(pcm.clone())
                     };
                     return Box::pin(async move { out });
+                }
+                ArchiveBackend::BufferedDisk(disk) => {
+                    if let Err(error) = flush_buffered_wav(disk, *pcm_bytes) {
+                        return Box::pin(async move { Err(archive_persistence_error(error)) });
+                    }
                 }
                 _ => {}
             }
@@ -491,24 +524,17 @@ impl RecordingArchive for ExternalRecordingArchive {
             let prev = std::mem::replace(&mut writer.0, ArchiveBackend::Inactive);
             matches!(
                 prev,
-                ArchiveBackend::Memory { .. } | ArchiveBackend::FinalizedMemory(_)
+                ArchiveBackend::Memory { .. } | ArchiveBackend::FinalizedMemory { .. }
             )
         };
-        if was_memory_only {
-            self.available.store(false, Ordering::Release);
-            self.cleanup_paths
-                .lock()
-                .expect("external archive cleanup lock poisoned")
-                .clear();
-            return Box::pin(async { Ok(()) });
-        }
-        let result = match crate::fs_ops::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(BackendError::new(
-                BackendErrorCode::Persistence,
-                error.to_string(),
-            )),
+        let result = if was_memory_only {
+            Ok(())
+        } else {
+            match crate::fs_ops::remove_file(&self.path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(archive_persistence_error(error)),
+            }
         };
         if result.is_ok() {
             self.available.store(false, Ordering::Release);
@@ -528,6 +554,83 @@ impl RecordingArchive for ExternalRecordingArchive {
 #[cfg(test)]
 mod range_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn finalized_memory_materialization_keeps_retention_and_entry_limit() {
+        let directory = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        crate::fs_ops::create_dir_all(&directory).unwrap();
+        let mut plan = crate::DictationContext::default().recording;
+        plan.archive_successful_recording = false;
+        plan.retention_days = 0;
+        plan.max_entries = Some(2);
+        let old = directory.join(format!("{}.wav", uuid::Uuid::new_v4()));
+        let older = directory.join(format!("{}.wav", uuid::Uuid::new_v4()));
+        for (path, days) in [(&old, 45), (&older, 60)] {
+            let file = std::fs::File::create(path).unwrap();
+            file.set_modified(SystemTime::now() - std::time::Duration::from_secs(days * 86_400))
+                .unwrap();
+        }
+        let archive = ExternalRecordingArchive::create_memory_first(
+            &directory,
+            SessionId::new(),
+            &plan,
+            false,
+        )
+        .unwrap();
+        archive.append(&[1, 2]);
+        archive.finish();
+        assert!(!archive.path().exists());
+        archive.demote_to_ordinary_recording().await.unwrap();
+        assert!(
+            old.exists(),
+            "retention disabled: keep recordings older than 30 days"
+        );
+        assert!(
+            !older.exists(),
+            "entry limit still prunes the oldest recording"
+        );
+        assert_eq!(archive.read_pcm().await.unwrap(), [1, 2]);
+        crate::fs_ops::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn promotion_mid_capture_keeps_appending_and_discard_cleans_raw_sidecar() {
+        let directory = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let mut plan = crate::DictationContext::default().recording;
+        plan.archive_successful_recording = false;
+        plan.retention_days = 0;
+        let create = || {
+            ExternalRecordingArchive::create_memory_first(
+                &directory,
+                SessionId::new(),
+                &plan,
+                false,
+            )
+            .unwrap()
+        };
+        let archive = create();
+        archive.append(&[1, 2]);
+        archive.promote_to_quick_note().await.unwrap();
+        archive.append(&[3, 4]);
+        assert_eq!(archive.pcm_byte_len().await.unwrap(), 4);
+        archive.append(&[5, 6]);
+        assert_eq!(archive.read_pcm_range(2, 4).await.unwrap(), [3, 4, 5, 6]);
+        archive.append(&[7, 8]);
+        assert_eq!(archive.read_pcm().await.unwrap(), [1, 2, 3, 4, 5, 6, 7, 8]);
+        archive.finish();
+        archive.discard().await.unwrap();
+
+        let memory = create();
+        let raw = memory.path().with_extension("raw.wav");
+        crate::fs_ops::write(&raw, [0, 0]).unwrap();
+        memory.add_cleanup_path(raw.clone());
+        memory.append(&[1, 2]);
+        memory.finish();
+        memory.discard().await.unwrap();
+        assert!(!crate::fs_ops::exists(raw).unwrap());
+        crate::fs_ops::remove_dir_all(directory).unwrap();
+    }
+
     #[tokio::test]
     async fn external_archive_reads_ranges_and_refuses_truncated_payloads() {
         let directory =

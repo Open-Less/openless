@@ -127,6 +127,7 @@ private struct DictusLiveRecordingOverlayHost: View {
 
 struct DictusToolbarView: View {
   @ObservedObject var model: KeyboardChromeModel
+  let urlBridge: KeyboardOpenURLBridge
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var toolbarOverlayTransition: AnyTransition {
@@ -167,6 +168,7 @@ struct DictusToolbarView: View {
           .transition(toolbarOverlayTransition)
       }
     }
+    .background { urlBridge.environmentCapture }
     .animation(
       reduceMotion
         ? .easeOut(duration: 0.14)

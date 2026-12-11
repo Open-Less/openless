@@ -117,27 +117,36 @@ where
     CACHE.lock().entry(key).or_insert_with(build).clone()
 }
 
-/// Best-effort TLS + keep-alive socket pre-warming for an LLM/Omni endpoint origin.
-/// Intended to run asynchronously while the user is speaking so the connection pool
-/// already holds a warm TLS socket by the time ASR finishes.
+/// Uses the same pool for prewarming and provider requests.
+pub(crate) fn provider_http(base_url: &str, timeout_secs: u64) -> HttpClient {
+    let no_proxy = should_bypass_proxy(base_url, use_system_proxy());
+    cached_client((timeout_secs, no_proxy), || {
+        crate::polish::http_client_builder(base_url, timeout_secs)
+            .build()
+            .unwrap_or_else(|_| HttpClient::new())
+    })
+}
+
+/// Best-effort connection prewarm for text polish and translation.
 pub async fn prewarm_llm_origin(base_url: &str) {
-    let trimmed = base_url.trim();
-    if trimmed.is_empty() || should_bypass_proxy(trimmed, true) {
-        return;
-    }
-    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+    prewarm_provider_origin(base_url, crate::polish::POLISH_CLIENT_HARD_CAP_SECS).await;
+}
+
+/// Best-effort connection prewarm for the Omni dictation pipeline.
+pub async fn prewarm_omni_origin(base_url: &str) {
+    prewarm_provider_origin(base_url, crate::omni::OMNI_DEFAULT_REQUEST_TIMEOUT_SECS).await;
+}
+
+async fn prewarm_provider_origin(base_url: &str, timeout_secs: u64) {
+    let base_url = base_url.trim();
+    let Ok(url) = reqwest::Url::parse(base_url) else {
         return;
     };
-    let origin = parsed.origin().ascii_serialization();
-    if origin == "null" || (!origin.starts_with("https://") && !origin.starts_with("http://")) {
+    if !matches!(url.scheme(), "http" | "https") || is_loopback_url(base_url) {
         return;
     }
-    let no_proxy = should_bypass_proxy(trimmed, use_system_proxy());
-    let client = cached_client((30, no_proxy), || {
-        crate::polish::http_client_builder(trimmed, 30)
-            .build()
-            .unwrap_or_else(|_| http())
-    });
+    let client = provider_http(base_url, timeout_secs);
+    let origin = url.origin().ascii_serialization();
     let _ = tokio::time::timeout(Duration::from_secs(3), client.head(origin).send()).await;
 }
 

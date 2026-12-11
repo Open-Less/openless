@@ -1321,7 +1321,6 @@
 "未配置" = "Not configured";
 "未配置密钥" = "No API key configured";
 "本地" = "Local";
-"本地 SenseVoice、KeyboardKit 与 Rime" = "Local SenseVoice, KeyboardKit and Rime";
 "本地已安装风格未丢失，请重试。" = "Your installed styles are safe. Please try again.";
 "本地提供商与密钥未受影响，请重试。" = "Your saved providers and keys are safe. Please try again.";
 "本地模型" = "Local model";
@@ -2452,4 +2451,10 @@
 "可直接开始离线语音识别" = "Ready for offline speech recognition";
 "系统语音准备失败" = "System speech setup failed";
 "网络较慢，仍在处理…" = "Slow network, still processing…";
+"点赞" = "Like";
+"取消点赞" = "Unlike";
+"此版本不支持画中画保活" = "Picture in Picture keep-alive is unavailable in this version";
+"无法读取语音服务配置" = "Couldn’t read the speech service settings.";
+"录音启动超时，请重试。" = "Recording took too long to start. Please try again.";
+"录音已达到时长上限。" = "Recording reached the time limit.";
 "松手取消" = "Release to cancel";

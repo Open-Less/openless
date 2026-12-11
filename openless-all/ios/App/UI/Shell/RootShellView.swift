@@ -608,6 +608,7 @@ struct RootShellView: View {
             router.centerLift = nil
           }
         }
+        .id(presentation.id)
         .zIndex(65)
       }
     }
@@ -1071,6 +1072,12 @@ private struct OfficialLiquidDockRow: View {
     .liquidGlassCapsule(interactive: false)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("primaryDockCapsule")
+    .onDisappear {
+      tapStretchTask?.cancel()
+      tapStretchTask = nil
+      tapStretchX = 0
+      tapSquashY = 0
+    }
   }
 
   @ViewBuilder
@@ -1147,6 +1154,7 @@ private struct OfficialLiquidDockRow: View {
       tapStretchTask = Task { @MainActor in
         try? await Task.sleep(for: .milliseconds(115))
         guard !Task.isCancelled else { return }
+        tapStretchTask = nil
         withAnimation(.spring(response: 0.34, dampingFraction: 0.76)) {
           tapStretchX = 0
           tapSquashY = 0
@@ -1353,7 +1361,7 @@ private struct FABFlyoutMenuCard: View {
             Spacer(minLength: 4)
           }
           .padding(.horizontal, 14)
-          .frame(height: 48)
+          .frame(minHeight: 48)
           .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
           .liquidGlassInteractiveMenuRow(tint: isContextual ? accent : nil)
         }
@@ -1532,7 +1540,7 @@ private struct RootCenterLiftView: View {
               }
               .foregroundStyle(action.isDestructive ? AppDesign.danger : AppDesign.ink)
               .padding(.horizontal, 14)
-              .frame(height: 46)
+              .frame(minHeight: 46)
               .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
               .liquidGlassInteractiveMenuRow(tint: action.isDestructive ? AppDesign.danger : nil)
             }

@@ -71,7 +71,7 @@ private nonisolated final class WebViewAudioIOWorker: @unchecked Sendable {
     }
   }
 
-  func finish(sessionID: UUID?) async -> URL? {
+  func finish(sessionID: UUID) async -> URL? {
     await withCheckedContinuation { continuation in
       queue.async { [weak self] in
         guard let self else {
@@ -79,7 +79,7 @@ private nonisolated final class WebViewAudioIOWorker: @unchecked Sendable {
           return
         }
         self.lock.lock()
-        let matches = (sessionID == nil || self.activeSessionID == sessionID)
+        let matches = self.activeSessionID == sessionID
         if matches {
           self.activeSessionID = nil
         }
@@ -209,7 +209,9 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
         self.scheduleLoadTimeout(for: sessionID)
       }
     } catch {
-      teardownInternal(abortWriter: true)
+      if activeSessionID == sessionID {
+        teardownInternal(abortWriter: true)
+      }
       throw error
     }
   }
@@ -218,13 +220,13 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
   /// App Group staged PCM file, and IMMEDIATELY tears down `WKWebView` to reclaim memory
   /// before transcription or host handoff begins.
   func stopAndDrain() async -> URL? {
+    guard let sessionID = activeSessionID else { return nil }
     cancelScheduledTasks()
 
-    let sessionID = activeSessionID
     let wasCapturing = isCapturing
     isCapturing = false
 
-    if wasCapturing, let sessionID, let webView {
+    if wasCapturing, let webView {
       isDraining = true
       await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
         drainWaiters.append(continuation)
@@ -238,13 +240,23 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
       }
     }
 
+    guard activeSessionID == sessionID else { return nil }
     let stagedURL = await audioIO.finish(sessionID: sessionID)
+    guard activeSessionID == sessionID else {
+      if let stagedURL { StreamingStagedAudio.remove(at: stagedURL) }
+      return nil
+    }
     // Critical JetSam defense: destroy WebView synchronously before returning.
     teardownInternal(abortWriter: false)
     return stagedURL
   }
 
   func cancel() async {
+    teardown()
+  }
+
+  func cancel(sessionID: UUID) async {
+    guard activeSessionID == sessionID else { return }
     teardown()
   }
 

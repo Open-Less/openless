@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Static delivery boundaries; not a substitute for iPhone runtime tests."""
 import json
+import os
 import plistlib
 import re
 import struct
@@ -19,6 +20,7 @@ spec = json.loads(subprocess.check_output(
     text=True))
 targets = spec["targets"]
 global_floor = spec["settings"]["base"]["IPHONEOS_DEPLOYMENT_TARGET"]
+assert spec["settings"]["base"]["TARGETED_DEVICE_FAMILY"] == "1,2", "Keep iPhone and iPad support"
 for name in ["OpenLess", "OpenLessKeyboard"]:
     target = targets[name]
     assert str(target.get("deploymentTarget", global_floor)) == "16.0", f"{name} must retain iOS 16"
@@ -28,15 +30,39 @@ assert "KeyboardKit" not in spec.get("packages", {}), "KeyboardKit dependency ha
 assert targets["OpenLessKeyboard"]["settings"]["base"].get("APPLICATION_EXTENSION_API_ONLY") is True, "Keyboard must remain extension-API-only"
 for package in ["OpenLessShared", "LocalSpeech"]:
     assert ".iOS(.v16)" in (root / "Packages" / package / "Package.swift").read_text()
-for path in (root / "App").rglob("*.swift"):
-    assert "import Observation" not in path.read_text(), "Do not introduce an iOS 17-only observation runtime"
+observation_import = re.compile(
+    r"^[ \t]*(?:@\w+\s+)*(?:\w+\s+)?import\s+(?:\w+\s+)?Observation\b",
+    re.MULTILINE,
+)
+for directory, subdirs, filenames in os.walk(root):
+    subdirs[:] = [name for name in subdirs
+                  if not name.startswith((".", "DerivedData")) and name not in {"Frameworks", "Artifacts", "target"}]
+    for name in filenames:
+        if name.endswith(".swift"):
+            path = Path(directory) / name
+            assert not observation_import.search(path.read_text()), f"iOS 17-only Observation import in {path.relative_to(root)}"
 app = plist("App-Info.plist")
+assert set(app["UISupportedInterfaceOrientations~ipad"]) == {
+    "UIInterfaceOrientation" + orientation
+    for orientation in ("Portrait", "PortraitUpsideDown", "LandscapeLeft", "LandscapeRight")
+}
+store = plist("AppStore-Info.plist")
 keyboard = plist("Keyboard-Info.plist")
+assert spec["configs"]["AppStore"] == "release"
+store_config = (root / spec["configFiles"]["AppStore"]).read_text()
+assert '#include "Base.xcconfig"' in store_config
+assert re.search(r"^SWIFT_ACTIVE_COMPILATION_CONDITIONS = \$\(inherited\) OPENLESS_APPSTORE$", store_config, re.MULTILINE)
+assert re.search(r"^GCC_PREPROCESSOR_DEFINITIONS = \$\(inherited\) OPENLESS_APPSTORE=1$", store_config, re.MULTILINE)
+assert targets["OpenLess"]["settings"]["configs"]["AppStore"]["INFOPLIST_FILE"] == "Config/AppStore-Info.plist"
+assert spec["schemes"]["OpenLessAppStore"]["archive"]["config"] == "AppStore"
+assert spec["schemes"]["OpenLess"]["archive"]["config"] == "Release"
+assert store == {key: value for key, value in app.items() if key != "UIBackgroundModes"}
+assert "ITSAppUsesNonExemptEncryption" not in store, "Export declaration belongs in App Store Connect"
 version = (root / "Config/Version.xcconfig").read_text()
 assert re.search(r"^MARKETING_VERSION = \d+\.\d+\.\d+$", version, re.MULTILINE)
 assert re.search(r"^CURRENT_PROJECT_VERSION = [1-9]\d*$", version, re.MULTILINE)
 assert '#include "Version.xcconfig"' in (root / "Config/Base.xcconfig").read_text()
-for metadata in [app, keyboard]:
+for metadata in [app, store, keyboard]:
     assert metadata["CFBundleShortVersionString"] == "$(MARKETING_VERSION)"
     assert metadata["CFBundleVersion"] == "$(CURRENT_PROJECT_VERSION)"
 assert app["NSMicrophoneUsageDescription"]
@@ -53,7 +79,6 @@ for source_dir in [root / "Keyboard", root / "PlatformShared"]:
     for path in source_dir.rglob("*.swift"):
         text = path.read_text()
         assert all(item not in text for item in ["AVAudioEngine", "URLSession", "UIApplication.shared"]), f"Forbidden extension API in {path}"
-canonical = root.parent / "app/src-tauri/icons"
 brand = root / "Resources/Brand.xcassets/OpenLessBrand.imageset/OpenLessBrand.png"
 # The in-product mark must be transparent; SpringBoard uses a separate opaque tile.
 subprocess.run(["swift", "-e", r"""
@@ -84,4 +109,4 @@ while offset < len(icon):
     offset += length + 12
 assert (root / "Resources/Rime/build/pinyin_simp.table.bin").is_file(), "Build licensed Rime assets first"
 assert not (root / "Config/Local.xcconfig").exists() or "YOUR_TEAM_ID" not in (root / "Config/Local.xcconfig").read_text()
-print("App/keyboard iOS 16, voice privacy, transparent brand and App Groups boundaries passed.")
+print("App/keyboard iOS 16, AppStore configuration, voice privacy, transparent brand and App Groups boundaries passed.")

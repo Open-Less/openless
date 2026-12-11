@@ -60,8 +60,10 @@ final class AppController: ObservableObject {
       queue: .main
     ) { [weak self] _ in
       guard let self else { return }
-      SharedContainer.closeSharedMailbox(checkpoint: true)
-      self.services.close()
+      MainActor.assumeIsolated {
+        self.services.close()
+        SharedContainer.closeSharedMailbox(checkpoint: true)
+      }
     }
   }
 

@@ -11,6 +11,19 @@ import UIKit
 final class WaveformBarsView: UIView {
   static let barCount = 30
 
+  @MainActor
+  private final class FrameTarget: NSObject {
+    weak var view: WaveformBarsView?
+
+    @objc func tick(_ link: CADisplayLink) {
+      guard let view else {
+        link.invalidate()
+        return
+      }
+      view.handleFrame(link)
+    }
+  }
+
   private var barLayers: [CALayer] = []
   private var history: [CGFloat] = Array(repeating: 0, count: barCount)
   private var displayed: [CGFloat] = Array(repeating: 0, count: barCount)
@@ -108,7 +121,9 @@ final class WaveformBarsView: UIView {
       return
     }
     guard displayLink == nil else { return }
-    let link = CADisplayLink(target: self, selector: #selector(handleFrame(_:)))
+    let target = FrameTarget()
+    target.view = self
+    let link = CADisplayLink(target: target, selector: #selector(FrameTarget.tick(_:)))
     link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 60)
     link.add(to: .main, forMode: .common)
     displayLink = link
@@ -119,8 +134,8 @@ final class WaveformBarsView: UIView {
     displayLink = nil
   }
 
-  @objc private func handleFrame(_ link: CADisplayLink) {
-    guard isActive, !isHidden, window != nil else {
+  private func handleFrame(_ link: CADisplayLink) {
+    guard isActive, !isHidden, window != nil, !UIAccessibility.isReduceMotionEnabled else {
       stopDisplayLink()
       return
     }

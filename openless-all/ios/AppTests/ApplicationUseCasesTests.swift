@@ -101,13 +101,49 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
       return Data("{}".utf8)
     }
 
+    let cachedCapabilities = KeyboardVoiceCapabilities(
+      activeProviderID: "ios-sensevoice",
+      activeProviderTitle: "SenseVoice Small",
+      isLocalProvider: true,
+      canPolish: true,
+      canTranslate: true,
+      activeStyleID: "builtin.light",
+      activeStyleTitle: "轻度润色",
+      availableStyles: [
+        .init(id: "builtin.raw", title: "原文"),
+        .init(id: "builtin.light", title: "轻度润色"),
+      ],
+      defaultTranslationLanguage: "中文",
+      translationTargets: ["English", "中文"],
+      autoPolishEnabled: true
+    )
+    mailbox.capabilitiesHistory = [cachedCapabilities]
     let useCase = ProviderConfigUseCase(core: core, mailbox: mailbox, speech: speech)
+    useCase.updateLibraryContext(
+      styles: nil,
+      activeStylePackID: nil,
+      translationTargets: ["English", "中文"],
+      defaultTranslationLanguage: "中文"
+    )
+    XCTAssertEqual(mailbox.capabilitiesHistory, [cachedCapabilities])
+    XCTAssertTrue(mailbox.runtimeSummaries.isEmpty)
+
     await useCase.refresh()
 
     XCTAssertEqual(useCase.capabilities.activeProviderID, "ios-sensevoice")
     XCTAssertTrue(useCase.capabilities.isLocalProvider)
     XCTAssertTrue(useCase.capabilities.canPolish)
     XCTAssertTrue(useCase.capabilities.canTranslate)
+    XCTAssertEqual(mailbox.capabilitiesHistory.last?.activeStyleID, "builtin.light")
+    XCTAssertEqual(mailbox.capabilitiesHistory.last?.defaultTranslationLanguage, "中文")
+
+    useCase.updateLibraryContext(
+      styles: [.init(id: "builtin.light", name: "轻度润色")],
+      activeStylePackID: "builtin.light",
+      translationTargets: nil,
+      defaultTranslationLanguage: nil
+    )
+    XCTAssertEqual(useCase.capabilities.translationTargets, ["English", "中文"])
 
     // Switch ASR -> cloud OpenAI: must immediately project to mailbox AND invalidate local speech cache
     try await useCase.setActiveProvider(kind: .asr, channelID: "openai-asr")
@@ -128,6 +164,29 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
   }
 
   // MARK: - ContentLibraryUseCase
+
+  @MainActor
+  func testVocabularyPublicationContinuesPersistedGenerationAfterRestart() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let mailbox = try Mailbox(url: directory.appendingPathComponent("mailbox.sqlite"))
+    defer { mailbox.close(checkpoint: false) }
+    try mailbox.writeVocabularySnapshot(VocabularySnapshot(generation: 42, entries: []))
+
+    let core = MockCoreControlPort()
+    core.handlers["exportKeyboardVocabularySnapshot"] = { _ in
+      try JSONEncoder().encode(VocabularySnapshot(generation: 1, entries: []))
+    }
+    let adapter = MailboxApplicationAdapter(mailbox: mailbox, sharedMemory: nil)
+    let useCase = ContentLibraryUseCase(core: core, mailbox: adapter)
+    try await useCase.syncVocabularyToKeyboard()
+    XCTAssertEqual(try mailbox.vocabularySnapshot()?.generation, 43)
+
+    let restarted = ContentLibraryUseCase(core: core, mailbox: adapter)
+    try await restarted.syncVocabularyToKeyboard()
+    XCTAssertEqual(try mailbox.vocabularySnapshot()?.generation, 44)
+  }
 
   @MainActor
   func testContentLibraryChannelIsolationDedupAndUndoableDeletion() async throws {
@@ -185,9 +244,9 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
       XCTAssertEqual(failure, .duplicateVocabulary)
     }
 
-    // Over-length rejection (> 20 chars)
+    // Reject phrases beyond the current editor limit.
     do {
-      try await useCase.saveVocabulary(phrase: String(repeating: "a", count: 21))
+      try await useCase.saveVocabulary(phrase: String(repeating: "a", count: VocabularyInput.maxCharacters + 1))
       XCTFail("Expected invalidVocabulary error")
     } catch let failure as ApplicationFailure {
       XCTAssertEqual(failure, .invalidVocabulary)
@@ -593,6 +652,28 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
     try await useCase.syncNow()
     XCTAssertEqual(useCase.status?.sync.summaryState, .unlocked)
     XCTAssertEqual(onDataChangedCount, 1)
+  }
+
+  @MainActor
+  func testResetLocalSyncUsesWrappedStatusWithoutFetchingAuth() async throws {
+    let core = MockCoreControlPort()
+    let cache = MockAccountIdentityCachePort()
+    let resetStatus = EncryptedSyncStatus(
+      sequence: "3",
+      authState: "signed_in",
+      account: .init(githubId: "42", login: "octocat")
+    )
+    core.handlers["resetLocalSyncState"] = { _ in
+      let status = try JSONSerialization.jsonObject(with: JSONEncoder().encode(resetStatus))
+      return try JSONSerialization.data(withJSONObject: ["reset": true, "status": status])
+    }
+
+    let useCase = AccountSyncUseCase(core: core, cache: cache)
+    try await useCase.resetLocalSyncState()
+
+    XCTAssertEqual(core.calls.map(\.action), ["resetLocalSyncState"])
+    XCTAssertEqual(useCase.status?.profileLogin, "octocat")
+    XCTAssertEqual(useCase.status?.sync.e2ee, resetStatus)
   }
 
   func testAccountStatusResolvesGitHubAvatarURLs() {

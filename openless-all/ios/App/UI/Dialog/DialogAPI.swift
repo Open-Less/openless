@@ -1,4 +1,5 @@
 import Combine
+import OpenLessShared
 import SwiftUI
 
 /// L6 & L7 Unified Programmatic Dialog, Action Sheet, Keyboard-Docked Word Editor,
@@ -104,6 +105,7 @@ final class DialogAPI: ObservableObject {
   private var toastDismissTasks: [UUID: Task<Void, Never>] = [:]
   private var progressCancelHandlers: [String: @MainActor () -> Void] = [:]
   private var progressOpenHandlers: [String: @MainActor () -> Void] = [:]
+  private var pendingProgress: [String: ProgressNotification] = [:]
   private var progressDelayTasks: [String: Task<Void, Never>] = [:]
   private var undoAction: (@MainActor () -> Void)?
   private var pendingDeletionCommit: (@MainActor () -> Void)?
@@ -230,23 +232,28 @@ final class DialogAPI: ObservableObject {
       canCancel: progressCancelHandlers[id] != nil
     )
 
+    if progressDelayTasks[id] != nil {
+      pendingProgress[id] = next
+      return
+    }
+
     if progressNotification?.id == id || delayMs == 0 {
-      progressDelayTasks[id]?.cancel()
-      progressDelayTasks.removeValue(forKey: id)
-      withAnimation(AppDesign.Motion.easeOutDefault) {
+      clearPendingProgress(id: id)
+      withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.easeOutDefault, reduceMotion: UIAccessibility.isReduceMotionEnabled)) {
         progressNotification = next
       }
       return
     }
 
-    if progressDelayTasks[id] == nil {
-      progressDelayTasks[id] = Task { @MainActor [weak self] in
-        try? await Task.sleep(nanoseconds: delayMs * 1_000_000)
-        guard !Task.isCancelled, let self else { return }
-        self.progressDelayTasks.removeValue(forKey: id)
-        withAnimation(AppDesign.Motion.easeOutDefault) {
-          self.progressNotification = next
-        }
+    pendingProgress[id] = next
+    progressDelayTasks[id] = Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: delayMs * 1_000_000)
+      guard !Task.isCancelled, let self,
+            let latest = self.pendingProgress.removeValue(forKey: id)
+      else { return }
+      self.progressDelayTasks.removeValue(forKey: id)
+      withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.easeOutDefault, reduceMotion: UIAccessibility.isReduceMotionEnabled)) {
+        self.progressNotification = latest
       }
     }
   }
@@ -258,8 +265,7 @@ final class DialogAPI: ObservableObject {
     detail: String,
     onOpen: (@MainActor () -> Void)? = nil
   ) {
-    progressDelayTasks[id]?.cancel()
-    progressDelayTasks.removeValue(forKey: id)
+    clearPendingProgress(id: id)
     progressCancelHandlers.removeValue(forKey: id)
     if let onOpen { progressOpenHandlers[id] = onOpen }
 
@@ -271,7 +277,7 @@ final class DialogAPI: ObservableObject {
       return
     }
 
-    withAnimation(AppDesign.Motion.easeOutDefault) {
+    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.easeOutDefault, reduceMotion: UIAccessibility.isReduceMotionEnabled)) {
       progressNotification = ProgressNotification(
         id: id,
         icon: existing.icon,
@@ -285,8 +291,7 @@ final class DialogAPI: ObservableObject {
   }
 
   func failProgress(id: String, title: String, reason: String) {
-    progressDelayTasks[id]?.cancel()
-    progressDelayTasks.removeValue(forKey: id)
+    clearPendingProgress(id: id)
     progressCancelHandlers.removeValue(forKey: id)
 
     VoiceOverAnnouncer.announce("\(title)：\(reason)")
@@ -296,7 +301,7 @@ final class DialogAPI: ObservableObject {
       return
     }
 
-    withAnimation(AppDesign.Motion.easeOutDefault) {
+    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.easeOutDefault, reduceMotion: UIAccessibility.isReduceMotionEnabled)) {
       progressNotification = ProgressNotification(
         id: id,
         icon: existing.icon,
@@ -310,12 +315,11 @@ final class DialogAPI: ObservableObject {
   }
 
   func cancelProgress(id: String) {
-    progressDelayTasks[id]?.cancel()
-    progressDelayTasks.removeValue(forKey: id)
+    clearPendingProgress(id: id)
     let cancel = progressCancelHandlers.removeValue(forKey: id)
     progressOpenHandlers.removeValue(forKey: id)
     if progressNotification?.id == id {
-      withAnimation(AppDesign.Motion.exitQuick) {
+      withAnimation(AppDesign.Motion.resolveExit(reduceMotion: UIAccessibility.isReduceMotionEnabled)) {
         progressNotification = nil
       }
     }
@@ -326,7 +330,7 @@ final class DialogAPI: ObservableObject {
     let open = progressOpenHandlers.removeValue(forKey: id)
     progressCancelHandlers.removeValue(forKey: id)
     if progressNotification?.id == id {
-      withAnimation(AppDesign.Motion.exitQuick) {
+      withAnimation(AppDesign.Motion.resolveExit(reduceMotion: UIAccessibility.isReduceMotionEnabled)) {
         progressNotification = nil
       }
     }
@@ -334,15 +338,19 @@ final class DialogAPI: ObservableObject {
   }
 
   func dismissProgress(id: String) {
-    progressDelayTasks[id]?.cancel()
-    progressDelayTasks.removeValue(forKey: id)
+    clearPendingProgress(id: id)
     progressCancelHandlers.removeValue(forKey: id)
     progressOpenHandlers.removeValue(forKey: id)
     if progressNotification?.id == id {
-      withAnimation(AppDesign.Motion.exitQuick) {
+      withAnimation(AppDesign.Motion.resolveExit(reduceMotion: UIAccessibility.isReduceMotionEnabled)) {
         progressNotification = nil
       }
     }
+  }
+
+  private func clearPendingProgress(id: String) {
+    progressDelayTasks.removeValue(forKey: id)?.cancel()
+    pendingProgress.removeValue(forKey: id)
   }
 
   // MARK: - Deferred Deletion & Undo Capsule
@@ -365,7 +373,7 @@ final class DialogAPI: ObservableObject {
     pendingDeletionTask = Task { [weak self] in
       let ns = UInt64(max(1.0, delay) * 1_000_000_000)
       try? await Task.sleep(nanoseconds: ns)
-      guard !Task.isCancelled, let self else { return }
+      guard !Task.isCancelled, let self, self.undoCapsule?.id == capsule.id else { return }
       self.flushPendingDeletionImmediately()
     }
   }
@@ -383,7 +391,8 @@ final class DialogAPI: ObservableObject {
     }
   }
 
-  func triggerUndo() {
+  func triggerUndo(matchingID: UUID? = nil) {
+    guard matchingID == nil || undoCapsule?.id == matchingID else { return }
     pendingDeletionTask?.cancel()
     pendingDeletionTask = nil
     pendingDeletionCommit = nil
@@ -513,8 +522,9 @@ struct DialogAPIHostModifier: ViewModifier {
           HStack {
             Spacer(minLength: 0)
             CenteredRoyalBlueUndoCapsule(item: capsule) {
-              api.triggerUndo()
+              api.triggerUndo(matchingID: capsule.id)
             }
+            .id(capsule.id)
             Spacer(minLength: 0)
           }
           .padding(.bottom, 108)
@@ -594,7 +604,7 @@ private struct FloatingProgressNotificationCard: View {
                 Capsule()
                   .fill(AppDesign.accent)
                   .frame(width: max(8, proxy.size.width * min(1, max(0, fraction))))
-                  .animation(.easeOut(duration: 0.16), value: fraction)
+                  .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: fraction)
               } else {
                 Capsule()
                   .fill(AppDesign.accent.opacity(0.78))
@@ -813,6 +823,7 @@ private struct KeyboardDockedWordEditorOverlay: View {
               accessibilityLabel: "取消",
               action: { dismissCleanly() }
             )
+            .disabled(saving)
             Spacer()
             Text(request.title)
               .font(.headline)
@@ -839,6 +850,7 @@ private struct KeyboardDockedWordEditorOverlay: View {
               .font(.callout)
               .foregroundStyle(AppDesign.ink)
               .focused($inputFocused)
+              .disabled(saving)
               .submitLabel(.done)
               .onSubmit { if canSubmit { submit() } }
 
@@ -853,11 +865,12 @@ private struct KeyboardDockedWordEditorOverlay: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(trimmed.count > 20 ? AppDesign.danger : AppDesign.inkTertiary)
                 .contentTransition(.numericText())
-                .animation(.snappy(duration: 0.16), value: trimmed.count)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: trimmed.count)
             }
           }
           .padding(.horizontal, 18)
-          .frame(height: 52)
+          .padding(.vertical, 8)
+          .frame(minHeight: 52)
           .liquidGlassCapsule(interactive: false)
           .overlay(
             Capsule()
@@ -888,7 +901,8 @@ private struct KeyboardDockedWordEditorOverlay: View {
                   }
                   .foregroundStyle(AppDesign.ink)
                   .frame(maxWidth: .infinity)
-                  .frame(height: 44)
+                  .padding(.vertical, 8)
+                  .frame(minHeight: 44)
                   .contentShape(Capsule())
                   .liquidGlassCapsule(interactive: true)
                 }
@@ -906,7 +920,8 @@ private struct KeyboardDockedWordEditorOverlay: View {
                   }
                   .foregroundStyle(.white)
                   .frame(maxWidth: .infinity)
-                  .frame(height: 44)
+                  .padding(.vertical, 8)
+                  .frame(minHeight: 44)
                   .contentShape(Capsule())
                   .liquidGlassProminent(tint: AppDesign.danger, shape: Capsule())
                 }
@@ -914,6 +929,7 @@ private struct KeyboardDockedWordEditorOverlay: View {
               }
             }
           }
+          .disabled(saving)
           .opacity(contentVisible || reduceMotion ? 1 : 0.72)
           .offset(y: contentVisible || reduceMotion ? 0 : 8)
         }
@@ -956,6 +972,7 @@ private struct KeyboardDockedWordEditorOverlay: View {
   }
 
   private func dismissCleanly(then afterDismiss: (@MainActor () -> Void)? = nil) {
+    guard !saving else { return }
     dismissGeneration += 1
     let gen = dismissGeneration
     dismissTask?.cancel()

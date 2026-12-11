@@ -6,14 +6,10 @@ final class OpenLessUITests: XCTestCase {
   }
 
   private func capture(_ name: String) {
-    let shot = XCUIScreen.main.screenshot()
-    let attachment = XCTAttachment(screenshot: shot)
+    let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
     attachment.name = name
     attachment.lifetime = .keepAlways
     add(attachment)
-    let dir = URL(fileURLWithPath: "/tmp/openless-ui-screens", isDirectory: true)
-    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    try? shot.pngRepresentation.write(to: dir.appendingPathComponent("\(name).png"))
   }
 
   @MainActor
@@ -26,10 +22,9 @@ final class OpenLessUITests: XCTestCase {
     let midX = window.frame.midX
 
     // 1. Prefer explicit localized Back button on navigation bar
-    let namedBack = app.navigationBars.buttons["Back"].exists
-      ? app.navigationBars.buttons["Back"]
-      : app.navigationBars.buttons["返回"]
-    if namedBack.exists && namedBack.isHittable {
+    let namedBack = ["BackButton", "Back", "返回"].map { app.navigationBars.buttons[$0] }
+      .first { $0.exists && $0.isHittable }
+    if let namedBack {
       namedBack.tap()
       if expectedElement.waitForExistence(timeout: 2.5) { return }
     }
@@ -167,16 +162,20 @@ final class OpenLessUITests: XCTestCase {
     capture("06-keyboard-settings-preview")
 
     // 5. Return to Settings and inspect Voice Settings (Dual Local Engines + single-line locale picker)
+    navigateBack(in: app, until: searchBtn)
+    XCTAssertTrue(searchBtn.waitForExistence(timeout: 5))
     let voiceRow = app.buttons["settings.voice"]
-    navigateBack(in: app, until: voiceRow)
+    if !voiceRow.isHittable { app.swipeDown() }
     XCTAssertTrue(voiceRow.waitForExistence(timeout: 5))
+    XCTAssertTrue(voiceRow.isHittable)
     voiceRow.tap()
     sleep(1)
     capture("07-voice-settings")
 
     // 6. Return to Settings and capture Account Settings screen
     let accountCard = app.buttons["settingsAccountCard"]
-    navigateBack(in: app, until: accountCard)
+    navigateBack(in: app, until: searchBtn)
+    XCTAssertTrue(searchBtn.waitForExistence(timeout: 5))
     if !accountCard.isHittable {
       app.swipeDown()
     }

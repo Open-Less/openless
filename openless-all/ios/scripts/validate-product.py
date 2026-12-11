@@ -13,6 +13,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("app", type=Path)
 parser.add_argument("--unsigned-device", action="store_true",
                     help="Inspect an actually unsigned iPhoneOS build; does not verify signed entitlements or installability")
+parser.add_argument("--app-store", action="store_true", help="Check AppStore-specific bundle metadata")
 args = parser.parse_args()
 app = args.app.resolve()
 
@@ -87,6 +88,10 @@ def app_groups(bundle, metadata):
 
 
 info = bundle_info(app)
+if args.app_store and ({"UIBackgroundModes", "ITSAppUsesNonExemptEncryption"} & info.keys()):
+    parser.error("The AppStore bundle must omit background modes and leave the export declaration for App Store Connect")
+if set(info.get("UIDeviceFamily", [])) != {1, 2} or len(set(info.get("UISupportedInterfaceOrientations~ipad", []))) != 4:
+    parser.error("The app must support iPhone and all four iPad orientations")
 if "NSSupportsLiveActivities" in info:
     parser.error("NSSupportsLiveActivities must not be declared after RecordingWidget removal")
 for key, pattern in [("CFBundleShortVersionString", r"\d+\.\d+\.\d+"),
@@ -122,6 +127,15 @@ for extension in extensions:
         parser.error(f"Unexpected extension bundle identifier: {extension}")
     identified[point] = (extension, metadata)
 keyboard, keyboard_info = identified["com.apple.keyboard-service"]
+if args.app_store:
+    for bundle, metadata, hooks in [
+        (app, info, (b"AVPictureInPicturePlatformAdapter", b"PGPictureInPictureProxy", b"_proxyControlsStyle")),
+        (keyboard, keyboard_info, (b"_UIKeyboardArbiterClient", b"_hostProcessIdentifier", b"OLURLOpeningResponder")),
+    ]:
+        executable = (bundle / metadata["CFBundleExecutable"]).read_bytes()
+        for hook in hooks:
+            if hook in executable:
+                parser.error(f"Private compatibility hook {hook.decode()} found in {bundle.name}")
 require_file(keyboard / "Assets.car")
 if not keyboard_info.get("NSMicrophoneUsageDescription") or not keyboard_info.get("NSSpeechRecognitionUsageDescription"):
     parser.error("Keyboard extension must declare microphone and speech usage descriptions for Mode 1 capture")
@@ -129,6 +143,7 @@ groups = app_groups(app, info)
 if app_groups(keyboard, keyboard_info) != groups:
     parser.error(f"Embedded extension App Group differs from the app: {keyboard}")
 require_file(keyboard / "Rime/build/pinyin_simp.table.bin")
+require_file(keyboard / "Rime/pinyin_simp.dict.yaml")
 require_file(keyboard / "Prediction/manifest.json")
 require_file(keyboard / "Prediction/lexicon.sqlite3")
 prediction_manifest = json.loads((keyboard / "Prediction/manifest.json").read_text())

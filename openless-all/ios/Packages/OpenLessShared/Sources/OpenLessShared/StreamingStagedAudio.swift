@@ -388,7 +388,9 @@ public enum StreamingStagedAudio: Sendable {
     var removedCount = 0
     for item in contents {
       let name = item.lastPathComponent
-      guard name.hasSuffix(".pcm") || name.hasSuffix(".pcm.part") else { continue }
+      guard name.hasSuffix(".pcm") || name.hasSuffix(".pcm.part")
+        || name.hasSuffix(".wav") || name.hasSuffix(".wav.part")
+      else { continue }
       let values = try? item.resourceValues(forKeys: [.contentModificationDateKey])
       let modified = values?.contentModificationDate ?? .distantPast
       if now.timeIntervalSince(modified) > maxAge {

@@ -146,6 +146,11 @@ struct SettingsScreen: View {
     .background { PersistentAppBackground() }
     .softScrollEdges([.top, .bottom])
     .navigationTitle("设置")
+    .onDisappear {
+      tapResetTask?.cancel()
+      tapResetTask = nil
+      versionTapCount = 0
+    }
     .navigationBarTitleDisplayMode(.large)
     .toolbarBackground(.automatic, for: .navigationBar)
     .toolbar {
@@ -411,7 +416,8 @@ struct SettingsScreen: View {
     versionTapCount += 1
     tapResetTask?.cancel()
     tapResetTask = Task { @MainActor in
-      try? await Task.sleep(for: .seconds(1.5))
+      do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+      tapResetTask = nil
       versionTapCount = 0
     }
     guard versionTapCount >= 3 else { return }

@@ -103,6 +103,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   weak var urlOpener: (any KeyboardVoiceURLOpening)?
 
   private var activeIntent: KeyboardVoiceIntent?
+  private var isSuspended = false
   private var needsPendingInsertionCheck = true
   private var pendingFinishAfterPrepare = false
   private var lastSyncedDefaultTranslation: String?
@@ -191,6 +192,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   // MARK: - Lifecycle & Cross-Process Observation
 
   func activate() {
+    isSuspended = false
     needsPendingInsertionCheck = true
     if let mailbox = mailboxProvider() {
       try? mailbox.recoverUncertainInsertions()
@@ -211,19 +213,24 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   /// Synchronously halts mailbox polling and Darwin observers before iOS suspends the extension
   /// (for example while switching to Main App) to prevent `0xDEAD10CC` SQLite file-lock kills.
   func prepareForExtensionSuspension() {
+    isSuspended = true
     stopObservingDarwinNotifications()
     stopTimers()
+    if activeChannel == .none && phase == .preparing {
+      resetVoiceState(to: .idle)
+    } else if activeChannel == .webView {
+      abandonWebViewCapture()
+    }
     mailboxProvider()?.close(checkpoint: false)
   }
 
   func deactivate() {
+    isSuspended = true
     stopObservingDarwinNotifications()
     stopTimers()
     switch activeChannel {
     case .webView:
-      let port = capturePort
-      Task { await port?.cancel() }
-      resetVoiceState(to: .idle)
+      abandonWebViewCapture()
     case .pipHost:
       // Keyboard disappeared while Host App was holding the microphone: immediately cancel
       // the active recording so the mic is released and next keyboard open never jumps to Host.
@@ -247,15 +254,16 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         resetVoiceState(to: .idle)
       }
     case .none:
-      break
+      if phase == .preparing {
+        resetVoiceState(to: .idle)
+      }
     }
     mailboxProvider()?.close(checkpoint: false)
   }
 
   func handleMemoryWarning() {
     if activeChannel == .webView && phase.isBusy {
-      let port = capturePort
-      Task { await port?.cancel() }
+      abandonWebViewCapture()
       failVoice("系统内存不足，录音已中止")
     } else if !phase.isBusy {
       partialText = ""
@@ -393,7 +401,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   }
 
   func startVoice(mode: VoiceIntentMode? = nil, targetLanguage: String? = nil) async {
-    guard !phase.isBusy else { return }
+    guard !isSuspended, !phase.isBusy else { return }
     guard let contextProvider else { return }
     guard contextProvider.hasFullAccess else {
       failVoice("请在系统设置中开启完全访问以使用语音输入")
@@ -441,7 +449,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     let strategy = preferences.captureStrategy
     let hostState: HostLivenessState
     if let liveness = livenessProvider() {
-      // Fast-path heartbeat check avoids burning the full 80ms Darwin probe timeout when host is already cold.
+      // Skip the Darwin probe when the latest heartbeat already reports a cold host.
       let quick = liveness.checkFast()
       if quick.isReadyForInstantCapture {
         hostState = await liveness.probeResponsive(timeout: Self.livenessProbeTimeout)
@@ -451,6 +459,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     } else {
       hostState = .inactive(nil)
     }
+    guard isPreparing(intent) else { return }
     let hostHot = hostState.isReadyForInstantCapture
 
     // Route 1: Hot Host App (PiP / Foreground active) -> Zero WebKit overhead!
@@ -460,14 +469,13 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     }
 
     // Route 2: Zero-jump on-demand WebView capture when host is not hot (or webViewOnly)
-    if (strategy == .automatic || strategy == .webViewOnly),
-       let capturePort,
-       await capturePort.isAvailable
-    {
-      let started = await startViaWebView(intent: intent, capturePort: capturePort)
-      if started { return }
-      // On `.webViewOnly`, error is already surfaced; on `.automatic`, fall back to cold host launch.
-      if strategy == .webViewOnly { return }
+    if (strategy == .automatic || strategy == .webViewOnly), let capturePort {
+      let available = await capturePort.isAvailable
+      guard isPreparing(intent) else { return }
+      if available {
+        if await startViaWebView(intent: intent, capturePort: capturePort) { return }
+        guard isPreparing(intent) else { return }
+      }
     }
 
     if strategy == .webViewOnly {
@@ -497,17 +505,15 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       stopTimers()
 
       let stagedURL = await capturePort?.stopAndDrain()
-      // WebKit has ALREADY been torn down synchronously inside `stopAndDrain()`!
+      guard activeIntent?.sessionID == intent.sessionID, phase == .processing else {
+        if let stagedURL { StreamingStagedAudio.remove(at: stagedURL) }
+        return
+      }
       guard let stagedURL else {
         failVoice("未检测到有效语音，请重试")
         return
       }
-      // Shed transient keyboard caches immediately (no artificial sleep delay!).
       onPrepareForHeavyVoiceProcessing?()
-      guard activeIntent?.sessionID == intent.sessionID, phase == .processing else {
-        StreamingStagedAudio.remove(at: stagedURL)
-        return
-      }
       guard let mailbox = mailboxProvider() else {
         StreamingStagedAudio.remove(at: stagedURL)
         failVoice("共享容器不可用，请启用键盘完整访问")
@@ -526,6 +532,10 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         }
       } else {
         hostState = .inactive(nil)
+      }
+      guard activeIntent?.sessionID == intent.sessionID, phase == .processing else {
+        StreamingStagedAudio.remove(at: stagedURL)
+        return
       }
 
       // Hot Host (PiP / foreground active): zero-jump IPC handoff directly to Host CoreHost.
@@ -624,10 +634,10 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   func cancelVoice() async {
     let previousChannel = activeChannel
     let previousIntent = activeIntent
-    stopTimers()
+    resetVoiceState(to: .idle)
 
-    if previousChannel == .webView {
-      await capturePort?.cancel()
+    if previousChannel == .webView, let previousIntent {
+      await capturePort?.cancel(sessionID: previousIntent.sessionID)
     }
     if (previousChannel == .pipHost || previousChannel == .coldHostLaunch),
        let previousIntent,
@@ -637,8 +647,14 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       try? mailbox.writeCommand(command)
       postDarwin(.voiceCommand)
     }
+  }
 
+  private func abandonWebViewCapture() {
+    let sessionID = activeIntent?.sessionID
     resetVoiceState(to: .idle)
+    if let sessionID, let capturePort {
+      Task { await capturePort.cancel(sessionID: sessionID) }
+    }
   }
 
   // MARK: - Transactional Text Insertion & 1-Tap Undo
@@ -749,6 +765,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     )
     do {
       try mailbox.writeCommand(command)
+      activeChannel = .pipHost
       postDarwin(.voiceCommand)
     } catch {
       StreamingStagedAudio.remove(at: stagedURL)
@@ -772,8 +789,8 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       stagedAudioFilename: filename
     )
     do {
-      try mailbox.writeCommand(command)
-      postDarwin(.voiceCommand)
+      try mailbox.reserveColdLaunchCommand(command)
+      activeChannel = .coldHostLaunch
     } catch {
       if allowLocalFallback,
          await tryLocalZeroJumpTranscription(
@@ -786,7 +803,9 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         return
       }
       StreamingStagedAudio.remove(at: stagedURL)
-      failVoice("发送音频失败，请重试")
+      if activeIntent?.sessionID == intent.sessionID {
+        failVoice("发送音频失败，请重试")
+      }
       return
     }
 
@@ -813,7 +832,9 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     }
 
     if !opened {
-      try? mailboxProvider()?.clearCommand()
+      guard activeIntent?.sessionID == intent.sessionID, phase == .processing else { return }
+      clearAbandonedCommandIfMatching(intent.sessionID)
+      activeChannel = .webView
       if allowLocalFallback,
          let reopened = mailboxProvider(),
          await tryLocalZeroJumpTranscription(
@@ -826,7 +847,9 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         return
       }
       StreamingStagedAudio.remove(at: stagedURL)
-      failVoice("无法唤起 OpenLess 处理语音")
+      if activeIntent?.sessionID == intent.sessionID {
+        failVoice("无法唤起 OpenLess 处理语音")
+      }
       return
     }
     // Do NOT restart `statusSyncTask` while iOS is backgrounding the keyboard for Main App handoff;
@@ -843,12 +866,15 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     let localeIdentifier = preferences.preferredSpeechLocale
     let scriptPreference = preferences.chineseScriptPreference
     let noiseReductionEnabled = preferences.noiseReductionEnabled
-    guard await localTranscriber.isAvailable(
+    let available = await localTranscriber.isAvailable(
       localeIdentifier: localeIdentifier,
       scriptPreference: scriptPreference
-    ) else {
-      return false
+    )
+    guard activeIntent?.sessionID == intent.sessionID, phase == .processing else {
+      StreamingStagedAudio.remove(at: stagedURL)
+      return true
     }
+    guard available else { return false }
 
     let pcmByteCount = Self.pcmFileSize(at: stagedURL)
     let transcriber = localTranscriber
@@ -977,6 +1003,10 @@ final class KeyboardVoiceCoordinator: ObservableObject {
 
   // MARK: - Channel Starters
 
+  private func isPreparing(_ intent: KeyboardVoiceIntent) -> Bool {
+    !isSuspended && phase == .preparing && activeIntent?.sessionID == intent.sessionID
+  }
+
   private func startViaHotHost(intent: KeyboardVoiceIntent, mailbox: Mailbox) {
     activeChannel = .pipHost
     let command = VoiceIPCCommand(action: .startPiP, intent: intent)
@@ -1005,9 +1035,8 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         return
       }
       guard let self,
-            self.activeIntent?.sessionID == intent.sessionID,
-            self.activeChannel == .pipHost,
-            self.phase == .preparing
+            self.isPreparing(intent),
+            self.activeChannel == .pipHost
       else { return }
 
       if let mailbox = self.mailboxProvider() {
@@ -1019,16 +1048,35 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       self.statusSyncTask = nil
       self.timeoutTask?.cancel()
       self.timeoutTask = nil
+      self.activeChannel = .none
+      // The user released the hold while waiting for the original host.
+      // Don't start a fresh microphone after sending that host a cancellation.
+      if self.pendingFinishAfterPrepare {
+        self.resetVoiceState(to: .idle)
+        return
+      }
 
+      // A delayed callback or cancellation from the hot host belongs to the
+      // previous capture and must never affect the replacement.
+      let fallbackIntent = KeyboardVoiceIntent(
+        mode: intent.mode,
+        stylePackID: intent.stylePackID,
+        targetLanguage: intent.targetLanguage,
+        inputTarget: intent.inputTarget
+      )
+      self.activeIntent = fallbackIntent
       if self.preferences.captureStrategy != .pipHostOnly,
-         let capturePort = self.capturePort,
-         await capturePort.isAvailable
+         let capturePort = self.capturePort
       {
-        let started = await self.startViaWebView(intent: intent, capturePort: capturePort)
-        if started { return }
+        let available = await capturePort.isAvailable
+        guard self.isPreparing(fallbackIntent), self.activeChannel == .none else { return }
+        if available {
+          if await self.startViaWebView(intent: fallbackIntent, capturePort: capturePort) { return }
+          guard self.isPreparing(fallbackIntent) else { return }
+        }
       }
       if let mailbox = self.mailboxProvider() {
-        await self.startViaColdHostLaunch(intent: intent, mailbox: mailbox)
+        await self.startViaColdHostLaunch(intent: fallbackIntent, mailbox: mailbox)
       } else {
         self.failVoice("语音处理超时，请重试")
       }
@@ -1036,6 +1084,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   }
 
   private func startViaWebView(intent: KeyboardVoiceIntent, capturePort: any AudioCapturePort) async -> Bool {
+    guard isPreparing(intent) else { return false }
     activeChannel = .webView
     let sessionID = intent.sessionID
     do {
@@ -1044,16 +1093,15 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         onPCM: { _ in },
         onLevel: { [weak self] level in
           Task { @MainActor [weak self] in
-            guard let self, self.activeIntent?.sessionID == sessionID, self.activeChannel == .webView else { return }
-            if self.phase == .preparing {
-              self.phase = .recording
-            }
+            guard let self, self.activeIntent?.sessionID == sessionID,
+                  self.activeChannel == .webView, self.phase == .recording else { return }
             self.audioLevel = level
           }
         },
         onElapsed: { [weak self] elapsed in
           Task { @MainActor [weak self] in
-            guard let self, self.activeIntent?.sessionID == sessionID, self.activeChannel == .webView else { return }
+            guard let self, self.activeIntent?.sessionID == sessionID,
+                  self.activeChannel == .webView, self.phase == .recording else { return }
             self.elapsedSeconds = elapsed
           }
         },
@@ -1064,10 +1112,17 @@ final class KeyboardVoiceCoordinator: ObservableObject {
           }
         }
       )
-      guard activeIntent?.sessionID == sessionID else { return false }
+      guard isPreparing(intent), activeChannel == .webView else {
+        await capturePort.cancel(sessionID: sessionID)
+        return false
+      }
       phase = .recording
       return true
     } catch {
+      guard isPreparing(intent), activeChannel == .webView else {
+        await capturePort.cancel(sessionID: sessionID)
+        return false
+      }
       activeChannel = .none
       if preferences.captureStrategy == .webViewOnly {
         failVoice(error.localizedDescription)
@@ -1077,10 +1132,15 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   }
 
   private func startViaColdHostLaunch(intent: KeyboardVoiceIntent, mailbox: Mailbox) async {
+    guard isPreparing(intent) else { return }
     activeChannel = .coldHostLaunch
     let command = VoiceIPCCommand(action: .startPiP, intent: intent)
-    try? mailbox.writeCommand(command)
-    postDarwin(.voiceCommand)
+    do {
+      try mailbox.reserveColdLaunchCommand(command)
+    } catch {
+      failVoice("无法通知主应用开始录音")
+      return
+    }
 
     let deepLink = VoiceStartDeepLink(
       sessionID: intent.sessionID,
@@ -1101,7 +1161,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     mailbox.close(checkpoint: false)
 
     let opened = await urlOpener.openVoiceURL(url)
-    if !opened {
+    if !opened, activeIntent?.sessionID == intent.sessionID, phase == .preparing {
       clearAbandonedCommandIfMatching(intent.sessionID)
       failVoice("无法唤起 OpenLess 主应用")
       return
@@ -1166,6 +1226,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       }
       return
     }
+    guard activeChannel == .pipHost || activeChannel == .coldHostLaunch else { return }
     if let statusSession = status.sessionID, statusSession != expectedSession {
       return
     }
@@ -1178,7 +1239,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         }
       }
     case .recording:
-      if activeChannel != .webView {
+      if phase == .preparing || phase == .recording {
         if phase != .recording {
           timeoutTask?.cancel()
           timeoutTask = nil
@@ -1194,7 +1255,8 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         if pendingFinishAfterPrepare {
           pendingFinishAfterPrepare = false
           Task { @MainActor [weak self] in
-            await self?.finishVoice()
+            guard let self, self.activeIntent?.sessionID == expectedSession else { return }
+            await self.finishVoice()
           }
         }
       }
@@ -1336,11 +1398,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   }
 
   private func clearAbandonedCommandIfMatching(_ sessionID: UUID) {
-    guard let mailbox = mailboxProvider(),
-          let latest = try? mailbox.latestCommand(),
-          latest.sessionID == sessionID
-    else { return }
-    try? mailbox.clearCommand()
+    try? mailboxProvider()?.clearCommands(forSessionID: sessionID)
   }
 
   private func stopTimers() {

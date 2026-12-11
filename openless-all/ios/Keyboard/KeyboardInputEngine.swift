@@ -115,6 +115,7 @@ final class KeyboardInputEngine: ObservableObject {
   func applyVocabularySnapshot(_ snapshot: VocabularySnapshot?) {
     let phrases = snapshot?.words ?? []
     let revision = snapshot.map { "\($0.scope):\($0.generation)" } ?? "empty:0"
+    guard revision != lastVocabularyRevision || rimeSession?.vocabularyImportError != nil else { return }
 
     vocabularyEntries = phrases.prefix(512).map { phrase in
       KeyboardPredictionEngine.SupplementaryEntry(
@@ -125,7 +126,6 @@ final class KeyboardInputEngine: ObservableObject {
     }
     rebuildSupplementaryIndex()
 
-    guard revision != lastVocabularyRevision else { return }
     lastVocabularyRevision = revision
     guard let rimeSession else { return }
     let cappedPhrases = Array(phrases.prefix(256))

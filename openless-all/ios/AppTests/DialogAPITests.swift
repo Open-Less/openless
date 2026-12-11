@@ -23,7 +23,7 @@ nonisolated final class DialogAPITests: XCTestCase {
   }
 
   @MainActor
-  func testUndoableDeletionCancelsCommitOnUndoAndCommitsOnImmediateFlush() {
+  func testUndoableDeletionCancelsCommitOnUndoAndCommitsOnImmediateFlush() throws {
     let api = DialogAPI()
     var undone = 0
     var committed = 0
@@ -34,8 +34,8 @@ nonisolated final class DialogAPITests: XCTestCase {
       onUndo: { undone += 1 },
       onCommit: { committed += 1 }
     )
-    XCTAssertNotNil(api.undoCapsule)
-    api.triggerUndo()
+    let firstCapsule = try XCTUnwrap(api.undoCapsule)
+    api.triggerUndo(matchingID: firstCapsule.id)
     XCTAssertEqual(undone, 1)
     XCTAssertEqual(committed, 0)
     XCTAssertNil(api.undoCapsule)
@@ -46,6 +46,9 @@ nonisolated final class DialogAPITests: XCTestCase {
       onUndo: { undone += 1 },
       onCommit: { committed += 1 }
     )
+    api.triggerUndo(matchingID: firstCapsule.id)
+    XCTAssertEqual(undone, 1)
+    XCTAssertNotNil(api.undoCapsule)
     api.flushPendingDeletionImmediately()
     XCTAssertEqual(committed, 1)
     XCTAssertNil(api.undoCapsule)

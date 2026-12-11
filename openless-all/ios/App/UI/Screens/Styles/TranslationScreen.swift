@@ -326,6 +326,10 @@ private struct SwipeableTranslationRow: View {
             }
           }
       )
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(.isButton)
+      .accessibilityAddTraits(isDefault ? .isSelected : [])
+      .accessibilityAction { onSelectDefault() }
       .accessibilityAction(named: "删除") {
         onDelete()
       }

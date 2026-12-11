@@ -1,33 +1,4 @@
 import Foundation
-import Security
-
-private nonisolated enum KeychainAccessibilityUpgrader {
-  private static let services = [
-    "app.openless.ios.corehost.credentials.v2",
-    "app.openless.ios.corehost.account.v2",
-    "app.openless.ios.corehost.sync.v2",
-  ]
-
-  private static let upgradedDefaultsKey = "ol.ios.keychainUpgraded.v2"
-
-  /// Upgrades CoreHost Keychain items to `AfterFirstUnlockThisDeviceOnly`
-  /// so background PiP wakeups and app relaunches never lose credential readability.
-  static func upgradeIfNeeded() {
-    guard !UserDefaults.standard.bool(forKey: upgradedDefaultsKey) else { return }
-    for service in services {
-      let query: [CFString: Any] = [
-        kSecClass: kSecClassGenericPassword,
-        kSecAttrService: service,
-      ]
-      let update: [CFString: Any] = [
-        kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-      ]
-      _ = SecItemUpdate(query as CFDictionary, update as CFDictionary)
-    }
-    UserDefaults.standard.set(true, forKey: upgradedDefaultsKey)
-  }
-}
-
 /// Translates common Rust `CoreHost` English error messages into concise Chinese UI copy
 /// so raw backend strings never leak into user-facing toasts or banners.
 nonisolated func localizedCoreErrorMessage(_ raw: String) -> String {
@@ -93,15 +64,6 @@ nonisolated struct CoreHostEvent: Sendable {
   func decodePayload<T: Decodable>(_ type: T.Type) throws -> T {
     try JSONDecoder().decode(type, from: payloadData)
   }
-}
-
-private nonisolated struct CoreWireEnvelope: Decodable {
-  let kind: String
-  let id: String?
-  let ok: Bool?
-  let error: String?
-  let code: String?
-  let event: String?
 }
 
 /// Thread-safe registry mapping opaque `uint64_t` context handles to live `CoreBridge` callbacks
@@ -171,6 +133,54 @@ private nonisolated let corePCMTrampoline: OLCorePCM = { context, sessionPtr, pc
   CoreCallbackRegistry.shared.dispatchPCM(contextID: context, session: session, data: data)
 }
 
+/// CoreHost creation and destruction perform blocking I/O. Serialize both away from the
+/// main actor, including the diagnostic read paired with each call to ol_ios_create.
+private nonisolated enum CoreHostLifecycle {
+  private static let queue = DispatchQueue(label: "app.openless.ios.corehost.lifecycle", qos: .userInitiated)
+
+  static func create(config: Data, context: UInt64) -> Task<UInt64, Error> {
+    Task.detached(priority: .userInitiated) {
+      try await withCheckedThrowingContinuation { continuation in
+        queue.async {
+          let handle = config.withUnsafeBytes { buffer -> UInt64 in
+            guard let base = buffer.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return ol_ios_create(base, config.count, coreEventTrampoline, corePCMTrampoline, context)
+          }
+          if handle != 0 {
+            continuation.resume(returning: handle)
+          } else {
+            let diagnostic = readLastCreateError()
+            if !diagnostic.isEmpty {
+              NSLog("[CoreBridge] ol_ios_create failed: %@", diagnostic)
+            }
+            continuation.resume(throwing: CoreBridgeError(
+              code: "init_failed",
+              message: diagnostic.isEmpty ? "共享业务核心初始化失败" : "共享业务核心初始化失败（\(diagnostic)）"
+            ))
+          }
+        }
+      }
+    }
+  }
+
+  static func destroy(after creation: Task<UInt64, Error>?) {
+    guard let creation else { return }
+    Task.detached(priority: .utility) {
+      guard let handle = try? await creation.value else { return }
+      queue.async { ol_ios_destroy(handle) }
+    }
+  }
+
+  private static func readLastCreateError() -> String {
+    var buffer = [UInt8](repeating: 0, count: 1024)
+    let count = buffer.withUnsafeMutableBytes { raw -> Int in
+      guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+      return Int(ol_ios_last_error(base, raw.count))
+    }
+    return String(decoding: buffer.prefix(min(count, buffer.count)), as: UTF8.self)
+  }
+}
+
 /// Swift 6 strict-concurrency bridge wrapping the `CoreHost/include/OpenLessCore.h` C ABI.
 @MainActor
 final class CoreBridge: Sendable {
@@ -179,7 +189,11 @@ final class CoreBridge: Sendable {
   let contractVersion: UInt32
   var onEvent: (@MainActor (CoreHostEvent) -> Void)?
 
+  private let configuration: Data
   private var hostHandle: UInt64 = 0
+  private var creation: Task<UInt64, Error>?
+  private var wireTask: Task<Void, Never>?
+  private var wireInput: AsyncStream<Data>.Continuation?
   private var contextID: UInt64 = 0
   private var pendingResponses: [String: CheckedContinuation<Data, Error>] = [:]
   private var closed = false
@@ -192,14 +206,12 @@ final class CoreBridge: Sendable {
     developerMode: Bool = false,
     pcmSink: NativePCMSink? = nil
   ) throws {
-    KeychainAccessibilityUpgrader.upgradeIfNeeded()
     self.contractVersion = ol_ios_contract_version()
 
     let resolvedCacheDir = cacheDirectory
       ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
         .appendingPathComponent("OpenLessCoreCache", isDirectory: true)
       ?? FileManager.default.temporaryDirectory.appendingPathComponent("OpenLessCoreCache", isDirectory: true)
-    try? FileManager.default.createDirectory(at: resolvedCacheDir, withIntermediateDirectories: true)
 
     let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0.0"
     var bootstrap: [String: Any] = [
@@ -213,58 +225,47 @@ final class CoreBridge: Sendable {
     if let appGroupDirectory {
       bootstrap["appGroupDir"] = appGroupDirectory.path
     }
-    let configData = try JSONSerialization.data(withJSONObject: bootstrap)
+    configuration = try JSONSerialization.data(withJSONObject: bootstrap)
 
-    let registeredContext = CoreCallbackRegistry.shared.register(
-      eventSink: { [weak self] rawData in
-        Task { @MainActor [weak self] in
-          self?.handleWireMessage(rawData)
-        }
-      },
+    let (stream, input) = AsyncStream<Data>.makeStream()
+    wireInput = input
+    contextID = CoreCallbackRegistry.shared.register(
+      eventSink: { rawData in input.yield(rawData) },
       pcmSink: pcmSink
     )
-    self.contextID = registeredContext
-
-    let handle: UInt64 = configData.withUnsafeBytes { rawBuffer in
-      guard let base = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return 0 }
-      return ol_ios_create(base, configData.count, coreEventTrampoline, corePCMTrampoline, registeredContext)
-    }
-
-    guard handle != 0 else {
-      CoreCallbackRegistry.shared.unregister(registeredContext)
-      self.contextID = 0
-      let diagnostic = Self.readLastCreateError()
-      if !diagnostic.isEmpty {
-        NSLog("[CoreBridge] ol_ios_create failed: %@", diagnostic)
+    _ = startCreationIfNeeded()
+    wireTask = Task { @MainActor [weak self] in
+      for await message in stream {
+        self?.handleWireMessage(message)
       }
-      throw CoreBridgeError(
-        code: "init_failed",
-        message: diagnostic.isEmpty ? "共享业务核心初始化失败" : "共享业务核心初始化失败（\(diagnostic)）"
-      )
     }
-    self.hostHandle = handle
   }
 
-  private static func readLastCreateError() -> String {
-    var buffer = [UInt8](repeating: 0, count: 1024)
-    let count = buffer.withUnsafeMutableBytes { raw -> Int in
-      guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
-      return Int(ol_ios_last_error(base, raw.count))
+  private func startCreationIfNeeded() -> Task<UInt64, Error> {
+    if let creation { return creation }
+    let attempt = CoreHostLifecycle.create(config: configuration, context: contextID)
+    let task = Task { @MainActor [weak self] in
+      do {
+        return try await attempt.value
+      } catch {
+        // An unavailable Keychain or protected directory may recover after unlock.
+        // Keep concurrent callers on this attempt, then allow the next request to retry.
+        self?.creation = nil
+        throw error
+      }
     }
-    guard count > 0 else { return "" }
-    return String(decoding: buffer.prefix(min(count, buffer.count)), as: UTF8.self)
+    creation = task
+    return task
   }
 
   deinit {
     feederTracker.invalidateAll()
-    let handle = hostHandle
-    let ctx = contextID
-    if ctx != 0 {
-      CoreCallbackRegistry.shared.unregister(ctx)
+    if contextID != 0 {
+      CoreCallbackRegistry.shared.unregister(contextID)
     }
-    if handle != 0 {
-      ol_ios_destroy(handle)
-    }
+    wireInput?.finish()
+    wireTask?.cancel()
+    CoreHostLifecycle.destroy(after: creation)
   }
 
   func setPCMSink(_ sink: NativePCMSink?) {
@@ -285,10 +286,13 @@ final class CoreBridge: Sendable {
       CoreCallbackRegistry.shared.unregister(contextID)
       contextID = 0
     }
-    if hostHandle != 0 {
-      ol_ios_destroy(hostHandle)
-      hostHandle = 0
-    }
+    wireInput?.finish()
+    wireInput = nil
+    wireTask?.cancel()
+    wireTask = nil
+    hostHandle = 0
+    CoreHostLifecycle.destroy(after: creation)
+    creation = nil
   }
 
   /// Sends a JSON command (`{"id":"<uuid>","action":"<name>","payload":{...}}`) and awaits the correlated response value JSON.
@@ -304,8 +308,15 @@ final class CoreBridge: Sendable {
   }
 
   func send(action: String, payload: [String: Any] = [:]) async throws -> Data {
-    guard !closed, hostHandle != 0 else {
+    try Task.checkCancellation()
+    guard !closed else {
       throw CoreBridgeError(code: "core_closed", message: "共享核心尚未就绪，请稍后重试。")
+    }
+    if hostHandle == 0 {
+      let handle = try await startCreationIfNeeded().value
+      try Task.checkCancellation()
+      guard !closed else { throw CancellationError() }
+      hostHandle = handle
     }
 
     let requestID = UUID().uuidString.lowercased()
@@ -318,6 +329,10 @@ final class CoreBridge: Sendable {
 
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
+        guard !Task.isCancelled, !closed else {
+          continuation.resume(throwing: CancellationError())
+          return
+        }
         pendingResponses[requestID] = continuation
         let status: Int32 = requestData.withUnsafeBytes { rawBuffer in
           guard let base = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return -1 }

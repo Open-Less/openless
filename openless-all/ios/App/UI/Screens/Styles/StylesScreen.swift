@@ -198,26 +198,41 @@ struct StylesScreen: View {
         }
         .buttonStyle(.plain)
         .disabled(!style.canRemove)
+        .accessibilityHidden(true)
         .transition(.scale(scale: 0.7).combined(with: .opacity))
       }
 
       let isLiftedSource = router.centerLift?.sourceID == style.id
+      let activate: () -> Void = {
+        AppHaptics.selection()
+        if isSelecting {
+          if style.canRemove { toggleSelection(style.id) }
+        } else {
+          router.push(.styleDetail(style))
+        }
+      }
       compactStyleCard(style: style, isActive: isActive, isSelecting: isSelecting)
         .registerGlobalFrame(id: style.id, in: cardFrameRegistry)
         .opacity(isLiftedSource ? 0 : 1)
         .zoomTransitionSource(id: "style-\(style.id)", in: zoomNS)
-        .onTapGesture {
-          AppHaptics.selection()
-          if isSelecting {
-            if style.canRemove { toggleSelection(style.id) }
-          } else {
-            router.push(.styleDetail(style))
-          }
-        }
+        .onTapGesture(perform: activate)
         .onLongPressGesture(minimumDuration: 0.35) {
           guard !isSelecting else { return }
           presentCenteredLift(for: style, isActive: isActive)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits((isSelecting ? selected : isActive) ? .isSelected : [])
+        .accessibilityAction { activate() }
+        .accessibilityActions {
+          if !isSelecting {
+            Button("更多操作") { presentCenteredLift(for: style, isActive: isActive) }
+            if !isActive {
+              Button("使用") { activateStyle(style) }
+            }
+          }
+        }
+        .disabled(isSelecting && !style.canRemove)
     }
     .peelUpDeparture(departing)
   }
@@ -432,7 +447,9 @@ struct StylesScreen: View {
       )
       Task {
         do {
-          let base64 = try StyleArchiveImport.readBoundedBase64(from: url)
+          let base64 = try await Task.detached(priority: .userInitiated) {
+            try StyleArchiveImport.readBoundedBase64(from: url)
+          }.value
           try await content.importStyleArchive(base64: base64)
           DialogAPI.shared.completeProgress(
             id: jobID,

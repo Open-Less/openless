@@ -878,7 +878,8 @@ public actor SenseVoiceRuntime {
   @available(iOS 17.0, macOS 14.0, *)
   private func resolveCoreMLPaths() -> SenseVoiceCoreMLBackend.ModelPaths? {
     var candidates: [URL] = []
-    if let downloadedModelDirectory {
+    if let downloadedModelDirectory,
+       SenseVoiceModelManager.isVerifiedInstall(at: downloadedModelDirectory, format: .coreMLANE) {
       candidates.append(downloadedModelDirectory)
     }
     if let bundleCoreMLDirectory {
@@ -903,7 +904,8 @@ public actor SenseVoiceRuntime {
   private func resolveONNXModelFiles() -> (directory: URL, model: URL, tokens: URL)? {
     let fm = FileManager.default
     var candidates: [URL] = []
-    if let downloadedModelDirectory {
+    if let downloadedModelDirectory,
+       SenseVoiceModelManager.isVerifiedInstall(at: downloadedModelDirectory, format: .onnxINT8) {
       candidates.append(downloadedModelDirectory)
     }
     if let bundleModelDirectory {

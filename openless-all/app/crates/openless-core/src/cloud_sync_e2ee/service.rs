@@ -146,6 +146,7 @@ struct ServerConfiguration {
     token: Option<String>,
 }
 
+#[derive(Default)]
 struct Runtime {
     initialized: bool,
     settings: ClientSettings,
@@ -201,17 +202,7 @@ impl EncryptedSyncService {
             local,
             credential_store,
             events,
-            runtime: tokio::sync::Mutex::new(Runtime {
-                initialized: false,
-                settings: ClientSettings::default(),
-                connection: None,
-                metadata: None,
-                snapshot: None,
-                key: None,
-                baseline: None,
-                preview: None,
-                retry_at: None,
-            }),
+            runtime: tokio::sync::Mutex::default(),
             status: Mutex::new(status),
             cancelled: Arc::new(AtomicBool::new(false)),
             auto_started: AtomicBool::new(false),
@@ -1754,6 +1745,37 @@ impl EncryptedSyncService {
         Ok(self.status())
     }
 
+    pub(crate) async fn reset_local_state(&self) -> SyncResult<EncryptedSyncStatus> {
+        self.0.auto_suspended.store(true, Ordering::Release);
+        self.0.cancelled.store(true, Ordering::Release);
+        let mut runtime = self.0.runtime.lock().await;
+        runtime.key = None;
+        runtime.preview = None;
+        let result = async {
+            self.0.local.set_lockout(true).await?;
+            self.initialize(&mut runtime).await?;
+            runtime.settings.enabled = false;
+            runtime.settings.remember_key = false;
+            // An orphaned cache can have ciphertext but no client settings or
+            // wrapping key. Don't try to create a new encrypted client file
+            // just to delete it again.
+            if self.0.local.initialized()? {
+                self.save_settings(&runtime).await?;
+            }
+            self.forget_unlock_material(&runtime).await?;
+            self.0.local.reset().await?;
+            *runtime = Runtime {
+                initialized: true,
+                ..Runtime::default()
+            };
+            self.update(|s| *s = EncryptedSyncStatus::initial(self.remote_origin()));
+            Ok(())
+        }
+        .await;
+        self.finish(&mut runtime, &result);
+        result.map(|()| self.status())
+    }
+
     pub(crate) async fn lock(&self) -> SyncResult<EncryptedSyncStatus> {
         self.0.auto_suspended.store(true, Ordering::Release);
         self.0.cancelled.store(true, Ordering::Release);
@@ -1874,7 +1896,8 @@ impl EncryptedSyncService {
             local.documents.observed_revision(),
         )?;
         let baseline = self.baseline_for_remote(runtime, &remote)?;
-        let merged = documents::diff_sync_documents(baseline.as_ref(), &local_sync, &remote)
+        let merged = self
+            .diff_documents(baseline.as_ref(), &local_sync, &remote)
             .map_err(document_error)?;
         // Only style names are displayable metadata. Do not forward document
         // values (credentials, prompts, history or icon contents) to the review UI.
@@ -2031,8 +2054,10 @@ impl EncryptedSyncService {
                 let target_device = self.0.data.device();
                 let upload_scoped =
                     build_keep_local_upload(&local_sync, &remote, &target_device.id)?;
-                let upload_docs =
-                    self.prepare_upload(&upload_scoped, remote_full.documents())?;
+                let upload_docs = self.prepare_upload(&upload_scoped, remote_full.documents())?;
+                let reconciled =
+                    self.reconcile_upload_style_references(&upload_scoped, &remote_full)?;
+                let mut generation = local_generation;
                 let snapshot_meta = runtime
                     .snapshot
                     .as_ref()
@@ -2045,7 +2070,37 @@ impl EncryptedSyncService {
                 if !self.0.cancelled.load(Ordering::Acquire) {
                     runtime.settings.enabled = true;
                 }
-                if same_documents(upload_scoped.documents(), remote.documents()) {
+                if !same_documents(upload_scoped.documents(), reconciled.documents()) {
+                    let desired = self.prepare_local_restore(
+                        &reconciled,
+                        &local_raw_docs,
+                        remote.observed_revision(),
+                    )?;
+                    let applied = self
+                        .0
+                        .data
+                        .restore(
+                            desired,
+                            RestoreContext {
+                                scope: scope.clone(),
+                                operation_id: uuid::Uuid::new_v4().to_string(),
+                                observed_revision: remote.observed_revision(),
+                                local_generation,
+                                target_device: self.0.data.device(),
+                            },
+                        )
+                        .await?;
+                    generation = applied.generation;
+                    self.emit_restored(&scope, &applied);
+                }
+                if same_documents(
+                    upload_docs.documents(),
+                    if self.0.config.mobile_product_whitelist {
+                        remote_full.documents()
+                    } else {
+                        remote.documents()
+                    },
+                ) {
                     let baseline = Baseline {
                         revision: remote.observed_revision(),
                         vault_id: UuidV4::parse(&scope.vault_id).map_err(protocol_error)?,
@@ -2061,7 +2116,7 @@ impl EncryptedSyncService {
                         .baseline(scope, remote.documents().clone(), baseline.revision)
                         .await?;
                     runtime.baseline = Some(baseline);
-                    runtime.settings.last_generation = Some(local_generation.as_str().into());
+                    runtime.settings.last_generation = Some(generation.as_str().into());
                     runtime.settings.last_success = Some(chrono::Utc::now().to_rfc3339());
                     self.save_settings(&runtime).await?;
                     return Ok(());
@@ -2085,7 +2140,7 @@ impl EncryptedSyncService {
                 .map_err(|_| error("crypto_worker_failed"))??;
                 let captured_upload = ExportedDocuments {
                     documents: upload_docs,
-                    generation: local_generation,
+                    generation,
                     materialized_preferences: false,
                 };
                 return self
@@ -2115,17 +2170,15 @@ impl EncryptedSyncService {
                             },
                         })
                         .collect();
-                    documents::diff_sync_documents(
-                        preview.baseline.as_ref(),
-                        &local_sync,
-                        &remote,
-                    )
-                    .map_err(document_error)?
-                    .resolve(&choices)
-                    .map_err(document_error)?
+                    self.diff_documents(preview.baseline.as_ref(), &local_sync, &remote)
+                        .map_err(document_error)?
+                        .resolve(&choices)
+                        .map_err(document_error)?
                 }
                 RestoreMode::KeepLocal => unreachable!("handled above"),
             };
+            let desired_sync =
+                self.reconcile_upload_style_references(&desired_sync, &remote_full)?;
             let desired = self.prepare_local_restore(
                 &desired_sync,
                 &local_raw_docs,
@@ -2272,13 +2325,15 @@ impl EncryptedSyncService {
             captured.documents.observed_revision(),
         )?;
         self.check_cancelled()?;
-        let merge = documents::diff_sync_documents(baseline.as_ref(), &captured_sync, &remote)
+        let merge = self
+            .diff_documents(baseline.as_ref(), &captured_sync, &remote)
             .map_err(document_error)?;
         if !merge.conflicts().is_empty() {
             self.make_preview(runtime, remote_full).await?;
             return Err(error("conflict"));
         }
         let desired_sync = merge.resolve(&[]).map_err(document_error)?;
+        let desired_sync = self.reconcile_upload_style_references(&desired_sync, &remote_full)?;
         self.current_account(runtime).await?;
         if !same_documents(captured_sync.documents(), desired_sync.documents()) {
             let desired = self.prepare_local_restore(
@@ -2300,7 +2355,15 @@ impl EncryptedSyncService {
             )?;
             self.emit_restored(&scope, &captured);
         }
-        if same_documents(captured_sync.documents(), remote.documents()) {
+        let upload_docs = self.prepare_upload(&captured_sync, remote_full.documents())?;
+        if same_documents(
+            upload_docs.documents(),
+            if self.0.config.mobile_product_whitelist {
+                remote_full.documents()
+            } else {
+                remote.documents()
+            },
+        ) {
             let baseline = Baseline {
                 revision: remote.observed_revision(),
                 vault_id: snapshot.vault_id.clone(),
@@ -2322,7 +2385,6 @@ impl EncryptedSyncService {
             return Ok(());
         }
         self.current_account(runtime).await?;
-        let upload_docs = self.prepare_upload(&captured_sync, remote_full.documents())?;
         let documents = upload_docs.documents().clone();
         captured.documents = upload_docs;
         let context = EncryptContext {
@@ -3023,6 +3085,19 @@ impl EncryptedSyncService {
         }
     }
 
+    fn diff_documents(
+        &self,
+        baseline: Option<&ValidatedSyncDocuments>,
+        local: &ValidatedSyncDocuments,
+        remote: &ValidatedSyncDocuments,
+    ) -> documents::DocumentResult<documents::MergePreview> {
+        if self.0.config.mobile_product_whitelist {
+            documents::mobile_whitelist::diff_mobile_documents(baseline, local, remote)
+        } else {
+            documents::diff_sync_documents(baseline, local, remote)
+        }
+    }
+
     fn baseline_for_remote(
         &self,
         runtime: &Runtime,
@@ -3052,6 +3127,18 @@ impl EncryptedSyncService {
         } else {
             attach_local_history(desired_sync.documents().clone(), local_raw, revision)
         }
+    }
+
+    fn reconcile_upload_style_references(
+        &self,
+        scoped: &ValidatedSyncDocuments,
+        remote_full: &ValidatedSyncDocuments,
+    ) -> SyncResult<ValidatedSyncDocuments> {
+        if !self.0.config.mobile_product_whitelist {
+            return Ok(scoped.clone());
+        }
+        let upload = self.prepare_upload(scoped, remote_full.documents())?;
+        self.sync_documents_at(upload.documents().clone(), upload.observed_revision())
     }
 
     fn prepare_upload(

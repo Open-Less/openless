@@ -705,7 +705,6 @@ private struct SyncPasswordSheet: View {
     .sheetContentEntrance()
     .presentationDetents([.medium, .large])
     .liquidGlassSheetPresentation()
-    .sheetContentEntrance()
   }
 
   private func submit() async {

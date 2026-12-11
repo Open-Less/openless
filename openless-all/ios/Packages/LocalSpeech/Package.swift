@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
   name: "LocalSpeech",
-  platforms: [.iOS(.v16)],
+  platforms: [.iOS(.v16), .macOS(.v14)],
   products: [
     .library(name: "LocalSpeech", targets: ["LocalSpeech"]),
   ],
@@ -12,8 +12,12 @@ let package = Package(
     .binaryTarget(name: "OnnxruntimeIOS", path: "Frameworks/onnxruntime.xcframework"),
     .target(
       name: "LocalSpeech",
-      dependencies: ["SherpaOnnxIOS", "OnnxruntimeIOS"],
+      dependencies: [
+        .target(name: "SherpaOnnxIOS", condition: .when(platforms: [.iOS])),
+        .target(name: "OnnxruntimeIOS", condition: .when(platforms: [.iOS])),
+      ],
       linkerSettings: [.linkedLibrary("c++")]
     ),
+    .testTarget(name: "LocalSpeechTests", dependencies: ["LocalSpeech"]),
   ]
 )

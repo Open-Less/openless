@@ -4,11 +4,9 @@ import UIKit
 
 @MainActor
 protocol DictusLongPressOverlayDelegate: AnyObject {
-  func longpress(didCreateOverlayContentView contentView: UIView)
+  func longpress(didCreateOverlayContentView contentView: UIView, size: CGSize)
   func longpressDidCancel()
   func longpress(didSelectKey key: KeyDefinition)
-  func longpressFrameOfReference() -> CGRect
-  func longpressKeySize() -> CGSize
 }
 
 @MainActor
@@ -200,25 +198,27 @@ final class DictusLongPressOverlayController: NSObject,
   UICollectionViewDataSource,
   UICollectionViewDelegateFlowLayout
 {
-  private let key: KeyDefinition
   private let theme: DictusTheme
-  let longpressValues: [KeyDefinition]
+  private let longpressValues: [KeyDefinition]
+  private let columnCount: Int
+  private let rowCount: Int
+  private let cellSize: CGSize
+  private let contentSize: CGSize
+  private let sourceKeyFrame: CGRect
+  private weak var touchView: UIView?
 
-  private var baselinePoint: CGPoint?
   private var collectionView: UICollectionView?
   private let reuseIdentifier = "longpressCell"
 
-  private var selectedKey: KeyDefinition? {
+  private var selectedIndexPath: IndexPath? {
     didSet {
-      guard selectedKey?.type != oldValue?.type, let cv = collectionView else { return }
+      guard selectedIndexPath != oldValue, let cv = collectionView else { return }
       // Update only visible variant cells in place instead of full collection reload on every drag frame.
       for cell in cv.visibleCells {
         guard let keyCell = cell as? LongpressKeyCell,
               let indexPath = cv.indexPath(for: cell)
         else { continue }
-        let idx = indexPath.section * theme.popupLongpressKeysPerRow + indexPath.row
-        let cellKey = longpressValues[min(idx, longpressValues.count - 1)]
-        if cellKey.type == selectedKey?.type {
+        if indexPath == selectedIndexPath {
           keyCell.select(theme: theme)
         } else {
           keyCell.deselect(theme: theme)
@@ -230,10 +230,29 @@ final class DictusLongPressOverlayController: NSObject,
   weak var delegate: DictusLongPressOverlayDelegate?
   private let labelFont: UIFont
 
-  init(key: KeyDefinition, page: KeyboardPage, theme: DictusTheme, longpressValues: [KeyDefinition]) {
-    self.key = key
+  init(
+    page: KeyboardPage,
+    theme: DictusTheme,
+    longpressValues: [KeyDefinition],
+    touchView: UIView,
+    preferredCellSize: CGSize,
+    sourceKeyFrame: CGRect,
+    maxWidth: CGFloat
+  ) {
     self.theme = theme
     self.longpressValues = longpressValues
+    self.touchView = touchView
+    self.sourceKeyFrame = sourceKeyFrame
+    let rowCount = longpressValues.count > theme.popupLongpressKeysPerRow ? 2 : 1
+    let columnCount = (longpressValues.count + rowCount - 1) / rowCount
+    self.rowCount = rowCount
+    self.columnCount = columnCount
+    let cellWidth = floor(min(preferredCellSize.width, maxWidth / CGFloat(columnCount)))
+    cellSize = CGSize(width: cellWidth, height: preferredCellSize.height)
+    contentSize = CGSize(
+      width: min(maxWidth, max(sourceKeyFrame.width, cellWidth * CGFloat(columnCount) + theme.keyHorizontalMargin)),
+      height: preferredCellSize.height * CGFloat(rowCount)
+    )
     switch page {
     case .normal: labelFont = theme.popupLongpressLowerKeyFont
     default: labelFont = theme.popupLongpressCapitalKeyFont
@@ -248,6 +267,8 @@ final class DictusLongPressOverlayController: NSObject,
     cv.dataSource = self
     cv.backgroundColor = .clear
     cv.isUserInteractionEnabled = false
+    cv.isScrollEnabled = false
+    cv.contentInsetAdjustmentBehavior = .never
     if #available(iOS 26.0, *) {
       cv.topEdgeEffect.isHidden = true
       cv.bottomEdgeEffect.isHidden = true
@@ -255,95 +276,75 @@ final class DictusLongPressOverlayController: NSObject,
       cv.rightEdgeEffect.isHidden = true
     }
     collectionView = cv
-    delegate?.longpress(didCreateOverlayContentView: cv)
+    delegate?.longpress(didCreateOverlayContentView: cv, size: contentSize)
   }
 
   func touchesBegan(_ point: CGPoint) {
-    if baselinePoint == nil {
-      baselinePoint = point
-      setup()
-    }
+    if collectionView == nil { setup() }
     pointUpdated(point)
   }
 
   func touchesMoved(_ point: CGPoint) {
-    if baselinePoint == nil {
-      baselinePoint = point
-      setup()
-    }
     pointUpdated(point)
   }
 
   func touchesEnded(_ point: CGPoint) {
     pointUpdated(point)
-    if let selectedKey {
-      delegate?.longpress(didSelectKey: selectedKey)
+    if let selectedIndexPath {
+      delegate?.longpress(didSelectKey: longpressValues[variantIndex(at: selectedIndexPath)])
     } else {
       delegate?.longpressDidCancel()
     }
   }
 
-  private func longPressTouchPoint(
-    at point: CGPoint,
-    cellSize: CGSize,
-    view collectionView: UICollectionView,
-    parentView: UIView
-  ) -> CGPoint {
-    func clamped(_ pt: CGPoint) -> CGPoint {
-      let b = collectionView.bounds
-      let hw = cellSize.width / 2.0
-      let hh = cellSize.height / 2.0
-      let yOffset: CGFloat = collectionView.shouldUseiPadLayout ? 0 : -hh
-      var x = pt.x
-      if x <= b.minX { x = b.minX + hw } else if x >= b.maxX { x = b.maxX - hw }
-      var y = pt.y + yOffset
-      if y <= b.minY { y = b.minY + hh } else if y >= b.maxY { y = b.maxY - hh }
-      return CGPoint(x: x, y: y)
-    }
-    let selectionBox = collectionView.frame.insetBy(dx: -cellSize.width, dy: -cellSize.height)
-    let converted = parentView.convert(point, to: collectionView)
-    return selectionBox.contains(converted) ? clamped(converted) : point
-  }
-
   private func pointUpdated(_ point: CGPoint) {
-    guard let delegate, let collectionView else { return }
-    let cellSize = delegate.longpressKeySize()
-    let bigFrame = delegate.longpressFrameOfReference()
-    var superView: UIView? = collectionView
-    repeat { superView = superView?.superview } while superView?.bounds != bigFrame && superView != nil
-    guard let wholeView = superView else { return }
-    let mapped = longPressTouchPoint(at: point, cellSize: cellSize, view: collectionView, parentView: wholeView)
-    if let indexPath = collectionView.indexPathForItem(at: mapped) {
-      let idx = indexPath.row + Int(ceil(Double(longpressValues.count) / 2.0)) * indexPath.section
-      selectedKey = longpressValues.indices.contains(idx) ? longpressValues[idx] : nil
-    } else {
-      selectedKey = nil
+    guard let touchView, let collectionView, collectionView.superview != nil else {
+      selectedIndexPath = nil
+      return
     }
+    let bounds = collectionView.bounds
+    let converted = touchView.convert(point, to: collectionView)
+    let nearPopup = bounds.insetBy(dx: -cellSize.width, dy: -cellSize.height)
+    let keyBottom = touchView.convert(sourceKeyFrame, to: collectionView).maxY
+    let selectionBox = CGRect(
+      x: nearPopup.minX, y: nearPopup.minY, width: nearPopup.width,
+      height: max(nearPopup.maxY, keyBottom) - nearPopup.minY
+    )
+    guard selectionBox.contains(converted) else {
+      selectedIndexPath = nil
+      return
+    }
+    let halfHeight = cellSize.height / 2
+    let y = converted.y - (collectionView.shouldUseiPadLayout ? 0 : halfHeight)
+    let rowWidth = CGFloat(columnCount) * cellSize.width
+    let left = bounds.midX - rowWidth / 2
+    let right = left + rowWidth
+    let mapped = CGPoint(
+      x: min(max(converted.x, left + 0.5), right - 0.5),
+      y: min(max(y, bounds.minY + 0.5), bounds.maxY - 0.5)
+    )
+    selectedIndexPath = collectionView.indexPathForItem(at: mapped)
   }
 
-  func numberOfSections(in _: UICollectionView) -> Int {
-    longpressValues.count > theme.popupLongpressKeysPerRow ? 2 : 1
+  private func variantIndex(at indexPath: IndexPath) -> Int {
+    indexPath.section * columnCount + indexPath.item
   }
+
+  func numberOfSections(in _: UICollectionView) -> Int { rowCount }
 
   func collectionView(_: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-    if longpressValues.count > theme.popupLongpressKeysPerRow {
-      return section == 0
-        ? Int(ceil(Double(longpressValues.count) / 2.0))
-        : Int(floor(Double(longpressValues.count) / 2.0))
-    }
-    return longpressValues.count
+    min(columnCount, longpressValues.count - section * columnCount)
   }
 
   func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
     let cell = collectionView.dequeueReusableCell(withReuseIdentifier: reuseIdentifier, for: indexPath) as! LongpressKeyCell
     cell.configure(theme: theme)
-    let idx = indexPath.row + Int(ceil(Double(longpressValues.count) / 2.0)) * indexPath.section
-    let key = longpressValues[min(idx, longpressValues.count - 1)]
+    let key = longpressValues[variantIndex(at: indexPath)]
     cell.label.font = labelFont.withSize(labelFont.pointSize * 0.8)
     if case let .input(string, _) = key.type {
       cell.label.text = string
     }
-    if key.type == selectedKey?.type {
+    if indexPath == selectedIndexPath {
       cell.select(theme: theme)
     } else {
       cell.deselect(theme: theme)
@@ -352,7 +353,7 @@ final class DictusLongPressOverlayController: NSObject,
   }
 
   func collectionView(_: UICollectionView, layout _: UICollectionViewLayout, sizeForItemAt _: IndexPath) -> CGSize {
-    delegate?.longpressKeySize() ?? CGSize(width: 24, height: 32)
+    cellSize
   }
 
   func collectionView(_: UICollectionView, layout _: UICollectionViewLayout, minimumInteritemSpacingForSectionAt _: Int) -> CGFloat { 0 }
@@ -363,11 +364,9 @@ final class DictusLongPressOverlayController: NSObject,
     layout _: UICollectionViewLayout,
     insetForSectionAt _: Int
   ) -> UIEdgeInsets {
-    let cellWidth = (delegate?.longpressKeySize() ?? CGSize(width: 24, height: 32)).width
-    let count = CGFloat(longpressValues.count)
-    guard count <= 1 else { return .zero }
-    let edgeInsets = max(0, (collectionView.frame.size.width - (count * cellWidth)) / (count + 1))
-    return UIEdgeInsets(top: 0, left: edgeInsets, bottom: 0, right: edgeInsets)
+    let rowWidth = CGFloat(columnCount) * cellSize.width
+    let edgeInsets = max(0, (collectionView.bounds.width - rowWidth) / 2)
+    return UIEdgeInsets(top: 0, left: edgeInsets, bottom: 0, right: 0)
   }
 
   final class LongpressKeyCell: UICollectionViewCell {

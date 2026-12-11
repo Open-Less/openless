@@ -41,12 +41,14 @@ final class KeyboardViewController: UIInputViewController {
   private var clipboardHost: UIHostingController<KeyboardClipboardPanel>?
   private var clipboardHostLanguage: AppLanguage?
   private var clipboardRefreshTask: Task<Void, Never>?
+  private let clipboardQueue = DispatchQueue(label: "app.openless.ios.keyboard-clipboard", qos: .userInitiated)
 
   private var heightConstraint: NSLayoutConstraint?
 
   private var cancellables: Set<AnyCancellable> = []
   private nonisolated(unsafe) var lifecycleTokens: [NSObjectProtocol] = []
   private var vocabularyToken: DarwinNotificationToken?
+  private var vocabularyRefreshTask: Task<Void, Never>?
   private var currentTheme: DictusTheme = DictusTheme.current(for: UIScreen.main.traitCollection)
   private var interfacePreferences = InterfacePreferences()
   private var isCandidateDrawerVisible = false
@@ -79,7 +81,6 @@ final class KeyboardViewController: UIInputViewController {
     voiceCoordinator.preloadSharedStateSynchronously()
     loadInterfaceAndSharedPreferences()
     setupViewHierarchy()
-    urlBridge.install(in: self)
     wireInputEngine()
     wireChromeCallbacks()
     wireClipboardCallbacks()
@@ -109,6 +110,8 @@ final class KeyboardViewController: UIInputViewController {
     for name in names {
       let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
+          self?.suspendClipboardRefresh()
+          self?.stopObservingVocabularyUpdates()
           self?.voiceCoordinator?.prepareForExtensionSuspension()
           SharedContainer.closeSharedMailbox(checkpoint: false)
         }
@@ -132,12 +135,6 @@ final class KeyboardViewController: UIInputViewController {
     KeyboardClickSounds.prepareForInteraction(hapticStrength: voiceCoordinator.preferences.hapticStrength)
     publishKeyboardHeartbeatIfAllowed()
     startObservingVocabularyUpdates()
-
-    // Defer Rime personal vocabulary hot-deploy past the first frame so keys appear immediately.
-    Task { @MainActor [weak self] in
-      await Task.yield()
-      self?.syncVocabularySnapshotFromSharedContainer()
-    }
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -154,16 +151,17 @@ final class KeyboardViewController: UIInputViewController {
     chromeModel.isToolbarVoiceCancelArmed = false
     chromeModel.isSpaceOverlayActive = false
     holdVoiceViaSpacebar = false
-    clipboardRefreshTask?.cancel()
-    clipboardRefreshTask = nil
+    suspendClipboardRefresh()
     spaceVoiceOverlay.dismiss(animated: false)
     hideTranslationArc()
-    if isClipboardVisible { closeClipboardPanel() }
+    closeClipboardPanel(animated: false)
+    unmountClipboardHost()
     inputEngine.clearComposition()
+    setCandidateDrawerVisible(false, animated: false)
+    unmountCandidateDrawerHost()
     webViewCapture.teardown()
     voiceCoordinator.deactivate()
-    vocabularyToken?.cancel()
-    vocabularyToken = nil
+    stopObservingVocabularyUpdates()
     cachedHostBundleID = nil
     hasResolvedHostBundleID = false
   }
@@ -205,6 +203,7 @@ final class KeyboardViewController: UIInputViewController {
     super.traitCollectionDidChange(previousTraitCollection)
     if traitCollection.userInterfaceStyle != previousTraitCollection?.userInterfaceStyle
       || traitCollection.horizontalSizeClass != previousTraitCollection?.horizontalSizeClass
+      || traitCollection.verticalSizeClass != previousTraitCollection?.verticalSizeClass
     {
       refreshThemeAndLayout()
       updateKeyboardHeight()
@@ -221,6 +220,7 @@ final class KeyboardViewController: UIInputViewController {
       self.refreshThemeAndLayout()
       self.view.layoutIfNeeded()
     }, completion: { [weak self] _ in
+      self?.refreshThemeAndLayout()
       self?.updateKeyboardHeight()
     })
   }
@@ -266,7 +266,7 @@ final class KeyboardViewController: UIInputViewController {
     topBarContainer.backgroundColor = .clear
     view.addSubview(topBarContainer)
 
-    toolbarHost = UIHostingController(rootView: DictusToolbarView(model: chromeModel))
+    toolbarHost = UIHostingController(rootView: DictusToolbarView(model: chromeModel, urlBridge: urlBridge))
     toolbarHost.view.translatesAutoresizingMaskIntoConstraints = false
     toolbarHost.view.backgroundColor = .clear
     addChild(toolbarHost)
@@ -723,7 +723,7 @@ final class KeyboardViewController: UIInputViewController {
     )
   }
 
-  private func setCandidateDrawerVisible(_ visible: Bool) {
+  private func setCandidateDrawerVisible(_ visible: Bool, animated: Bool = true) {
     // Store explicit local state BEFORE animating: Combine `@Published` fires in `willSet`
     // before `inputEngine.isCandidateDrawerExpanded` updates.
     isCandidateDrawerVisible = visible
@@ -775,7 +775,8 @@ final class KeyboardViewController: UIInputViewController {
       animator.startAnimation()
     } else {
       candidateDrawerContainer.isUserInteractionEnabled = false
-      guard !candidateDrawerContainer.isHidden else {
+      guard animated, !candidateDrawerContainer.isHidden else {
+        candidateDrawerContainer.isHidden = true
         candidateDrawerContainer.alpha = 0
         candidateDrawerContainer.transform = .identity
         updateUnderlyingLayerVisibility()
@@ -886,7 +887,7 @@ final class KeyboardViewController: UIInputViewController {
     refreshClipboardAsync(reportEmpty: false)
   }
 
-  private func closeClipboardPanel() {
+  private func closeClipboardPanel(animated: Bool = true) {
     isClipboardVisible = false
     clipboardGeneration &+= 1
     let generation = clipboardGeneration
@@ -896,9 +897,12 @@ final class KeyboardViewController: UIInputViewController {
     clipboardAnimator = nil
     clipboardContainer.isUserInteractionEnabled = false
     clipboardModel.reset()
+    clipboardModel.currentSystemText = nil
+    clipboardModel.history = KeyboardClipboardHistory()
 
     let reduceMotion = UIAccessibility.isReduceMotionEnabled
-    guard !clipboardContainer.isHidden else {
+    guard animated, !clipboardContainer.isHidden else {
+      clipboardContainer.isHidden = true
       clipboardContainer.alpha = 0
       clipboardContainer.transform = .identity
       updateUnderlyingLayerVisibility()
@@ -1149,17 +1153,38 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func startObservingVocabularyUpdates() {
-    vocabularyToken?.cancel()
+    stopObservingVocabularyUpdates()
     guard hasFullAccess, SharedContainer.location != nil else { return }
     vocabularyToken = SharedContainer.observe(.vocabularyChanged) { [weak self] in
-      self?.syncVocabularySnapshotFromSharedContainer()
+      self?.scheduleVocabularyRefresh()
     }
+    scheduleVocabularyRefresh()
   }
 
-  private func syncVocabularySnapshotFromSharedContainer() {
-    guard hasFullAccess, let mailbox = try? SharedContainer.sharedMailbox() else { return }
-    let snapshot = try? mailbox.vocabularySnapshot()
-    inputEngine.applyVocabularySnapshot(snapshot)
+  private func stopObservingVocabularyUpdates() {
+    vocabularyToken?.cancel()
+    vocabularyToken = nil
+    vocabularyRefreshTask?.cancel()
+    vocabularyRefreshTask = nil
+  }
+
+  private func scheduleVocabularyRefresh() {
+    guard vocabularyToken != nil else { return }
+    vocabularyRefreshTask?.cancel()
+    // OLRimeSession is main-thread confined. Coalesce notifications and avoid
+    // deploying during keyboard presentation or a burst of keystrokes.
+    vocabularyRefreshTask = Task { @MainActor [weak self] in
+      do {
+        try await Task.sleep(for: .milliseconds(300))
+        guard let self, self.hasFullAccess else { return }
+        self.vocabularyRefreshTask = nil
+        let snapshot = try SharedContainer.sharedMailbox().vocabularySnapshot()
+        self.inputEngine.applyVocabularySnapshot(snapshot)
+      } catch {
+        // A transient read failure is not a vocabulary revocation.
+        return
+      }
+    }
   }
 
   private func readSystemPasteboardItems() -> [String] {
@@ -1195,23 +1220,11 @@ final class KeyboardViewController: UIInputViewController {
       let extracted = self.readSystemPasteboardItems()
       guard !Task.isCancelled, self.isClipboardVisible else { return }
 
-      // Single batched SQLite open/merge/read off the main thread instead of two main-thread opens.
-      let history = await Task.detached(priority: .userInitiated) { () -> KeyboardClipboardHistory in
-        guard let mailbox = try? SharedContainer.openKeyboardClipboard() else {
-          return KeyboardClipboardHistory()
+      let history = await withCheckedContinuation { continuation in
+        self.clipboardQueue.async {
+          continuation.resume(returning: Self.loadClipboardHistory(importing: extracted))
         }
-        defer { mailbox.close(checkpoint: false) }
-        if !extracted.isEmpty,
-           let updated = try? mailbox.updateClipboardHistory({ hist in
-             for text in extracted.reversed() {
-               _ = hist.save(text)
-             }
-           })
-        {
-          return updated
-        }
-        return (try? mailbox.clipboardHistory()) ?? KeyboardClipboardHistory()
-      }.value
+      }
 
       guard !Task.isCancelled, self.isClipboardVisible else { return }
       self.clipboardModel.currentSystemText = extracted.first
@@ -1222,6 +1235,25 @@ final class KeyboardViewController: UIInputViewController {
         self.clipboardModel.feedback = nil
       }
     }
+  }
+
+  private nonisolated static func loadClipboardHistory(importing texts: [String]) -> KeyboardClipboardHistory {
+    guard let mailbox = try? SharedContainer.openKeyboardClipboard() else { return KeyboardClipboardHistory() }
+    defer { mailbox.close(checkpoint: false) }
+    if !texts.isEmpty, let updated = try? mailbox.updateClipboardHistory({ history in
+      for text in texts.reversed() { _ = history.save(text) }
+    }) {
+      return updated
+    }
+    return (try? mailbox.clipboardHistory()) ?? KeyboardClipboardHistory()
+  }
+
+  private func suspendClipboardRefresh() {
+    clipboardRefreshTask?.cancel()
+    clipboardRefreshTask = nil
+    // All refreshes are submitted from the main actor. Drain any work already
+    // submitted so its dedicated WAL handle is closed before suspension.
+    clipboardQueue.sync {}
   }
 
   private func syncSystemPasteboardIntoHistory(reportEmpty: Bool) {
@@ -1292,6 +1324,7 @@ extension KeyboardViewController: GiellaKeyboardViewDelegate {
   }
 
   func didTriggerKeyFeedback(for key: KeyDefinition) {
+    if vocabularyRefreshTask != nil { scheduleVocabularyRefresh() }
     let prefs = voiceCoordinator.preferences
     KeyboardClickSounds.playKeyFeedback(
       clickEnabled: prefs.keyClickSound,

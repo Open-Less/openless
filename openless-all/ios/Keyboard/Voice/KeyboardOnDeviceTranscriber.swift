@@ -59,7 +59,10 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
   }
 
   private static func hasMemoryHeadroom(available: UInt64, atLeast requiredBytes: UInt64) -> Bool {
-    available == 0 || available >= requiredBytes
+    #if targetEnvironment(simulator)
+    if available == 0 { return true }
+    #endif
+    return available >= requiredBytes
   }
 
   // MARK: - Locale & Streaming Temporary WAV Helpers
@@ -113,9 +116,12 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
       throw StagedAudioError.exceedsMaxSize
     }
 
+    // Budget for the original Int16 data, overlapping Float working buffers and
+    // output, leaving enough memory for recognition. Otherwise stream the PCM.
+    let enhancementBudget = Self.legacySpeechMinAvailableBytes + UInt64(pcmByteCount) * 8
     let shouldEnhance = noiseReductionEnabled
       && pcmByteCount <= 4 * 1024 * 1024
-      && Self.hasMemoryHeadroom(available: Self.availableMemoryBytes(), atLeast: 16 * 1024 * 1024)
+      && Self.hasMemoryHeadroom(available: Self.availableMemoryBytes(), atLeast: enhancementBudget)
     let enhancedPCM: Data? = shouldEnhance
       ? (try? autoreleasepool {
         let raw = try Data(contentsOf: pcmURL)
@@ -342,13 +348,17 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
     ) else {
       return nil
     }
-    let cacheKey = "\(rawIdentifier.lowercased())|\(scriptPreference.rawValue)"
+    let cacheKey = "\(primary.identifier)|\(rawIdentifier.lowercased())|\(scriptPreference.rawValue)"
     if let cached = Self.modernLocaleCache.lookup(key: cacheKey) {
       switch cached {
       case .speechTranscriber(let localeID):
-        return SpeechTranscriber(locale: Locale(identifier: localeID), preset: .transcription)
+        if SpeechTranscriber.isAvailable {
+          let module = SpeechTranscriber(locale: Locale(identifier: localeID), preset: .transcription)
+          if await AssetInventory.status(forModules: [module]) == .installed { return module }
+        }
       case .dictationTranscriber(let localeID):
-        return DictationTranscriber(locale: Locale(identifier: localeID), preset: .shortDictation)
+        let module = DictationTranscriber(locale: Locale(identifier: localeID), preset: .shortDictation)
+        if await AssetInventory.status(forModules: [module]) == .installed { return module }
       case .unavailable:
         return nil
       }

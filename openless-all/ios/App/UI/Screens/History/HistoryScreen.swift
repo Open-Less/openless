@@ -14,6 +14,7 @@ struct HistoryScreen: View {
   @State private var searchQuery = ""
   @State private var selectionMode = false
   @State private var showSelectionRings = false
+  @State private var selectionTransitionTask: Task<Void, Never>?
   @State private var selectedIDs: Set<String> = []
   @State private var departingIDs: Set<String> = []
   @State private var dateFilterSheetPresented = false
@@ -139,6 +140,13 @@ struct HistoryScreen: View {
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
+    .onDisappear {
+      selectionTransitionTask?.cancel()
+      selectionTransitionTask = nil
+      showSelectionRings = false
+      selectionMode = false
+      selectedIDs.removeAll()
+    }
     .opaqueRouteSurface()
     .navigationTitle("历史")
     .navigationBarTitleDisplayMode(.large)
@@ -206,6 +214,10 @@ struct HistoryScreen: View {
   private func historyCardRow(_ entry: CoreHistoryEntry) -> some View {
     let selected = selectedIDs.contains(entry.id)
     let departing = departingIDs.contains(entry.id)
+    let activate: () -> Void = {
+      AppHaptics.selection()
+      if selectionMode { toggleSelection(entry.id) } else { router.push(.historyDetail(entry)) }
+    }
 
     return HStack(spacing: showSelectionRings ? 12 : 0) {
       if showSelectionRings {
@@ -224,6 +236,7 @@ struct HistoryScreen: View {
           }
         }
         .buttonStyle(.plain)
+        .accessibilityHidden(true)
         .transition(.scale(scale: 0.7).combined(with: .opacity))
       }
 
@@ -263,14 +276,11 @@ struct HistoryScreen: View {
         .padding(14)
       }
       .zoomTransitionSource(id: "history-\(entry.id)", in: zoomNS)
-      .onTapGesture {
-        AppHaptics.selection()
-        if selectionMode {
-          toggleSelection(entry.id)
-        } else {
-          router.push(.historyDetail(entry))
-        }
-      }
+      .onTapGesture(perform: activate)
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(.isButton)
+      .accessibilityAddTraits(selectionMode && selected ? .isSelected : [])
+      .accessibilityAction { activate() }
       .contextMenu {
         Button {
           UIPasteboard.general.string = entry.displayText
@@ -334,12 +344,15 @@ struct HistoryScreen: View {
   // MARK: - Dual-Stage Selection & Peel-Up Deletion Orchestration
 
   private func enterSelectionMode() {
+    selectionTransitionTask?.cancel()
     selectedIDs.removeAll()
     withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
       selectionMode = true
     }
-    Task { @MainActor in
+    selectionTransitionTask = Task { @MainActor in
       try? await Task.sleep(for: .milliseconds(120))
+      guard !Task.isCancelled else { return }
+      selectionTransitionTask = nil
       withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
         showSelectionRings = true
       }
@@ -347,11 +360,14 @@ struct HistoryScreen: View {
   }
 
   private func exitSelectionMode() {
+    selectionTransitionTask?.cancel()
     withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
       showSelectionRings = false
     }
-    Task { @MainActor in
+    selectionTransitionTask = Task { @MainActor in
       try? await Task.sleep(for: .milliseconds(90))
+      guard !Task.isCancelled else { return }
+      selectionTransitionTask = nil
       withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
         selectionMode = false
         selectedIDs.removeAll()
@@ -372,35 +388,37 @@ struct HistoryScreen: View {
     AppHaptics.impact(.medium)
     // Register deferred deletion immediately so backgrounding during the 180ms peel
     // animation still flushes the deletion safely instead of silently dropping it.
-    let pendingID = content.scheduleDeleteHistory(ids: ids, hideImmediately: false)
-    withAnimation(.easeOut(duration: AppDesign.Motion.peelDuration)) {
+    let pendingID = content.scheduleDeleteHistory(ids: ids, delay: nil, hideImmediately: false)
+    dialogAPI.scheduleUndoableDeletion(
+      message: ids.count == 1 ? "已删除记录" : "已删除 \(ids.count) 条记录",
+      onUndo: {
+        withAnimation(AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.88), reduceMotion: reduceMotion)) {
+          departingIDs.subtract(ids)
+          content.undoPendingDeletion(id: pendingID)
+        }
+      },
+      onCommit: {
+        Task { await content.commitPendingDeletion(id: pendingID) }
+      }
+    )
+    withAnimation(AppDesign.Motion.resolve(.easeOut(duration: AppDesign.Motion.peelDuration), reduceMotion: reduceMotion)) {
       departingIDs.formUnion(ids)
     }
 
     Task { @MainActor in
-      // Wait for full 180ms peel fade-out so the card is at opacity 0 before sibling reflow begins.
       try? await Task.sleep(for: .milliseconds(185))
       withAnimation(AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.88), reduceMotion: reduceMotion)) {
         if exitSelection {
+          selectionTransitionTask?.cancel()
+          selectionTransitionTask = nil
           showSelectionRings = false
           selectionMode = false
           selectedIDs.removeAll()
         }
-        content.hideScheduledHistory(ids: ids)
-      }
-      try? await Task.sleep(for: .milliseconds(60))
-      dialogAPI.scheduleUndoableDeletion(
-        message: ids.count == 1 ? "已删除记录" : "已删除 \(ids.count) 条记录",
-        onUndo: {
-          withAnimation(AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.88), reduceMotion: reduceMotion)) {
-            departingIDs.subtract(ids)
-            content.undoPendingDeletion(id: pendingID)
-          }
-        },
-        onCommit: {
-          Task { await content.flushPendingDeletionsImmediately() }
+        if content.pendingDeletions.contains(where: { $0.id == pendingID }) {
+          content.hideScheduledHistory(ids: ids)
         }
-      )
+      }
       try? await Task.sleep(for: .milliseconds(300))
       var transaction = Transaction()
       transaction.disablesAnimations = true
@@ -786,8 +804,8 @@ struct HistoryDetailView: View {
             title: "删除这条记录及其录音？",
             confirmTitle: "删除记录"
           ) {
-            _ = content.scheduleDeleteHistory(ids: [entry.id], delay: 0.2)
-            Task { await content.flushPendingDeletionsImmediately() }
+            let pendingID = content.scheduleDeleteHistory(ids: [entry.id], delay: nil)
+            Task { await content.commitPendingDeletion(id: pendingID) }
             dismiss()
           }
         } label: {

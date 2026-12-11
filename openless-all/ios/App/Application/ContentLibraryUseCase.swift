@@ -33,7 +33,7 @@ final class ContentLibraryUseCase: ObservableObject {
   @Published private(set) var pendingDeletions: [PendingDeletion] = []
   @Published private(set) var deletionError: String?
 
-  var onLibraryCapabilitiesChanged: (@MainActor ([InstalledStyle], String?, [String], String?) -> Void)?
+  var onLibraryCapabilitiesChanged: (@MainActor ([InstalledStyle]?, String?, [String]?, String?) -> Void)?
   var onActiveStyleChanged: (@MainActor () async -> Void)?
 
   private let core: any CoreControlPort
@@ -49,13 +49,14 @@ final class ContentLibraryUseCase: ObservableObject {
   private var marketLastFetchedAt: Date?
   private var marketLastCacheKey: String?
   private let marketCacheTTL: TimeInterval = 180
-  private var vocabularySyncGeneration: UInt64 = 1
+  private var vocabularySyncGeneration: UInt64 = 0
   private var vocabularyGroupsRevision: UInt64 = 0
   private var lastHistoryQuery: String?
   private var lastHistoryFromDate: Date?
   private var lastHistoryToDate: Date?
 
   private var deferredTasks: [UUID: Task<Void, Never>] = [:]
+  private var deletionCommits: [UUID: Task<Void, Never>] = [:]
   @Published private var hiddenHistoryIDs: Set<String> = []
   @Published private var hiddenVocabularyIDs: Set<String> = []
 
@@ -422,12 +423,21 @@ final class ContentLibraryUseCase: ObservableObject {
   }
 
   func syncVocabularyToKeyboard() async throws {
-    vocabularySyncGeneration &+= 1
+    try Task.checkCancellation()
+    // Seed from the last published snapshot so generations survive app restarts.
+    let publishedGeneration = try mailbox.currentVocabularyGeneration()
+    vocabularySyncGeneration = max(vocabularySyncGeneration, publishedGeneration) &+ 1
     let generation = vocabularySyncGeneration
     if let data = try? await core.send(action: "exportKeyboardVocabularySnapshot", payload: [:]) {
+      try Task.checkCancellation()
       guard generation == vocabularySyncGeneration else { return }
       if let coreSnapshot = try? VocabularySnapshot.decode(data) {
-        try mailbox.publishVocabulary(coreSnapshot)
+        vocabularySyncGeneration = max(generation, coreSnapshot.generation)
+        try mailbox.publishVocabulary(VocabularySnapshot(
+          generation: vocabularySyncGeneration,
+          entries: coreSnapshot.entries,
+          scope: coreSnapshot.scope
+        ))
         return
       }
       struct CorePhrasesExport: Decodable { let phrases: [String] }
@@ -440,6 +450,7 @@ final class ContentLibraryUseCase: ObservableObject {
         return
       }
     }
+    try Task.checkCancellation()
     guard generation == vocabularySyncGeneration else { return }
     let snapshot = VocabularyBridge.makeSnapshot(
       from: visibleVocabulary,
@@ -487,7 +498,7 @@ final class ContentLibraryUseCase: ObservableObject {
   @discardableResult
   func scheduleDeleteHistory(
     ids: [String],
-    delay: TimeInterval = 4.2,
+    delay: TimeInterval? = 4.2,
     hideImmediately: Bool = true
   ) -> UUID {
     let unique = Array(Set(ids))
@@ -516,7 +527,7 @@ final class ContentLibraryUseCase: ObservableObject {
   @discardableResult
   func scheduleDeleteVocabulary(
     ids: [String],
-    delay: TimeInterval = 4.2,
+    delay: TimeInterval? = 4.2,
     hideImmediately: Bool = true
   ) -> UUID {
     let unique = Array(Set(ids))
@@ -556,36 +567,48 @@ final class ContentLibraryUseCase: ObservableObject {
   }
 
   func flushPendingDeletionsImmediately() async {
-    let items = pendingDeletions
-    pendingDeletions.removeAll()
-    for (_, task) in deferredTasks {
-      task.cancel()
+    let inFlight = Array(deletionCommits.keys)
+    for id in inFlight + pendingDeletions.map(\.id) {
+      guard !Task.isCancelled else { return }
+      await commitPendingDeletion(id: id)
     }
-    deferredTasks.removeAll()
+  }
 
-    for item in items {
-      await commitDeletion(item)
+  func commitPendingDeletion(id: UUID) async {
+    if let inFlight = deletionCommits[id] {
+      await inFlight.value
+      return
     }
+    guard let index = pendingDeletions.firstIndex(where: { $0.id == id }) else { return }
+    let item = pendingDeletions.remove(at: index)
+    deferredTasks.removeValue(forKey: id)?.cancel()
+    // Once the Undo window is closed, finish settling the mutation even if its caller
+    // gets cancelled while CoreHost is committing it.
+    let commit = Task {
+      await commitDeletion(item)
+      deletionCommits.removeValue(forKey: id)
+    }
+    deletionCommits[id] = commit
+    await commit.value
   }
 
   private func enqueueDeferredDeletion(
     kind: DeferredDeletionKind,
     label: String,
-    delay: TimeInterval
+    delay: TimeInterval?
   ) -> UUID {
     let id = UUID()
     let pending = PendingDeletion(id: id, kind: kind, label: label)
     pendingDeletions.append(pending)
     deletionError = nil
 
-    deferredTasks[id] = Task { @MainActor [weak self] in
-      let ns = UInt64(max(0.1, delay) * 1_000_000_000)
-      try? await Task.sleep(nanoseconds: ns)
-      guard !Task.isCancelled, let self else { return }
-      self.deferredTasks.removeValue(forKey: id)
-      guard let idx = self.pendingDeletions.firstIndex(where: { $0.id == id }) else { return }
-      let item = self.pendingDeletions.remove(at: idx)
-      await self.commitDeletion(item)
+    if let delay {
+      deferredTasks[id] = Task { @MainActor [weak self] in
+        let ns = UInt64(max(0.1, delay) * 1_000_000_000)
+        try? await Task.sleep(nanoseconds: ns)
+        guard !Task.isCancelled, let self else { return }
+        await self.commitPendingDeletion(id: id)
+      }
     }
     return id
   }
@@ -648,6 +671,7 @@ final class ContentLibraryUseCase: ObservableObject {
   }
 
   func setActiveStylePack(id: String, clearKeyboardOverride: Bool = true) async throws {
+    let previousOverride = clearKeyboardOverride ? try? mailbox.currentKeyboardSelectionOverride() : nil
     stylesTask?.cancel()
     installedStylesState.revision &+= 1
     installedStylesState.isLoading = false
@@ -658,8 +682,8 @@ final class ContentLibraryUseCase: ObservableObject {
     }
     do {
       let data = try await core.send(action: "setActiveStylePack", payload: ["id": id])
-      if clearKeyboardOverride {
-        try? mailbox.clearKeyboardSelectionOverride()
+      if let previousOverride {
+        try? mailbox.clearKeyboardSelectionOverride(matchingID: previousOverride.id)
       }
       if let canonical = try? Self.decodeStyleLibrary(from: data), !canonical.packs.isEmpty {
         installedStylesState.value = canonical
@@ -681,6 +705,7 @@ final class ContentLibraryUseCase: ObservableObject {
     enabled: Bool = true,
     activate: Bool = false
   ) async throws -> InstalledStyle? {
+    let previousOverride = activate ? try? mailbox.currentKeyboardSelectionOverride() : nil
     stylesTask?.cancel()
     installedStylesState.revision &+= 1
     installedStylesState.isLoading = false
@@ -696,8 +721,8 @@ final class ContentLibraryUseCase: ObservableObject {
       payload["id"] = id
     }
     let data = try await core.send(action: "saveStylePack", payload: payload)
-    if activate {
-      try? mailbox.clearKeyboardSelectionOverride()
+    if let previousOverride {
+      try? mailbox.clearKeyboardSelectionOverride(matchingID: previousOverride.id)
     }
     struct SaveResponse: Decodable { let stylePack: InstalledStyle? }
     let savedPack = (try? JSONDecoder().decode(SaveResponse.self, from: data))?.stylePack
@@ -731,6 +756,11 @@ final class ContentLibraryUseCase: ObservableObject {
   func commitDeleteStylePacks(ids: [String]) async throws {
     guard !ids.isEmpty else { return }
     _ = try await core.send(action: "deleteStylePacks", payload: ["ids": ids])
+    if let pending = try? mailbox.currentKeyboardSelectionOverride(),
+       let styleID = pending.stylePackID, ids.contains(styleID)
+    {
+      try? mailbox.clearKeyboardSelectionOverride(matchingID: pending.id)
+    }
     // Sync canonical server/core snapshot silently only if active pack or list drifted.
     if let data = try? await core.send(action: "listStylePacks", payload: [:]),
        let canonical = try? Self.decodeStyleLibrary(from: data)
@@ -948,6 +978,7 @@ final class ContentLibraryUseCase: ObservableObject {
   }
 
   func setTranslationDefault(language: String, clearKeyboardOverride: Bool = true) async throws {
+    let previousOverride = clearKeyboardOverride ? try? mailbox.currentKeyboardSelectionOverride() : nil
     translationTask?.cancel()
     translationState.revision &+= 1
     translationState.isLoading = false
@@ -961,8 +992,8 @@ final class ContentLibraryUseCase: ObservableObject {
     }
     do {
       let data = try await core.send(action: "setTranslationDefault", payload: ["language": language])
-      if clearKeyboardOverride {
-        try? mailbox.clearKeyboardSelectionOverride()
+      if let previousOverride {
+        try? mailbox.clearKeyboardSelectionOverride(matchingID: previousOverride.id)
       }
       if let canonical = try? Self.decodeTranslationConfig(from: data) {
         translationState.value = canonical
@@ -992,7 +1023,9 @@ final class ContentLibraryUseCase: ObservableObject {
     translationState.revision &+= 1
     translationState.isLoading = false
     let data = try await core.send(action: "deleteTranslationTarget", payload: ["language": language])
-    try? mailbox.clearKeyboardSelectionOverride()
+    if let pending = try? mailbox.currentKeyboardSelectionOverride(), pending.targetLanguage == language {
+      try? mailbox.clearKeyboardSelectionOverride(matchingID: pending.id)
+    }
     if let canonical = try? Self.decodeTranslationConfig(from: data) {
       translationState.value = canonical
     } else if let current = translationState.value {
@@ -1018,10 +1051,10 @@ final class ContentLibraryUseCase: ObservableObject {
   // MARK: - Helpers & Flexible Decoders
 
   private func notifyCapabilitiesProjection() {
-    let packs = installedStylesState.value?.packs ?? []
+    let packs = installedStylesState.value?.packs
     let activeID = installedStylesState.value?.activeStylePackId
-    let targets = translationState.value?.orderedTargets ?? []
-    let defaultLang = translationState.value?.targetLanguage ?? targets.first
+    let targets = translationState.value?.orderedTargets
+    let defaultLang = translationState.value?.targetLanguage ?? targets?.first
     onLibraryCapabilitiesChanged?(packs, activeID, targets, defaultLang)
   }
 

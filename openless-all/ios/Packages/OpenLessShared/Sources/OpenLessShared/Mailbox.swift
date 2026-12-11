@@ -78,6 +78,8 @@ public final class Mailbox: @unchecked Sendable {
   // MARK: - Typed Voice IPC & Shared State
 
   private static let commandQueueKey = "voice.command.queue.v1"
+  // Old binaries can keep reading and writing the FIFO and legacy mirror unchanged.
+  private static let coldLaunchCommandsKey = "voice.command.cold-launch.v1"
   private static let maxQueuedCommands = 8
 
   /// Appends a voice command into an atomic bounded FIFO queue (eliminating the legacy
@@ -86,13 +88,15 @@ public final class Mailbox: @unchecked Sendable {
   /// under `VoiceIPCCommand.mailboxKey` for backward compatibility.
   public func writeCommand(_ command: VoiceIPCCommand) throws {
     try transaction {
-      var queue = (try? value([VoiceIPCCommand].self, for: Self.commandQueueKey)) ?? []
-      queue.removeAll { $0.isExpired() }
+      let now = Date()
+      guard !command.isExpired(now: now) else { return }
+      var queue = try commandQueue()
+      queue.removeAll { $0.isExpired(now: now) }
 
       if command.action == .cancel {
-        // If `.startPiP` for the exact same session hasn't even been consumed yet,
-        // cancel it locally in O(1) without waking the host to start & immediately abort.
-        let hadUnconsumedStart = queue.contains {
+        let revoked = try removeColdLaunchCommand(forSessionID: command.sessionID, now: now)
+        // If `.startPiP` hasn't been consumed yet, cancel without asking the host to abort.
+        let hadUnconsumedStart = revoked?.action == .startPiP || queue.contains {
           $0.sessionID == command.sessionID && $0.action == .startPiP
         }
         queue.removeAll { $0.sessionID == command.sessionID }
@@ -109,62 +113,120 @@ public final class Mailbox: @unchecked Sendable {
       if queue.count > Self.maxQueuedCommands {
         queue = Array(queue.suffix(Self.maxQueuedCommands))
       }
-      if queue.isEmpty {
-        try remove(for: Self.commandQueueKey)
-        try remove(for: VoiceIPCCommand.mailboxKey)
-      } else {
-        try set(queue, for: Self.commandQueueKey)
-        if let latest = queue.last {
-          try set(latest, for: VoiceIPCCommand.mailboxKey)
-        }
-      }
+      try saveCommandQueue(queue)
     }
   }
 
-  public func latestCommand() throws -> VoiceIPCCommand? {
-    if let queue = try? value([VoiceIPCCommand].self, for: Self.commandQueueKey),
-       let last = queue.last(where: { !$0.isExpired() })
-    {
-      return last
+  /// Stores a single-use command for the cold-launch URL, outside the Darwin FIFO and legacy mirror.
+  public func reserveColdLaunchCommand(_ command: VoiceIPCCommand) throws {
+    try transaction {
+      let now = Date()
+      guard Self.isValidColdLaunchCommand(command, now: now) else { throw ContractError.invalidTransition }
+      var reservations = try coldLaunchCommands().filter {
+        !$0.isExpired(now: now) && $0.sessionID != command.sessionID
+      }
+      guard reservations.count < Self.maxQueuedCommands else { throw ContractError.tooLarge }
+      reservations.append(command)
+      try saveColdLaunchCommands(reservations)
     }
-    return try value(VoiceIPCCommand.self, for: VoiceIPCCommand.mailboxKey)
+  }
+
+  /// Atomically consumes the reservation for this URL session. Ordinary and legacy FIFO
+  /// rows never authorize a cold launch, since they remain eligible for notification delivery.
+  public func consumeColdLaunchCommand(sessionID: UUID) throws -> VoiceIPCCommand? {
+    try transaction {
+      try removeColdLaunchCommand(forSessionID: sessionID, now: Date())
+    }
+  }
+
+  private static func isValidColdLaunchCommand(_ command: VoiceIPCCommand, now: Date) -> Bool {
+    guard command.sessionID == command.intent.sessionID, !command.isExpired(now: now) else { return false }
+    switch command.action {
+    case .startPiP:
+      return true
+    case .processStagedAudio:
+      return command.stagedAudioFilename?.isEmpty == false
+    case .stopPiP, .cancel:
+      return false
+    }
+  }
+
+  private func coldLaunchCommands() throws -> [VoiceIPCCommand] {
+    try value([VoiceIPCCommand].self, for: Self.coldLaunchCommandsKey) ?? []
+  }
+
+  private func removeColdLaunchCommand(forSessionID sessionID: UUID, now: Date) throws -> VoiceIPCCommand? {
+    let stored = try coldLaunchCommands()
+    var reservations = stored.filter { Self.isValidColdLaunchCommand($0, now: now) }
+    let index = reservations.firstIndex { $0.sessionID == sessionID }
+    let command = index.map { reservations.remove(at: $0) }
+    if reservations.count != stored.count {
+      try saveColdLaunchCommands(reservations)
+    }
+    return command
+  }
+
+  private func saveColdLaunchCommands(_ reservations: [VoiceIPCCommand]) throws {
+    if reservations.isEmpty {
+      try remove(for: Self.coldLaunchCommandsKey)
+    } else {
+      try set(reservations, for: Self.coldLaunchCommandsKey)
+    }
+  }
+
+  private func commandQueue() throws -> [VoiceIPCCommand] {
+    if let queue = try value([VoiceIPCCommand].self, for: Self.commandQueueKey) {
+      return queue
+    }
+    guard let legacy = try value(VoiceIPCCommand.self, for: VoiceIPCCommand.mailboxKey) else { return [] }
+    return [legacy]
+  }
+
+  public func latestCommand() throws -> VoiceIPCCommand? {
+    let queue = try commandQueue()
+    let now = Date()
+    return queue.last { !$0.isExpired(now: now) }
   }
 
   /// Atomically reads and removes the oldest queued command matching `id` (or the oldest
   /// non-expired command if `id == nil`), guaranteeing strict FIFO delivery and at-most-once execution.
   public func consumeCommand(id: UUID? = nil) throws -> VoiceIPCCommand? {
     try transaction {
-      if var queue = try? value([VoiceIPCCommand].self, for: Self.commandQueueKey), !queue.isEmpty {
-        let index: Int?
-        if let id {
-          index = queue.firstIndex(where: { $0.id == id })
-        } else {
-          index = queue.indices.first
-        }
-        if let index {
-          let popped = queue.remove(at: index)
-          if queue.isEmpty {
-            try remove(for: Self.commandQueueKey)
-            try remove(for: VoiceIPCCommand.mailboxKey)
-          } else {
-            try set(queue, for: Self.commandQueueKey)
-            if let latest = queue.last {
-              try set(latest, for: VoiceIPCCommand.mailboxKey)
-            }
-          }
-          return popped
-        }
-        return nil
+      let stored = try commandQueue()
+      let now = Date()
+      var queue = stored.filter { !$0.isExpired(now: now) }
+      let index = queue.firstIndex { id == nil || $0.id == id }
+      let command = index.map { queue.remove(at: $0) }
+      if queue.count != stored.count {
+        try saveCommandQueue(queue)
       }
-      guard let command = try value(VoiceIPCCommand.self, for: VoiceIPCCommand.mailboxKey) else { return nil }
-      if let id, command.id != id { return nil }
-      try remove(for: VoiceIPCCommand.mailboxKey)
       return command
     }
   }
 
   public func clearCommand() throws {
     try transaction {
+      try saveCommandQueue([])
+      try saveColdLaunchCommands([])
+    }
+  }
+
+  public func clearCommands(forSessionID sessionID: UUID) throws {
+    try transaction {
+      _ = try removeColdLaunchCommand(forSessionID: sessionID, now: Date())
+      let queue = try commandQueue()
+      let remaining = queue.filter { $0.sessionID != sessionID }
+      if remaining.count != queue.count {
+        try saveCommandQueue(remaining)
+      }
+    }
+  }
+
+  private func saveCommandQueue(_ queue: [VoiceIPCCommand]) throws {
+    if let latest = queue.last {
+      try set(queue, for: Self.commandQueueKey)
+      try set(latest, for: VoiceIPCCommand.mailboxKey)
+    } else {
       try remove(for: Self.commandQueueKey)
       try remove(for: VoiceIPCCommand.mailboxKey)
     }
@@ -549,14 +611,12 @@ public final class Mailbox: @unchecked Sendable {
       throw ContractError.database("open")
     }
     do {
-      try execute("PRAGMA busy_timeout=250;")
+      try execute("PRAGMA busy_timeout=250; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;")
       // Check schema existence read-only first so keyboard extension opens never contend
       // on an exclusive schema/WAL DDL lock while OpenLess.app holds the same database open.
       let schemaReady = hasExistingSchemaLocked()
       if !schemaReady {
-        try execute(
-          "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;"
-        )
+        try execute("PRAGMA journal_mode=WAL;")
         try execute(
           """
           CREATE TABLE IF NOT EXISTS state (
@@ -575,8 +635,6 @@ public final class Mailbox: @unchecked Sendable {
           CREATE INDEX IF NOT EXISTS idx_insertions_state_created ON insertions(state, created DESC);
           """
         )
-      } else {
-        try execute("PRAGMA synchronous=NORMAL;")
       }
     } catch {
       sqlite3_close_v2(db)

@@ -8577,12 +8577,6 @@
       "en": "Local",
       "translationSource": "ios-rewrite-2026"
     },
-    "本地 SenseVoice、KeyboardKit 与 Rime": {
-      "callsites": [
-        "App/HelpView.swift:33"
-      ],
-      "translationSource": "Native iOS translation"
-    },
     "本地已安装风格未丢失，请重试。": {
       "callsites": [
         "App/StyleLibraryView.swift"
@@ -15748,6 +15742,30 @@
         "PlatformShared/SpaceVoiceOverlay.swift:264"
       ],
       "translationSource": "Native iOS motion, loading & layout stability pass"
+    },
+    "点赞": {
+      "callsites": ["App/UI/Screens/Styles/StyleMarketScreen.swift:176", "App/UI/Screens/Styles/StyleMarketScreen.swift:342"],
+      "translationSource": "Native iOS style market accessibility labels"
+    },
+    "取消点赞": {
+      "callsites": ["App/UI/Screens/Styles/StyleMarketScreen.swift:176", "App/UI/Screens/Styles/StyleMarketScreen.swift:342"],
+      "translationSource": "Native iOS style market accessibility labels"
+    },
+    "此版本不支持画中画保活": {
+      "callsites": ["App/Voice/PiPKeepAliveController.swift:72"],
+      "translationSource": "Native iOS App Store build status"
+    },
+    "无法读取语音服务配置": {
+      "callsites": ["App/Application/ProviderConfigUseCase.swift:426"],
+      "translationSource": "Native iOS voice service errors"
+    },
+    "录音启动超时，请重试。": {
+      "callsites": ["App/Application/VoiceSessionUseCase.swift:732"],
+      "translationSource": "Native iOS voice service errors"
+    },
+    "录音已达到时长上限。": {
+      "callsites": ["App/Application/VoiceSessionUseCase.swift:732"],
+      "translationSource": "Native iOS voice service errors"
     },
     "松手取消": {
       "callsites": [

@@ -133,8 +133,7 @@ final class ModernAppleSpeechService: AppleSpeechBackend {
   private var failureReported = false
   private(set) var sessionID: String?
 
-  // Cache resolved locale + best audio format across sessions to skip 3 serial `speechd`
-  // IPC queries (`supportedLocale`, `AssetInventory.status`, `bestAvailableAudioFormat`) on start.
+  // Cache locale and format only: iOS may evict speech assets between sessions.
   private static var cachedModuleSelection: (key: String, useSpeechTranscriber: Bool, localeID: String, format: AVAudioFormat)?
 
   private static func resolveModuleDetail(
@@ -188,7 +187,10 @@ final class ModernAppleSpeechService: AppleSpeechBackend {
       let module: any SpeechModule = cached.useSpeechTranscriber
         ? SpeechTranscriber(locale: Locale(identifier: cached.localeID), preset: .timeIndexedProgressiveTranscription)
         : DictationTranscriber(locale: Locale(identifier: cached.localeID), preset: .progressiveLongDictation)
-      return (module, cached.format)
+      if await AssetInventory.status(forModules: [module]) == .installed {
+        return (module, cached.format)
+      }
+      cachedModuleSelection = nil
     }
 
     let resolved = try await resolveModuleDetail(

@@ -23,6 +23,7 @@ final class AccountSyncUseCase: ObservableObject {
   @Published private(set) var isPolling = false
 
   var onSyncDataChanged: (@MainActor () async -> Void)?
+  var captureRestoreOverrideCleanup: (@MainActor () -> (@MainActor () -> Void)?)?
 
   private let core: any CoreControlPort
   private let cache: any AccountIdentityCachePort
@@ -166,13 +167,15 @@ final class AccountSyncUseCase: ObservableObject {
     guard SyncPasswordPolicy.meetsBasicRequirements(password) else {
       throw CoreBridgeError(code: "weak_password", message: AccountSyncErrorCatalog.message(for: "weak_password"))
     }
-    try await mutateSync(action: "enableEncryptedSync", payload: ["password": password])
-    await onSyncDataChanged?()
+    try await mutateSync(action: "enableEncryptedSync", payload: ["password": password]) {
+      await self.onSyncDataChanged?()
+    }
   }
 
   func unlockEncryptedSync(password: String) async throws {
-    try await mutateSync(action: "unlockEncryptedSync", payload: ["password": password])
-    await onSyncDataChanged?()
+    try await mutateSync(action: "unlockEncryptedSync", payload: ["password": password]) {
+      await self.onSyncDataChanged?()
+    }
   }
 
   func lockEncryptedSync() async throws {
@@ -192,7 +195,7 @@ final class AccountSyncUseCase: ObservableObject {
   func syncNow() async throws {
     try await mutateSync(action: "syncNow", payload: [:]) {
       NotificationCenter.default.post(name: .openlessCoreSyncStateChanged, object: nil)
-      await self.notifySyncDataChangedNonCancellable()
+      await self.onSyncDataChanged?()
     }
   }
 
@@ -227,31 +230,26 @@ final class AccountSyncUseCase: ObservableObject {
 
   func resolveSyncConflicts(choices: [SyncConflictChoice], mode: RestoreApplyMode = .merge) async throws {
     let encodedChoices = try JSONEncoder().encode(choices)
+    let clearStaleOverride = captureRestoreOverrideCleanup?()
     let rawChoices = (try? JSONSerialization.jsonObject(with: encodedChoices)) ?? []
     try await mutateSync(action: "resolveSyncConflicts", payload: [
       "choices": rawChoices,
       "mode": mode.rawValue,
     ]) {
+      clearStaleOverride?()
       self.restorePreview = nil
       NotificationCenter.default.post(name: .openlessCoreSyncRestoreCommitted, object: nil)
-      await self.notifySyncDataChangedNonCancellable()
+      await self.onSyncDataChanged?()
     }
   }
 
   func resetLocalSyncState() async throws {
-    try await mutateSync(action: "resetLocalSyncState", payload: [:])
-    restorePreview = nil
+    try await mutateSync(action: "resetLocalSyncState", payload: [:]) {
+      self.restorePreview = nil
+    }
   }
 
   // MARK: - Private Polling & State Helpers
-
-  private func notifySyncDataChangedNonCancellable() async {
-    guard let callback = onSyncDataChanged else { return }
-    let task = Task { @MainActor in
-      await callback()
-    }
-    await task.value
-  }
 
   private func refreshLocalSyncStatusOnly() async {
     guard !isClosed, self.status != nil else { return }
@@ -271,28 +269,39 @@ final class AccountSyncUseCase: ObservableObject {
     payload: [String: Any],
     afterCommit: (@MainActor () async -> Void)? = nil
   ) async throws {
+    try Task.checkCancellation()
+    guard !isClosed else { throw CancellationError() }
     guard !busy else { throw ApplicationFailure.busy }
     busy = true
     error = nil
     defer { busy = false }
 
     do {
-      let data = try await core.send(action: action, payload: payload)
-      stateRevision &+= 1
-      if let updatedStatus = try? JSONDecoder().decode(AccountStatus.self, from: data),
-         updatedStatus.authentication != .unsupported
-      {
-        apply(updatedStatus)
-      } else if let syncStatus = try? JSONDecoder().decode(EncryptedSyncStatus.self, from: data),
-                let current = self.status
-      {
-        apply(mergeSyncStatus(syncStatus, into: current))
-      } else {
-        await load()
-      }
-      if let afterCommit {
-        await afterCommit()
-      }
+      // CoreHost can commit after the initiating sheet disappears. Keep waiting for
+      // its response so the in-memory state and keyboard reload reflect that commit.
+      try await Task { @MainActor in
+        let data = try await core.send(action: action, payload: payload)
+        stateRevision &+= 1
+        let decoder = JSONDecoder()
+        if action == "resetLocalSyncState" {
+          struct ResetResponse: Decodable {
+            let reset: Bool
+            let status: EncryptedSyncStatus?
+          }
+          let result = try decoder.decode(ResetResponse.self, from: data)
+          guard result.reset else { throw AccountResponseError.invalid }
+          applySyncStatus(result.status ?? EncryptedSyncStatus(authState: status?.authState ?? "signed_out"))
+        } else if let updatedStatus = try? decoder.decode(AccountStatus.self, from: data),
+                  updatedStatus.authentication != .unsupported
+        {
+          apply(updatedStatus)
+        } else if let syncStatus = try? decoder.decode(EncryptedSyncStatus.self, from: data) {
+          applySyncStatus(syncStatus)
+        } else {
+          await load()
+        }
+        await afterCommit?()
+      }.value
     } catch let coreError as CoreBridgeError {
       let message = AccountSyncErrorCatalog.message(for: coreError.code)
       self.error = message
@@ -382,6 +391,18 @@ final class AccountSyncUseCase: ObservableObject {
     flowRevision = UUID()
     cancelPollingOnly()
     flow = nil
+  }
+
+  private func applySyncStatus(_ syncStatus: EncryptedSyncStatus) {
+    let base = status ?? AccountStatus(
+      schemaVersion: 2,
+      authState: syncStatus.authState,
+      account: syncStatus.account.map { .init(githubID: UInt64($0.githubId), login: $0.login) },
+      identityState: syncStatus.account == nil ? "unresolved" : "cached_offline",
+      capabilities: .init(encryptedSync: true),
+      sync: .init(available: true, allowedDocuments: AccountStatus.mobileWhitelistDocuments)
+    )
+    apply(mergeSyncStatus(syncStatus, into: base))
   }
 
   private func mergeSyncStatus(_ syncStatus: EncryptedSyncStatus, into base: AccountStatus) -> AccountStatus {

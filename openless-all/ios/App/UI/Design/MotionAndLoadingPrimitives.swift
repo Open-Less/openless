@@ -530,6 +530,7 @@ struct WidthHoldingActionButton: View {
   @State private var measuredLabelWidth: CGFloat = 0
   @State private var lockedBusyWidth: CGFloat? = nil
   @State private var animatedCapsuleWidth: CGFloat? = nil
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var foreground: Color {
@@ -553,7 +554,7 @@ struct WidthHoldingActionButton: View {
 
   var body: some View {
     let resolvedCapsuleWidth: CGFloat? = {
-      guard !fullWidth else { return nil }
+      guard !fullWidth, !dynamicTypeSize.isAccessibilitySize else { return nil }
       if isHoldingBusyWidth, let locked = lockedBusyWidth {
         return locked
       }
@@ -595,8 +596,8 @@ struct WidthHoldingActionButton: View {
           }
           Text(title)
             .font(font)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: true)
         }
         .id(labelIdentity)
         .transition(.opacity)
@@ -612,12 +613,9 @@ struct WidthHoldingActionButton: View {
       }
       .foregroundStyle(foreground)
       .padding(.horizontal, resolvedCapsuleWidth == nil ? horizontalPadding : 0)
-      .frame(
-        width: resolvedCapsuleWidth,
-        height: height
-      )
+      .frame(width: resolvedCapsuleWidth)
+      .frame(minHeight: height)
       .frame(maxWidth: fullWidth ? .infinity : nil)
-      .clipped()
       .background {
         surfaceBackground
       }
@@ -751,6 +749,7 @@ struct TurningActionIcon: View {
 
   @State private var angle: Double = 0
   @State private var turnTask: Task<Void, Never>?
+  @State private var active = false
   @State private var pulseOpacity: Double = 1.0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -758,49 +757,50 @@ struct TurningActionIcon: View {
     KubaiLineIcon(icon, size: size, strokeWidth: strokeWidth)
       .rotationEffect(.degrees(reduceMotion ? 0 : angle))
       .opacity(reduceMotion ? pulseOpacity : 1.0)
-      .onChange(of: isActive) { active in
-        if active {
-          startTurning()
-        }
+      .onAppear { updateActivity(isActive) }
+      .onChange(of: isActive) { updateActivity($0) }
+      .onChange(of: reduceMotion) { _ in
+        resetMotion()
+        updateActivity(isActive)
       }
-      .onDisappear {
-        turnTask?.cancel()
-        turnTask = nil
-      }
+      .onDisappear { resetMotion() }
   }
 
-  private func startTurning() {
-    turnTask?.cancel()
+  private func updateActivity(_ isActive: Bool) {
+    active = isActive
     if reduceMotion {
-      withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) {
-        pulseOpacity = 0.45
-      }
-      turnTask = Task { @MainActor in
-        while isActive && !Task.isCancelled {
-          try? await Task.sleep(for: .milliseconds(120))
-        }
-        withAnimation(.easeOut(duration: 0.18)) {
-          pulseOpacity = 1.0
-        }
+      let animation: Animation = isActive
+        ? .easeInOut(duration: 0.7).repeatForever(autoreverses: true)
+        : .easeOut(duration: 0.18)
+      withAnimation(animation) {
+        pulseOpacity = isActive ? 0.45 : 1
       }
       return
     }
 
+    guard isActive, turnTask == nil else { return }
     turnTask = Task { @MainActor in
-      // Always perform at least one smooth 640ms full turn with ease-in/ease-out rest.
       withAnimation(.timingCurve(0.18, 0.0, 0.82, 1.0, duration: 0.64)) {
         angle += 360
       }
       try? await Task.sleep(for: .milliseconds(640))
-
-      // Continue spinning smoothly (~600 deg/sec -> 600ms per full turn) while still active,
-      // always landing on an exact multiple of 360°.
-      while isActive && !Task.isCancelled {
-        withAnimation(.linear(duration: 0.60)) {
-          angle += 360
-        }
+      while active && !Task.isCancelled {
+        withAnimation(.linear(duration: 0.60)) { angle += 360 }
         try? await Task.sleep(for: .milliseconds(600))
       }
+      guard !Task.isCancelled else { return }
+      turnTask = nil
+      withTransaction(Transaction(animation: nil)) { angle = 0 }
+    }
+  }
+
+  private func resetMotion() {
+    turnTask?.cancel()
+    turnTask = nil
+    active = false
+    withTransaction(Transaction(animation: nil)) {
+      angle = 0
+      pulseOpacity = 1
     }
   }
 }
@@ -992,9 +992,13 @@ struct StreamingAIAnswerCard: View {
     .onChange(of: isStreaming) { streaming in
       syncTimers(streaming: streaming)
     }
+    .onChange(of: reduceMotion) { _ in
+      updateCaret(streaming: isStreaming)
+    }
     .onDisappear {
       slowTimerTask?.cancel()
       slowTimerTask = nil
+      updateCaret(streaming: false)
     }
   }
 
@@ -1006,17 +1010,22 @@ struct StreamingAIAnswerCard: View {
         takingLonger = false
       }
     }
+    updateCaret(streaming: streaming)
     guard streaming else { return }
-    if !reduceMotion {
-      withAnimation(.easeInOut(duration: 0.55).repeatForever(autoreverses: true)) {
-        caretVisible.toggle()
-      }
-    }
     slowTimerTask = Task { @MainActor in
       try? await Task.sleep(for: .seconds(10))
       guard !Task.isCancelled, isStreaming else { return }
       withAnimation(.easeOut(duration: 0.2)) {
         takingLonger = true
+      }
+    }
+  }
+
+  private func updateCaret(streaming: Bool) {
+    withTransaction(Transaction(animation: nil)) { caretVisible = true }
+    if streaming && !reduceMotion {
+      withAnimation(.easeInOut(duration: 0.55).repeatForever(autoreverses: true)) {
+        caretVisible = false
       }
     }
   }

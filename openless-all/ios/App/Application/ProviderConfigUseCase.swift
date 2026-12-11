@@ -35,6 +35,7 @@ final class ProviderConfigUseCase: ObservableObject {
   private var wireCanTranslate: Bool?
   private var loadRevision: UInt64 = 0
   private var hasPublishedProjection = false
+  private var hasLoadedConfiguration = false
 
   init(
     core: any CoreControlPort,
@@ -46,6 +47,10 @@ final class ProviderConfigUseCase: ObservableObject {
     self.speech = speech
     if let existing = try? mailbox.currentCapabilities() {
       self.capabilities = existing
+      cachedStyles = existing.availableStyles.map { .init(id: $0.id, name: $0.title, enabled: true) }
+      cachedActiveStyleID = existing.activeStyleID
+      cachedTranslationTargets = existing.translationTargets
+      cachedDefaultTranslation = existing.defaultTranslationLanguage
     }
   }
 
@@ -62,6 +67,7 @@ final class ProviderConfigUseCase: ObservableObject {
       guard loadRevision == revision else { return }
       let decoded = try decodeConfiguration(from: data)
       configuration = decoded
+      hasLoadedConfiguration = true
       error = nil
       onConfigurationRefreshed?(decoded)
       try publishProjection(for: decoded)
@@ -76,21 +82,22 @@ final class ProviderConfigUseCase: ObservableObject {
   /// Called by `ContentLibraryUseCase` whenever active style or translation target list changes
   /// so the Keyboard toolbar reflects style/translation availability immediately.
   func updateLibraryContext(
-    styles: [InstalledStyle],
+    styles: [InstalledStyle]?,
     activeStylePackID: String?,
-    translationTargets: [String],
+    translationTargets: [String]?,
     defaultTranslationLanguage: String?
   ) {
-    cachedStyles = styles.map {
-      KeyboardCapabilityProjection.StyleEntry(id: $0.id, name: $0.name, enabled: $0.enabled)
+    if let styles {
+      cachedStyles = styles.map {
+        KeyboardCapabilityProjection.StyleEntry(id: $0.id, name: $0.name, enabled: $0.enabled)
+      }
+      cachedActiveStyleID = activeStylePackID
     }
-    cachedActiveStyleID = activeStylePackID
-    cachedTranslationTargets = translationTargets
-    if let defaultTranslationLanguage, !defaultTranslationLanguage.isEmpty {
-      cachedDefaultTranslation = defaultTranslationLanguage
-    } else {
-      cachedDefaultTranslation = translationTargets.first
+    if let translationTargets {
+      cachedTranslationTargets = translationTargets
+      cachedDefaultTranslation = defaultTranslationLanguage ?? translationTargets.first
     }
+    guard hasLoadedConfiguration else { return }
     try? publishProjection(for: configuration)
   }
 
@@ -279,6 +286,7 @@ final class ProviderConfigUseCase: ObservableObject {
       guard loadRevision == revision else { return }
       let refreshed = try decodeConfiguration(from: data)
       configuration = refreshed
+      hasLoadedConfiguration = true
       onConfigurationRefreshed?(refreshed)
       try publishProjection(for: refreshed)
     } catch {
@@ -312,8 +320,8 @@ final class ProviderConfigUseCase: ObservableObject {
     let projectedCapabilities = projection.project() ?? .defaultLocal
     let capabilitiesChanged = !hasPublishedProjection || projectedCapabilities != capabilities
     if capabilitiesChanged {
-      capabilities = projectedCapabilities
       try mailbox.publishCapabilities(projectedCapabilities)
+      capabilities = projectedCapabilities
     }
 
     let runtime = ProviderRuntimeSummary(
@@ -331,8 +339,8 @@ final class ProviderConfigUseCase: ObservableObject {
       || runtimeSummary?.usesOmni != runtime.usesOmni
       || runtimeSummary?.requiresHostProcessing != runtime.requiresHostProcessing
     if runtimeChanged || capabilitiesChanged {
-      runtimeSummary = runtime
       try mailbox.publishProviderRuntime(runtime)
+      runtimeSummary = runtime
     }
     hasPublishedProjection = true
   }
@@ -415,6 +423,6 @@ final class ProviderConfigUseCase: ObservableObject {
     if let wrapped = try? JSONDecoder().decode(Wrapped.self, from: data) {
       return wrapped.configuration
     }
-    return configuration
+    throw CoreBridgeError(code: "invalid_response", message: "无法读取语音服务配置")
   }
 }

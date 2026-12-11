@@ -148,21 +148,25 @@ final class LegacyAppleSpeechService: AppleSpeechBackend {
     request?.endAudio()
 
     if !finalReceived {
-      try await withCheckedThrowingContinuation { continuation in
-        completion = continuation
-        finalDeadline = Task { [weak self] in
-          do {
-            try await Task.sleep(for: .seconds(8))
-          } catch {
-            return
+      try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+          completion = continuation
+          finalDeadline = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            guard let self, self.sessionID == id else { return }
+            self.resolveWaiter(error: VoiceFailure.recognition("系统识别结束超时，请重试。"))
           }
-          guard let self, self.sessionID == id else { return }
-          self.resolveWaiter(error: VoiceFailure.recognition("系统识别结束超时，请重试。"))
         }
+      } onCancel: { [weak self] in
+        Task { @MainActor in await self?.cancel(id: id) }
       }
     }
 
     guard sessionID == id else { throw VoiceFailure.cancelled }
+    if Task.isCancelled {
+      await cancel(id: id)
+      throw CancellationError()
+    }
     let result = (text: transcript, duration: receivedBytes * 1000 / UInt64(AudioPCM.bytesPerSecond))
     await cancel(id: id)
     return result

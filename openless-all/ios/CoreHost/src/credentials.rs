@@ -22,7 +22,7 @@ use openless_core::errors::{BackendError, BackendErrorCode};
 use openless_core::provider_rules::{self, CredentialConfiguration};
 use openless_core::shared_types::{CredentialsStatus, UserPreferences};
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const IOS_SENSEVOICE_CHANNEL_ID: &str = "ios-sensevoice";
 pub const IOS_SENSEVOICE_PROVIDER_TYPE: &str = "sherpa-onnx-local";
@@ -91,24 +91,17 @@ impl KeychainStorage {
     }
 
     fn save_item(service: &str, account: &str, bytes: &[u8]) -> Result<(), BackendError> {
-        match security_framework::passwords::set_generic_password(service, account, bytes) {
-            Ok(()) => Ok(()),
-            // Only replace on errSecDuplicateItem (-25299); never wipe on lock errors.
-            Err(err) if err.code() == -25299 => {
-                let _ = security_framework::passwords::delete_generic_password(service, account);
-                security_framework::passwords::set_generic_password(service, account, bytes)
-                    .map_err(|retry| {
-                        BackendError::new(
-                            BackendErrorCode::Platform,
-                            format!("credential Keychain write failed ({})", retry.code()),
-                        )
-                    })
-            }
-            Err(err) => Err(BackendError::new(
+        #[cfg(target_os = "ios")]
+        let result = ios_keychain::save(service, account, bytes);
+        #[cfg(target_os = "macos")]
+        let result = security_framework::passwords::set_generic_password(service, account, bytes)
+            .map_err(|error| error.code());
+        result.map_err(|code| {
+            BackendError::new(
                 BackendErrorCode::Platform,
-                format!("credential Keychain write failed ({})", err.code()),
-            )),
-        }
+                format!("credential Keychain write failed ({code})"),
+            )
+        })
     }
 
     fn delete_item(service: &str, account: &str) -> Result<(), BackendError> {
@@ -119,6 +112,94 @@ impl KeychainStorage {
                 BackendErrorCode::Platform,
                 format!("credential Keychain delete failed ({})", err.code()),
             )),
+        }
+    }
+}
+
+#[cfg(all(target_os = "ios", not(test)))]
+mod ios_keychain {
+    use core_foundation::base::{CFType, TCFType};
+    use core_foundation::data::CFData;
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::string::{CFString, CFStringRef};
+    use security_framework_sys::access_control::kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+    use security_framework_sys::base::{errSecDuplicateItem, errSecItemNotFound};
+    use security_framework_sys::item::{
+        kSecAttrAccount, kSecAttrService, kSecClass, kSecClassGenericPassword, kSecValueData,
+    };
+    use security_framework_sys::keychain_item::{SecItemAdd, SecItemUpdate};
+
+    #[link(name = "Security", kind = "framework")]
+    extern "C" {
+        static kSecAttrAccessible: CFStringRef;
+    }
+
+    fn service_query(service: &str) -> Vec<(CFString, CFType)> {
+        unsafe {
+            vec![
+                (
+                    CFString::wrap_under_get_rule(kSecClass),
+                    CFString::wrap_under_get_rule(kSecClassGenericPassword).into_CFType(),
+                ),
+                (
+                    CFString::wrap_under_get_rule(kSecAttrService),
+                    CFString::from(service).into_CFType(),
+                ),
+            ]
+        }
+    }
+
+    fn accessibility() -> (CFString, CFType) {
+        unsafe {
+            (
+                CFString::wrap_under_get_rule(kSecAttrAccessible),
+                CFString::wrap_under_get_rule(kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+                    .into_CFType(),
+            )
+        }
+    }
+
+    pub(super) fn upgrade_existing_items(service: &str) {
+        let query = CFDictionary::from_CFType_pairs(&service_query(service));
+        let attrs = CFDictionary::from_CFType_pairs(&[accessibility()]);
+        let status =
+            unsafe { SecItemUpdate(query.as_concrete_TypeRef(), attrs.as_concrete_TypeRef()) };
+        if status != 0 && status != errSecItemNotFound {
+            log::warn!("[CoreHost] Keychain accessibility migration for {service} will retry on the next startup ({status})");
+        }
+    }
+
+    pub(super) fn save(service: &str, account: &str, bytes: &[u8]) -> Result<(), i32> {
+        let mut fields = service_query(service);
+        fields.push((
+            unsafe { CFString::wrap_under_get_rule(kSecAttrAccount) },
+            CFString::from(account).into_CFType(),
+        ));
+        let attrs = [
+            accessibility(),
+            (
+                unsafe { CFString::wrap_under_get_rule(kSecValueData) },
+                CFData::from_buffer(bytes).into_CFType(),
+            ),
+        ];
+        let query = CFDictionary::from_CFType_pairs(&fields);
+        let updates = CFDictionary::from_CFType_pairs(&attrs);
+        let mut status =
+            unsafe { SecItemUpdate(query.as_concrete_TypeRef(), updates.as_concrete_TypeRef()) };
+        if status == errSecItemNotFound {
+            fields.extend(attrs);
+            let item = CFDictionary::from_CFType_pairs(&fields);
+            status = unsafe { SecItemAdd(item.as_concrete_TypeRef(), std::ptr::null_mut()) };
+            if status == errSecDuplicateItem {
+                status = unsafe {
+                    SecItemUpdate(query.as_concrete_TypeRef(), updates.as_concrete_TypeRef())
+                };
+            }
+        }
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(status)
         }
     }
 }
@@ -214,6 +295,15 @@ struct VaultDocument {
     values: Vec<(CredentialKey, String)>,
 }
 
+impl VaultDocument {
+    fn marketplace_entries(&self) -> Vec<&(CredentialKey, String)> {
+        self.values
+            .iter()
+            .filter(|(key, _)| key.namespace == CredentialNamespace::Marketplace)
+            .collect()
+    }
+}
+
 impl Drop for VaultDocument {
     fn drop(&mut self) {
         for (_, value) in &mut self.values {
@@ -233,30 +323,40 @@ impl VaultInner {
         storage: Arc<dyn VaultStorage>,
         shared_account: Option<Arc<dyn VaultStorage>>,
     ) -> Result<Self, BackendError> {
-        let mut document = match storage.load() {
-            Ok(Some(bytes)) if !bytes.is_empty() => match serde_json::from_slice::<VaultDocument>(&bytes) {
-                Ok(parsed) => parsed,
-                Err(err) => {
-                    eprintln!("[CoreHost] corrupted credential Keychain payload ({err}); recovering with empty vault");
-                    VaultDocument::default()
-                }
-            },
-            Ok(_) => VaultDocument::default(),
-            Err(err) => {
-                eprintln!("[CoreHost] credential Keychain read failed ({:?}): {}; recovering with empty vault", err.code, err.message);
-                VaultDocument::default()
+        let mut document = match storage.load()? {
+            Some(bytes) => {
+                let bytes = Zeroizing::new(bytes);
+                serde_json::from_slice::<VaultDocument>(&bytes).map_err(|_| {
+                    BackendError::new(
+                        BackendErrorCode::Persistence,
+                        "invalid credential vault payload",
+                    )
+                })?
             }
+            None => VaultDocument::default(),
         };
         if let Some(shared) = &shared_account {
-            if let Ok(Some(bytes)) = shared.load() {
-                if !bytes.is_empty() {
-                    if let Ok(entries) = serde_json::from_slice::<Vec<(CredentialKey, String)>>(&bytes)
-                    {
-                        for (key, value) in entries {
-                            upsert_value(&mut document.values, key, value);
-                        }
+            if let Some(bytes) = shared.load()? {
+                let bytes = Zeroizing::new(bytes);
+                let entries = serde_json::from_slice::<Vec<(CredentialKey, String)>>(&bytes)
+                    .map_err(|_| {
+                        BackendError::new(
+                            BackendErrorCode::Persistence,
+                            "invalid shared account credential payload",
+                        )
+                    })?;
+                document.values.retain_mut(|(key, value)| {
+                    let keep = key.namespace != CredentialNamespace::Marketplace;
+                    if !keep {
+                        value.zeroize();
                     }
-                }
+                    keep
+                });
+                document.values.extend(
+                    entries
+                        .into_iter()
+                        .filter(|(key, _)| key.namespace == CredentialNamespace::Marketplace),
+                );
             }
         }
         Ok(Self {
@@ -275,28 +375,30 @@ impl VaultInner {
         let mut guard = self.document.lock().unwrap_or_else(|e| e.into_inner());
         let mut draft = guard.clone();
         let output = f(&mut draft)?;
-        let serialized = serde_json::to_vec(&draft).map_err(|_| {
+        if let Some(shared) = &self.shared_account {
+            let previous = guard.marketplace_entries();
+            let next = draft.marketplace_entries();
+            if previous != next {
+                let encoded = Zeroizing::new(serde_json::to_vec(&next).map_err(|_| {
+                    BackendError::new(
+                        BackendErrorCode::Persistence,
+                        "failed to encode shared account credentials",
+                    )
+                })?);
+                // Marketplace operations only change account secrets. Commit them
+                // to the authoritative shared item without a second write.
+                shared.save(&encoded)?;
+                *guard = draft;
+                return Ok(output);
+            }
+        }
+        let serialized = Zeroizing::new(serde_json::to_vec(&draft).map_err(|_| {
             BackendError::new(
                 BackendErrorCode::Persistence,
                 "failed to encode credential vault",
             )
-        })?;
+        })?);
         self.storage.save(&serialized)?;
-        if let Some(shared) = &self.shared_account {
-            let marketplace: Vec<(CredentialKey, String)> = draft
-                .values
-                .iter()
-                .filter(|(key, _)| key.namespace == CredentialNamespace::Marketplace)
-                .cloned()
-                .collect();
-            let encoded = serde_json::to_vec(&marketplace).map_err(|_| {
-                BackendError::new(
-                    BackendErrorCode::Persistence,
-                    "failed to encode shared account credentials",
-                )
-            })?;
-            shared.save(&encoded)?;
-        }
         *guard = draft;
         Ok(output)
     }
@@ -440,7 +542,8 @@ impl ResilientKeychainStorage {
     }
 
     fn is_missing_entitlement(err: &BackendError) -> bool {
-        err.message.contains("-34018")
+        // Only unsigned macOS development hosts may use volatile storage.
+        cfg!(target_os = "macos") && err.message.contains("-34018")
     }
 }
 
@@ -451,17 +554,10 @@ impl VaultStorage for ResilientKeychainStorage {
             return self.fallback.load();
         }
         match self.keychain.load() {
-            Ok(Some(bytes)) if !bytes.is_empty() => Ok(Some(bytes)),
-            Ok(_) => {
-                if let Some(legacy) = &self.legacy_fallback_keychain {
-                    if let Ok(Some(legacy_bytes)) = legacy.load() {
-                        if !legacy_bytes.is_empty() {
-                            return Ok(Some(legacy_bytes));
-                        }
-                    }
-                }
-                Ok(None)
-            }
+            Ok(None) => match &self.legacy_fallback_keychain {
+                Some(legacy) => legacy.load(),
+                None => Ok(None),
+            },
             Err(ref err) if Self::is_missing_entitlement(err) => {
                 self.use_fallback.store(true, std::sync::atomic::Ordering::Release);
                 self.fallback.load()
@@ -526,6 +622,14 @@ impl VaultStorage for ResilientKeychainStorage {
 impl IosCredentialStore {
     #[cfg(all(any(target_os = "ios", target_os = "macos"), not(test)))]
     pub fn open_keychain(developer_mode: bool) -> Result<Self, BackendError> {
+        #[cfg(target_os = "ios")]
+        for service in [
+            CREDENTIALS_KEYCHAIN_SERVICE,
+            SHARED_ACCOUNT_KEYCHAIN_SERVICE,
+            SYNC_SECRET_KEYCHAIN_SERVICE,
+        ] {
+            ios_keychain::upgrade_existing_items(service);
+        }
         Self::with_storage(
             Arc::new(ResilientKeychainStorage::new(
                 KeychainStorage::vault(developer_mode),
@@ -575,8 +679,11 @@ impl IosCredentialStore {
         if id == IOS_SENSEVOICE_CHANNEL_ID || id == APPLE_SPEECH_CHANNEL_ID {
             return false;
         }
-        openless_core::cloud_sync_e2ee_documents::registry::is_device_channel(
-            openless_core::cloud_sync_e2ee_documents::SyncNamespace::Asr,
+        matches!(
+            provider_type,
+            "sherpa-onnx" | "foundry-local" | "foundry-whisper"
+        ) || openless_core::cloud_sync_e2ee_documents::registry::is_device_channel(
+            SyncNamespace::Asr,
             provider_type,
         )
     }
@@ -599,72 +706,76 @@ impl IosCredentialStore {
             return Ok(());
         }
         self.vault.update(|doc| {
-            let mut asr_channels = doc.metadata.raw_channels(ChannelKind::Asr).to_vec();
-            let removed_ids: BTreeSet<String> = asr_channels
-                .iter()
-                .filter(|c| Self::is_foreign_local_asr_channel(&c.id, &c.provider_type))
-                .map(|c| c.id.clone())
-                .collect();
-            if !removed_ids.is_empty() {
-                asr_channels.retain(|c| !removed_ids.contains(&c.id));
-                doc.values.retain(|(key, _)| {
-                    !(key.namespace == CredentialNamespace::Asr
-                        && key
-                            .provider_id
-                            .as_deref()
-                            .is_some_and(|pid| removed_ids.contains(pid)))
-                });
-            }
-            let llm_channels = doc.metadata.raw_channels(ChannelKind::Llm).to_vec();
-            let mut active_asr = doc.metadata.active_provider(ProviderSlot::Asr);
-            if removed_ids.contains(&active_asr) {
-                active_asr = APPLE_SPEECH_CHANNEL_ID.into();
-            }
-            let active_llm = doc.metadata.active_provider(ProviderSlot::Llm);
-            let active_omni = doc.metadata.active_provider(ProviderSlot::Omni);
-            let revision = doc.metadata.revision();
-
-            let next_order = |list: &[ChannelSummary]| {
-                list.iter()
-                    .map(|c| c.order)
-                    .max()
-                    .map(|v| v.saturating_add(1))
-                    .unwrap_or(0)
-            };
-
-            if !asr_channels.iter().any(|c| c.id == APPLE_SPEECH_CHANNEL_ID) {
-                let order = next_order(&asr_channels);
-                asr_channels.push(ChannelSummary {
-                    id: APPLE_SPEECH_CHANNEL_ID.into(),
-                    name: "Apple 语音识别".into(),
-                    provider_type: APPLE_SPEECH_PROVIDER_TYPE.into(),
-                    enabled: true,
-                    order,
-                    last_test: None,
-                });
-            }
-            if !asr_channels.iter().any(|c| c.id == IOS_SENSEVOICE_CHANNEL_ID) {
-                let order = next_order(&asr_channels);
-                asr_channels.push(ChannelSummary {
-                    id: IOS_SENSEVOICE_CHANNEL_ID.into(),
-                    name: "SenseVoice (本机)".into(),
-                    provider_type: IOS_SENSEVOICE_PROVIDER_TYPE.into(),
-                    enabled: true,
-                    order,
-                    last_test: None,
-                });
-            }
-
-            doc.metadata = CredentialMetadata::from_parts(
-                asr_channels,
-                llm_channels,
-                active_asr,
-                active_llm,
-                active_omni,
-                revision,
-            );
+            Self::normalize_local_asr_channels(doc);
             Ok(())
         })
+    }
+
+    fn normalize_local_asr_channels(doc: &mut VaultDocument) {
+        let mut asr_channels = doc.metadata.raw_channels(ChannelKind::Asr).to_vec();
+        let removed_ids: BTreeSet<String> = asr_channels
+            .iter()
+            .filter(|c| Self::is_foreign_local_asr_channel(&c.id, &c.provider_type))
+            .map(|c| c.id.clone())
+            .collect();
+        if !removed_ids.is_empty() {
+            asr_channels.retain(|c| !removed_ids.contains(&c.id));
+            doc.values.retain(|(key, _)| {
+                !(key.namespace == CredentialNamespace::Asr
+                    && key
+                        .provider_id
+                        .as_deref()
+                        .is_some_and(|pid| removed_ids.contains(pid)))
+            });
+        }
+        let llm_channels = doc.metadata.raw_channels(ChannelKind::Llm).to_vec();
+        let mut active_asr = doc.metadata.active_provider(ProviderSlot::Asr);
+        if removed_ids.contains(&active_asr) {
+            active_asr = APPLE_SPEECH_CHANNEL_ID.into();
+        }
+        let active_llm = doc.metadata.active_provider(ProviderSlot::Llm);
+        let active_omni = doc.metadata.active_provider(ProviderSlot::Omni);
+        let revision = doc.metadata.revision();
+
+        let next_order = |list: &[ChannelSummary]| {
+            list.iter()
+                .map(|c| c.order)
+                .max()
+                .map(|v| v.saturating_add(1))
+                .unwrap_or(0)
+        };
+
+        if !asr_channels.iter().any(|c| c.id == APPLE_SPEECH_CHANNEL_ID) {
+            let order = next_order(&asr_channels);
+            asr_channels.push(ChannelSummary {
+                id: APPLE_SPEECH_CHANNEL_ID.into(),
+                name: "Apple 语音识别".into(),
+                provider_type: APPLE_SPEECH_PROVIDER_TYPE.into(),
+                enabled: true,
+                order,
+                last_test: None,
+            });
+        }
+        if !asr_channels.iter().any(|c| c.id == IOS_SENSEVOICE_CHANNEL_ID) {
+            let order = next_order(&asr_channels);
+            asr_channels.push(ChannelSummary {
+                id: IOS_SENSEVOICE_CHANNEL_ID.into(),
+                name: "SenseVoice (本机)".into(),
+                provider_type: IOS_SENSEVOICE_PROVIDER_TYPE.into(),
+                enabled: true,
+                order,
+                last_test: None,
+            });
+        }
+
+        doc.metadata = CredentialMetadata::from_parts(
+            asr_channels,
+            llm_channels,
+            active_asr,
+            active_llm,
+            active_omni,
+            revision,
+        );
     }
 
     pub fn list_omni_channels(&self) -> Vec<OmniChannelRecord> {
@@ -734,8 +845,8 @@ impl IosCredentialStore {
                     .find(|c| c.enabled)
                     .map(|c| c.id.clone())
                     .unwrap_or_default();
-                let asr_channels = doc.metadata.list_channels(ChannelKind::Asr);
-                let llm_channels = doc.metadata.list_channels(ChannelKind::Llm);
+                let asr_channels = doc.metadata.raw_channels(ChannelKind::Asr).to_vec();
+                let llm_channels = doc.metadata.raw_channels(ChannelKind::Llm).to_vec();
                 let asr = doc.metadata.active_provider(ProviderSlot::Asr);
                 let llm = doc.metadata.active_provider(ProviderSlot::Llm);
                 doc.metadata = CredentialMetadata::from_parts(
@@ -942,7 +1053,7 @@ impl IosCredentialStore {
             let mut asr_channels = Vec::new();
             let mut llm_channels = Vec::new();
             let mut omni_channels = Vec::new();
-            let mut active_asr = String::new();
+            let mut active_asr = APPLE_SPEECH_CHANNEL_ID.to_owned();
             let mut active_llm = String::new();
             let mut active_omni = String::new();
 
@@ -951,20 +1062,7 @@ impl IosCredentialStore {
                     SyncNamespace::Asr => {
                         // Never import desktop-only local ASR channels (e.g. macOS sherpa-onnx/foundry/whisper)
                         // into iOS's channel list; iOS owns its own local engines.
-                        if matches!(
-                            ch.provider_type.as_str(),
-                            IOS_SENSEVOICE_PROVIDER_TYPE
-                                | "sherpa-onnx"
-                                | "foundry-local"
-                                | "foundry-whisper"
-                                | "foundry-local-whisper"
-                                | "local-whisper"
-                                | "local-qwen3"
-                                | "local-qwen3-mlx"
-                                | "local-qwen3-c"
-                                | "apple-whisper"
-                        ) && ch.id != IOS_SENSEVOICE_CHANNEL_ID
-                        {
+                        if Self::is_foreign_local_asr_channel(&ch.id, &ch.provider_type) {
                             continue;
                         }
                         if ch.active {
@@ -1019,7 +1117,15 @@ impl IosCredentialStore {
 
             for record in &snapshot.credentials {
                 let ns = match record.namespace {
-                    SyncNamespace::Asr => CredentialNamespace::Asr,
+                    SyncNamespace::Asr => {
+                        if !asr_channels
+                            .iter()
+                            .any(|channel| channel.id == record.channel_id)
+                        {
+                            continue;
+                        }
+                        CredentialNamespace::Asr
+                    }
                     SyncNamespace::Llm => CredentialNamespace::Llm,
                     SyncNamespace::Omni => CredentialNamespace::Omni,
                 };
@@ -1042,9 +1148,9 @@ impl IosCredentialStore {
                 doc.metadata.revision().saturating_add(1),
             );
             doc.omni_channels = omni_channels;
+            Self::normalize_local_asr_channels(doc);
             Ok(())
-        })?;
-        self.ensure_local_asr_channels()
+        })
     }
 }
 
@@ -1360,5 +1466,104 @@ impl CredentialStore for IosCredentialStore {
             }
             result
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct LockedStorage;
+
+    impl VaultStorage for LockedStorage {
+        fn load(&self) -> Result<Option<Vec<u8>>, BackendError> {
+            Err(BackendError::new(
+                BackendErrorCode::Platform,
+                "credential Keychain read failed (-25308)",
+            ))
+        }
+
+        fn save(&self, _: &[u8]) -> Result<(), BackendError> {
+            panic!("a locked credential vault must never be written")
+        }
+
+        fn read_named(&self, _: &str) -> Result<Option<Vec<u8>>, BackendError> {
+            unreachable!()
+        }
+
+        fn write_named(&self, _: &str, _: &[u8]) -> Result<(), BackendError> {
+            unreachable!()
+        }
+
+        fn remove_named(&self, _: &str) -> Result<(), BackendError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn locked_keychain_error_is_propagated_for_primary_and_shared_vaults() {
+        let primary = Arc::new(MemoryVaultStorage::default());
+        for (store, shared) in [
+            (Arc::new(LockedStorage) as Arc<dyn VaultStorage>, None),
+            (
+                primary.clone() as Arc<dyn VaultStorage>,
+                Some(Arc::new(LockedStorage) as Arc<dyn VaultStorage>),
+            ),
+        ] {
+            let error = IosCredentialStore::with_storage(store, shared)
+                .err()
+                .unwrap();
+            assert_eq!(error.code, BackendErrorCode::Platform);
+            assert!(error.message.contains("-25308"));
+        }
+        assert!(primary.load().unwrap().is_none());
+    }
+
+    #[test]
+    fn unreadable_primary_or_shared_vault_is_never_replaced() {
+        let broken = Arc::new(MemoryVaultStorage::default());
+        broken.save(b"invalid").unwrap();
+        let primary = Arc::new(MemoryVaultStorage::default());
+        assert!(IosCredentialStore::with_storage(broken.clone(), None).is_err());
+        assert!(IosCredentialStore::with_storage(primary.clone(), Some(broken.clone())).is_err());
+        assert_eq!(broken.load().unwrap().unwrap(), b"invalid");
+        assert!(primary.load().unwrap().is_none());
+    }
+
+    #[test]
+    fn desktop_local_restore_keeps_apple_active_and_discards_foreign_secrets() {
+        let store = IosCredentialStore::in_memory().unwrap();
+        let namespace = SyncNamespace::Asr;
+        let id = "local-whisper".to_owned();
+        store
+            .replace_sync_credentials_inner(SyncCredentials {
+                channels: vec![SyncChannel {
+                    namespace,
+                    id: id.clone(),
+                    provider_type: id.clone(),
+                    name: id.clone(),
+                    enabled: true,
+                    order: 12,
+                    active: true,
+                    configuration: BTreeMap::new(),
+                }],
+                credentials: vec![SyncCredentialRecord {
+                    namespace,
+                    channel_id: id.clone(),
+                    accounts: BTreeMap::from([(
+                        credential_accounts(namespace)[0].to_owned(),
+                        "test".into(),
+                    )]),
+                }],
+            })
+            .unwrap();
+        store.vault.read_document(|doc| {
+            assert_eq!(
+                doc.metadata.active_provider(ProviderSlot::Asr),
+                APPLE_SPEECH_CHANNEL_ID
+            );
+            assert_eq!(doc.metadata.raw_channels(ChannelKind::Asr).len(), 2);
+            assert!(doc.values.is_empty());
+        });
     }
 }

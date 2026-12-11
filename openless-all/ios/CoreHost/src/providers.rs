@@ -29,7 +29,7 @@ pub async fn ensure_initial_provider_defaults(
     credentials.ensure_local_asr_channels()?;
     let channels = credentials.list_channels(ChannelKind::Asr).await?;
     let current_active = credentials.active_provider(ProviderSlot::Asr).await?;
-    let prefs = backend.get_preferences();
+    let (prefs, revision) = backend.settings_snapshot();
 
     let active_valid = !current_active.is_empty()
         && channels
@@ -43,7 +43,7 @@ pub async fn ensure_initial_provider_defaults(
             next.active_asr_provider = current_active;
             let _ = backend.update_settings(
                 next,
-                SettingsUpdateOptions::SETTINGS_DOCUMENT,
+                SettingsUpdateOptions::SETTINGS_DOCUMENT.at_revision(revision),
                 &openless_core::NoopSettingsRuntime,
             );
         }
@@ -433,7 +433,7 @@ pub async fn set_pipeline_mode(
             ))
         }
     };
-    let mut prefs = backend.get_preferences();
+    let (mut prefs, revision) = backend.settings_snapshot();
     prefs.multimodal_pipeline_enabled = multimodal;
     prefs.pipeline_mode = if multimodal {
         PipelineMode::Multimodal
@@ -442,7 +442,7 @@ pub async fn set_pipeline_mode(
     };
     backend.update_settings(
         prefs,
-        SettingsUpdateOptions::SETTINGS_DOCUMENT,
+        SettingsUpdateOptions::SETTINGS_DOCUMENT.at_revision(revision),
         &openless_core::NoopSettingsRuntime,
     )?;
     get_provider_summary(backend, credentials).await
@@ -456,7 +456,7 @@ pub async fn set_auto_polish(
     let enabled = args["enabled"].as_bool().ok_or_else(|| {
         BackendError::new(BackendErrorCode::InvalidArgument, "enabled is required")
     })?;
-    let prefs = backend.get_preferences();
+    let (prefs, revision) = backend.settings_snapshot();
     let styles = backend.list_style_packs(&prefs.active_style_pack_id)?;
     let target_style_id = if enabled {
         // Choose current style if it's already a polish style, otherwise default to builtin light.
@@ -491,7 +491,7 @@ pub async fn set_auto_polish(
         };
         backend.update_settings(
             next,
-            SettingsUpdateOptions::SETTINGS_DOCUMENT,
+            SettingsUpdateOptions::SETTINGS_DOCUMENT.at_revision(revision),
             &openless_core::NoopSettingsRuntime,
         )?;
     }

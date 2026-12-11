@@ -319,6 +319,159 @@ struct MailboxTransactionTests {
     #expect(try mailbox.consumeCommand(id: nil) == nil)
   }
 
+  @Test("Expired commands cannot be replayed through FIFO, ID lookup or the legacy mirror")
+  func expiredCommands() throws {
+    let (mailbox, dir) = try makeTempMailbox()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let intent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "builtin.raw")
+    let stale = VoiceIPCCommand(action: .startPiP, intent: intent, createdAt: Date().addingTimeInterval(-60))
+    let fresh = VoiceIPCCommand(action: .stopPiP, intent: intent)
+    try mailbox.set(stale, for: VoiceIPCCommand.mailboxKey)
+    #expect(try mailbox.latestCommand() == nil)
+    #expect(try mailbox.consumeCommand(id: stale.id) == nil)
+    #expect(try mailbox.value(VoiceIPCCommand.self, for: VoiceIPCCommand.mailboxKey) == nil)
+
+    for id in [stale.id, nil] {
+      try mailbox.set([stale, fresh], for: "voice.command.queue.v1")
+      try mailbox.set(stale, for: VoiceIPCCommand.mailboxKey)
+      if let id {
+        #expect(try mailbox.consumeCommand(id: id) == nil)
+        #expect(try mailbox.latestCommand() == fresh)
+      }
+      #expect(try mailbox.consumeCommand() == fresh)
+      #expect(try mailbox.consumeCommand() == nil)
+    }
+  }
+
+  @Test("Clearing an old session keeps newer commands and the legacy mirror consistent")
+  func clearOnlyMatchingSession() throws {
+    let (mailbox, dir) = try makeTempMailbox()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let old = KeyboardVoiceIntent(mode: .dictation, stylePackID: "builtin.raw")
+    let new = KeyboardVoiceIntent(mode: .dictation, stylePackID: "builtin.raw")
+    let start = VoiceIPCCommand(action: .startPiP, intent: new)
+    try mailbox.set(VoiceIPCCommand(action: .startPiP, intent: old), for: VoiceIPCCommand.mailboxKey)
+    try mailbox.writeCommand(start)
+    try mailbox.writeCommand(VoiceIPCCommand(action: .stopPiP, intent: old))
+    try mailbox.clearCommands(forSessionID: old.sessionID)
+    #expect(try mailbox.value(VoiceIPCCommand.self, for: VoiceIPCCommand.mailboxKey) == start)
+    #expect(try mailbox.consumeCommand() == start)
+    #expect(try mailbox.latestCommand() == nil)
+  }
+
+  @Test("Notification drain leaves both cold launch actions for the matching URL exactly once",
+        arguments: [VoiceIPCCommand.Action.startPiP, .processStagedAudio])
+  func coldLaunchSurvivesNotificationDrain(action: VoiceIPCCommand.Action) throws {
+    let (keyboard, dir) = try makeTempMailbox()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let host = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
+    let coldIntent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "builtin.raw")
+    let hotIntent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "builtin.raw")
+    let cold = VoiceIPCCommand(action: action, intent: coldIntent, stagedAudioFilename: "sample.wav")
+    let hot = VoiceIPCCommand(action: .startPiP, intent: hotIntent)
+    try keyboard.reserveColdLaunchCommand(cold)
+    try keyboard.writeCommand(hot)
+    keyboard.close(checkpoint: false)
+
+    #expect(try host.latestCommand() == hot)
+    #expect(try host.value(VoiceIPCCommand.self, for: VoiceIPCCommand.mailboxKey) == hot)
+    #expect(try host.consumeCommand(id: cold.id) == nil)
+    #expect(try host.consumeColdLaunchCommand(sessionID: hot.sessionID) == nil)
+    #expect(try host.consumeCommand() == hot)
+    #expect(try host.consumeCommand() == nil)
+    #expect(try host.latestCommand() == nil)
+    #expect(try host.consumeColdLaunchCommand(sessionID: cold.sessionID) == cold)
+    #expect(try host.consumeColdLaunchCommand(sessionID: cold.sessionID) == nil)
+  }
+
+  @Test("Simultaneous URL handlers cannot both consume a reservation")
+  func concurrentColdLaunchConsumption() async throws {
+    let (first, dir) = try makeTempMailbox()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let second = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
+    let intent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "builtin.raw")
+    let command = VoiceIPCCommand(action: .startPiP, intent: intent)
+    try first.reserveColdLaunchCommand(command)
+    async let firstResult = first.consumeColdLaunchCommand(sessionID: command.sessionID)
+    async let secondResult = second.consumeColdLaunchCommand(sessionID: command.sessionID)
+    let results = try await [firstResult, secondResult]
+    #expect(results.compactMap { $0 } == [command])
+  }
+
+  @Test("Legacy mailbox rows still deliver via FIFO and cannot authorize URLs")
+  func legacyCommandsRemainNotificationOnly() throws {
+    let (mailbox, dir) = try makeTempMailbox()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let intent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "builtin.raw")
+    let command = VoiceIPCCommand(action: .startPiP, intent: intent)
+    for queueExists in [false, true] {
+      if queueExists {
+        try mailbox.set([command], for: "voice.command.queue.v1")
+      }
+      try mailbox.set(command, for: VoiceIPCCommand.mailboxKey)
+      #expect(try mailbox.consumeColdLaunchCommand(sessionID: command.sessionID) == nil)
+      #expect(try mailbox.consumeCommand() == command)
+    }
+  }
+
+  @Test("Expiry, cancellation, and session cleanup revoke only the matching reservations")
+  func invalidateColdLaunchReservations() throws {
+    let (mailbox, dir) = try makeTempMailbox()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let first = KeyboardVoiceIntent(mode: .dictation, stylePackID: "builtin.raw")
+    let second = KeyboardVoiceIntent(mode: .dictation, stylePackID: "builtin.raw")
+    let stale = VoiceIPCCommand(action: .startPiP, intent: first, createdAt: Date().addingTimeInterval(-60))
+    let cold = VoiceIPCCommand(action: .startPiP, intent: first)
+    let other = VoiceIPCCommand(action: .startPiP, intent: second)
+    #expect(throws: ContractError.invalidTransition) { try mailbox.reserveColdLaunchCommand(stale) }
+    let cancel = VoiceIPCCommand(action: .cancel, intent: first)
+    #expect(throws: ContractError.invalidTransition) { try mailbox.reserveColdLaunchCommand(cancel) }
+    // Simulate an on-disk reservation that expired while waiting for the URL.
+    try mailbox.set([stale, other], for: "voice.command.cold-launch.v1")
+    #expect(try mailbox.consumeColdLaunchCommand(sessionID: stale.sessionID) == nil)
+
+    try mailbox.reserveColdLaunchCommand(cold)
+    try mailbox.writeCommand(cancel)
+    #expect(try mailbox.consumeColdLaunchCommand(sessionID: cold.sessionID) == nil)
+    #expect(try mailbox.consumeCommand() == nil)
+
+    try mailbox.reserveColdLaunchCommand(cold)
+    try mailbox.clearCommands(forSessionID: cold.sessionID)
+    #expect(try mailbox.consumeColdLaunchCommand(sessionID: cold.sessionID) == nil)
+    #expect(try mailbox.consumeColdLaunchCommand(sessionID: other.sessionID) == other)
+
+    // Once consumed, cancellation must still reach the host via ordinary IPC.
+    try mailbox.reserveColdLaunchCommand(cold)
+    #expect(try mailbox.consumeColdLaunchCommand(sessionID: cold.sessionID) == cold)
+    try mailbox.writeCommand(cancel)
+    #expect(try mailbox.consumeCommand() == cancel)
+  }
+
+  @Test("Concurrent telemetry reads never combine different status writes")
+  func concurrentTelemetry() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent(SharedMemoryVoiceChannel.defaultFilename)
+    let first = VoiceHostStatus(sessionID: UUID(), phase: .recording, partialText: String(repeating: "中", count: 800))
+    let second = VoiceHostStatus(sessionID: UUID(), phase: .processing, partialText: String(repeating: "y", count: 2500))
+    DispatchQueue.concurrentPerform(iterations: 4) { worker in
+      guard let channel = SharedMemoryVoiceChannel(url: url) else {
+        Issue.record("Concurrent first open failed")
+        return
+      }
+      for index in 0..<500 {
+        if worker < 2 {
+          channel.writeHostStatus(index.isMultiple(of: 2) ? first : second)
+        } else if let status = channel.readHostStatus(), status != first && status != second {
+          Issue.record("Torn telemetry snapshot")
+          return
+        }
+      }
+    }
+    let reopened = try #require(SharedMemoryVoiceChannel(url: url))
+    #expect(reopened.readHostStatus() == second)
+  }
+
   @Test("SharedMemoryVoiceChannel round-trips heartbeat and host status lock-free across handles")
   func sharedMemoryVoiceChannelRoundTrip() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ol-shm-\(UUID().uuidString)")

@@ -441,6 +441,10 @@ struct VocabularyScreen: View {
   private func vocabularyRow(_ entry: CoreVocabularyEntry) -> some View {
     let selected = selectedIDs.contains(entry.id)
     let departing = departingIDs.contains(entry.id)
+    let activate: () -> Void = {
+      AppHaptics.selection()
+      if router.vocabSelectionMode { toggleSelection(entry.id) } else { openEditWordEditor(entry) }
+    }
 
     return HStack(spacing: router.vocabSelectionMode ? 12 : 0) {
       if router.vocabSelectionMode {
@@ -495,19 +499,19 @@ struct VocabularyScreen: View {
         .padding(.vertical, 10)
         .frame(minHeight: 60)
       }
-      .onTapGesture {
-        AppHaptics.selection()
-        if router.vocabSelectionMode {
-          toggleSelection(entry.id)
-        } else {
-          openEditWordEditor(entry)
-        }
-      }
+      .onTapGesture(perform: activate)
       .onLongPressGesture(minimumDuration: 0.35) {
         AppHaptics.impact(.medium)
         if !router.vocabSelectionMode {
           enterSelectionMode(initialID: entry.id)
         }
+      }
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(.isButton)
+      .accessibilityAddTraits(router.vocabSelectionMode && selected ? .isSelected : [])
+      .accessibilityAction { activate() }
+      .accessibilityAction(named: "选择词条") {
+        if router.vocabSelectionMode { toggleSelection(entry.id) } else { enterSelectionMode(initialID: entry.id) }
       }
     }
     .peelUpDeparture(departing)
@@ -651,10 +655,23 @@ struct VocabularyScreen: View {
     AppHaptics.impact(.medium)
     // Register deferred deletion immediately so backgrounding during the 180ms peel
     // animation still flushes the deletion safely instead of silently dropping it.
-    let pendingID = content.scheduleDeleteVocabulary(ids: ids, hideImmediately: false)
-    withAnimation(.easeOut(duration: AppDesign.Motion.peelDuration)) {
+    let pendingID = content.scheduleDeleteVocabulary(ids: ids, delay: nil, hideImmediately: false)
+    dialogAPI.scheduleUndoableDeletion(
+      message: ids.count == 1 ? "已删除词条" : "已删除 \(ids.count) 个词条",
+      onUndo: {
+        withAnimation(AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.88), reduceMotion: reduceMotion)) {
+          departingIDs.subtract(ids)
+          content.undoPendingDeletion(id: pendingID)
+        }
+      },
+      onCommit: {
+        Task { await content.commitPendingDeletion(id: pendingID) }
+      }
+    )
+    withAnimation(AppDesign.Motion.resolve(.easeOut(duration: AppDesign.Motion.peelDuration), reduceMotion: reduceMotion)) {
       departingIDs.formUnion(ids)
     }
+
     Task { @MainActor in
       try? await Task.sleep(for: .milliseconds(185))
       withAnimation(AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.88), reduceMotion: reduceMotion)) {
@@ -663,21 +680,10 @@ struct VocabularyScreen: View {
           selectedIDs.removeAll()
           router.vocabSelectedCount = 0
         }
-        content.hideScheduledVocabulary(ids: ids)
-      }
-      try? await Task.sleep(for: .milliseconds(60))
-      dialogAPI.scheduleUndoableDeletion(
-        message: ids.count == 1 ? "已删除词条" : "已删除 \(ids.count) 个词条",
-        onUndo: {
-          withAnimation(AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.88), reduceMotion: reduceMotion)) {
-            departingIDs.subtract(ids)
-            content.undoPendingDeletion(id: pendingID)
-          }
-        },
-        onCommit: {
-          Task { await content.flushPendingDeletionsImmediately() }
+        if content.pendingDeletions.contains(where: { $0.id == pendingID }) {
+          content.hideScheduledVocabulary(ids: ids)
         }
-      )
+      }
       try? await Task.sleep(for: .milliseconds(300))
       var transaction = Transaction()
       transaction.disablesAnimations = true

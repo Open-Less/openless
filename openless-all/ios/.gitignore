@@ -21,6 +21,7 @@ Resources/SenseVoice/tokens.txt
 Resources/SenseVoice/*.download
 Resources/SenseVoiceCoreML/
 Resources/Rime/build/
+Resources/Rime/pinyin_simp.dict.yaml
 Resources/Rime/user.yaml
 Resources/Prediction/*.sqlite3
 Resources/Prediction/*.building.sqlite3

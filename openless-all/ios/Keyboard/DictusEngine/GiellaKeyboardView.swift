@@ -55,10 +55,9 @@ final class GiellaKeyboardView: UIView,
   private let layout = UICollectionViewFlowLayout()
 
   private var longpressController: (any DictusLongPressBehaviorProvider)?
-  private var currentlyLongpressedKey: KeyDefinition?
   private weak var activeTouch: UITouch?
-  private weak var spaceHoldTouch: UITouch?
-  private var voiceMicHoldActive = false
+  private weak var longpressTouch: UITouch?
+  private weak var voiceMicHoldTouch: UITouch?
   private var voiceMicHoldStartPoint: CGPoint = .zero
   private var isTrackpadDimmed = false
 
@@ -188,8 +187,7 @@ final class GiellaKeyboardView: UIView,
 
   func updateDefinition(_ definition: KeyboardLayoutDefinition) {
     guard definition != self.definition else { return }
-    cancelKeyRepeat()
-    removeAllOverlays()
+    cancelActiveInteractions()
     self.definition = definition
     update()
   }
@@ -275,11 +273,15 @@ final class GiellaKeyboardView: UIView,
 
   private(set) var overlays: [KeyType: DictusKeyOverlayView] = [:]
 
-  override var bounds: CGRect {
-    didSet {
-      guard bounds.size != oldValue.size else { return }
-      update()
-    }
+  private var lastLayoutSize: CGSize = .zero
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard bounds.size != lastLayoutSize else { return }
+    lastLayoutSize = bounds.size
+    cancelActiveInteractions()
+    layout.invalidateLayout()
+    update()
   }
 
   private func showOverlay(forKeyAtIndexPath indexPath: IndexPath) {
@@ -342,28 +344,15 @@ final class GiellaKeyboardView: UIView,
     overlay.rightAnchor.constraint(lessThanOrEqualTo: superview.rightAnchor, constant: -4).dictusEnable(priority: .required)
   }
 
-  func removeOverlay(forKey key: KeyDefinition) {
-    ghostKeyView?.removeFromSuperview()
-    ghostKeyView = nil
-    overlays[key.type]?.removeFromSuperview()
-    overlays[key.type] = nil
-  }
-
   func cancelActiveInteractions() {
-    if voiceMicHoldActive {
-      voiceMicHoldActive = false
-      delegate?.didEndVoiceMicHold(cancelled: true)
-    }
+    if voiceMicHoldTouch != nil { endVoiceMicHold(cancelled: true) }
     (longpressController as? DictusLongPressCursorMovementController)?.cancel()
     longpressController = nil
-    currentlyLongpressedKey = nil
     setTrackpadKeysDimmed(false, animated: false)
     collectionView.alpha = 1.0
-    spaceHoldTouch = nil
+    longpressTouch = nil
     activeTouch = nil
     activeKey = nil
-    dismissOverlayTimer?.invalidate()
-    dismissOverlayTimer = nil
     cancelKeyRepeat()
     removeAllOverlays()
   }
@@ -389,41 +378,32 @@ final class GiellaKeyboardView: UIView,
   }
 
   func removeAllOverlays() {
-    ghostKeyView?.removeFromSuperview()
-    ghostKeyView = nil
+    dismissOverlayTimer?.invalidate()
+    dismissOverlayTimer = nil
     for overlay in overlays.values { overlay.removeFromSuperview() }
     overlays = [:]
+    ghostKeyView?.removeFromSuperview()
+    ghostKeyView = nil
   }
 
   // MARK: - LongPress Delegates
 
-  func longpress(didCreateOverlayContentView contentView: UIView) {
+  func longpress(didCreateOverlayContentView contentView: UIView, size: CGSize) {
     if overlays.first?.value.overlayContentView == nil, let activeKey {
       showOverlay(forKeyAtIndexPath: activeKey.indexPath)
     }
     guard let overlayContentView = overlays.first?.value.overlayContentView else { return }
     overlayContentView.subviews.forEach { $0.removeFromSuperview() }
     overlayContentView.addSubview(contentView)
-    contentView.setContentCompressionResistancePriority(.required, for: .vertical)
     contentView.dictusFill(superview: overlayContentView)
-
-    if activeKey != nil, let values = (longpressController as? DictusLongPressOverlayController)?.longpressValues {
-      let count = values.count
-      let w = count > theme.popupLongpressKeysPerRow
-        ? longpressKeySize().width * ceil(CGFloat(count) / 2.0) + theme.keyHorizontalMargin
-        : longpressKeySize().width * CGFloat(count) + theme.keyHorizontalMargin
-      let h = count > theme.popupLongpressKeysPerRow ? longpressKeySize().height * 2 : longpressKeySize().height
-      contentView.widthAnchor.constraint(equalToConstant: w).dictusEnable(priority: .required)
-      contentView.heightAnchor.constraint(equalToConstant: h).dictusEnable(priority: .required)
-    } else {
-      contentView.heightAnchor.constraint(equalToConstant: longpressKeySize().height).dictusEnable(priority: .required)
-    }
+    contentView.widthAnchor.constraint(equalToConstant: size.width).dictusEnable(priority: .defaultHigh)
+    contentView.heightAnchor.constraint(equalToConstant: size.height).dictusEnable(priority: .required)
+    layoutIfNeeded()
     contentView.layoutIfNeeded()
   }
 
   func longpressDidCancel() {
     longpressController = nil
-    currentlyLongpressedKey = nil
     setTrackpadKeysDimmed(false, animated: true)
     if collectionView.alpha < 1.0 {
       UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
@@ -435,12 +415,9 @@ final class GiellaKeyboardView: UIView,
   func longpress(didSelectKey key: KeyDefinition) {
     delegate?.didTriggerKey(key)
     longpressController = nil
-    currentlyLongpressedKey = nil
   }
 
-  func longpressFrameOfReference() -> CGRect { bounds }
-
-  func longpressKeySize() -> CGSize {
+  private func longpressKeySize() -> CGSize {
     let width = bounds.size.width / CGFloat(max(1, popupSizingRow?.count ?? 10))
     let height = max(24.0, ((bounds.size.height / CGFloat(max(1, currentPage.count))) - theme.popupCornerRadius * 2) * 0.6)
     return CGSize(width: width, height: height)
@@ -452,23 +429,20 @@ final class GiellaKeyboardView: UIView,
   // MARK: - UIGestureRecognizerDelegate
 
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-    guard gestureRecognizer === longpressGestureRecognizer, longpressGestureRecognizer.numberOfTouches == 0 else {
-      return true
-    }
+    guard gestureRecognizer === longpressGestureRecognizer else { return true }
+    guard longpressGestureRecognizer.numberOfTouches == 0, longpressController == nil,
+          voiceMicHoldTouch == nil,
+          let indexPath = resolvedIndexPath(at: touch.location(in: collectionView)) else { return false }
     var delay = Self.keyHoldDelay
-    var onSpaceForTrackpad = false
-    if let indexPath = collectionView.indexPathForItem(at: clampedPoint(touch.location(in: collectionView))) {
-      let type = currentPage[indexPath.section][indexPath.row].type
-      if case .spacebar = type {
-        onSpaceForTrackpad = !spaceHoldUsesRecording
-        delay = spaceHoldUsesRecording ? Self.micHoldDelay : TrackpadCursor.holdDelay
-      } else if case .voiceMic = type {
-        delay = Self.micHoldDelay
-      }
+    let type = currentPage[indexPath.section][indexPath.row].type
+    if case .spacebar = type {
+      delay = spaceHoldUsesRecording ? Self.micHoldDelay : TrackpadCursor.holdDelay
+    } else if case .voiceMic = type {
+      delay = Self.micHoldDelay
     }
     longpressGestureRecognizer.minimumPressDuration = delay
     longpressGestureRecognizer.allowableMovement = TrackpadCursor.holdSlop
-    spaceHoldTouch = onSpaceForTrackpad ? touch : nil
+    longpressTouch = touch
     return true
   }
 
@@ -506,9 +480,16 @@ final class GiellaKeyboardView: UIView,
       {
         cell.keyView?.active = false
       }
-      if newValue == nil, let activeKey {
-        dismissOverlayTimer = Timer.scheduledTimer(withTimeInterval: Self.overlayDismissDelay, repeats: false) { [weak self] _ in
-          Task { @MainActor [weak self] in self?.removeOverlay(forKey: activeKey.key) }
+      if newValue == nil, activeKey != nil {
+        if !overlays.isEmpty {
+          dismissOverlayTimer = Timer.scheduledTimer(withTimeInterval: Self.overlayDismissDelay, repeats: false) { [weak self] timer in
+            let identity = ObjectIdentifier(timer)
+            MainActor.assumeIsolated {
+              guard let self, let scheduled = self.dismissOverlayTimer,
+                    ObjectIdentifier(scheduled) == identity else { return }
+              self.removeAllOverlays()
+            }
+          }
         }
         stopKeyRepeat()
       } else if let next = newValue, !next.key.type.isInputKey {
@@ -580,10 +561,7 @@ final class GiellaKeyboardView: UIView,
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with _: UIEvent?) {
-    if let longpressController, let touch = touches.first {
-      longpressController.touchesBegan(touch.location(in: collectionView))
-      return
-    }
+    guard voiceMicHoldTouch == nil, longpressController == nil else { return }
     // Fast multi-touch rollover: commit the previous touch-up key immediately before activating the new key.
     if let key = activeKey?.key {
       if key.type.triggersOnTouchUp { delegate?.didTriggerKey(key) }
@@ -605,10 +583,6 @@ final class GiellaKeyboardView: UIView,
         delegate?.didTriggerKey(prior)
         activeTouch = nil
         activeKey = nil
-      }
-
-      if case .spacebar = key.type, !spaceHoldUsesRecording {
-        spaceHoldTouch = touch
       }
 
       delegate?.didTriggerKeyFeedback(for: key)
@@ -650,8 +624,8 @@ final class GiellaKeyboardView: UIView,
   }
 
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-    if voiceMicHoldActive {
-      if let touch = touches.first {
+    if let touch = voiceMicHoldTouch {
+      if touches.contains(touch) {
         let current = touch.location(in: self)
         delegate?.didMoveVoiceMicHold(offsetY: current.y - voiceMicHoldStartPoint.y)
       }
@@ -661,8 +635,10 @@ final class GiellaKeyboardView: UIView,
       trackpad.touchesMoved(touches, with: event, in: collectionView)
       return
     }
-    if let longpressController, let touch = touches.first {
-      longpressController.touchesMoved(touch.location(in: collectionView))
+    if let longpressController {
+      if let touch = longpressTouch, touches.contains(touch) {
+        longpressController.touchesMoved(touch.location(in: collectionView))
+      }
       return
     }
     guard let currentActive = activeKey else { return }
@@ -706,39 +682,28 @@ final class GiellaKeyboardView: UIView,
   }
 
   override func touchesCancelled(_ touches: Set<UITouch>, with _: UIEvent?) {
-    if voiceMicHoldActive {
-      voiceMicHoldActive = false
-      delegate?.didEndVoiceMicHold(cancelled: true)
+    if let touch = voiceMicHoldTouch {
+      guard touches.contains(touch) else { return }
+    } else if let touch = longpressTouch, longpressController != nil {
+      guard touches.contains(touch) else { return }
+    } else if let touch = activeTouch, !touches.contains(touch) {
+      return
     }
-    (longpressController as? DictusLongPressCursorMovementController)?.cancel()
-    longpressController = nil
-    if activeTouch == nil || touches.contains(where: { $0 === activeTouch }) {
-      activeTouch = nil
-      activeKey = nil
-    }
-    if touches.contains(where: { $0 === spaceHoldTouch }) {
-      spaceHoldTouch = nil
-    }
+    cancelActiveInteractions()
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with _: UIEvent?) {
-    if touches.contains(where: { $0 === spaceHoldTouch }) {
-      spaceHoldTouch = nil
-    }
-    if voiceMicHoldActive {
-      voiceMicHoldActive = false
-      let endPoint = touches.first?.location(in: self) ?? voiceMicHoldStartPoint
-      let dragUp = voiceMicHoldStartPoint.y - endPoint.y > 44
-      let dragLeft = voiceMicHoldStartPoint.x - endPoint.x > 72
-      activeTouch = nil
-      activeKey = nil
-      delegate?.didEndVoiceMicHold(cancelled: dragUp || dragLeft)
+    if let touch = voiceMicHoldTouch {
+      guard touches.contains(touch) else { return }
+      let point = touch.location(in: self)
+      endVoiceMicHold(cancelled: voiceMicHoldStartPoint.y - point.y > 44 || voiceMicHoldStartPoint.x - point.x > 72)
       return
     }
-    if let trackpad = longpressController as? DictusLongPressCursorMovementController, !trackpad.owns(touches) { return }
-    if let longpressController, let touch = touches.first {
+    if let longpressController {
+      guard let touch = longpressTouch, touches.contains(touch) else { return }
       longpressController.touchesEnded(touch.location(in: collectionView))
       removeAllOverlays()
+      longpressTouch = nil
       activeTouch = nil
       activeKey = nil
       return
@@ -754,60 +719,56 @@ final class GiellaKeyboardView: UIView,
     activeKey = nil
   }
 
+  private func beginVoiceMicHold(touch: UITouch, fromSpacebar: Bool) {
+    lastVoiceHoldWasSpacebar = fromSpacebar
+    voiceMicHoldTouch = touch
+    voiceMicHoldStartPoint = touch.location(in: self)
+    activeKey = nil
+    delegate?.didBeginVoiceMicHold()
+  }
+
+  private func endVoiceMicHold(cancelled: Bool) {
+    voiceMicHoldTouch = nil
+    longpressTouch = nil
+    activeTouch = nil
+    delegate?.didEndVoiceMicHold(cancelled: cancelled)
+  }
+
   @objc private func touchesFoundLongpress(_ recognizer: UILongPressGestureRecognizer) {
-    let point = clampedPoint(recognizer.location(in: collectionView))
-    if recognizer.state == .began,
-       longpressController == nil,
-       !voiceMicHoldActive,
-       let indexPath = collectionView.indexPathForItem(at: point)
-    {
-      let key = currentPage[indexPath.section][indexPath.row]
-      currentlyLongpressedKey = key
-      switch key.type {
-      case let .input(string, _):
-        guard let values = longpressKeys(for: string) else { break }
-        let controller = DictusLongPressOverlayController(key: key, page: page, theme: theme, longpressValues: values)
-        controller.delegate = self
-        longpressController = controller
-        controller.touchesBegan(recognizer.location(in: collectionView))
-      case .spacebar:
-        if spaceHoldUsesRecording {
-          // Strict mutual exclusion: hold-to-talk ONLY, never enters TrackpadCursor.
-          lastVoiceHoldWasSpacebar = true
-          voiceMicHoldActive = true
-          voiceMicHoldStartPoint = recognizer.location(in: self)
-          activeKey = nil
-          delegate?.didBeginVoiceMicHold()
-        } else {
-          let trackpad = DictusLongPressCursorMovementController(touch: spaceHoldTouch, keyboardWidth: bounds.width)
-          trackpad.delegate = self
-          longpressController = trackpad
-          activeKey = nil
-          KeyboardClickSounds.playVoiceBoundaryFeedback(hapticStrength: .medium)
-          setTrackpadKeysDimmed(true, animated: true)
-          trackpad.touchesBegan(recognizer.location(in: collectionView))
-        }
-      case .voiceMic:
-        lastVoiceHoldWasSpacebar = false
-        voiceMicHoldActive = true
-        voiceMicHoldStartPoint = recognizer.location(in: self)
-        activeKey = nil
-        delegate?.didBeginVoiceMicHold()
-      case .backspace:
-        break
-      default:
-        delegate?.didTriggerHoldKey(key)
-      }
-    } else if voiceMicHoldActive, recognizer.state == .changed {
-      let current = recognizer.location(in: self)
-      delegate?.didMoveVoiceMicHold(offsetY: current.y - voiceMicHoldStartPoint.y)
-    } else if voiceMicHoldActive, recognizer.state == .ended || recognizer.state == .cancelled {
-      voiceMicHoldActive = false
-      let endPoint = recognizer.location(in: self)
-      let cancelled = recognizer.state == .cancelled
-        || (voiceMicHoldStartPoint.y - endPoint.y > 44)
-        || (voiceMicHoldStartPoint.x - endPoint.x > 72)
-      delegate?.didEndVoiceMicHold(cancelled: cancelled)
+    // Use the recognizer only to admit the hold; the owning touch drives movement and release.
+    guard recognizer.state == .began, longpressController == nil, voiceMicHoldTouch == nil,
+          let touch = longpressTouch, activeTouch === touch, let activeKey else { return }
+    let point = touch.location(in: collectionView)
+    switch activeKey.key.type {
+    case let .input(string, _):
+      guard let values = longpressKeys(for: string), !values.isEmpty,
+            let source = collectionView.layoutAttributesForItem(at: activeKey.indexPath)?.frame,
+            let superview else { return }
+      let maxWidth = superview.bounds.width - 8 - theme.popupCornerRadius * 2
+      guard maxWidth >= 1 else { return }
+      let controller = DictusLongPressOverlayController(
+        page: page, theme: theme, longpressValues: values, touchView: collectionView,
+        preferredCellSize: longpressKeySize(), sourceKeyFrame: source, maxWidth: maxWidth
+      )
+      controller.delegate = self
+      longpressController = controller
+      controller.touchesBegan(point)
+    case .spacebar where spaceHoldUsesRecording:
+      beginVoiceMicHold(touch: touch, fromSpacebar: true)
+    case .spacebar:
+      let trackpad = DictusLongPressCursorMovementController(touch: touch, keyboardWidth: bounds.width)
+      trackpad.delegate = self
+      longpressController = trackpad
+      self.activeKey = nil
+      KeyboardClickSounds.playVoiceBoundaryFeedback(hapticStrength: .medium)
+      setTrackpadKeysDimmed(true, animated: true)
+      trackpad.touchesBegan(point)
+    case .voiceMic:
+      beginVoiceMicHold(touch: touch, fromSpacebar: false)
+    case .backspace:
+      break
+    default:
+      delegate?.didTriggerHoldKey(activeKey.key)
     }
   }
 

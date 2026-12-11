@@ -3017,6 +3017,19 @@ pub struct AsrUsage {
 #[path = "history_learning.rs"]
 pub mod history_learning;
 
+struct PendingDictationPersistence {
+    count: Arc<std::sync::atomic::AtomicUsize>,
+    drained: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for PendingDictationPersistence {
+    fn drop(&mut self) {
+        if self.count.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.drained.notify_waiters();
+        }
+    }
+}
+
 pub struct OpenLessBackend {
     config: Arc<BackendConfig>,
     startup_error: Option<BackendError>,
@@ -8824,9 +8837,13 @@ impl OpenLessBackend {
     }
 
     pub fn clear_history(&self) -> Result<(), BackendError> {
-        self.history.clear()?;
+        self.clear_history_with_removed_ids().map(|_| ())
+    }
+
+    pub fn clear_history_with_removed_ids(&self) -> Result<Vec<String>, BackendError> {
+        let ids = self.history.clear_with_removed_ids()?;
         self.publish_history_changed();
-        Ok(())
+        Ok(ids)
     }
 
     fn publish_history_changed(&self) {
@@ -9207,6 +9224,20 @@ impl OpenLessBackend {
         replacement: String,
     ) -> Result<CorrectionRule, BackendError> {
         let rule = self.correction_rules.add(pattern, replacement)?;
+        self.publish_vocabulary_changed();
+        Ok(rule)
+    }
+
+    pub fn save_correction_rule(
+        &self,
+        id: Option<&str>,
+        pattern: String,
+        replacement: String,
+        enabled: Option<bool>,
+    ) -> Result<CorrectionRule, BackendError> {
+        let rule = self
+            .correction_rules
+            .save(id, pattern, replacement, enabled)?;
         self.publish_vocabulary_changed();
         Ok(rule)
     }
@@ -10021,6 +10052,8 @@ impl OpenLessBackend {
     pub async fn flush_pending_persistence(&self) {
         loop {
             let notified = self.persistence_drained.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self
                 .pending_persistence_count
                 .load(std::sync::atomic::Ordering::Acquire)
@@ -10724,15 +10757,24 @@ impl OpenLessBackend {
         // Reuse the same identity-checked reset as failure/cancellation. A
         // delayed successful completion must not clear its successor's state,
         // transcript, silence detector or physical-hotkey generation.
+        // Register before releasing the session: a new start can flush as soon
+        // as it observes Idle, including while async cleanup is still running.
+        let deferred = defer_persistence_host.map(|host| {
+            self.pending_persistence_count
+                .fetch_add(1, Ordering::AcqRel);
+            let pending = PendingDictationPersistence {
+                count: Arc::clone(&self.pending_persistence_count),
+                drained: Arc::clone(&self.persistence_drained),
+            };
+            (host, pending)
+        });
         self.reset_dictation_session(session_id);
         self.cleanup_voice_activation_after_dictation(session_id)
             .await;
-        if let Some(host) = defer_persistence_host {
-            let count = Arc::clone(&self.pending_persistence_count);
-            let drained = Arc::clone(&self.persistence_drained);
-            count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if let Some((host, pending)) = deferred {
             let result_clone = result.clone();
             tokio::task::spawn_blocking(move || {
+                let _pending = pending;
                 host.persist_completed_dictation(
                     &context,
                     &result_clone,
@@ -10741,9 +10783,6 @@ impl OpenLessBackend {
                     &references,
                 );
                 let _ = host.cleanup_cloud_note(session_id, true);
-                if count.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 {
-                    drained.notify_waiters();
-                }
             });
             host_result?;
             Ok(result)

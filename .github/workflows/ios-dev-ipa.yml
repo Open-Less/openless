@@ -48,12 +48,13 @@ jobs:
       - name: Clippy iOS Host and shared openless-core
         timeout-minutes: 5
         run: |
-          cargo clippy --manifest-path openless-all/ios/CoreHost/Cargo.toml -p openless-ios-host --all-targets --locked -- -D warnings -A clippy::collapsible_if
-          cargo clippy --manifest-path openless-all/app/Cargo.toml -p openless-core --all-targets --locked -- -D warnings -A clippy::collapsible_if
+          cargo clippy --manifest-path openless-all/ios/CoreHost/Cargo.toml -p openless-ios-host --all-targets --locked -- -D warnings
+          cargo clippy --manifest-path openless-all/app/Cargo.toml -p openless-core --all-targets --locked -- -D warnings
       - name: Test predictions and native audio
         timeout-minutes: 5
         working-directory: openless-all/ios
         run: |
+          python3 scripts/test-interface-resources.py
           python3 scripts/build-predictions.py
           bash scripts/test-predictions.sh
           bash scripts/test-audio.sh
@@ -88,13 +89,13 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/cicd/cli.mjs ios --target device --mode release --signing unsigned --output-dir "$IPA_OUT_DIR"
-          SHORT_SHA="$(git rev-parse --short=8 HEAD)"
-          IPA_PATH="$IPA_OUT_DIR/OpenLess-iOS-Dev-${SHORT_SHA}-unsigned.ipa"
-          mv "$IPA_OUT_DIR"/OpenLess_*_ios_arm64-*-unsigned.ipa "$IPA_PATH"
-          rm "$IPA_OUT_DIR/SHA256SUMS"
-          shasum -a 256 "$IPA_PATH" > "$IPA_OUT_DIR/SHA256SUMS.txt"
+          mv "$IPA_OUT_DIR/SHA256SUMS" "$IPA_OUT_DIR/SHA256SUMS.txt"
+          (cd "$IPA_OUT_DIR" && shasum -a 256 -c SHA256SUMS.txt)
       - name: Verify shared sources untouched
         run: git diff --exit-code -- openless-all/app
+      - name: Test SenseVoice model installation
+        working-directory: openless-all/ios
+        run: swift test --package-path Packages/LocalSpeech
       - name: Upload unsigned iOS Dev IPA
         uses: actions/upload-artifact@v6
         with:

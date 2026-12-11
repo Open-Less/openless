@@ -50,7 +50,7 @@ export function buildIos({
     throw new Error('iOS builds require a macOS host with Xcode.');
   }
 
-  const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'ios', mode: 'test' });
+  const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'ios', mode });
   const py = dryRun ? { command: 'python3', prefixArgs: [] } : resolvePythonCommand(cargoEnv);
 
   if (!dryRun && !commandExists('cmake', cargoEnv)) {
@@ -87,7 +87,7 @@ export function buildIos({
     cwd: IOS_ROOT,
     env: cargoEnv,
     dryRun,
-    title: 'Prepare & verify local speech models and xcframeworks',
+    title: 'Prepare local speech xcframeworks',
   });
 
   if (!rimeReady) {
@@ -157,7 +157,10 @@ export function buildIos({
     const finalOutDir = resolve(outputDir || join(IOS_ROOT, '.build', 'artifacts'));
 
     if (packageIpa && target === 'device' && signing === 'unsigned') {
-      const version = readAllVersions().packageJson;
+      const version = readAllVersions().iosMarketing;
+      if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
+        throw new Error('Invalid MARKETING_VERSION in the iOS Version.xcconfig.');
+      }
       const shortSha = gitSha().slice(0, 8) || 'local';
       const ipaName = `OpenLess_${version}_ios_arm64-${shortSha}-unsigned.ipa`;
       const ipaPath = join(finalOutDir, ipaName);
@@ -253,8 +256,6 @@ export function checkIos({ dryRun = false, env = process.env } = {}) {
       '--',
       '-D',
       'warnings',
-      '-A',
-      'clippy::collapsible_if',
     ],
     {
       cwd: REPO_ROOT,
@@ -296,8 +297,6 @@ export function checkIos({ dryRun = false, env = process.env } = {}) {
       '--',
       '-D',
       'warnings',
-      '-A',
-      'clippy::collapsible_if',
     ],
     {
       cwd: REPO_ROOT,

@@ -95,37 +95,52 @@ pub fn normalize_baseline_for_remote(
     let Some(baseline) = baseline else {
         return Ok(None);
     };
-    let remote_set = remote.documents();
-    let remote_has_history = remote_set
-        .documents
-        .iter()
-        .any(|doc| doc.kind == DocumentKind::History)
-        || remote_set
-            .tombstones
-            .iter()
-            .any(|mark| mark.kind == DocumentKind::History);
-    if remote_has_history {
+    if has_history(remote.documents()) {
         return Ok(Some(baseline));
     }
     let baseline_has_history = baseline
         .documents()
         .documents
         .iter()
-        .any(|doc| doc.kind == DocumentKind::History)
-        || baseline
-            .documents()
-            .tombstones
-            .iter()
-            .any(|mark| mark.kind == DocumentKind::History);
+        .any(|doc| doc.kind == DocumentKind::History);
     if !baseline_has_history {
         return Ok(Some(baseline));
     }
     let revision = baseline.observed_revision();
     let mut set = baseline.documents().clone();
+    // A peer omitting history cannot acknowledge or supersede deletions.
     set.documents.retain(|doc| doc.kind != DocumentKind::History);
-    set.tombstones
-        .retain(|mark| mark.kind != DocumentKind::History);
     Ok(Some(validate_sync_documents(set, revision)?))
+}
+
+fn has_history(set: &DocumentSet) -> bool {
+    set.documents
+        .iter()
+        .any(|doc| doc.kind == DocumentKind::History)
+        || set
+            .tombstones
+            .iter()
+            .any(|mark| mark.kind == DocumentKind::History)
+}
+
+/// A desktop peer can omit the entire history class. Carry known deletions
+/// through the merge without manufacturing changes to the actual cloud head.
+pub(crate) fn diff_mobile_documents(
+    baseline: Option<&ValidatedSyncDocuments>,
+    local: &ValidatedSyncDocuments,
+    remote: &ValidatedSyncDocuments,
+) -> DocumentResult<super::MergePreview> {
+    let history_marks = baseline
+        .into_iter()
+        .flat_map(|base| &base.documents().tombstones)
+        .filter(|mark| mark.kind == DocumentKind::History);
+    if has_history(remote.documents()) || history_marks.clone().next().is_none() {
+        return super::diff_sync_documents(baseline, local, remote);
+    }
+    let mut projected = remote.documents().clone();
+    projected.tombstones.extend(history_marks.cloned());
+    let projected = validate_sync_documents(projected, remote.observed_revision())?;
+    super::diff_sync_documents(baseline, local, &projected)
 }
 
 /// Builds the upload snapshot from mobile's 8-class result while carrying
@@ -196,7 +211,9 @@ pub fn overlay_local_settings_for_restore(
         local_full
             .tombstones
             .iter()
-            .filter(|mark| !is_mobile_whitelisted(mark.kind))
+            // Restore must stay at the reviewed remote revision. A newer
+            // deletion from the receiver's local settings cannot join it.
+            .filter(|mark| !is_mobile_whitelisted(mark.kind) && mark.base_revision <= revision)
             .cloned(),
     );
 
@@ -653,19 +670,36 @@ mod tests {
                 "sortIndex": 0
             }),
         };
-        let baseline = project_mobile_whitelist(base_set(ios.clone(), vec![history_doc.clone()], vec![]), Revision::new(5)).unwrap();
-        let local = project_mobile_whitelist(base_set(ios, vec![history_doc], vec![]), rev).unwrap();
-        let remote_from_desktop = project_mobile_whitelist(base_set(mac, vec![], vec![]), rev).unwrap();
-
-        let normalized = normalize_baseline_for_remote(Some(baseline), &remote_from_desktop).unwrap();
-        let merged = crate::cloud_sync_e2ee_documents::diff_sync_documents(
-            normalized.as_ref(),
-            &local,
-            &remote_from_desktop,
+        let deleted = Tombstone {
+            id: "55555555-5555-4555-8555-555555555555".into(),
+            kind: DocumentKind::History,
+            deleted_at: "2026-12-09T09:31:00Z".into(),
+            base_revision: Revision::new(4),
+        };
+        let baseline = project_mobile_whitelist(
+            base_set(
+                ios.clone(),
+                vec![history_doc.clone()],
+                vec![deleted.clone()],
+            ),
+            Revision::new(5),
         )
         .unwrap();
+        let local = project_mobile_whitelist(
+            base_set(ios, vec![history_doc], vec![deleted.clone()]),
+            rev,
+        )
+        .unwrap();
+        let remote = project_mobile_whitelist(base_set(mac, vec![], vec![]), rev).unwrap();
+        let normalized = normalize_baseline_for_remote(Some(baseline), &remote).unwrap();
+        assert_eq!(
+            normalized.as_ref().unwrap().documents().tombstones.as_slice(),
+            std::slice::from_ref(&deleted)
+        );
+        let merged = diff_mobile_documents(normalized.as_ref(), &local, &remote).unwrap();
         assert!(merged.conflicts().is_empty());
         let resolved = merged.resolve(&[]).unwrap();
+        assert_eq!(resolved.documents().tombstones, [deleted]);
         assert_eq!(
             resolved
                 .documents()
@@ -699,6 +733,9 @@ mod tests {
 
         let uploaded =
             overlay_desktop_passthrough_for_upload(&mobile_scoped, &remote_full).unwrap();
+        let restored = overlay_local_settings_for_restore(&mobile_scoped, &remote_full).unwrap();
+        assert_eq!(restored.observed_revision(), mobile_scoped.observed_revision());
+        assert!(restored.documents().tombstones.is_empty());
         assert_eq!(uploaded.observed_revision(), Revision::new(9));
         assert!(uploaded.documents().tombstones.iter().any(|mark| {
             mark.kind == DocumentKind::Preferences && mark.id == "translationTargetLanguage"

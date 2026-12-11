@@ -45,14 +45,18 @@ extension VoiceMailboxPort {
 
 @MainActor
 protocol ContentMailboxPort: AnyObject, Sendable {
+  func currentVocabularyGeneration() throws -> UInt64
   func publishVocabulary(_ snapshot: VocabularySnapshot) throws
   func publishCorrectionRules(_ snapshot: CorrectionRuleSnapshot) throws
-  func clearKeyboardSelectionOverride() throws
+  func currentKeyboardSelectionOverride() throws -> KeyboardSelectionOverride?
+  func clearKeyboardSelectionOverride(matchingID: UUID) throws
 }
 
 extension ContentMailboxPort {
   func publishCorrectionRules(_ snapshot: CorrectionRuleSnapshot) throws {}
-  func clearKeyboardSelectionOverride() throws {}
+  func currentVocabularyGeneration() throws -> UInt64 { 0 }
+  func currentKeyboardSelectionOverride() throws -> KeyboardSelectionOverride? { nil }
+  func clearKeyboardSelectionOverride(matchingID: UUID) throws {}
 }
 
 @MainActor

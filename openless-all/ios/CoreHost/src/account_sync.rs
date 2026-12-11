@@ -680,45 +680,11 @@ impl AccountSyncController {
     }
 
     pub async fn reset_local_sync_state(&self) -> Result<Value, BackendError> {
-        let _ = self.backend.cloud_sync_e2ee_lock().await;
+        let result = self.backend.cloud_sync_e2ee_reset_local_state().await;
         self.cache.lock().await.last_preview_id = None;
-        let sync_dir = self.backend.data_dir().join("encrypted-sync");
-        if sync_dir.is_dir() {
-            // Preserve `device-id` and `generation.*` so an active `LocalStorage`
-            // instance never subsequently writes ciphertext into `protected/` without
-            // `device-id` (which would otherwise fail `load_device_id` with
-            // `recovery_required` on the next launch).
-            if let Ok(entries) = std::fs::read_dir(&sync_dir) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name();
-                    let name_str = name.to_string_lossy();
-                    let should_remove = matches!(
-                        name_str.as_ref(),
-                        "protected" | "local-migration-protected" | "unlock-disabled"
-                    ) || (name_str.starts_with("restore-")
-                        && name_str.ends_with(".bin"))
-                        || name_str.ends_with(".enc");
-                    if should_remove {
-                        let path = entry.path();
-                        if path.is_dir() {
-                            let _ = std::fs::remove_dir_all(&path);
-                        } else {
-                            let _ = std::fs::remove_file(&path);
-                        }
-                    }
-                }
-            }
-            let device_id_path = sync_dir.join("device-id");
-            let valid_device_id = std::fs::read_to_string(&device_id_path)
-                .ok()
-                .is_some_and(|raw| uuid::Uuid::parse_str(raw.trim()).is_ok());
-            if !valid_device_id {
-                let _ = std::fs::write(&device_id_path, uuid::Uuid::new_v4().to_string());
-            }
-        }
         Ok(json!({
             "reset": true,
-            "status": self.get_sync_status_local().ok(),
+            "status": self.encode_sync_status(result?, None)?,
         }))
     }
 }

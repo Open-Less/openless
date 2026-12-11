@@ -1,11 +1,13 @@
 #import "OLKeyboardURLOpener.h"
 
+#if !OPENLESS_APPSTORE
 @protocol OLURLOpeningResponder <NSObject>
 @optional
 - (void)openURL:(NSURL *)url
         options:(NSDictionary<NSString *, id> *)options
     completionHandler:(void (^ _Nullable)(BOOL success))completion;
 @end
+#endif
 
 static void OLDeliverResultOnMain(void (^ _Nullable completion)(BOOL accepted), BOOL accepted) {
   if (!completion) {
@@ -25,6 +27,7 @@ void OLOpenURLViaResponderChain(
     NSURL *url,
     void (^ _Nullable completion)(BOOL accepted)) {
   void (^copiedCompletion)(BOOL accepted) = [completion copy];
+#if !OPENLESS_APPSTORE
   if (!responder || !url) {
     OLDeliverResultOnMain(copiedCompletion, NO);
     return;
@@ -80,6 +83,9 @@ void OLOpenURLViaResponderChain(
     }
     current = current.nextResponder;
   }
-
+#else
+  (void)responder;
+  (void)url;
+#endif
   OLDeliverResultOnMain(copiedCompletion, NO);
 }

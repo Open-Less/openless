@@ -21,7 +21,8 @@ private nonisolated final class LiveSenseVoiceStream: @unchecked Sendable {
   private var pendingBatch = Data()
   private var totalFedBytes: UInt64 = 0
   private var didStartChunked = false
-  private var chainTask: Task<Void, Never>?
+  private var worker: Task<Void, Never>?
+  private var finishing = false
   private var cancelled = false
 
   init(
@@ -39,56 +40,56 @@ private nonisolated final class LiveSenseVoiceStream: @unchecked Sendable {
   func cancel() {
     lock.lock()
     cancelled = true
-    let task = chainTask
-    chainTask = nil
+    let task = worker
+    worker = nil
     pendingBatch.removeAll(keepingCapacity: false)
     lock.unlock()
     task?.cancel()
   }
 
   func append(_ pcm: Data, runtime: SenseVoiceRuntime) {
-    var flushData: Data?
     lock.lock()
-    if !cancelled {
-      pendingBatch.append(pcm)
-      totalFedBytes += UInt64(pcm.count)
-      // Flush every ~250ms (8,000 B) so trailing-silence ANE speculative pre-decode fires immediately!
-      if pendingBatch.count >= 8_000 {
-        flushData = pendingBatch
-        pendingBatch = Data()
-        didStartChunked = true
-      }
-    }
-    let previousTask = flushData != nil ? chainTask : nil
-    if let batch = flushData {
-      let streamUUID = self.streamUUID
-      let language = self.language
-      let onPartial = self.onPartial
-      let nextTask = Task(priority: .userInitiated) {
-        await previousTask?.value
-        guard !Task.isCancelled else { return }
+    defer { lock.unlock() }
+    guard !cancelled, !finishing else { return }
+    pendingBatch.append(pcm)
+    totalFedBytes += UInt64(pcm.count)
+    // Coalesce incoming PCM while the single decoder is busy, preserving sample order.
+    guard worker == nil, pendingBatch.count >= 8_000 else { return }
+    worker = Task(priority: .userInitiated) { [weak self] in
+      while let self, !Task.isCancelled, let batch = self.nextBatch() {
         if let partial = try? await runtime.transcribeChunkedStream(
-          sessionID: streamUUID,
+          sessionID: self.streamUUID,
           appendPCM: batch,
           isFinal: false,
-          language: language
-        ), !partial.isEmpty {
+          language: self.language
+        ), !partial.isEmpty, !Task.isCancelled {
           await MainActor.run {
-            onPartial(partial)
+            if !Task.isCancelled { self.onPartial(partial) }
           }
         }
       }
-      chainTask = nextTask
     }
-    lock.unlock()
   }
 
-  func drainForFinish() -> (usedChunked: Bool, remaining: Data, totalFedBytes: UInt64, chain: Task<Void, Never>?) {
+  private func nextBatch() -> Data? {
     lock.lock()
-    let result = (didStartChunked, pendingBatch, totalFedBytes, chainTask)
+    defer { lock.unlock() }
+    guard !cancelled, !finishing, pendingBatch.count >= 8_000 else {
+      worker = nil
+      return nil
+    }
+    didStartChunked = true
+    let batch = pendingBatch
     pendingBatch = Data()
-    chainTask = nil
-    lock.unlock()
+    return batch
+  }
+
+  func drainForFinish() -> (usedChunked: Bool, remaining: Data, totalFedBytes: UInt64, worker: Task<Void, Never>?) {
+    lock.lock()
+    defer { lock.unlock() }
+    finishing = true
+    let result = (didStartChunked, pendingBatch, totalFedBytes, worker)
+    pendingBatch = Data()
     return result
   }
 }
@@ -104,22 +105,17 @@ final class NativeSpeechService {
     let engine: LocalSpeechEngineKind
     let locale: String
     let cancellation = LocalSpeechCancellation()
-    let onPartial: @MainActor @Sendable (String) -> Void
-    var chunkedBytesFed: UInt64 = 0
-    var usesChunkedSenseVoice = false
-    var chunkPredecodeTask: Task<Void, Never>?
+    var stream: LiveSenseVoiceStream?
 
     init(
       id: String,
       engine: LocalSpeechEngineKind,
-      locale: String,
-      onPartial: @escaping @MainActor @Sendable (String) -> Void
+      locale: String
     ) {
       self.id = id
       self.streamUUID = UUID(uuidString: id) ?? UUID()
       self.engine = engine
       self.locale = locale
-      self.onPartial = onPartial
     }
   }
 
@@ -307,14 +303,15 @@ final class NativeSpeechService {
       )
       onPartial(converted)
     }
-    let session = ActiveSession(id: id, engine: engine, locale: resolvedLocale, onPartial: normalizedPartial)
+    guard activeSession == nil, !Task.isCancelled else { throw VoiceFailure.cancelled }
+    let session = ActiveSession(id: id, engine: engine, locale: resolvedLocale)
     activeSession = session
 
     do {
-      try pcmBuffer.begin(id: id, forwardsToMain: engine == .appleSpeechAnalyzer)
       switch engine {
       case .appleSpeechAnalyzer:
         setLiveSenseVoiceStream(nil)
+        try pcmBuffer.begin(id: id, forwardsToMain: true)
         try await apple.start(
           id: id,
           localeIdentifier: resolvedLocale,
@@ -333,24 +330,23 @@ final class NativeSpeechService {
         await senseVoice.prewarmInBackground()
         // When CoreML ANE is available, enable off-MainActor pause-triggered streaming pre-decode
         // so long utterances decode completed clauses on ANE in ~12ms bursts while speaking.
-        if await senseVoice.isCoreMLANEAvailable {
-          setLiveSenseVoiceStream(
-            LiveSenseVoiceStream(
-              id: id,
-              streamUUID: session.streamUUID,
-              language: resolvedLocale,
-              onPartial: normalizedPartial
-            )
+        let available = await senseVoice.isCoreMLANEAvailable
+        guard activeSession === session, !Task.isCancelled else { throw VoiceFailure.cancelled }
+        if available {
+          let stream = LiveSenseVoiceStream(
+            id: id, streamUUID: session.streamUUID, language: resolvedLocale, onPartial: normalizedPartial
           )
+          session.stream = stream
+          setLiveSenseVoiceStream(stream)
         } else {
-          setLiveSenseVoiceStream(nil)
+          try pcmBuffer.begin(id: id)
         }
       }
       guard activeSession === session, !Task.isCancelled else {
         throw VoiceFailure.cancelled
       }
     } catch {
-      setLiveSenseVoiceStream(nil)
+      if activeSession === session { setLiveSenseVoiceStream(nil) }
       pcmBuffer.cancel(id: id)
       if activeSession === session { activeSession = nil }
       throw error
@@ -378,10 +374,8 @@ final class NativeSpeechService {
   /// in `pcmBuffer`!), otherwise buffers in `pcmBuffer` or signals `.forwardToMain` for Apple Speech.
   nonisolated func consumeFromCore(_ pcm: Data, id: String) -> NativeAudioDisposition {
     liveStreamLock.lock()
-    let stream = liveSenseVoiceStream
-    liveStreamLock.unlock()
-
-    if let stream, stream.id == id {
+    defer { liveStreamLock.unlock() }
+    if let stream = liveSenseVoiceStream, stream.id == id {
       if !pcm.isEmpty {
         stream.append(pcm, runtime: senseVoice)
       }
@@ -390,7 +384,7 @@ final class NativeSpeechService {
     return pcmBuffer.append(pcm, id: id)
   }
 
-  /// Main-actor streaming feed (supports live Apple SpeechAnalyzer AND pause-chunked SenseVoice pre-decode).
+  /// Main-actor feed for coalesced Apple Speech PCM and callers without an FFI callback.
   func feedPCM(sessionID: String, data: Data) throws {
     guard let session = activeSession, session.id == sessionID else {
       throw VoiceFailure.cancelled
@@ -401,27 +395,7 @@ final class NativeSpeechService {
     case .appleSpeechAnalyzer:
       try apple.consume(data, id: sessionID)
     case .senseVoice:
-      session.usesChunkedSenseVoice = true
-      session.chunkedBytesFed += UInt64(data.count)
-      let runtime = senseVoice
-      let streamUUID = session.streamUUID
-      let language = session.locale
-      let onPartial = session.onPartial
-      let previous = session.chunkPredecodeTask
-      session.chunkPredecodeTask = Task {
-        await previous?.value
-        guard !Task.isCancelled else { return }
-        if let partial = try? await runtime.transcribeChunkedStream(
-          sessionID: streamUUID,
-          appendPCM: data,
-          isFinal: false,
-          language: language
-        ), !partial.isEmpty {
-          await MainActor.run {
-            onPartial(partial)
-          }
-        }
-      }
+      _ = consumeFromCore(data, id: sessionID)
     }
   }
 
@@ -443,9 +417,9 @@ final class NativeSpeechService {
       )
     }
     do {
-      let bufferedPCM = try pcmBuffer.finish(id: id)
       switch session.engine {
       case .appleSpeechAnalyzer:
+        _ = try pcmBuffer.finish(id: id)
         let result = try await apple.finish(id: id)
         guard activeSession === session, !Task.isCancelled else { throw VoiceFailure.cancelled }
         activeSession = nil
@@ -454,8 +428,9 @@ final class NativeSpeechService {
       case .senseVoice:
         if let liveStream = takeLiveSenseVoiceStream(matching: id) {
           let drained = liveStream.drainForFinish()
+          await drained.worker?.value
+          guard activeSession === session, !Task.isCancelled else { throw VoiceFailure.cancelled }
           if drained.usedChunked {
-            await drained.chain?.value
             let text = try await senseVoice.transcribeChunkedStream(
               sessionID: liveStream.streamUUID,
               appendPCM: drained.remaining,
@@ -468,7 +443,7 @@ final class NativeSpeechService {
             return (applyScript(text), durationMs)
           } else {
             // Very short utterance (<250ms) never flushed to chunked stream; decode remaining directly!
-            let audioBytes = drained.remaining.isEmpty ? bufferedPCM : drained.remaining
+            let audioBytes = drained.remaining
             let text = try await senseVoice.transcribePCM16(
               audioBytes,
               language: liveStream.language,
@@ -481,34 +456,21 @@ final class NativeSpeechService {
           }
         }
 
-        if session.usesChunkedSenseVoice {
-          await session.chunkPredecodeTask?.value
-          let text = try await senseVoice.transcribeChunkedStream(
-            sessionID: session.streamUUID,
-            appendPCM: Data(),
-            isFinal: true,
-            language: session.locale
-          )
-          guard activeSession === session, !Task.isCancelled else { throw VoiceFailure.cancelled }
-          let durationMs = session.chunkedBytesFed * 1000 / UInt64(AudioPCM.bytesPerSecond)
-          activeSession = nil
-          return (applyScript(text), durationMs)
-        } else {
-          let text = try await senseVoice.transcribePCM16(
-            bufferedPCM,
-            language: session.locale,
-            cancellation: session.cancellation
-          )
-          guard activeSession === session, !Task.isCancelled else { throw VoiceFailure.cancelled }
-          let durationMs = UInt64(bufferedPCM.count) * 1000 / UInt64(AudioPCM.bytesPerSecond)
-          activeSession = nil
-          return (applyScript(text), durationMs)
-        }
+        let bufferedPCM = try pcmBuffer.finish(id: id)
+        let text = try await senseVoice.transcribePCM16(
+          bufferedPCM,
+          language: session.locale,
+          cancellation: session.cancellation
+        )
+        guard activeSession === session, !Task.isCancelled else { throw VoiceFailure.cancelled }
+        let durationMs = UInt64(bufferedPCM.count) * 1000 / UInt64(AudioPCM.bytesPerSecond)
+        activeSession = nil
+        return (applyScript(text), durationMs)
       }
     } catch {
-      setLiveSenseVoiceStream(nil)
+      if activeSession === session { setLiveSenseVoiceStream(nil) }
       pcmBuffer.cancel(id: id)
-      session.chunkPredecodeTask?.cancel()
+      session.stream?.cancel()
       await senseVoice.cancelChunkedStream(sessionID: session.streamUUID)
       if activeSession === session { activeSession = nil }
       throw error
@@ -522,7 +484,7 @@ final class NativeSpeechService {
     setLiveSenseVoiceStream(nil)
     pcmBuffer.cancel(id: id)
     previous?.cancellation.cancel()
-    previous?.chunkPredecodeTask?.cancel()
+    previous?.stream?.cancel()
     if let streamUUID = previous?.streamUUID {
       await senseVoice.cancelChunkedStream(sessionID: streamUUID)
     }

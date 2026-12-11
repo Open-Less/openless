@@ -10,7 +10,7 @@ use openless_core::domains::MarketplaceQuery;
 use openless_core::errors::{BackendError, BackendErrorCode};
 use openless_core::shared_types::LEARNED_VOCAB_NOTE;
 use openless_core::style_packs::{StylePack, StylePackKind};
-use openless_core::types::{PolishMode, RuleSource};
+use openless_core::types::PolishMode;
 use openless_core::OpenLessBackend;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -23,20 +23,23 @@ fn recordings_dir(backend: &OpenLessBackend) -> PathBuf {
     backend.data_dir().join("recordings")
 }
 
+fn valid_recording_id(id: &str) -> bool {
+    !id.is_empty() && !id.contains(['/', '\\']) && !id.contains("..")
+}
+
 fn recording_path_for(backend: &OpenLessBackend, id: &str) -> Option<PathBuf> {
-    let trimmed = id.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains("..")
-    {
+    let id = id.trim();
+    if !valid_recording_id(id) {
         return None;
     }
-    let path = recordings_dir(backend).join(format!("{trimmed}.wav"));
+    let path = recordings_dir(backend).join(format!("{id}.wav"));
     path.is_file().then_some(path)
 }
 
 fn remove_recording_files(backend: &OpenLessBackend, id: &str) {
+    if !valid_recording_id(id) {
+        return;
+    }
     let dir = recordings_dir(backend);
     for suffix in [".wav", ".raw.wav"] {
         let path = dir.join(format!("{id}{suffix}"));
@@ -184,7 +187,7 @@ pub async fn retranscribe_history(
             "audio recording is not available for this history entry",
         )
     })?;
-    let pcm = read_staged_pcm_bytes(&audio_path)?;
+    let pcm = read_staged_pcm_bytes(audio_path).await?;
     let retranscribed = backend
         .services()
         .auxiliary
@@ -273,12 +276,8 @@ pub fn delete_history(backend: &OpenLessBackend, args: Value) -> Result<Value, B
 }
 
 pub fn clear_history(backend: &OpenLessBackend) -> Result<Value, BackendError> {
-    backend.clear_history()?;
-    let dir = recordings_dir(backend);
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let _ = std::fs::remove_file(entry.path());
-        }
+    for id in backend.clear_history_with_removed_ids()? {
+        remove_recording_files(backend, &id);
     }
     Ok(json!({ "cleared": true }))
 }
@@ -645,43 +644,17 @@ pub fn save_correction(backend: &OpenLessBackend, args: Value) -> Result<Value, 
             BackendError::new(BackendErrorCode::InvalidArgument, "replacement is required")
         })?;
 
-    if let Some(id) = args["id"]
+    let id = args["id"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if let Some(enabled) = args["enabled"].as_bool() {
-            backend.set_correction_rule_enabled(id, enabled)?;
-        }
-        let existing = backend.list_correction_rules()?;
-        if existing
-            .iter()
-            .any(|r| r.id == id && (r.pattern != pattern || r.replacement != replacement))
-        {
-            backend.remove_correction_rule(id)?;
-            let created = backend.add_correction_rule(pattern.into(), replacement.into())?;
-            if let Some(enabled) = args["enabled"].as_bool() {
-                if !enabled {
-                    backend.set_correction_rule_enabled(&created.id, false)?;
-                }
-            }
-            return Ok(json!({ "rule": created }));
-        }
-        if let Some(rule) = backend
-            .list_correction_rules()?
-            .into_iter()
-            .find(|r| r.id == id)
-        {
-            return Ok(json!({ "rule": rule }));
-        }
-    }
-
-    let created = backend.add_correction_rule(pattern.into(), replacement.into())?;
-    if args["enabled"].as_bool() == Some(false) {
-        backend.set_correction_rule_enabled(&created.id, false)?;
-    }
-    let _ = RuleSource::Manual;
-    Ok(json!({ "rule": created }))
+        .filter(|id| !id.is_empty());
+    let rule = backend.save_correction_rule(
+        id,
+        pattern.into(),
+        replacement.into(),
+        args["enabled"].as_bool(),
+    )?;
+    Ok(json!({ "rule": rule }))
 }
 
 pub fn delete_correction(backend: &OpenLessBackend, args: Value) -> Result<Value, BackendError> {

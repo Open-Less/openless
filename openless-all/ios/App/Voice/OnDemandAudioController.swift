@@ -13,7 +13,7 @@ import os
 ///   are deactivated immediately on stop/cancel (`.notifyOthersOnDeactivation`), so iOS never
 ///   shows an idle orange mic indicator or Control Center "Now Playing" banner.
 /// - Validates `hwFormat.sampleRate > 0 && hwFormat.channelCount > 0` before mounting the tap.
-/// - Runs a strict **1.2s first-frame PCM watchdog** with exactly 1 bounded engine rebuild retry.
+/// - Runs a strict first-frame PCM watchdog with exactly 1 bounded engine rebuild retry.
 /// - Immediately removes the input tap and releases the microphone upon `stopCapture()` or `cancelCapture()`
 ///   before waiting for resampler tail drain.
 /// - Outputs canonical 16 kHz / Int16 / Mono PCM alongside real-time RMS audio levels.
@@ -47,12 +47,8 @@ final class OnDemandAudioController {
     label: "app.openless.ios.audio-control",
     qos: .userInteractive
   )
-  private nonisolated let sessionLifecycleLock = OSAllocatedUnfairLock<UInt64>(initialState: 0)
-
-  private var engine = AVAudioEngine()
-  private var inputTapInstalled = false
+  private let hardware = CaptureHardware()
   private let callObserver = CXCallObserver()
-  private var keepStandbyArmed = false
   private var isStarting = false
   private var isDraining = false
   private var startRevision: UInt64 = 0
@@ -61,11 +57,10 @@ final class OnDemandAudioController {
   // Thread-safe generation lock so real-time audio tap closures never retain `self`
   // and stale tap callbacks drop instantly upon stop/rebuild.
   private let captureGenerationLock = OSAllocatedUnfairLock<UInt64>(initialState: 0)
-  private var pcmWorker: PCMWorker?
   private var pcmQueueTask: Task<Void, Never>?
   private var packetContinuation: AsyncStream<AudioPacket>.Continuation?
-  private var firstFrameWatchdogTask: Task<Void, Never>?
-  private var attemptedRouteRecoveryInSession = false
+  private var firstTapSignal: AsyncStream<Bool>.Continuation?
+  private var activeTap: CaptureTap?
 
   init() {
     observeAudioNotifications()
@@ -120,7 +115,6 @@ final class OnDemandAudioController {
   // MARK: - Standby Keep-Alive (Zero Idle Audio Session / Zero Silent Playback)
 
   func setStandbyKeepAliveArmed(_ armed: Bool) {
-    keepStandbyArmed = armed
     // Never play silent audio or hold `.playAndRecord` while idle — VideoCall PiP keeps the host alive
     // without touching the microphone, Bluetooth HFP route, or Control Center Now Playing.
     isStandbyKeepAliveRunning = false
@@ -130,23 +124,32 @@ final class OnDemandAudioController {
   }
 
   private func deactivateAudioSessionSafely() {
-    isStandbyKeepAliveRunning = false
-    // Bump lifecycle generation and deactivate asynchronously off `@MainActor` so
-    // CoreAudio teardown (50–250ms) NEVER blocks `stopCapture()` -> ASR / polish,
-    // while still immediately extinguishing the orange mic dot & restoring media playback.
-    // A rapid next `startCapture()` bumps the generation again and cancels stale deactivation!
-    let expectedGen = sessionLifecycleLock.withLock { value -> UInt64 in
-      value &+= 1
-      return value
-    }
-    let lock = sessionLifecycleLock
-    audioControlQueue.async {
-      guard lock.withLock({ $0 == expectedGen }) else { return }
-      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    let generation = captureGenerationLock.withLock { $0 }
+    scheduleDeactivation(for: generation)
+  }
+
+  private func scheduleDeactivation(for generation: UInt64) {
+    let lock = captureGenerationLock
+    let queue = audioControlQueue
+    queue.async {
+      guard lock.withLock({ $0 == generation }) else { return }
+      do {
+        try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      } catch let error as NSError where error.code == AVAudioSession.ErrorCode.isBusy.rawValue {
+        // Older systems can report busy while the I/O teardown settles.
+        queue.asyncAfter(deadline: .now() + .milliseconds(100)) {
+          guard lock.withLock({ $0 == generation }) else { return }
+          try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+      } catch {
+        Self.logger.warning("Audio session deactivation failed: \(error.localizedDescription)")
+      }
     }
   }
 
-  // MARK: - On-Demand Capture with 1.2s First-PCM Watchdog & 1 Bounded Retry
+  private nonisolated static let logger = Logger(subsystem: "app.openless.ios", category: "audio-capture")
+
+  // MARK: - On-Demand Capture
 
   func startCapture(
     onPCM: @escaping @Sendable (Data) -> Void,
@@ -188,7 +191,9 @@ final class OnDemandAudioController {
         return
       } catch {
         if startRevision == revision {
-          await cleanupFailedStart()
+          isCapturing = false
+          releaseHardware(rebuild: true)
+          discardPCM()
         }
         try Task.checkCancellation()
         if attempt == 1 {
@@ -197,320 +202,140 @@ final class OnDemandAudioController {
         guard startRevision == revision, isStarting else {
           throw VoiceFailure.cancelled
         }
-        rebuildEngine()
       }
     }
-  }
-
-  private nonisolated static func configureAndActivateSession() throws {
-    let session = AVAudioSession.sharedInstance()
-    let options: AVAudioSession.CategoryOptions = [
-      .mixWithOthers,
-      .defaultToSpeaker,
-      .allowBluetooth,
-      .allowBluetoothA2DP,
-    ]
-    if session.category != .playAndRecord || session.mode != .default || session.categoryOptions != options {
-      try session.setCategory(.playAndRecord, mode: .default, options: options)
-    }
-    try? session.setPreferredIOBufferDuration(0.010)
-    try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
-    try session.setActive(true)
   }
 
   private func startCaptureAttempt(
     onPCM: @escaping @Sendable (Data) -> Void,
     onLevel: (@Sendable (Float) -> Void)?
   ) async throws {
-    // Cancel any pending async session deactivation so rapid back-to-back dictations reuse
-    // the warm CoreAudio session in <5ms instead of fighting teardown!
-    let activationGen = sessionLifecycleLock.withLock { value -> UInt64 in
+    let generation = captureGenerationLock.withLock { value -> UInt64 in
       value &+= 1
       return value
     }
-
-    do {
-      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-        audioControlQueue.async {
-          do {
-            try Self.configureAndActivateSession()
-            continuation.resume()
-          } catch {
-            continuation.resume(throwing: error)
-          }
-        }
-      }
-    } catch {
-      lastError = error.localizedDescription
-      restorePostCaptureSession()
-      throw VoiceFailure.recognition("麦克风会话启动失败，请重试。")
-    }
-
-    guard sessionLifecycleLock.withLock({ $0 == activationGen }), !Task.isCancelled, !isInterrupted else {
-      restorePostCaptureSession()
-      throw VoiceFailure.cancelled
-    }
-
-    // Query inputNode hardware format inside OLCatchObjCException so Bluetooth HFP route transitions
-    // can never crash the app with an uncaught AVAudioEngine NSException.
-    var hwFormat: AVAudioFormat?
-    var formatObjCError: NSError?
-    let gotFormat = OLCatchObjCException({
-      hwFormat = self.engine.inputNode.outputFormat(forBus: 0)
-    }, &formatObjCError)
-    guard gotFormat, let hwFormat, hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
-      lastError = formatObjCError?.localizedDescription
-      restorePostCaptureSession()
-      throw VoiceFailure.format
-    }
-    let inputNode = engine.inputNode
+    let (packets, packetContinuation) = AsyncStream<AudioPacket>.makeStream(
+      bufferingPolicy: .bufferingNewest(32)
+    )
+    let (firstFrames, firstTapSignal) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    self.packetContinuation = packetContinuation
+    self.firstTapSignal = firstTapSignal
+    let tap = CaptureTap(
+      generation: generation,
+      generationLock: captureGenerationLock,
+      packets: packetContinuation,
+      firstFrame: firstTapSignal
+    )
+    activeTap = tap
 
     let worker = PCMWorker()
-    pcmWorker = worker
-    attemptedRouteRecoveryInSession = false
-
-    var continuationRef: AsyncStream<AudioPacket>.Continuation?
-    let stream = AsyncStream<AudioPacket>(bufferingPolicy: .bufferingNewest(32)) { continuation in
-      continuationRef = continuation
-    }
-    packetContinuation = continuationRef
-
-    let firstHardwareBufferSeen = OSAllocatedUnfairLock<Bool>(initialState: false)
-    var firstTapContinuation: AsyncStream<Bool>.Continuation?
-    let firstTapFrames = AsyncStream<Bool>(bufferingPolicy: .bufferingNewest(1)) { continuation in
-      firstTapContinuation = continuation
-    }
-    let firstTapSignal = firstTapContinuation
-
-    // Note: CoreHost runs the full 48kHz RNNoise + dereverb + 10-band EQ + AGC chain whenever
-    // `noiseReductionEnabled` is on, so we skip Swift's redundant `StreamingSpeechPreconditioner`
-    // (eliminating Int16->Float->2xBiquad->Int16 + double-EQ distortion) and compute inline RMS!
     pcmQueueTask = Task.detached(priority: .userInitiated) {
-      for await packet in stream {
+      for await packet in packets {
         if Task.isCancelled { break }
         if let result = try? await worker.convertWithLevel(packet), !result.pcm.isEmpty {
+          guard !Task.isCancelled else { break }
           onPCM(result.pcm)
-          if let onLevel {
-            onLevel(result.level)
-          }
+          onLevel?(result.level)
         }
       }
       if !Task.isCancelled, let tail = try? await worker.finish() {
         for chunk in tail where !chunk.isEmpty {
+          guard !Task.isCancelled else { break }
           onPCM(chunk)
         }
       }
     }
 
-    if inputTapInstalled {
-      var removeErr: NSError?
-      _ = OLCatchObjCException({
-        inputNode.removeTap(onBus: 0)
-      }, &removeErr)
-      inputTapInstalled = false
-    }
-    let activeGen = captureGenerationLock.withLock { value -> UInt64 in
-      value &+= 1
-      return value
-    }
-    var tapError: NSError?
-    let tapInstalled = Self.installCaptureTap(
-      on: inputNode,
-      generationLock: captureGenerationLock,
-      activeGeneration: activeGen,
-      continuation: continuationRef,
-      firstBufferSeen: firstHardwareBufferSeen,
-      firstTapSignal: firstTapSignal,
-      errorOut: &tapError
-    )
-
-    guard tapInstalled else {
-      await cleanupFailedStart()
-      lastError = tapError?.localizedDescription
-      throw VoiceFailure.recognition("无法挂载麦克风采集通道，请重试。")
-    }
-    inputTapInstalled = true
-
-    // Run `engine.prepare()` + `engine.start()` off `@MainActor` on `audioControlQueue`
-    // so UI stays 120Hz responsive while CoreAudio hardware spins up.
-    let engineRef = self.engine
-    let startErrorMessage: String? = await withCheckedContinuation { continuation in
-      audioControlQueue.async {
-        var startObjCError: NSError?
-        var startSwiftError: Error?
-        let started = OLCatchObjCException({
-          do {
-            engineRef.prepare()
-            try engineRef.start()
-          } catch {
-            startSwiftError = error
-          }
-        }, &startObjCError)
-        if !started || startSwiftError != nil {
-          continuation.resume(returning: startObjCError?.localizedDescription ?? startSwiftError?.localizedDescription ?? "unknown")
-        } else {
-          continuation.resume(returning: nil)
+    let hardware = self.hardware
+    do {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        audioControlQueue.async {
+          continuation.resume(with: Result { try hardware.start(tap: tap) })
         }
       }
+    } catch {
+      if tap.isCurrent { lastError = error.localizedDescription }
+      throw error
     }
 
-    if let startErrorMessage {
-      await cleanupFailedStart()
-      lastError = startErrorMessage
-      throw VoiceFailure.recognition("无法启动麦克风采集，请重试。")
+    guard tap.isCurrent, !Task.isCancelled, !isInterrupted else { throw VoiceFailure.cancelled }
+    let watchdogMs = Self.firstFrameWatchdogMilliseconds
+    let receivedTap = await withTaskGroup(of: Bool.self) { group in
+      group.addTask {
+        for await ok in firstFrames { return ok }
+        return false
+      }
+      group.addTask {
+        do { try await Task.sleep(for: .milliseconds(watchdogMs)) } catch { return false }
+        return false
+      }
+      let result = await group.next() ?? false
+      group.cancelAll()
+      return result
     }
 
-    guard !isInterrupted else {
-      await cleanupFailedStart()
-      throw VoiceFailure.cancelled
+    guard tap.isCurrent, !Task.isCancelled, !isInterrupted else { throw VoiceFailure.cancelled }
+    guard receivedTap else {
+      let message = "麦克风未返回音频，已释放录音通道，请重试。"
+      lastError = message
+      throw VoiceFailure.recognition(message)
     }
     isCapturing = true
     lastError = nil
-    defer { firstTapSignal?.finish() }
-
-    // Wait directly on the hardware tap's first callback (bypassing PCMWorker actor hop latency)
-    // so recording begins as soon as the first real hardware audio frame arrives (~10-20ms)!
-    if !firstHardwareBufferSeen.withLock({ $0 }) {
-      let watchdogMs = Self.firstFrameWatchdogMilliseconds
-      let receivedTap = await withTaskGroup(of: Bool.self) { group in
-        group.addTask {
-          for await ok in firstTapFrames { return ok }
-          return false
-        }
-        group.addTask {
-          do { try await Task.sleep(for: .milliseconds(watchdogMs)) } catch { return false }
-          return false
-        }
-        let result = await group.next() ?? false
-        group.cancelAll()
-        return result
-      }
-
-      guard receivedTap else {
-        throw VoiceFailure.recognition("麦克风未返回音频，已释放录音通道，请重试。")
-      }
-    }
   }
 
-  /// Installs the CoreAudio tap from a `nonisolated` context so Swift 6 NEVER injects
-  /// a `@MainActor` runtime isolation assertion (`_swift_task_checkIsolatedSwift`) into
-  /// the background `RealtimeMessenger.mServiceQueue` audio callback.
-  private nonisolated static func installCaptureTap(
-    on inputNode: AVAudioInputNode,
-    generationLock: OSAllocatedUnfairLock<UInt64>,
-    activeGeneration: UInt64,
-    continuation: AsyncStream<AudioPacket>.Continuation?,
-    firstBufferSeen: OSAllocatedUnfairLock<Bool>,
-    firstTapSignal: AsyncStream<Bool>.Continuation?,
-    errorOut: inout NSError?
-  ) -> Bool {
-    OLCatchObjCException({
-      inputNode.installTap(onBus: 0, bufferSize: 512, format: nil) { buffer, _ in
-        let matches = generationLock.withLock { $0 == activeGeneration }
-        guard matches else { return }
-        if !firstBufferSeen.withLock({ seen in
-          if seen { return true }
-          seen = true
-          return false
-        }) {
-          firstTapSignal?.yield(true)
-          firstTapSignal?.finish()
-        }
-        if let packet = try? AudioPacket(copying: buffer) {
-          continuation?.yield(packet)
-        }
-      }
-    }, &errorOut)
-  }
-
-  /// Immediately removes input tap & releases hardware microphone, then drains trailing PCM.
+  /// Schedules hardware release before waiting for buffered PCM.
   func stopCapture() async {
     guard !isDraining else { return }
-    isStarting = false
-    startRevision &+= 1
     guard isCapturing else {
-      restorePostCaptureSession()
+      abortCapture()
       return
     }
+    isStarting = false
+    startRevision &+= 1
     isCapturing = false
     isDraining = true
     defer { isDraining = false }
 
-    // Release microphone hardware instantaneously BEFORE awaiting resampler drain
-    releaseMicrophoneHardwareImmediately()
-
+    releaseHardware()
     packetContinuation?.finish()
     packetContinuation = nil
     await pcmQueueTask?.value
     pcmQueueTask = nil
-    pcmWorker = nil
-
-    restorePostCaptureSession()
   }
 
-  /// Immediately aborts capture, discards queued packets, and releases hardware microphone.
   func cancelCapture() async {
+    abortCapture()
+  }
+
+  private func abortCapture(rebuild: Bool = false) {
     isStarting = false
     startRevision &+= 1
     isCapturing = false
-    releaseMicrophoneHardwareImmediately()
+    releaseHardware(rebuild: rebuild)
+    discardPCM()
+  }
 
+  private func discardPCM() {
     pcmQueueTask?.cancel()
     packetContinuation?.finish()
     packetContinuation = nil
     pcmQueueTask = nil
-    pcmWorker = nil
-
-    restorePostCaptureSession()
   }
 
-  // MARK: - Internal Helpers
-
-  private func releaseMicrophoneHardwareImmediately(rebuild: Bool = false) {
-    firstFrameWatchdogTask?.cancel()
-    firstFrameWatchdogTask = nil
-    captureGenerationLock.withLock { $0 &+= 1 }
-    var releaseErr: NSError?
-    if inputTapInstalled {
-      _ = OLCatchObjCException({
-        self.engine.inputNode.removeTap(onBus: 0)
-      }, &releaseErr)
-      inputTapInstalled = false
+  private func releaseHardware(rebuild: Bool = false) {
+    let generation = captureGenerationLock.withLock { value -> UInt64 in
+      value &+= 1
+      return value
     }
-    _ = OLCatchObjCException({
-      self.engine.stop()
-      if rebuild {
-        self.engine.reset()
-      }
-    }, &releaseErr)
-    // Reuse the warm `AVAudioEngine` instance across healthy sessions so the next
-    // `startCapture()` skips CoreAudio graph construction (~15-40ms faster). Only
-    // rebuild on failure, route recovery, or mediaServicesWereReset.
-    if rebuild {
-      engine = AVAudioEngine()
+    firstTapSignal?.finish()
+    firstTapSignal = nil
+    activeTap = nil
+    let hardware = self.hardware
+    audioControlQueue.async { hardware.stop(rebuild: rebuild) }
+    if !isInterrupted {
+      scheduleDeactivation(for: generation)
     }
-  }
-
-  private func cleanupFailedStart() async {
-    isCapturing = false
-    releaseMicrophoneHardwareImmediately(rebuild: true)
-    pcmQueueTask?.cancel()
-    packetContinuation?.finish()
-    packetContinuation = nil
-    pcmQueueTask = nil
-    pcmWorker = nil
-    restorePostCaptureSession()
-  }
-
-  private func restorePostCaptureSession() {
-    guard !isInterrupted else { return }
-    // Always release the audio session immediately once recording ends so the orange microphone
-    // dot vanishes and AirPods/media playback return to normal immediately.
-    deactivateAudioSessionSafely()
-  }
-
-  private func rebuildEngine() {
-    releaseMicrophoneHardwareImmediately(rebuild: true)
   }
 
   private func isPhoneCallActive() -> Bool {
@@ -538,74 +363,39 @@ final class OnDemandAudioController {
         [weak self] _ in
         Task { @MainActor [weak self] in
           guard let self else { return }
-          await self.handleMediaServicesReset()
+          self.handleMediaServicesReset()
         }
       }
     )
 
+    // Binding to the posting engine's identity avoids handling notifications
+    // already queued for a graph replaced after a reset or startup failure.
     notificationTokens.append(
-      center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: .main) {
+      center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil) {
         [weak self] notification in
-        let reasonRaw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+        guard let engine = notification.object as? AVAudioEngine else { return }
+        let identity = ObjectIdentifier(engine)
         Task { @MainActor [weak self] in
-          guard let self, let reasonRaw, let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
-          self.handleRouteChange(reason: reason)
-        }
-      }
-    )
-
-    notificationTokens.append(
-      center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) {
-        [weak self] notification in
-        let notifiedEngine = notification.object as? AVAudioEngine
-        Task { @MainActor [weak self] in
-          guard let self, notifiedEngine == nil || notifiedEngine === self.engine else { return }
-          self.handleEngineConfigurationChange()
+          await self?.handleEngineConfigurationChange(identity: identity)
         }
       }
     )
   }
 
-  private func handleRouteChange(reason: AVAudioSession.RouteChangeReason) {
-    guard reason == .oldDeviceUnavailable else { return }
-    guard isCapturing || isStarting else { return }
-    Task { @MainActor [weak self] in
-      guard let self, self.isCapturing || self.isStarting else { return }
-      await self.cancelCapture()
-      self.onActiveCaptureInterrupted?("音频输入设备已断开，请重试。")
-    }
-  }
-
-  private func handleEngineConfigurationChange() {
-    guard isCapturing || isStarting else { return }
-    guard !engine.isRunning else { return }
-    // If Bluetooth HFP route change halted the engine during startup, let the bounded
-    // retry loop cleanly rebuild with the settled hardware format rather than crashing.
-    if isStarting && !isCapturing {
-      return
-    }
-    // Attempt a 1-shot hot engine restart on mid-recording route change (e.g. AirPods
-    // switching to iPhone mic) before aborting the user's active dictation.
-    if !attemptedRouteRecoveryInSession {
-      attemptedRouteRecoveryInSession = true
-      var restartObjCError: NSError?
-      var restartSwiftError: Error?
-      let restarted = OLCatchObjCException({
-        do {
-          self.engine.prepare()
-          try self.engine.start()
-        } catch {
-          restartSwiftError = error
+  private func handleEngineConfigurationChange(identity: ObjectIdentifier) async {
+    guard isCapturing, let tap = activeTap else { return }
+    let hardware = self.hardware
+    do {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        audioControlQueue.async {
+          continuation.resume(with: Result { try hardware.recover(identity: identity, tap: tap) })
         }
-      }, &restartObjCError)
-      if restarted && restartSwiftError == nil && engine.isRunning {
-        return
       }
-    }
-    Task { @MainActor [weak self] in
-      guard let self, self.isCapturing else { return }
-      await self.cancelCapture()
-      self.onActiveCaptureInterrupted?("音频设备配置已变更，请重试。")
+    } catch {
+      guard tap.isCurrent, isCapturing else { return }
+      lastError = error.localizedDescription
+      abortCapture(rebuild: true)
+      onActiveCaptureInterrupted?("音频设备配置已变更，请重试。")
     }
   }
 
@@ -618,14 +408,8 @@ final class OnDemandAudioController {
       isInterrupted = true
       onStateChanged?()
       if isCapturing || isStarting {
-        Task { @MainActor [weak self] in
-          guard let self else { return }
-          await self.cancelCapture()
-          self.onActiveCaptureInterrupted?("录音被系统音频打断。")
-        }
-      } else {
-        engine.stop()
-        isStandbyKeepAliveRunning = false
+        abortCapture()
+        onActiveCaptureInterrupted?("录音被系统音频打断。")
       }
     case .ended:
       isInterrupted = false
@@ -638,14 +422,118 @@ final class OnDemandAudioController {
     }
   }
 
-  private func handleMediaServicesReset() async {
-    let wasCapturing = isCapturing
-    await cancelCapture()
+  private func handleMediaServicesReset() {
+    let wasCapturing = isCapturing || isStarting
     isInterrupted = false
-    rebuildEngine()
+    abortCapture(rebuild: true)
     onMediaServicesReset?()
     if wasCapturing {
       onActiveCaptureInterrupted?("系统音频服务已重置，请重新开始录音。")
+    }
+  }
+}
+
+/// The tap callback runs independently of the hardware control queue.
+private nonisolated struct CaptureTap: Sendable {
+  let generation: UInt64
+  let generationLock: OSAllocatedUnfairLock<UInt64>
+  let packets: AsyncStream<AudioPacket>.Continuation
+  let firstFrame: AsyncStream<Bool>.Continuation
+
+  var isCurrent: Bool { generationLock.withLock { $0 == generation } }
+
+  func receive(_ buffer: AVAudioPCMBuffer) {
+    guard isCurrent, let packet = try? AudioPacket(copying: buffer) else { return }
+    packets.yield(packet)
+    firstFrame.yield(true)
+    firstFrame.finish()
+  }
+}
+
+/// All graph operations run synchronously on OnDemandAudioController's serial control queue.
+private nonisolated final class CaptureHardware: @unchecked Sendable {
+  private var engine: AVAudioEngine?
+  private var inputTap: AVAudioInputNode?
+  private var didRecover = false
+
+  func start(tap: CaptureTap) throws {
+    guard tap.isCurrent else { throw VoiceFailure.cancelled }
+    let session = AVAudioSession.sharedInstance()
+    let options: AVAudioSession.CategoryOptions = [
+      .mixWithOthers,
+      .defaultToSpeaker,
+      .allowBluetoothHFP,
+      .allowBluetoothA2DP,
+    ]
+    do {
+      if session.category != .playAndRecord || session.mode != .default || session.categoryOptions != options {
+        try session.setCategory(.playAndRecord, mode: .default, options: options)
+      }
+      try? session.setPreferredIOBufferDuration(0.010)
+      try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+      try session.setActive(true)
+    } catch {
+      throw VoiceFailure.recognition("麦克风会话启动失败，请重试。")
+    }
+
+    didRecover = false
+    let graph = engine ?? AVAudioEngine()
+    engine = graph
+    try installAndStart(graph, tap: tap)
+  }
+
+  func recover(identity: ObjectIdentifier, tap: CaptureTap) throws {
+    guard tap.isCurrent, let engine, ObjectIdentifier(engine) == identity, !engine.isRunning else { return }
+    guard !didRecover else { throw VoiceFailure.format }
+    didRecover = true
+    removeTap()
+    try installAndStart(engine, tap: tap)
+  }
+
+  func stop(rebuild: Bool) {
+    guard let engine else { return }
+    var error: NSError?
+    removeTap()
+    _ = OLCatchObjCException({
+      engine.stop()
+      if rebuild { engine.reset() }
+    }, &error)
+    if rebuild { self.engine = nil }
+  }
+
+  private func removeTap() {
+    guard let node = inputTap else { return }
+    inputTap = nil
+    var error: NSError?
+    _ = OLCatchObjCException({ node.removeTap(onBus: 0) }, &error)
+  }
+
+  private func installAndStart(_ engine: AVAudioEngine, tap: CaptureTap) throws {
+    guard tap.isCurrent else { throw VoiceFailure.cancelled }
+    var underlyingError: Error?
+    var exception: NSError?
+    let started = OLCatchObjCException({
+      let input = engine.inputNode
+      let format = input.outputFormat(forBus: 0)
+      guard format.sampleRate > 0, format.channelCount > 0 else {
+        underlyingError = VoiceFailure.format
+        return
+      }
+      input.installTap(onBus: 0, bufferSize: 512, format: format) { buffer, _ in
+        tap.receive(buffer)
+      }
+      self.inputTap = input
+      engine.prepare()
+      do {
+        guard tap.isCurrent else { throw VoiceFailure.cancelled }
+        try engine.start()
+      } catch {
+        underlyingError = error
+      }
+    }, &exception)
+    if let underlyingError { throw underlyingError }
+    guard started else {
+      throw VoiceFailure.recognition(exception?.localizedDescription ?? "无法启动麦克风采集，请重试。")
     }
   }
 }

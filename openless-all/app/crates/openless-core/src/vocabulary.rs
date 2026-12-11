@@ -110,6 +110,14 @@ impl DictionaryStore {
             return Ok(group_phrases(group));
         }
         let _guard = self.lock_store()?;
+        if self.doc.is_legacy_fallback() {
+            return Ok(self
+                .read_locked()?
+                .into_iter()
+                .filter(|entry| entry.enabled)
+                .map(|entry| entry.phrase)
+                .collect());
+        }
         self.doc
             .load_rows(&[], crate::store::dictionary_rows::load_enabled_phrases)
     }

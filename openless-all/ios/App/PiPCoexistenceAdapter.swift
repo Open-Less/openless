@@ -1,7 +1,9 @@
 // Third-party source attribution is bundled in Resources/Licenses.
 // Adapted from Yoroin/GlobalRefresh-PiP (PiPCoexistenceExperiment.swift).
 import Foundation
+#if !OPENLESS_APPSTORE
 import ObjectiveC
+#endif
 #if os(iOS)
 import AVKit
 #endif

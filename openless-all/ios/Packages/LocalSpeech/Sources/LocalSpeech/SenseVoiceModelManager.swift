@@ -32,6 +32,7 @@ public enum SenseVoiceModelDownloadError: Error, LocalizedError, Sendable {
   case checksumMismatch(file: String)
   case allMirrorsFailed(file: String, lastError: String)
   case storageUnavailable
+  case insufficientStorage
 
   public var errorDescription: String? {
     switch self {
@@ -45,6 +46,8 @@ public enum SenseVoiceModelDownloadError: Error, LocalizedError, Sendable {
       return "离线模型下载失败：\(detail)"
     case .storageUnavailable:
       return "本机存储目录不可用，无法保存离线语音模型。"
+    case .insufficientStorage:
+      return "本机剩余空间不足，请清理存储空间后重试。"
     }
   }
 }
@@ -88,7 +91,7 @@ public enum SenseVoiceModelFormat: String, Equatable, Sendable {
   public var gitRef: String {
     switch self {
     case .coreMLANE:
-      return "main"
+      return "74bdbe74b2258f25b5400db72f6cbfbef7c74ded"
     case .onnxINT8:
       return "2365baeacb507f821a0c8120fcee3d484dba7a07"
     }
@@ -148,12 +151,12 @@ public enum SenseVoiceModelFormat: String, Equatable, Sendable {
       return [
         SenseVoiceManifestFile(
           relativePath: "tokens.txt",
-          expectedBytes: 315_677,
+          expectedBytes: 315_894,
           sha256: "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"
         ),
         SenseVoiceManifestFile(
           relativePath: "model.int8.onnx",
-          expectedBytes: 239_394_494,
+          expectedBytes: 239_233_841,
           sha256: "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"
         ),
       ]
@@ -191,74 +194,73 @@ public enum SenseVoiceModelFormat: String, Equatable, Sendable {
 
 private final class StreamingFileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
   private let lock = NSLock()
-  private var continuation: CheckedContinuation<URL, Error>?
-  private var progressHandler: (@Sendable (Int64) -> Void)?
+  private let destination: URL
+  private let file: SenseVoiceManifestFile
+  private var continuation: CheckedContinuation<Void, Error>?
   private var activeTask: URLSessionDownloadTask?
-  private var downloadedTempURL: URL?
+  private var preserved = false
+  private var cancelled = false
   private var lastReportedBytes: Int64 = 0
   private var lastReportTime: TimeInterval = 0
-  private var cancelled = false
+  private let onBytesWritten: @Sendable (Int64) -> Void
 
-  private lazy var session: URLSession = {
+  init(destination: URL, file: SenseVoiceManifestFile, onBytesWritten: @escaping @Sendable (Int64) -> Void) {
+    self.destination = destination
+    self.file = file
+    self.onBytesWritten = onBytesWritten
+  }
+
+  func download(from url: URL) async throws {
     let config = URLSessionConfiguration.ephemeral
     config.timeoutIntervalForRequest = 30
     config.timeoutIntervalForResource = 600
     config.waitsForConnectivity = true
-    return URLSession(configuration: config, delegate: self, delegateQueue: nil)
-  }()
+    let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    defer { session.invalidateAndCancel() }
 
-  func download(
-    from url: URL,
-    onBytesWritten: @escaping @Sendable (Int64) -> Void
-  ) async throws -> URL {
     try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { cont in
+      try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
         lock.lock()
-        if cancelled {
+        guard !cancelled else {
           lock.unlock()
           cont.resume(throwing: SenseVoiceModelDownloadError.cancelled)
           return
         }
-        continuation = cont
-        progressHandler = onBytesWritten
-        downloadedTempURL = nil
-        lastReportedBytes = 0
-        lastReportTime = 0
+
         var request = URLRequest(url: url)
         request.setValue("OpenLess-iOS/1.0", forHTTPHeaderField: "User-Agent")
         let task = session.downloadTask(with: request)
+        continuation = cont
         activeTask = task
         lock.unlock()
         task.resume()
       }
-    } onCancel: { [weak self] in
-      self?.cancel()
+    } onCancel: {
+      self.cancel()
     }
   }
 
-  func cancel() {
+  private func cancel() {
     lock.lock()
     cancelled = true
     let task = activeTask
-    activeTask = nil
     let cont = continuation
+    activeTask = nil
     continuation = nil
-    progressHandler = nil
-    let tempURL = downloadedTempURL
-    downloadedTempURL = nil
     lock.unlock()
-    if let tempURL {
-      try? FileManager.default.removeItem(at: tempURL)
-    }
     task?.cancel()
     cont?.resume(throwing: SenseVoiceModelDownloadError.cancelled)
   }
 
-  func invalidate() {
-    session.invalidateAndCancel()
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping @Sendable (URLRequest?) -> Void
+  ) {
+    completionHandler(request.url?.scheme?.lowercased() == "https" ? request : nil)
   }
-
-  // MARK: URLSessionDownloadDelegate
 
   func urlSession(
     _ session: URLSession,
@@ -267,17 +269,23 @@ private final class StreamingFileDownloader: NSObject, URLSessionDownloadDelegat
     totalBytesWritten: Int64,
     totalBytesExpectedToWrite: Int64
   ) {
+    if totalBytesWritten > file.expectedBytes {
+      finish(with: .failure(SenseVoiceModelDownloadError.checksumMismatch(file: file.relativePath)))
+      downloadTask.cancel()
+      return
+    }
+
     let now = ProcessInfo.processInfo.systemUptime
     lock.lock()
-    let handler = progressHandler
-    let shouldEmit = (now - lastReportTime >= 0.08) || (totalBytesWritten - lastReportedBytes >= 262_144)
+    let shouldEmit = continuation != nil
+      && ((now - lastReportTime >= 0.08) || (totalBytesWritten - lastReportedBytes >= 262_144))
     if shouldEmit {
       lastReportTime = now
       lastReportedBytes = totalBytesWritten
     }
     lock.unlock()
     if shouldEmit {
-      handler?(totalBytesWritten)
+      onBytesWritten(totalBytesWritten)
     }
   }
 
@@ -286,55 +294,48 @@ private final class StreamingFileDownloader: NSObject, URLSessionDownloadDelegat
     downloadTask: URLSessionDownloadTask,
     didFinishDownloadingTo location: URL
   ) {
-    if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+    guard let http = downloadTask.response as? HTTPURLResponse else {
+      finish(with: .failure(URLError(.badServerResponse)))
+      return
+    }
+    guard (200...299).contains(http.statusCode) else {
       finish(with: .failure(SenseVoiceModelDownloadError.invalidHTTPStatus(http.statusCode)))
       return
     }
-    // Move out of URLSession's ephemeral location before this delegate method returns.
-    let preserved = FileManager.default.temporaryDirectory
-      .appendingPathComponent("openless-sv-\(UUID().uuidString).part")
+
+    // Keep the move and the cancellation state under one lock so teardown
+    // cannot remove staging and then have a late delegate recreate a partial file.
+    lock.lock()
+    guard continuation != nil else {
+      lock.unlock()
+      return
+    }
     do {
-      try? FileManager.default.removeItem(at: preserved)
-      try FileManager.default.moveItem(at: location, to: preserved)
-      lock.lock()
-      downloadedTempURL = preserved
+      try FileManager.default.moveItem(at: location, to: destination)
+      preserved = true
       lock.unlock()
     } catch {
+      lock.unlock()
       finish(with: .failure(error))
     }
   }
 
-  func urlSession(
-    _ session: URLSession,
-    task: URLSessionTask,
-    didCompleteWithError error: Error?
-  ) {
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
     if let error {
-      let nsErr = error as NSError
-      if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
-        finish(with: .failure(SenseVoiceModelDownloadError.cancelled))
-      } else {
-        finish(with: .failure(error))
-      }
-      return
-    }
-    lock.lock()
-    let fileURL = downloadedTempURL
-    downloadedTempURL = nil
-    lock.unlock()
-    if let fileURL {
-      finish(with: .success(fileURL))
+      finish(with: .failure(error))
     } else {
-      finish(with: .failure(SenseVoiceModelDownloadError.storageUnavailable))
+      lock.lock()
+      let hasFile = preserved
+      lock.unlock()
+      finish(with: hasFile ? .success(()) : .failure(SenseVoiceModelDownloadError.storageUnavailable))
     }
   }
 
-  private func finish(with result: Result<URL, Error>) {
+  private func finish(with result: Result<Void, Error>) {
     lock.lock()
     let cont = continuation
     continuation = nil
     activeTask = nil
-    progressHandler = nil
     lock.unlock()
     cont?.resume(with: result)
   }
@@ -348,9 +349,9 @@ public actor SenseVoiceModelManager {
   public let installDirectory: URL
   public let format: SenseVoiceModelFormat
 
-  private var activeDownloader: StreamingFileDownloader?
   private var activeDownloadTask: Task<Void, Error>?
-  private var isDownloadingFlag = false
+  private var legacyVerificationTask: Task<Bool, Never>?
+  private var isDeleting = false
 
   public init(
     installDirectory: URL,
@@ -366,22 +367,62 @@ public actor SenseVoiceModelManager {
       .appendingPathComponent(".\(installDirectory.lastPathComponent).staging", isDirectory: true)
   }
 
-  public var isDownloading: Bool {
-    isDownloadingFlag
+  public var isDownloading: Bool { activeDownloadTask != nil }
+
+  public var isInstalled: Bool {
+    get async { await validateInstalledModel() }
   }
 
-  /// Fast structural check (verifies all required manifest files exist and are non-empty).
-  public var isInstalled: Bool {
-    let fm = FileManager.default
-    return format.files.allSatisfy { file in
-      let url = installDirectory.appendingPathComponent(file.relativePath)
-      guard let attrs = try? fm.attributesOfItem(atPath: url.path),
-            let size = (attrs[.size] as? NSNumber)?.int64Value
-      else {
+  static func isVerifiedInstall(at directory: URL, format: SenseVoiceModelFormat) -> Bool {
+    guard (try? Data(contentsOf: verificationMarker(in: directory))) == verificationStamp(for: format) else {
+      return false
+    }
+    return format.files.allSatisfy { hasExpectedSize($0, in: directory) }
+  }
+
+  private static func hasExpectedSize(_ file: SenseVoiceManifestFile, in directory: URL) -> Bool {
+    let url = directory.appendingPathComponent(file.relativePath)
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+          attrs[.type] as? FileAttributeType == .typeRegular
+    else {
+      return false
+    }
+    return (attrs[.size] as? NSNumber)?.int64Value == file.expectedBytes
+  }
+
+  private static func verificationMarker(in directory: URL) -> URL {
+    directory.appendingPathComponent(".manifest-verified")
+  }
+
+  private static func verificationStamp(for format: SenseVoiceModelFormat) -> Data {
+    Data("\(format.rawValue) \(format.gitRef)\n".utf8)
+  }
+
+  /// Existing installations predate the marker. Recheck them once before accepting them.
+  public func validateInstalledModel() async -> Bool {
+    guard !isDeleting else { return false }
+    if Self.isVerifiedInstall(at: installDirectory, format: format) { return true }
+    if let legacyVerificationTask { return await legacyVerificationTask.value }
+    let directory = installDirectory
+    let format = self.format
+    guard format.files.allSatisfy({ Self.hasExpectedSize($0, in: directory) })
+    else { return false }
+
+    let task = Task {
+      defer { legacyVerificationTask = nil }
+      do {
+        for file in format.files {
+          guard try await Self.verify(file, in: directory) else { return false }
+        }
+        try Task.checkCancellation()
+        try Self.verificationStamp(for: format).write(to: Self.verificationMarker(in: directory), options: .atomic)
+        return true
+      } catch {
         return false
       }
-      return size > 0
     }
+    legacyVerificationTask = task
+    return await task.value
   }
 
   /// Total disk bytes currently occupied by the installed model (0 if not installed).
@@ -414,47 +455,46 @@ public actor SenseVoiceModelManager {
     locale: Locale = .current,
     onProgress: @escaping @Sendable (SenseVoiceModelProgress) -> Void
   ) async throws {
-    if isInstalled {
-      onProgress(
-        SenseVoiceModelProgress(
-          bytesDownloaded: format.totalExpectedBytes,
-          totalBytes: format.totalExpectedBytes,
-          currentFileIndex: format.files.count,
-          totalFiles: format.files.count
-        )
-      )
-      return
-    }
-
+    try Task.checkCancellation()
+    guard !isDeleting else { throw SenseVoiceModelDownloadError.cancelled }
     if let existing = activeDownloadTask {
       try await existing.value
+      try Task.checkCancellation()
       return
     }
 
-    isDownloadingFlag = true
     let task = Task<Void, Error> {
-      try await self.performDownload(locale: locale, onProgress: onProgress)
+      defer { activeDownloadTask = nil }
+      do {
+        try await performDownload(locale: locale, onProgress: onProgress)
+      } catch is CancellationError {
+        throw SenseVoiceModelDownloadError.cancelled
+      }
     }
     activeDownloadTask = task
-
-    defer {
-      activeDownloadTask = nil
-      isDownloadingFlag = false
-      activeDownloader?.invalidate()
-      activeDownloader = nil
+    try await withTaskCancellationHandler {
+      try await task.value
+    } onCancel: {
+      task.cancel()
     }
-
-    try await task.value
   }
 
-  public func cancelDownload() {
-    activeDownloader?.cancel()
-    activeDownloadTask?.cancel()
+  public func cancelDownload() async {
+    guard let task = activeDownloadTask else { return }
+    task.cancel()
+    _ = await task.result
   }
 
-  /// Cancels any active download and removes both installed and staging directories from disk.
-  public func deleteModel() throws {
-    cancelDownload()
+  /// Stops all writers before removing installed and staged files.
+  public func deleteModel() async throws {
+    guard !isDeleting else { throw SenseVoiceModelDownloadError.cancelled }
+    isDeleting = true
+    defer { isDeleting = false }
+
+    legacyVerificationTask?.cancel()
+    await cancelDownload()
+    _ = await legacyVerificationTask?.value
+
     let fm = FileManager.default
     if fm.fileExists(atPath: installDirectory.path) {
       try fm.removeItem(at: installDirectory)
@@ -470,10 +510,30 @@ public actor SenseVoiceModelManager {
     locale: Locale,
     onProgress: @escaping @Sendable (SenseVoiceModelProgress) -> Void
   ) async throws {
+    try Task.checkCancellation()
+    // Register the download before suspending for legacy verification so delete/cancel
+    // cannot return and leave a pending request free to recreate the model.
+    let installed = await validateInstalledModel()
+    try Task.checkCancellation()
+    if installed {
+      onProgress(
+        SenseVoiceModelProgress(
+          bytesDownloaded: format.totalExpectedBytes,
+          totalBytes: format.totalExpectedBytes,
+          currentFileIndex: format.files.count,
+          totalFiles: format.files.count
+        )
+      )
+      return
+    }
     let fm = FileManager.default
     let parentDir = installDirectory.deletingLastPathComponent()
     try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
     try fm.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
+
+    let partialFile = stagingDirectory.appendingPathComponent(".download.part")
+    try? fm.removeItem(at: partialFile)
+    defer { try? fm.removeItem(at: partialFile) }
 
     let files = format.files
     let totalBytes = format.totalExpectedBytes
@@ -482,12 +542,21 @@ public actor SenseVoiceModelManager {
     // Pre-scan staging for already verified files (free resume after transient drops).
     var verifiedPaths = Set<String>()
     for file in files {
-      let stagedFile = stagingDirectory.appendingPathComponent(file.relativePath)
-      if fm.fileExists(atPath: stagedFile.path),
-         (try? Self.sha256Hex(ofFileAt: stagedFile)) == file.sha256
-      {
+      if try await Self.verify(file, in: stagingDirectory) {
         verifiedPaths.insert(file.relativePath)
         completedBytes += file.expectedBytes
+      }
+    }
+
+    if completedBytes < totalBytes {
+      // URLSession and staging may both hold a copy during a download.
+      let resources = try parentDir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+      let filesystem = try fm.attributesOfFileSystem(forPath: parentDir.path)
+      let available = resources.volumeAvailableCapacityForImportantUsage
+        ?? (filesystem[.systemFreeSize] as? NSNumber)?.int64Value
+      let required = 2 * (totalBytes - completedBytes) + 64 * 1_048_576
+      guard let available, available >= required else {
+        throw SenseVoiceModelDownloadError.insufficientStorage
       }
     }
 
@@ -516,51 +585,39 @@ public actor SenseVoiceModelManager {
       mirrorLoop: for url in urls {
         for attempt in 1...2 {
           try Task.checkCancellation()
-          let downloader = StreamingFileDownloader()
-          activeDownloader = downloader
           let baseBytes = completedBytes
-          do {
-            let tempFile = try await downloader.download(from: url) { fileBytes in
-              let bounded = min(fileBytes, file.expectedBytes)
-              onProgress(
-                SenseVoiceModelProgress(
-                  bytesDownloaded: baseBytes + bounded,
-                  totalBytes: totalBytes,
-                  currentFileIndex: index + 1,
-                  totalFiles: files.count
-                )
+          let downloader = StreamingFileDownloader(destination: partialFile, file: file) { fileBytes in
+            onProgress(
+              SenseVoiceModelProgress(
+                bytesDownloaded: baseBytes + fileBytes,
+                totalBytes: totalBytes,
+                currentFileIndex: index + 1,
+                totalFiles: files.count
               )
+            )
+          }
+          do {
+            defer { try? fm.removeItem(at: partialFile) }
+            try await downloader.download(from: url)
+            let size = try partialFile.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            guard size.map(Int64.init) == file.expectedBytes,
+                  try await Self.hashOffActor(partialFile) == file.sha256
+            else {
+              throw SenseVoiceModelDownloadError.checksumMismatch(file: file.relativePath)
             }
-            downloader.invalidate()
-            activeDownloader = nil
 
-            defer { try? fm.removeItem(at: tempFile) }
-            let actualHash = try Self.sha256Hex(ofFileAt: tempFile)
-            guard actualHash == file.sha256 else {
-              lastErrorDetail = SenseVoiceModelDownloadError.checksumMismatch(file: file.relativePath).localizedDescription
-              continue
-            }
-
+            try Task.checkCancellation()
             try? fm.removeItem(at: stagedFile)
-            try fm.moveItem(at: tempFile, to: stagedFile)
+            try fm.moveItem(at: partialFile, to: stagedFile)
             downloadedVerified = true
             break mirrorLoop
-          } catch let err as SenseVoiceModelDownloadError {
-            downloader.invalidate()
-            activeDownloader = nil
-            if case .cancelled = err { throw err }
-            lastErrorDetail = err.localizedDescription
-          } catch is CancellationError {
-            downloader.invalidate()
-            activeDownloader = nil
-            throw SenseVoiceModelDownloadError.cancelled
           } catch {
-            downloader.invalidate()
-            activeDownloader = nil
+            try Task.checkCancellation()
+            if case SenseVoiceModelDownloadError.cancelled = error { throw error }
             lastErrorDetail = error.localizedDescription
           }
           if attempt < 2 {
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            try await Task.sleep(for: .milliseconds(500))
           }
         }
       }
@@ -585,16 +642,18 @@ public actor SenseVoiceModelManager {
 
     try Task.checkCancellation()
 
-    // Atomic promotion into final installDirectory & exclude from iCloud Backup (App Store 2.23).
-    if fm.fileExists(atPath: installDirectory.path) {
-      try fm.removeItem(at: installDirectory)
-    }
-    try fm.moveItem(at: stagingDirectory, to: installDirectory)
+    try Self.verificationStamp(for: format).write(to: Self.verificationMarker(in: stagingDirectory), options: .atomic)
 
+    // Set the backup exclusion on staging so it is present from the moment of installation.
     var resourceValues = URLResourceValues()
     resourceValues.isExcludedFromBackup = true
-    var mutableInstall = installDirectory
-    try? mutableInstall.setResourceValues(resourceValues)
+    var staging = stagingDirectory
+    try? staging.setResourceValues(resourceValues)
+    if fm.fileExists(atPath: installDirectory.path) {
+      _ = try fm.replaceItemAt(installDirectory, withItemAt: staging, options: .usingNewMetadataOnly)
+    } else {
+      try fm.moveItem(at: staging, to: installDirectory)
+    }
 
     onProgress(
       SenseVoiceModelProgress(
@@ -606,12 +665,33 @@ public actor SenseVoiceModelManager {
     )
   }
 
+  private static func verify(_ file: SenseVoiceManifestFile, in directory: URL) async throws -> Bool {
+    guard hasExpectedSize(file, in: directory) else { return false }
+    do {
+      return try await hashOffActor(directory.appendingPathComponent(file.relativePath)) == file.sha256
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      return false
+    }
+  }
+
+  private static func hashOffActor(_ url: URL) async throws -> String {
+    let task = Task.detached(priority: .utility) { try sha256Hex(ofFileAt: url) }
+    return try await withTaskCancellationHandler {
+      try await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+
   /// Streaming SHA-256 checksum over a disk file using 256 KiB chunks (zero memory spike).
   public static func sha256Hex(ofFileAt url: URL) throws -> String {
     let handle = try FileHandle(forReadingFrom: url)
     defer { try? handle.close() }
     var hasher = SHA256()
     while true {
+      try Task.checkCancellation()
       let chunk = try autoreleasepool { () -> Data? in
         try handle.read(upToCount: 256 * 1024)
       }

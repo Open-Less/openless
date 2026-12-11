@@ -14,6 +14,7 @@ struct StyleMarketScreen: View {
   @State private var likingIDs: Set<String> = []
   @State private var likeShakeTriggers: [String: CGFloat] = [:]
   @State private var likeErrors: [String: String] = [:]
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var installedOriginIDs: Set<String> {
     Set((content.installedStylesState.value?.packs ?? []).compactMap(\.originPackId))
@@ -172,6 +173,8 @@ struct StyleMarketScreen: View {
               .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(Text(LocalizedStringKey(item.liked == true ? "取消点赞" : "点赞")))
+            .accessibilityValue("\(item.likeCount)")
             .disabled(likingIDs.contains(item.id))
             .animation(.easeOut(duration: 0.32), value: item.likeCount)
           }
@@ -195,12 +198,15 @@ struct StyleMarketScreen: View {
       .padding(.horizontal, 14)
       .padding(.vertical, 12)
     }
-    .modifier(OptimisticShakeEffect(shakes: shakeValue))
+    .modifier(OptimisticShakeEffect(shakes: reduceMotion ? 0 : shakeValue))
     .zoomTransitionSource(id: "market-\(item.id)", in: zoomNS)
     .onTapGesture {
       AppHaptics.selection()
       router.push(.styleMarketDetail(item))
     }
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(item.name)
+    .accessibilityAction(named: "查看详情") { router.push(.styleMarketDetail(item)) }
   }
 
   private func install(_ item: MarketStyle) {
@@ -229,8 +235,10 @@ struct StyleMarketScreen: View {
         try await content.toggleMarketLike(id: item.id)
       } catch {
         likeErrors[item.id] = "点赞未保存"
-        withAnimation(.linear(duration: 0.36)) {
-          likeShakeTriggers[item.id, default: 0] += 1
+        if !reduceMotion {
+          withAnimation(.linear(duration: 0.36)) {
+            likeShakeTriggers[item.id, default: 0] += 1
+          }
         }
         dialogAPI.showToast(error.localizedDescription, tone: .error)
       }
@@ -251,6 +259,7 @@ struct StyleMarketDetailView: View {
   @State private var installing = false
   @State private var installError: String?
   @State private var likeShakeTrigger: CGFloat = 0
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var isInstalled: Bool {
     (content.installedStylesState.value?.packs ?? []).contains { $0.originPackId == style.id }
@@ -302,8 +311,10 @@ struct StyleMarketDetailView: View {
                   do {
                     try await content.toggleMarketLike(id: style.id)
                   } catch {
-                    withAnimation(.linear(duration: 0.36)) {
-                      likeShakeTrigger += 1
+                    if !reduceMotion {
+                      withAnimation(.linear(duration: 0.36)) {
+                        likeShakeTrigger += 1
+                      }
                     }
                     dialogAPI.showToast(error.localizedDescription, tone: .error)
                   }
@@ -328,7 +339,9 @@ struct StyleMarketDetailView: View {
                 .contentShape(Rectangle())
               }
               .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
-              .modifier(OptimisticShakeEffect(shakes: likeShakeTrigger))
+              .accessibilityLabel(Text(LocalizedStringKey(liveSummary.liked == true ? "取消点赞" : "点赞")))
+              .accessibilityValue("\(liveSummary.likeCount)")
+              .modifier(OptimisticShakeEffect(shakes: reduceMotion ? 0 : likeShakeTrigger))
               .animation(.easeOut(duration: 0.32), value: liveSummary.likeCount)
             }
 

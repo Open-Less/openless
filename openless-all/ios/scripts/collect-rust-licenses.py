@@ -2,6 +2,7 @@
 """Bundle attribution from resolved non-dev crates; never include machine paths."""
 import hashlib
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -42,8 +43,9 @@ for package in sorted(metadata["packages"], key=lambda item: (item["name"], item
     if package["name"] in ("openless-core", "openless-ios-host"):
         files = [{"file": "../OpenLess-LICENSE.txt", "sha256": hashlib.sha256((output.parent / "OpenLess-LICENSE.txt").read_bytes()).hexdigest()}]
     if not files:
-        standard = output.parent / ("SPDX-" + str(package["license"]) + ".txt")
-        if standard.is_file():
+        license_ids = re.split(r" (?:AND|OR) ", package["license"] or "")
+        standards = [output.parent / f"SPDX-{identifier}.txt" for identifier in license_ids]
+        if all(standard.is_file() for standard in standards):
             # Some upstream crates declare a license but omit its standalone file.
             # Preserve their metadata alongside the corresponding standard text.
             vcs = directory / ".cargo_vcs_info.json"
@@ -56,7 +58,7 @@ for package in sorted(metadata["packages"], key=lambda item: (item["name"], item
                       f"Source revision: {revision or 'Not supplied by upstream'}\n\n"
                       "The upstream crate declares this license without bundling a standalone license file.\n"
                       "Standard license text: SPDX license-list-data v3.27.0.\n\n"
-                      + standard.read_text()).encode()
+                      + "\n\n".join(standard.read_text() for standard in standards)).encode()
             (output / name).write_bytes(notice)
             files = [{"file": name, "sha256": hashlib.sha256(notice).hexdigest(),
                       "source": "upstream package metadata and SPDX standard text"}]

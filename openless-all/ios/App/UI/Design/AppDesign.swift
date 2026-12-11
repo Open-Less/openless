@@ -78,13 +78,13 @@ nonisolated enum AppDesign {
 
   private static func accentRGB(for accent: AppAccentColor) -> (light: UInt32, dark: UInt32) {
     switch accent {
-    case .blue: return (0x2B5EED, 0x0A84FF)
-    case .indigo: return (0x5856D6, 0x7D7AFF)
+    case .blue: return (0x2B5EED, 0x5BAAFF)
+    case .indigo: return (0x5856D6, 0xA29BFF)
     case .teal: return (0x0D9488, 0x2DD4BF)
     case .green: return (0x16A34A, 0x34D399)
     case .orange: return (0xEA580C, 0xFB923C)
-    case .pink: return (0xDB2777, 0xF472B6)
-    case .graphite: return (0x475569, 0x94A3B8)
+    case .pink: return (0xDB2777, 0xF57ABB)
+    case .graphite: return (0x475569, 0x9AA9BE)
     }
   }
 
@@ -151,13 +151,13 @@ nonisolated enum AppDesign {
   )
 
   static let inkSecondary: Color = dynamicColor(
-    light: { UIColor(red: 31 / 255, green: 41 / 255, blue: 55 / 255, alpha: 0.62) },
-    dark: { UIColor(red: 235 / 255, green: 235 / 255, blue: 245 / 255, alpha: 0.60) }
+    light: { UIColor(red: 31 / 255, green: 41 / 255, blue: 55 / 255, alpha: 0.76) },
+    dark: { UIColor(red: 235 / 255, green: 235 / 255, blue: 245 / 255, alpha: 0.70) }
   )
 
   static let inkTertiary: Color = dynamicColor(
-    light: { UIColor(red: 31 / 255, green: 41 / 255, blue: 55 / 255, alpha: 0.36) },
-    dark: { UIColor(red: 235 / 255, green: 235 / 255, blue: 245 / 255, alpha: 0.30) }
+    light: { UIColor(red: 31 / 255, green: 41 / 255, blue: 55 / 255, alpha: 0.70) },
+    dark: { UIColor(red: 235 / 255, green: 235 / 255, blue: 245 / 255, alpha: 0.64) }
   )
 
   static let cardBorder: Color = dynamicColor(

@@ -51,7 +51,13 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
   private(set) var coexistenceApplied = false
   private(set) var needsReestablish = false
 
-  var isSupported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
+  var isSupported: Bool {
+    #if OPENLESS_APPSTORE
+    false
+    #else
+    AVPictureInPictureController.isPictureInPictureSupported()
+    #endif
+  }
   var isActive: Bool { pipController?.isPictureInPictureActive == true }
   var isPossible: Bool { pipController?.isPictureInPicturePossible == true }
   var isSuspended: Bool { pipController?.isPictureInPictureSuspended == true }
@@ -62,12 +68,16 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
   }
 
   var statusTitle: String {
+    #if OPENLESS_APPSTORE
+    return "此版本不支持画中画保活"
+    #else
     guard isSupported else { return "设备不支持画中画" }
     guard isArmed else { return "未开启" }
     if isReady { return "已就绪" }
     if isPossible && !needsReestablish && lastError == nil { return "等待退后台激活" }
     if needsReestablish || protectedDataUnavailable || lastError != nil { return "等待恢复" }
     return "准备中…"
+    #endif
   }
 
   var diagnosticSummary: String {
@@ -362,7 +372,7 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
       if delayMs > 0 {
         do { try await Task.sleep(for: .milliseconds(delayMs)) } catch { return }
       }
-      guard let self, self.generation == token else { return }
+      guard !Task.isCancelled, let self, self.generation == token else { return }
       self.startRetryTask = nil
       guard self.isArmed, self.manualStartRequested, !self.starting, !self.isActive,
         !self.protectedDataUnavailable, let controller = self.pipController else { return }
@@ -391,16 +401,15 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
       self.startTimeoutTask = nil
       if self.isActive {
         self.started()
-      } else if self.starting {
+      } else {
         self.lastError = "picture_in_picture_start_timeout"
         self.needsReestablish = true
-        self.disposeController(stop: true)
-        if self.isArmed {
-          _ = self.makeControllerIfNeeded()
+        if self.starting {
+          self.disposeController(stop: true)
+          if self.isArmed { _ = self.makeControllerIfNeeded() }
+        } else {
+          self.clearStartup()
         }
-        self.onStateChanged?()
-      } else {
-        self.clearStartup()
         self.onStateChanged?()
       }
     }

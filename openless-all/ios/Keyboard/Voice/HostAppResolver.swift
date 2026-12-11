@@ -1,5 +1,7 @@
 import Foundation
+#if !OPENLESS_APPSTORE
 import ObjectiveC
+#endif
 import UIKit
 
 /// Passively resolves the host application's bundle identifier at the instant of a
@@ -13,13 +15,6 @@ import UIKit
 /// - Degrades cleanly to `nil` if any runtime property changes on a future iOS release.
 @MainActor
 enum HostAppResolver {
-  private static var pidToBundleID: [Int: String] = [:]
-
-  private static let arbiterClassNames = [
-    "_UIKeyboardArbiterClientInputDestination",
-    "_UIKeyboardArbiterClient",
-  ]
-
   static func resolveCurrentHostBundleID(for controller: UIInputViewController) -> String? {
     #if OPENLESS_APPSTORE
     return nil
@@ -31,7 +26,21 @@ enum HostAppResolver {
     #endif
   }
 
-  static func validatedBundleID(_ raw: String?) -> String? {
+  static func clearCache() {
+    #if !OPENLESS_APPSTORE
+    pidToBundleID.removeAll()
+    #endif
+  }
+
+  #if !OPENLESS_APPSTORE
+  private static var pidToBundleID: [Int: String] = [:]
+
+  private static let arbiterClassNames = [
+    "_UIKeyboardArbiterClientInputDestination",
+    "_UIKeyboardArbiterClient",
+  ]
+
+  private static func validatedBundleID(_ raw: String?) -> String? {
     guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
       !trimmed.isEmpty,
       trimmed.count <= 160,
@@ -42,11 +51,6 @@ enum HostAppResolver {
     return trimmed
   }
 
-  static func clearCache() {
-    pidToBundleID.removeAll()
-  }
-
-  #if !OPENLESS_APPSTORE
   private static func harvestArbiterStateIfAvailable() {
     guard let state = currentClientState() else { return }
     let pid = (safeValue(forKey: "processIdentifier", on: state) as? NSNumber)?.intValue

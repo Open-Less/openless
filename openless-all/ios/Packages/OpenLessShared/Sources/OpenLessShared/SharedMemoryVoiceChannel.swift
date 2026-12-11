@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OpenLessNativeBridge
 
 /// Lock-free, zero-SQLite, zero-JSON 4096-byte `mmap` cross-process telemetry page
 /// shared between `OpenLess` (Main App) and `OpenLessKeyboard` (Keyboard Extension).
@@ -8,9 +9,8 @@ import Foundation
 /// - Eliminates 15–30 Hz SQLite WAL writes & JSON encodes on Host `@MainActor` during recording.
 /// - Eliminates 150 ms SQLite polling & `host-heartbeat.json` file opens on Keyboard `@MainActor`.
 /// - Eliminates `0xDEAD10CC` SQLite file-lock hazards for live voice telemetry.
-/// - Uses a classic 64-bit seqlock (even = consistent, odd = writer active) with full memory
-///   barriers (`OSMemoryBarrier`) so readers never block writers and always observe a torn-free
-///   snapshot in ~1–3 microseconds.
+/// - The Host is the sole writer process. Keyboard readers decode a private snapshot
+///   after the atomic sequence and payload reads agree on a complete write.
 public final class SharedMemoryVoiceChannel: @unchecked Sendable {
   public static let defaultFilename = "voice-shm.bin"
   public static let pageSize = 4096
@@ -18,6 +18,9 @@ public final class SharedMemoryVoiceChannel: @unchecked Sendable {
   private static let magicValue: UInt64 = 0x4F4C_5348_4D56_3031 // "OLSHMV01"
   private static let maxPartialUTF8Bytes = 2560
   private static let maxErrorUTF8Bytes = 512
+  private static let payloadEnd = Offset.errorBytes + maxErrorUTF8Bytes
+  private static let payloadBytes = payloadEnd - Offset.hostPid
+  private static let writeLock = NSLock()
 
   // Fixed byte offsets within the 4096-byte page (all naturally aligned):
   private enum Offset {
@@ -48,9 +51,7 @@ public final class SharedMemoryVoiceChannel: @unchecked Sendable {
   }
 
   public let fileURL: URL
-  private let writeLock = NSLock()
   private let basePointer: UnsafeMutableRawPointer
-  private let fd: Int32
 
   public init?(url: URL) {
     let dir = url.deletingLastPathComponent()
@@ -62,13 +63,17 @@ public final class SharedMemoryVoiceChannel: @unchecked Sendable {
 
     let descriptor = open(url.path, O_RDWR | O_CREAT, S_IRUSR | S_IWUSR)
     guard descriptor >= 0 else { return nil }
+    // Closing releases the initialization lock. Neither process needs an open descriptor
+    // or a file lock while it is suspended with a mapped page.
+    defer { Darwin.close(descriptor) }
+    while flock(descriptor, LOCK_EX) != 0 {
+      guard errno == EINTR else { return nil }
+    }
 
     var st = stat()
-    if fstat(descriptor, &st) != 0 || st.st_size < off_t(Self.pageSize) {
-      if ftruncate(descriptor, off_t(Self.pageSize)) != 0 {
-        Darwin.close(descriptor)
-        return nil
-      }
+    guard fstat(descriptor, &st) == 0 else { return nil }
+    if st.st_size < off_t(Self.pageSize) {
+      guard ftruncate(descriptor, off_t(Self.pageSize)) == 0 else { return nil }
     }
     try? FileManager.default.setAttributes(
       [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
@@ -76,33 +81,22 @@ public final class SharedMemoryVoiceChannel: @unchecked Sendable {
     )
 
     let mapped = mmap(nil, Self.pageSize, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0)
-    guard let mapped, mapped != MAP_FAILED else {
-      Darwin.close(descriptor)
+    guard let mapped, mapped != MAP_FAILED else { return nil }
+
+    // ftruncate zero-fills a new page. Only the magic needs publishing under flock.
+    let existingMagic = mapped.load(fromByteOffset: Offset.magic, as: UInt64.self)
+    if existingMagic == 0 {
+      mapped.storeBytes(of: Self.magicValue, toByteOffset: Offset.magic, as: UInt64.self)
+    } else if existingMagic != Self.magicValue {
+      munmap(mapped, Self.pageSize)
       return nil
     }
-
     self.fileURL = url
-    self.fd = descriptor
     self.basePointer = mapped
-
-    // Initialize header magic if freshly created (idempotent across processes).
-    let existingMagic = mapped.load(fromByteOffset: Offset.magic, as: UInt64.self)
-    if existingMagic != Self.magicValue {
-      writeLock.lock()
-      let recheck = mapped.load(fromByteOffset: Offset.magic, as: UInt64.self)
-      if recheck != Self.magicValue {
-        memset(mapped, 0, Self.pageSize)
-        OSMemoryBarrier()
-        mapped.storeBytes(of: Self.magicValue, toByteOffset: Offset.magic, as: UInt64.self)
-        OSMemoryBarrier()
-      }
-      writeLock.unlock()
-    }
   }
 
   deinit {
     munmap(basePointer, Self.pageSize)
-    Darwin.close(fd)
   }
 
   // MARK: - Writer API (~1-2 µs, zero SQLite, zero JSON)
@@ -218,40 +212,34 @@ public final class SharedMemoryVoiceChannel: @unchecked Sendable {
   // MARK: - Seqlock & Binary Encoding Primitives
 
   private func withWriteTransaction(_ body: (UnsafeMutableRawPointer) -> Void) {
-    writeLock.lock()
-    defer { writeLock.unlock() }
-    let seqPtr = basePointer.advanced(by: Offset.seqLock).assumingMemoryBound(to: UInt64.self)
-    var seq = seqPtr.pointee
-    if (seq & 1) != 0 {
-      seq &+= 1 // recover if a previous process crashed mid-write
+    Self.writeLock.lock()
+    defer { Self.writeLock.unlock() }
+    let sequence = basePointer.advanced(by: Offset.seqLock)
+    withUnsafeTemporaryAllocation(byteCount: Self.payloadEnd, alignment: 8) { buffer in
+      let snapshot = buffer.baseAddress!
+      let payload = snapshot.advanced(by: Offset.hostPid)
+      if !OLReadVoicePayload(sequence, payload, Self.payloadBytes) {
+        // A previous Host died mid-write. Drop its incomplete snapshot before publishing.
+        memset(payload, 0, Self.payloadBytes)
+      }
+      body(snapshot)
+      OLWriteVoicePayload(sequence, payload, Self.payloadBytes)
     }
-    seqPtr.pointee = seq &+ 1 // odd = write in progress
-    OSMemoryBarrier()
-    body(basePointer)
-    OSMemoryBarrier()
-    seqPtr.pointee = seq &+ 2 // even = write complete
-    OSMemoryBarrier()
   }
 
   private func readConsistent<T>(_ read: (UnsafeMutableRawPointer) -> T) -> T? {
-    let magic = basePointer.load(fromByteOffset: Offset.magic, as: UInt64.self)
-    guard magic == Self.magicValue else { return nil }
-    let seqPtr = basePointer.advanced(by: Offset.seqLock).assumingMemoryBound(to: UInt64.self)
-    for _ in 0..<8 {
-      let s1 = seqPtr.pointee
-      OSMemoryBarrier()
-      if (s1 & 1) != 0 {
+    let sequence = basePointer.advanced(by: Offset.seqLock)
+    return withUnsafeTemporaryAllocation(byteCount: Self.payloadEnd, alignment: 8) { buffer in
+      let snapshot = buffer.baseAddress!
+      let payload = snapshot.advanced(by: Offset.hostPid)
+      for _ in 0..<8 {
+        if OLReadVoicePayload(sequence, payload, Self.payloadBytes) {
+          return read(snapshot)
+        }
         sched_yield()
-        continue
       }
-      let value = read(basePointer)
-      OSMemoryBarrier()
-      let s2 = seqPtr.pointee
-      if s1 == s2 {
-        return value
-      }
+      return nil
     }
-    return nil
   }
 
   private static func storeUUID(_ uuid: UUID?, to ptr: UnsafeMutableRawPointer, at offset: Int) {

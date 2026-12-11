@@ -92,17 +92,29 @@ nonisolated enum AudioPCM: Sendable {
 
   /// Computes normalized linear RMS `[0, 1]` from little-endian Int16 PCM bytes using NEON vDSP.
   static func rmsLevel(pcm16kMono data: Data) -> Float {
+    var scratch: [Float] = []
+    return rmsLevel(pcm16kMono: data, scratch: &scratch)
+  }
+
+  fileprivate static func rmsLevel(pcm16kMono data: Data, scratch: inout [Float]) -> Float {
     let sampleCount = data.count / 2
     guard sampleCount > 0 else { return 0 }
     #if canImport(Accelerate)
-    var floats = [Float](repeating: 0, count: sampleCount)
+    if scratch.count < sampleCount {
+      scratch = [Float](repeating: 0, count: sampleCount)
+    }
     data.withUnsafeBytes { raw in
       guard let base = raw.baseAddress else { return }
-      let int16Ptr = base.assumingMemoryBound(to: Int16.self)
-      vDSP_vflt16(int16Ptr, 1, &floats, 1, vDSP_Length(sampleCount))
+      if Int(bitPattern: base).isMultiple(of: MemoryLayout<Int16>.alignment) {
+        vDSP_vflt16(base.assumingMemoryBound(to: Int16.self), 1, &scratch, 1, vDSP_Length(sampleCount))
+      } else {
+        for index in 0..<sampleCount {
+          scratch[index] = Float(raw.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))
+        }
+      }
     }
     var rms: Float = 0
-    vDSP_rmsqv(floats, 1, &rms, vDSP_Length(sampleCount))
+    vDSP_rmsqv(scratch, 1, &rms, vDSP_Length(sampleCount))
     return min(1.0, rms / 32_768.0)
     #else
     var sumSquares: Double = 0
@@ -146,27 +158,7 @@ actor PCMWorker {
   func convertWithLevel(_ packet: AudioPacket) throws -> (pcm: Data, level: Float) {
     let pcm = try convert(packet)
     guard !pcm.isEmpty else { return (pcm, 0) }
-    return (pcm, computeRMS(pcm))
-  }
-
-  private func computeRMS(_ data: Data) -> Float {
-    let sampleCount = data.count / 2
-    guard sampleCount > 0 else { return 0 }
-    #if canImport(Accelerate)
-    if rmsFloatScratch.count < sampleCount {
-      rmsFloatScratch = [Float](repeating: 0, count: sampleCount)
-    }
-    data.withUnsafeBytes { raw in
-      guard let base = raw.baseAddress else { return }
-      let int16Ptr = base.assumingMemoryBound(to: Int16.self)
-      vDSP_vflt16(int16Ptr, 1, &rmsFloatScratch, 1, vDSP_Length(sampleCount))
-    }
-    var rms: Float = 0
-    vDSP_rmsqv(rmsFloatScratch, 1, &rms, vDSP_Length(sampleCount))
-    return min(1.0, rms / 32_768.0)
-    #else
-    return AudioPCM.rmsLevel(pcm16kMono: data)
-    #endif
+    return (pcm, AudioPCM.rmsLevel(pcm16kMono: pcm, scratch: &rmsFloatScratch))
   }
 
   private func outputBuffer(format: AVAudioFormat, capacity: AVAudioFrameCount) throws -> AVAudioPCMBuffer {

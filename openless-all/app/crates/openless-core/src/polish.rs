@@ -27,7 +27,7 @@ const CODEX_MIN_TOKEN_TTL_SECS: u64 = 60;
 /// Idle chunk timeout after the first token is received.
 const POLISH_STREAM_IDLE_TIMEOUT_SECS: u64 = 20;
 /// Connection-leak hard cap for the polish HTTP client.
-const POLISH_CLIENT_HARD_CAP_SECS: u64 = 900;
+pub(crate) const POLISH_CLIENT_HARD_CAP_SECS: u64 = 900;
 
 /// Dynamic first-token timeout: max(30, ceil(chars * 0.05) + 30) seconds.
 pub(crate) fn polish_first_token_timeout_secs(input_chars: usize) -> Duration {
@@ -569,14 +569,8 @@ pub struct OpenAICompatibleLLMProvider {
 
 impl OpenAICompatibleLLMProvider {
     pub fn new(config: OpenAICompatibleConfig) -> Self {
-        let no_proxy =
-            crate::net::should_bypass_proxy(&config.base_url, crate::net::use_system_proxy());
-        let polish_base_url = config.base_url.clone();
-        let polish_client = crate::net::cached_client((POLISH_CLIENT_HARD_CAP_SECS, no_proxy), || {
-            http_client_builder(&polish_base_url, POLISH_CLIENT_HARD_CAP_SECS)
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new())
-        });
+        let polish_client =
+            crate::net::provider_http(&config.base_url, POLISH_CLIENT_HARD_CAP_SECS);
         Self {
             config,
             qa_web_search: false,

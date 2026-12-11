@@ -1,3 +1,4 @@
+import OpenLessShared
 import SwiftUI
 
 // MARK: - Overview Vector Hero Illustrations (SwiftUI Vector Shapes + Kubai Icons)
