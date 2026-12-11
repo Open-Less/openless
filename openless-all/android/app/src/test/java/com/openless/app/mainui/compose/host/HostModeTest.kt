@@ -1,0 +1,171 @@
+package com.openless.app.mainui.compose.host
+
+import android.content.Intent
+import com.openless.app.mainui.compose.bridge.Issue14Restoration
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class HostModeTest {
+    @Test fun defaultsToViewsWithoutAnExplicitCandidate() {
+        assertEquals(HostMode.VIEWS, HostModeResolver.resolve(Intent(), debuggable = true))
+    }
+
+    @Test fun explicitDebugCandidateSelectsCompose() {
+        val intent = Intent().putExtra(HostModeResolver.EXTRA_COMPOSE_CANDIDATE, true)
+        assertEquals(HostMode.COMPOSE, HostModeResolver.resolve(intent, debuggable = true))
+    }
+
+    @Test fun composeStateDeclaresNativeControlsUnavailable() {
+        assertEquals(true, ComposeHostState().nativeControlsUnavailableNotice.contains("Return to Views"))
+    }
+
+    @Test fun successfulStartClearsStaleHostError() {
+        val recovered = ComposeHostState(
+            bridge = com.openless.app.mainui.compose.bridge.Issue14UiState(
+                connection = com.openless.app.mainui.compose.bridge.ConnectionState.READY,
+            ),
+            hostError = "stale start failure",
+        ).afterSuccessfulStart()
+        assertEquals(null, recovered.hostError)
+        assertEquals(com.openless.app.mainui.compose.bridge.ConnectionState.READY, recovered.bridge.connection)
+    }
+
+    @Test fun failedAdapterStopDisablesRetryAfterStartFailure() {
+        assertEquals(true, canRetryAfterStartFailure(null))
+        assertEquals(false, canRetryAfterStartFailure(IllegalStateException("cleanup")))
+    }
+
+    @Test fun stopCleanupFailureRequiresTerminalHostState() {
+        assertEquals(true, shouldFailClosedAfterStopFailure(IllegalStateException("cleanup")))
+    }
+
+    @Test fun closeFailureIsTerminalAndDoesNotCapturePartialSnapshot() {
+        assertEquals(
+            ComposeHostCloseOutcome(started = false, closed = true, captureSnapshot = false),
+            closeOutcome(wasStarted = true, closeSucceeded = false),
+        )
+        assertEquals(
+            ComposeHostCloseOutcome(started = false, closed = true, captureSnapshot = true),
+            closeOutcome(wasStarted = true, closeSucceeded = true),
+        )
+    }
+
+    @Test fun retryAdapterFailureUsesTerminalCleanupPolicy() {
+        assertEquals(true, shouldFailClosedAfterStopFailure(IllegalStateException("retry cleanup")))
+        assertEquals(false, canRetryAfterStartFailure(IllegalStateException("retry cleanup")))
+        assertEquals(false, closeOutcome(wasStarted = true, closeSucceeded = false).captureSnapshot)
+    }
+
+    @Test fun retryFailureRetainsTrustedLedgerWhenCaptureOrCleanupIsUncertain() {
+        assertEquals(false, shouldRetainTrustedRestoration(null, null))
+        assertEquals(true, shouldRetainTrustedRestoration(IllegalStateException("state"), null))
+        assertEquals(true, shouldRetainTrustedRestoration(null, IllegalStateException("cleanup")))
+        assertEquals(false, shouldAttemptSecondClose(null))
+        assertEquals(true, shouldAttemptSecondClose(IllegalStateException("close")))
+    }
+
+    @Test fun startFailureWithStopAndCloseFailuresRemainsTerminal() {
+        assertEquals(false, canRetryAfterStartFailure(IllegalStateException("stop")))
+        assertEquals(true, shouldAttemptSecondClose(IllegalStateException("close")))
+        assertEquals(true, shouldRetainTrustedRestoration(null, IllegalStateException("cleanup")))
+    }
+
+    @Test fun closedHostKeepsOnlyViewsFallbackEscapeHatch() {
+        assertEquals(true, allowsClosedHostIntent(ComposeHostIntent.ReturnToViews))
+        assertEquals(false, allowsClosedHostIntent(ComposeHostIntent.Retry))
+        assertEquals(false, allowsClosedHostIntent(ComposeHostIntent.DismissMigrationNotice))
+    }
+
+    @Test fun overviewBackPreservesStyleSubsection() {
+        val restored = restorationForOverviewBack(
+            com.openless.app.mainui.compose.bridge.Issue14UiState(
+                route = "style",
+                section = "translation",
+                scrollPositions = mapOf("style:translation" to 8),
+                backStack = listOf("overview:my-styles"),
+                uncertainMutation = true,
+            ),
+        )
+        assertEquals("overview", restored.route)
+        assertEquals("translation", restored.section)
+        assertEquals(mapOf("style:translation" to 8), restored.scrollPositions)
+        assertEquals(listOf("overview:my-styles"), restored.backStack)
+        assertEquals(true, restored.uncertainMutation)
+    }
+
+    @Test fun releaseGateRejectsComposeCandidate() {
+        val intent = Intent().putExtra(HostModeResolver.EXTRA_COMPOSE_CANDIDATE, true)
+        assertEquals(HostMode.VIEWS, HostModeResolver.resolve(intent, debuggable = false))
+    }
+
+    @Test fun explicitRollbackWinsOverCandidate() {
+        val intent = Intent()
+            .putExtra(HostModeResolver.EXTRA_COMPOSE_CANDIDATE, true)
+            .putExtra(HostModeResolver.EXTRA_FORCE_VIEWS, true)
+        assertEquals(HostMode.VIEWS, HostModeResolver.resolve(intent, debuggable = true))
+    }
+
+    @Test fun composeRestorationMapsBackToViewsAndPreservesUncertainMutation() {
+        val mapped = ComposeActivityRestoration.from(Issue14Restoration(
+            "settings", "my-styles", mapOf("settings:my-styles" to -4, "history:my-styles" to 12, "invalid" to 99),
+            listOf("overview:my-styles", "history:my-styles"), true,
+        ))
+        assertEquals("SETTINGS", mapped.route)
+        assertEquals("MY_STYLES", mapped.section)
+        assertEquals(mapOf("SETTINGS:MY_STYLES" to 0, "HISTORY:MY_STYLES" to 12), mapped.scrollPositions)
+        assertEquals(listOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES"), mapped.backStack)
+        assertEquals(true, mapped.uncertainMutation)
+    }
+
+    @Test fun restorationLedgerUsesLatestSnapshotAfterStopStart() {
+        val initial = Issue14Restoration("overview", "my-styles", emptyMap(), emptyList(), false)
+        val ledger = ComposeHostRestorationLedger(initial)
+        val current = Issue14Restoration("settings", "translation", mapOf("settings" to 18), listOf("overview:my-styles"), true)
+        ledger.capture(current)
+        assertEquals(current, ledger.forStart())
+        assertEquals(current, ledger.current)
+    }
+
+    @Test fun startFailureDoesNotReplaceLastTrustedRestoration() {
+        val trusted = Issue14Restoration(
+            "settings", "translation", mapOf("settings" to 18),
+            listOf("overview:my-styles"), true,
+        )
+        val ledger = ComposeHostRestorationLedger(trusted)
+        assertEquals(trusted, ledger.forStart())
+        assertEquals(trusted, ledger.current)
+    }
+
+    @Test fun stoppedExternalRouteBecomesNextStartRestoration() {
+        val initial = Issue14Restoration("overview", "my-styles", emptyMap(), emptyList(), false)
+        val ledger = ComposeHostRestorationLedger(initial)
+        val external = Issue14Restoration(
+            "history", "my-styles", mapOf("history:my-styles" to 4),
+            listOf("overview:my-styles"), true,
+        )
+        ledger.capture(external)
+        assertEquals(external, ledger.forStart())
+    }
+
+    @Test fun restorationMappingAcceptsActivityUppercaseBackStack() {
+        val mapped = ComposeActivityRestoration.from(Issue14Restoration(
+            "SETTINGS", "MY_STYLES", mapOf("SETTINGS:MY_STYLES" to 7, "invalid" to 9),
+            listOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES"), false,
+        ))
+        assertEquals("SETTINGS", mapped.route)
+        assertEquals("MY_STYLES", mapped.section)
+        assertEquals(listOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES"), mapped.backStack)
+        assertEquals(mapOf("SETTINGS:MY_STYLES" to 7), mapped.scrollPositions)
+    }
+
+    @Test fun restorationMappingNormalizesActivityFormatForCompose() {
+        val mapped = ComposeActivityRestoration.toCompose(Issue14Restoration(
+            "SETTINGS", "MY_STYLES", mapOf("SETTINGS:MY_STYLES" to 7, "invalid" to 9),
+            listOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES"), false,
+        ))
+        assertEquals("settings", mapped.route)
+        assertEquals("my-styles", mapped.section)
+        assertEquals(listOf("overview:my-styles", "history:my-styles"), mapped.backStack)
+        assertEquals(mapOf("settings:my-styles" to 7), mapped.scrollPositions)
+    }
+}
