@@ -5,18 +5,7 @@ import OpenLessShared
 import UIKit
 import os
 
-/// Hardware `AVAudioEngine` capture controller coordinated cleanly with PiP keep-alive.
-///
-/// Key guarantees:
-/// - ZERO standby silent audio playback and ZERO idle `.playAndRecord` session:
-///   the microphone and `AVAudioSession` are ONLY activated while actively recording and
-///   are deactivated immediately on stop/cancel (`.notifyOthersOnDeactivation`), so iOS never
-///   shows an idle orange mic indicator or Control Center "Now Playing" banner.
-/// - Validates the input format before connecting the capture node.
-/// - Runs a strict first-frame PCM watchdog with exactly 1 bounded engine rebuild retry.
-/// - Stops the input graph and releases the microphone upon `stopCapture()` or `cancelCapture()`
-///   before waiting for resampler tail drain.
-/// - Outputs canonical 16 kHz / Int16 / Mono PCM alongside real-time RMS audio levels.
+/// Owns on-demand microphone capture and delivery of 16 kHz mono PCM.
 @MainActor
 final class OnDemandAudioController {
   /// The 1.8s first-frame watchdog accommodates Bluetooth HFP SCO negotiation on AirPods.
@@ -140,10 +129,10 @@ final class OnDemandAudioController {
     scheduleDeactivation(for: generation)
   }
 
-  private func scheduleDeactivation(for generation: UInt64) {
+  private func scheduleDeactivation(for generation: UInt64, delay: DispatchTimeInterval = .milliseconds(0)) {
     let lock = captureGenerationLock
     let queue = audioControlQueue
-    queue.async {
+    queue.asyncAfter(deadline: .now() + delay) {
       guard lock.withLock({ $0 == generation }) else { return }
       do {
         try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -363,7 +352,8 @@ final class OnDemandAudioController {
     let hardware = self.hardware
     if stopGraph { audioControlQueue.async { hardware.stop(rebuild: rebuild) } }
     if !isInterrupted {
-      scheduleDeactivation(for: generation)
+      // After a clean engine stop, coalesce route teardown with an immediate restart.
+      scheduleDeactivation(for: generation, delay: .milliseconds(stopGraph ? 0 : 30))
     }
   }
 
@@ -591,7 +581,11 @@ private nonisolated final class CaptureHardware: @unchecked Sendable {
         self.drainTimer = timer
         timer.resume()
       } catch {
-        underlyingError = error
+        let failure = error as NSError
+        Logger(subsystem: "app.openless.ios", category: "audio-capture").error(
+          "Engine start failed: \(failure.domain, privacy: .public) code=\(failure.code)"
+        )
+        underlyingError = (error as? VoiceFailure) ?? VoiceFailure.recognition("无法启动麦克风采集，请重试。")
       }
     }, &exception)
     if let underlyingError { throw underlyingError }

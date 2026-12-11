@@ -103,7 +103,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   weak var urlOpener: (any KeyboardVoiceURLOpening)?
 
   private var activeIntent: KeyboardVoiceIntent?
-  private var isSuspended = false
+  private(set) var isSuspended = false
   private var needsPendingInsertionCheck = true
   private var pendingFinishAfterPrepare = false
   private var lastSyncedDefaultTranslation: String?
@@ -228,7 +228,6 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     } else if activeChannel == .webView {
       abandonWebViewCapture()
     }
-    mailboxProvider()?.close(checkpoint: false)
   }
 
   func deactivate() {
@@ -265,7 +264,6 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         resetVoiceState(to: .idle)
       }
     }
-    mailboxProvider()?.close(checkpoint: false)
   }
 
   func handleMemoryWarning() {
@@ -299,7 +297,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   }
 
   func refreshSharedState() {
-    guard let mailbox = mailboxProvider() else { return }
+    guard !isSuspended, let mailbox = mailboxProvider() else { return }
     if let loadedPreferences = try? mailbox.preferences() {
       if loadedPreferences != preferences {
         preferences = loadedPreferences
@@ -415,7 +413,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       return
     }
     guard let mailbox = mailboxProvider() else {
-      failVoice("共享容器不可用，请启用键盘完整访问")
+      failVoice(ContractError.unavailable.localizedDescription)
       return
     }
 
@@ -454,7 +452,10 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     phase = .preparing
 
     let strategy = captureStrategy
-    let hostState: HostLivenessState = strategy == .webViewOnly ? .inactive(nil) : await probeHost(forCapture: true)
+    var hostState: HostLivenessState = strategy == .webViewOnly ? .inactive(nil) : await probeHost(forCapture: true)
+    if case .stale(let heartbeat) = hostState, heartbeat.captureReady, isPreparing(intent) {
+      hostState = await probeHost(forCapture: true)
+    }
     guard isPreparing(intent) else { return }
     let hostHot = hostState.isReadyForInstantCapture
 
@@ -521,7 +522,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       onPrepareForHeavyVoiceProcessing?()
       guard let mailbox = mailboxProvider() else {
         StreamingStagedAudio.remove(at: stagedURL)
-        failVoice("共享容器不可用，请启用键盘完整访问")
+        failVoice(ContractError.unavailable.localizedDescription)
         return
       }
 
@@ -542,19 +543,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         return
       }
 
-      // Cold Host routing:
-      // - When the user requested Translation, or a non-Raw Polish Style Pack (with LLM/Omni
-      //   configured), or a Cloud ASR / Omni provider, hand off staged audio to CoreHost so
-      //   real LLM polish / translation / cloud ASR executes AND PiP arms for subsequent 0-jump runs.
-      // - Only when pure local raw dictation is requested (or host cannot auto-return) do we run
-      //   zero-jump in-keyboard transcription directly.
-      let hostIsStateLosing = intent.inputTarget.hostBundleHint.map {
-        KnownHostAppSchemes.stateLosingBundleIDs.contains($0)
-      } ?? false
-      let canAutoReturnToHost = !hostIsStateLosing
-        && (intent.inputTarget.hostBundleHint.flatMap {
-          KnownHostAppSchemes.returnURL(forHostBundleID: $0)
-        } != nil)
+      let canAutoReturnToHost = KnownHostAppSchemes.returnURL(forHostBundleID: intent.inputTarget.hostBundleHint) != nil
       let needsTranslation = intent.mode == .translation
       let requestedStyleID = intent.stylePackID ?? effectiveStyleID
       let needsStylePolish = intent.mode == .dictation
@@ -576,13 +565,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         return
       }
 
-      let fallbackBanner: String? = if needsTranslation {
-        "主应用未保活，已暂用本地原文"
-      } else if needsStylePolish {
-        "主应用未保活，已暂用本地原文"
-      } else {
-        nil
-      }
+      let fallbackBanner = needsTranslation || needsStylePolish ? "主应用未保活，已暂用本地原文" : nil
       if await tryLocalZeroJumpTranscription(
         stagedURL: stagedURL,
         intent: intent,
@@ -609,13 +592,16 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       return
 
     case .pipHost, .coldHostLaunch:
+      do {
+        guard let mailbox = mailboxProvider() else { throw ContractError.unavailable }
+        try mailbox.writeCommand(VoiceIPCCommand(action: .stopPiP, intent: intent))
+        postDarwin(.voiceCommand)
+      } catch {
+        showTransientBanner(ContractError.unavailable.localizedDescription)
+        return
+      }
       phase = .processing
       audioLevel = 0
-      if let mailbox = mailboxProvider() {
-        let command = VoiceIPCCommand(action: .stopPiP, intent: intent)
-        try? mailbox.writeCommand(command)
-        postDarwin(.voiceCommand)
-      }
       scheduleTimeout(seconds: Self.hostProcessingTimeoutSeconds, sessionID: intent.sessionID)
 
     case .none:
@@ -661,29 +647,15 @@ final class KeyboardVoiceCoordinator: ObservableObject {
 
   @discardableResult
   func tryDeliverPendingInsertions() -> Bool {
-    guard let contextProvider, let mailbox = mailboxProvider() else { return false }
+    guard !isSuspended, let contextProvider, let mailbox = mailboxProvider() else { return false }
     let currentTarget = contextProvider.currentInputTarget(includeHostBundle: true)
 
-    let claimed: InsertionRequest?
-    if let sessionID = activeIntent?.sessionID,
-       let match = try? mailbox.claimLatestPendingInsertion(
-         for: currentTarget,
-         sessionID: sessionID,
-         allowSameHostFallback: true
-       )
-    {
-      claimed = match
-    } else if let match = try? mailbox.claimLatestPendingInsertion(
+    // Never let a late result from a previous session take over the active recording.
+    guard let request = try? mailbox.claimLatestPendingInsertion(
       for: currentTarget,
-      sessionID: nil,
+      sessionID: activeIntent?.sessionID,
       allowSameHostFallback: true
-    ) {
-      claimed = match
-    } else {
-      claimed = nil
-    }
-
-    guard let request = claimed else {
+    ) else {
       needsPendingInsertionCheck = false
       return false
     }
@@ -1214,7 +1186,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   }
 
   func pollHostStatusNow() {
-    guard let status = readFastHostStatus(),
+    guard !isSuspended, let status = readFastHostStatus(),
           status.isFresh()
     else { return }
     reconcileHostStatus(status)
@@ -1387,7 +1359,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         } else {
           self.pollHostStatusNow()
         }
-        if !hasSharedMemory || self.phase == .processing || tickCount % 4 == 0 {
+        if !hasSharedMemory || tickCount % (self.phase == .processing ? 4 : 20) == 0 {
           _ = self.tryDeliverPendingInsertions()
         }
       }
@@ -1435,11 +1407,6 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   private func failVoice(_ message: String) {
     resetVoiceState(to: .failed(message))
     showTransientBanner(message)
-    Task { @MainActor [weak self] in
-      try? await Task.sleep(nanoseconds: UInt64(Self.bannerAutoClearSeconds * 1_000_000_000))
-      guard let self, case .failed(let current) = self.phase, current == message else { return }
-      self.phase = .idle
-    }
   }
 
   private func showTransientBanner(_ message: String) {
@@ -1449,6 +1416,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       do { try await Task.sleep(nanoseconds: UInt64(Self.bannerAutoClearSeconds * 1_000_000_000)) } catch { return }
       guard let self, self.statusBanner == message else { return }
       self.statusBanner = nil
+      if case .failed = self.phase { self.phase = .idle }
     }
   }
 }

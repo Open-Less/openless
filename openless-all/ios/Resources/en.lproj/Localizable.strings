@@ -302,7 +302,7 @@
 "共享业务核心初始化失败" = "Shared business core initialization failed";
 "共享存储不可用，请检查键盘「允许完全访问」。" = "Shared container unavailable. Check Allow Full Access.";
 "共享容器" = "Shared container";
-"共享容器不可用，请启用键盘完整访问" = "Shared container unavailable. Enable keyboard Full Access.";
+"共享存储不可用，请重试" = "Shared storage unavailable. Try again.";
 "共享容器可用" = "Shared container is available";
 "共享容器未就绪，请检查团队签名与 App Group。" = "Shared container is not ready. Check team signing and the App Group.";
 "共享容器配置可用" = "Shared container is configured";
@@ -1974,7 +1974,7 @@
 "语音门限" = "Speech gate";
 "语音降噪与增强" = "Noise Reduction & Enhancement";
 "语音需打开 OpenLess，打字随时可用" = "Open OpenLess for voice. Typing is always available.";
-"语音需要“允许完全访问”" = "Voice input requires \"Allow Full Access\"";
+"请在输入框切换到 OpenLess 键盘以确认连接" = "Switch to the OpenLess keyboard in a text field to confirm the connection.";
 "语音需要“允许完全访问”\n基础打字不受影响" = "Speech requires Allow Full Access\nBasic typing is unaffected";
 "说明" = "Notes";
 "请为每项冲突选择保留本机或使用云端。" = "Choose Keep Local or Use Cloud for each conflict.";

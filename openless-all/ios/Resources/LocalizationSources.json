@@ -1950,9 +1950,9 @@
       ],
       "translationSource": "Native iOS translation"
     },
-    "共享容器不可用，请启用键盘完整访问": {
+    "共享存储不可用，请重试": {
       "callsites": [
-        "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift:141"
+        "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift:493"
       ],
       "translationSource": "Native iOS translation"
     },
@@ -12882,10 +12882,10 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
     },
-    "语音需要“允许完全访问”": {
-      "key": "语音需要“允许完全访问”",
-      "zh-Hans": "语音需要“允许完全访问”",
-      "en": "Voice input requires \"Allow Full Access\"",
+    "请在输入框切换到 OpenLess 键盘以确认连接": {
+      "key": "请在输入框切换到 OpenLess 键盘以确认连接",
+      "zh-Hans": "请在输入框切换到 OpenLess 键盘以确认连接",
+      "en": "Switch to the OpenLess keyboard in a text field to confirm the connection.",
       "translationSource": "ios-rewrite-2026"
     },
     "语音需要“允许完全访问”\n基础打字不受影响": {

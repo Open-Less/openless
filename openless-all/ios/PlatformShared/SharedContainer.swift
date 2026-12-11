@@ -12,7 +12,7 @@ nonisolated enum SharedContainer {
     stateCache.resolveLocation {
       let resolved = AppGroupResolver.resolveCurrent()
       if let resolved {
-        logger.info("Resolved App Group container: \(resolved.identifier, privacy: .public)")
+        logger.notice("\(Bundle.main.bundleIdentifier ?? "unknown", privacy: .public) resolved App Group: \(resolved.identifier, privacy: .public)")
       } else {
         logger.error("App Group container unavailable for \(Bundle.main.bundleIdentifier ?? "unknown", privacy: .public)")
       }
@@ -47,7 +47,13 @@ nonisolated enum SharedContainer {
   /// Returns the lazily cached App Group SQLite WAL `Mailbox` singleton.
   static func sharedMailbox() throws -> Mailbox {
     try stateCache.sharedMailbox {
-      try openMailbox()
+      do {
+        return try openMailbox()
+      } catch {
+        let failure = error as NSError
+        logger.error("Mailbox open failed: \(identifier, privacy: .public) \(failure.domain, privacy: .public) code=\(failure.code)")
+        throw error
+      }
     }
   }
 
@@ -83,8 +89,6 @@ nonisolated enum SharedContainer {
     return try Mailbox(url: loc.clipboardMailboxURL)
   }
 
-  /// Flushes WAL and closes the cached SQLite file handle prior to iOS background suspension
-  /// so the process never triggers `0xDEAD10CC`.
   static func closeSharedMailbox(checkpoint: Bool = true) {
     stateCache.closeSharedMailbox(checkpoint: checkpoint)
   }
@@ -141,86 +145,40 @@ private nonisolated final class SharedContainerCache: @unchecked Sendable {
   private var cachedLocation: AppGroupResolver.Location?
   private var cachedMailbox: Mailbox?
   private var cachedSharedMemory: SharedMemoryVoiceChannel?
-  private var resolvedSharedMemory = false
+  private let probeLock = NSLock()
   private var cachedLivenessProbe: HostLivenessProbe?
 
   func voiceSharedMemory(_ open: () -> SharedMemoryVoiceChannel?) -> SharedMemoryVoiceChannel? {
-    shmLock.lock()
-    if resolvedSharedMemory {
-      let existing = cachedSharedMemory
-      shmLock.unlock()
-      return existing
+    shmLock.withLock {
+      if cachedSharedMemory == nil { cachedSharedMemory = open() }
+      return cachedSharedMemory
     }
-    shmLock.unlock()
-    let created = open()
-    shmLock.lock()
-    defer { shmLock.unlock() }
-    if !resolvedSharedMemory {
-      cachedSharedMemory = created
-      resolvedSharedMemory = true
-    }
-    return cachedSharedMemory
   }
 
   func hostLivenessProbe(_ open: () -> HostLivenessProbe?) -> HostLivenessProbe? {
-    shmLock.lock()
-    if let existing = cachedLivenessProbe {
-      shmLock.unlock()
-      return existing
+    probeLock.withLock {
+      if cachedLivenessProbe == nil { cachedLivenessProbe = open() }
+      return cachedLivenessProbe
     }
-    shmLock.unlock()
-    let created = open()
-    shmLock.lock()
-    defer { shmLock.unlock() }
-    if let existing = cachedLivenessProbe { return existing }
-    cachedLivenessProbe = created
-    return created
   }
 
   func resolveLocation(_ lookup: () -> AppGroupResolver.Location?) -> AppGroupResolver.Location? {
-    locationLock.lock()
-    if let existing = cachedLocation {
-      locationLock.unlock()
-      return existing
+    locationLock.withLock {
+      if cachedLocation == nil { cachedLocation = lookup() }
+      return cachedLocation
     }
-    locationLock.unlock()
-
-    let resolved = lookup()
-
-    locationLock.lock()
-    defer { locationLock.unlock() }
-    if let existing = cachedLocation { return existing }
-    cachedLocation = resolved
-    return resolved
   }
 
   func sharedMailbox(_ open: () throws -> Mailbox) throws -> Mailbox {
-    mailboxLock.lock()
-    if let existing = cachedMailbox {
-      mailboxLock.unlock()
-      return existing
+    try mailboxLock.withLock {
+      if let cachedMailbox { return cachedMailbox }
+      let mailbox = try open()
+      cachedMailbox = mailbox
+      return mailbox
     }
-    mailboxLock.unlock()
-
-    let opened = try open()
-
-    mailboxLock.lock()
-    if let existing = cachedMailbox {
-      mailboxLock.unlock()
-      opened.close(checkpoint: false)
-      return existing
-    }
-    cachedMailbox = opened
-    mailboxLock.unlock()
-    return opened
   }
 
   func closeSharedMailbox(checkpoint: Bool) {
-    mailboxLock.lock()
-    let mailbox = cachedMailbox
-    mailboxLock.unlock()
-    // Keep the single cached `Mailbox` reference intact so callers holding it never split
-    // into a second unmanaged WAL descriptor on reopen (`0xDEAD10CC` prevention).
-    mailbox?.close(checkpoint: checkpoint)
+    mailboxLock.withLock { cachedMailbox }?.close(checkpoint: checkpoint)
   }
 }

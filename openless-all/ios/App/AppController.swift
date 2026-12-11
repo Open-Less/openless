@@ -15,7 +15,10 @@ final class AppController: ObservableObject {
   @Published private(set) var runtimeID = UUID()
   @Published private(set) var restarting = false
   @Published private(set) var developerMode: Bool
-  @Published private(set) var keyboardExtensionStatus: KeyboardExtensionStatus?
+  enum KeyboardConnection { case waiting, connected, missingGroup, storageUnavailable }
+  @Published private(set) var keyboardConnection: KeyboardConnection = .waiting
+  private var keyboardStatusToken: DarwinNotificationToken?
+  private var keyboardStatusRead: Task<Void, Never>?
 
   let interfacePreferences: AppInterfacePreferences
   private(set) var services: ApplicationServices
@@ -42,7 +45,9 @@ final class AppController: ObservableObject {
     self.services = ApplicationServices(developerMode: devMode)
 
     wireInterfaceSync()
-    refreshKeyboardExtensionStatus()
+    keyboardStatusToken = SharedContainer.observe(.keyboardStatus) { [weak self] in
+      self?.refreshKeyboardExtensionStatus()
+    }
 
     memoryWarningToken = NotificationCenter.default.addObserver(
       forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -70,7 +75,6 @@ final class AppController: ObservableObject {
   func bootstrap() async {
     guard !bootstrapped else { return }
     bootstrapped = true
-    refreshKeyboardExtensionStatus()
     await services.bootstrap()
   }
 
@@ -83,6 +87,7 @@ final class AppController: ObservableObject {
       // A system overlay can make the scene inactive without taking it to the background.
       break
     case .background:
+      keyboardStatusRead?.cancel()
       services.handleSceneActiveChanged(isForeground: false, isBackground: true)
     @unknown default:
       break
@@ -102,38 +107,28 @@ final class AppController: ObservableObject {
   }
 
   func refreshKeyboardExtensionStatus() {
-    let next = try? services.mailbox?.value(
-      KeyboardExtensionStatus.self,
-      for: KeyboardExtensionStatus.mailboxKey
-    )
-    if keyboardExtensionStatus != next {
-      keyboardExtensionStatus = next
-    }
-  }
-
-  /// Non-blocking refresh for screen push transitions so App Group SQLite reads
-  /// never contend with the first frame of a navigation animation.
-  func refreshKeyboardExtensionStatusAsync() {
-    guard let mailbox = services.mailbox else { return }
-    Task.detached(priority: .utility) { [weak self] in
-      let next = try? mailbox.value(
-        KeyboardExtensionStatus.self,
-        for: KeyboardExtensionStatus.mailboxKey
-      )
+    keyboardStatusRead?.cancel()
+    keyboardStatusRead = Task.detached(priority: .utility) { [weak self] in
+      guard !Task.isCancelled else { return }
+      let next: KeyboardConnection
+      do {
+        let status = try SharedContainer.sharedMailbox().value(
+          KeyboardExtensionStatus.self, for: KeyboardExtensionStatus.mailboxKey
+        )
+        next = status?.hasFullAccess == true ? .connected : .waiting
+      } catch {
+        next = SharedContainer.location == nil ? .missingGroup : .storageUnavailable
+      }
       await MainActor.run { [weak self] in
-        guard let self else { return }
-        if self.keyboardExtensionStatus != next {
-          self.keyboardExtensionStatus = next
-        }
+        guard let self, !Task.isCancelled, self.keyboardConnection != next else { return }
+        self.keyboardConnection = next
       }
     }
   }
 
   private func wireInterfaceSync() {
-    let mailbox = services.mailbox
     interfacePreferences.attachSyncWriter { prefs in
-      guard let mailbox else { return }
-      try mailbox.writeInterfacePreferences(prefs)
+      try SharedContainer.sharedMailbox().writeInterfacePreferences(prefs)
       SharedContainer.post(.preferencesChanged)
     }
   }

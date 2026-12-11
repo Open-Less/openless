@@ -490,7 +490,7 @@ public enum ContractError: Error, LocalizedError, Equatable, Sendable {
     case .tooLarge:
       return "内容超过安全上限"
     case .unavailable:
-      return "共享容器不可用，请启用键盘完整访问"
+      return "共享存储不可用，请重试"
     case .invalidTransition:
       return "操作已失效，请重试"
     case .database(let message):

@@ -1,20 +1,13 @@
 import Combine
 import OpenLessShared
+import OSLog
 import SwiftUI
 import UIKit
 
-/// Minimal, clean `UIInputViewController` composition root and lifecycle coordinator.
-///
-/// Architectural guarantees:
-/// 1. Pure UIKit key plane (`GiellaKeyboardView`) sits directly in the responder hierarchy
-///    with ZERO SwiftUI gesture overlays sitting above it during typing.
-/// 2. Fixed 52pt top toolbar (`DictusToolbarView`) never changes overall keyboard height.
-/// 3. Modal overlays (Candidate Grid Drawer, Clipboard Panel, Translation Arc, Space Voice)
-///    are strictly hidden + `isUserInteractionEnabled = false` when inactive.
-/// 4. `WebViewAudioCapture` is NEVER pre-warmed during typing; torn down immediately on stop,
-///    cancel, `viewWillDisappear`, and `didReceiveMemoryWarning`.
 @MainActor
 final class KeyboardViewController: UIInputViewController {
+  private static let logger = Logger(subsystem: "app.openless.ios", category: "keyboard-connection")
+  private var isKeyboardPresented = false
   // MARK: - Core Controllers & State
 
   private let inputEngine = KeyboardInputEngine()
@@ -96,9 +89,6 @@ final class KeyboardViewController: UIInputViewController {
     }
   }
 
-  /// Synchronously releases App Group SQLite WAL locks whenever the extension is about to
-  /// resign active or enter background (e.g., jumping to the host app) so iOS RunningBoard
-  /// NEVER terminates `OpenLessKeyboard` with `0xDEAD10CC`.
   private func observeSuspensionLifecycle() {
     let center = NotificationCenter.default
     let names: [Notification.Name] = [
@@ -110,14 +100,29 @@ final class KeyboardViewController: UIInputViewController {
     for name in names {
       let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
-          self?.suspendClipboardRefresh()
-          self?.stopObservingVocabularyUpdates()
-          self?.voiceCoordinator?.prepareForExtensionSuspension()
+          guard let self, self.isKeyboardPresented else { return }
+          self.suspendClipboardRefresh()
+          self.stopObservingVocabularyUpdates()
+          self.voiceCoordinator.prepareForExtensionSuspension()
           SharedContainer.closeSharedMailbox(checkpoint: false)
         }
       }
       lifecycleTokens.append(token)
     }
+    for name in [UIApplication.didBecomeActiveNotification, Notification.Name.NSExtensionHostDidBecomeActive] {
+      lifecycleTokens.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.resumeKeyboardIfNeeded() }
+      })
+    }
+  }
+
+  private func resumeKeyboardIfNeeded() {
+    guard isKeyboardPresented, viewIfLoaded?.window != nil,
+          voiceCoordinator.isSuspended || chromeModel.hasFullAccess != hasFullAccess else { return }
+    loadInterfaceAndSharedPreferences()
+    refreshThemeAndLayout()
+    activateKeyboard()
+    if isClipboardVisible { refreshClipboardAsync(reportEmpty: false) }
   }
 
   override func viewWillAppear(_ animated: Bool) {
@@ -129,6 +134,11 @@ final class KeyboardViewController: UIInputViewController {
     updateKeyboardHeight()
     inputEngine.syncReturnKey(proxy: textDocumentProxy)
     inputEngine.textDidChange(proxy: textDocumentProxy)
+    isKeyboardPresented = true
+    activateKeyboard()
+  }
+
+  private func activateKeyboard() {
     chromeModel.hasFullAccess = hasFullAccess
     chromeModel.canShowClipboard = canShowClipboardButton
     voiceCoordinator.activate()
@@ -140,10 +150,12 @@ final class KeyboardViewController: UIInputViewController {
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     hasDictationKey = true
+    resumeKeyboardIfNeeded()
   }
 
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
+    isKeyboardPresented = false
 
     keyboardView?.cancelActiveInteractions()
     keyboardView?.updateSpacebarStreamingText(nil)
@@ -161,6 +173,7 @@ final class KeyboardViewController: UIInputViewController {
     unmountCandidateDrawerHost()
     webViewCapture.teardown()
     voiceCoordinator.deactivate()
+    SharedContainer.closeSharedMailbox(checkpoint: false)
     stopObservingVocabularyUpdates()
     cachedHostBundleID = nil
     hasResolvedHostBundleID = false
@@ -466,13 +479,6 @@ final class KeyboardViewController: UIInputViewController {
       KeyboardClickSounds.playVoiceBoundaryFeedback(hapticStrength: self.voiceCoordinator.preferences.hapticStrength)
       self.voiceCoordinator.toggleVoice()
     }
-    chromeModel.onVoiceTouchDownStart = { [weak self] in
-      guard let self else { return }
-      self.chromeModel.isToolbarVoiceHolding = true
-      self.chromeModel.isToolbarVoiceCancelArmed = false
-      KeyboardClickSounds.playVoiceBoundaryFeedback(hapticStrength: self.voiceCoordinator.preferences.hapticStrength)
-      Task { await self.voiceCoordinator.startVoice() }
-    }
     chromeModel.onVoiceTouchUpKeepRecording = { [weak self] in
       self?.chromeModel.isToolbarVoiceHolding = false
       self?.chromeModel.isToolbarVoiceCancelArmed = false
@@ -484,6 +490,7 @@ final class KeyboardViewController: UIInputViewController {
       KeyboardClickSounds.playVoiceBoundaryFeedback(hapticStrength: self.voiceCoordinator.preferences.hapticStrength)
       Task { await self.voiceCoordinator.startVoice() }
     }
+    chromeModel.onVoiceTouchDownStart = chromeModel.onVoiceHoldBegan
     chromeModel.onVoiceHoldEnded = { [weak self] cancelled in
       guard let self else { return }
       self.chromeModel.isToolbarVoiceHolding = false
@@ -1133,17 +1140,21 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func publishKeyboardHeartbeatIfAllowed() {
-    guard hasFullAccess, let mailbox = try? SharedContainer.sharedMailbox() else { return }
-    if let existing = try? mailbox.value(KeyboardExtensionStatus.self, for: KeyboardExtensionStatus.mailboxKey),
-       existing.hasFullAccess,
-       Date().timeIntervalSince(existing.lastActiveAt) < 60
-    {
+    guard hasFullAccess else {
+      Self.logger.notice("Keyboard hasFullAccess=false")
       return
     }
-    try? mailbox.set(
-      KeyboardExtensionStatus(hasFullAccess: true),
-      for: KeyboardExtensionStatus.mailboxKey
-    )
+    do {
+      let mailbox = try SharedContainer.sharedMailbox()
+      let key = KeyboardExtensionStatus.mailboxKey
+      if let existing = try? mailbox.value(KeyboardExtensionStatus.self, for: key),
+         existing.hasFullAccess, (0..<60).contains(Date().timeIntervalSince(existing.lastActiveAt)) { return }
+      try mailbox.set(KeyboardExtensionStatus(hasFullAccess: true), for: key)
+      SharedContainer.post(.keyboardStatus)
+      Self.logger.notice("Keyboard hasFullAccess=true, heartbeat written")
+    } catch {
+      Self.logger.error("Keyboard hasFullAccess=true, heartbeat failed: \(String(describing: error), privacy: .private) code=\((error as NSError).code)")
+    }
   }
 
   private func requestSystemSupplementaryLexicon() {

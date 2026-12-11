@@ -1004,6 +1004,14 @@ impl VoiceController {
             }),
         );
 
+        self.finalize_dictation(core_session, label).await
+    }
+
+    async fn finalize_dictation(
+        &self,
+        core_session: SessionId,
+        label: String,
+    ) -> Result<Value, BackendError> {
         let result = self.backend.stop_dictation_session_fast(core_session).await;
         if result.is_err() {
             // Finalization can fail before the core relinquishes its capture reservation.
@@ -1157,38 +1165,7 @@ impl VoiceController {
             }
         }
 
-        let result = self.backend.stop_dictation_session_fast(core_session).await;
-        if result.is_err() {
-            let _ = self.backend.cancel_dictation(Some(core_session)).await;
-        }
-        self.sessions.remove_by_core(core_session);
-
-        match result {
-            Ok(outcome) => {
-                let polish_applied = outcome.polished_text != outcome.raw_text
-                    || outcome.polish_source.is_some();
-                let payload = json!({
-                    "session": client_session,
-                    "rawText": outcome.raw_text,
-                    "finalText": outcome.polished_text,
-                    "polishApplied": polish_applied,
-                    "historyId": outcome.session_id.to_string(),
-                    "durationMs": outcome.duration_ms,
-                });
-                self.broker.emit_event("dictationFinished", payload.clone());
-                Ok(payload)
-            }
-            Err(err) => {
-                self.broker.emit_event(
-                    "dictationFailed",
-                    json!({
-                        "session": client_session,
-                        "error": err.message,
-                    }),
-                );
-                Err(err)
-            }
-        }
+        self.finalize_dictation(core_session, client_session).await
     }
 
     fn is_effective_translation(&self, requested: bool, target: Option<&str>) -> bool {

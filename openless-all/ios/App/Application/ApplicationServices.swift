@@ -7,14 +7,20 @@ import os
 
 @MainActor
 final class MailboxApplicationAdapter: VoiceMailboxPort, ContentMailboxPort {
-  private let mailbox: Mailbox?
-  private let sharedMemory: SharedMemoryVoiceChannel?
+  private let mailboxProvider: () -> Mailbox?
+  private let memoryProvider: () -> SharedMemoryVoiceChannel?
+  private var mailbox: Mailbox? { mailboxProvider() }
   private var lastPublishedPhase: VoicePhase?
   private var lastPublishedPartial: String?
 
-  init(mailbox: Mailbox?, sharedMemory: SharedMemoryVoiceChannel? = SharedContainer.voiceSharedMemory) {
-    self.mailbox = mailbox
-    self.sharedMemory = sharedMemory
+  init() {
+    mailboxProvider = { try? SharedContainer.sharedMailbox() }
+    memoryProvider = { SharedContainer.voiceSharedMemory }
+  }
+
+  init(mailbox: Mailbox?, sharedMemory: SharedMemoryVoiceChannel? = nil) {
+    mailboxProvider = { mailbox }
+    memoryProvider = { sharedMemory }
   }
 
   func currentCapabilities() throws -> KeyboardVoiceCapabilities? {
@@ -34,6 +40,7 @@ final class MailboxApplicationAdapter: VoiceMailboxPort, ContentMailboxPort {
   }
 
   func publishHostStatus(_ status: VoiceHostStatus) throws {
+    let sharedMemory = memoryProvider()
     if let sharedMemory {
       // Write live telemetry directly to 4 KiB mmap page (~2 µs, zero SQLite WAL locks).
       sharedMemory.writeHostStatus(status)
@@ -51,7 +58,7 @@ final class MailboxApplicationAdapter: VoiceMailboxPort, ContentMailboxPort {
   }
 
   func storeInsertion(_ insertion: InsertionRequest) throws {
-    guard let mailbox else { return }
+    guard let mailbox else { throw ContractError.unavailable }
     try mailbox.storeInsertion(insertion)
     SharedContainer.post(.insertionReady)
   }
@@ -349,7 +356,7 @@ final class ApplicationServices {
   let speechService: NativeSpeechService
   let pipController: PiPKeepAliveController
   let audioController: OnDemandAudioController
-  let mailbox: Mailbox?
+  var mailbox: Mailbox? { try? SharedContainer.sharedMailbox() }
 
   private let livenessAdapter: SharedHostLivenessAdapter
   private var voiceCommandToken: DarwinNotificationToken?
@@ -367,8 +374,6 @@ final class ApplicationServices {
   init(developerMode: Bool) {
     let dataDir = Self.resolveDataDirectory()
     let appGroupDir = SharedContainer.containerURL
-    let openedMailbox = try? SharedContainer.sharedMailbox()
-    self.mailbox = openedMailbox
 
     let speech = NativeSpeechService()
     let pip = PiPKeepAliveController()
@@ -385,7 +390,7 @@ final class ApplicationServices {
     self.coreBridge = bridge
     let corePort: any CoreControlPort = bridge ?? UnavailableCoreControlPort()
 
-    let mailboxAdapter = MailboxApplicationAdapter(mailbox: openedMailbox)
+    let mailboxAdapter = MailboxApplicationAdapter()
     let speechAdapter = NativeSpeechAdapter(service: speech)
     let audioAdapter = HostAudioRuntimeAdapter(audio: audio, pip: pip)
     let stagedAdapter = SharedStagedAudioAdapter()
@@ -653,55 +658,40 @@ final class ApplicationServices {
           let command = try? mailbox?.consumeColdLaunchCommand(sessionID: deepLink.sessionID)
     else { return false }
 
-    let sessionID = command.sessionID
-    let hostBundleID = VoiceStartDeepLink.validatedBundleID(command.intent.inputTarget.hostBundleHint)
     switch command.action {
     case .processStagedAudio:
-      guard let filename = command.stagedAudioFilename, !filename.isEmpty else { return false }
-      voice.activatePiPKeepAlive()
-      prepareVoicePipelineInBackground()
-      let processing = Task { @MainActor [weak self] in
-        guard let self, !self.isClosed else { return }
-        await self.voice.handleIPCCommand(command)
-      }
-      returnTask?.cancel()
-      returnTask = Task { @MainActor [weak self] in
-        await processing.value
-        guard let self, !Task.isCancelled, !self.isClosed else { return }
-        self.voice.activatePiPKeepAlive()
-        self.pipController.startIfPossible()
-        self.voice.publishLiveness()
-        if let hostBundleID {
-          _ = await HostAppReturner.returnToHost(bundleID: hostBundleID)
+      guard command.stagedAudioFilename?.isEmpty == false else { return false }
+    case .startPiP: break
+    case .stopPiP, .cancel: return false
+    }
+
+    let hostBundleID = command.intent.inputTarget.hostBundleHint
+    voice.activatePiPKeepAlive()
+    prepareVoicePipelineInBackground()
+    let started = ContinuousClock.now
+    let processing = Task { @MainActor [weak self] in
+      guard let self, !self.isClosed else { return }
+      await self.voice.handleIPCCommand(command)
+    }
+    returnTask?.cancel()
+    returnTask = Task { @MainActor [weak self] in
+      await processing.value
+      guard let self, !Task.isCancelled, !self.isClosed,
+            let returnURL = KnownHostAppSchemes.returnURL(forHostBundleID: hostBundleID) else { return }
+      if command.action == .startPiP {
+        guard started.duration(to: .now) < .milliseconds(4200) else { return }
+        // Give an in-flight PiP transition a bounded head start before leaving the foreground.
+        let deadline = min(started + .milliseconds(4200), ContinuousClock.now + .milliseconds(350))
+        while self.pipController.isRecovering && !self.pipController.isReady && ContinuousClock.now < deadline {
+          do { try await Task.sleep(for: .milliseconds(15)) } catch { return }
         }
+        guard self.voice.activeSessionID == command.sessionID, self.voice.phase == .recording else { return }
+      } else {
+        self.voice.activatePiPKeepAlive()
       }
-
-    case .startPiP:
-      voice.activatePiPKeepAlive()
-      prepareVoicePipelineInBackground()
-      Task { @MainActor [weak self] in
-        guard let self, !self.isClosed else { return }
-        await self.voice.handleIPCCommand(command)
-      }
-      returnTask?.cancel()
-      returnTask = HostAppReturner.scheduleReturn(
-        hostBundleID: hostBundleID,
-        isRecordingReady: { [weak self] in
-          self?.voice.activeSessionID == sessionID && self?.voice.phase == .recording
-        },
-        waitUntilReady: { [weak self] maxWaitMs in
-          guard let self else { return false }
-          return await self.voice.waitForRecordingReady(sessionID: sessionID, maxWaitMilliseconds: maxWaitMs)
-        },
-        onBeforeBackground: { [weak self] in
-          self?.pipController.startIfPossible()
-          self?.voice.publishLiveness()
-        },
-        onManualReturnNeeded: {}
-      )
-
-    case .stopPiP, .cancel:
-      return false
+      guard UIApplication.shared.applicationState == .active else { return }
+      self.voice.publishLiveness()
+      await UIApplication.shared.open(returnURL)
     }
     return true
   }

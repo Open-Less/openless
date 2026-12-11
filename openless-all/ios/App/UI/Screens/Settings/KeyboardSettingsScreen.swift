@@ -218,9 +218,9 @@ struct KeyboardSettingsScreen: View {
                   .font(.body)
                   .foregroundStyle(AppDesign.ink)
                 Spacer()
-                Text(controller.keyboardExtensionStatus?.hasFullAccess == true ? "可用" : "未就绪")
+                Text(controller.keyboardConnection == .connected ? "可用" : "暂未连接")
                   .font(.subheadline)
-                  .foregroundStyle(controller.keyboardExtensionStatus?.hasFullAccess == true ? AppDesign.success : Color.orange)
+                  .foregroundStyle(controller.keyboardConnection == .connected ? AppDesign.success : Color.orange)
                 KubaiLineIcon(.chevR, size: 13)
                   .foregroundStyle(AppDesign.inkTertiary)
               }
@@ -266,7 +266,7 @@ struct KeyboardSettingsScreen: View {
     .navigationTitle("键盘")
     .navigationBarTitleDisplayMode(.inline)
     .onAppear {
-      controller.refreshKeyboardExtensionStatusAsync()
+      controller.refreshKeyboardExtensionStatus()
     }
   }
 
@@ -289,8 +289,13 @@ struct KeyboardSettingsScreen: View {
 struct KeyboardInstallationView: View {
   @ObservedObject var controller: AppController
 
-  private var hasFullAccess: Bool {
-    controller.keyboardExtensionStatus?.hasFullAccess == true
+  private var connectionLabel: Text {
+    switch controller.keyboardConnection {
+    case .connected: Text("共享容器配置可用")
+    case .waiting: Text("请在输入框切换到 OpenLess 键盘以确认连接")
+    case .missingGroup: Text("共享容器未就绪，请检查团队签名与 App Group。")
+    case .storageUnavailable: Text("共享存储不可用，请重试")
+    }
   }
 
   var body: some View {
@@ -330,13 +335,13 @@ struct KeyboardInstallationView: View {
               Text("共享容器")
                 .font(.body.weight(.medium))
                 .foregroundStyle(AppDesign.ink)
-              Text(hasFullAccess ? "共享容器配置可用" : "语音需要“允许完全访问”")
+              connectionLabel
                 .font(.caption)
-                .foregroundStyle(hasFullAccess ? AppDesign.success : AppDesign.inkSecondary)
+                .foregroundStyle(controller.keyboardConnection == .connected ? AppDesign.success : AppDesign.inkSecondary)
             }
             Spacer()
-            KubaiLineIcon(hasFullAccess ? .checkCircle : .info, size: 20)
-              .foregroundStyle(hasFullAccess ? AppDesign.success : Color.orange)
+            KubaiLineIcon(controller.keyboardConnection == .connected ? .checkCircle : .info, size: 20)
+              .foregroundStyle(controller.keyboardConnection == .connected ? AppDesign.success : Color.orange)
           }
           .padding(16)
         }
@@ -364,7 +369,7 @@ struct KeyboardInstallationView: View {
     .navigationTitle("添加键盘")
     .navigationBarTitleDisplayMode(.inline)
     .onAppear {
-      controller.refreshKeyboardExtensionStatusAsync()
+      controller.refreshKeyboardExtensionStatus()
     }
   }
 

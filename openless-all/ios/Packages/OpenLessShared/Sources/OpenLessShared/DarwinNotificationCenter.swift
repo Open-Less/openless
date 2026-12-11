@@ -5,6 +5,7 @@ import Foundation
 public enum DarwinNotificationChannel: String, CaseIterable, Sendable {
   case voiceCommand = "voice.command"
   case hostStatus = "voice.hostStatus"
+  case keyboardStatus = "keyboard.status"
   case insertionReady = "voice.insertionReady"
   case capabilitiesChanged = "voice.capabilitiesChanged"
   case vocabularyChanged = "vocabulary.changed"

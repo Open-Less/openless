@@ -87,7 +87,6 @@ final class VoiceSessionUseCase: ObservableObject {
 
   var onHistoryUpdated: (@MainActor () async -> Void)?
 
-  private var phaseWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
   private var isProcessingCommandQueue = false
 
   private let core: any CoreControlPort
@@ -580,55 +579,6 @@ final class VoiceSessionUseCase: ObservableObject {
         continue
       }
       await handleIPCCommand(command)
-    }
-  }
-
-  /// Event-driven waiter woken immediately on any phase transition for `sessionID` (zero 50ms polling).
-  func waitForRecordingReady(sessionID: UUID, maxWaitMilliseconds: Int = 4_200) async -> Bool {
-    if activeSessionID == sessionID && phase == .recording {
-      return true
-    }
-    let deadline = ProcessInfo.processInfo.systemUptime + Double(maxWaitMilliseconds) / 1000.0
-    while activeSessionID == sessionID && phase != .recording {
-      if case .failed = phase { return false }
-      let remaining = deadline - ProcessInfo.processInfo.systemUptime
-      if remaining <= 0 { return false }
-      await waitForNextPhaseChange(sessionID: sessionID, maxSeconds: min(remaining, 0.25))
-      if Task.isCancelled { return false }
-    }
-    return activeSessionID == sessionID && phase == .recording
-  }
-
-  /// Event-driven waiter returning the instant `sessionID` completes or transitions out.
-  func waitForSessionCompletion(sessionID: UUID, maxWaitSeconds: TimeInterval = 20.0) async {
-    let deadline = ProcessInfo.processInfo.systemUptime + maxWaitSeconds
-    while activeSessionID == sessionID {
-      let remaining = deadline - ProcessInfo.processInfo.systemUptime
-      if remaining <= 0 { break }
-      await waitForNextPhaseChange(sessionID: sessionID, maxSeconds: min(remaining, 0.5))
-      if Task.isCancelled { break }
-    }
-  }
-
-  private func waitForNextPhaseChange(sessionID: UUID, maxSeconds: TimeInterval) async {
-    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-      phaseWaiters[sessionID, default: []].append(continuation)
-      Task { @MainActor [weak self] in
-        try? await Task.sleep(nanoseconds: UInt64(max(0.005, maxSeconds) * 1_000_000_000))
-        self?.notifyPhaseWaiters(for: sessionID)
-      }
-    }
-  }
-
-  private func notifyPhaseWaiters(for sessionID: UUID?) {
-    if let sessionID, let waiters = phaseWaiters.removeValue(forKey: sessionID) {
-      for waiter in waiters { waiter.resume() }
-    } else if sessionID == nil && !phaseWaiters.isEmpty {
-      let all = phaseWaiters
-      phaseWaiters.removeAll()
-      for (_, waiters) in all {
-        for waiter in waiters { waiter.resume() }
-      }
     }
   }
 
@@ -1149,17 +1099,14 @@ final class VoiceSessionUseCase: ObservableObject {
 
   private func transition(to next: VoicePhase) {
     cancelCaptureWatchdog()
-    let currentID = activeSessionID
     phase = next
     audio.updatePiPVisual(phase: next)
     publishHostStatus(force: true)
     publishLiveness()
-    notifyPhaseWaiters(for: currentID)
   }
 
   private func failSession(_ message: String) {
     cancelCaptureWatchdog()
-    let previousID = activeSessionID
     errorMessage = message
     phase = .failed(message)
     audio.updatePiPVisual(phase: .failed(message))
@@ -1168,12 +1115,10 @@ final class VoiceSessionUseCase: ObservableObject {
     activeIntent = nil
     clearCapturePipeline()
     publishLiveness()
-    notifyPhaseWaiters(for: previousID)
   }
 
   private func resetToIdle() {
     cancelCaptureWatchdog()
-    let previousID = activeSessionID
     activeSessionID = nil
     activeIntent = nil
     clearCapturePipeline()
@@ -1183,7 +1128,6 @@ final class VoiceSessionUseCase: ObservableObject {
     audio.updatePiPVisual(phase: .idle)
     publishHostStatus(force: true)
     publishLiveness()
-    notifyPhaseWaiters(for: previousID)
   }
 
   private func publishHostStatus(force: Bool) {

@@ -5,6 +5,7 @@ final class OpenLessUITests: XCTestCase {
     continueAfterFailure = false
   }
 
+  @MainActor
   private func capture(_ name: String) {
     let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
     attachment.name = name
@@ -230,41 +231,24 @@ final class OpenLessUITests: XCTestCase {
     let searchField = app.textFields["settingsSearchField"]
     XCTAssertTrue(searchField.waitForExistence(timeout: 5))
     searchField.tap()
-    sleep(1)
-
-    // Switch to OpenLessKeyboard via globe long-press only if system keyboard keys are present
-    let window = app.windows.firstMatch
-    let globeCoord = window.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.945))
-    if app.keys["a"].exists || app.keys["q"].exists {
-      globeCoord.press(forDuration: 1.0)
-      sleep(1)
-      let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-      let itemInSB = springboard.staticTexts["OpenLess"].firstMatch
-      let itemInApp = app.staticTexts["OpenLess"].firstMatch
-      if itemInSB.waitForExistence(timeout: 2) {
-        itemInSB.tap()
-      } else if itemInApp.exists {
-        itemInApp.tap()
-      } else {
-        window.coordinate(withNormalizedOffset: CGVector(dx: 0.14, dy: 0.78)).tap()
-      }
-      sleep(2)
+    let controls = app.descendants(matching: .any)
+    let nKey = controls["keyboardKey-n"].firstMatch
+    if !nKey.waitForExistence(timeout: 2) {
+      let globe = app.buttons.matching(NSPredicate(format: "label IN %@", ["下一个键盘", "Next Keyboard", "Next keyboard"])).firstMatch
+      XCTAssertTrue(globe.waitForExistence(timeout: 3))
+      globe.press(forDuration: 1)
+      let keyboard = app.cells.matching(NSPredicate(format: "label BEGINSWITH 'OpenLess'")).firstMatch
+      XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
+      keyboard.tap()
     }
-
+    XCTAssertTrue(nKey.waitForExistence(timeout: 4))
     capture("08-real-keyboard-idle")
-
-    // Tap 'n' then 'i' for Rime Pinyin "ni"
-    let nKey = window.coordinate(withNormalizedOffset: CGVector(dx: 0.68, dy: 0.805))
-    let iKey = window.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.69))
     nKey.tap()
-    usleep(300_000)
-    iKey.tap()
-    sleep(1)
+    controls["keyboardKey-i"].firstMatch.tap()
+    let candidate = controls["keyboardCandidate-0"].firstMatch
+    XCTAssertTrue(candidate.waitForExistence(timeout: 3))
     capture("09-real-keyboard-typing")
-
-    // Commit first candidate ("你") directly from the crisp zero-dead-zone candidate strip
-    window.coordinate(withNormalizedOffset: CGVector(dx: 0.23, dy: 0.637)).tap()
-    sleep(1)
+    candidate.tap()
     capture("10-real-keyboard-committed")
 
     let committedValue = (searchField.value as? String) ?? ""
