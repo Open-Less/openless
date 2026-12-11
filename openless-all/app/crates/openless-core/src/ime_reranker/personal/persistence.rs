@@ -502,6 +502,11 @@ impl AsyncJournal {
     }
     /// Optional off-hot-path startup barrier. Sensitive fields never start recovery.
     pub fn prepare(&mut self, policy: PrivacyPolicy, store: &mut Store) -> io::Result<()> {
+        // A lifecycle barrier may await explicit erasure, but cannot publish a personal
+        // recovery image after authorization was revoked.
+        if !policy.permits(DataUse::Learning) {
+            return self.flush();
+        }
         self.load(policy, store)?;
         // A queued erasure wins over any pre-erasure initial image.
         self.flush()?;
@@ -641,13 +646,22 @@ mod tests {
             assert!(!journal.is_loaded());
             journal.shared.0.lock().unwrap().recovery_paused = false;
             journal.shared.1.notify_all();
+            journal.prepare(private, &mut cold).unwrap();
+            assert_eq!(cold.len(policy()).unwrap(), 0);
+            assert!(!journal.is_loaded());
+            journal.prepare(policy(), &mut cold).unwrap();
+            assert_eq!(cold.len(policy()).unwrap(), 0);
+            let new_key = Key::new(Namespace::Learned, 1, 0, "hao", "好", None).unwrap();
+            cold.reject(policy(), new_key, 1., false).unwrap();
+            journal.save(policy(), &cold).unwrap();
             journal.flush().unwrap();
             drop(journal);
             let mut restored = Store::default();
             Journal::new(dir.clone())
                 .load(policy(), &mut restored)
                 .unwrap();
-            assert_eq!(restored.len(policy()).unwrap(), 0);
+            assert_eq!(restored.len(policy()).unwrap(), 1);
+            assert!(restored.events.values().all(|event| event.key.word == "好"));
             std::fs::remove_dir_all(dir).unwrap();
         }
     }
