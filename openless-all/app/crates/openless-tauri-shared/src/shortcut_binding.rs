@@ -211,7 +211,7 @@ mod tests {
     use super::*;
     use openless_core::shared_types::HotkeyTrigger;
 
-    const MAC: ShortcutPlatformPolicy = ShortcutPlatformPolicy::macos("MacosDictation");
+    const MAC: ShortcutPlatformPolicy = ShortcutPlatformPolicy::macos("MacDictationKey");
     const WIN: ShortcutPlatformPolicy = ShortcutPlatformPolicy::windows();
 
     fn combo(primary: &str, modifiers: Vec<&str>) -> ShortcutBinding {
@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn native_dictation_key_is_bare_and_dictation_only() {
         let native = ShortcutBinding {
-            primary: "MacosDictation".into(),
+            primary: "MacDictationKey".into(),
             modifiers: vec![],
         };
         assert!(validate_binding_with(&native, MAC).is_ok());

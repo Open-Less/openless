@@ -282,7 +282,7 @@ impl DesktopHostHooks for DefaultDesktopHostHooks {
     }
 
     fn shortcut_policy(&self) -> ShortcutPlatformPolicy {
-        ShortcutPlatformPolicy::macos("MacosDictation")
+        ShortcutPlatformPolicy::macos("MacDictationKey")
     }
 
     fn open_path_in_file_manager(&self, _path: &Path) -> Result<(), String> {
