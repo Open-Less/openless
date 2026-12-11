@@ -198,11 +198,15 @@ jobs:
             openless-all/macos/src-tauri -> target
             openless-all/macos/native-capsule -> target
 
-      - name: Build macOS Tauri app & native capsule with qa-harness
+      - name: Build macOS native capsule & Tauri app with qa-harness
         run: |
           set -euo pipefail
-          cargo build --locked --manifest-path openless-all/macos/src-tauri/Cargo.toml --bin openless --features qa-harness
           cargo build --locked --manifest-path openless-all/macos/native-capsule/Cargo.toml --bin openless-native-capsule
+          host_triple=$(rustc -vV | awk '/^host:/ { print $2 }')
+          mkdir -p openless-all/macos/native-capsule/target/bundle
+          cp openless-all/macos/native-capsule/target/debug/openless-native-capsule \
+            "openless-all/macos/native-capsule/target/bundle/openless-native-capsule-${host_triple}"
+          cargo build --locked --manifest-path openless-all/macos/src-tauri/Cargo.toml --bin openless --features qa-harness
 
       - name: Run macOS real-app E2E journeys
         env:

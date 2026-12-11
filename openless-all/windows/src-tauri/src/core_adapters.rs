@@ -308,13 +308,13 @@ pub(crate) fn backend_dependencies(
         dependencies.selection_polisher = Some(polisher);
     }
     #[cfg(feature = "qa-harness")]
-    let text_inserter: Arc<dyn TextInserter> = if openless_core::qa_harness::is_enabled() {
+    let text_inserter: Arc<dyn openless_core::TextInserter> = if openless_core::qa_harness::is_enabled() {
         openless_core::qa_harness::global().inserter()
     } else {
         Arc::new(TauriTextInserter::new(Arc::clone(&app), backend))
     };
     #[cfg(not(feature = "qa-harness"))]
-    let text_inserter: Arc<dyn TextInserter> =
+    let text_inserter: Arc<dyn openless_core::TextInserter> =
         Arc::new(TauriTextInserter::new(Arc::clone(&app), backend));
     dependencies.text_inserter = text_inserter;
     dependencies.host_actions = Arc::new(TauriHostActions::new(app, qa_host_context));

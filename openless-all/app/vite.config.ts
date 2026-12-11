@@ -84,20 +84,15 @@ export default defineConfig(async () => ({
               output: {
                 manualChunks(id) {
                   if (!id.includes('node_modules')) return undefined;
-                  if (id.includes('/react-dom/') || id.includes('/react/') || id.includes('/scheduler/')) {
-                    return 'vendor-react';
-                  }
-                  if (id.includes('/framer-motion/') || id.includes('/motion-dom/') || id.includes('/motion-utils/')) {
-                    return 'vendor-motion';
-                  }
-                  if (id.includes('/i18next') || id.includes('/react-i18next')) {
-                    return 'vendor-i18n';
-                  }
-                  if (id.includes('/lucide-react/')) {
-                    return 'vendor-icons';
-                  }
+                  // Only split self-contained leaf libraries that never import React.
+                  // Splitting React-binding packages (e.g. react-i18next) into separate
+                  // manualChunks creates circular chunk edges with vendor-react and causes
+                  // `Cannot read properties of undefined (reading 'createContext')` at runtime.
                   if (id.includes('/budoux/')) {
                     return 'vendor-budoux';
+                  }
+                  if (id.includes('/node_modules/i18next/') || id.includes('\\node_modules\\i18next\\')) {
+                    return 'vendor-i18n';
                   }
                   return undefined;
                 },

@@ -815,7 +815,7 @@ async function main() {
         providerType: 'openai-compatible',
         name: 'QA Loopback ASR',
       });
-      const asrId = asrChannel?.id || asrChannel?.channel?.id;
+      const asrId = typeof asrChannel === 'string' ? asrChannel : (asrChannel?.id || asrChannel?.channel?.id);
       assert.ok(asrId, `create_channel(asr) must return channel id (got ${JSON.stringify(asrChannel)})`);
 
       await app.invoke('set_credential', { account: 'asr.api_key', value: 'qa-asr-secret-token', provider: asrId });
@@ -828,7 +828,7 @@ async function main() {
         providerType: 'custom',
         name: 'QA Loopback LLM',
       });
-      const llmId = llmChannel?.id || llmChannel?.channel?.id;
+      const llmId = typeof llmChannel === 'string' ? llmChannel : (llmChannel?.id || llmChannel?.channel?.id);
       assert.ok(llmId, `create_channel(llm) must return channel id (got ${JSON.stringify(llmChannel)})`);
 
       await app.invoke('set_credential', { account: 'ark.api_key', value: 'qa-llm-secret-token', provider: llmId });
@@ -929,6 +929,7 @@ async function main() {
           navResults.push({ ...item, overflowX: layout.overflowX, textLength: layout.textLength });
           assert.ok(layout.overflowX <= 4, `horizontal layout overflow (${layout.overflowX}px) on nav[${item.index}] (${item.label})`);
         }
+        assert.ok(navResults.length > 0, 'navigation journey must find and exercise visible navigation controls');
         return { visited: navResults.length, navResults };
       });
 

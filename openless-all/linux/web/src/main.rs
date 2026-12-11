@@ -51,6 +51,8 @@ struct Host {
     host_actions: Option<std::sync::Arc<openless_linux_host::LinuxHostActions>>,
     /// action pump 的唤醒端：core 推一个 action 就 send 一次，线程立刻 drain。
     action_wake_rx: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Serializes concurrent settings read-patch-CAS writes across HTTP worker threads.
+    settings_write_gate: std::sync::Mutex<()>,
 }
 
 /// 恢复（云端同步还原）之后要在宿主编生效的效果。
@@ -593,6 +595,7 @@ fn init_host(headless: bool) -> Host {
         mic_monitor: Default::default(),
         host_actions: None,
         action_wake_rx: std::sync::Mutex::new(None),
+        settings_write_gate: std::sync::Mutex::new(()),
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => std::sync::Arc::new(runtime),
@@ -1130,6 +1133,10 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
         // 设置写回：走 core 的 update_settings（带 revision 冲突检测），
         // 运行时效果（开机自启 / 热键 / 渠道切换）由 LinuxSettingsRuntime 负责。
         "set_settings" | "save_settings" | "update_setting_fields" => {
+            let _settings_guard = host
+                .settings_write_gate
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             let runtime = host
                 .settings_runtime
