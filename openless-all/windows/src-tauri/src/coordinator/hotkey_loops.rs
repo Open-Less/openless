@@ -2375,6 +2375,7 @@ pub(crate) mod less_computer_test_support {
                             openless_core::InsertOutcome::Inserted,
                         ),
                     ),
+                    selection_polisher: Some(Arc::new(FixtureTextPolisher::successful("unused"))),
                     selection_runtime: Some(Arc::new(
                         openless_core::testing::FixtureSelectionRuntime::successful(
                             openless_core::SelectionCapture {
