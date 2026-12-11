@@ -12,6 +12,9 @@ $coreApi = (Get-ChildItem -LiteralPath (Join-Path $appRoot "crates/openless-core
 # （Qt 宿主通过 HTTP 命令桥驱动它）。窗口装配的检查跟着入口走。
 $mainSource = Get-Content -Raw -LiteralPath (Join-Path $appRoot "../linux/web/src/main.rs")
 $mainSource += (Get-ChildItem -LiteralPath (Join-Path $appRoot "../linux/web/src") -Filter "*.rs" | Sort-Object Name | ForEach-Object { Get-Content -Raw -LiteralPath $_.FullName }) -join "`n"
+if ($mainSource -match 'openless_core::rpc::') {
+    $mainSource += "`n" + (Get-Content -Raw -LiteralPath (Join-Path $appRoot "crates/openless-core/src/rpc.rs"))
+}
 $backendSource = Get-Content -Raw -LiteralPath (Join-Path $appRoot "../linux/host/src/backend.rs")
 $qaSource = Get-Content -Raw -LiteralPath (Join-Path $appRoot "../linux/host/src/qa.rs")
 $selectionSource = Get-Content -Raw -LiteralPath (Join-Path $appRoot "../linux/host/src/selection.rs")

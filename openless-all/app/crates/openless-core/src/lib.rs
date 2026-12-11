@@ -90,6 +90,7 @@ mod qa_service;
 pub mod assistant_api;
 pub mod assistant;
 mod remote_input_service;
+pub mod rpc;
 mod selection_service;
 mod selection_voice_intent;
 mod selection_voice_service;
