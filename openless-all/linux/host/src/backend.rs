@@ -30,7 +30,9 @@ mod filesystem;
 /// describe the current session; disabling QA's profile rule would discard its
 /// saved binding during preference decoding, sync restore and settings rebases.
 pub fn linux_platform_profile(capabilities: PlatformCapabilities) -> PlatformProfile {
-    PlatformProfile::linux().with_capabilities(capabilities)
+    let mut profile = PlatformProfile::linux().with_capabilities(capabilities);
+    profile.local_asr_storage_namespace = crate::INSTALL_DIRECTORY.into();
+    profile
 }
 
 /// Conservative, deterministic profile for headless hosts and fixtures. Live
@@ -376,7 +378,7 @@ impl LinuxBackendBuilder {
         let base = repositories.preferences.get().local_asr_models_base_dir;
         let root = std::path::Path::new(&base);
         let models_root = if root.is_absolute() {
-            root.join("OpenLess").join("models")
+            root.join(crate::INSTALL_DIRECTORY).join("models")
         } else {
             self.config.data_dir.join("models")
         };

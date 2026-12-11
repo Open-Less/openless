@@ -331,6 +331,16 @@ async fn recording_snapshot_revoked_while_provider_credentials_wait_never_dispat
             assert!(!request.contains("DOC-BEFORE") && !request.contains("DOC-AFTER"));
             assert!(!request.contains("DOC-SELECTION") && !request.contains("LEGACY-DOC"));
             assert!(!request.contains("<cursor_context>"));
+            let (_, body) = request.split_once("\r\n\r\n").unwrap();
+            let parsed: serde_json::Value = serde_json::from_str(body).unwrap();
+            let user = parsed["messages"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["content"]
+                .as_str()
+                .unwrap();
+            assert!(!user.contains("<document>"));
         }
         assert!(requests[0].contains("FROZEN-DOC-STYLE"));
         if translation {

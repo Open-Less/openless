@@ -2433,12 +2433,12 @@ mod less_computer_panel_tests {
         recorder: &openless_core::testing::FixtureAudioRecorder,
         stops: usize,
     ) {
+        let backend = coordinator.backend();
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            // Cancellation clears the session before native cleanup releases the microphone.
             while recorder.stop_count() != stops
-                || coordinator
-                    .backend()
-                    .less_computer_active_session()
-                    .is_some()
+                || backend.less_computer_active_session().is_some()
+                || !backend.voice_sessions_idle_for_test()
             {
                 tokio::time::sleep(std::time::Duration::from_millis(1)).await;
             }

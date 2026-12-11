@@ -121,6 +121,7 @@ pub fn credential_key(
         CredentialNamespace::Llm
     } else if account == crate::credentials::OMNI_EXTRA_HEADERS_ACCOUNT
         || account == crate::credentials::OMNI_TEMPERATURE_ACCOUNT
+        || account == crate::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT
     {
         CredentialNamespace::Omni
     } else if account == MARKETPLACE_GITHUB_TOKEN_ACCOUNT {
@@ -170,6 +171,9 @@ mod tests {
         assert_eq!(llm.namespace, CredentialNamespace::Llm);
         assert_eq!(asr.namespace, CredentialNamespace::Asr);
         assert_eq!(omni.namespace, CredentialNamespace::Omni);
+        let realtime = credential_key(crate::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT, Some("openai-realtime".into())).unwrap();
+        assert_eq!(realtime.namespace, CredentialNamespace::Omni);
+        assert_eq!(realtime.provider_id.as_deref(), Some("openai-realtime"));
     }
 
     #[test]

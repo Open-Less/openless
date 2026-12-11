@@ -13,7 +13,7 @@ struct Vault {
     directory: PathBuf,
     secrets: crate::secret_backend::SecretBackend,
 }
-const SERVICE: &str = "top.openless.linux.siwc";
+const SERVICE: &str = concat!(env!("OPENLESS_BUILD_BUNDLE_ID"), ".siwc");
 impl SiwcVault for Vault {
     fn read(&self, key: &str) -> Result<Option<SecretValue>, SiwcError> {
         self.secrets

@@ -1,6 +1,8 @@
 //! Multimodal (Omni) recognition model clients (OpenAI-compatible, Gemini, Gemini Transcribe).
 
 mod gemini_transcribe;
+pub(crate) mod openai_realtime;
+pub mod realtime_options;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,6 +32,7 @@ pub struct OmniConfig {
     pub thinking_enabled: bool,
     pub max_tokens_override: Option<u32>,
     pub reasoning_effort: Option<String>,
+    pub realtime_options: realtime_options::RealtimeOptions,
 }
 
 impl OmniConfig {
@@ -350,7 +353,7 @@ impl OpenAICompatibleOmni {
     }
 }
 
-/// Multimodal provider router across OpenAI-compatible, Gemini, and Gemini Transcribe.
+/// Multimodal provider router for native Realtime, Gemini, and OpenAI-compatible Chat Completions.
 pub enum OmniProvider {
     GeminiTranscribe {
         provider: gemini_transcribe::GeminiTranscribeOmni,
@@ -361,6 +364,53 @@ pub enum OmniProvider {
         label: OmniCallLabel,
     },
     OpenAI(OpenAICompatibleOmni),
+    OpenAIRealtime(openai_realtime::OpenAIRealtime),
+}
+
+/// The narrow lifecycle shared by streaming audio protocols. Gemini yields input
+/// transcription; OpenAI Realtime yields the fully composed text after manual stop.
+pub(crate) enum LiveOmniSession {
+    Gemini(Arc<crate::asr::gemini_live::GeminiLiveASR>),
+    OpenAI(Arc<openai_realtime::OpenAIRealtimeSession>),
+}
+
+pub(crate) enum LiveOmniError {
+    Transcription(anyhow::Error),
+    Composition(LLMError),
+}
+
+impl crate::ports::AudioConsumer for LiveOmniSession {
+    fn consume_pcm_chunk(&self, pcm: &[u8]) {
+        match self {
+            Self::Gemini(provider) => provider.consume_pcm_chunk(pcm),
+            Self::OpenAI(provider) => provider.consume_pcm_chunk(pcm),
+        }
+    }
+}
+
+impl LiveOmniSession {
+    pub(crate) async fn finish(
+        &self,
+        instructions: &str,
+    ) -> Result<crate::asr::RawTranscript, LiveOmniError> {
+        match self {
+            Self::Gemini(provider) => provider
+                .finish()
+                .await
+                .map_err(LiveOmniError::Transcription),
+            Self::OpenAI(provider) => provider
+                .finish(instructions)
+                .await
+                .map_err(LiveOmniError::Composition),
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        match self {
+            Self::Gemini(provider) => provider.cancel(),
+            Self::OpenAI(provider) => provider.cancel(),
+        }
+    }
 }
 
 impl OmniProvider {
@@ -372,7 +422,9 @@ impl OmniProvider {
         config: OmniConfig,
         task_spawner: Arc<dyn crate::config::TaskSpawner>,
     ) -> Self {
-        if config.is_gemini() {
+        if crate::provider_rules::is_realtime_omni_provider(&config.provider_id) {
+            Self::OpenAIRealtime(openai_realtime::OpenAIRealtime::new(config, task_spawner))
+        } else if config.is_gemini() {
             let label = OmniCallLabel {
                 provider: config.provider_id.clone(),
                 model: config.model.clone(),
@@ -424,12 +476,35 @@ impl OmniProvider {
         matches!(self, Self::GeminiTranscribe { .. })
     }
 
+    pub(crate) fn is_realtime(&self) -> bool {
+        matches!(self, Self::OpenAIRealtime(_))
+    }
+
+    pub(crate) async fn validate_connection(&self) -> Result<(), LLMError> {
+        match self {
+            Self::OpenAIRealtime(provider) => provider.validate_connection().await,
+            _ => Err(LLMError::ParseError(
+                "Session validation is only available for OpenAI Realtime".into(),
+            )),
+        }
+    }
+
+    /// Open a live audio session. Composition models receive the existing frozen
+    /// prompt; dedicated transcription keeps its structured-hint-only contract.
     pub(crate) async fn start_live_transcription(
         &self,
+        system_prompt: &str,
         partials: std::sync::Arc<dyn crate::ports::TextStreamSink>,
-    ) -> Result<Option<std::sync::Arc<crate::asr::gemini_live::GeminiLiveASR>>, LLMError> {
+    ) -> Result<Option<std::sync::Arc<LiveOmniSession>>, LLMError> {
         match self {
-            Self::GeminiTranscribe { provider, .. } => provider.start_live(partials).await,
+            Self::GeminiTranscribe { provider, .. } => provider
+                .start_live(partials)
+                .await
+                .map(|session| session.map(|session| Arc::new(LiveOmniSession::Gemini(session)))),
+            Self::OpenAIRealtime(provider) => provider
+                .connect(system_prompt, partials)
+                .await
+                .map(|session| Some(Arc::new(LiveOmniSession::OpenAI(session)))),
             _ => Ok(None),
         }
     }
@@ -441,6 +516,7 @@ impl OmniProvider {
                 provider: provider.config.provider_id.clone(),
                 model: provider.config.model.clone(),
             },
+            Self::OpenAIRealtime(provider) => provider.label(),
         }
     }
 
@@ -461,6 +537,11 @@ impl OmniProvider {
                     .await
             }
             Self::OpenAI(provider) => provider.complete(system_prompt, user_text, wav_bytes).await,
+            Self::OpenAIRealtime(provider) => {
+                provider
+                    .complete_streaming(system_prompt, user_text, wav_bytes, |_| {}, || false)
+                    .await
+            }
         }
     }
 
@@ -501,6 +582,17 @@ impl OmniProvider {
                     )
                     .await
             }
+            Self::OpenAIRealtime(provider) => {
+                provider
+                    .complete_streaming(
+                        system_prompt,
+                        user_text,
+                        wav_bytes,
+                        on_delta,
+                        should_cancel,
+                    )
+                    .await
+            }
         }
     }
 }
@@ -520,6 +612,7 @@ mod tests {
             thinking_enabled: false,
             max_tokens_override: None,
             reasoning_effort: None,
+            realtime_options: Default::default(),
         }
     }
 

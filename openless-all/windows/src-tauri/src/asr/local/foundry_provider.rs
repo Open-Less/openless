@@ -288,7 +288,7 @@ fn remove_partial_temp_wav(path: &Path) {
 
 fn foundry_temp_dir() -> PathBuf {
     std::env::temp_dir()
-        .join("OpenLess")
+        .join(crate::build_identity::DIRECTORY)
         .join("foundry-local-asr")
 }
 

@@ -16,6 +16,12 @@ APP="src-tauri/target/release/bundle/macos/OpenLess.app"
 INFO="$APP/Contents/Info.plist"
 DMG_DIR="src-tauri/target/release/bundle/dmg"
 INSTALL="${INSTALL:-1}"
+# This convenience installer targets the official /Applications bundle. Personal builds
+# must use Tauri's explicit --config identifier/productName, never this installer.
+if [[ "${OPENLESS_BUNDLE_ID:-com.openless.app}" != com.openless.app || "${OPENLESS_APP_DIR_NAME:-OpenLess}" != OpenLess ]]; then
+  echo "For a personal build, run tauri build with a matching --config identifier and a distinct productName." >&2
+  exit 1
+fi
 
 if [ -z "${APPLE_CERTIFICATE:-}" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
   export APPLE_SIGNING_IDENTITY="-"

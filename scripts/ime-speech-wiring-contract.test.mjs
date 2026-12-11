@@ -12,7 +12,12 @@ test('Android experimental capture waits for native speech admission and forces 
   assert.match(android,/speechDraft\?\.finalText\(event.optString\("text"\),event.optJSONArray\("wordAlternatives"\)\)/);
   assert.match(android,/p\.observeSelection\(newSelStart,newSelEnd,candidatesStart,candidatesEnd\)/);
   assert.match(android,/p\.observeExtracted\(token,text\)/);
-  assert.match(android,/speechNativeAllowed=p\.acquire\(\)/);
+  const beginSpeech = android.slice(android.indexOf('private fun beginSpeechDraft('), android.indexOf('private fun paintSpeechPreview('));
+  // SpeechCoordinator is DraftOnly: admission may start capture, never the retired writer.
+  assert.match(beginSpeech,/AndroidSpeechPreedit\([\s\S]*?enabled=false\)/);
+  assert.match(beginSpeech,/speechNativeAllowed=false/);
+  assert.doesNotMatch(beginSpeech,/\.acquire\s*\(|\.bindLease\s*\(/);
+  assert.match(beginSpeech,/speechNativeAllowed=false\s+start\(\)/);
   assert.match(android,/isEnabled=speechPreedit\?\.touched!=true/);
 });
 test('Harmony feature snapshots default-off policy, only previews and explicitly confirms',()=>{

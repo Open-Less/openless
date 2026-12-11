@@ -429,10 +429,21 @@ impl SelectionVoiceWorkflow {
             preferences.pipeline_mode,
         );
         let (llm, omni) = match mode {
-            PipelineMode::Multimodal => (
-                ProviderInvocation::for_provider("selection-voice-unused-llm"),
-                text,
-            ),
+            PipelineMode::Multimodal => {
+                let llm = if crate::provider_rules::omni_uses_text_provider_for_auxiliary(
+                    &text.provider_type,
+                ) {
+                    crate::provider_resolution::resolve_session_provider(
+                        &self.credential_store,
+                        crate::credentials::ProviderSlot::Llm,
+                        &preferences.active_llm_provider,
+                    )
+                    .await?
+                } else {
+                    ProviderInvocation::for_provider("selection-voice-unused-llm")
+                };
+                (llm, text)
+            }
             PipelineMode::Traditional | PipelineMode::Deepseek => (
                 text,
                 ProviderInvocation::for_provider("selection-voice-unused-omni"),
@@ -473,13 +484,17 @@ impl SelectionVoiceWorkflow {
         };
         context.polish.translation_active = translation_only;
         context.polish.edit_plan_input = edit_plan_input;
+        context.polish.direct_system_prompt = !translation_only && !edit_plan_input;
         context.polish.selection_input = edit_plan_input || translation_only;
         context.polish.translation_target_language = translation_target.unwrap_or_default().into();
         context.polish.hotwords.clear();
         context.polish.cursor_context = None;
         context.polish.context_window_minutes = 0;
         context.polish.prior_turns.clear();
-        let output = if context.pipeline_mode == PipelineMode::Multimodal {
+        let output = if context.pipeline_mode == PipelineMode::Multimodal
+            && !crate::provider_rules::omni_uses_text_provider_for_auxiliary(
+                &context.omni.provider_type,
+            ) {
             crate::cloud_providers::polish_with_omni_text(
                 self.credential_store.as_ref(),
                 &context,

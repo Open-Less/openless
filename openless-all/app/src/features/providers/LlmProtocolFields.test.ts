@@ -1,4 +1,4 @@
-import { protocolValidationError, type ProtocolValues } from './llmProtocol';
+import { protocolValidationError, showsFastMode, type ProtocolValues } from './llmProtocol';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -49,3 +49,12 @@ assert(
   ) === null,
   'Valid fixed budget must be accepted',
 );
+
+for (const format of ['chat_completions', 'responses', 'messages']) {
+  assert(showsFastMode('ark', format), `Ark Fast must remain selectable for ${format}`);
+  assert(
+    showsFastMode('openai', format) === (format !== 'messages'),
+    `OpenAI Fast control must match the request format: ${format}`,
+  );
+  assert(!showsFastMode('openai-compatible', format), 'Compatible endpoints must not expose Fast');
+}

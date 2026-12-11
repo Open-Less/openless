@@ -1209,13 +1209,14 @@ impl LessComputerVoiceSession {
         own_voice_effect(
             &self.control.task_spawner,
             Box::pin(async move {
-                let _guard = VoiceControlGuard {
+                let guard = VoiceControlGuard {
                     session_id,
                     control: Arc::clone(&control),
                     controls,
                 };
-                let service_result = less_computer.cancel(Some(session_id)).await;
                 let resource_result = control.cancel_resources().await;
+                drop(guard);
+                let service_result = less_computer.cancel(Some(session_id)).await;
                 let _ = less_computer.abort_capture(session_id);
                 resource_result.and(service_result)
             }),
@@ -1263,7 +1264,7 @@ impl LessComputerVoiceSession {
             .resources
             .lock()
             .expect("voice resource lock poisoned")
-            .clone();
+            .take();
         let task_spawner = Arc::clone(&control.task_spawner);
         let omni_task_spawner = Arc::clone(&task_spawner);
         if let Some(feedback) = control
@@ -1293,6 +1294,8 @@ impl LessComputerVoiceSession {
                     if let Some(transcription) = transcription.as_ref() {
                         let _ = transcription.cancel().await;
                     }
+                    drop(resources);
+                    drop(_guard);
                     let _ = less_computer.abort_capture(session_id);
                     return Err(BackendError::new(
                         BackendErrorCode::Cancelled,
@@ -1384,6 +1387,8 @@ impl LessComputerVoiceSession {
                     if let Some(transcription) = transcription.as_ref() {
                         let _ = transcription.cancel().await;
                     }
+                    drop(resources);
+                    drop(_guard);
                     let _ = less_computer.abort_capture(session_id);
                     return Err(BackendError::new(
                         BackendErrorCode::Cancelled,
@@ -1394,9 +1399,9 @@ impl LessComputerVoiceSession {
                 if transcript.is_empty() {
                     if mode == LessComputerVoiceMode::Dictate {
                         // Silence is not an error for dictation; the composer shows a hint.
-                        feedback.settle(LessComputerVoiceOutcome::Empty, Some(String::new()));
-                        let _ = less_computer.abort_capture(session_id);
                         drop(resources);
+                        let _ = less_computer.abort_capture(session_id);
+                        feedback.settle(LessComputerVoiceOutcome::Empty, Some(String::new()));
                         drop(_guard);
                         return Ok(LessComputerVoiceFinish::Dictated {
                             transcript: String::new(),
@@ -1438,10 +1443,10 @@ impl LessComputerVoiceSession {
                     return Err(error);
                 }
                 if mode == LessComputerVoiceMode::Dictate {
-                    // Release the capture before the terminal snapshot so a text
-                    // submit triggered by the composer never observes it as busy.
-                    let _ = less_computer.abort_capture(session_id);
+                    // Release the capture and voice hold before the terminal snapshot
+                    // so a text submit triggered by the composer never observes it as busy.
                     drop(resources);
+                    let _ = less_computer.abort_capture(session_id);
                     feedback.settle(
                         LessComputerVoiceOutcome::Committed,
                         Some(transcript.clone()),
@@ -5050,6 +5055,11 @@ impl OpenLessBackend {
     /// Return the current Less Computer capture/run session, if any.
     pub fn less_computer_active_session(&self) -> Option<SessionId> {
         self.deps.services.less_computer.active_session()
+    }
+
+    #[cfg(any(test, feature = "test-filesystem"))]
+    pub fn voice_sessions_idle_for_test(&self) -> bool {
+        self.voice_sessions.runtime_restore_idle()
     }
 
     /// A host capture is invalid after cancellation, release, replacement or
@@ -11676,10 +11686,24 @@ impl OpenLessBackend {
         } else {
             ProviderInvocation::for_provider(&preferences.active_asr_provider)
         };
+        let omni = if traditional {
+            ProviderInvocation::for_provider(&preferences.active_omni_provider)
+        } else {
+            self.resolve_session_provider(ProviderSlot::Omni, &preferences.active_omni_provider)
+                .await?
+        };
+        let qa_uses_text_provider = matches!(
+            purpose,
+            DictationContextPurpose::QaText | DictationContextPurpose::QaVoice
+        ) && crate::provider_rules::omni_uses_text_provider_for_auxiliary(
+            &omni.provider_type,
+        );
         let mut llm_error = None;
         let llm = if mode == PipelineMode::Deepseek {
             crate::deepseek_suite::invocation(false)
-        } else if traditional && purpose != DictationContextPurpose::AuxiliaryVoice {
+        } else if (traditional || qa_uses_text_provider)
+            && purpose != DictationContextPurpose::AuxiliaryVoice
+        {
             match self
                 .resolve_session_provider(ProviderSlot::Llm, &preferences.active_llm_provider)
                 .await
@@ -11692,12 +11716,6 @@ impl OpenLessBackend {
             }
         } else {
             ProviderInvocation::for_provider(&preferences.active_llm_provider)
-        };
-        let omni = if traditional {
-            ProviderInvocation::for_provider(&preferences.active_omni_provider)
-        } else {
-            self.resolve_session_provider(ProviderSlot::Omni, &preferences.active_omni_provider)
-                .await?
         };
         Ok(ResolvedDictationProviders {
             asr,
@@ -11877,6 +11895,40 @@ mod tests {
                 )
                 .unwrap();
             backend.reset_dictation_session(next.session_id);
+        }
+    }
+
+    #[tokio::test]
+    async fn qa_realtime_capture_requires_llm_only_for_qwen_qa() {
+        for profile in ["openai-realtime", "dashscope-realtime", "dashscope-realtime-legacy"] {
+            let (backend, _) = backend();
+            let llm = backend.create_channel(
+                ChannelKind::Llm, "openai-compatible".into(), "Disabled text channel".into(),
+            ).await.unwrap();
+            backend.set_channel_enabled(ChannelKind::Llm, llm, false).await.unwrap();
+            backend.set_active_provider(ProviderSlot::Omni, profile.into()).await.unwrap();
+            let mut preferences = backend.get_preferences();
+            preferences.multimodal_pipeline_enabled = true;
+            preferences.pipeline_mode = crate::shared_types::PipelineMode::Multimodal;
+            backend.set_preferences(preferences).unwrap();
+            for purpose in [
+                DictationContextPurpose::Dictation,
+                DictationContextPurpose::AuxiliaryVoice,
+                DictationContextPurpose::QaText,
+                DictationContextPurpose::QaVoice,
+            ] {
+                let result = backend.capture_dictation_context(
+                    &DictationStartOptions::default(), purpose,
+                ).await;
+                let qwen_qa = profile != "openai-realtime" && matches!(
+                    purpose, DictationContextPurpose::QaText | DictationContextPurpose::QaVoice,
+                );
+                if qwen_qa {
+                    assert_eq!(result.unwrap_err().code, BackendErrorCode::InvalidState);
+                } else {
+                    assert_eq!(result.unwrap().pipeline_mode, crate::shared_types::PipelineMode::Multimodal);
+                }
+            }
         }
     }
 
@@ -16443,16 +16495,16 @@ mod tests {
         let roundtrip = crate::host_document::CursorContext::from_request_input(&wire).unwrap();
         assert_eq!(roundtrip.selection, selection);
         let (system, user) = frozen.effective_polish_prompts("spoken-new-text");
-        assert!(system.contains("\"before\":") && system.contains("\"after\":") && system.contains("\"selection\":"));
-        assert!(system.contains("MIDDLE") && system.contains("FINAL"));
-        assert_eq!(system.matches("</cursor_context>").count(), 1);
-        assert!(!system.contains("<system>"));
-        assert!(user.contains("spoken-new-text"));
-        assert!(!user.contains("引用甲") && !user.contains("选区原文"));
+        assert!(!system.contains("</document>") && !system.contains("MIDDLE"));
+        assert!(user.contains("<document>") && user.contains("<before>") && user.contains("<after>") && user.contains("<selection>"));
+        assert!(user.contains("MIDDLE") && user.contains("FINAL"));
+        assert_eq!(user.matches("</document>").count(), 1);
+        assert!(!user.contains("<system>"));
+        assert!(user.contains("<speech>\nspoken-new-text\n</speech>"));
         assert_eq!(frozen.polish.style_pack_id, prefs.active_style_pack_id);
         let translated = frozen.clone().with_translation_requested(true);
         assert!(translated.polish.translation_active);
-        assert!(translated.effective_polish_prompts("spoken-new-text").0.contains("\"after\":"));
+        assert!(translated.effective_polish_prompts("spoken-new-text").1.contains("<after>"));
         assert_eq!(translated.polish.style_pack_id, frozen.polish.style_pack_id);
         let unavailable = DocumentHost {
             document: None,
@@ -16486,7 +16538,7 @@ mod tests {
             .unwrap();
         assert_eq!(reads.load(Ordering::Acquire), before);
         assert!(disabled.request_cursor_context().is_none());
-        assert!(!disabled.effective_polish_prompts("spoken-new-text").0.contains("<cursor_context>"));
+        assert!(!disabled.effective_polish_prompts("spoken-new-text").1.contains("<document>"));
         assert_eq!(frozen.polish.document_context, Some(document), "new capture must not mutate an earlier session");
     }
 
@@ -16632,10 +16684,11 @@ mod tests {
                 context.polish.style_pack_id,
                 preferences.active_style_pack_id
             );
-            let (system, _) = context.effective_polish_prompts("Fictional rename task");
-            assert!(system.starts_with(&format!("当前应用：{name}\n应用标识：macos:{bundle}\n")));
-            assert_eq!(system.matches("当前应用：").count(), 1);
-            assert_eq!(system.contains("本次输入将交给编程 Agent"), agent);
+            let (system, user) = context.effective_polish_prompts("Fictional rename task");
+            assert!(!system.contains(name), "volatile app scene must not pollute static system prompt");
+            assert!(user.contains(&format!("<scene>应用：{name}")));
+            assert_eq!(user.matches("<scene>").count(), 1);
+            assert_eq!(user.contains("本次输入将交给编程 Agent"), agent);
         }
         let host = SceneHost {
             app: crate::app_style_routing::InputApp::macos("com.google.Chrome", Some("Chrome")).unwrap(),
@@ -16653,7 +16706,7 @@ mod tests {
             .unwrap();
         assert!(context
             .effective_polish_prompts("Fictional task")
-            .0
+            .1
             .contains("网页 Ask anything 输入框"));
         let before = reads.load(Ordering::Acquire);
         preferences.cursor_context_enabled = false;
@@ -16669,7 +16722,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reads.load(Ordering::Acquire), before);
-        assert!(!context.effective_polish_prompts("Fictional task").0.contains("网页 Ask anything 输入框"));
+        assert!(!context.effective_polish_prompts("Fictional task").1.contains("网页 Ask anything 输入框"));
     }
 
     #[tokio::test]

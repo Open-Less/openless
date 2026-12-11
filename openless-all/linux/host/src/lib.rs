@@ -3,6 +3,9 @@
 //! 这里**不包含任何 UI 渲染**：窗口层由宿主进程（当前的 Qt/WebKit 宿主
 //! `openless-linux-web`）负责，本 crate 只提供后端装配与平台能力。
 
+/// Installation data directory chosen at build time.
+pub const INSTALL_DIRECTORY: &str = env!("OPENLESS_BUILD_DIRECTORY");
+
 pub use openless_core::{
     BackendError, BackendErrorCode, BackendEvent, BackendSnapshot, CliDispatchOutcome, CliIntent,
     DictationHotkeyEdge, DictationPhase, DictationStartOptions, EventRecvError, EventSubscription,

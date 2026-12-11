@@ -150,12 +150,14 @@ std::string runtime_identity() {
 void publish_identity() { if (identity_sink) identity_sink(runtime_identity().c_str()); }
 std::string snapshot(RimeSessionId id, bool expanded = false, int offset = 0, int limit = 64) {
     auto& session = sessions.at(id);
-    RIME_STRUCT(RimeCommit, commit);
+    RimeCommit commit{};
+    RIME_STRUCT_INIT(RimeCommit, commit);
     if (api->get_commit(id, &commit)) {
         if (commit.text) session.pending += commit.text;
         api->free_commit(&commit);
     }
-    RIME_STRUCT(RimeContext, context);
+    RimeContext context{};
+    RIME_STRUCT_INIT(RimeContext, context);
     if (!api->get_context(id, &context)) throw std::runtime_error("Rime context unavailable");
     std::string out = "{\"ok\":true,\"session\":" + quote(std::to_string(id)) +
         ",\"learning\":" + (session.learning ? "true" : "false") +
@@ -245,7 +247,8 @@ std::string request(const std::string& op, const std::string& handle, const std:
         auto candidate = rime_get_api();
         if (!candidate->get_version || std::string(candidate->get_version()) != "1.17.0")
             throw std::runtime_error("Candidate span binding requires pinned librime 1.17.0");
-        RIME_STRUCT(RimeTraits, traits);
+        RimeTraits traits{};
+        RIME_STRUCT_INIT(RimeTraits, traits);
         traits.shared_data_dir = shared_dir.c_str(); traits.user_data_dir = user_dir.c_str();
         traits.distribution_name = "OpenLess"; traits.distribution_code_name = "openless";
         traits.distribution_version = "1.17.0"; traits.app_name = "rime.openless";
@@ -428,7 +431,8 @@ translator:
         ++session.revision;
         for (unsigned char c : arg) {
             api->process_key(id, c, 0);
-            RIME_STRUCT(RimeCommit, commit);
+            RimeCommit commit{};
+            RIME_STRUCT_INIT(RimeCommit, commit);
             if (api->get_commit(id, &commit)) {
                 api->free_commit(&commit);
                 api->clear_composition(id);

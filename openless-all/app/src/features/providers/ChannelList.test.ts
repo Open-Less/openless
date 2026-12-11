@@ -147,6 +147,7 @@ for (const provider of [
   'local-qwen3-mlx',
   'local-qwen3-c',
   'local-whisper',
+  'foundry-local-whisper',
   'sherpa-onnx-local',
 ]) {
   if (channelTestMode('asr', provider, 'unsupported') !== 'local-model') {

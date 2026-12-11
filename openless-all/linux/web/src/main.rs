@@ -517,7 +517,7 @@ fn data_dir() -> PathBuf {
     let home = std::env::var("XDG_DATA_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share"));
-    home.join("OpenLess")
+    home.join(openless_linux_host::INSTALL_DIRECTORY)
 }
 
 fn read_json(path: &Path) -> Option<Value> {
