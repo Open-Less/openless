@@ -19,8 +19,7 @@ import os
 /// - Outputs canonical 16 kHz / Int16 / Mono PCM alongside real-time RMS audio levels.
 @MainActor
 final class OnDemandAudioController {
-  /// 1.8s first-frame watchdog accommodates Bluetooth HFP SCO negotiation on AirPods
-  /// while staying safely under KeyboardVoiceCoordinator's 2.1s hot-host fallback window.
+  /// The 1.8s first-frame watchdog accommodates Bluetooth HFP SCO negotiation on AirPods.
   static let firstFrameWatchdogMilliseconds = 1_800
 
   var onMediaServicesReset: (() -> Void)?
@@ -73,6 +72,15 @@ final class OnDemandAudioController {
   }
 
   // MARK: - Microphone Permission
+
+  var canRequestCapture: Bool {
+    // iOS may omit the end of an interruption when the app was suspended.
+    // Capture reactivates the session and checks for live interruptions on each request.
+    if #available(iOS 17.0, *) {
+      return AVAudioApplication.shared.recordPermission != .denied
+    }
+    return AVAudioSession.sharedInstance().recordPermission != .denied
+  }
 
   static func hasMicrophonePermission() -> Bool {
     if #available(iOS 17.0, *) {

@@ -117,8 +117,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   private var localTranscribeTask: Task<String, Error>?
 
   private static let livenessProbeTimeout: TimeInterval = 0.045
-  /// 2.1s window stays safely above OnDemandAudioController's 1.8s AirPods HFP watchdog
-  /// so a slow Bluetooth SCO switch never collides with a premature WebView fallback.
+  /// The fallback only covers commands the host hasn't acknowledged.
   private static let hotHostStartFallbackSeconds: TimeInterval = 2.1
   private static let hostPrepareTimeoutSeconds: TimeInterval = 10.0
   private static let hostProcessingTimeoutSeconds: TimeInterval = 45.0
@@ -447,18 +446,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     phase = .preparing
 
     let strategy = preferences.captureStrategy
-    let hostState: HostLivenessState
-    if let liveness = livenessProvider() {
-      // Skip the Darwin probe when the latest heartbeat already reports a cold host.
-      let quick = liveness.checkFast()
-      if quick.isReadyForInstantCapture {
-        hostState = await liveness.probeResponsive(timeout: Self.livenessProbeTimeout)
-      } else {
-        hostState = quick
-      }
-    } else {
-      hostState = .inactive(nil)
-    }
+    let hostState = await probeHost()
     guard isPreparing(intent) else { return }
     let hostHot = hostState.isReadyForInstantCapture
 
@@ -475,6 +463,15 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       if available {
         if await startViaWebView(intent: intent, capturePort: capturePort) { return }
         guard isPreparing(intent) else { return }
+        // PiP may have finished starting while the keyboard was attempting capture.
+        if strategy == .automatic {
+          let recoveredHost = await probeHost()
+          guard isPreparing(intent) else { return }
+          if recoveredHost.isReadyForInstantCapture {
+            startViaHotHost(intent: intent, mailbox: mailbox)
+            return
+          }
+        }
       }
     }
 
@@ -520,26 +517,14 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         return
       }
 
-      let hostState: HostLivenessState
-      if let liveness = livenessProvider() {
-        // Fast check: only run Darwin ping if heartbeat actually indicates a live host;
-        // avoids burning 80ms when host is already known cold.
-        let quick = liveness.checkFast()
-        if quick.isReadyForInstantCapture {
-          hostState = await liveness.probeResponsive(timeout: Self.livenessProbeTimeout)
-        } else {
-          hostState = quick
-        }
-      } else {
-        hostState = .inactive(nil)
-      }
+      let hostState = await probeHost()
       guard activeIntent?.sessionID == intent.sessionID, phase == .processing else {
         StreamingStagedAudio.remove(at: stagedURL)
         return
       }
 
-      // Hot Host (PiP / foreground active): zero-jump IPC handoff directly to Host CoreHost.
-      if hostState.isReadyForInstantCapture {
+      // A responsive host can process staged audio even when its microphone is unavailable.
+      if case .alive = hostState {
         handoffStagedAudioToHotHost(stagedURL: stagedURL, intent: intent, mailbox: mailbox)
         return
       }
@@ -1003,6 +988,13 @@ final class KeyboardVoiceCoordinator: ObservableObject {
 
   // MARK: - Channel Starters
 
+  private func probeHost() async -> HostLivenessState {
+    guard let liveness = livenessProvider() else { return .inactive(nil) }
+    let quick = liveness.checkFast()
+    guard quick.shouldProbeResponsiveness else { return quick }
+    return await liveness.probeResponsive(timeout: Self.livenessProbeTimeout)
+  }
+
   private func isPreparing(_ intent: KeyboardVoiceIntent) -> Bool {
     !isSuspended && phase == .preparing && activeIntent?.sessionID == intent.sessionID
   }
@@ -1022,8 +1014,8 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     scheduleHotHostFallback(intent: intent)
   }
 
-  /// If a supposedly hot PiP host fails to transition into `.recording` within 2.2s
-  /// (for example iOS suspended it mid-handoff or background mic activation failed),
+  /// If a supposedly hot PiP host fails to acknowledge the start command
+  /// (for example iOS suspended it mid-handoff),
   /// automatically cancel the stalled IPC command and fall back to zero-jump WebView capture
   /// instead of remaining stuck on "准备中…".
   private func scheduleHotHostFallback(intent: KeyboardVoiceIntent) {
@@ -1227,13 +1219,15 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       return
     }
     guard activeChannel == .pipHost || activeChannel == .coldHostLaunch else { return }
-    if let statusSession = status.sessionID, statusSession != expectedSession {
-      return
-    }
+    // The global idle status may be left over from startup or the previous recording.
+    // Only a status for this request can advance or reset it.
+    guard status.sessionID == expectedSession else { return }
 
     switch status.phase {
     case .preparing:
       if phase == .preparing {
+        hotHostFallbackTask?.cancel()
+        hotHostFallbackTask = nil
         if let partial = status.partialText, !partial.isEmpty {
           partialText = partial
         }
@@ -1261,12 +1255,14 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         }
       }
     case .processing:
+      if phase != .processing {
+        scheduleTimeout(seconds: Self.hostProcessingTimeoutSeconds, sessionID: expectedSession)
+      }
       phase = .processing
       audioLevel = 0
       if let partial = status.partialText {
         partialText = partial
       }
-      scheduleTimeout(seconds: Self.hostProcessingTimeoutSeconds, sessionID: expectedSession)
     case .inserting:
       _ = tryDeliverPendingInsertions()
     case .failed(let message):
@@ -1363,7 +1359,8 @@ final class KeyboardVoiceCoordinator: ObservableObject {
           }
           let latestStatus = self.readFastHostStatus()
           if self.phase == .recording {
-            let fresh = latestStatus?.isFresh() ?? false
+            let fresh = latestStatus?.sessionID == self.activeIntent?.sessionID
+              && (latestStatus?.isFresh() ?? false)
             if fresh {
               staleRecordingTicks = 0
             } else {

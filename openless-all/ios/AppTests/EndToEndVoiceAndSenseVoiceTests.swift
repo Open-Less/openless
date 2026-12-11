@@ -710,6 +710,9 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     let startCmd = try XCTUnwrap(mailbox.consumeCommand())
     XCTAssertEqual(startCmd.action, .startPiP)
     XCTAssertEqual(coordinator.phase, .preparing)
+    try mailbox.writeHostStatus(VoiceHostStatus(phase: .idle))
+    coordinator.pollHostStatusNow()
+    XCTAssertEqual(coordinator.phase, .preparing, "Startup idle telemetry must not reset a new session")
     try mailbox.writeHostStatus(VoiceHostStatus(sessionID: startCmd.sessionID, phase: .recording))
     coordinator.pollHostStatusNow()
     XCTAssertEqual(coordinator.phase, .recording)
@@ -735,6 +738,55 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     XCTAssertTrue(coordinator.tryDeliverPendingInsertions())
     XCTAssertEqual(context.insertedTexts, ["PiP 后台免跳转识别结果"])
     XCTAssertEqual(coordinator.phase, .idle)
+  }
+
+  @MainActor
+  func testAutomaticCaptureHandsOffAudioToResponsiveHostWithUnavailableMic() async throws {
+    let tempDir = try Self.makeTempDir("hot-pip-staged-audio")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let mailbox = try Mailbox(url: tempDir.appendingPathComponent("mailbox.sqlite3"))
+    defer { mailbox.close(checkpoint: false) }
+
+    let capture = CountingMockAudioCapturePort(stagedDir: tempDir)
+    let liveness = ToggleableMockLiveness()
+    liveness.hostMicReady = false
+    let context = RecordingMockKeyboardContext(hostBundleHint: "com.apple.mobilesafari")
+    let opener = RecordingMockURLOpener()
+    let transcriber = MockKeyboardSpeechTranscriber(result: "local fallback")
+    let suiteName = "openless.hot.staged.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let coordinator = KeyboardVoiceCoordinator(
+      mailboxProvider: { mailbox },
+      livenessProvider: { liveness },
+      capturePort: capture,
+      localTranscriber: transcriber,
+      appGroupIdentifierProvider: { nil },
+      defaults: defaults
+    )
+    coordinator.contextProvider = context
+    coordinator.urlOpener = opener
+
+    await coordinator.startVoice()
+    XCTAssertEqual(coordinator.activeChannel, .webView)
+    XCTAssertEqual(coordinator.phase, .recording)
+    await coordinator.finishVoice()
+
+    let command = try XCTUnwrap(mailbox.consumeCommand())
+    XCTAssertEqual(command.action, .processStagedAudio)
+    XCTAssertEqual(coordinator.phase, .processing)
+    XCTAssertTrue(opener.openedURLs.isEmpty)
+    let localCalls = await transcriber.callCount
+    XCTAssertEqual(localCalls, 0)
+    try mailbox.storeInsertion(InsertionRequest(
+      sessionID: command.sessionID,
+      text: "云端润色结果",
+      rawText: "语音原文",
+      target: command.intent.inputTarget
+    ))
+    XCTAssertTrue(coordinator.tryDeliverPendingInsertions())
+    XCTAssertEqual(context.insertedTexts, ["云端润色结果"])
   }
 
   // MARK: - 9. Live CoreHost Correction Rule Snapshot Sync & Cold Voice History Ingestion
@@ -1165,12 +1217,13 @@ private actor CountingMockAudioCapturePort: AudioCapturePort {
 
 private nonisolated final class ToggleableMockLiveness: KeyboardHostLivenessChecking, @unchecked Sendable {
   var isHot = true
+  var hostMicReady = true
   var lastProbeTimeout: TimeInterval?
   var onProbe: (@Sendable () async -> Void)?
 
   func checkFast() -> HostLivenessState {
     isHot
-      ? .alive(HostHeartbeat(isAlive: true, foreground: false, pipActive: true, captureReady: true))
+      ? .alive(HostHeartbeat(isAlive: true, foreground: false, pipActive: true, captureReady: hostMicReady))
       : .inactive(nil)
   }
 

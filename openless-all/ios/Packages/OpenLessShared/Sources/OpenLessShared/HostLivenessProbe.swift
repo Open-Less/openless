@@ -40,9 +40,18 @@ public enum HostLivenessState: Equatable, Sendable {
 
   public var isReadyForInstantCapture: Bool {
     if case .alive(let heartbeat) = self {
-      return heartbeat.pipActive || heartbeat.foreground || heartbeat.captureReady
+      return heartbeat.captureReady
     }
     return false
+  }
+
+  public var shouldProbeResponsiveness: Bool {
+    switch self {
+    case .alive: true
+    // An idle PiP host writes on transitions, so its heartbeat can age out while it is still running.
+    case .stale(let heartbeat): heartbeat.foreground || heartbeat.pipActive || heartbeat.captureReady
+    case .inactive, .dead: false
+    }
   }
 }
 
@@ -160,12 +169,12 @@ public final class HostLivenessProbe: Sendable {
     guard heartbeat.isAlive else {
       return .inactive(heartbeat)
     }
+    guard pidChecker(heartbeat.pid) else {
+      return .dead(heartbeat)
+    }
     let age = now.timeIntervalSince(heartbeat.updatedAt)
     guard age >= -5.0 && age <= maxAge else {
       return .stale(heartbeat)
-    }
-    guard pidChecker(heartbeat.pid) else {
-      return .dead(heartbeat)
     }
     guard heartbeat.foreground || heartbeat.pipActive || heartbeat.captureReady else {
       return .inactive(heartbeat)
@@ -183,12 +192,14 @@ public final class HostLivenessProbe: Sendable {
     maxAge: TimeInterval = HostLivenessProbe.defaultMaxAge
   ) async -> HostLivenessState {
     let quick = checkLiveness(now: now, maxAge: maxAge)
-    guard case .alive(let heartbeat) = quick,
-          let groupID = appGroupIdentifier
-    else {
+    guard quick.shouldProbeResponsiveness, let groupID = appGroupIdentifier else { return quick }
+    let heartbeat: HostHeartbeat
+    switch quick {
+    case .alive(let candidate), .stale(let candidate):
+      heartbeat = candidate
+    default:
       return quick
     }
-
     let clampedTimeout = max(0.005, min(timeout, 0.250))
     let responded = await withTaskGroup(of: Bool.self) { group in
       let stream = AsyncStream<Bool> { continuation in
@@ -216,7 +227,11 @@ public final class HostLivenessProbe: Sendable {
     }
 
     if responded {
-      return .alive(readHeartbeat() ?? heartbeat)
+      let latest = readHeartbeat() ?? heartbeat
+      if latest.isAlive && (latest.foreground || latest.pipActive || latest.captureReady) {
+        return .alive(latest)
+      }
+      return .inactive(latest)
     }
     return .stale(heartbeat)
   }

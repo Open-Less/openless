@@ -103,13 +103,25 @@ struct AppGroupAndLivenessTests {
     let token = probe.registerHostPingResponder(center: center, isAwake: { true })
     let responsive = await probe.probeResponsiveness(timeout: 0.100, center: center)
     #expect(responsive.isReadyForInstantCapture)
+
+    // A long-lived background host can answer despite its event-driven heartbeat aging out.
+    let agedHeartbeat = HostHeartbeat(
+      pipActive: true,
+      captureReady: false,
+      updatedAt: Date().addingTimeInterval(-7200)
+    )
+    try probe.writeHeartbeat(agedHeartbeat)
+    #expect(probe.checkLiveness().shouldProbeResponsiveness)
+    let processingOnly = await probe.probeResponsiveness(timeout: 0.100, center: center)
+    #expect(processingOnly == .alive(agedHeartbeat))
+    #expect(!processingOnly.isReadyForInstantCapture)
     token?.cancel()
 
     // Without responder: times out cleanly within bounded window
     let start = ContinuousClock.now
     let silent = await probe.probeResponsiveness(timeout: 0.020, center: center)
     let elapsed = ContinuousClock.now - start
-    #expect(silent == .stale(hb))
+    #expect(silent == .stale(agedHeartbeat))
     #expect(elapsed < .milliseconds(150))
   }
 }

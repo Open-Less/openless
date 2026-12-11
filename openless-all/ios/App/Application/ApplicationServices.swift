@@ -104,13 +104,13 @@ final class MailboxApplicationAdapter: VoiceMailboxPort, ContentMailboxPort {
 @MainActor
 final class SharedHostLivenessAdapter: HostLivenessPort {
   private let probe: HostLivenessProbe?
-  private let captureReadyLock: OSAllocatedUnfairLock<Bool>
+  private let responsiveLock: OSAllocatedUnfairLock<Bool>
   private var pingToken: DarwinNotificationToken?
 
   init(probe: HostLivenessProbe?) {
     self.probe = probe
     let lock = OSAllocatedUnfairLock<Bool>(initialState: false)
-    self.captureReadyLock = lock
+    self.responsiveLock = lock
     self.pingToken = probe?.registerHostPingResponder {
       lock.withLock { $0 }
     }
@@ -126,7 +126,6 @@ final class SharedHostLivenessAdapter: HostLivenessPort {
     captureReady: Bool,
     activeSessionID: UUID?
   ) {
-    captureReadyLock.withLock { $0 = captureReady }
     let heartbeat = HostHeartbeat(
       isAlive: true,
       foreground: foreground,
@@ -136,10 +135,12 @@ final class SharedHostLivenessAdapter: HostLivenessPort {
       updatedAt: Date()
     )
     try? probe?.writeHeartbeat(heartbeat)
+    // Staged audio can still use the host's ASR/polish pipeline during a mic interruption.
+    responsiveLock.withLock { $0 = foreground || pipActive }
   }
 
   func markInactive() {
-    captureReadyLock.withLock { $0 = false }
+    responsiveLock.withLock { $0 = false }
     try? probe?.markInactive()
   }
 }
@@ -252,7 +253,7 @@ final class HostAudioRuntimeAdapter: AudioRuntimePort {
     self.pip = pip
   }
 
-  var isAvailable: Bool { !audio.isInterrupted }
+  var isAvailable: Bool { audio.canRequestCapture }
   var isPiPSupported: Bool { pip.isSupported }
   var isPiPActive: Bool { pip.isReady }
   var pipStatusTitle: String { pip.statusTitle }

@@ -285,8 +285,7 @@ private struct RootBottomChromeHost: View {
   }
 
   private var dockMounted: Bool {
-    isRootVisible
-      && !(router.selectedTab == .vocab && router.vocabSelectionMode)
+    !(router.selectedTab == .vocab && router.vocabSelectionMode)
       && !(router.selectedTab == .styles && router.stylesSelectionMode)
   }
 
@@ -310,14 +309,25 @@ private struct RootBottomChromeHost: View {
   }
 
   private var vocabSelectionBarVisible: Bool {
-    isRootVisible && !keyboard.isVisible && router.selectedTab == .vocab && router.vocabSelectionMode
+    !keyboard.isVisible && router.selectedTab == .vocab && router.vocabSelectionMode
   }
 
   private var stylesSelectionBarVisible: Bool {
-    isRootVisible && !keyboard.isVisible && router.selectedTab == .styles && router.stylesSelectionMode
+    !keyboard.isVisible && router.selectedTab == .styles && router.stylesSelectionMode
   }
 
   var body: some View {
+    ZStack {
+      if isRootVisible {
+        rootChrome.transition(.identity)
+      }
+    }
+    // Route changes belong to the navigation transition. A separate dock exit
+    // animation can outlive a quick interactive return and leave floating chrome behind.
+    .animation(nil, value: isRootVisible)
+  }
+
+  private var rootChrome: some View {
     ZStack {
       if dockMounted {
         let fabSize: CGFloat = 60
@@ -464,6 +474,7 @@ private struct RootBottomChromeHost: View {
     .onDisappear {
       fabUnmountTask?.cancel()
       fabUnmountTask = nil
+      fabOverlayMounted = false
     }
     .animation(
       AppDesign.Motion.resolve(AppDesign.Motion.toolbarSurface, reduceMotion: reduceMotion),
@@ -541,15 +552,21 @@ struct RootShellView: View {
       // L4: Settings Top-Bar Leftward-Expanding Liquid Glass Search Overlay
       // Mounted above `NavigationStack`'s `UINavigationBar` so touches are never intercepted,
       // aligned 1:1 with the 44pt nav bar row, with smooth push/pop entry & exit transitions.
-      if settingsSearchOverlayVisible {
-        SettingsTopSearchOverlayHost(search: settingsSearch)
-          .transition(
-            reduceMotion
-              ? .opacity
-              : .opacity.combined(with: .scale(scale: 0.90, anchor: .topTrailing))
-          )
-          .zIndex(40)
+      ZStack {
+        if settingsSearchOverlayVisible {
+          SettingsTopSearchOverlayHost(search: settingsSearch)
+            .transition(
+              reduceMotion
+                ? .opacity
+                : .opacity.combined(with: .scale(scale: 0.90, anchor: .topTrailing))
+            )
+        }
       }
+      .animation(
+        AppDesign.Motion.resolve(.easeOut(duration: 0.20), reduceMotion: reduceMotion),
+        value: settingsSearchOverlayVisible
+      )
+      .zIndex(40)
 
       // L5: Conditional backdrop scrim covering top status bar & bottom safe area.
       // When `centerLift` is active, `.backgroundRecession` already provides scale(0.95) + blur(4pt),
@@ -612,10 +629,6 @@ struct RootShellView: View {
         .zIndex(65)
       }
     }
-    .animation(
-      AppDesign.Motion.resolve(.easeOut(duration: 0.20), reduceMotion: reduceMotion),
-      value: settingsSearchOverlayVisible
-    )
     .environment(\.rootSafeAreaTop, rootSafeAreaTop)
     .dialogAPIHost(dialogAPI)
     .onReceive(dialogAPI.$isWordSheetRecessing.removeDuplicates()) { active in

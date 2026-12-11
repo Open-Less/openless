@@ -187,6 +187,30 @@ final class OpenLessUITests: XCTestCase {
   }
 
   @MainActor
+  func testAccountSettingsDockVisibilityAfterFastSwipeBack() {
+    let app = XCUIApplication()
+    app.launch()
+
+    let settingsTab = app.buttons["tab.settings"]
+    XCTAssertTrue(settingsTab.waitForExistence(timeout: 8))
+    settingsTab.tap()
+    let accountCard = app.buttons["settingsAccountCard"]
+    XCTAssertTrue(accountCard.waitForExistence(timeout: 5))
+    let dock = app.buttons["dockFAB"]
+    let window = app.windows.firstMatch
+    let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.50))
+    let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.50))
+
+    for _ in 0..<2 {
+      accountCard.tap()
+      XCTAssertFalse(dock.exists)
+      start.press(forDuration: 0.02, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+      XCTAssertTrue(dock.waitForExistence(timeout: 3))
+      XCTAssertTrue(accountCard.isHittable)
+    }
+  }
+
+  @MainActor
   func testRealOpenLessKeyboardExtensionCrispCandidatesAndTyping() throws {
     let app = XCUIApplication()
     app.activate()
