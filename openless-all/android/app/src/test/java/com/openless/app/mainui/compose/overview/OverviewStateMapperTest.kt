@@ -69,6 +69,26 @@ class OverviewStateMapperTest {
         assertEquals(OverviewActivityState.Loaded(OverviewActivityMetrics.from(2, 30, 4_000)!!), loaded.activity)
     }
 
+    @Test fun activitySnapshotCopiesOnlyTheBoundedPresentationWindow() {
+        val source = ArrayList<NativeActivityDay>()
+        repeat(MAX_ACTIVITY_DAYS + 50) { index ->
+            source += NativeActivityDay("2026-12-${(index % 28) + 1}", 1, 1, 1_000)
+        }
+        val snapshot = OverviewNativeSnapshot(activity = OverviewLoadState.Loaded(source))
+        source.clear()
+        val copied = snapshot.activity as OverviewLoadState.Loaded
+        assertEquals(MAX_ACTIVITY_DAYS, copied.value.size)
+    }
+
+    @Test fun capabilitySetIsDefensivelyCopiedAtThePresentationBoundary() {
+        val source = mutableSetOf("get_history")
+        val ready = OverviewBackendState.Ready(
+            NativeMainCapabilities(source, voice = false, overlay = false, readyForDistribution = false)
+        )
+        source += "unexpected"
+        assertEquals(setOf("get_history"), ready.capabilities.commands)
+    }
+
     @Test fun invalidHistoryCountBecomesUnavailableInsteadOfZero() {
         val negative = OverviewStateMapper.map(
             OverviewNativeSnapshot(history = OverviewLoadState.Loaded(-1L)),
@@ -140,9 +160,17 @@ class OverviewStateMapperTest {
     }
 
     @Test fun recordingDisplayPreviewUsesTwoHundredUnicodeCodePoints() {
-        val text = "a".repeat(199) + "😀" + "suffix"
+        val text = "a".repeat(10_000) + "😀" + "suffix"
         val preview = overviewDisplayPreview(text)
         assertEquals(200, preview.codePointCount(0, preview.length))
-        assertTrue(preview.endsWith("😀"))
+        assertTrue(preview.all { it == 'a' })
+    }
+
+    @Test fun errorDisplayIsBoundedAndRemovesControlCharacters() {
+        val text = "\u0000" + "x".repeat(10_000)
+        val display = overviewErrorDisplay(text, "fallback")
+        assertEquals(199, display.codePointCount(0, display.length))
+        assertTrue(display.all { it == 'x' })
+        assertEquals("fallback", overviewErrorDisplay("\u0000", "fallback"))
     }
 }

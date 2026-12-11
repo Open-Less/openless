@@ -42,7 +42,10 @@ fun OverviewScreen(
         when (val backend = state.backend) {
             OverviewBackendState.Connecting -> OverviewCard { BasicText("Connecting to native data service…", style = tokens.typography.body) }
             is OverviewBackendState.Error -> OverviewCard {
-                BasicText(backend.message, style = tokens.typography.body)
+                BasicText(
+                    overviewErrorDisplay(backend.message, "Native data service unavailable."),
+                    style = tokens.typography.body,
+                )
                 if (backend.canRetry) Action("Retry startup", "overview.retry.startup", onIntent, OverviewIntent.RetryStartup)
             }
             is OverviewBackendState.Ready -> {
@@ -60,7 +63,12 @@ fun OverviewScreen(
         OverviewHistory(state.history, onIntent)
         OverviewActivity(state.activity, onIntent)
         if (state.backend is OverviewBackendState.Ready && state.capability is OverviewCapabilityState.Unavailable) {
-            OverviewCard { BasicText(state.capability.reason, style = tokens.typography.secondary) }
+            OverviewCard {
+                BasicText(
+                    overviewErrorDisplay(state.capability.reason, "In-app dictation is unavailable."),
+                    style = tokens.typography.secondary,
+                )
+            }
         }
     }
 }
@@ -77,7 +85,10 @@ private fun OverviewHistory(state: OverviewHistoryState, onIntent: (OverviewInte
                 Action("Open history", "overview.open.history", onIntent, OverviewIntent.OpenHistory)
             }
             is OverviewHistoryState.Error -> {
-                BasicText(state.message, style = tokens.typography.secondary)
+                BasicText(
+                    overviewErrorDisplay(state.message, "Retained records are unavailable."),
+                    style = tokens.typography.secondary,
+                )
                 if (state.canRetry) Action("Retry history", "overview.retry.history", onIntent, OverviewIntent.RetryHistory)
             }
         }
@@ -97,7 +108,10 @@ private fun OverviewActivity(state: OverviewActivityState, onIntent: (OverviewIn
                 style = tokens.typography.secondary,
             )
             is OverviewActivityState.Error -> {
-                BasicText(state.message, style = tokens.typography.secondary)
+                BasicText(
+                    overviewErrorDisplay(state.message, "Today's activity is unavailable."),
+                    style = tokens.typography.secondary,
+                )
                 if (state.canRetry) Action("Retry activity", "overview.retry.activity", onIntent, OverviewIntent.RetryActivity)
             }
         }

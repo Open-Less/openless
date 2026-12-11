@@ -4,12 +4,19 @@ import androidx.compose.runtime.Immutable
 import com.openless.app.mainui.capture.MainRecordingState
 import com.openless.app.mainui.screens.NativeActivityDay
 import com.openless.app.mainui.screens.NativeMainCapabilities
-import com.openless.app.mainui.screens.NativeScreenData
+import java.util.Collections
+import java.util.LinkedHashSet
 
 /** Typed backend state; connection readiness never implies capability readiness. */
 sealed interface OverviewBackendState {
     data object Connecting : OverviewBackendState
-    data class Ready(val capabilities: NativeMainCapabilities) : OverviewBackendState
+    class Ready(capabilities: NativeMainCapabilities) : OverviewBackendState {
+        val capabilities: NativeMainCapabilities = capabilities.defensiveCopy()
+
+        override fun equals(other: Any?): Boolean = other is Ready && capabilities == other.capabilities
+        override fun hashCode(): Int = capabilities.hashCode()
+        override fun toString(): String = "Ready(capabilities=$capabilities)"
+    }
     data class Error(val message: String, val canRetry: Boolean = true) : OverviewBackendState
 }
 
@@ -86,22 +93,57 @@ internal const val MAX_ACTIVITY_COUNT = 1_000_000_000L
 internal const val MAX_ACTIVITY_CHARS = 1_000_000_000L
 internal const val MAX_ACTIVITY_DURATION_MS = 86_400_000L
 internal const val MAX_HISTORY_COUNT = 1_000_000_000L
+internal const val MAX_ACTIVITY_DAYS = 366
+internal const val MAX_OVERVIEW_DISPLAY_CODE_POINTS = 200
 
-/** Reuses the existing 200 Unicode code-point display policy; this is not grapheme-safe. */
-internal fun overviewDisplayPreview(text: String): String = NativeScreenData.preview(text)
+/** Bounded Unicode code-point preview; it preserves surrogate pairs but is not grapheme-safe. */
+internal fun overviewDisplayPreview(text: String): String {
+    var offset = 0
+    var count = 0
+    while (offset < text.length && count < MAX_OVERVIEW_DISPLAY_CODE_POINTS) {
+        offset = text.offsetByCodePoints(offset, 1)
+        count++
+    }
+    return text.substring(0, offset)
+}
+
+/** Bounded, control-character-sanitized text for native error/status presentation. */
+internal fun overviewErrorDisplay(text: String, fallback: String): String {
+    val sanitized = overviewDisplayPreview(text).filter { character ->
+        character == '\n' || character == '\t' || !character.isISOControl()
+    }
+    return sanitized.ifBlank { fallback }
+}
+
+private fun NativeMainCapabilities.defensiveCopy(): NativeMainCapabilities = NativeMainCapabilities(
+    commands = Collections.unmodifiableSet(LinkedHashSet(commands)),
+    voice = voice,
+    overlay = overlay,
+    readyForDistribution = readyForDistribution,
+)
+
+private fun OverviewLoadState<List<NativeActivityDay>>.boundedActivity(): OverviewLoadState<List<NativeActivityDay>> = when (this) {
+    OverviewLoadState.Loading -> OverviewLoadState.Loading
+    is OverviewLoadState.Error -> OverviewLoadState.Error(message, canRetry)
+    is OverviewLoadState.Loaded -> OverviewLoadState.Loaded(
+        Collections.unmodifiableList(ArrayList(value.take(MAX_ACTIVITY_DAYS)))
+    )
+}
 
 /** Strictly typed input from the future host/bridge. It contains no JSON or command names. */
 @Immutable
-data class OverviewNativeSnapshot(
+class OverviewNativeSnapshot(
     val backend: OverviewBackendState = OverviewBackendState.Connecting,
     val history: OverviewLoadState<Long> = OverviewLoadState.Loading,
-    val activity: OverviewLoadState<List<NativeActivityDay>> = OverviewLoadState.Loading,
+    activity: OverviewLoadState<List<NativeActivityDay>> = OverviewLoadState.Loading,
     val recording: MainRecordingState = MainRecordingState(),
     val permission: OverviewPermissionState = OverviewPermissionState.Denied,
     val capture: OverviewCaptureState = OverviewCaptureState.Unavailable(
         "The recording controller is not connected."
     ),
-)
+) {
+    val activity: OverviewLoadState<List<NativeActivityDay>> = activity.boundedActivity()
+}
 
 @Immutable
 data class OverviewUiState(

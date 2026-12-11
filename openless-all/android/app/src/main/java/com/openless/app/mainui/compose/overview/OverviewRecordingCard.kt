@@ -55,10 +55,19 @@ fun OverviewRecordingCard(
     }
     val status = when {
         state.backend is OverviewBackendState.Connecting -> "Connecting to native data service…"
-        state.backend is OverviewBackendState.Error -> "Native data service unavailable: ${(state.backend as OverviewBackendState.Error).message}"
-        state.capability is OverviewCapabilityState.Unavailable -> state.capability.reason
-        state.capture is OverviewCaptureState.Unavailable -> state.capture.reason
-        !recording.available -> recording.error.ifBlank { "Recording service is not ready." }
+        state.backend is OverviewBackendState.Error -> overviewErrorDisplay(
+            (state.backend as OverviewBackendState.Error).message,
+            "Native data service unavailable.",
+        )
+        state.capability is OverviewCapabilityState.Unavailable -> overviewErrorDisplay(
+            state.capability.reason,
+            "In-app dictation is unavailable.",
+        )
+        state.capture is OverviewCaptureState.Unavailable -> overviewErrorDisplay(
+            state.capture.reason,
+            "The recording controller is not connected.",
+        )
+        !recording.available -> overviewErrorDisplay(recording.error, "Recording service is not ready.")
         state.permission is OverviewPermissionState.Pending -> "Waiting for microphone permission. Tap Start again after allowing it."
         state.permission is OverviewPermissionState.Denied -> "The first tap only requests microphone permission; recording will not start automatically."
         state.permission is OverviewPermissionState.GrantedWithTapAgain -> "Permission granted. Tap Start recording again."
@@ -69,7 +78,10 @@ fun OverviewRecordingCard(
             MainRecordingPhase.RECORDING -> "Recording"
             MainRecordingPhase.PROCESSING -> "Recognizing and processing…"
             MainRecordingPhase.COMPLETED -> "Completed. Results were not inserted into an external editor."
-            MainRecordingPhase.ERROR -> recording.error.ifBlank { "Recording did not complete. You can start again." }
+            MainRecordingPhase.ERROR -> overviewErrorDisplay(
+                recording.error,
+                "Recording did not complete. You can start again.",
+            )
         }
     }
     Column(
