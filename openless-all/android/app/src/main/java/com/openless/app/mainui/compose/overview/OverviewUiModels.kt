@@ -95,17 +95,42 @@ internal const val MAX_ACTIVITY_DURATION_MS = 86_400_000L
 internal const val MAX_HISTORY_COUNT = 1_000_000_000L
 internal const val MAX_ACTIVITY_DAYS = 366
 internal const val MAX_OVERVIEW_DISPLAY_CODE_POINTS = 200
+internal const val MAX_OVERVIEW_DATE_CODE_POINTS = 64
 
 /** Bounded Unicode code-point preview; it preserves surrogate pairs but is not grapheme-safe. */
 internal fun overviewDisplayPreview(text: String): String {
+    return overviewCodePointPrefix(text, MAX_OVERVIEW_DISPLAY_CODE_POINTS)
+}
+
+private fun overviewCodePointPrefix(text: String, maxCodePoints: Int): String {
     var offset = 0
     var count = 0
-    while (offset < text.length && count < MAX_OVERVIEW_DISPLAY_CODE_POINTS) {
+    while (offset < text.length && count < maxCodePoints) {
         offset = text.offsetByCodePoints(offset, 1)
         count++
     }
     return text.substring(0, offset)
 }
+
+/** Returns a bounded non-blank date or null when the input is missing/oversized. */
+internal fun overviewDateBoundary(text: String): String? {
+    if (text.isEmpty()) return null
+    var offset = 0
+    var count = 0
+    while (offset < text.length && count <= MAX_OVERVIEW_DATE_CODE_POINTS) {
+        offset = text.offsetByCodePoints(offset, 1)
+        count++
+    }
+    if (count > MAX_OVERVIEW_DATE_CODE_POINTS) return null
+    return text.substring(0, offset).takeIf { it.isNotBlank() }
+}
+
+/** Bounded transcript normalization used for both display and copy intents. */
+internal fun overviewTranscriptPreview(text: String): String? =
+    overviewDisplayPreview(text).takeIf { it.isNotBlank() }
+
+internal fun overviewCopyResult(rawText: String, finalText: String): String? =
+    overviewTranscriptPreview(finalText) ?: overviewTranscriptPreview(rawText)
 
 /** Bounded, control-character-sanitized text for native error/status presentation. */
 internal fun overviewErrorDisplay(text: String, fallback: String): String {
@@ -126,7 +151,16 @@ private fun OverviewLoadState<List<NativeActivityDay>>.boundedActivity(): Overvi
     OverviewLoadState.Loading -> OverviewLoadState.Loading
     is OverviewLoadState.Error -> OverviewLoadState.Error(message, canRetry)
     is OverviewLoadState.Loaded -> OverviewLoadState.Loaded(
-        Collections.unmodifiableList(ArrayList(value.take(MAX_ACTIVITY_DAYS)))
+        Collections.unmodifiableList(
+            ArrayList(value.asSequence().take(MAX_ACTIVITY_DAYS).map { day ->
+                NativeActivityDay(
+                    date = overviewDateBoundary(day.date).orEmpty(),
+                    count = day.count,
+                    chars = day.chars,
+                    durationMs = day.durationMs,
+                )
+            }.toList())
+        )
     )
 }
 

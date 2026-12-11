@@ -7,6 +7,7 @@ import com.openless.app.mainui.screens.NativeMainCapabilities
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class OverviewStateMapperTest {
@@ -78,6 +79,26 @@ class OverviewStateMapperTest {
         source.clear()
         val copied = snapshot.activity as OverviewLoadState.Loaded
         assertEquals(MAX_ACTIVITY_DAYS, copied.value.size)
+    }
+
+    @Test fun dateBoundaryRejectsOversizedValuesWithoutUnboundedComparison() {
+        val oversized = "2026-12-10" + "x".repeat(10_000)
+        assertEquals("2026-12-10", overviewDateBoundary("2026-12-10"))
+        assertNull(overviewDateBoundary(oversized))
+        assertEquals(
+            OverviewActivityState.Empty,
+            OverviewStateMapper.map(
+                OverviewNativeSnapshot(
+                    activity = OverviewLoadState.Loaded(
+                        listOf(NativeActivityDay(oversized, 1, 1, 1_000))
+                    )
+                ),
+                "2026-12-10",
+            ).activity,
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            OverviewStateMapper.map(OverviewNativeSnapshot(), oversized)
+        }
     }
 
     @Test fun capabilitySetIsDefensivelyCopiedAtThePresentationBoundary() {
@@ -172,5 +193,13 @@ class OverviewStateMapperTest {
         assertEquals(199, display.codePointCount(0, display.length))
         assertTrue(display.all { it == 'x' })
         assertEquals("fallback", overviewErrorDisplay("\u0000", "fallback"))
+    }
+
+    @Test fun transcriptBoundaryBoundsCopyAndRejectsWhitespaceOnlyInput() {
+        val huge = "x".repeat(10_000)
+        val copy = overviewCopyResult("raw", huge)
+        assertEquals(MAX_OVERVIEW_DISPLAY_CODE_POINTS, copy!!.codePointCount(0, copy.length))
+        assertNull(overviewTranscriptPreview(" \t\n".repeat(10_000)))
+        assertNull(overviewCopyResult(" ".repeat(10_000), "\t".repeat(10_000)))
     }
 }

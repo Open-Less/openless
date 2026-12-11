@@ -59,7 +59,17 @@ class OverviewStateHolderTest {
         holder.dispatch(OverviewIntent.StopRecording)
         holder.dispatch(OverviewIntent.CopyResult(""))
         holder.dispatch(OverviewIntent.CopyResult("result"))
-        assertEquals(listOf("start", "stop", "copy:result"), port.intents)
+        holder.dispatch(OverviewIntent.CopyResult("x".repeat(10_000)))
+        holder.dispatch(OverviewIntent.CopyResult(" ".repeat(10_000)))
+        assertEquals(
+            listOf(
+                "start",
+                "stop",
+                "copy:result",
+                "copy:${"x".repeat(MAX_OVERVIEW_DISPLAY_CODE_POINTS)}",
+            ),
+            port.intents,
+        )
     }
 
     @Test fun stoppedGenerationIgnoresLateSnapshotAndClosesObserver() {

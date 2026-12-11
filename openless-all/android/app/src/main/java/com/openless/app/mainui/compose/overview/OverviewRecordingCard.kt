@@ -25,6 +25,9 @@ fun OverviewRecordingCard(
 ) {
     val tokens = OpenLessTheme.tokens
     val recording = state.recording
+    val rawPreview = overviewTranscriptPreview(recording.rawText)
+    val finalPreview = overviewTranscriptPreview(recording.finalText)
+    val result = overviewCopyResult(recording.rawText, recording.finalText)
     val nativeReady = state.capability is OverviewCapabilityState.Available &&
         state.capture is OverviewCaptureState.Connected && recording.available
     val busy = recording.phase in setOf(
@@ -114,16 +117,15 @@ fun OverviewRecordingCard(
                 )
             }
         }
-        if (recording.rawText.isNotBlank()) BasicText(
-            "Original\n${overviewDisplayPreview(recording.rawText)}",
+        if (rawPreview != null) BasicText(
+            "Original\n$rawPreview",
             style = tokens.typography.body,
         )
-        if (recording.finalText.isNotBlank()) BasicText(
-            "Result\n${overviewDisplayPreview(recording.finalText)}",
+        if (finalPreview != null) BasicText(
+            "Result\n$finalPreview",
             style = tokens.typography.body,
         )
-        val result = recording.finalText.ifBlank { recording.rawText }
-        if (result.isNotBlank()) {
+        if (result != null) {
             OpenLessSemanticAction(
                 label = "Copy result",
                 state = OpenLessComponentState(enabled = !busy),
