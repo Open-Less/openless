@@ -10536,12 +10536,10 @@ impl OpenLessBackend {
             &result.polished_text,
         );
         let host_result = self.hide_dictation_feedback(session_id);
-        // Reuse the same identity-checked reset as failure/cancellation. A
-        // delayed successful completion must not clear its successor's state,
-        // transcript, silence detector or physical-hotkey generation.
-        self.reset_dictation_session(session_id);
-        self.cleanup_voice_activation_after_dictation(session_id)
-            .await;
+        // Persist completed history BEFORE resetting the session / clearing
+        // `processing_dictations` and releasing the voice lease, matching the
+        // failure paths so observers waiting for idle (or quitting immediately)
+        // never miss the just-completed history row.
         self.persist_completed_dictation(
             &context,
             &result,
@@ -10549,6 +10547,12 @@ impl OpenLessBackend {
             &engine_result,
             &references,
         );
+        // Reuse the same identity-checked reset as failure/cancellation. A
+        // delayed successful completion must not clear its successor's state,
+        // transcript, silence detector or physical-hotkey generation.
+        self.reset_dictation_session(session_id);
+        self.cleanup_voice_activation_after_dictation(session_id)
+            .await;
         self.cleanup_cloud_note(session_id, true)?;
         host_result?;
         Ok(result)

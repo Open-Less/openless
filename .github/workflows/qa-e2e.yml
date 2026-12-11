@@ -342,9 +342,12 @@ jobs:
           profile: check
           workspaces: openless-all/android/rust -> target
 
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          cache-read-only: false
+
       - name: Verify Android native Rust host & Kotlin Robolectric unit suites
         env:
-          GRADLE_USER_HOME: ${{ runner.temp }}/gradle-home
           OPENLESS_CACHE_ROOT: ${{ runner.temp }}/openless-cache
         run: |
           set -euo pipefail
