@@ -47,10 +47,12 @@ extension VoiceMailboxPort {
 protocol ContentMailboxPort: AnyObject, Sendable {
   func publishVocabulary(_ snapshot: VocabularySnapshot) throws
   func publishCorrectionRules(_ snapshot: CorrectionRuleSnapshot) throws
+  func clearKeyboardSelectionOverride() throws
 }
 
 extension ContentMailboxPort {
   func publishCorrectionRules(_ snapshot: CorrectionRuleSnapshot) throws {}
+  func clearKeyboardSelectionOverride() throws {}
 }
 
 @MainActor
@@ -75,10 +77,38 @@ nonisolated enum SpeechEngineAvailabilityState: Equatable, Sendable {
   var isReady: Bool { self == .ready }
 }
 
+nonisolated enum SenseVoiceModelInstallStatus: Equatable, Sendable {
+  case notInstalled(expectedBytes: Int64)
+  case downloading(bytesDownloaded: Int64, totalBytes: Int64)
+  case installed(sizeBytes: Int64)
+
+  var isInstalled: Bool {
+    if case .installed = self { return true }
+    return false
+  }
+
+  var isDownloading: Bool {
+    if case .downloading = self { return true }
+    return false
+  }
+}
+
 @MainActor
 protocol NativeSpeechPort: AnyObject, Sendable {
   func availability(for engine: LocalSpeechEngineKind, locale: Locale) async -> SpeechEngineAvailabilityState
-  func prepareEngine(_ engine: LocalSpeechEngineKind, locale: Locale, allowDownload: Bool) async throws
+  func prepareEngine(
+    _ engine: LocalSpeechEngineKind,
+    locale: Locale,
+    allowDownload: Bool,
+    onProgress: (@MainActor @Sendable (Double) -> Void)?
+  ) async throws
+  func senseVoiceInstallStatus() async -> SenseVoiceModelInstallStatus
+  func downloadSenseVoiceModel(
+    onProgress: @escaping @MainActor @Sendable (Int64, Int64) -> Void
+  ) async throws
+  func cancelSenseVoiceDownload() async
+  func deleteSenseVoiceModel() async throws
+  func prewarmSenseVoiceIfInstalled() async
   func startSession(
     id: UUID,
     engine: LocalSpeechEngineKind,
@@ -90,9 +120,24 @@ protocol NativeSpeechPort: AnyObject, Sendable {
   func finishSession(id: UUID) async throws -> String
   func cancelSession(id: UUID) async
   func invalidatePreparation() async
+  func setChineseScriptPreference(_ preference: ChineseScriptPreference)
 }
 
 extension NativeSpeechPort {
+  func prepareEngine(_ engine: LocalSpeechEngineKind, locale: Locale, allowDownload: Bool) async throws {
+    try await prepareEngine(engine, locale: locale, allowDownload: allowDownload, onProgress: nil)
+  }
+  func setChineseScriptPreference(_ preference: ChineseScriptPreference) {}
+  func senseVoiceInstallStatus() async -> SenseVoiceModelInstallStatus {
+    .notInstalled(expectedBytes: 239_913_642)
+  }
+  func downloadSenseVoiceModel(
+    onProgress: @escaping @MainActor @Sendable (Int64, Int64) -> Void
+  ) async throws {}
+  func cancelSenseVoiceDownload() async {}
+  func deleteSenseVoiceModel() async throws {}
+  func prewarmSenseVoiceIfInstalled() async {}
+
   func startSession(
     id: UUID,
     engine: LocalSpeechEngineKind,
@@ -119,6 +164,11 @@ protocol AudioRuntimePort: AnyObject, Sendable {
   func stopCaptureAndDrain() async
   func cancelCapture() async
   func updatePiPVisual(phase: VoicePhase)
+  func setNoiseReductionEnabled(_ enabled: Bool)
+}
+
+extension AudioRuntimePort {
+  func setNoiseReductionEnabled(_ enabled: Bool) {}
 }
 
 @MainActor

@@ -8,14 +8,15 @@ struct StylesScreen: View {
   @ObservedObject var content: ContentLibraryUseCase
   @ObservedObject var providers: ProviderConfigUseCase
   @ObservedObject var router: AppRouter
-  @ObservedObject var dialogAPI: DialogAPI
+  let dialogAPI: DialogAPI
   let zoomNS: Namespace.ID
 
-  @State private var editing = false
   @State private var selectedIDs: Set<String> = []
   @State private var departingIDs: Set<String> = []
   @State private var importerPresented = false
   @State private var marketButtonPulse = 0
+  @State private var selectButtonPulse = 0
+  @State private var cardFrameRegistry = GlobalFrameRegistry()
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.appAccentColor) private var appAccentColor
 
@@ -35,91 +36,88 @@ struct StylesScreen: View {
 
   var body: some View {
     let _ = appAccentColor
-    ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
-        if content.installedStylesState.isLoading && content.installedStylesState.value == nil {
-          SkeletonCardListView(style: .styles)
-        } else if packs.isEmpty {
-          VStack(spacing: 0) {
-            FlatEmptyStateView(
-              icon: .sparkles,
-              title: "尚无已安装风格",
-              subtitle: "前往风格市场或导入本地风格包。"
-            )
-            Button {
-              AppHaptics.selection()
-              router.push(.styleMarket)
-            } label: {
-              Text("风格市场")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 20)
-                .frame(height: 40)
-                .contentShape(Capsule())
-                .liquidGlassProminent(tint: AppDesign.accent)
+    ScrollViewReader { scrollProxy in
+      ScrollView {
+        VStack(alignment: .leading, spacing: 16) {
+          Color.clear.frame(height: 0).id("stylesTopAnchor")
+          DelayedSkeletonContainer(
+            isLoading: content.installedStylesState.isLoading,
+            hasContent: content.installedStylesState.value != nil
+          ) {
+            SkeletonCardListView(style: .styles)
+          } content: {
+            if packs.isEmpty {
+              VStack(spacing: 0) {
+                FlatEmptyStateView(
+                  icon: .sparkles,
+                  title: "尚无已安装风格",
+                  subtitle: "前往风格市场或导入本地风格包。"
+                )
+                Button {
+                  AppHaptics.selection()
+                  router.push(.styleMarket)
+                } label: {
+                  Text("风格市场")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 20)
+                    .frame(height: 40)
+                    .contentShape(Capsule())
+                    .liquidGlassProminent(tint: AppDesign.accent)
+                }
+                .buttonStyle(LiquidGlassPressButtonStyle())
+                .padding(.top, -24)
+              }
+            } else {
+              LazyVStack(spacing: 10) {
+                ForEach(Array(packs.enumerated()), id: \.element.id) { idx, style in
+                  styleRow(style)
+                    .staggeredEntrance(index: idx)
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                }
+              }
             }
-            .buttonStyle(LiquidGlassPressButtonStyle())
-            .padding(.top, -24)
           }
-        } else {
-          LazyVStack(spacing: 10) {
-            ForEach(packs) { style in
-              styleRow(style)
-            }
-          }
-        }
-
-        if editing && !selectedIDs.isEmpty {
-          Button {
-            confirmDeleteSelectedStyles()
-          } label: {
-            HStack(spacing: 8) {
-              KubaiLineIcon(.trash, size: 17, strokeWidth: 2.0)
-              Text("移除 (\(selectedIDs.count))")
-                .font(.subheadline.weight(.semibold))
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .frame(height: 48)
-            .contentShape(Capsule())
-            .liquidGlassProminent(tint: AppDesign.danger)
-          }
-          .buttonStyle(LiquidGlassPressButtonStyle())
-          .padding(.top, 8)
-        }
       }
       .padding(.horizontal, AppDesign.Space.page)
       .padding(.top, 8)
       .padding(.bottom, AppDesign.Space.dockClearance)
+      }
+      .onChange(of: router.scrollToTopTick[.styles] ?? 0) { _ in
+        withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+          scrollProxy.scrollTo("stylesTopAnchor", anchor: .top)
+        }
+      }
     }
     .scrollContentBackground(.hidden)
     .background { PersistentAppBackground() }
     .softScrollEdges([.top, .bottom])
-    .navigationTitle("风格")
+    .navigationTitle(router.stylesSelectionMode ? "选择风格" : "风格")
     .navigationBarTitleDisplayMode(.large)
     .toolbarBackground(.automatic, for: .navigationBar)
     .toolbar {
       ToolbarItemGroup(placement: .topBarTrailing) {
-        if editing {
+        if router.stylesSelectionMode {
           Button("完成") {
             AppHaptics.selection()
-            withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
-              editing = false
-              selectedIDs.removeAll()
-            }
+            exitSelectionMode()
           }
           .font(.subheadline.weight(.semibold))
         } else {
-          if !removablePacks.isEmpty {
-            Button("管理") {
-              AppHaptics.selection()
-              withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
-                editing = true
-                selectedIDs.removeAll()
-              }
-            }
-            .font(.subheadline.weight(.medium))
+          Button {
+            selectButtonPulse += 1
+            AppHaptics.selection()
+            enterSelectionMode()
+          } label: {
+            KubaiLineIcon(.checkCircle, size: 19, strokeWidth: 2.0, pulseTrigger: selectButtonPulse)
+              .foregroundStyle(AppDesign.ink)
+              .opacity(removablePacks.isEmpty ? 0.35 : 1.0)
+              .frame(width: 44, height: 44)
+              .contentShape(Rectangle())
           }
+          .disabled(removablePacks.isEmpty)
+          .accessibilityLabel("选择风格")
+          .accessibilityIdentifier("stylesSelectButton")
 
           Button {
             marketButtonPulse += 1
@@ -151,6 +149,18 @@ struct StylesScreen: View {
         importerPresented = true
       }
     }
+    .onChange(of: selectedIDs) { ids in
+      router.stylesSelectedCount = ids.count
+    }
+    .onChange(of: router.stylesSelectionMode) { active in
+      if !active && !selectedIDs.isEmpty {
+        selectedIDs.removeAll()
+        router.stylesSelectedCount = 0
+      }
+    }
+    .onAppear {
+      router.onStylesBatchDelete = { confirmDeleteSelectedStyles() }
+    }
     .task {
       if content.installedStylesState.value == nil {
         await content.loadInstalledStyles()
@@ -162,11 +172,12 @@ struct StylesScreen: View {
 
   private func styleRow(_ style: InstalledStyle) -> some View {
     let isActive = style.id == activeStyleID
+    let isSelecting = router.stylesSelectionMode
     let selected = selectedIDs.contains(style.id)
     let departing = departingIDs.contains(style.id)
 
-    return HStack(spacing: editing ? 12 : 0) {
-      if editing {
+    return HStack(spacing: isSelecting ? 12 : 0) {
+      if isSelecting {
         Button {
           guard style.canRemove else { return }
           toggleSelection(style.id)
@@ -190,26 +201,28 @@ struct StylesScreen: View {
         .transition(.scale(scale: 0.7).combined(with: .opacity))
       }
 
-      compactStyleCard(style: style, isActive: isActive)
+      let isLiftedSource = router.centerLift?.sourceID == style.id
+      compactStyleCard(style: style, isActive: isActive, isSelecting: isSelecting)
+        .registerGlobalFrame(id: style.id, in: cardFrameRegistry)
+        .opacity(isLiftedSource ? 0 : 1)
         .zoomTransitionSource(id: "style-\(style.id)", in: zoomNS)
         .onTapGesture {
           AppHaptics.selection()
-          if editing {
+          if isSelecting {
             if style.canRemove { toggleSelection(style.id) }
           } else {
             router.push(.styleDetail(style))
           }
         }
         .onLongPressGesture(minimumDuration: 0.35) {
-          guard !editing else { return }
+          guard !isSelecting else { return }
           presentCenteredLift(for: style, isActive: isActive)
         }
     }
     .peelUpDeparture(departing)
-    .animation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion), value: editing)
   }
 
-  private func compactStyleCard(style: InstalledStyle, isActive: Bool) -> some View {
+  private func compactStyleCard(style: InstalledStyle, isActive: Bool, isSelecting: Bool = false) -> some View {
     RigidCardContainer(
       strokeColor: isActive ? AppDesign.accent.opacity(0.55) : AppDesign.cardBorder,
       strokeWidth: isActive ? 1.2 : 0.5
@@ -244,31 +257,39 @@ struct StylesScreen: View {
 
         Spacer()
 
-        if !editing {
-          if isActive {
-            HStack(spacing: 4) {
-              Text("当前风格")
-                .font(.caption.weight(.semibold))
-              KubaiLineIcon(.checkCircle, size: 16, strokeWidth: 2.1)
+        if !isSelecting {
+          ZStack(alignment: .trailing) {
+            if isActive {
+              HStack(spacing: 4) {
+                Text("当前风格")
+                  .font(.caption.weight(.semibold))
+                KubaiLineIcon(.checkCircle, size: 16, strokeWidth: 2.1)
+              }
+              .foregroundStyle(AppDesign.accent)
+              .frame(minHeight: 44, alignment: .trailing)
+              .transition(.opacity)
+            } else {
+              Button {
+                activateStyle(style)
+              } label: {
+                Text("使用")
+                  .font(.caption.weight(.semibold))
+                  .foregroundStyle(AppDesign.ink)
+                  .padding(.horizontal, 12)
+                  .padding(.vertical, 6)
+                  .liquidGlassCapsule(interactive: true)
+                  .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+              .transition(.opacity)
             }
-            .foregroundStyle(AppDesign.accent)
-          } else {
-            Button {
-              activateStyle(style)
-            } label: {
-              Text("使用")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(AppDesign.ink)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .liquidGlassCapsule(interactive: true)
-                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
           }
+          .frame(minWidth: 72, minHeight: 44, alignment: .trailing)
+          .animation(AppDesign.Motion.resolve(.easeOut(duration: 0.16), reduceMotion: reduceMotion), value: isActive)
         }
       }
+      .frame(minHeight: 44)
       .padding(.horizontal, 14)
       .padding(.vertical, 12)
     }
@@ -295,8 +316,11 @@ struct StylesScreen: View {
       })
     }
 
+    let sourceFrame = cardFrameRegistry.frame(for: style.id)
     withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.menuOpen, reduceMotion: reduceMotion)) {
       router.centerLift = CenterLiftPresentation(
+        sourceID: style.id,
+        sourceFrame: sourceFrame,
         cardContent: AnyView(compactStyleCard(style: style, isActive: isActive)),
         actions: actions
       )
@@ -304,6 +328,22 @@ struct StylesScreen: View {
   }
 
   // MARK: - Actions
+
+  private func enterSelectionMode() {
+    selectedIDs.removeAll()
+    router.stylesSelectedCount = 0
+    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
+      router.stylesSelectionMode = true
+    }
+  }
+
+  private func exitSelectionMode() {
+    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+      router.stylesSelectionMode = false
+      selectedIDs.removeAll()
+      router.stylesSelectedCount = 0
+    }
+  }
 
   private func toggleSelection(_ id: String) {
     if selectedIDs.contains(id) {
@@ -333,26 +373,42 @@ struct StylesScreen: View {
       message: "将移除选中的 \(ids.count) 个风格。",
       confirmTitle: "移除"
     ) {
-      withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
-        editing = false
-        selectedIDs.removeAll()
-      }
-      removeStyles(ids: ids)
+      removeStyles(ids: ids, exitSelection: true)
     }
   }
 
-  private func removeStyles(ids: [String]) {
+  private func removeStyles(ids: [String], exitSelection: Bool = false) {
+    guard !ids.isEmpty else { return }
+    AppHaptics.impact(.medium)
     withAnimation(.easeOut(duration: AppDesign.Motion.peelDuration)) {
       departingIDs.formUnion(ids)
     }
-    Task {
-      try? await Task.sleep(for: .milliseconds(220))
+    Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(185))
+      let removedLocally = { content.removeStylePacksLocally(ids: ids) }
+      withAnimation(AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.88), reduceMotion: reduceMotion)) {
+        if exitSelection {
+          router.stylesSelectionMode = false
+          selectedIDs.removeAll()
+          router.stylesSelectedCount = 0
+        }
+        removedLocally()
+      }
       do {
-        try await content.deleteStylePacks(ids: ids)
-        departingIDs.subtract(ids)
+        try await content.commitDeleteStylePacks(ids: ids)
+        try? await Task.sleep(for: .milliseconds(60))
         dialogAPI.showToast("已移除", tone: .success)
+        try? await Task.sleep(for: .milliseconds(300))
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+          departingIDs.subtract(ids)
+        }
       } catch {
-        departingIDs.subtract(ids)
+        withAnimation(AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.88), reduceMotion: reduceMotion)) {
+          departingIDs.subtract(ids)
+        }
+        await content.loadInstalledStyles()
         dialogAPI.showToast(error.localizedDescription, tone: .error)
       }
     }
@@ -364,13 +420,31 @@ struct StylesScreen: View {
       dialogAPI.showToast(error.localizedDescription, tone: .error)
     case .success(let urls):
       guard let url = urls.first else { return }
+      let jobID = "style-import"
+      let filename = url.lastPathComponent
+      DialogAPI.shared.upsertProgress(
+        id: jobID,
+        icon: .cloudUpload,
+        title: "正在导入风格包",
+        detail: filename,
+        fraction: nil,
+        delayMs: 400
+      )
       Task {
         do {
           let base64 = try StyleArchiveImport.readBoundedBase64(from: url)
           try await content.importStyleArchive(base64: base64)
-          dialogAPI.showToast("已导入风格包", tone: .success)
+          DialogAPI.shared.completeProgress(
+            id: jobID,
+            title: "已导入风格包",
+            detail: filename
+          )
         } catch {
-          dialogAPI.showToast(error.localizedDescription, tone: .error)
+          DialogAPI.shared.failProgress(
+            id: jobID,
+            title: "风格包导入失败",
+            reason: error.localizedDescription
+          )
         }
       }
     }
@@ -383,11 +457,17 @@ struct StyleDetailView: View {
   let style: InstalledStyle
   @ObservedObject var content: ContentLibraryUseCase
   @ObservedObject var providers: ProviderConfigUseCase
-  @ObservedObject var dialogAPI: DialogAPI
+  let dialogAPI: DialogAPI
   @Environment(\.dismiss) private var dismiss
 
+  @State private var editorPresented = false
+
+  private var liveStyle: InstalledStyle {
+    content.installedStylesState.value?.packs.first(where: { $0.id == style.id }) ?? style
+  }
+
   private var isActive: Bool {
-    content.installedStylesState.value?.activeStylePackId == style.id
+    content.installedStylesState.value?.activeStylePackId == liveStyle.id
   }
 
   var body: some View {
@@ -397,27 +477,28 @@ struct StyleDetailView: View {
           VStack(alignment: .leading, spacing: 12) {
             HStack {
               VStack(alignment: .leading, spacing: 4) {
-                Text(style.name)
+                Text(liveStyle.name)
                   .font(.title3.weight(.bold))
                   .foregroundStyle(AppDesign.ink)
-                Text("版本 \(style.version)")
+                Text("版本 \(liveStyle.version)")
                   .font(.caption.monospacedDigit())
                   .foregroundStyle(AppDesign.inkSecondary)
               }
               Spacer()
-              if isActive {
-                HStack(spacing: 4) {
-                  Text("当前风格")
-                    .font(.caption.weight(.semibold))
-                  Image(systemName: "checkmark.circle.fill")
-                    .font(.caption.weight(.semibold))
-                }
-                .foregroundStyle(AppDesign.accent)
+              HStack(spacing: 4) {
+                Text("当前风格")
+                  .font(.caption.weight(.semibold))
+                Image(systemName: "checkmark.circle.fill")
+                  .font(.caption.weight(.semibold))
               }
+              .foregroundStyle(AppDesign.accent)
+              .opacity(isActive ? 1 : 0)
+              .accessibilityHidden(!isActive)
+              .animation(.easeOut(duration: 0.16), value: isActive)
             }
 
-            if !style.description.isEmpty {
-              Text(style.description)
+            if !liveStyle.description.isEmpty {
+              Text(liveStyle.description)
                 .font(.subheadline)
                 .foregroundStyle(AppDesign.inkSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -426,7 +507,7 @@ struct StyleDetailView: View {
             Button {
               Task {
                 do {
-                  try await content.setActiveStylePack(id: style.id)
+                  try await content.setActiveStylePack(id: liveStyle.id)
                   dialogAPI.showToast("已选用", tone: .success)
                 } catch {
                   dialogAPI.showToast(error.localizedDescription, tone: .error)
@@ -453,24 +534,57 @@ struct StyleDetailView: View {
         VStack(alignment: .leading, spacing: 0) {
           FlatSectionHeader(title: "详细信息")
           FlatGroupContainer {
-            infoRow(title: "基础模式", value: localizedBaseMode(style.baseMode))
-            if let model = style.recommendedModel, !model.isEmpty {
+            infoRow(title: "基础模式", value: localizedBaseMode(liveStyle.baseMode))
+            if let model = liveStyle.recommendedModel, !model.isEmpty {
               FlatRowDivider()
               infoRow(title: "模型", value: model)
             }
-            if let author = style.originAuthorLogin, !author.isEmpty {
+            if let author = liveStyle.originAuthorLogin, !author.isEmpty {
               FlatRowDivider()
               infoRow(title: "作者", value: "@\(author)")
             }
           }
         }
 
-        if style.canRemove {
+        if !liveStyle.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || liveStyle.canRemove {
+          VStack(alignment: .leading, spacing: 0) {
+            HStack {
+              FlatSectionHeader(title: "提示词")
+              Spacer()
+              if liveStyle.canRemove {
+                Button {
+                  AppHaptics.selection()
+                  editorPresented = true
+                } label: {
+                  Text("编辑")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppDesign.accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+              }
+            }
+            RigidCardContainer {
+              Text(liveStyle.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未填写提示词" : liveStyle.prompt)
+                .font(.footnote)
+                .foregroundStyle(AppDesign.inkSecondary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+            }
+          }
+        }
+
+        if liveStyle.canRemove {
           Button {
             dialogAPI.confirm(title: "移除此风格？", confirmTitle: "移除") {
               Task {
                 do {
-                  try await content.deleteStylePacks(ids: [style.id])
+                  try await content.deleteStylePacks(ids: [liveStyle.id])
                   dismiss()
                 } catch {
                   dialogAPI.showToast(error.localizedDescription, tone: .error)
@@ -493,8 +607,11 @@ struct StyleDetailView: View {
     }
     .softScrollEdges()
     .opaqueRouteSurface()
-    .navigationTitle(style.name)
+    .navigationTitle(liveStyle.name)
     .navigationBarTitleDisplayMode(.inline)
+    .sheet(isPresented: $editorPresented) {
+      StylePromptEditorSheet(style: liveStyle, content: content, dialogAPI: dialogAPI)
+    }
   }
 
   private func infoRow(title: String, value: String) -> some View {
@@ -514,10 +631,98 @@ struct StyleDetailView: View {
   private func localizedBaseMode(_ mode: String) -> String {
     switch mode.lowercased() {
     case "raw": return "原文"
+    case "light": return "轻度润色"
+    case "structured": return "清晰结构"
+    case "formal": return "正式专业"
     case "polish": return "润色"
     case "translate", "translation": return "翻译"
     case "edit", "voice_edit": return "语音编辑"
     default: return mode
+    }
+  }
+}
+
+private struct StylePromptEditorSheet: View {
+  let style: InstalledStyle
+  @ObservedObject var content: ContentLibraryUseCase
+  let dialogAPI: DialogAPI
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var name: String
+  @State private var baseMode: String
+  @State private var prompt: String
+  @State private var saving = false
+
+  init(style: InstalledStyle, content: ContentLibraryUseCase, dialogAPI: DialogAPI) {
+    self.style = style
+    self.content = content
+    self.dialogAPI = dialogAPI
+    _name = State(initialValue: style.name)
+    _baseMode = State(initialValue: style.baseMode)
+    _prompt = State(initialValue: style.prompt)
+  }
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section("名称") {
+          TextField("名称", text: $name)
+        }
+        .listRowBackground(AppDesign.surface)
+
+        Section("基础模式") {
+          Picker("基础模式", selection: $baseMode) {
+            Text("原文").tag("raw")
+            Text("轻度润色").tag("light")
+            Text("清晰结构").tag("structured")
+            Text("正式专业").tag("formal")
+          }
+          .pickerStyle(.menu)
+        }
+        .listRowBackground(AppDesign.surface)
+
+        Section("提示词") {
+          TextEditor(text: $prompt)
+            .font(.footnote)
+            .frame(minHeight: 180)
+        }
+        .listRowBackground(AppDesign.surface)
+      }
+      .opaqueRouteSurface()
+      .navigationTitle("编辑")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("取消") { dismiss() }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("保存") {
+            Task { await save() }
+          }
+          .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+      }
+    }
+    .liquidGlassSheetPresentation()
+  }
+
+  private func save() async {
+    saving = true
+    defer { saving = false }
+    do {
+      _ = try await content.saveStylePack(
+        id: style.id,
+        name: name,
+        description: style.description,
+        baseMode: baseMode,
+        prompt: prompt,
+        enabled: style.enabled,
+        activate: false
+      )
+      dialogAPI.showToast("已保存", tone: .success)
+      dismiss()
+    } catch {
+      dialogAPI.showToast(error.localizedDescription, tone: .error)
     }
   }
 }

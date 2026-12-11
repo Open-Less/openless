@@ -1,5 +1,8 @@
 import AVFoundation
 import Foundation
+#if canImport(Accelerate)
+import Accelerate
+#endif
 
 nonisolated enum VoiceFailure: Error, LocalizedError, Sendable {
   case permission
@@ -30,57 +33,45 @@ nonisolated enum VoiceFailure: Error, LocalizedError, Sendable {
   }
 }
 
-/// Immutable value snapshot of an `AVAudioPCMBuffer` safe to cross actor boundaries.
-nonisolated struct AudioPacket: Sendable {
-  private let materialize: @Sendable () throws -> AVAudioPCMBuffer
+/// Immutable value snapshot of an `AVAudioPCMBuffer` safe to cross actor boundaries
+/// with a single direct buffer copy (zero intermediate `[Data]` / closure allocations).
+nonisolated struct AudioPacket: @unchecked Sendable {
+  private let ownedBuffer: AVAudioPCMBuffer
 
   @available(iOS 27, macOS 27, *)
   init(buffer: AVReadOnlyAudioPCMBuffer) {
-    // Zero-copy snapshot on the real-time audio thread when supported.
-    materialize = { AVAudioPCMBuffer(copying: buffer) }
+    self.ownedBuffer = AVAudioPCMBuffer(copying: buffer)
   }
 
   init(copying buffer: AVAudioPCMBuffer) throws {
-    let rate = buffer.format.sampleRate
-    let channels = buffer.format.channelCount
-    let common = buffer.format.commonFormat.rawValue
-    let interleaved = buffer.format.isInterleaved
+    let format = buffer.format
     let frames = buffer.frameLength
-    guard rate > 0, channels > 0, frames > 0 else { throw VoiceFailure.format }
-    let source = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
-    let chunks = try source.map { item -> Data in
-      guard let bytes = item.mData, item.mDataByteSize > 0 else { throw VoiceFailure.format }
-      return Data(bytes: bytes, count: Int(item.mDataByteSize))
+    guard format.sampleRate > 0, format.channelCount > 0, frames > 0 else {
+      throw VoiceFailure.format
     }
-    materialize = {
-      guard let commonFormat = AVAudioCommonFormat(rawValue: common),
-            let format = AVAudioFormat(
-              commonFormat: commonFormat,
-              sampleRate: rate,
-              channels: channels,
-              interleaved: interleaved
-            ),
-            let copy = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)
+    guard let copy = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else {
+      throw VoiceFailure.format
+    }
+    copy.frameLength = frames
+    let source = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+    let target = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+    guard source.count == target.count else { throw VoiceFailure.format }
+    for index in source.indices {
+      let byteCount = Int(source[index].mDataByteSize)
+      guard let from = source[index].mData,
+            let to = target[index].mData,
+            byteCount > 0,
+            Int(target[index].mDataByteSize) >= byteCount
       else {
         throw VoiceFailure.format
       }
-      copy.frameLength = frames
-      let target = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
-      guard target.count == chunks.count else { throw VoiceFailure.format }
-      for (index, bytes) in chunks.enumerated() {
-        guard let output = target[index].mData,
-              Int(target[index].mDataByteSize) >= bytes.count
-        else {
-          throw VoiceFailure.format
-        }
-        bytes.copyBytes(to: UnsafeMutableRawBufferPointer(start: output, count: bytes.count))
-      }
-      return copy
+      to.copyMemory(from: from, byteCount: byteCount)
     }
+    self.ownedBuffer = copy
   }
 
   func makeBuffer() throws -> AVAudioPCMBuffer {
-    try materialize()
+    ownedBuffer
   }
 }
 
@@ -99,10 +90,21 @@ nonisolated enum AudioPCM: Sendable {
     )
   }
 
-  /// Computes normalized linear RMS `[0, 1]` from little-endian Int16 PCM bytes.
+  /// Computes normalized linear RMS `[0, 1]` from little-endian Int16 PCM bytes using NEON vDSP.
   static func rmsLevel(pcm16kMono data: Data) -> Float {
     let sampleCount = data.count / 2
     guard sampleCount > 0 else { return 0 }
+    #if canImport(Accelerate)
+    var floats = [Float](repeating: 0, count: sampleCount)
+    data.withUnsafeBytes { raw in
+      guard let base = raw.baseAddress else { return }
+      let int16Ptr = base.assumingMemoryBound(to: Int16.self)
+      vDSP_vflt16(int16Ptr, 1, &floats, 1, vDSP_Length(sampleCount))
+    }
+    var rms: Float = 0
+    vDSP_rmsqv(floats, 1, &rms, vDSP_Length(sampleCount))
+    return min(1.0, rms / 32_768.0)
+    #else
     var sumSquares: Double = 0
     data.withUnsafeBytes { raw in
       for i in 0..<sampleCount {
@@ -112,6 +114,7 @@ nonisolated enum AudioPCM: Sendable {
       }
     }
     return Float(min(1.0, sqrt(sumSquares / Double(sampleCount))))
+    #endif
   }
 
   /// Wraps raw 16 kHz Int16 Mono PCM bytes in an `AVAudioPCMBuffer`.
@@ -133,10 +136,38 @@ nonisolated enum AudioPCM: Sendable {
 }
 
 /// Loss-free off-main actor resampler converting arbitrary hardware capture formats
-/// into canonical 16 kHz / 16-bit signed little-endian Mono PCM.
+/// into canonical 16 kHz / 16-bit signed little-endian Mono PCM with zero-alloc inline RMS.
 actor PCMWorker {
+  private let cachedTargetFormat: AVAudioFormat? = AudioPCM.makeTargetFormat()
   private var converter: AVAudioConverter?
   private var scratch: [AVAudioPCMBuffer] = []
+  private var rmsFloatScratch: [Float] = []
+
+  func convertWithLevel(_ packet: AudioPacket) throws -> (pcm: Data, level: Float) {
+    let pcm = try convert(packet)
+    guard !pcm.isEmpty else { return (pcm, 0) }
+    return (pcm, computeRMS(pcm))
+  }
+
+  private func computeRMS(_ data: Data) -> Float {
+    let sampleCount = data.count / 2
+    guard sampleCount > 0 else { return 0 }
+    #if canImport(Accelerate)
+    if rmsFloatScratch.count < sampleCount {
+      rmsFloatScratch = [Float](repeating: 0, count: sampleCount)
+    }
+    data.withUnsafeBytes { raw in
+      guard let base = raw.baseAddress else { return }
+      let int16Ptr = base.assumingMemoryBound(to: Int16.self)
+      vDSP_vflt16(int16Ptr, 1, &rmsFloatScratch, 1, vDSP_Length(sampleCount))
+    }
+    var rms: Float = 0
+    vDSP_rmsqv(rmsFloatScratch, 1, &rms, vDSP_Length(sampleCount))
+    return min(1.0, rms / 32_768.0)
+    #else
+    return AudioPCM.rmsLevel(pcm16kMono: data)
+    #endif
+  }
 
   private func outputBuffer(format: AVAudioFormat, capacity: AVAudioFrameCount) throws -> AVAudioPCMBuffer {
     if let output = scratch.first(where: { $0.format == format && $0.frameCapacity == capacity }) {
@@ -156,7 +187,7 @@ actor PCMWorker {
     let inputFormat = input.format
     guard inputFormat.sampleRate > 0,
           input.frameLength > 0,
-          let outputFormat = AudioPCM.makeTargetFormat()
+          let outputFormat = cachedTargetFormat
     else {
       throw VoiceFailure.format
     }
@@ -230,7 +261,7 @@ actor PCMWorker {
       if let error { throw error }
       guard status != .error else { throw VoiceFailure.format }
       if output.frameLength > 0, let bytes = output.int16ChannelData?[0] {
-        pcm.append(Data(bytes: bytes, count: Int(output.frameLength) * 2))
+        pcm.append(UnsafeBufferPointer(start: bytes, count: Int(output.frameLength)))
       }
       if status == .inputRanDry || status == .endOfStream || output.frameLength == 0 {
         guard cursor == input.frameLength else { throw VoiceFailure.format }

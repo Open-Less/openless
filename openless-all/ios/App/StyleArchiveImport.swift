@@ -109,9 +109,10 @@ nonisolated enum StyleArchiveImport {
         total += count
         guard total <= limit else { throw Failure.oversized }
         try buffer.withUnsafeBytes { bytes in
+          guard let baseAddress = bytes.baseAddress else { throw Failure.writeFailed }
           var written = 0
           while written < count {
-            let size = Darwin.write(output, bytes.baseAddress!.advanced(by: written), count - written)
+            let size = Darwin.write(output, baseAddress.advanced(by: written), count - written)
             if size < 0 && errno == EINTR { continue }
             guard size > 0 else { throw Failure.writeFailed }
             written += size

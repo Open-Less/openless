@@ -71,6 +71,7 @@ public final class StreamingStagedAudioWriter: @unchecked Sendable {
   public let partURL: URL
   public let filename: String
   public let maxBytes: Int
+  public let writesWAVHeader: Bool
 
   private let lock = NSLock()
   private var handle: FileHandle?
@@ -79,9 +80,12 @@ public final class StreamingStagedAudioWriter: @unchecked Sendable {
   private var closed = false
   private let createdAt = Date()
 
-  init(directoryURL: URL, sessionID: UUID, maxBytes: Int) throws {
+  init(directoryURL: URL, sessionID: UUID, maxBytes: Int, writeWAVHeader: Bool = false) throws {
     self.sessionID = sessionID
-    self.filename = StreamingStagedAudio.filename(for: sessionID)
+    self.writesWAVHeader = writeWAVHeader
+    self.filename = writeWAVHeader
+      ? StreamingStagedAudio.wavFilename(for: sessionID)
+      : StreamingStagedAudio.filename(for: sessionID)
     self.finalURL = directoryURL.appendingPathComponent(filename)
     self.partURL = directoryURL.appendingPathComponent(filename + ".part")
     self.maxBytes = maxBytes
@@ -103,7 +107,11 @@ public final class StreamingStagedAudioWriter: @unchecked Sendable {
       throw StagedAudioError.ioFailure("create part file")
     }
     do {
-      self.handle = try FileHandle(forWritingTo: partURL)
+      let opened = try FileHandle(forWritingTo: partURL)
+      if writeWAVHeader {
+        try opened.write(contentsOf: Self.makeCanonicalWAVHeader(pcmByteCount: 0))
+      }
+      self.handle = opened
     } catch {
       try? FileManager.default.removeItem(at: partURL)
       throw StagedAudioError.ioFailure(error.localizedDescription)
@@ -164,6 +172,11 @@ public final class StreamingStagedAudioWriter: @unchecked Sendable {
     guard !closed, let handle else { throw StagedAudioError.alreadyClosed }
     do {
       try flushBufferLocked(to: handle)
+      if writesWAVHeader {
+        // Patch canonical RIFF/data sizes ONCE at finish so zero post-stop `.pcm -> .wav` copy is needed.
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: Self.makeCanonicalWAVHeader(pcmByteCount: UInt32(min(totalWrittenBytes, Int(UInt32.max - 36)))))
+      }
       try handle.close()
       self.handle = nil
       self.closed = true
@@ -219,6 +232,31 @@ public final class StreamingStagedAudioWriter: @unchecked Sendable {
     }
     try? FileManager.default.removeItem(at: partURL)
   }
+
+  public static func makeCanonicalWAVHeader(pcmByteCount: UInt32) -> Data {
+    let sampleRate: UInt32 = 16_000
+    let channelCount: UInt16 = 1
+    let bitsPerSample: UInt16 = 16
+    let riffSize = 36 &+ pcmByteCount
+    let byteRate = sampleRate * UInt32(channelCount) * UInt32(bitsPerSample / 8)
+    let blockAlign = channelCount * (bitsPerSample / 8)
+    var header = Data()
+    header.reserveCapacity(44)
+    header.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // RIFF
+    withUnsafeBytes(of: riffSize.littleEndian) { header.append(contentsOf: $0) }
+    header.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // WAVE
+    header.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // fmt 
+    withUnsafeBytes(of: UInt32(16).littleEndian) { header.append(contentsOf: $0) }
+    withUnsafeBytes(of: UInt16(1).littleEndian) { header.append(contentsOf: $0) }
+    withUnsafeBytes(of: channelCount.littleEndian) { header.append(contentsOf: $0) }
+    withUnsafeBytes(of: sampleRate.littleEndian) { header.append(contentsOf: $0) }
+    withUnsafeBytes(of: byteRate.littleEndian) { header.append(contentsOf: $0) }
+    withUnsafeBytes(of: blockAlign.littleEndian) { header.append(contentsOf: $0) }
+    withUnsafeBytes(of: bitsPerSample.littleEndian) { header.append(contentsOf: $0) }
+    header.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // data
+    withUnsafeBytes(of: pcmByteCount.littleEndian) { header.append(contentsOf: $0) }
+    return header
+  }
 }
 
 /// Namespace for creating, streaming, and expiring staged 16 kHz Int16 PCM files
@@ -232,6 +270,10 @@ public enum StreamingStagedAudio: Sendable {
     "\(sessionID.uuidString.lowercased()).pcm"
   }
 
+  public static func wavFilename(for sessionID: UUID) -> String {
+    "\(sessionID.uuidString.lowercased()).wav"
+  }
+
   public static func directoryURL(in containerURL: URL) -> URL {
     containerURL.appendingPathComponent(directoryName, isDirectory: true)
   }
@@ -240,11 +282,11 @@ public enum StreamingStagedAudio: Sendable {
     directoryURL(in: containerURL).appendingPathComponent(filename(for: sessionID))
   }
 
-  /// Validates a single-component `.pcm` filename to block path traversal across processes.
+  /// Validates a single-component `.pcm` or `.wav` filename to block path traversal across processes.
   public static func fileURL(in containerURL: URL, filename: String) -> URL? {
     guard !filename.isEmpty,
           filename.count <= 128,
-          filename.hasSuffix(".pcm"),
+          filename.hasSuffix(".pcm") || filename.hasSuffix(".wav"),
           !filename.contains("/"),
           !filename.contains("\\"),
           !filename.contains("..")
@@ -262,7 +304,23 @@ public enum StreamingStagedAudio: Sendable {
     try StreamingStagedAudioWriter(
       directoryURL: directoryURL(in: containerURL),
       sessionID: sessionID,
-      maxBytes: maxBytes
+      maxBytes: maxBytes,
+      writeWAVHeader: false
+    )
+  }
+
+  /// Creates a zero-copy direct-to-WAV writer (`<sessionID>.wav`) that writes the 44-byte RIFF
+  /// header once at open and patches sizes once at finish — eliminating post-stop `.pcm -> .wav` copies.
+  public static func makeWAVWriter(
+    in containerURL: URL,
+    sessionID: UUID,
+    maxBytes: Int = maximumBytes
+  ) throws -> StreamingStagedAudioWriter {
+    try StreamingStagedAudioWriter(
+      directoryURL: directoryURL(in: containerURL),
+      sessionID: sessionID,
+      maxBytes: maxBytes,
+      writeWAVHeader: true
     )
   }
 

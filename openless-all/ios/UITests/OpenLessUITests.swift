@@ -239,7 +239,7 @@ final class OpenLessUITests: XCTestCase {
     capture("09-real-keyboard-typing")
 
     // Commit first candidate ("你") directly from the crisp zero-dead-zone candidate strip
-    window.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.638)).tap()
+    window.coordinate(withNormalizedOffset: CGVector(dx: 0.23, dy: 0.637)).tap()
     sleep(1)
     capture("10-real-keyboard-committed")
 

@@ -23,31 +23,38 @@ enum HostAppReturner {
     return await UIApplication.shared.open(url)
   }
 
-  /// Waits up to `maxWaitMilliseconds` for audio capture/PiP readiness (accommodating the 1.2s
-  /// first-PCM watchdog + 1 rebuild), invokes `onBeforeBackground`, then attempts a safe public
-  /// URL scheme return. Calls `onManualReturnNeeded` if the host has no safe public resume scheme.
+  /// Waits up to `maxWaitMilliseconds` for audio capture/PiP readiness using an event-driven
+  /// waiter when supplied (zero 50ms polling delay), invokes `onBeforeBackground`, then attempts
+  /// a safe public URL scheme return.
   @MainActor
   @discardableResult
   static func scheduleReturn(
     hostBundleID: String?,
-    maxWaitMilliseconds: Int = 2_800,
+    maxWaitMilliseconds: Int = 4_200,
     isRecordingReady: @escaping @MainActor () -> Bool,
+    waitUntilReady: (@MainActor (Int) async -> Bool)? = nil,
     onBeforeBackground: @escaping @MainActor () -> Void,
     onManualReturnNeeded: @escaping @MainActor () -> Void
   ) -> Task<Void, Never> {
     Task { @MainActor in
-      let stepMs = 50
-      var waited = 0
-      while waited < maxWaitMilliseconds && !isRecordingReady() {
-        do {
-          try await Task.sleep(for: .milliseconds(stepMs))
-        } catch {
-          return
+      let ready: Bool
+      if let waitUntilReady {
+        ready = await waitUntilReady(maxWaitMilliseconds)
+      } else {
+        let stepMs = 15
+        var waited = 0
+        while waited < maxWaitMilliseconds && !isRecordingReady() {
+          do {
+            try await Task.sleep(for: .milliseconds(stepMs))
+          } catch {
+            return
+          }
+          waited += stepMs
         }
-        waited += stepMs
+        ready = isRecordingReady()
       }
       guard !Task.isCancelled else { return }
-      guard isRecordingReady() else {
+      guard ready else {
         onManualReturnNeeded()
         return
       }

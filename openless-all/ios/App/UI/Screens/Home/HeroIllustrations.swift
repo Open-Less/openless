@@ -210,23 +210,42 @@ struct CloudSyncHeroIllustration: View {
   var body: some View {
     let _ = appAccentColor
     ZStack {
+      // Soft ambient backdrop halo harmonized with the blue banner gradient
+      Ellipse()
+        .fill(
+          RadialGradient(
+            colors: colorScheme == .dark
+              ? [AppDesign.accent.opacity(0.18), AppDesign.accent.opacity(0.0)]
+              : [Color.white.opacity(0.62), Color.white.opacity(0.0)],
+            center: .center,
+            startRadius: 6,
+            endRadius: 62
+          )
+        )
+        .frame(width: 132, height: 82)
+        .offset(y: -4)
+
       SyncArcShape()
         .stroke(
           LinearGradient(
-            colors: [AppDesign.accent.opacity(0.35), AppDesign.teal.opacity(0.75), AppDesign.accent.opacity(0.35)],
+            colors: [
+              AppDesign.accent.opacity(colorScheme == .dark ? 0.38 : 0.45),
+              AppDesign.accent.opacity(colorScheme == .dark ? 0.72 : 0.80),
+              AppDesign.accent.opacity(colorScheme == .dark ? 0.38 : 0.45),
+            ],
             startPoint: .leading,
             endPoint: .trailing
           ),
-          style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [4, 4])
+          style: StrokeStyle(lineWidth: 1.8, lineCap: .round, dash: [4, 4])
         )
-        .frame(width: 108, height: 46)
-        .offset(y: 4)
+        .frame(width: 88, height: 34)
+        .offset(y: -2)
 
       miniBadge(icon: .book, tint: AppDesign.manualGreen, label: "词典")
-        .offset(x: -44, y: 14)
+        .offset(x: -44, y: 15)
 
       miniBadge(icon: .sparkles, tint: AppDesign.accent, label: "风格")
-        .offset(x: 44, y: 14)
+        .offset(x: 44, y: 15)
 
       ZStack {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -234,9 +253,9 @@ struct CloudSyncHeroIllustration: View {
           .frame(width: 58, height: 42)
           .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-              .strokeBorder(AppDesign.accent.opacity(0.35), lineWidth: 0.75)
+              .strokeBorder(AppDesign.accent.opacity(0.32), lineWidth: 0.75)
           )
-          .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.08), radius: 8, x: 0, y: 3)
+          .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.08), radius: 8, x: 0, y: 4)
 
         HStack(spacing: 4) {
           KubaiLineIcon(.cloud, size: 17, strokeWidth: 1.9)

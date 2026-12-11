@@ -275,7 +275,7 @@ impl CoreHost {
 
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
+                .worker_threads(4)
                 .thread_name("openless-ios-core")
                 .enable_all()
                 .build()
@@ -369,11 +369,14 @@ impl CoreHost {
             // Traditional ASR -> LLM pipeline + Multimodal Omni (including Native Realtime protocols).
             let transcription_port: Arc<dyn TranscriptionEngine> = transcription.clone();
             let polisher_port: Arc<dyn TextPolisher> = polisher_router.clone();
-            let traditional = Arc::new(PipelineDictationEngine::new(
-                Arc::clone(&recorder),
-                Arc::clone(&transcription_port),
-                Arc::clone(&polisher_port),
-            ));
+            let traditional = Arc::new(
+                PipelineDictationEngine::new(
+                    Arc::clone(&recorder),
+                    Arc::clone(&transcription_port),
+                    Arc::clone(&polisher_port),
+                )
+                .with_async_startup_spawner(deps.task_spawner.clone()),
+            );
             let engine_router = Arc::new(DictationEngineRouter::new(traditional));
             let omni_engine: Arc<dyn DictationEngine> = Arc::new(SharedOmniDictationEngine::new(
                 credentials.clone(),
@@ -450,6 +453,70 @@ impl CoreHost {
             }
         });
 
+        // Forward live streaming ASR (`TranscriptDelta`) and streaming LLM polish (`PolishDelta`)
+        // events from `openless-core` to Swift so both cloud WS ASR and LLM polish stream in real time.
+        {
+            let mut subscription = backend.subscribe();
+            let broker_for_events = Arc::clone(&broker);
+            let sessions_for_events = Arc::clone(&sessions);
+            runtime.spawn(async move {
+                let mut accumulators: HashMap<openless_core::types::SessionId, String> = HashMap::new();
+                loop {
+                    let event = match subscription.recv().await {
+                        Ok(event) => event,
+                        Err(
+                            openless_core::EventRecvError::Lagged(_)
+                            | openless_core::EventRecvError::Empty,
+                        ) => continue,
+                        Err(openless_core::EventRecvError::Closed) => break,
+                    };
+                    match event.kind {
+                        openless_core::BackendEventKind::TranscriptDelta(delta) => {
+                            let Some(session_id) = event.session_id else {
+                                continue;
+                            };
+                            let text = accumulators.entry(session_id).or_default();
+                            let offset = usize::try_from(delta.offset).unwrap_or(0);
+                            let mut next: String = text.chars().take(offset).collect();
+                            next.push_str(&delta.text);
+                            *text = next.clone();
+                            let label = sessions_for_events.client_label(session_id);
+                            if !next.trim().is_empty() {
+                                broker_for_events.emit_event(
+                                    "partialTranscript",
+                                    json!({ "session": label, "text": next }),
+                                );
+                            }
+                            if delta.is_final {
+                                accumulators.remove(&session_id);
+                            }
+                        }
+                        openless_core::BackendEventKind::PolishDelta(delta) => {
+                            let Some(session_id) = event.session_id else {
+                                continue;
+                            };
+                            let text = accumulators.entry(session_id).or_default();
+                            let offset = usize::try_from(delta.offset).unwrap_or(0);
+                            let mut next: String = text.chars().take(offset).collect();
+                            next.push_str(&delta.text);
+                            *text = next.clone();
+                            let label = sessions_for_events.client_label(session_id);
+                            if !next.trim().is_empty() {
+                                broker_for_events.emit_event(
+                                    "partialTranscript",
+                                    json!({ "session": label, "text": next }),
+                                );
+                            }
+                            if delta.is_final {
+                                accumulators.remove(&session_id);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+
         let voice = Arc::new(VoiceController::new(
             Arc::clone(&backend),
             Arc::clone(&credentials),
@@ -515,15 +582,39 @@ impl CoreHost {
             "testChannel" => providers::test_channel(&self.backend, args).await,
             "fetchChannelModels" => providers::fetch_channel_models(&self.backend, args).await,
 
-            // History & Activity
-            "listHistory" => library::list_history(&self.backend, args),
-            "getHistoryDetail" => library::get_history_detail(&self.backend, args),
-            "getHistoryAudioPath" => library::get_history_audio_path(&self.backend, args),
-            "retranscribeHistory" => library::retranscribe_history(&self.backend, args).await,
-            "repolishHistory" => library::repolish_history(&self.backend, args).await,
-            "deleteHistory" => library::delete_history(&self.backend, args),
-            "clearHistory" => library::clear_history(&self.backend),
-            "getActivityStats" => library::get_activity_stats(&self.backend),
+            // History & Activity (ensure any deferred stop_dictation_session_fast commits are visible)
+            "listHistory" => {
+                self.backend.flush_pending_persistence().await;
+                library::list_history(&self.backend, args)
+            }
+            "getHistoryDetail" => {
+                self.backend.flush_pending_persistence().await;
+                library::get_history_detail(&self.backend, args)
+            }
+            "getHistoryAudioPath" => {
+                self.backend.flush_pending_persistence().await;
+                library::get_history_audio_path(&self.backend, args)
+            }
+            "retranscribeHistory" => {
+                self.backend.flush_pending_persistence().await;
+                library::retranscribe_history(&self.backend, args).await
+            }
+            "repolishHistory" => {
+                self.backend.flush_pending_persistence().await;
+                library::repolish_history(&self.backend, args).await
+            }
+            "deleteHistory" => {
+                self.backend.flush_pending_persistence().await;
+                library::delete_history(&self.backend, args)
+            }
+            "clearHistory" => {
+                self.backend.flush_pending_persistence().await;
+                library::clear_history(&self.backend)
+            }
+            "getActivityStats" => {
+                self.backend.flush_pending_persistence().await;
+                library::get_activity_stats(&self.backend)
+            }
 
             // Vocabulary & Corrections
             "listVocabulary" => library::list_vocabulary(&self.backend, args),
@@ -693,7 +784,10 @@ impl CoreHost {
 
     fn shutdown(&self) {
         self.broker.close();
-        let _ = self.runtime.block_on(self.backend.shutdown());
+        let _ = self.runtime.block_on(async {
+            self.backend.flush_pending_persistence().await;
+            self.backend.shutdown().await
+        });
     }
 }
 
@@ -947,33 +1041,11 @@ mod tests {
     }
 
     #[test]
-    fn cold_boot_initializes_sensevoice_and_subsequent_restart_preserves_user_selection() {
+    fn cold_boot_initializes_apple_speech_and_subsequent_restart_preserves_user_selection() {
         let root = temp_dir("provider-persist");
         let storage = Arc::new(MemoryVaultStorage::default());
 
-        // First cold boot: no active ASR -> defaults to ios-sensevoice.
-        {
-            let host = make_test_host(&root, Arc::clone(&storage));
-            let summary = host
-                .runtime
-                .block_on(host.dispatch("getProviderSummary", json!({})))
-                .unwrap();
-            assert_eq!(summary["activeProviderID"], IOS_SENSEVOICE_CHANNEL_ID);
-            assert_eq!(summary["isLocalProvider"], true);
-
-            // Switch to apple-speech.
-            let switched = host
-                .runtime
-                .block_on(host.dispatch(
-                    "setActiveProvider",
-                    json!({ "kind": "asr", "channelId": APPLE_SPEECH_CHANNEL_ID }),
-                ))
-                .unwrap();
-            assert_eq!(switched["activeProviderID"], APPLE_SPEECH_CHANNEL_ID);
-            host.shutdown();
-        }
-
-        // Second boot with persisted data + keychain storage: selection MUST stay apple-speech!
+        // First cold boot: no active ASR -> defaults to apple-speech.
         {
             let host = make_test_host(&root, Arc::clone(&storage));
             let summary = host
@@ -981,6 +1053,28 @@ mod tests {
                 .block_on(host.dispatch("getProviderSummary", json!({})))
                 .unwrap();
             assert_eq!(summary["activeProviderID"], APPLE_SPEECH_CHANNEL_ID);
+            assert_eq!(summary["isLocalProvider"], true);
+
+            // Switch to ios-sensevoice.
+            let switched = host
+                .runtime
+                .block_on(host.dispatch(
+                    "setActiveProvider",
+                    json!({ "kind": "asr", "channelId": IOS_SENSEVOICE_CHANNEL_ID }),
+                ))
+                .unwrap();
+            assert_eq!(switched["activeProviderID"], IOS_SENSEVOICE_CHANNEL_ID);
+            host.shutdown();
+        }
+
+        // Second boot with persisted data + keychain storage: selection MUST stay ios-sensevoice!
+        {
+            let host = make_test_host(&root, Arc::clone(&storage));
+            let summary = host
+                .runtime
+                .block_on(host.dispatch("getProviderSummary", json!({})))
+                .unwrap();
+            assert_eq!(summary["activeProviderID"], IOS_SENSEVOICE_CHANNEL_ID);
 
             // Create and switch to a cloud ASR provider and restart again.
             let upserted = host
@@ -1076,6 +1170,18 @@ mod tests {
                     "activate": true
                 }),
             ))
+            .unwrap();
+        // In Traditional mode with no LLM configured, configuring only an Omni channel
+        // must NOT falsely advertise polish/translate capability until switched to Multimodal.
+        let with_omni_in_traditional = host
+            .runtime
+            .block_on(host.dispatch("getProviderSummary", json!({})))
+            .unwrap();
+        assert_eq!(with_omni_in_traditional["canPolish"], false);
+        assert_eq!(with_omni_in_traditional["canTranslate"], false);
+
+        host.runtime
+            .block_on(host.dispatch("setPipelineMode", json!({ "mode": "multimodal" })))
             .unwrap();
         let with_omni = host
             .runtime
@@ -1865,15 +1971,18 @@ mod tests {
             .expect("llm-main restored");
         assert_eq!(llm.order, 3);
         assert!(llm.active);
-        // iOS local ASR channels remain intact in the restored device profile.
-        assert!(exported
+        // iOS local ASR channels must NEVER be exported to cross-device E2EE cloud sync,
+        // while remaining intact in the restored device's local channel list.
+        assert!(!exported
             .channels
             .iter()
-            .any(|c| c.id == IOS_SENSEVOICE_CHANNEL_ID));
-        assert!(exported
-            .channels
-            .iter()
-            .any(|c| c.id == APPLE_SPEECH_CHANNEL_ID));
+            .any(|c| c.id == IOS_SENSEVOICE_CHANNEL_ID || c.id == APPLE_SPEECH_CHANNEL_ID));
+        let local_asr = dst_host
+            .runtime
+            .block_on(dst_host.credentials.list_channels(ChannelKind::Asr))
+            .unwrap();
+        assert!(local_asr.iter().any(|c| c.id == IOS_SENSEVOICE_CHANNEL_ID));
+        assert!(local_asr.iter().any(|c| c.id == APPLE_SPEECH_CHANNEL_ID));
         let api_key = dst_host
             .runtime
             .block_on(
@@ -2053,6 +2162,748 @@ mod tests {
             .expect("listStylePacks after restart");
         assert!(styles["items"].as_array().is_some_and(|p| p.len() >= 4));
         restarted.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn end_to_end_translation_style_switch_custom_prompt_and_omni_send_exact_http_requests() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        // Spin up a real local HTTP server that captures every JSON request body sent by
+        // `openless-core` to the configured LLM / Omni endpoint and returns OpenAI-compatible
+        // chat completions (both SSE streaming and non-streaming JSON).
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock LLM server");
+        let addr = listener.local_addr().unwrap();
+        let captured_requests: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_clone = Arc::clone(&captured_requests);
+        let server_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_clone = Arc::clone(&server_stop);
+        listener.set_nonblocking(true).unwrap();
+
+        let server_thread = std::thread::spawn(move || {
+            let mut counter = 0usize;
+            while !stop_clone.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        let mut content_length: Option<usize> = None;
+                        let mut header_end: Option<usize> = None;
+                        loop {
+                            match stream.read(&mut tmp) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    buf.extend_from_slice(&tmp[..n]);
+                                    if header_end.is_none() {
+                                        if let Some(pos) =
+                                            buf.windows(4).position(|w| w == b"\r\n\r\n")
+                                        {
+                                            header_end = Some(pos + 4);
+                                            let headers =
+                                                String::from_utf8_lossy(&buf[..pos]).to_lowercase();
+                                            for line in headers.lines() {
+                                                if let Some(rest) = line.strip_prefix("content-length:")
+                                                {
+                                                    content_length = rest.trim().parse().ok();
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if let (Some(h_end), Some(cl)) = (header_end, content_length) {
+                                        if buf.len() >= h_end + cl {
+                                            break;
+                                        }
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        let body_bytes = header_end
+                            .map(|h| &buf[h..])
+                            .unwrap_or(&[]);
+                        let req_json: Value = serde_json::from_slice(body_bytes).unwrap_or(json!({}));
+                        let is_stream = req_json["stream"].as_bool().unwrap_or(false);
+                        let system_text = req_json["messages"]
+                            .as_array()
+                            .and_then(|arr| arr.first())
+                            .and_then(|m| m["content"].as_str())
+                            .unwrap_or("")
+                            .to_owned();
+                        captured_clone.lock().unwrap().push(req_json);
+                        counter += 1;
+
+                        let reply_content = if system_text.contains("[[OPENLESS_TRANSLATION]]") {
+                            if system_text.contains("「English」") {
+                                "[[OPENLESS_POLISHED_SOURCE]]\n今天天气很好，我们去开会吧。\n[[OPENLESS_TRANSLATION]]\nTranslated to English output.".to_owned()
+                            } else if system_text.contains("「简体中文」") {
+                                "[[OPENLESS_POLISHED_SOURCE]]\nThe weather is great today.\n[[OPENLESS_TRANSLATION]]\n已翻译为简体中文。".to_owned()
+                            } else {
+                                "[[OPENLESS_POLISHED_SOURCE]]\nsource\n[[OPENLESS_TRANSLATION]]\nTRANSLATED_OTHER".to_owned()
+                            }
+                        } else if system_text.contains("CUSTOM_PROMPT_ALPHA_999") {
+                            "ALPHA_STYLED_OUTPUT".to_owned()
+                        } else if system_text.contains("CUSTOM_PROMPT_BETA_777") {
+                            "BETA_STYLED_OUTPUT".to_owned()
+                        } else if system_text.contains("English") || system_text.contains("英文翻译") {
+                            "Translated to English output.".to_owned()
+                        } else {
+                            format!("MOCK_REPLY_{counter}")
+                        };
+
+                        if is_stream {
+                            let chunk = json!({
+                                "id": format!("chatcmpl-{counter}"),
+                                "object": "chat.completion.chunk",
+                                "choices": [{
+                                    "index": 0,
+                                    "delta": { "content": reply_content },
+                                    "finish_reason": "stop"
+                                }]
+                            });
+                            let sse = format!(
+                                "data: {}\n\ndata: [DONE]\n\n",
+                                serde_json::to_string(&chunk).unwrap()
+                            );
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                sse.len(),
+                                sse
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        } else {
+                            let payload = serde_json::to_string(&json!({
+                                "id": format!("chatcmpl-{counter}"),
+                                "object": "chat.completion",
+                                "choices": [{
+                                    "index": 0,
+                                    "message": { "role": "assistant", "content": reply_content },
+                                    "finish_reason": "stop"
+                                }]
+                            }))
+                            .unwrap();
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                payload.len(),
+                                payload
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                        let _ = stream.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!("ol-ios-e2e-http-{}", uuid::Uuid::new_v4()));
+        let data_dir = root.join("data");
+        let cache_dir = root.join("cache");
+        let credentials = Arc::new(IosCredentialStore::in_memory().unwrap());
+
+        static LIVE_BROKER: OnceLock<Mutex<Option<Arc<NativeBroker>>>> = OnceLock::new();
+        let slot = LIVE_BROKER.get_or_init(|| Mutex::new(None));
+        *slot.lock().unwrap() = None;
+
+        extern "C" fn auto_reply_event(_ctx: u64, ptr: *const u8, len: usize) {
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+            let Ok(msg) = serde_json::from_slice::<Value>(bytes) else {
+                return;
+            };
+            if msg["kind"] != "event" {
+                return;
+            }
+            let event = msg["event"].as_str().unwrap_or("");
+            let req_id = msg["payload"]["requestId"].as_str().unwrap_or("");
+            if req_id.is_empty() {
+                return;
+            }
+            let broker_opt = LIVE_BROKER.get().and_then(|m| m.lock().unwrap().clone());
+            let Some(broker) = broker_opt else { return };
+            if event == "nativeTranscribeStart" {
+                let reply = serde_json::to_vec(&json!({
+                    "requestId": req_id,
+                    "ok": true,
+                    "value": { "started": true }
+                }))
+                .unwrap();
+                let _ = broker.handle_reply(&reply);
+            } else if event == "nativeTranscribeFinish" {
+                let reply = serde_json::to_vec(&json!({
+                    "requestId": req_id,
+                    "ok": true,
+                    "text": "今天天气很好，我们去开会吧"
+                }))
+                .unwrap();
+                let _ = broker.handle_reply(&reply);
+            }
+        }
+
+        let host = CoreHost::create_with_credentials(
+            InitConfig {
+                data_dir: data_dir.to_string_lossy().into(),
+                cache_dir: cache_dir.to_string_lossy().into(),
+                locale: "zh-CN".into(),
+                app_version: "1.0.0".into(),
+                developer_mode: true,
+                sync_origin: None,
+            },
+            NativeCallbacks {
+                event: Some(auto_reply_event),
+                audio: None,
+                context: 1,
+            },
+            Arc::clone(&credentials),
+        )
+        .expect("CoreHost boot");
+        *slot.lock().unwrap() = Some(Arc::clone(&host.broker));
+
+        // 0. Before configuring LLM, verify Traditional mode reports canPolish=false, canTranslate=false
+        //    EVEN IF an Omni channel is configured (no cross-pipeline false positive).
+        let mock_base = format!("http://{addr}/v1");
+        host.runtime
+            .block_on(host.dispatch(
+                "upsertChannel",
+                json!({
+                    "kind": "omni",
+                    "id": "dashscope-omni",
+                    "providerType": "dashscope-omni",
+                    "name": "Mock Omni",
+                    "activate": true,
+                    "credentials": {
+                        "omni.endpoint": mock_base,
+                        "omni.model": "qwen-omni-mock",
+                        "omni.api_key": "sk-mock-omni"
+                    }
+                }),
+            ))
+            .expect("upsert omni");
+        let providers_before_llm = host
+            .runtime
+            .block_on(host.dispatch("listProviders", json!({})))
+            .expect("listProviders");
+        assert_eq!(providers_before_llm["pipelineMode"], "traditional");
+        assert_eq!(
+            providers_before_llm["canPolish"], false,
+            "Traditional mode must NOT advertise canPolish when only Omni is configured"
+        );
+        assert_eq!(
+            providers_before_llm["canTranslate"], false,
+            "Traditional mode must NOT advertise canTranslate when only Omni is configured"
+        );
+
+        // 1. Configure a real custom OpenAI-compatible LLM pointing to our local mock server.
+        host.runtime
+            .block_on(host.dispatch(
+                "upsertChannel",
+                json!({
+                    "kind": "llm",
+                    "providerType": "custom",
+                    "name": "Mock LLM",
+                    "activate": true,
+                    "credentials": {
+                        "ark.endpoint": mock_base,
+                        "ark.model_id": "mock-llm-1",
+                        "ark.api_key": "sk-mock-llm"
+                    }
+                }),
+            ))
+            .expect("upsert llm");
+
+        let providers_after_llm = host
+            .runtime
+            .block_on(host.dispatch("listProviders", json!({})))
+            .expect("listProviders after llm");
+        assert_eq!(providers_after_llm["canPolish"], true);
+        assert_eq!(providers_after_llm["canTranslate"], true);
+
+        // 2. Verify custom prompt creation, activation, actual HTTP injection, and live prompt update!
+        let saved_alpha = host
+            .runtime
+            .block_on(host.dispatch(
+                "saveStylePack",
+                json!({
+                    "name": "测试自定义风格",
+                    "baseMode": "light",
+                    "prompt": "请严格遵循自定义规则 CUSTOM_PROMPT_ALPHA_999 润色文本。",
+                    "activate": true
+                }),
+            ))
+            .expect("create custom style pack");
+        let custom_id = saved_alpha["stylePack"]["id"]
+            .as_str()
+            .expect("custom id")
+            .to_owned();
+        assert_eq!(saved_alpha["activeStylePackId"], custom_id);
+
+        let staged_pcm = root.join("sample.pcm");
+        std::fs::write(&staged_pcm, vec![0x12u8; 16_000]).unwrap();
+
+        let alpha_outcome = host
+            .runtime
+            .block_on(host.dispatch(
+                "processStagedAudio",
+                json!({
+                    "session": uuid::Uuid::new_v4().to_string(),
+                    "audioPath": staged_pcm.to_string_lossy(),
+                    "mode": "dictation",
+                    "stylePackId": custom_id
+                }),
+            ))
+            .expect("staged dictation with custom prompt ALPHA");
+        assert_eq!(alpha_outcome["finalText"], "ALPHA_STYLED_OUTPUT");
+        {
+            let reqs = captured_requests.lock().unwrap();
+            let last_sys = reqs.last().unwrap()["messages"][0]["content"]
+                .as_str()
+                .unwrap();
+            assert!(
+                last_sys.contains("CUSTOM_PROMPT_ALPHA_999"),
+                "LLM HTTP system prompt must contain CUSTOM_PROMPT_ALPHA_999, got: {last_sys}"
+            );
+        }
+
+        // Update prompt to BETA and update baseMode to formal, confirm StylePackStore::update persists both!
+        let saved_beta = host
+            .runtime
+            .block_on(host.dispatch(
+                "saveStylePack",
+                json!({
+                    "id": custom_id,
+                    "name": "测试自定义风格",
+                    "baseMode": "formal",
+                    "enabled": true,
+                    "prompt": "请严格遵循更新后的规则 CUSTOM_PROMPT_BETA_777 润色文本。"
+                }),
+            ))
+            .expect("update custom style pack");
+        assert_eq!(saved_beta["stylePack"]["baseMode"], "formal");
+
+        let beta_outcome = host
+            .runtime
+            .block_on(host.dispatch(
+                "processStagedAudio",
+                json!({
+                    "session": uuid::Uuid::new_v4().to_string(),
+                    "audioPath": staged_pcm.to_string_lossy(),
+                    "mode": "dictation",
+                    "stylePackId": custom_id
+                }),
+            ))
+            .expect("staged dictation with custom prompt BETA");
+        assert_eq!(beta_outcome["finalText"], "BETA_STYLED_OUTPUT");
+        {
+            let reqs = captured_requests.lock().unwrap();
+            let last_sys = reqs.last().unwrap()["messages"][0]["content"]
+                .as_str()
+                .unwrap();
+            assert!(
+                last_sys.contains("CUSTOM_PROMPT_BETA_777")
+                    && !last_sys.contains("CUSTOM_PROMPT_ALPHA_999"),
+                "Updated prompt must replace old prompt in real HTTP request, got: {last_sys}"
+            );
+        }
+
+        // 3. Verify Translation to English AND Translation to 简体中文 (even when default working_languages = ["简体中文"])!
+        let en_outcome = host
+            .runtime
+            .block_on(host.dispatch(
+                "processStagedAudio",
+                json!({
+                    "session": uuid::Uuid::new_v4().to_string(),
+                    "audioPath": staged_pcm.to_string_lossy(),
+                    "mode": "translation",
+                    "targetLanguage": "English"
+                }),
+            ))
+            .expect("staged translation to English");
+        assert_eq!(en_outcome["finalText"], "Translated to English output.");
+        {
+            let reqs = captured_requests.lock().unwrap();
+            let last_sys = reqs.last().unwrap()["messages"][0]["content"]
+                .as_str()
+                .unwrap();
+            assert!(
+                last_sys.contains("English"),
+                "Translation HTTP request must include target language English, got: {last_sys}"
+            );
+        }
+
+        let zh_outcome = host
+            .runtime
+            .block_on(host.dispatch(
+                "processStagedAudio",
+                json!({
+                    "session": uuid::Uuid::new_v4().to_string(),
+                    "audioPath": staged_pcm.to_string_lossy(),
+                    "mode": "translation",
+                    "targetLanguage": "简体中文"
+                }),
+            ))
+            .expect("staged translation to Simplified Chinese");
+        assert_eq!(zh_outcome["finalText"], "已翻译为简体中文。");
+
+        // 4. Verify Multimodal / Omni `polishText` translation actually compiles translation prompt!
+        host.runtime
+            .block_on(host.dispatch("setPipelineMode", json!({ "mode": "multimodal" })))
+            .expect("switch to multimodal");
+        let omni_tr = host
+            .runtime
+            .block_on(host.dispatch(
+                "polishText",
+                json!({
+                    "text": "你好世界",
+                    "mode": "translation",
+                    "targetLanguage": "English",
+                    "recordHistory": false
+                }),
+            ))
+            .expect("omni polishText translation");
+        assert_eq!(omni_tr["finalText"], "Translated to English output.");
+        {
+            let reqs = captured_requests.lock().unwrap();
+            let last_sys = reqs.last().unwrap()["messages"][0]["content"]
+                .as_str()
+                .unwrap();
+            assert!(
+                last_sys.contains("English"),
+                "Omni polishText translation MUST compile translation target English into system prompt, got: {last_sys}"
+            );
+        }
+
+        // 5. Verify iOS-local ASR engines are NEVER exported to E2EE cloud sync credentials!
+        let exported = credentials.export_sync_credentials_inner();
+        assert!(
+            !exported.channels.iter().any(|c| {
+                c.id == IOS_SENSEVOICE_CHANNEL_ID
+                    || c.id == crate::credentials::APPLE_SPEECH_CHANNEL_ID
+            }),
+            "iOS-local ASR channels must never be exported to cross-device E2EE sync"
+        );
+
+        // 6. Verify listTranslationTargets returns full canonical catalog!
+        let targets = host
+            .runtime
+            .block_on(host.dispatch("listTranslationTargets", json!({})))
+            .expect("listTranslationTargets");
+        assert!(
+            targets["catalog"].as_array().is_some_and(|c| c.len() >= 20),
+            "listTranslationTargets must expose canonical catalog from language-catalog.json"
+        );
+
+        *slot.lock().unwrap() = None;
+        server_stop.store(true, Ordering::Release);
+        let _ = server_thread.join();
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_ios_voice_pipeline_latency() {
+        use std::io::Write;
+        use std::sync::atomic::AtomicBool;
+        use std::time::Instant;
+
+        let root = std::env::temp_dir().join(format!("ol-ios-bench-{}", uuid::Uuid::new_v4()));
+        let data_dir = root.join("data");
+        let cache_dir = root.join("cache");
+        let recordings_dir = data_dir.join("recordings");
+        std::fs::create_dir_all(&recordings_dir).unwrap();
+        // Seed 50 historical WAV files to simulate real user device state
+        let dummy_wav = openless_core::audio::encode_dictation_wav(&vec![0u8; 3200]).unwrap();
+        for _ in 0..50 {
+            let p = recordings_dir.join(format!("{}.wav", uuid::Uuid::new_v4()));
+            std::fs::write(p, &dummy_wav).unwrap();
+        }
+
+        let credentials = Arc::new(IosCredentialStore::in_memory().unwrap());
+
+        static BENCH_BROKER: OnceLock<Mutex<Option<Arc<NativeBroker>>>> = OnceLock::new();
+        static TRANSCRIBE_START_DELAY_MS: AtomicU64 = AtomicU64::new(0);
+        static OBSERVED_SESSION_MATCH: AtomicBool = AtomicBool::new(false);
+        static EXPECTED_CLIENT_SESSION: OnceLock<Mutex<String>> = OnceLock::new();
+
+        let slot = BENCH_BROKER.get_or_init(|| Mutex::new(None));
+        *slot.lock().unwrap() = None;
+
+        extern "C" fn bench_event(_ctx: u64, ptr: *const u8, len: usize) {
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+            let Ok(msg) = serde_json::from_slice::<Value>(bytes) else {
+                return;
+            };
+            if msg["kind"] != "event" {
+                return;
+            }
+            let event = msg["event"].as_str().unwrap_or("");
+            let req_id = msg["payload"]["requestId"].as_str().unwrap_or("").to_owned();
+            if req_id.is_empty() {
+                return;
+            }
+            let broker_opt = BENCH_BROKER.get().and_then(|m| m.lock().unwrap().clone());
+            let Some(broker) = broker_opt else { return };
+            match event {
+                "nativeCaptureStart" | "nativeCaptureStop" => {
+                    let reply = serde_json::to_vec(&json!({
+                        "requestId": req_id,
+                        "ok": true,
+                        "value": {}
+                    }))
+                    .unwrap();
+                    broker.handle_reply(&reply);
+                }
+                "nativeTranscribeStart" => {
+                    if let Some(sess) = msg["payload"]["session"].as_str() {
+                        if let Some(expected) = EXPECTED_CLIENT_SESSION.get() {
+                            if expected.lock().unwrap().as_str() == sess {
+                                OBSERVED_SESSION_MATCH.store(true, Ordering::Release);
+                            }
+                        }
+                    }
+                    let delay = TRANSCRIBE_START_DELAY_MS.load(Ordering::Acquire);
+                    if delay > 0 {
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(delay));
+                            let reply = serde_json::to_vec(&json!({
+                                "requestId": req_id,
+                                "ok": true,
+                                "value": {}
+                            }))
+                            .unwrap();
+                            broker.handle_reply(&reply);
+                        });
+                    } else {
+                        let reply = serde_json::to_vec(&json!({
+                            "requestId": req_id,
+                            "ok": true,
+                            "value": {}
+                        }))
+                        .unwrap();
+                        broker.handle_reply(&reply);
+                    }
+                }
+                "nativeTranscribeFinish" => {
+                    let reply = serde_json::to_vec(&json!({
+                        "requestId": req_id,
+                        "ok": true,
+                        "value": { "text": "今天天气很好，测试语音性能基准。" }
+                    }))
+                    .unwrap();
+                    broker.handle_reply(&reply);
+                }
+                _ => {}
+            }
+        }
+
+        let host = CoreHost::create_with_credentials(
+            InitConfig {
+                data_dir: data_dir.to_string_lossy().into_owned(),
+                cache_dir: cache_dir.to_string_lossy().into_owned(),
+                locale: "zh-Hans".into(),
+                app_version: "1.0.0".into(),
+                developer_mode: true,
+                sync_origin: None,
+            },
+            NativeCallbacks {
+                event: Some(bench_event),
+                audio: None,
+                context: 1,
+            },
+            credentials,
+        )
+        .expect("create bench host");
+        *slot.lock().unwrap() = Some(Arc::clone(&host.broker));
+
+        // Seed 150 history entries + 100 vocabulary entries
+        for i in 0..100 {
+            let _ = host.runtime.block_on(host.dispatch(
+                "addVocabulary",
+                json!({ "phrase": format!("词条测试Term{i}") }),
+            ));
+        }
+        let now_rfc3339 = chrono::Utc::now().to_rfc3339();
+        for i in 0..150 {
+            let entry = openless_core::types::DictationSession {
+                id: uuid::Uuid::new_v4().to_string(),
+                created_at: now_rfc3339.clone(),
+                source: openless_core::types::HistorySource::Voice,
+                raw_transcript: format!("历史记录原文第 {i} 条用于模拟真实用户数据库"),
+                asr_transcript: None,
+                final_text: format!("历史记录润色第 {i} 条用于模拟真实用户数据库"),
+                mode: openless_core::types::PolishMode::Raw,
+                style_pack_id: Some("builtin.raw".into()),
+                translation_active: false,
+                polish_source: None,
+                app_bundle_id: None,
+                app_name: None,
+                insert_status: openless_core::types::HistoryInsertStatus::Inserted,
+                error_code: None,
+                duration_ms: Some(2500),
+                dictionary_entry_count: None,
+                has_audio_recording: Some(false),
+                asr_provider: Some("ios-sensevoice".into()),
+                asr_model: None,
+                llm_provider: None,
+                llm_model: None,
+                pipeline_mode: Some("traditional".into()),
+                asr_ms: Some(25),
+                polish_ms: None,
+                references: Vec::new(),
+            };
+            let _ = host.backend.append_history(entry, 30, Some(200));
+        }
+
+        // Enable RNNoise DSP matching iOS default
+        let _ = host.runtime.block_on(host.dispatch(
+            "updatePreferences",
+            json!({
+                "audioEnhancementEnabled": true,
+                "audioDsp": {
+                    "aecMode": "off",
+                    "noiseReduction": "rnnoise",
+                    "noiseStrength": 92,
+                    "gainDb": 0,
+                    "agcEnabled": true,
+                    "agcTarget": 62,
+                    "agcAttack": 40,
+                    "agcDecay": 55,
+                    "vadEnabled": false,
+                    "vadThresholdDb": -50,
+                    "dereverbLevel": 22,
+                    "equalizerEnabled": true,
+                    "equalizerPreampDb": 0,
+                    "equalizerBandsDb": [-6, -3, 0, 1, 2, 3, 2, 1, 0, -2]
+                }
+            }),
+        ));
+
+        // 3 seconds of 16kHz Int16 mono PCM in 10ms chunks (300 chunks x 320 bytes)
+        let chunk_10ms: Vec<u8> = (0..160)
+            .flat_map(|i| (((i as f32 * 0.1).sin() * 8000.0) as i16).to_le_bytes())
+            .collect();
+
+        // Warm 1 iteration
+        let warm_id = uuid::Uuid::new_v4().to_string();
+        host.runtime
+            .block_on(host.dispatch("startDictation", json!({ "session": warm_id, "stylePackId": "builtin.raw" })))
+            .unwrap();
+        for _ in 0..25 {
+            host.voice.feed_pcm(&warm_id, &chunk_10ms).unwrap();
+        }
+        host.runtime
+            .block_on(host.dispatch("finishDictation", json!({ "session": warm_id })))
+            .unwrap();
+
+        // Measure 5 iterations with 150ms simulated ASR startup (e.g. SpeechAnalyzer / Cloud WS)
+        TRANSCRIBE_START_DELAY_MS.store(150, Ordering::Release);
+        let mut start_ms = Vec::new();
+        let mut feed_rnnoise_ms = Vec::new();
+        let mut finish_ms = Vec::new();
+
+        for _ in 0..5 {
+            let sid = uuid::Uuid::new_v4().to_string();
+            *EXPECTED_CLIENT_SESSION
+                .get_or_init(|| Mutex::new(String::new()))
+                .lock()
+                .unwrap() = sid.clone();
+            OBSERVED_SESSION_MATCH.store(false, Ordering::Release);
+
+            let t0 = Instant::now();
+            host.runtime
+                .block_on(host.dispatch("startDictation", json!({ "session": sid, "stylePackId": "builtin.raw" })))
+                .unwrap();
+            start_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+
+            let t1 = Instant::now();
+            for _ in 0..300 {
+                host.voice.feed_pcm(&sid, &chunk_10ms).unwrap();
+            }
+            feed_rnnoise_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
+
+            let t2 = Instant::now();
+            host.runtime
+                .block_on(host.dispatch("finishDictation", json!({ "session": sid })))
+                .unwrap();
+            finish_ms.push(t2.elapsed().as_secs_f64() * 1000.0);
+        }
+
+        // Also measure steady-state start/feed/finish when ASR startup already completed during speech
+        let _ = host.runtime.block_on(host.dispatch(
+            "updatePreferences",
+            json!({ "audioEnhancementEnabled": false }),
+        ));
+        TRANSCRIBE_START_DELAY_MS.store(0, Ordering::Release);
+        let mut start_no_delay_ms = Vec::new();
+        let mut feed_raw_ms = Vec::new();
+        let mut finish_steady_ms = Vec::new();
+        for _ in 0..5 {
+            let sid = uuid::Uuid::new_v4().to_string();
+            let t0 = Instant::now();
+            host.runtime
+                .block_on(host.dispatch("startDictation", json!({ "session": sid, "stylePackId": "builtin.raw" })))
+                .unwrap();
+            start_no_delay_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+
+            let t1 = Instant::now();
+            for _ in 0..300 {
+                host.voice.feed_pcm(&sid, &chunk_10ms).unwrap();
+            }
+            feed_raw_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
+
+            let t2 = Instant::now();
+            host.runtime
+                .block_on(host.dispatch("finishDictation", json!({ "session": sid })))
+                .unwrap();
+            finish_steady_ms.push(t2.elapsed().as_secs_f64() * 1000.0);
+        }
+
+        // Measure staged audio (3s PCM file)
+        let staged_path = root.join("bench_3s.pcm");
+        {
+            let mut f = std::fs::File::create(&staged_path).unwrap();
+            for _ in 0..300 {
+                f.write_all(&chunk_10ms).unwrap();
+            }
+        }
+        let mut staged_ms = Vec::new();
+        for _ in 0..5 {
+            let sid = uuid::Uuid::new_v4().to_string();
+            let t0 = Instant::now();
+            host.runtime
+                .block_on(host.dispatch(
+                    "processStagedAudio",
+                    json!({
+                        "session": sid,
+                        "audioPath": staged_path.to_string_lossy(),
+                        "mode": "dictation",
+                        "stylePackId": "builtin.raw"
+                    }),
+                ))
+                .unwrap();
+            staged_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+
+        fn median(v: &mut [f64]) -> f64 {
+            v.sort_by(|a, b| a.total_cmp(b));
+            v[v.len() / 2]
+        }
+
+        println!("\n=== RUST COREHOST PIPELINE BENCHMARK ===");
+        println!("nativeTranscribeStart session matched client UUID: {}", OBSERVED_SESSION_MATCH.load(Ordering::Acquire));
+        println!("startDictation (150ms ASR init)  median = {:7.2} ms", median(&mut start_ms));
+        println!("startDictation (0ms ASR init)    median = {:7.2} ms", median(&mut start_no_delay_ms));
+        println!("feed_pcm 3s (300x10ms, RNNoise)  median = {:7.2} ms", median(&mut feed_rnnoise_ms));
+        println!("feed_pcm 3s (300x10ms, no DSP)   median = {:7.2} ms", median(&mut feed_raw_ms));
+        println!("finishDictation (raw, 150 hist)  median = {:7.2} ms (with overlap wait: {:7.2} ms)", median(&mut finish_steady_ms), median(&mut finish_ms));
+        println!("processStagedAudio 3s (no DSP)   median = {:7.2} ms", median(&mut staged_ms));
+
+        *slot.lock().unwrap() = None;
+        host.shutdown();
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -5,12 +5,10 @@ import UIKit
 @main
 struct OpenLessApp: App {
   @StateObject private var controller = AppController.shared
-  @StateObject private var dialogAPI = DialogAPI.shared
+  private let dialogAPI = DialogAPI.shared
   @Environment(\.scenePhase) private var scenePhase
 
   init() {
-    UIScrollView.appearance().showsVerticalScrollIndicator = false
-    UIScrollView.appearance().showsHorizontalScrollIndicator = false
     UIWindow.appearance().backgroundColor = UIColor(named: "LaunchBackground") ?? .systemBackground
   }
 
@@ -24,18 +22,7 @@ struct OpenLessApp: App {
             .id(controller.runtimeID)
         }
         .overlay {
-          if controller.restarting {
-            HStack(spacing: 10) {
-              ProgressView()
-                .controlSize(.small)
-              Text("正在重载应用…")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(AppDesign.ink)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
-            .liquidGlass(in: RoundedRectangle(cornerRadius: AppDesign.Radius.panel, style: .continuous), interactive: false)
-          }
+          DelayedRestartOverlay(restarting: controller.restarting)
         }
         .modifier(InterfacePreferenceModifier(preferences: controller.interfacePreferences))
         .onChange(of: scenePhase) { phase in
@@ -61,6 +48,38 @@ private struct PiPInlineSourceHost: View {
         .frame(width: 300, height: 1)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+  }
+}
+
+private struct DelayedRestartOverlay: View {
+  let restarting: Bool
+  @StateObject private var gate = DelayedLoadingController()
+
+  var body: some View {
+    Group {
+      if gate.isVisible {
+        HStack(spacing: 10) {
+          CompactRingSpinner(color: AppDesign.accent, size: 15)
+          Text("正在重载应用…")
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(AppDesign.ink)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .liquidGlass(
+          in: RoundedRectangle(cornerRadius: AppDesign.Radius.panel, style: .continuous),
+          interactive: false
+        )
+        .transition(.opacity)
+      }
+    }
+    .onAppear { gate.update(active: restarting) }
+    .onChange(of: restarting) { active in
+      gate.update(active: active)
+      if !active {
+        VoiceOverAnnouncer.announce("应用重载完成")
+      }
     }
   }
 }

@@ -211,18 +211,73 @@ nonisolated enum AppDesign {
   }
 
   enum Motion {
-    static let spring = Animation.spring(response: 0.36, dampingFraction: 0.82)
-    static let quickSpring = Animation.spring(response: 0.28, dampingFraction: 0.86)
-    static let menuOpen = Animation.spring(response: 0.38, dampingFraction: 0.78)
-    static let menuClose = Animation.spring(response: 0.27, dampingFraction: 0.90)
-    static let fabMetaballOpen = Animation.spring(response: 0.44, dampingFraction: 0.78)
-    static let fabMetaballClose = Animation.easeInOut(duration: 0.26)
-    static let fabGlyphRotate = Animation.spring(response: 0.34, dampingFraction: 0.72)
-    static let peelDuration: TimeInterval = 0.36
-    static let gentle = Animation.easeOut(duration: 0.22)
+    // Core measured curves (fast-in, slow-out; zero overshoot where layout or large chrome moves)
+    static let easeOutDefault = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.24)
+    static let exitEaseIn = Animation.timingCurve(0.4, 0.0, 1.0, 1.0, duration: 0.15)
+    static let exitQuick = Animation.timingCurve(0.4, 0.0, 1.0, 1.0, duration: 0.14)
+
+    // Preset 2a/2b: Triggered menus & popovers (~6.6% overshoot on open, 170ms opacity, no-bounce exit)
+    static let menuOpen = Animation.timingCurve(0.2, 1.45, 0.35, 1.0, duration: 0.36)
+    static let menuOpacity = Animation.easeOut(duration: 0.17)
+    static let menuClose = Animation.timingCurve(0.4, 0.0, 1.0, 1.0, duration: 0.15)
+
+    // Preset 2c: Centered panel (damping ~0.68, ~180ms, ~5% overshoot, 80ms opacity)
+    static let panelOpen = Animation.spring(response: 0.24, dampingFraction: 0.68)
+    static let panelOpacity = Animation.easeOut(duration: 0.08)
+
+    // Preset 2d: Click/long-press preview (stiffness 600, damping 26 -> ~3% overshoot; buttons 640/38)
+    static let previewOpen = Animation.interpolatingSpring(mass: 1.0, stiffness: 600, damping: 26)
+    static let previewOpacity = Animation.easeOut(duration: 0.11)
+    static let previewButtons = Animation.interpolatingSpring(mass: 1.0, stiffness: 640, damping: 38)
+
+    // Principle 1d: Background recession behind dialogs/previews (scale 0.95 + blur 4pt, zero bounce)
+    static let backgroundRecess = Animation.timingCurve(0.2, 0.9, 0.1, 1.0, duration: 0.36)
+
+    // Preset 2e: Floating toolbars & expanding search (no overshoot)
+    static let toolbarSurface = Animation.easeOut(duration: 0.16)
+    static let toolbarWiden = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.24)
+    static let toolbarContent = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.26)
+    static let toolbarButtons = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.28)
+
+    // Preset 2g: Accordions & expanding sections
+    static let accordionOpen = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.28)
+    static let accordionClose = Animation.timingCurve(0.4, 0.0, 1.0, 1.0, duration: 0.20)
+
+    // Preset 2h: List & card stagger
+    static let listItemEnter = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.24)
+    static let listStaggerStep: Double = 0.03
+    static let listMaxStaggeredItems: Int = 8
+
+    // Preset 2i: Toasts & banners (stiffness 600, damping 30)
+    static let toastSpring = Animation.interpolatingSpring(mass: 1.0, stiffness: 600, damping: 30)
+    static let toastOpacity = Animation.easeOut(duration: 0.11)
+
+    // Preset 2j: Tab panels, sheets & width easing
+    static let tabIn = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.24)
+    static let tabInOpacity = Animation.easeOut(duration: 0.16)
+    static let tabOut = Animation.timingCurve(0.4, 0.0, 1.0, 1.0, duration: 0.12)
+    static let sheetOpen = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.24)
+    static let widthEase = Animation.easeOut(duration: 0.24)
+
+    // Legacy aliases preserved for existing call sites
+    static let spring = Animation.spring(response: 0.34, dampingFraction: 0.84)
+    static let quickSpring = Animation.spring(response: 0.26, dampingFraction: 0.88)
+    static let fabMetaballOpen = Animation.timingCurve(0.2, 1.45, 0.35, 1.0, duration: 0.36)
+    static let fabMetaballClose = Animation.timingCurve(0.4, 0.0, 1.0, 1.0, duration: 0.16)
+    static let fabGlyphRotate = Animation.spring(response: 0.30, dampingFraction: 0.76)
+    static let peelDuration: TimeInterval = 0.18
+    static let gentle = Animation.easeOut(duration: 0.20)
+
+    // Loading thresholds (Rule 2: 300ms delay, 500ms min hold)
+    static let loadingDelayMs: UInt64 = 300
+    static let loadingMinVisibleMs: UInt64 = 500
 
     static func resolve(_ animation: Animation, reduceMotion: Bool) -> Animation {
-      reduceMotion ? .easeOut(duration: 0.14) : animation
+      reduceMotion ? .easeOut(duration: 0.12) : animation
+    }
+
+    static func resolveExit(reduceMotion: Bool) -> Animation {
+      reduceMotion ? .easeOut(duration: 0.10) : exitEaseIn
     }
   }
 }
@@ -232,14 +287,15 @@ nonisolated enum AppDesign {
 /// L1 root canvas covering the full viewport and safe areas (`54pt` top / `34pt` bottom).
 /// Light mode renders `#ECEEF2` with subtle sky-blue atmosphere; Dark mode renders pure flat `#000000` (zero glow, zero 3D shadow).
 struct PersistentAppBackground: View {
+  var atmospheric: Bool = true
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.appAccentColor) private var appAccentColor
 
   var body: some View {
     let accent = AppDesign.accentColor(for: appAccentColor)
-    ZStack {
+    ZStack(alignment: .top) {
       AppDesign.canvas
-      if colorScheme == .light {
+      if atmospheric && colorScheme == .light {
         RadialGradient(
           colors: [
             accent.opacity(0.085),
@@ -248,8 +304,9 @@ struct PersistentAppBackground: View {
           ],
           center: UnitPoint(x: 0.5, y: 0.0),
           startRadius: 20,
-          endRadius: 420
+          endRadius: 360
         )
+        .frame(height: 360)
       }
     }
     .ignoresSafeArea(.all)
@@ -258,10 +315,11 @@ struct PersistentAppBackground: View {
 
 /// Ensures every pushed secondary page owns an opaque L1-matched background surface so
 /// pushing never shows a black screen and interactive swipe-back never flickers or jumps brightness.
+/// Uses flat `AppDesign.canvas` without stacking duplicate full-screen gradients during transitions.
 struct OpaqueRouteSurfaceModifier: ViewModifier {
   func body(content: Content) -> some View {
     ZStack {
-      PersistentAppBackground()
+      PersistentAppBackground(atmospheric: false)
       content
         .scrollContentBackground(.hidden)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -451,7 +509,6 @@ enum AppHaptics {
 
   static func selection() {
     selectionGenerator.selectionChanged()
-    selectionGenerator.prepare()
   }
 
   static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
@@ -465,12 +522,37 @@ enum AppHaptics {
     @unknown default: gen = lightImpact
     }
     gen.impactOccurred()
-    gen.prepare()
   }
 
   static func notify(_ type: UINotificationFeedbackGenerator.FeedbackType) {
     notificationGenerator.notificationOccurred(type)
-    notificationGenerator.prepare()
+  }
+}
+
+/// Apple Settings-grade tactile row press highlight (instant press-down, crisp release fade).
+struct FlatRowButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .background(
+        Color.primary.opacity(configuration.isPressed ? 0.065 : 0)
+          .animation(.easeOut(duration: configuration.isPressed ? 0.04 : 0.18), value: configuration.isPressed)
+      )
+  }
+}
+
+/// Tactile press-down feedback for L3 RigidCardContainers (subtle native scale + highlight).
+struct RigidCardPressButtonStyle: ButtonStyle {
+  var pressedScale: CGFloat = 0.985
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .scaleEffect(configuration.isPressed && !reduceMotion ? pressedScale : 1.0)
+      .opacity(configuration.isPressed ? 0.94 : 1.0)
+      .animation(
+        AppDesign.Motion.resolve(.spring(response: 0.22, dampingFraction: 0.82), reduceMotion: reduceMotion),
+        value: configuration.isPressed
+      )
   }
 }
 

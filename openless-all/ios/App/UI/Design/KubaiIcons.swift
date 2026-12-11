@@ -1510,19 +1510,24 @@ struct KubaiLineIcon: View {
 
   var body: some View {
     let durationMs = totalDurationMs
-    TimelineView(.animation(paused: animStart == nil)) { timeline in
-      let elapsedMs: Double? = {
-        guard !reduceMotion, let start = animStart else { return nil }
-        let ms = max(0.0, timeline.date.timeIntervalSince(start) * 1000.0)
-        return ms < durationMs ? ms : nil
-      }()
-      let poses = elapsedMs.map { KubaiLineAnimationEngine.poses(for: name, at: $0) } ?? [:]
-      let allPose = poses["all"] ?? .identity
-      let scaledStroke = strokeWidth * (size / 24.0)
+    let scaledStroke = strokeWidth * (size / 24.0)
 
-      iconLayersView(poses: poses, isAnimating: elapsedMs != nil, scaledStroke: scaledStroke)
-        .frame(width: size, height: size)
-        .modifier(KubaiPoseModifier(pose: allPose, viewBoxSize: 24.0, renderSize: size))
+    Group {
+      if let start = animStart, !reduceMotion {
+        TimelineView(.animation) { timeline in
+          let ms = max(0.0, timeline.date.timeIntervalSince(start) * 1000.0)
+          let elapsedMs: Double? = ms < durationMs ? ms : nil
+          let poses = elapsedMs.map { KubaiLineAnimationEngine.poses(for: name, at: $0) } ?? [:]
+          let allPose = poses["all"] ?? .identity
+
+          iconLayersView(poses: poses, isAnimating: elapsedMs != nil, scaledStroke: scaledStroke)
+            .frame(width: size, height: size)
+            .modifier(KubaiPoseModifier(pose: allPose, viewBoxSize: 24.0, renderSize: size))
+        }
+      } else {
+        iconLayersView(poses: [:], isAnimating: false, scaledStroke: scaledStroke)
+          .frame(width: size, height: size)
+      }
     }
     .onAppear {
       if !reduceMotion && (name == .checkCircle || name == .check) {
@@ -2209,23 +2214,23 @@ struct KubaiDuotoneIcon: View {
     let scale = iconSize / 16.0
     let durationMs = totalDurationMs
 
-    TimelineView(.animation(paused: animStart == nil)) { timeline in
-      let elapsedMs: Double? = {
-        guard !reduceMotion, let start = animStart else { return nil }
-        let ms = max(0.0, timeline.date.timeIntervalSince(start) * 1000.0)
-        return ms < durationMs ? ms : nil
-      }()
-      let poses = elapsedMs.map { KubaiDuotoneAnimationEngine.poses(for: name, at: $0) } ?? [:]
-      let allPose = poses["all"] ?? .identity
+    Group {
+      if let start = animStart, !reduceMotion {
+        TimelineView(.animation) { timeline in
+          let ms = max(0.0, timeline.date.timeIntervalSince(start) * 1000.0)
+          let elapsedMs: Double? = ms < durationMs ? ms : nil
+          let poses = elapsedMs.map { KubaiDuotoneAnimationEngine.poses(for: name, at: $0) } ?? [:]
+          let allPose = poses["all"] ?? .identity
 
-      duotoneLayersView(poses: poses, isAnimating: elapsedMs != nil, iconSize: iconSize, scale: scale)
-        .frame(width: iconSize, height: iconSize)
-        .modifier(KubaiPoseModifier(pose: allPose, viewBoxSize: 16.0, renderSize: iconSize))
-        .frame(width: size, height: size)
-    }
-    .onAppear {
-      if !reduceMotion {
-        triggerAnimation()
+          duotoneLayersView(poses: poses, isAnimating: elapsedMs != nil, iconSize: iconSize, scale: scale)
+            .frame(width: iconSize, height: iconSize)
+            .modifier(KubaiPoseModifier(pose: allPose, viewBoxSize: 16.0, renderSize: iconSize))
+            .frame(width: size, height: size)
+        }
+      } else {
+        duotoneLayersView(poses: [:], isAnimating: false, iconSize: iconSize, scale: scale)
+          .frame(width: iconSize, height: iconSize)
+          .frame(width: size, height: size)
       }
     }
     .onChange(of: name) { _ in

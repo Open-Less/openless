@@ -52,7 +52,8 @@ private nonisolated final class LiveSenseVoiceStream: @unchecked Sendable {
     if !cancelled {
       pendingBatch.append(pcm)
       totalFedBytes += UInt64(pcm.count)
-      if pendingBatch.count >= 16_000 {
+      // Flush every ~250ms (8,000 B) so trailing-silence ANE speculative pre-decode fires immediately!
+      if pendingBatch.count >= 8_000 {
         flushData = pendingBatch
         pendingBatch = Data()
         didStartChunked = true
@@ -124,14 +125,16 @@ final class NativeSpeechService {
 
   private let apple = AppleSpeechService()
   private let senseVoice: SenseVoiceRuntime
+  private let modelManager: SenseVoiceModelManager?
   private nonisolated let pcmBuffer = NativePCMBuffer()
   private nonisolated let liveStreamLock = NSLock()
   private nonisolated(unsafe) var liveSenseVoiceStream: LiveSenseVoiceStream?
   private var activeSession: ActiveSession?
+  var chineseScriptPreference: ChineseScriptPreference = .simplified
 
   init(
-    bundleCoreMLDirectory: URL? = Bundle.main.resourceURL?.appendingPathComponent("SenseVoiceCoreML", isDirectory: true),
-    bundleModelDirectory: URL? = Bundle.main.resourceURL?.appendingPathComponent("SenseVoice", isDirectory: true),
+    bundleCoreMLDirectory: URL? = nil,
+    bundleModelDirectory: URL? = nil,
     downloadedModelDirectory: URL? = NativeSpeechService.defaultDownloadedModelDirectory()
   ) {
     self.senseVoice = SenseVoiceRuntime(
@@ -139,12 +142,57 @@ final class NativeSpeechService {
       bundleModelDirectory: bundleModelDirectory,
       downloadedModelDirectory: downloadedModelDirectory
     )
+    if let downloadedModelDirectory {
+      self.modelManager = SenseVoiceModelManager(installDirectory: downloadedModelDirectory)
+    } else {
+      self.modelManager = nil
+    }
   }
 
-  func prewarmSenseVoiceInBackground() {
-    Task { [senseVoice] in
-      await senseVoice.prewarmInBackground()
+  /// Lazily pre-warms SenseVoice ONLY when explicitly called for a user who both downloaded
+  /// and activated the standalone SenseVoice model. Never called on default Apple Speech startups.
+  func prewarmSenseVoiceIfInstalled() async {
+    guard await senseVoice.isModelAvailable else { return }
+    await senseVoice.prewarmInBackground()
+  }
+
+  func senseVoiceInstallStatus() async -> SenseVoiceModelInstallStatus {
+    let expected = SenseVoiceModelFormat.preferredForCurrentDevice.totalExpectedBytes
+    if let modelManager {
+      if await modelManager.isDownloading {
+        return .downloading(bytesDownloaded: 0, totalBytes: expected)
+      }
+      if await modelManager.isInstalled {
+        let bytes = await modelManager.installedSizeBytes()
+        return .installed(sizeBytes: bytes > 0 ? bytes : expected)
+      }
     }
+    if await senseVoice.isModelAvailable {
+      return .installed(sizeBytes: expected)
+    }
+    return .notInstalled(expectedBytes: expected)
+  }
+
+  func downloadSenseVoiceModel(
+    onProgress: @escaping @MainActor @Sendable (Int64, Int64) -> Void
+  ) async throws {
+    guard let modelManager else {
+      throw SenseVoiceModelDownloadError.storageUnavailable
+    }
+    try await modelManager.downloadModel { progress in
+      Task { @MainActor in
+        onProgress(progress.bytesDownloaded, progress.totalBytes)
+      }
+    }
+  }
+
+  func cancelSenseVoiceDownload() async {
+    await modelManager?.cancelDownload()
+  }
+
+  func deleteSenseVoiceModel() async throws {
+    await senseVoice.releaseNow()
+    try await modelManager?.deleteModel()
   }
 
   static func defaultDownloadedModelDirectory() -> URL? {
@@ -162,13 +210,19 @@ final class NativeSpeechService {
   ) async -> SpeechEngineAvailability {
     switch engine {
     case .senseVoice:
+      if let modelManager, await modelManager.isDownloading {
+        return .downloading
+      }
       return await senseVoice.isModelAvailable ? .ready : .modelMissing
     case .appleSpeechAnalyzer:
       let auth = AppleSpeechService.authorizationStatus()
       if auth == .denied || auth == .restricted {
         return .needsPermission
       }
-      let status = await AppleSpeechService.assetStatus(localeIdentifier: locale)
+      let status = await AppleSpeechService.assetStatus(
+        localeIdentifier: locale,
+        scriptPreference: chineseScriptPreference
+      )
       switch status {
       case .installed:
         return auth == .authorized ? .ready : .needsPermission
@@ -195,10 +249,20 @@ final class NativeSpeechService {
       }
       try await AppleSpeechService.prepareAssets(
         localeIdentifier: locale,
+        scriptPreference: chineseScriptPreference,
         allowDownload: allowDownload,
         onProgress: onDownloadProgress
       )
     case .senseVoice:
+      if await !senseVoice.isModelAvailable {
+        guard allowDownload else {
+          throw LocalSpeechError.modelMissing
+        }
+        try await downloadSenseVoiceModel { downloaded, total in
+          guard total > 0 else { return }
+          onDownloadProgress?(Double(downloaded) / Double(total))
+        }
+      }
       try await senseVoice.ensureLoaded(language: locale ?? "auto")
     }
   }
@@ -227,8 +291,23 @@ final class NativeSpeechService {
       engine = requestedEngine
     }
 
-    let resolvedLocale = (locale?.isEmpty == false ? locale! : "auto")
-    let session = ActiveSession(id: id, engine: engine, locale: resolvedLocale, onPartial: onPartial)
+    let resolvedLocale: String
+    if let locale, !locale.isEmpty {
+      resolvedLocale = locale
+    } else {
+      resolvedLocale = "auto"
+    }
+    let scriptPref = chineseScriptPreference
+    let normalizedPartial: @MainActor @Sendable (String) -> Void = { raw in
+      let converted = ChineseScriptConverter.apply(
+        to: raw,
+        preference: scriptPref,
+        mode: .dictation,
+        recognizedLocale: resolvedLocale
+      )
+      onPartial(converted)
+    }
+    let session = ActiveSession(id: id, engine: engine, locale: resolvedLocale, onPartial: normalizedPartial)
     activeSession = session
 
     do {
@@ -239,8 +318,9 @@ final class NativeSpeechService {
         try await apple.start(
           id: id,
           localeIdentifier: resolvedLocale,
+          scriptPreference: scriptPref,
           hotwords: hotwords,
-          onPartial: onPartial,
+          onPartial: normalizedPartial,
           onFailure: { message in onFailure?(message) }
         )
       case .senseVoice:
@@ -259,7 +339,7 @@ final class NativeSpeechService {
               id: id,
               streamUUID: session.streamUUID,
               language: resolvedLocale,
-              onPartial: onPartial
+              onPartial: normalizedPartial
             )
           )
         } else {
@@ -293,20 +373,21 @@ final class NativeSpeechService {
     return match
   }
 
-  /// Nonisolated entry point for CoreHost C audio callbacks: buffers SenseVoice PCM synchronously
-  /// off-main without main-runloop hops (and triggers pause-boundary ANE pre-decoding every ~0.5s),
-  /// or signals `.forwardToMain` for Apple Speech streaming.
+  /// Nonisolated entry point for CoreHost C audio callbacks: when `LiveSenseVoiceStream` is
+  /// active, routes PCM directly into the streaming ANE decoder (zero duplicate full-recording copy
+  /// in `pcmBuffer`!), otherwise buffers in `pcmBuffer` or signals `.forwardToMain` for Apple Speech.
   nonisolated func consumeFromCore(_ pcm: Data, id: String) -> NativeAudioDisposition {
-    let disposition = pcmBuffer.append(pcm, id: id)
-    guard disposition == .consumed, !pcm.isEmpty else { return disposition }
-
     liveStreamLock.lock()
     let stream = liveSenseVoiceStream
     liveStreamLock.unlock()
 
-    guard let stream, stream.id == id else { return disposition }
-    stream.append(pcm, runtime: senseVoice)
-    return disposition
+    if let stream, stream.id == id {
+      if !pcm.isEmpty {
+        stream.append(pcm, runtime: senseVoice)
+      }
+      return .consumed
+    }
+    return pcmBuffer.append(pcm, id: id)
   }
 
   /// Main-actor streaming feed (supports live Apple SpeechAnalyzer AND pause-chunked SenseVoice pre-decode).
@@ -352,6 +433,15 @@ final class NativeSpeechService {
     guard let session = activeSession, session.id == id else {
       throw VoiceFailure.cancelled
     }
+    let scriptPref = chineseScriptPreference
+    let applyScript: (String) -> String = { raw in
+      ChineseScriptConverter.apply(
+        to: raw,
+        preference: scriptPref,
+        mode: .dictation,
+        recognizedLocale: session.locale
+      )
+    }
     do {
       let bufferedPCM = try pcmBuffer.finish(id: id)
       switch session.engine {
@@ -359,7 +449,7 @@ final class NativeSpeechService {
         let result = try await apple.finish(id: id)
         guard activeSession === session, !Task.isCancelled else { throw VoiceFailure.cancelled }
         activeSession = nil
-        return (result.text, result.duration)
+        return (applyScript(result.text), result.duration)
 
       case .senseVoice:
         if let liveStream = takeLiveSenseVoiceStream(matching: id) {
@@ -375,7 +465,19 @@ final class NativeSpeechService {
             guard activeSession === session, !Task.isCancelled else { throw VoiceFailure.cancelled }
             let durationMs = drained.totalFedBytes * 1000 / UInt64(AudioPCM.bytesPerSecond)
             activeSession = nil
-            return (text, durationMs)
+            return (applyScript(text), durationMs)
+          } else {
+            // Very short utterance (<250ms) never flushed to chunked stream; decode remaining directly!
+            let audioBytes = drained.remaining.isEmpty ? bufferedPCM : drained.remaining
+            let text = try await senseVoice.transcribePCM16(
+              audioBytes,
+              language: liveStream.language,
+              cancellation: session.cancellation
+            )
+            guard activeSession === session, !Task.isCancelled else { throw VoiceFailure.cancelled }
+            let durationMs = UInt64(audioBytes.count) * 1000 / UInt64(AudioPCM.bytesPerSecond)
+            activeSession = nil
+            return (applyScript(text), durationMs)
           }
         }
 
@@ -390,7 +492,7 @@ final class NativeSpeechService {
           guard activeSession === session, !Task.isCancelled else { throw VoiceFailure.cancelled }
           let durationMs = session.chunkedBytesFed * 1000 / UInt64(AudioPCM.bytesPerSecond)
           activeSession = nil
-          return (text, durationMs)
+          return (applyScript(text), durationMs)
         } else {
           let text = try await senseVoice.transcribePCM16(
             bufferedPCM,
@@ -400,7 +502,7 @@ final class NativeSpeechService {
           guard activeSession === session, !Task.isCancelled else { throw VoiceFailure.cancelled }
           let durationMs = UInt64(bufferedPCM.count) * 1000 / UInt64(AudioPCM.bytesPerSecond)
           activeSession = nil
-          return (text, durationMs)
+          return (applyScript(text), durationMs)
         }
       }
     } catch {
@@ -427,10 +529,20 @@ final class NativeSpeechService {
     await apple.cancel(id: id)
   }
 
-  /// Releases the ~228 MiB SenseVoice ONNX runtime and Apple Speech retention immediately
-  /// upon `UIApplication.didReceiveMemoryWarningNotification`.
-  func handleMemoryWarning() async {
-    await cancelSession()
+  /// Releases idle cached model state when provider configuration changes without aborting
+  /// an active recording session.
+  func invalidatePreparation() async {
+    guard activeSession == nil else { return }
     await senseVoice.releaseNow()
+  }
+
+  /// Releases the ~228 MiB SenseVoice runtime upon `UIApplication.didReceiveMemoryWarningNotification`.
+  /// If a transcription is currently active, `SenseVoiceRuntime.releaseNow()` defers unloading
+  /// until the active decode completes so the user's dictation is never silently aborted.
+  func handleMemoryWarning() async {
+    await senseVoice.releaseNow()
+    if activeSession == nil {
+      await apple.cancel(id: nil)
+    }
   }
 }

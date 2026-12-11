@@ -8,9 +8,13 @@ import os
 @MainActor
 final class MailboxApplicationAdapter: VoiceMailboxPort, ContentMailboxPort {
   private let mailbox: Mailbox?
+  private let sharedMemory: SharedMemoryVoiceChannel?
+  private var lastPublishedPhase: VoicePhase?
+  private var lastPublishedPartial: String?
 
-  init(mailbox: Mailbox?) {
+  init(mailbox: Mailbox?, sharedMemory: SharedMemoryVoiceChannel? = SharedContainer.voiceSharedMemory) {
     self.mailbox = mailbox
+    self.sharedMemory = sharedMemory
   }
 
   func currentCapabilities() throws -> KeyboardVoiceCapabilities? {
@@ -30,9 +34,20 @@ final class MailboxApplicationAdapter: VoiceMailboxPort, ContentMailboxPort {
   }
 
   func publishHostStatus(_ status: VoiceHostStatus) throws {
-    guard let mailbox else { return }
-    try mailbox.writeHostStatus(status)
-    SharedContainer.post(.hostStatus)
+    if let sharedMemory {
+      // Write live telemetry directly to 4 KiB mmap page (~2 µs, zero SQLite WAL locks).
+      sharedMemory.writeHostStatus(status)
+    } else if let mailbox {
+      try mailbox.writeHostStatus(status)
+    }
+    // Always post Darwin `.hostStatus` immediately on phase transitions or partial text changes;
+    // keyboard reads level updates directly from mmap without spamming Darwin IPC at 15+ Hz.
+    let phaseOrPartialChanged = (status.phase != lastPublishedPhase) || (status.partialText != lastPublishedPartial)
+    lastPublishedPhase = status.phase
+    lastPublishedPartial = status.partialText
+    if phaseOrPartialChanged || sharedMemory == nil {
+      SharedContainer.post(.hostStatus)
+    }
   }
 
   func storeInsertion(_ insertion: InsertionRequest) throws {
@@ -66,6 +81,11 @@ final class MailboxApplicationAdapter: VoiceMailboxPort, ContentMailboxPort {
   func publishCorrectionRules(_ snapshot: CorrectionRuleSnapshot) throws {
     guard let mailbox else { return }
     try mailbox.writeCorrectionRules(snapshot)
+  }
+
+  func clearKeyboardSelectionOverride() throws {
+    guard let mailbox else { return }
+    try mailbox.clearKeyboardSelectionOverride()
   }
 
   func drainPendingColdVoiceRecords() throws -> [PendingColdVoiceRecord] {
@@ -139,8 +159,40 @@ final class NativeSpeechAdapter: NativeSpeechPort {
     }
   }
 
-  func prepareEngine(_ engine: LocalSpeechEngineKind, locale: Locale, allowDownload: Bool) async throws {
-    try await service.prepareEngine(engine, locale: locale.identifier, allowDownload: allowDownload)
+  func prepareEngine(
+    _ engine: LocalSpeechEngineKind,
+    locale: Locale,
+    allowDownload: Bool,
+    onProgress: (@MainActor @Sendable (Double) -> Void)? = nil
+  ) async throws {
+    try await service.prepareEngine(
+      engine,
+      locale: locale.identifier,
+      allowDownload: allowDownload,
+      onDownloadProgress: onProgress
+    )
+  }
+
+  func senseVoiceInstallStatus() async -> SenseVoiceModelInstallStatus {
+    await service.senseVoiceInstallStatus()
+  }
+
+  func downloadSenseVoiceModel(
+    onProgress: @escaping @MainActor @Sendable (Int64, Int64) -> Void
+  ) async throws {
+    try await service.downloadSenseVoiceModel(onProgress: onProgress)
+  }
+
+  func cancelSenseVoiceDownload() async {
+    await service.cancelSenseVoiceDownload()
+  }
+
+  func deleteSenseVoiceModel() async throws {
+    try await service.deleteSenseVoiceModel()
+  }
+
+  func prewarmSenseVoiceIfInstalled() async {
+    await service.prewarmSenseVoiceIfInstalled()
   }
 
   func startSession(
@@ -174,7 +226,11 @@ final class NativeSpeechAdapter: NativeSpeechPort {
   }
 
   func invalidatePreparation() async {
-    await service.handleMemoryWarning()
+    await service.invalidatePreparation()
+  }
+
+  func setChineseScriptPreference(_ preference: ChineseScriptPreference) {
+    service.chineseScriptPreference = preference
   }
 }
 
@@ -226,6 +282,10 @@ final class HostAudioRuntimeAdapter: AudioRuntimePort {
 
   func updatePiPVisual(phase: VoicePhase) {
     pip.updateVisualState(phase)
+  }
+
+  func setNoiseReductionEnabled(_ enabled: Bool) {
+    audio.noiseReductionEnabled = enabled
   }
 
   private func startElapsedTicker(onElapsed: @escaping @Sendable (TimeInterval) -> Void) {
@@ -286,7 +346,7 @@ final class ApplicationServices {
   private let livenessAdapter: SharedHostLivenessAdapter
   private var voiceCommandToken: DarwinNotificationToken?
   private var keyboardSelectionToken: DarwinNotificationToken?
-  private var lastAppliedSelectionOverrideAt: Date?
+  private var isSyncingKeyboardOverride = false
   private var returnTask: Task<Void, Never>?
   private var voiceReadyTask: Task<Void, Never>?
   private var bootstrapTask: Task<Void, Never>?
@@ -353,22 +413,34 @@ final class ApplicationServices {
     )
 
     wireCollaborators()
+    // Zero-RAM-waste startup: never preload SenseVoice weights unconditionally at launch.
+    // Apple Speech is the default engine; SenseVoice is loaded on demand only when downloaded & active.
   }
 
   private func wireCollaborators() {
     // 1. Forward Rust PCM chunks directly into NativeSpeechService (off-MainActor for SenseVoice).
+    // For Apple Speech, coalesce 10ms chunks off-MainActor into ~64ms (2,048 B) batches to cut
+    // MainActor Task hops by 6-10x while keeping live streaming partials crisp.
     if let bridge = coreBridge {
       let speechRef = speechService
+      let mainCoalescer = OffMainPCMCoalescer(thresholdBytes: 2_048)
       bridge.setPCMSink { sessionID, pcm in
         let disposition = speechRef.consumeFromCore(pcm, id: sessionID)
         if disposition == .forwardToMain {
-          Task { @MainActor in
-            try? speechRef.feedPCM(sessionID: sessionID, data: pcm)
+          if let batch = mainCoalescer.append(sessionID: sessionID, pcm: pcm) {
+            Task { @MainActor in
+              try? speechRef.feedPCM(sessionID: sessionID, data: batch)
+            }
           }
         }
       }
       bridge.onEvent = { [weak self] event in
         Task { @MainActor [weak self] in
+          if event.name == "nativeTranscribeFinish" || event.name == "nativeTranscribeCancel",
+             let remaining = mainCoalescer.drain()
+          {
+            try? speechRef.feedPCM(sessionID: remaining.sessionID, data: remaining.pcm)
+          }
           await self?.voice.handleCoreEvent(event)
         }
       }
@@ -379,16 +451,19 @@ final class ApplicationServices {
       self?.pipController.handleMediaServicesReset()
       self?.voice.publishLiveness()
     }
-    audioController.onActiveCaptureInterrupted = { [weak self] _ in
+    audioController.onActiveCaptureInterrupted = { [weak self] message in
       Task { @MainActor [weak self] in
-        await self?.voice.cancelSession()
+        await self?.voice.handleCaptureInterrupted(message)
       }
+    }
+    audioController.onStateChanged = { [weak self] in
+      self?.voice.publishLiveness()
     }
     pipController.onStateChanged = { [weak self] in
       self?.voice.publishLiveness()
     }
 
-    // 3. Re-project Keyboard capabilities whenever styles or translation targets change.
+    // 3. Re-project Keyboard capabilities & keep CoreHost <-> UseCase state unified.
     content.onLibraryCapabilitiesChanged = { [weak self] styles, activeID, targets, defaultLang in
       self?.providers.updateLibraryContext(
         styles: styles,
@@ -397,22 +472,55 @@ final class ApplicationServices {
         defaultTranslationLanguage: defaultLang
       )
     }
+    content.onActiveStyleChanged = { [weak self] in
+      await self?.providers.refresh()
+    }
+    providers.onAutoPolishMutated = { [weak self] in
+      await self?.content.loadInstalledStyles()
+    }
+    providers.onConfigurationRefreshed = { [weak self] config in
+      guard let self else { return }
+      self.voice.syncLocalEngineFromCore(config)
+      guard !config.isOmni,
+            config.active.asr == LocalSpeechEngineKind.senseVoice.providerID
+      else {
+        return
+      }
+      Task { @MainActor [weak self] in
+        guard let self, !self.isClosed else { return }
+        let status = await self.speechService.senseVoiceInstallStatus()
+        if status.isInstalled {
+          await self.speechService.prewarmSenseVoiceIfInstalled()
+        } else if !status.isDownloading {
+          // Seamless upgrade migration: users upgrading from bundled SenseVoice automatically
+          // switch to Apple system speech until they explicitly download SenseVoice on demand.
+          try? await self.providers.setActiveProvider(
+            kind: .asr,
+            channelID: LocalSpeechEngineKind.appleSpeechAnalyzer.providerID
+          )
+          await self.voice.selectLocalEngine(.appleSpeechAnalyzer)
+        }
+      }
+    }
 
     // 4. Refresh History & Activity stats after every voice session completes.
     voice.onHistoryUpdated = { [weak self] in
-      await self?.content.loadHistory()
+      await self?.content.reloadHistoryPreservingFilter()
       await self?.content.loadActivityStats()
     }
 
     // 4b. Reload all synced product libraries immediately after E2EE cloud sync commits.
     account.onSyncDataChanged = { [weak self] in
       guard let self else { return }
+      await self.content.flushPendingDeletionsImmediately()
       await self.content.loadInstalledStyles()
       await self.content.loadTranslationTargets()
       await self.providers.refresh()
       await self.content.loadVocabulary()
+      try? await self.content.syncVocabularyToKeyboard()
       await self.content.syncCorrectionRulesSnapshot()
-      await self.content.loadHistory()
+      await self.voice.syncNoiseReductionFromCore()
+      await self.content.reloadHistoryPreservingFilter()
       await self.content.loadActivityStats()
     }
 
@@ -432,31 +540,51 @@ final class ApplicationServices {
       }
     }
 
-    SharedContainer.cleanupExpiredStagedAudio()
+    Task.detached(priority: .utility) {
+      SharedContainer.cleanupExpiredStagedAudio()
+    }
   }
 
-  /// Applies any newer style pack or translation language selection made from the Keyboard
-  /// back into CoreHost so Main App UI and backend post-processing stay 100% consistent.
+  /// Atomically applies any pending style pack or translation language selection made from the
+  /// Keyboard into CoreHost and clears the override ONLY AFTER commit succeeds — so stale overrides
+  /// never revert Main App choices on cold launch and transient boot errors are safely retried.
   func syncKeyboardSelectionOverrideFromMailbox() async {
-    guard !isClosed,
+    guard !isClosed, !isSyncingKeyboardOverride,
           let mailbox,
-          let override = try? mailbox.value(KeyboardSelectionOverride.self, for: KeyboardSelectionOverride.mailboxKey)
+          let override = try? mailbox.keyboardSelectionOverride()
     else {
       return
     }
-    if let last = lastAppliedSelectionOverrideAt, override.updatedAt <= last {
+    isSyncingKeyboardOverride = true
+    defer { isSyncingKeyboardOverride = false }
+
+    // Drop expired overrides older than 12 hours so ancient unconsumed records never ambush Main App.
+    if Date().timeIntervalSince(override.updatedAt) > 12 * 3600 {
+      try? mailbox.clearKeyboardSelectionOverride(matchingID: override.id)
       return
     }
-    lastAppliedSelectionOverrideAt = override.updatedAt
+
+    var allSucceeded = true
     if let styleID = override.stylePackID, !styleID.isEmpty,
        content.installedStylesState.value?.activeStylePackId != styleID
     {
-      try? await content.setActiveStylePack(id: styleID)
+      do {
+        try await content.setActiveStylePack(id: styleID, clearKeyboardOverride: false)
+      } catch {
+        allSucceeded = false
+      }
     }
     if let target = override.targetLanguage, !target.isEmpty,
        content.translationState.value?.targetLanguage != target
     {
-      try? await content.setTranslationDefault(language: target)
+      do {
+        try await content.setTranslationDefault(language: target, clearKeyboardOverride: false)
+      } catch {
+        allSucceeded = false
+      }
+    }
+    if allSucceeded {
+      try? mailbox.clearKeyboardSelectionOverride(matchingID: override.id)
     }
   }
 
@@ -471,16 +599,18 @@ final class ApplicationServices {
     }
     let task = Task { @MainActor [weak self] in
       guard let self, !self.isClosed else { return }
-      self.speechService.prewarmSenseVoiceInBackground()
+      try? self.mailbox?.recoverUncertainInsertions()
+      self.voice.publishIdleStatusIfNotBusy()
       if self.voice.preferences.pipAutoKeepAlive && self.pipController.isSupported {
         self.voice.activatePiPKeepAlive()
       }
       self.voice.publishLiveness()
-      await self.voice.syncNoiseReductionFromCore()
-      // Load styles & translation targets BEFORE providers.refresh() so the very first
-      // Mailbox projection already carries the true active style & translation catalog.
-      await self.content.loadInstalledStyles()
-      await self.content.loadTranslationTargets()
+      // Load styles, translation targets, and noise-reduction in parallel BEFORE providers.refresh()
+      // so the very first Mailbox projection already carries the true active style & translation catalog.
+      async let noiseSync: Void = self.voice.syncNoiseReductionFromCore()
+      async let stylesLoad: Void = self.content.loadInstalledStyles()
+      async let targetsLoad: Void = self.content.loadTranslationTargets()
+      _ = await (noiseSync, stylesLoad, targetsLoad)
       await self.syncKeyboardSelectionOverrideFromMailbox()
       await self.providers.refresh()
     }
@@ -498,17 +628,26 @@ final class ApplicationServices {
       guard let self, !self.isClosed else { return }
       await self.ensureVoicePipelineReady()
       await self.voice.ingestPendingColdVoiceRecords(refreshHistory: false)
-      await self.content.loadHistory()
-      await self.content.loadActivityStats()
-      await self.content.loadVocabulary()
-      await self.content.syncCorrectionRulesSnapshot()
-      await self.account.load()
-      await self.voice.refreshEngineAvailability()
+      // Run independent post-boot domain loads concurrently instead of serially.
+      async let historyLoad: Void = self.content.loadHistory()
+      async let statsLoad: Void = self.content.loadActivityStats()
+      async let vocabLoad: Void = self.content.loadVocabulary()
+      async let correctionsLoad: Void = self.content.syncCorrectionRulesSnapshot()
+      async let accountLoad: Void = self.account.load()
+      async let engineLoad: Void = self.voice.refreshEngineAvailability()
+      _ = await (historyLoad, statsLoad, vocabLoad, correctionsLoad, accountLoad, engineLoad)
+      // Keep keyboard vocabulary snapshot warm right after home boot.
+      try? await self.content.syncVocabularyToKeyboard()
       // Only consume pending IPC command if a deep-link handler isn't already driving that session.
       if let latest = try? self.mailbox?.latestCommand(),
          !self.handledDeepLinkSessions.contains(latest.sessionID)
       {
         await self.voice.processPendingIPCCommand()
+      }
+      // Warm Style Market in the background without blocking local bootstrap completion.
+      Task { @MainActor [weak self] in
+        guard let self, !self.isClosed else { return }
+        await self.content.preloadMarketStylesSilently()
       }
     }
     bootstrapTask = task
@@ -559,13 +698,13 @@ final class ApplicationServices {
       Task { @MainActor [weak self] in
         guard let self else { return }
         defer { self.handledDeepLinkSessions.remove(deepLink.sessionID) }
-        // Fast voice readiness gate: never block cold staged audio on history/vocab/account loading.
-        await self.ensureVoicePipelineReady()
+        // Never block cold staged audio behind UI library/provider RPCs (`ensureVoicePipelineReady`);
+        // CoreBridge is already live and the deep link carries exact mode/style/targetLanguage.
+        Task { @MainActor [weak self] in
+          await self?.ensureVoicePipelineReady()
+        }
         if alreadyProcessingSameSession {
-          for _ in 0..<300 {
-            guard self.voice.activeSessionID == deepLink.sessionID else { break }
-            try? await Task.sleep(for: .milliseconds(50))
-          }
+          await self.voice.waitForSessionCompletion(sessionID: deepLink.sessionID)
         } else {
           await self.voice.handleIPCCommand(command)
         }
@@ -580,7 +719,7 @@ final class ApplicationServices {
       return true
     }
 
-    // Arm PiP keep-alive and start capture, then return seamlessly to host app once active.
+    // Arm PiP keep-alive and start capture IMMEDIATELY (run UI readiness in parallel!).
     voice.activatePiPKeepAlive()
     let intent: KeyboardVoiceIntent
     if let latest = try? mailbox?.latestCommand(),
@@ -601,7 +740,9 @@ final class ApplicationServices {
     Task { @MainActor [weak self] in
       guard let self else { return }
       defer { self.handledDeepLinkSessions.remove(deepLink.sessionID) }
-      await self.ensureVoicePipelineReady()
+      Task { @MainActor [weak self] in
+        await self?.ensureVoicePipelineReady()
+      }
       await self.voice.startSession(intent: intent)
     }
 
@@ -609,7 +750,14 @@ final class ApplicationServices {
     returnTask = HostAppReturner.scheduleReturn(
       hostBundleID: deepLink.hostBundleID,
       isRecordingReady: { [weak self] in
-        self?.voice.phase == .recording
+        self?.voice.activeSessionID == deepLink.sessionID && self?.voice.phase == .recording
+      },
+      waitUntilReady: { [weak self] maxWaitMs in
+        guard let self else { return false }
+        return await self.voice.waitForRecordingReady(
+          sessionID: deepLink.sessionID,
+          maxWaitMilliseconds: maxWaitMs
+        )
       },
       onBeforeBackground: { [weak self] in
         self?.pipController.startIfPossible()
@@ -620,24 +768,45 @@ final class ApplicationServices {
     return true
   }
 
-  func handleSceneActiveChanged(isForeground: Bool) {
+  func handleSceneActiveChanged(isForeground: Bool, isBackground: Bool = false) {
     pipController.handleScenePhaseChanged(isForeground: isForeground)
     voice.handleSceneActiveChanged(isForeground: isForeground)
     if isForeground {
       account.handleSceneForegrounded()
       Task { @MainActor [weak self] in
         guard let self else { return }
+        await self.ensureVoicePipelineReady()
         await self.syncKeyboardSelectionOverrideFromMailbox()
-        await self.voice.processPendingIPCCommand()
+        // Brief runloop yield (20ms instead of 150ms) so `.onOpenURL` registers `handledDeepLinkSessions`
+        // before foreground recovery inspects `latestCommand()`.
+        try? await Task.sleep(for: .milliseconds(20))
+        guard !self.isClosed else { return }
+        if let latest = try? self.mailbox?.latestCommand(),
+           !self.handledDeepLinkSessions.contains(latest.sessionID),
+           !self.voice.phase.isBusy
+        {
+          await self.voice.processPendingIPCCommand()
+        }
         await self.voice.ingestPendingColdVoiceRecords()
         await self.content.syncCorrectionRulesSnapshot()
       }
-    } else {
+    } else if isBackground {
       account.handleSceneBackgrounded()
-      Task {
-        await content.flushPendingDeletionsImmediately()
-        if !voice.phase.isBusy && !pipController.isActive {
-          SharedContainer.closeSharedMailbox(checkpoint: true)
+      let bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "OpenLessBackgroundFlush")
+      Task { @MainActor [weak self] in
+        defer {
+          if bgTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(bgTaskID)
+          }
+        }
+        guard let self else { return }
+        await self.content.flushPendingDeletionsImmediately()
+        // Always close the App Group SQLite WAL descriptor when idle on background so iOS
+        // never terminates the process with 0xDEAD10CC; Mailbox lazily reopens on next IPC access.
+        if !self.voice.phase.isBusy {
+          await Task.detached(priority: .utility) {
+            SharedContainer.closeSharedMailbox(checkpoint: true)
+          }.value
         }
       }
     }
@@ -668,5 +837,48 @@ final class ApplicationServices {
     let dir = base.appendingPathComponent("OpenLessCore", isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     return dir
+  }
+}
+
+/// Thread-safe off-MainActor PCM coalescer that batches small ~10ms chunks into ~64ms frames
+/// before dispatching to `@MainActor` Apple Speech, cutting MainActor Task hops by 6-10x.
+private nonisolated final class OffMainPCMCoalescer: @unchecked Sendable {
+  private let lock = NSLock()
+  private let thresholdBytes: Int
+  private var currentSessionID: String?
+  private var buffer = Data()
+
+  init(thresholdBytes: Int) {
+    self.thresholdBytes = thresholdBytes
+    self.buffer.reserveCapacity(thresholdBytes * 2)
+  }
+
+  func append(sessionID: String, pcm: Data) -> Data? {
+    lock.lock()
+    defer { lock.unlock() }
+    if currentSessionID != sessionID {
+      currentSessionID = sessionID
+      buffer.removeAll(keepingCapacity: true)
+    }
+    buffer.append(pcm)
+    guard buffer.count >= thresholdBytes else { return nil }
+    let out = buffer
+    buffer = Data()
+    buffer.reserveCapacity(thresholdBytes * 2)
+    return out
+  }
+
+  func drain() -> (sessionID: String, pcm: Data)? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let sessionID = currentSessionID, !buffer.isEmpty else {
+      currentSessionID = nil
+      buffer.removeAll(keepingCapacity: true)
+      return nil
+    }
+    let out = buffer
+    buffer = Data()
+    currentSessionID = nil
+    return (sessionID, out)
   }
 }

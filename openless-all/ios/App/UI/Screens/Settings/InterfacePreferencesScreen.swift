@@ -5,6 +5,8 @@ import SwiftUI
 
 struct InterfacePreferencesScreen: View {
   @ObservedObject var preferences: AppInterfacePreferences
+  @Namespace private var swatchNS
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     ScrollView {
@@ -76,7 +78,9 @@ struct InterfacePreferencesScreen: View {
                   let swatchColor = Color(rgb: swatch.hexRGB)
                   Button {
                     AppHaptics.selection()
-                    preferences.accentColor = swatch
+                    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
+                      preferences.accentColor = swatch
+                    }
                   } label: {
                     ZStack {
                       Circle()
@@ -87,6 +91,7 @@ struct InterfacePreferencesScreen: View {
                         Circle()
                           .strokeBorder(AppDesign.ink, lineWidth: 2)
                           .frame(width: 40, height: 40)
+                          .matchedGeometryEffect(id: "accent-ring", in: swatchNS)
                       }
                     }
                     .frame(maxWidth: .infinity)
@@ -101,28 +106,30 @@ struct InterfacePreferencesScreen: View {
           }
         }
 
-        if let warning = preferences.syncWarning {
-          RigidCardContainer {
-            VStack(alignment: .leading, spacing: 10) {
-              Text(warning)
-                .font(.caption)
-                .foregroundStyle(.orange)
-              Button {
-                AppHaptics.selection()
-                preferences.retrySync()
-              } label: {
-                Text("重试同步外观偏好")
-                  .font(.caption.weight(.semibold))
-                  .foregroundStyle(AppDesign.accent)
-                  .padding(.horizontal, 12)
-                  .padding(.vertical, 7)
-                  .contentShape(Capsule())
-                  .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
+        AnimatedHeightReveal(isExpanded: preferences.syncWarning != nil) {
+          if let warning = preferences.syncWarning {
+            RigidCardContainer {
+              VStack(alignment: .leading, spacing: 10) {
+                Text(warning)
+                  .font(.caption)
+                  .foregroundStyle(.orange)
+                Button {
+                  AppHaptics.selection()
+                  preferences.retrySync()
+                } label: {
+                  Text("重试同步外观偏好")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppDesign.accent)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .contentShape(Capsule())
+                    .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
+                }
+                .buttonStyle(LiquidGlassPressButtonStyle())
               }
-              .buttonStyle(LiquidGlassPressButtonStyle())
+              .padding(14)
+              .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
           }
         }
       }

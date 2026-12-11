@@ -35,6 +35,7 @@ final class DictusLongPressCursorMovementController: NSObject, DictusLongPressBe
   private var gesture: TrackpadCursor.Gesture?
   private var blankKeys: UIView?
   private var refreshTasks: [Task<Void, Never>] = []
+  private var lastHapticTimestamp: TimeInterval = 0
 
   init(touch: UITouch?, keyboardWidth: CGFloat) {
     self.touch = touch
@@ -61,10 +62,31 @@ final class DictusLongPressCursorMovementController: NSObject, DictusLongPressBe
 
   func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?, in view: UIView) {
     guard let own = ownTouch(in: touches) else { return }
+    // Snapshot text context once per touchesMoved batch instead of per 240Hz coalesced sample,
+    // eliminating XPC storms on short text fields while preserving smooth cursor velocity.
+    let cachedContext = delegate?.longpressTextContext() ?? ("", "")
     let samples = event?.coalescedTouches(for: own) ?? [own]
+    var totalOffset = 0
     for sample in samples {
-      move(to: sample.location(in: view), at: sample.timestamp)
+      guard var active = gesture else { break }
+      let delta = active.move(
+        to: sample.location(in: view),
+        at: sample.timestamp,
+        context: { cachedContext },
+        width: Self.width
+      )
+      gesture = active
+      totalOffset += delta
     }
+    if totalOffset != 0 {
+      delegate?.longpress(movedCursor: totalOffset)
+      let now = CACurrentMediaTime()
+      if now - lastHapticTimestamp >= 0.032 {
+        lastHapticTimestamp = now
+        KeyboardClickSounds.playSelectionFeedback(hapticStrength: .light)
+      }
+    }
+    scheduleRefresh()
   }
 
   func owns(_ touches: Set<UITouch>) -> Bool {
@@ -188,8 +210,19 @@ final class DictusLongPressOverlayController: NSObject,
 
   private var selectedKey: KeyDefinition? {
     didSet {
-      if selectedKey?.type != oldValue?.type {
-        collectionView?.reloadData()
+      guard selectedKey?.type != oldValue?.type, let cv = collectionView else { return }
+      // Update only visible variant cells in place instead of full collection reload on every drag frame.
+      for cell in cv.visibleCells {
+        guard let keyCell = cell as? LongpressKeyCell,
+              let indexPath = cv.indexPath(for: cell)
+        else { continue }
+        let idx = indexPath.section * theme.popupLongpressKeysPerRow + indexPath.row
+        let cellKey = longpressValues[min(idx, longpressValues.count - 1)]
+        if cellKey.type == selectedKey?.type {
+          keyCell.select(theme: theme)
+        } else {
+          keyCell.deselect(theme: theme)
+        }
       }
     }
   }

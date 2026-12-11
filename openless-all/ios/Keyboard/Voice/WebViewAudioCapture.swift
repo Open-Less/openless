@@ -14,19 +14,125 @@ import WebKit
 /// 3. Immediately executes full `teardown()` inside BOTH `stopAndDrain()` (after tail flush)
 ///    and `cancel()`, releasing the WebContent process BEFORE recognition/IPC begins.
 /// 4. Exposes synchronous `teardown()` for `viewWillDisappear` and `didReceiveMemoryWarning`.
+/// Serial background I/O worker for Base64 decoding and streaming staged PCM disk writes
+/// so `@MainActor` never stalls on disk I/O or decoding at 15.6Hz during voice capture.
+private nonisolated final class WebViewAudioIOWorker: @unchecked Sendable {
+  private let queue = DispatchQueue(label: "app.openless.ios.webview-audio-io", qos: .userInitiated)
+  private let lock = NSLock()
+  private var activeSessionID: UUID?
+  private var writer: StreamingStagedAudioWriter?
+
+  func begin(sessionID: UUID, writer: StreamingStagedAudioWriter) {
+    lock.lock()
+    activeSessionID = sessionID
+    lock.unlock()
+    queue.async { [weak self] in
+      guard let self else {
+        writer.abort()
+        return
+      }
+      self.lock.lock()
+      let stillActive = self.activeSessionID == sessionID
+      self.lock.unlock()
+      if stillActive {
+        self.writer?.abort()
+        self.writer = writer
+      } else {
+        writer.abort()
+      }
+    }
+  }
+
+  func enqueue(
+    sessionID: UUID,
+    base64: String,
+    onPCM: (@Sendable (Data) -> Void)?,
+    onFailure: @escaping @Sendable (String) -> Void
+  ) {
+    queue.async { [weak self] in
+      guard let self else { return }
+      self.lock.lock()
+      let stillActive = self.activeSessionID == sessionID
+      self.lock.unlock()
+      guard stillActive, let pcm = Data(base64Encoded: base64), !pcm.isEmpty else { return }
+
+      if let activeWriter = self.writer {
+        do {
+          try activeWriter.append(pcm)
+        } catch StagedAudioError.exceedsMaxSize {
+          onFailure("录音已达到最长时长限制。")
+          return
+        } catch {
+          onFailure("音频写入失败，请重试。")
+          return
+        }
+      }
+      onPCM?(pcm)
+    }
+  }
+
+  func finish(sessionID: UUID?) async -> URL? {
+    await withCheckedContinuation { continuation in
+      queue.async { [weak self] in
+        guard let self else {
+          continuation.resume(returning: nil)
+          return
+        }
+        self.lock.lock()
+        let matches = (sessionID == nil || self.activeSessionID == sessionID)
+        if matches {
+          self.activeSessionID = nil
+        }
+        self.lock.unlock()
+        guard matches, let activeWriter = self.writer else {
+          continuation.resume(returning: nil)
+          return
+        }
+        self.writer = nil
+        do {
+          let descriptor = try activeWriter.finish()
+          guard descriptor.byteCount >= StreamingStagedAudio.minimumBytes else {
+            StreamingStagedAudio.remove(at: descriptor.fileURL)
+            continuation.resume(returning: nil)
+            return
+          }
+          continuation.resume(returning: descriptor.fileURL)
+        } catch {
+          activeWriter.abort()
+          continuation.resume(returning: nil)
+        }
+      }
+    }
+  }
+
+  func reset(abortWriter: Bool) {
+    lock.lock()
+    activeSessionID = nil
+    lock.unlock()
+    queue.async { [weak self] in
+      guard let self else { return }
+      if abortWriter {
+        self.writer?.abort()
+      }
+      self.writer = nil
+    }
+  }
+}
+
 @MainActor
 final class WebViewAudioCapture: NSObject, AudioCapturePort {
   static let sampleRate: Double = 16_000
-  private static let secureOrigin = URL(string: "https://voice.openless.invalid/")!
+  private static let secureOrigin: URL = URL(string: "https://voice.openless.invalid/")
+    ?? URL(fileURLWithPath: "/")
   private static let handlerName = "olVoiceCapture"
   private static let maxDrainWaitNanoseconds: UInt64 = 130_000_000
 
   private let containerURLProvider: @MainActor () -> URL?
   private let hostViewProvider: @MainActor () -> UIView?
+  private let audioIO = WebViewAudioIOWorker()
 
   private var webView: WKWebView?
   private var messageProxy: WeakVoiceScriptHandler?
-  private var writer: StreamingStagedAudioWriter?
 
   private var activeSessionID: UUID?
   private var isReady = false
@@ -80,9 +186,11 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
       throw ContractError.unavailable
     }
 
-    let stagedWriter = try StreamingStagedAudio.makeWriter(in: containerURL, sessionID: sessionID)
+    // Write directly to a canonical 16kHz Int16 mono `.wav` file so cold local transcription
+    // passes the URL directly to `SpeechAnalyzer` / `SFSpeechRecognizer` with ZERO post-stop copy!
+    let stagedWriter = try StreamingStagedAudio.makeWAVWriter(in: containerURL, sessionID: sessionID)
 
-    self.writer = stagedWriter
+    self.audioIO.begin(sessionID: sessionID, writer: stagedWriter)
     self.activeSessionID = sessionID
     self.onPCMCallback = onPCM
     self.onLevelCallback = onLevel
@@ -93,7 +201,7 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
     self.isDraining = false
     self.receivedFirstFrame = false
 
-    mountOnDemandWebView(in: hostView)
+    mountOnDemandWebView(in: hostView, sessionID: sessionID)
 
     do {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -130,7 +238,7 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
       }
     }
 
-    let stagedURL = finalizeStagedAudio()
+    let stagedURL = await audioIO.finish(sessionID: sessionID)
     // Critical JetSam defense: destroy WebView synchronously before returning.
     teardownInternal(abortWriter: false)
     return stagedURL
@@ -150,7 +258,7 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
 
   // MARK: - On-Demand WebView Mounting & Immediate Teardown
 
-  private func mountOnDemandWebView(in hostView: UIView) {
+  private func mountOnDemandWebView(in hostView: UIView, sessionID: UUID) {
     let configuration = WKWebViewConfiguration()
     configuration.allowsInlineMediaPlayback = true
     configuration.allowsPictureInPictureMediaPlayback = false
@@ -174,7 +282,13 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
     hostView.addSubview(created)
     hostView.sendSubviewToBack(created)
     webView = created
-    created.loadHTMLString(Self.capturePageHTML, baseURL: Self.secureOrigin)
+    isCapturing = true
+    captureStartedUptime = ProcessInfo.processInfo.systemUptime
+    scheduleFirstFrameTimeout(for: sessionID)
+    startHeartbeatLoop(for: sessionID)
+    // Inject `sessionID` directly so JS auto-starts `getUserMedia` + `AudioWorklet` in parallel
+    // immediately on load — eliminating 1 full WebContent <-> Swift IPC round-trip!
+    created.loadHTMLString(Self.makeCapturePageHTML(autoStartSessionID: sessionID.uuidString), baseURL: Self.secureOrigin)
   }
 
   private func teardownInternal(abortWriter: Bool) {
@@ -191,11 +305,7 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
     isDraining = false
     receivedFirstFrame = false
     activeSessionID = nil
-
-    if abortWriter {
-      writer?.abort()
-    }
-    writer = nil
+    audioIO.reset(abortWriter: abortWriter)
 
     onPCMCallback = nil
     onLevelCallback = nil
@@ -218,22 +328,6 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
     }
     webView = nil
     messageProxy = nil
-  }
-
-  private func finalizeStagedAudio() -> URL? {
-    guard let activeWriter = writer else { return nil }
-    writer = nil
-    do {
-      let descriptor = try activeWriter.finish()
-      guard descriptor.byteCount >= StreamingStagedAudio.minimumBytes else {
-        StreamingStagedAudio.remove(at: descriptor.fileURL)
-        return nil
-      }
-      return descriptor.fileURL
-    } catch {
-      activeWriter.abort()
-      return nil
-    }
   }
 
   private func cancelScheduledTasks() {
@@ -261,16 +355,7 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
 
   // MARK: - Capture Lifecycle
 
-  private func beginJSCapture() {
-    guard let sessionID = activeSessionID, let webView, !isCapturing else { return }
-    // Keep `loadTimeoutTask` running until JS actually emits `"started"` so a stalled
-    // `getUserMedia` or `AudioContext` never leaves the keyboard stuck in "准备中…".
-    isCapturing = true
-    receivedFirstFrame = false
-    captureStartedUptime = ProcessInfo.processInfo.systemUptime
-
-    webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
-
+  private func startHeartbeatLoop(for sessionID: UUID) {
     heartbeatTask?.cancel()
     heartbeatTask = Task { @MainActor [weak self] in
       while !Task.isCancelled {
@@ -279,7 +364,16 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
         _ = try? await self.webView?.evaluateJavaScript("window.olHeartbeat('\(sessionID.uuidString)'); 0")
       }
     }
+  }
 
+  private func beginJSCapture() {
+    guard let sessionID = activeSessionID, let webView, !isCapturing else { return }
+    isCapturing = true
+    receivedFirstFrame = false
+    captureStartedUptime = ProcessInfo.processInfo.systemUptime
+
+    webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+    startHeartbeatLoop(for: sessionID)
     scheduleFirstFrameTimeout(for: sessionID)
 
     webView.evaluateJavaScript("window.olStartCapture('\(sessionID.uuidString)'); 0") { [weak self] _, error in
@@ -295,7 +389,7 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
   private func scheduleLoadTimeout(for sessionID: UUID) {
     loadTimeoutTask?.cancel()
     loadTimeoutTask = Task { @MainActor [weak self] in
-      do { try await Task.sleep(nanoseconds: 3_800_000_000) } catch { return }
+      do { try await Task.sleep(nanoseconds: 2_400_000_000) } catch { return }
       guard let self, self.activeSessionID == sessionID, self.startContinuation != nil else { return }
       self.handleCaptureFailure("语音采集引擎准备超时，请重试。")
     }
@@ -343,11 +437,11 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
 
     case "audio":
       guard (isCapturing || isDraining),
+            let sessionID = activeSessionID,
             let idString = payload["id"] as? String,
-            idString == activeSessionID?.uuidString,
+            idString == sessionID.uuidString,
             let base64 = payload["data"] as? String,
-            let pcm = Data(base64Encoded: base64),
-            !pcm.isEmpty
+            !base64.isEmpty
       else { return }
 
       if !receivedFirstFrame {
@@ -356,24 +450,24 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
         firstFrameTimeoutTask = nil
       }
 
-      if let writer {
-        do {
-          try writer.append(pcm)
-        } catch StagedAudioError.exceedsMaxSize {
-          handleCaptureFailure("录音已达到最长时长限制。")
-          return
-        } catch {
-          handleCaptureFailure("音频写入失败，请重试。")
-          return
-        }
-      }
-
       let rawRMS = (payload["rms"] as? NSNumber)?.floatValue ?? 0
       let clampedRMS = rawRMS.isFinite ? min(1.0, max(0.0, rawRMS)) : 0
       let elapsed = max(0, ProcessInfo.processInfo.systemUptime - captureStartedUptime)
-      onPCMCallback?(pcm)
       onLevelCallback?(clampedRMS)
       onElapsedCallback?(elapsed)
+
+      let pcmCallback = onPCMCallback
+      audioIO.enqueue(
+        sessionID: sessionID,
+        base64: base64,
+        onPCM: pcmCallback,
+        onFailure: { [weak self] message in
+          Task { @MainActor [weak self] in
+            guard let self, self.activeSessionID == sessionID else { return }
+            self.handleCaptureFailure(message)
+          }
+        }
+      )
 
     case "stopped":
       guard let idString = payload["id"] as? String, idString == activeSessionID?.uuidString else { return }
@@ -409,12 +503,15 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
     }
   }
 
-  // MARK: - Embedded Capture Page (AudioWorklet with ScriptProcessor fallback)
+  // MARK: - Embedded Capture Page (Auto-Start + Parallel getUserMedia/Worklet + Deterministic Flush)
 
-  private static let capturePageHTML = """
+  private static func makeCapturePageHTML(autoStartSessionID: String) -> String {
+    let escapedID = autoStartSessionID.replacingOccurrences(of: "'", with: "")
+    return """
   <!doctype html><html><head><meta charset="utf-8"></head><body><script>
   (function() {
     const TARGET_RATE = \(Int(sampleRate));
+    const AUTO_SESSION_ID = '\(escapedID)';
     const post = (msg) => {
       try { window.webkit.messageHandlers.\(handlerName).postMessage(msg); } catch (_) {}
     };
@@ -457,13 +554,15 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
           this.phase = 0;
           this.prevSample = 0;
           this.hasPrev = false;
-          this.acc = new Int16Array(1024);
+          // 512 samples @ 16kHz = 32ms chunks (2x lower tail latency & crisper streaming).
+          this.acc = new Int16Array(512);
           this.accLen = 0;
           this.energy = 0;
           this.energySamples = 0;
           this.port.onmessage = (event) => {
             if (event && event.data === 'flush') {
               this.flush();
+              this.port.postMessage({ flushed: true });
             }
           };
         }
@@ -523,17 +622,22 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
       clearMediaSession();
 
       let stopped = false;
+      let finalized = false;
       let stream = null;
       let context = null;
       let source = null;
       let node = null;
       let sink = null;
       let watchdog = null;
+      let flushTimer = null;
       let workletURL = null;
 
       const audioSession = navigator.audioSession;
 
       const finalizeCleanup = (silent) => {
+        if (finalized) return;
+        finalized = true;
+        if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
         if (watchdog) { clearInterval(watchdog); watchdog = null; }
         try {
           if (node) {
@@ -558,7 +662,8 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
         if (activeSession && activeSession.id === id) activeSession = null;
         if (!silent && node && node.port) {
           try { node.port.postMessage('flush'); } catch (_) {}
-          setTimeout(() => finalizeCleanup(false), 20);
+          // Deterministic flush ack fires immediately (~1-2ms); 45ms safety ceiling if worklet hung.
+          flushTimer = setTimeout(() => finalizeCleanup(false), 45);
           return;
         }
         finalizeCleanup(silent);
@@ -578,9 +683,16 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
       };
 
       try {
-        // Disable echoCancellation so iOS VoiceProcessingIO does not distort speech harmonics
-        // or switch to low-bandwidth telephony audio routes.
-        stream = await navigator.mediaDevices.getUserMedia({
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        try {
+          context = new AudioCtx({ latencyHint: 'interactive' });
+        } catch (_) {
+          context = new AudioCtx({ sampleRate: TARGET_RATE, latencyHint: 'interactive' });
+        }
+
+        // Overlap `getUserMedia()` hardware negotiation IN PARALLEL with `audioWorklet.addModule()`
+        // so WebKit startup drops by ~50-150ms!
+        const mediaPromise = navigator.mediaDevices.getUserMedia({
           audio: {
             echoCancellation: false,
             noiseSuppression: true,
@@ -589,6 +701,24 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
           },
           video: false
         });
+
+        const workletPromise = (async () => {
+          if (!context.audioWorklet || typeof AudioWorkletNode === 'undefined') return false;
+          try {
+            const blob = new Blob([workletCode], { type: 'application/javascript' });
+            workletURL = URL.createObjectURL(blob);
+            await Promise.race([
+              context.audioWorklet.addModule(workletURL),
+              new Promise((_, reject) => setTimeout(() => reject(new Error('worklet-timeout')), 1600))
+            ]);
+            return true;
+          } catch (_) {
+            return false;
+          }
+        })();
+
+        const [resolvedStream, workletReady] = await Promise.all([mediaPromise, workletPromise]);
+        stream = resolvedStream;
         if (stopped) {
           stream.getTracks().forEach(t => t.stop());
           try { if (audioSession) audioSession.type = 'ambient'; } catch (_) {}
@@ -600,48 +730,39 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
         if (!track) { fail('failed', 'NoAudioTrack'); return; }
         track.onended = () => fail('interrupted', 'track-ended');
 
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        // Prefer native 16 kHz CoreAudio resampling first; fall back to hardware rate if unsupported.
-        try {
-          context = new AudioCtx({ sampleRate: TARGET_RATE, latencyHint: 'interactive' });
-        } catch (_) {
-          context = new AudioCtx({ latencyHint: 'interactive' });
-        }
-        await context.resume();
+        await Promise.race([
+          context.resume(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('audio-context-resume-timeout')), 1400))
+        ]);
         if (stopped) { cleanup(true); return; }
 
         source = context.createMediaStreamSource(stream);
 
         let attachedWorklet = false;
-        if (context.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+        if (workletReady && !stopped) {
           try {
-            const blob = new Blob([workletCode], { type: 'application/javascript' });
-            workletURL = URL.createObjectURL(blob);
-            // Guard against AudioWorklet module loading hanging inside keyboard extension WebKit:
-            // allow 1600ms so AudioWorklet (numberOfOutputs: 0, zero Control Center playback) succeeds cleanly.
-            await Promise.race([
-              context.audioWorklet.addModule(workletURL),
-              new Promise((_, reject) => setTimeout(() => reject(new Error('worklet-timeout')), 1600))
-            ]);
-            if (!stopped) {
-              const worklet = new AudioWorkletNode(context, 'ol-pcm-processor', {
-                numberOfInputs: 1,
-                numberOfOutputs: 0,
-                channelCount: 1,
-                processorOptions: { targetRate: TARGET_RATE }
-              });
-              worklet.port.onmessage = (event) => {
-                const data = event.data;
-                if (!data || !data.buffer) return;
+            const worklet = new AudioWorkletNode(context, 'ol-pcm-processor', {
+              numberOfInputs: 1,
+              numberOfOutputs: 0,
+              channelCount: 1,
+              processorOptions: { targetRate: TARGET_RATE }
+            });
+            worklet.port.onmessage = (event) => {
+              const data = event.data;
+              if (!data) return;
+              if (data.buffer) {
                 const int16 = new Int16Array(data.buffer);
                 if (int16.length > 0) {
                   post({ type: 'audio', id, data: encodePCM(int16), rms: data.rms || 0 });
                 }
-              };
-              source.connect(worklet);
-              node = worklet;
-              attachedWorklet = true;
-            }
+              }
+              if (data.flushed) {
+                finalizeCleanup(false);
+              }
+            };
+            source.connect(worklet);
+            node = worklet;
+            attachedWorklet = true;
           } catch (_) {
             attachedWorklet = false;
           }
@@ -705,10 +826,15 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
     };
 
     clearMediaSession();
-    post({ type: 'ready' });
+    if (AUTO_SESSION_ID) {
+      window.olStartCapture(AUTO_SESSION_ID);
+    } else {
+      post({ type: 'ready' });
+    }
   })();
   </script></body></html>
   """
+  }
 }
 
 extension WebViewAudioCapture: WKUIDelegate, WKNavigationDelegate {

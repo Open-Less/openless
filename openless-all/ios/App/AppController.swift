@@ -21,6 +21,7 @@ final class AppController: ObservableObject {
   private(set) var services: ApplicationServices
 
   private var memoryWarningToken: NSObjectProtocol?
+  private var terminateToken: NSObjectProtocol?
   private var bootstrapped = false
 
   var voice: VoiceSessionUseCase { services.voice }
@@ -52,6 +53,16 @@ final class AppController: ObservableObject {
         self?.services.handleMemoryWarning()
       }
     }
+
+    terminateToken = NotificationCenter.default.addObserver(
+      forName: UIApplication.willTerminateNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self else { return }
+      SharedContainer.closeSharedMailbox(checkpoint: true)
+      self.services.close()
+    }
   }
 
   func bootstrap() async {
@@ -65,9 +76,11 @@ final class AppController: ObservableObject {
     switch phase {
     case .active:
       refreshKeyboardExtensionStatus()
-      services.handleSceneActiveChanged(isForeground: true)
-    case .background, .inactive:
-      services.handleSceneActiveChanged(isForeground: false)
+      services.handleSceneActiveChanged(isForeground: true, isBackground: false)
+    case .inactive:
+      services.handleSceneActiveChanged(isForeground: false, isBackground: false)
+    case .background:
+      services.handleSceneActiveChanged(isForeground: false, isBackground: true)
     @unknown default:
       break
     }
@@ -86,10 +99,31 @@ final class AppController: ObservableObject {
   }
 
   func refreshKeyboardExtensionStatus() {
-    keyboardExtensionStatus = try? services.mailbox?.value(
+    let next = try? services.mailbox?.value(
       KeyboardExtensionStatus.self,
       for: KeyboardExtensionStatus.mailboxKey
     )
+    if keyboardExtensionStatus != next {
+      keyboardExtensionStatus = next
+    }
+  }
+
+  /// Non-blocking refresh for screen push transitions so App Group SQLite reads
+  /// never contend with the first frame of a navigation animation.
+  func refreshKeyboardExtensionStatusAsync() {
+    guard let mailbox = services.mailbox else { return }
+    Task.detached(priority: .utility) { [weak self] in
+      let next = try? mailbox.value(
+        KeyboardExtensionStatus.self,
+        for: KeyboardExtensionStatus.mailboxKey
+      )
+      await MainActor.run { [weak self] in
+        guard let self else { return }
+        if self.keyboardExtensionStatus != next {
+          self.keyboardExtensionStatus = next
+        }
+      }
+    }
   }
 
   private func wireInterfaceSync() {

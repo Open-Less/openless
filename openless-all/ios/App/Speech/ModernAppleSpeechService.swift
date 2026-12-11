@@ -10,6 +10,7 @@ import Speech
 nonisolated enum SpeechLocaleResolver: Sendable {
   static func candidateLocales(
     preferred: String?,
+    scriptPreference: ChineseScriptPreference = .simplified,
     systemLanguages: [String] = Locale.preferredLanguages
   ) -> [Locale] {
     var orderedIdentifiers: [String] = []
@@ -20,19 +21,49 @@ nonisolated enum SpeechLocaleResolver: Sendable {
       orderedIdentifiers.append(canonical)
     }
 
+    var isExplicit = false
     if let preferred {
       let trimmed = preferred.trimmingCharacters(in: .whitespacesAndNewlines)
       if !trimmed.isEmpty && trimmed.lowercased() != "auto" {
+        isExplicit = true
         appendUnique(trimmed)
       }
     }
 
-    for sys in systemLanguages {
-      appendUnique(sys)
+    if !isExplicit {
+      // Prioritize user's Chinese output script preference (Simplified by default) over iOS
+      // system Traditional Chinese locale so auto-mode recognition matches user intent.
+      if scriptPreference == .simplified {
+        appendUnique("zh-Hans-CN")
+        for sys in systemLanguages {
+          let canonical = normalizeIdentifier(sys)
+          if canonical.hasPrefix("zh-Hant") { continue }
+          appendUnique(canonical)
+        }
+      } else {
+        for sys in systemLanguages {
+          let canonical = normalizeIdentifier(sys)
+          if canonical.hasPrefix("zh-Hant") {
+            appendUnique(canonical)
+          }
+        }
+        appendUnique("zh-Hant-TW")
+        for sys in systemLanguages {
+          appendUnique(sys)
+        }
+      }
+    } else {
+      for sys in systemLanguages {
+        let canonical = normalizeIdentifier(sys)
+        if scriptPreference == .simplified && canonical.hasPrefix("zh-Hant") { continue }
+        appendUnique(canonical)
+      }
     }
 
-    // Fallback order covering the 5 supported primary locales
-    for fallback in ["zh-Hans-CN", "en-US", "zh-Hant-TW", "ja-JP", "ko-KR"] {
+    let fallbacks = scriptPreference == .simplified
+      ? ["zh-Hans-CN", "en-US", "zh-Hant-TW", "ja-JP", "ko-KR"]
+      : ["zh-Hant-TW", "zh-Hant-HK", "zh-Hans-CN", "en-US", "ja-JP", "ko-KR"]
+    for fallback in fallbacks {
       appendUnique(fallback)
     }
 
@@ -102,25 +133,96 @@ final class ModernAppleSpeechService: AppleSpeechBackend {
   private var failureReported = false
   private(set) var sessionID: String?
 
-  private static func resolveModule(localeIdentifier: String?) async throws -> any SpeechModule {
-    let candidates = SpeechLocaleResolver.candidateLocales(preferred: localeIdentifier)
+  // Cache resolved locale + best audio format across sessions to skip 3 serial `speechd`
+  // IPC queries (`supportedLocale`, `AssetInventory.status`, `bestAvailableAudioFormat`) on start.
+  private static var cachedModuleSelection: (key: String, useSpeechTranscriber: Bool, localeID: String, format: AVAudioFormat)?
+
+  private static func resolveModuleDetail(
+    localeIdentifier: String?,
+    scriptPreference: ChineseScriptPreference = .simplified
+  ) async throws -> (module: any SpeechModule, useSpeechTranscriber: Bool, localeID: String) {
+    let candidates = SpeechLocaleResolver.candidateLocales(
+      preferred: localeIdentifier,
+      scriptPreference: scriptPreference
+    )
     if SpeechTranscriber.isAvailable {
       for requested in candidates {
         if let supported = await SpeechTranscriber.supportedLocale(equivalentTo: requested) {
-          return SpeechTranscriber(locale: supported, preset: .timeIndexedProgressiveTranscription)
+          return (
+            SpeechTranscriber(locale: supported, preset: .timeIndexedProgressiveTranscription),
+            true,
+            supported.identifier
+          )
         }
       }
     }
     for requested in candidates {
       if let supported = await DictationTranscriber.supportedLocale(equivalentTo: requested) {
-        return DictationTranscriber(locale: supported, preset: .progressiveLongDictation)
+        return (
+          DictationTranscriber(locale: supported, preset: .progressiveLongDictation),
+          false,
+          supported.identifier
+        )
       }
     }
     throw VoiceFailure.unsupportedLanguage
   }
 
-  static func assetStatus(localeIdentifier: String?) async -> AppleSpeechAssetStatus {
-    guard let module = try? await resolveModule(localeIdentifier: localeIdentifier) else {
+  private static func resolveModule(
+    localeIdentifier: String?,
+    scriptPreference: ChineseScriptPreference = .simplified
+  ) async throws -> any SpeechModule {
+    try await resolveModuleDetail(
+      localeIdentifier: localeIdentifier,
+      scriptPreference: scriptPreference
+    ).module
+  }
+
+  private static func resolveModuleAndFormatFast(
+    localeIdentifier: String?,
+    scriptPreference: ChineseScriptPreference,
+    sourceFormat: AVAudioFormat
+  ) async throws -> (module: any SpeechModule, speechFormat: AVAudioFormat) {
+    let key = "\(localeIdentifier ?? "auto")|\(scriptPreference.rawValue)"
+    if let cached = cachedModuleSelection, cached.key == key {
+      let module: any SpeechModule = cached.useSpeechTranscriber
+        ? SpeechTranscriber(locale: Locale(identifier: cached.localeID), preset: .timeIndexedProgressiveTranscription)
+        : DictationTranscriber(locale: Locale(identifier: cached.localeID), preset: .progressiveLongDictation)
+      return (module, cached.format)
+    }
+
+    let resolved = try await resolveModuleDetail(
+      localeIdentifier: localeIdentifier,
+      scriptPreference: scriptPreference
+    )
+    let module = resolved.module
+    guard await AssetInventory.status(forModules: [module]) == .installed else {
+      throw VoiceFailure.assetsMissing
+    }
+    let resolvedSpeechFormat: AVAudioFormat?
+    if let natural = await SpeechAnalyzer.bestAvailableAudioFormat(
+      compatibleWith: [module],
+      considering: sourceFormat
+    ) {
+      resolvedSpeechFormat = natural
+    } else {
+      resolvedSpeechFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module])
+    }
+    guard let speechFormat = resolvedSpeechFormat else {
+      throw VoiceFailure.format
+    }
+    cachedModuleSelection = (key, resolved.useSpeechTranscriber, resolved.localeID, speechFormat)
+    return (module, speechFormat)
+  }
+
+  static func assetStatus(
+    localeIdentifier: String?,
+    scriptPreference: ChineseScriptPreference = .simplified
+  ) async -> AppleSpeechAssetStatus {
+    guard let module = try? await resolveModule(
+      localeIdentifier: localeIdentifier,
+      scriptPreference: scriptPreference
+    ) else {
       return .unsupported
     }
     switch await AssetInventory.status(forModules: [module]) {
@@ -139,10 +241,14 @@ final class ModernAppleSpeechService: AppleSpeechBackend {
 
   static func prepareAssets(
     localeIdentifier: String?,
+    scriptPreference: ChineseScriptPreference = .simplified,
     allowDownload: Bool,
     onProgress: (@MainActor @Sendable (Double) -> Void)? = nil
   ) async throws {
-    let module = try await resolveModule(localeIdentifier: localeIdentifier)
+    let module = try await resolveModule(
+      localeIdentifier: localeIdentifier,
+      scriptPreference: scriptPreference
+    )
     let status = await AssetInventory.status(forModules: [module])
     if status == .installed {
       onProgress?(1.0)
@@ -164,12 +270,14 @@ final class ModernAppleSpeechService: AppleSpeechBackend {
     guard await AssetInventory.status(forModules: [module]) == .installed else {
       throw VoiceFailure.assetsMissing
     }
+    cachedModuleSelection = nil
     onProgress?(1.0)
   }
 
   func start(
     id: String,
     localeIdentifier: String?,
+    scriptPreference: ChineseScriptPreference = .simplified,
     hotwords: [String] = [],
     onPartial: @escaping @MainActor @Sendable (String) -> Void,
     onFailure: @escaping @MainActor @Sendable (String) -> Void
@@ -177,27 +285,16 @@ final class ModernAppleSpeechService: AppleSpeechBackend {
     guard sessionID == nil else { throw ContractError.invalidTransition }
     sessionID = id
     do {
-      let module = try await Self.resolveModule(localeIdentifier: localeIdentifier)
-      guard await AssetInventory.status(forModules: [module]) == .installed else {
-        throw VoiceFailure.assetsMissing
-      }
-      guard sessionID == id, !Task.isCancelled else { throw VoiceFailure.cancelled }
-
       guard let sourceFormat = AudioPCM.makeTargetFormat() else {
         throw VoiceFailure.format
       }
-      let resolvedSpeechFormat: AVAudioFormat?
-      if let natural = await SpeechAnalyzer.bestAvailableAudioFormat(
-        compatibleWith: [module],
-        considering: sourceFormat
-      ) {
-        resolvedSpeechFormat = natural
-      } else {
-        resolvedSpeechFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module])
-      }
-      guard let speechFormat = resolvedSpeechFormat,
-            let converter = AVAudioConverter(from: sourceFormat, to: speechFormat)
-      else {
+      let (module, speechFormat) = try await Self.resolveModuleAndFormatFast(
+        localeIdentifier: localeIdentifier,
+        scriptPreference: scriptPreference,
+        sourceFormat: sourceFormat
+      )
+      guard sessionID == id, !Task.isCancelled else { throw VoiceFailure.cancelled }
+      guard let converter = AVAudioConverter(from: sourceFormat, to: speechFormat) else {
         throw VoiceFailure.format
       }
 

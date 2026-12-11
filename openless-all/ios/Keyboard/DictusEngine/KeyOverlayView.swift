@@ -4,13 +4,14 @@ import UIKit
 
 @MainActor
 final class DictusKeyOverlayView: UIView {
-  private final class OverlayShadowView: UIView {}
-
   private let ghostKeyView: DictusGhostKeyView
   private let theme: DictusTheme
 
   let overlayContentView: UIView
-  private var shadowView: OverlayShadowView?
+  private let shapeLayer = CAShapeLayer()
+  private var lastOverlayFrame: CGRect = .zero
+  private var lastContentFrame: CGRect = .zero
+  private var lastContentHeight: CGFloat = 0
 
   init(ghostKeyView: DictusGhostKeyView, key: KeyDefinition, theme: DictusTheme) {
     self.ghostKeyView = ghostKeyView
@@ -22,6 +23,22 @@ final class DictusKeyOverlayView: UIView {
     super.init(frame: CGRect(x: 0, y: 0, width: ghostKeyView.frame.width, height: ghostKeyView.frame.height * 2))
     translatesAutoresizingMaskIntoConstraints = false
     backgroundColor = .clear
+    isOpaque = false
+
+    shapeLayer.fillColor = theme.colors.popup.cgColor
+    if theme.colors.popupBorder != .clear {
+      shapeLayer.strokeColor = theme.colors.popupBorder.cgColor
+      shapeLayer.lineWidth = 0.75
+    } else {
+      shapeLayer.strokeColor = nil
+      shapeLayer.lineWidth = 0
+    }
+    shapeLayer.shadowColor = UIColor.black.cgColor
+    shapeLayer.shadowOffset = CGSize(width: 0, height: theme.popupCornerRadius / 2.0)
+    shapeLayer.shadowOpacity = 0.28
+    shapeLayer.shadowRadius = 8.0
+    layer.insertSublayer(shapeLayer, at: 0)
+
     addSubview(overlayContentView)
 
     overlayContentView.topAnchor
@@ -49,54 +66,27 @@ final class DictusKeyOverlayView: UIView {
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  private func addShadow() {
-    guard shadowView == nil, let superview else { return }
-    let shadow = OverlayShadowView()
-    shadowView = shadow
-    shadow.translatesAutoresizingMaskIntoConstraints = false
-    shadow.backgroundColor = .black
-    shadow.isUserInteractionEnabled = false
-    superview.insertSubview(shadow, belowSubview: self)
-    shadow.dictusFill(superview: overlayContentView)
-    shadow.layer.shadowColor = UIColor.black.cgColor
-    shadow.layer.shadowOffset = CGSize(width: 0, height: theme.popupCornerRadius / 2.0)
-    shadow.layer.shadowOpacity = 0.35
-    shadow.layer.shadowRadius = 10.0
-    shadow.clipsToBounds = false
-  }
-
-  override func didMoveToSuperview() {
-    shadowView?.removeFromSuperview()
-    shadowView = nil
-    addShadow()
-    super.didMoveToSuperview()
-  }
-
-  override func removeFromSuperview() {
-    shadowView?.removeFromSuperview()
-    shadowView = nil
-    super.removeFromSuperview()
-  }
-
-  override func draw(_ rect: CGRect) {
-    guard superview != nil else { return }
-    let path = createPath()
-    let bezier = UIBezierPath(cgPath: path)
-    theme.colors.popup.setFill()
-    bezier.fill()
-    if theme.colors.popupBorder != .clear {
-      theme.colors.popupBorder.setStroke()
-      bezier.stroke()
-    }
-
-    let mask = CAShapeLayer()
-    mask.path = path
-    layer.mask = mask
-  }
-
   override func layoutSubviews() {
     super.layoutSubviews()
-    setNeedsDisplay()
+    guard superview != nil, bounds.width > 0, bounds.height > 0 else { return }
+    let contentFrame = ghostKeyView.convert(ghostKeyView.contentView.frame, to: superview)
+    let contentHeight = overlayContentView.frame.height
+    if frame != lastOverlayFrame
+      || contentFrame != lastContentFrame
+      || contentHeight != lastContentHeight
+      || shapeLayer.path == nil
+    {
+      lastOverlayFrame = frame
+      lastContentFrame = contentFrame
+      lastContentHeight = contentHeight
+      let path = createPath(contentFrame: contentFrame)
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      shapeLayer.frame = bounds
+      shapeLayer.path = path
+      shapeLayer.shadowPath = path
+      CATransaction.commit()
+    }
   }
 
   fileprivate struct PopupPathPoint {
@@ -104,10 +94,10 @@ final class DictusKeyOverlayView: UIView {
     let point: CGPoint
   }
 
-  private func createPath() -> CGPath {
-    let points = getOverlayPoints()
+  private func createPath(contentFrame: CGRect) -> CGPath {
+    let points = getOverlayPoints(contentFrame: contentFrame)
     let path = CGMutablePath()
-    path.move(to: CGPoint(x: frame.midX, y: 0.0))
+    path.move(to: CGPoint(x: bounds.midX, y: 0.0))
     for (index, pt) in points.enumerated() where index < points.count - 1 {
       path.addArc(tangent1End: pt.point, tangent2End: points[index + 1].point, radius: pt.radius)
     }
@@ -115,26 +105,31 @@ final class DictusKeyOverlayView: UIView {
     return path
   }
 
-  private func getOverlayPoints() -> [PopupPathPoint] {
+  private func getOverlayPoints(contentFrame: CGRect) -> [PopupPathPoint] {
     let bubbleHeight = overlayContentView.frame.height + theme.popupCornerRadius * 2
     let topCenter = CGPoint(x: bounds.midX, y: 0.0).withPopupRadius(theme.popupCornerRadius)
     let topLeft = CGPoint.zero.withPopupRadius(theme.popupCornerRadius)
     let letterBottomLeft = CGPoint(x: 0, y: bubbleHeight).withPopupRadius(theme.popupCornerRadius)
-    let letterBottomRight = CGPoint(x: frame.width, y: bubbleHeight).withPopupRadius(theme.popupCornerRadius)
-    let topRight = CGPoint(x: frame.width, y: 0.0).withPopupRadius(theme.popupCornerRadius)
+    let letterBottomRight = CGPoint(x: bounds.width, y: bubbleHeight).withPopupRadius(theme.popupCornerRadius)
+    let topRight = CGPoint(x: bounds.width, y: 0.0).withPopupRadius(theme.popupCornerRadius)
 
     let shouldShowRoundedRect = bounds.maxY < bubbleHeight
     let shouldShowRegularBubble = bounds.width < ghostKeyView.frame.width * 2
-    let contentFrame = ghostKeyView.convert(ghostKeyView.contentView.frame, to: superview)
+
+    // Clamp stem coordinates strictly inside `bounds` so edge keys or mid-layout frames never
+    // produce a stretched horizontal tail outside the popup bubble.
+    let stemWidth = min(bounds.width, max(1, contentFrame.width))
+    let stemMinX = max(0, min(bounds.width - stemWidth, contentFrame.minX - frame.minX))
+    let stemMaxX = min(bounds.width, stemMinX + stemWidth)
 
     if shouldShowRoundedRect {
       return [topCenter, topLeft, letterBottomLeft, letterBottomRight, topRight, topCenter]
     } else if shouldShowRegularBubble {
       let y = overlayContentView.frame.height + theme.popupCornerRadius * 3
-      let keyTopLeft = CGPoint(x: contentFrame.minX - frame.minX, y: y).withPopupRadius(theme.popupCornerRadius)
-      let keyTopRight = CGPoint(x: contentFrame.maxX - frame.minX, y: y).withPopupRadius(theme.popupCornerRadius)
-      let bottomLeft = CGPoint(x: contentFrame.minX - frame.minX, y: bounds.maxY).withPopupRadius(theme.keyCornerRadius)
-      let bottomRight = CGPoint(x: contentFrame.maxX - frame.minX, y: bounds.maxY).withPopupRadius(theme.keyCornerRadius)
+      let keyTopLeft = CGPoint(x: stemMinX, y: y).withPopupRadius(theme.popupCornerRadius)
+      let keyTopRight = CGPoint(x: stemMaxX, y: y).withPopupRadius(theme.popupCornerRadius)
+      let bottomLeft = CGPoint(x: stemMinX, y: bounds.maxY).withPopupRadius(theme.keyCornerRadius)
+      let bottomRight = CGPoint(x: stemMaxX, y: bounds.maxY).withPopupRadius(theme.keyCornerRadius)
       return [
         topCenter, topLeft, letterBottomLeft, keyTopLeft, bottomLeft,
         bottomRight, keyTopRight, letterBottomRight, topRight, topCenter,
@@ -142,7 +137,7 @@ final class DictusKeyOverlayView: UIView {
     } else {
       var bubbleConnectionCornerRadius = theme.popupCornerRadius
       var keyRadius = theme.keyCornerRadius
-      let space = frame.height - bubbleHeight
+      let space = bounds.height - bubbleHeight
       if space >= 0 {
         if space <= keyRadius {
           bubbleConnectionCornerRadius = 0
@@ -151,17 +146,17 @@ final class DictusKeyOverlayView: UIView {
           bubbleConnectionCornerRadius = space - keyRadius
         }
       }
-      let leftRadius = contentFrame.minX - frame.minX < theme.popupCornerRadius ? 0 : theme.popupCornerRadius
-      let rightRadius = contentFrame.maxX - frame.minX > frame.width - theme.popupCornerRadius ? 0 : theme.popupCornerRadius
+      let leftRadius = stemMinX < theme.popupCornerRadius ? 0 : theme.popupCornerRadius
+      let rightRadius = stemMaxX > bounds.width - theme.popupCornerRadius ? 0 : theme.popupCornerRadius
       return [
         topCenter,
         topLeft,
         CGPoint(x: 0, y: bubbleHeight).withPopupRadius(leftRadius),
-        CGPoint(x: contentFrame.minX - frame.minX, y: bubbleHeight).withPopupRadius(bubbleConnectionCornerRadius),
-        CGPoint(x: contentFrame.minX - frame.minX, y: bounds.maxY).withPopupRadius(keyRadius),
-        CGPoint(x: contentFrame.maxX - frame.minX, y: bounds.maxY).withPopupRadius(keyRadius),
-        CGPoint(x: contentFrame.maxX - frame.minX, y: bubbleHeight).withPopupRadius(bubbleConnectionCornerRadius),
-        CGPoint(x: frame.width, y: bubbleHeight).withPopupRadius(rightRadius),
+        CGPoint(x: stemMinX, y: bubbleHeight).withPopupRadius(bubbleConnectionCornerRadius),
+        CGPoint(x: stemMinX, y: bounds.maxY).withPopupRadius(keyRadius),
+        CGPoint(x: stemMaxX, y: bounds.maxY).withPopupRadius(keyRadius),
+        CGPoint(x: stemMaxX, y: bubbleHeight).withPopupRadius(bubbleConnectionCornerRadius),
+        CGPoint(x: bounds.width, y: bubbleHeight).withPopupRadius(rightRadius),
         topRight,
         topCenter,
       ]
@@ -181,14 +176,17 @@ final class DictusGhostKeyView: UIView {
 
   init(keyView: DictusKeyView, in parentView: UIView) {
     let translatedFrame = keyView.convert(keyView.bounds, to: parentView)
-    contentView = UIView(frame: keyView.contentView.convert(keyView.contentView.bounds, to: parentView))
+    // Store `contentView` in `keyView` (local) coordinates so `ghostKeyView.convert(contentView.frame, to: superview)`
+    // never double-adds `translatedFrame.origin` before AutoLayout runs its first pass.
+    let localContentFrame = keyView.contentView.convert(keyView.contentView.bounds, to: keyView)
+    contentView = UIView(frame: localContentFrame)
     contentView.translatesAutoresizingMaskIntoConstraints = false
     super.init(frame: translatedFrame)
     addSubview(contentView)
     contentView.centerXAnchor.constraint(equalTo: centerXAnchor).dictusEnable(priority: .required)
     contentView.centerYAnchor.constraint(equalTo: centerYAnchor).dictusEnable(priority: .required)
-    contentView.widthAnchor.constraint(equalToConstant: contentView.frame.width).dictusEnable(priority: .required)
-    contentView.heightAnchor.constraint(equalToConstant: contentView.frame.height).dictusEnable(priority: .required)
+    contentView.widthAnchor.constraint(equalToConstant: localContentFrame.width).dictusEnable(priority: .required)
+    contentView.heightAnchor.constraint(equalToConstant: localContentFrame.height).dictusEnable(priority: .required)
     isUserInteractionEnabled = false
   }
 

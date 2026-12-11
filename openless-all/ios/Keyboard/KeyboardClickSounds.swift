@@ -19,6 +19,37 @@ enum KeyboardClickSounds {
     UIDevice.current.playInputClick()
   }
 
+  /// Warms all active-tier Taptic Engine feedback generators when the keyboard appears
+  /// so regular keys, modifiers, and candidate taps fire with zero spin-up latency.
+  static func prepareForInteraction(hapticStrength: HapticFeedbackStrength) {
+    guard hapticStrength != .off else { return }
+    let sel = selectionFeedback ?? UISelectionFeedbackGenerator()
+    selectionFeedback = sel
+    sel.prepare()
+    switch hapticStrength {
+    case .off:
+      return
+    case .light:
+      let light = lightImpact ?? UIImpactFeedbackGenerator(style: .light)
+      lightImpact = light
+      light.prepare()
+    case .medium:
+      let light = lightImpact ?? UIImpactFeedbackGenerator(style: .light)
+      let medium = mediumImpact ?? UIImpactFeedbackGenerator(style: .medium)
+      lightImpact = light
+      mediumImpact = medium
+      light.prepare()
+      medium.prepare()
+    case .heavy:
+      let medium = mediumImpact ?? UIImpactFeedbackGenerator(style: .medium)
+      let heavy = heavyImpact ?? UIImpactFeedbackGenerator(style: .heavy)
+      mediumImpact = medium
+      heavyImpact = heavy
+      medium.prepare()
+      heavy.prepare()
+    }
+  }
+
   static func playKeyFeedback(
     clickEnabled: Bool,
     hapticStrength: HapticFeedbackStrength,
@@ -34,25 +65,30 @@ enum KeyboardClickSounds {
       let generator = lightImpact ?? UIImpactFeedbackGenerator(style: .light)
       lightImpact = generator
       generator.impactOccurred(intensity: isModifier ? 0.55 : 0.42)
+      generator.prepare()
     case .medium:
       if isModifier {
         let generator = mediumImpact ?? UIImpactFeedbackGenerator(style: .medium)
         mediumImpact = generator
         generator.impactOccurred(intensity: 0.72)
+        generator.prepare()
       } else {
         let generator = lightImpact ?? UIImpactFeedbackGenerator(style: .light)
         lightImpact = generator
         generator.impactOccurred(intensity: 0.78)
+        generator.prepare()
       }
     case .heavy:
       if isModifier {
         let generator = heavyImpact ?? UIImpactFeedbackGenerator(style: .heavy)
         heavyImpact = generator
         generator.impactOccurred(intensity: 0.95)
+        generator.prepare()
       } else {
         let generator = mediumImpact ?? UIImpactFeedbackGenerator(style: .medium)
         mediumImpact = generator
         generator.impactOccurred(intensity: 0.92)
+        generator.prepare()
       }
     }
   }
@@ -62,6 +98,7 @@ enum KeyboardClickSounds {
     let generator = selectionFeedback ?? UISelectionFeedbackGenerator()
     selectionFeedback = generator
     generator.selectionChanged()
+    generator.prepare()
   }
 
   static func playVoiceBoundaryFeedback(hapticStrength: HapticFeedbackStrength) {

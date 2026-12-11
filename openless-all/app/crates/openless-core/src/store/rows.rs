@@ -161,6 +161,37 @@ pub(crate) mod history {
             .collect()
     }
 
+    /// Fast bounded query for recent polish context turns without decoding all
+    /// 200 historical sessions through full lossless JSON validation.
+    pub(crate) fn load_recent_since(
+        conn: &Connection,
+        cutoff_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<DictationSession>, BackendError> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT payload FROM history_session \
+                 WHERE created_at_ms >= ?1 \
+                 ORDER BY seq ASC \
+                 LIMIT ?2",
+            )
+            .map_err(|_| persistence_error("read history store"))?;
+        let payloads = stmt
+            .query_map(rusqlite::params![cutoff_ms, limit as i64], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|_| persistence_error("read history store"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| persistence_error("read history store"))?;
+        payloads
+            .iter()
+            .map(|payload| {
+                serde_json::from_str::<DictationSession>(payload)
+                    .map_err(|_| persistence_error("decode history row"))
+            })
+            .collect()
+    }
+
     pub(crate) fn load_meta(conn: &Connection) -> Result<Vec<Meta>, BackendError> {
         let mut stmt = conn
             .prepare("SELECT id, created_at, source, error_code FROM history_session ORDER BY seq")
@@ -340,6 +371,19 @@ pub(crate) mod dictionary {
             .iter()
             .map(|payload| decode(payload, ALIASES))
             .collect()
+    }
+
+    /// Fast direct-column projection for dictation hotword capture (zero JSON decode/re-encode).
+    pub(crate) fn load_enabled_phrases(conn: &Connection) -> Result<Vec<String>, BackendError> {
+        let mut stmt = conn
+            .prepare("SELECT phrase FROM dictionary_entry WHERE enabled != 0 ORDER BY seq ASC")
+            .map_err(|_| persistence_error("read dictionary store"))?;
+        let phrases = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|_| persistence_error("read dictionary store"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| persistence_error("read dictionary store"))?;
+        Ok(phrases)
     }
 
     fn insert_with_seq(

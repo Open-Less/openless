@@ -77,19 +77,86 @@ public final class Mailbox: @unchecked Sendable {
 
   // MARK: - Typed Voice IPC & Shared State
 
+  private static let commandQueueKey = "voice.command.queue.v1"
+  private static let maxQueuedCommands = 8
+
+  /// Appends a voice command into an atomic bounded FIFO queue (eliminating the legacy
+  /// single-key overwrite race where rapid `.stopPiP` / `.cancel` clobbered an unconsumed
+  /// `.startPiP` and stranded the keyboard until timeout). Also mirrors the latest command
+  /// under `VoiceIPCCommand.mailboxKey` for backward compatibility.
   public func writeCommand(_ command: VoiceIPCCommand) throws {
-    try set(command, for: VoiceIPCCommand.mailboxKey)
+    try transaction {
+      var queue = (try? value([VoiceIPCCommand].self, for: Self.commandQueueKey)) ?? []
+      queue.removeAll { $0.isExpired() }
+
+      if command.action == .cancel {
+        // If `.startPiP` for the exact same session hasn't even been consumed yet,
+        // cancel it locally in O(1) without waking the host to start & immediately abort.
+        let hadUnconsumedStart = queue.contains {
+          $0.sessionID == command.sessionID && $0.action == .startPiP
+        }
+        queue.removeAll { $0.sessionID == command.sessionID }
+        if !hadUnconsumedStart {
+          queue.append(command)
+        }
+      } else {
+        // Deduplicate exact same (sessionID, action) while preserving distinct actions
+        // like `.startPiP` followed by `.stopPiP` in strict FIFO order.
+        queue.removeAll { $0.sessionID == command.sessionID && $0.action == command.action }
+        queue.append(command)
+      }
+
+      if queue.count > Self.maxQueuedCommands {
+        queue = Array(queue.suffix(Self.maxQueuedCommands))
+      }
+      if queue.isEmpty {
+        try remove(for: Self.commandQueueKey)
+        try remove(for: VoiceIPCCommand.mailboxKey)
+      } else {
+        try set(queue, for: Self.commandQueueKey)
+        if let latest = queue.last {
+          try set(latest, for: VoiceIPCCommand.mailboxKey)
+        }
+      }
+    }
   }
 
   public func latestCommand() throws -> VoiceIPCCommand? {
-    try value(VoiceIPCCommand.self, for: VoiceIPCCommand.mailboxKey)
+    if let queue = try? value([VoiceIPCCommand].self, for: Self.commandQueueKey),
+       let last = queue.last(where: { !$0.isExpired() })
+    {
+      return last
+    }
+    return try value(VoiceIPCCommand.self, for: VoiceIPCCommand.mailboxKey)
   }
 
-  /// Atomically reads and deletes the latest command matching `id` (or any command if `id == nil`),
-  /// guaranteeing each cross-process command is executed at most once.
+  /// Atomically reads and removes the oldest queued command matching `id` (or the oldest
+  /// non-expired command if `id == nil`), guaranteeing strict FIFO delivery and at-most-once execution.
   public func consumeCommand(id: UUID? = nil) throws -> VoiceIPCCommand? {
     try transaction {
-      guard let command = try latestCommand() else { return nil }
+      if var queue = try? value([VoiceIPCCommand].self, for: Self.commandQueueKey), !queue.isEmpty {
+        let index: Int?
+        if let id {
+          index = queue.firstIndex(where: { $0.id == id })
+        } else {
+          index = queue.indices.first
+        }
+        if let index {
+          let popped = queue.remove(at: index)
+          if queue.isEmpty {
+            try remove(for: Self.commandQueueKey)
+            try remove(for: VoiceIPCCommand.mailboxKey)
+          } else {
+            try set(queue, for: Self.commandQueueKey)
+            if let latest = queue.last {
+              try set(latest, for: VoiceIPCCommand.mailboxKey)
+            }
+          }
+          return popped
+        }
+        return nil
+      }
+      guard let command = try value(VoiceIPCCommand.self, for: VoiceIPCCommand.mailboxKey) else { return nil }
       if let id, command.id != id { return nil }
       try remove(for: VoiceIPCCommand.mailboxKey)
       return command
@@ -97,7 +164,10 @@ public final class Mailbox: @unchecked Sendable {
   }
 
   public func clearCommand() throws {
-    try remove(for: VoiceIPCCommand.mailboxKey)
+    try transaction {
+      try remove(for: Self.commandQueueKey)
+      try remove(for: VoiceIPCCommand.mailboxKey)
+    }
   }
 
   public func writeHostStatus(_ status: VoiceHostStatus) throws {
@@ -122,6 +192,28 @@ public final class Mailbox: @unchecked Sendable {
 
   public func preferences() throws -> KeyboardPreferences {
     try value(KeyboardPreferences.self, for: KeyboardPreferences.mailboxKey) ?? KeyboardPreferences()
+  }
+
+  public func writeKeyboardSelectionOverride(_ override: KeyboardSelectionOverride) throws {
+    try set(override, for: KeyboardSelectionOverride.mailboxKey)
+  }
+
+  public func keyboardSelectionOverride() throws -> KeyboardSelectionOverride? {
+    try value(KeyboardSelectionOverride.self, for: KeyboardSelectionOverride.mailboxKey)
+  }
+
+  /// Removes the pending keyboard selection override ONLY if its ID matches (or unconditionally when `matchingID == nil`),
+  /// so a newer override written by the keyboard while Main App was committing an older one is never lost.
+  public func clearKeyboardSelectionOverride(matchingID: UUID? = nil) throws {
+    try transaction {
+      if let matchingID,
+         let current = try value(KeyboardSelectionOverride.self, for: KeyboardSelectionOverride.mailboxKey),
+         current.id != matchingID
+      {
+        return
+      }
+      try remove(for: KeyboardSelectionOverride.mailboxKey)
+    }
   }
 
   public func writeInterfacePreferences(_ preferences: InterfacePreferences) throws {
@@ -334,7 +426,9 @@ public final class Mailbox: @unchecked Sendable {
         {
           return itemHost == targetHost
         }
-        return true
+        // When host bundle identity is unavailable, require context hashes to still match so
+        // dictated text never lands in an unrelated app or chat window.
+        return item.target.beforeHash == target.beforeHash && item.target.afterHash == target.afterHash
       }()
       let sameHostColdReturnMatch: Bool = {
         guard allowSameHostFallback, age <= 60 else { return false }

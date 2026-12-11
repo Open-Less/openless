@@ -84,8 +84,11 @@ nonisolated final class KeyboardPredictionEngine {
   }
 
   private var database: OpaquePointer?
+  private var statementCache: [String: OpaquePointer] = [:]
   private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
   private var supplementary: [SupplementaryEntry] = []
+  private var supplementaryByInputFirst: [Character: [SupplementaryEntry]] = [:]
+  private var supplementaryByReadingFirst: [Character: [SupplementaryEntry]] = [:]
 
   private static func normalized(_ text: String) -> String {
     EnglishPredictionPolicy.normalized(text)
@@ -103,11 +106,19 @@ nonisolated final class KeyboardPredictionEngine {
   }
 
   deinit {
+    for stmt in statementCache.values {
+      sqlite3_finalize(stmt)
+    }
+    statementCache.removeAll()
     sqlite3_close(database)
   }
 
   /// Releases SQLite page caches immediately when the keyboard extension receives a memory warning.
   func clearMemoryCaches() {
+    for stmt in statementCache.values {
+      sqlite3_finalize(stmt)
+    }
+    statementCache.removeAll()
     if let database {
       sqlite3_db_release_memory(database)
     }
@@ -115,10 +126,24 @@ nonisolated final class KeyboardPredictionEngine {
 
   /// Supplementary words stay purely in memory (max 2048) and are never persisted to disk.
   func setSupplementaryEntries(_ entries: [SupplementaryEntry]) {
-    supplementary = entries.prefix(2048).filter {
+    let cleaned = entries.prefix(2048).filter {
       !$0.input.isEmpty && !$0.text.isEmpty && $0.input.utf8.count <= 128 && $0.text.utf8.count <= 512
         && !$0.text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
-    }.map { .init(input: Self.normalized($0.input), text: $0.text, reading: $0.reading) }
+    }.map { SupplementaryEntry(input: Self.normalized($0.input), text: $0.text, reading: $0.reading) }
+    supplementary = cleaned
+
+    var inputBuckets: [Character: [SupplementaryEntry]] = [:]
+    var readingBuckets: [Character: [SupplementaryEntry]] = [:]
+    for entry in cleaned {
+      if let ch = entry.input.first {
+        inputBuckets[ch, default: []].append(entry)
+      }
+      if let reading = entry.reading, let ch = reading.first {
+        readingBuckets[ch, default: []].append(entry)
+      }
+    }
+    supplementaryByInputFirst = inputBuckets
+    supplementaryByReadingFirst = readingBuckets
   }
 
   static func reading(for phrase: String) -> String? {
@@ -135,10 +160,16 @@ nonisolated final class KeyboardPredictionEngine {
   func supplementaryCandidates(for prefix: String, chinese: Bool = false, limit: Int = 3) -> [String] {
     var key = Self.normalized(prefix.replacingOccurrences(of: " ", with: ""))
     if chinese { key = key.replacingOccurrences(of: "'", with: "") }
-    guard !key.isEmpty, key.count <= 64, limit > 0 else { return [] }
+    guard let firstChar = key.first, key.count <= 64, limit > 0 else { return [] }
     var exact: [String] = []
     var partial: [String] = []
-    for entry in supplementary {
+    let candidates: [SupplementaryEntry]
+    if chinese {
+      candidates = (supplementaryByInputFirst[firstChar] ?? []) + (supplementaryByReadingFirst[firstChar] ?? [])
+    } else {
+      candidates = supplementaryByInputFirst[firstChar] ?? []
+    }
+    for entry in candidates {
       let input = entry.input
       let reading = chinese ? entry.reading : nil
       if input == key || reading == key {
@@ -234,9 +265,17 @@ nonisolated final class KeyboardPredictionEngine {
 
   private func query(_ sql: String, _ arguments: [String]) -> [String] {
     guard let database else { return [] }
-    var statement: OpaquePointer?
-    guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
-    defer { sqlite3_finalize(statement) }
+    let statement: OpaquePointer
+    if let cached = statementCache[sql] {
+      sqlite3_reset(cached)
+      sqlite3_clear_bindings(cached)
+      statement = cached
+    } else {
+      var prepared: OpaquePointer?
+      guard sqlite3_prepare_v2(database, sql, -1, &prepared, nil) == SQLITE_OK, let prepared else { return [] }
+      statementCache[sql] = prepared
+      statement = prepared
+    }
     for (index, argument) in arguments.enumerated() {
       sqlite3_bind_text(statement, Int32(index + 1), argument, -1, transient)
     }
@@ -246,6 +285,7 @@ nonisolated final class KeyboardPredictionEngine {
         result.append(String(cString: word))
       }
     }
+    sqlite3_reset(statement)
     return result
   }
 }

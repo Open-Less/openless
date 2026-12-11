@@ -195,6 +195,72 @@ public enum HapticFeedbackStrength: String, Codable, CaseIterable, Sendable {
   }
 }
 
+/// Preferred Chinese output script across local SenseVoice, Apple Speech, cloud ASR, and LLM polish.
+/// Defaults strictly to `.simplified` even on Traditional Chinese iOS devices unless explicitly set to `.traditional`.
+public enum ChineseScriptPreference: String, Codable, CaseIterable, Sendable {
+  case simplified
+  case traditional
+
+  public init(from decoder: Decoder) throws {
+    let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? Self.simplified.rawValue
+    self = ChineseScriptPreference(rawValue: raw.lowercased()) ?? .simplified
+  }
+}
+
+/// Deterministic offline Simplified <-> Traditional Chinese converter powered by Apple ICU transforms.
+/// Leaves English, digits, punctuation, and non-Chinese languages (such as Japanese Kanji when
+/// explicitly recognizing or translating into Japanese) completely untouched.
+public enum ChineseScriptConverter: Sendable {
+  private static let t2sTransform = StringTransform("Traditional-Simplified")
+  private static let s2tTransform = StringTransform("Simplified-Traditional")
+
+  public static func convert(_ text: String, to preference: ChineseScriptPreference) -> String {
+    guard !text.isEmpty else { return text }
+    let transform = preference == .simplified ? t2sTransform : s2tTransform
+    return text.applyingTransform(transform, reverse: false) ?? text
+  }
+
+  /// Applies the user's Chinese script preference while respecting explicit translation targets
+  /// (e.g. translating into Japanese or explicitly Traditional Chinese) and non-Chinese ASR locales.
+  public static func apply(
+    to text: String,
+    preference: ChineseScriptPreference,
+    mode: VoiceIntentMode = .dictation,
+    targetLanguage: String? = nil,
+    recognizedLocale: String? = nil
+  ) -> String {
+    guard !text.isEmpty else { return text }
+
+    if mode == .translation, let target = targetLanguage?.trimmingCharacters(in: .whitespacesAndNewlines), !target.isEmpty {
+      let lower = target.lowercased()
+      let tradMarker = "\u{7E41}" // Traditional Chinese marker character
+      let simpMarkerA = "\u{7B80}" // Simplified Chinese marker character
+      let simpMarkerB = "\u{7C21}" // Traditional form of Simplified marker character
+      let chineseName = "\u{4E2D}\u{6587}" // Generic Chinese name
+      if lower.contains(tradMarker) || lower.contains("traditional") || lower == "zh-tw" || lower == "zh-hk" || lower == "zh-hant" {
+        return convert(text, to: .traditional)
+      }
+      if lower.contains(simpMarkerA) || lower.contains(simpMarkerB) || lower.contains("simplified") || lower == "zh-cn" || lower == "zh-hans" {
+        return convert(text, to: .simplified)
+      }
+      // Do not alter Japanese Kanji or other non-Chinese translation targets.
+      let isGenericChinese = lower.contains(chineseName) || lower.contains("chinese") || lower == "zh"
+      if !isGenericChinese {
+        return text
+      }
+    }
+
+    if mode == .dictation, let locale = recognizedLocale?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+      // Preserve Japanese Kanji and Korean Hanja when user explicitly chose Japanese or Korean dictation.
+      if locale.hasPrefix("ja") || locale.hasPrefix("ko") {
+        return text
+      }
+    }
+
+    return convert(text, to: preference)
+  }
+}
+
 public struct KeyboardPreferences: Codable, Equatable, Sendable {
   public static let mailboxKey = "keyboard.preferences.v2"
 
@@ -228,6 +294,7 @@ public struct KeyboardPreferences: Codable, Equatable, Sendable {
   public var captureStrategy: VoiceCaptureStrategy
   public var preferredLocalEngine: LocalSpeechEngineKind
   public var preferredSpeechLocale: String
+  public var chineseScriptPreference: ChineseScriptPreference
   public var pipAutoKeepAlive: Bool
   public var noiseReductionEnabled: Bool
 
@@ -245,8 +312,9 @@ public struct KeyboardPreferences: Codable, Equatable, Sendable {
     englishPredictions: Bool = true,
     fuzzyPinyin: Bool = false,
     captureStrategy: VoiceCaptureStrategy = .automatic,
-    preferredLocalEngine: LocalSpeechEngineKind = .senseVoice,
+    preferredLocalEngine: LocalSpeechEngineKind = .appleSpeechAnalyzer,
     preferredSpeechLocale: String = "auto",
+    chineseScriptPreference: ChineseScriptPreference = .simplified,
     pipAutoKeepAlive: Bool = true,
     noiseReductionEnabled: Bool = true
   ) {
@@ -266,6 +334,7 @@ public struct KeyboardPreferences: Codable, Equatable, Sendable {
     self.captureStrategy = captureStrategy
     self.preferredLocalEngine = preferredLocalEngine
     self.preferredSpeechLocale = preferredSpeechLocale
+    self.chineseScriptPreference = chineseScriptPreference
     self.pipAutoKeepAlive = pipAutoKeepAlive
     self.noiseReductionEnabled = noiseReductionEnabled
   }
@@ -274,7 +343,7 @@ public struct KeyboardPreferences: Codable, Equatable, Sendable {
     case version, language, heightScale, voiceButtonPlacement, longPressSpaceRecords
     case hapticFeedback, hapticStrength, keyClickSound, autoCapitalization, smartPunctuation
     case englishPredictions, fuzzyPinyin, captureStrategy, preferredLocalEngine
-    case preferredSpeechLocale, pipAutoKeepAlive, noiseReductionEnabled
+    case preferredSpeechLocale, chineseScriptPreference, pipAutoKeepAlive, noiseReductionEnabled
   }
 
   public init(from decoder: Decoder) throws {
@@ -295,8 +364,9 @@ public struct KeyboardPreferences: Codable, Equatable, Sendable {
     englishPredictions = try c.decodeIfPresent(Bool.self, forKey: .englishPredictions) ?? true
     fuzzyPinyin = try c.decodeIfPresent(Bool.self, forKey: .fuzzyPinyin) ?? false
     captureStrategy = try c.decodeIfPresent(VoiceCaptureStrategy.self, forKey: .captureStrategy) ?? .automatic
-    preferredLocalEngine = try c.decodeIfPresent(LocalSpeechEngineKind.self, forKey: .preferredLocalEngine) ?? .senseVoice
+    preferredLocalEngine = try c.decodeIfPresent(LocalSpeechEngineKind.self, forKey: .preferredLocalEngine) ?? .appleSpeechAnalyzer
     preferredSpeechLocale = try c.decodeIfPresent(String.self, forKey: .preferredSpeechLocale) ?? "auto"
+    chineseScriptPreference = try c.decodeIfPresent(ChineseScriptPreference.self, forKey: .chineseScriptPreference) ?? .simplified
     pipAutoKeepAlive = try c.decodeIfPresent(Bool.self, forKey: .pipAutoKeepAlive) ?? true
     noiseReductionEnabled = try c.decodeIfPresent(Bool.self, forKey: .noiseReductionEnabled) ?? true
   }
@@ -336,7 +406,11 @@ public struct InputTarget: Codable, Equatable, Hashable, Sendable {
 
   /// Checks whether two targets point to the same underlying input document.
   public func matchesDocument(_ other: InputTarget) -> Bool {
-    guard !documentIdentifier.isEmpty, !other.documentIdentifier.isEmpty else { return false }
+    guard !documentIdentifier.isEmpty,
+          !other.documentIdentifier.isEmpty,
+          documentIdentifier != "detached",
+          other.documentIdentifier != "detached"
+    else { return false }
     return documentIdentifier == other.documentIdentifier
   }
 }

@@ -162,8 +162,14 @@ final class MockNativeSpeechPort: NativeSpeechPort {
     nextAvailability
   }
 
-  func prepareEngine(_ engine: LocalSpeechEngineKind, locale: Locale, allowDownload: Bool) async throws {
+  func prepareEngine(
+    _ engine: LocalSpeechEngineKind,
+    locale: Locale,
+    allowDownload: Bool,
+    onProgress: (@MainActor @Sendable (Double) -> Void)?
+  ) async throws {
     prepareCount += 1
+    onProgress?(1.0)
     nextAvailability = .ready
   }
 

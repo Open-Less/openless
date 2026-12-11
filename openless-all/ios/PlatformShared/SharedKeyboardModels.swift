@@ -208,12 +208,13 @@ nonisolated struct KeyPlaneGeometry: Equatable, Sendable {
   @MainActor
   static func current(
     for context: DictusDeviceContext = .current,
-    traitCollection: UITraitCollection = UIScreen.main.traitCollection
+    traitCollection: UITraitCollection = UIScreen.main.traitCollection,
+    overrideIsLandscape: Bool? = nil
   ) -> KeyPlaneGeometry {
     resolved(
       screenSize: context.screenSize,
       isPad: context.shouldUseIPadLayout(traitCollection: traitCollection),
-      isLandscape: context.isLandscape,
+      isLandscape: overrideIsLandscape ?? context.isLandscape,
       isIPhoneOnIPad: context.isIPhoneAppRunningOnIPad(traitCollection: traitCollection),
       isLargeIPad: context.isLargeIPad
     )
@@ -244,7 +245,7 @@ extension Color {
   }
 }
 
-struct KeyboardThemeColors: Sendable {
+struct KeyboardThemeColors: Equatable, Sendable {
   private static let accentLock = OSAllocatedUnfairLock<AppAccentColor>(initialState: .blue)
 
   static var currentAccent: AppAccentColor {
@@ -349,7 +350,7 @@ struct KeyboardThemeColors: Sendable {
 }
 
 @MainActor
-struct DictusTheme {
+struct DictusTheme: Equatable {
   let colors: KeyboardThemeColors
   let appearance: UIKeyboardAppearance
   let keyCornerRadius: CGFloat

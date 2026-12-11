@@ -2,44 +2,44 @@ import SwiftUI
 
 // MARK: - Reusable Flat 2D Shimmer Skeleton Primitives (iOS 16.0+)
 
-/// Continuous horizontal/diagonal shimmer highlight sweep for skeleton placeholders.
-/// Automatically disables sliding motion when Reduce Motion is enabled.
-private struct SkeletonShimmerOverlay: View {
-  @State private var animating = false
+/// Single synchronized diagonal shimmer sweep applied once at the list container level,
+/// replacing dozens of per-block `GeometryReader`s and out-of-phase infinite animations.
+struct SynchronizedSkeletonShimmerModifier: ViewModifier {
+  @State private var phase: CGFloat = -0.7
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  var body: some View {
+  func body(content: Content) -> some View {
     if reduceMotion {
-      Color.clear
+      content
     } else {
-      GeometryReader { proxy in
-        let width = max(proxy.size.width, 1)
-        let bandWidth = max(width * 0.65, 90)
-        LinearGradient(
-          colors: [
-            .clear,
-            colorScheme == .dark
-              ? Color.white.opacity(0.14)
-              : Color.white.opacity(0.62),
-            .clear,
-          ],
-          startPoint: UnitPoint(x: 0.0, y: 0.2),
-          endPoint: UnitPoint(x: 1.0, y: 0.8)
-        )
-        .frame(width: bandWidth)
-        .offset(x: animating ? width + bandWidth : -bandWidth)
+      content
+        .overlay {
+          LinearGradient(
+            stops: [
+              .init(color: .clear, location: max(0, phase - 0.28)),
+              .init(
+                color: colorScheme == .dark
+                  ? Color.white.opacity(0.14)
+                  : Color.white.opacity(0.75),
+                location: min(1, max(0, phase))
+              ),
+              .init(color: .clear, location: min(1, phase + 0.28)),
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+          )
+          .allowsHitTesting(false)
+        }
         .onAppear {
-          guard !animating else { return }
-          withAnimation(.linear(duration: 1.35).repeatForever(autoreverses: false)) {
-            animating = true
+          phase = -0.45
+          withAnimation(.linear(duration: 1.2).repeatForever(autoreverses: false)) {
+            phase = 1.45
           }
         }
         .onDisappear {
-          animating = false
+          phase = -0.45
         }
-      }
-      .allowsHitTesting(false)
     }
   }
 }
@@ -54,20 +54,16 @@ struct SkeletonBlock: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var baseFill: Color {
-    if reduceMotion {
-      return AppDesign.surfaceSecondary.opacity(colorScheme == .dark ? 0.72 : 0.84)
+    if colorScheme == .dark {
+      return Color.white.opacity(reduceMotion ? 0.06 : 0.08)
     }
-    return AppDesign.surfaceSecondary
+    return Color(red: 240 / 255, green: 240 / 255, blue: 242 / 255)
+      .opacity(reduceMotion ? 0.85 : 1.0)
   }
 
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-    shape
+    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
       .fill(baseFill)
-      .overlay {
-        SkeletonShimmerOverlay()
-      }
-      .clipShape(shape)
       .frame(width: width, height: height)
       .frame(maxWidth: width == nil ? .infinity : nil, alignment: .leading)
       .accessibilityHidden(true)
@@ -105,6 +101,7 @@ struct SkeletonCardListView: View {
         translationSkeleton
       }
     }
+    .modifier(SynchronizedSkeletonShimmerModifier())
     .allowsHitTesting(false)
     .accessibilityHidden(true)
   }
@@ -119,20 +116,19 @@ struct SkeletonCardListView: View {
           HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
               HStack(spacing: 6) {
-                SkeletonBlock(width: phraseWidths[index], height: 16, cornerRadius: 5)
+                SkeletonBlock(width: phraseWidths[index], height: 14, cornerRadius: 6)
                 if index == 1 || index == 3 {
-                  SkeletonBlock(width: 48, height: 16, cornerRadius: 8)
+                  SkeletonBlock(width: 48, height: 14, cornerRadius: 7)
                 }
               }
-              if index == 0 || index == 2 {
-                SkeletonBlock(width: 64, height: 10, cornerRadius: 4)
-              }
+              SkeletonBlock(width: 64, height: 11, cornerRadius: 6)
+                .opacity(index == 0 || index == 2 ? 1 : 0)
             }
             Spacer()
-            SkeletonBlock(width: 38, height: 12, cornerRadius: 4)
+            SkeletonBlock(width: 38, height: 12, cornerRadius: 6)
           }
           .padding(.horizontal, 16)
-          .padding(.vertical, 13)
+          .frame(minHeight: 60)
         }
       }
     }
@@ -161,6 +157,7 @@ struct SkeletonCardListView: View {
               height: 28,
               cornerRadius: 14
             )
+            .frame(minHeight: 44)
           }
           .padding(.horizontal, 14)
           .padding(.vertical, 12)
@@ -191,19 +188,21 @@ struct SkeletonCardListView: View {
             SkeletonBlock(width: 36, height: 36, cornerRadius: AppDesign.Radius.inner)
 
             VStack(alignment: .leading, spacing: 6) {
-              SkeletonBlock(width: titleWidths[index], height: 16, cornerRadius: 5)
+              SkeletonBlock(width: titleWidths[index], height: 14, cornerRadius: 6)
               HStack(spacing: 8) {
-                SkeletonBlock(width: authorWidths[index], height: 11, cornerRadius: 4)
-                SkeletonBlock(width: metaWidths[index], height: 11, cornerRadius: 4)
+                SkeletonBlock(width: authorWidths[index], height: 11, cornerRadius: 6)
+                SkeletonBlock(width: metaWidths[index], height: 11, cornerRadius: 6)
               }
             }
 
             Spacer()
 
             SkeletonBlock(width: 56, height: 30, cornerRadius: 15)
+              .frame(minHeight: 44)
           }
           .padding(.horizontal, 14)
           .padding(.vertical, 12)
+          .frame(minHeight: 70)
         }
       }
     }
@@ -214,25 +213,24 @@ struct SkeletonCardListView: View {
   private var historySkeleton: some View {
     let secondLineInsets: [CGFloat] = [56, 92, 36, 78]
     return VStack(alignment: .leading, spacing: 10) {
-      SkeletonBlock(width: 44, height: 12, cornerRadius: 4)
+      SkeletonBlock(width: 44, height: 16, cornerRadius: 5)
         .padding(.horizontal, 6)
 
       ForEach(0..<4, id: \.self) { index in
         RigidCardContainer(shadowEnabled: true) {
           VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 6) {
-              SkeletonBlock(height: 15, cornerRadius: 5)
-              SkeletonBlock(height: 15, cornerRadius: 5)
+              SkeletonBlock(height: 17, cornerRadius: 5)
+              SkeletonBlock(height: 17, cornerRadius: 5)
                 .padding(.trailing, secondLineInsets[index])
             }
 
             HStack(spacing: 8) {
-              SkeletonBlock(width: 42, height: 11, cornerRadius: 4)
-              SkeletonBlock(width: 34, height: 11, cornerRadius: 4)
+              SkeletonBlock(width: 42, height: 14, cornerRadius: 4)
+              SkeletonBlock(width: 34, height: 14, cornerRadius: 4)
               Spacer()
-              if index.isMultiple(of: 2) {
-                SkeletonBlock(width: 14, height: 14, cornerRadius: 4)
-              }
+              SkeletonBlock(width: 14, height: 14, cornerRadius: 4)
+                .opacity(index.isMultiple(of: 2) ? 1 : 0)
             }
           }
           .padding(14)
@@ -274,7 +272,7 @@ struct SkeletonCardListView: View {
     let languageWidths: [CGFloat] = [74, 88, 66]
     return VStack(alignment: .leading, spacing: AppDesign.Space.section) {
       VStack(alignment: .leading, spacing: 0) {
-        SkeletonBlock(width: 64, height: 12, cornerRadius: 4)
+        SkeletonBlock(width: 64, height: 16, cornerRadius: 5)
           .padding(.horizontal, 6)
           .padding(.bottom, 6)
 
@@ -290,7 +288,7 @@ struct SkeletonCardListView: View {
       }
 
       VStack(alignment: .leading, spacing: 0) {
-        SkeletonBlock(width: 64, height: 12, cornerRadius: 4)
+        SkeletonBlock(width: 64, height: 16, cornerRadius: 5)
           .padding(.horizontal, 6)
           .padding(.bottom, 6)
 
@@ -326,7 +324,7 @@ struct SkeletonPromptCardView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      SkeletonBlock(width: 136, height: 12, cornerRadius: 4)
+      SkeletonBlock(width: 136, height: 16, cornerRadius: 5)
         .padding(.horizontal, 6)
         .padding(.bottom, 6)
 
@@ -341,6 +339,7 @@ struct SkeletonPromptCardView: View {
         .padding(14)
       }
     }
+    .modifier(SynchronizedSkeletonShimmerModifier())
     .allowsHitTesting(false)
     .accessibilityHidden(true)
   }
@@ -368,6 +367,7 @@ struct SkeletonAccountCardView: View {
       SkeletonBlock(height: 46, cornerRadius: 23)
         .padding(12)
     }
+    .modifier(SynchronizedSkeletonShimmerModifier())
     .allowsHitTesting(false)
     .accessibilityHidden(true)
   }

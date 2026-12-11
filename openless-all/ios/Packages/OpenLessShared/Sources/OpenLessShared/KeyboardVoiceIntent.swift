@@ -86,8 +86,8 @@ public struct KeyboardVoiceCapabilities: Codable, Equatable, Sendable {
 
   public static var defaultLocal: KeyboardVoiceCapabilities {
     KeyboardVoiceCapabilities(
-      activeProviderID: LocalSpeechEngineKind.senseVoice.providerID,
-      activeProviderTitle: "SenseVoice",
+      activeProviderID: LocalSpeechEngineKind.appleSpeechAnalyzer.providerID,
+      activeProviderTitle: "Apple 语音识别",
       isLocalProvider: true,
       canPolish: false,
       canTranslate: false,
@@ -95,7 +95,7 @@ public struct KeyboardVoiceCapabilities: Codable, Equatable, Sendable {
       activeStyleTitle: "原文",
       availableStyles: [KeyboardStyleOption(id: "builtin.raw", title: "原文")],
       defaultTranslationLanguage: "English",
-      translationTargets: ["English", "中文", "日本語"],
+      translationTargets: ["English", "简体中文", "日本語"],
       autoPolishEnabled: false
     )
   }

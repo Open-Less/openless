@@ -6,13 +6,22 @@ import SwiftUI
 struct VoiceSettingsScreen: View {
   @ObservedObject var voice: VoiceSessionUseCase
   @ObservedObject var providers: ProviderConfigUseCase
-  @ObservedObject var router: AppRouter
-  @ObservedObject var dialogAPI: DialogAPI
+  let router: AppRouter
+  let dialogAPI: DialogAPI
 
   @State private var enginePulses: [LocalSpeechEngineKind: Int] = [:]
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  private var selectedEngine: LocalSpeechEngineKind {
-    voice.preferences.preferredLocalEngine
+  private var selectedEngine: LocalSpeechEngineKind? {
+    if providers.configuration.isOmni {
+      return nil
+    }
+    if let coreLocal = LocalSpeechEngineKind.from(providerID: providers.configuration.active.asr) {
+      return coreLocal
+    }
+    return providers.configuration.activeASR?.isLocalEngine == true
+      ? voice.preferences.preferredLocalEngine
+      : nil
   }
 
   var body: some View {
@@ -41,6 +50,8 @@ struct VoiceSettingsScreen: View {
     .navigationTitle("语音识别")
     .navigationBarTitleDisplayMode(.inline)
     .task {
+      try? await Task.sleep(for: .milliseconds(160))
+      guard !Task.isCancelled else { return }
       await voice.refreshEngineAvailability()
     }
   }
@@ -61,13 +72,7 @@ struct VoiceSettingsScreen: View {
 
         FlatRowDivider(leadingInset: 58)
 
-        engineOptionRow(
-          engine: .senseVoice,
-          title: "本地离线语音模型",
-          subtitle: "228 MB 离线模型，支持中英粤日韩混说",
-          badge: "离线",
-          icon: .waveform
-        )
+        senseVoiceEngineRow
       }
     }
   }
@@ -81,9 +86,228 @@ struct VoiceSettingsScreen: View {
 
   private var appleEngineBadge: String {
     if #available(iOS 26.0, *) {
-      return "神经引擎"
+      return "默认 · 神经引擎"
     }
-    return "系统"
+    return "默认"
+  }
+
+  private var senseVoiceEngineRow: some View {
+    let selected = selectedEngine == .senseVoice
+    let status = voice.senseVoiceModelStatus
+
+    return VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 12) {
+        Button {
+          enginePulses[.senseVoice, default: 0] += 1
+          AppHaptics.selection()
+          switch status {
+          case .installed:
+            guard !selected else { return }
+            Task { await activateEngine(.senseVoice, title: "本地离线语音模型") }
+          case .notInstalled:
+            Task { await downloadAndActivateSenseVoice() }
+          case .downloading:
+            break
+          }
+        } label: {
+          HStack(spacing: 12) {
+            ZStack {
+              RoundedRectangle(cornerRadius: AppDesign.Radius.inner, style: .continuous)
+                .fill(selected ? AppDesign.accentSoft : AppDesign.surfaceSecondary)
+                .frame(width: 34, height: 34)
+              KubaiLineIcon(.waveform, size: 17, strokeWidth: 1.95, pulseTrigger: enginePulses[.senseVoice] ?? 0)
+                .foregroundStyle(selected ? AppDesign.accent : AppDesign.inkSecondary)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+              HStack(spacing: 6) {
+                Text("本地离线语音模型")
+                  .font(.body.weight(.medium))
+                  .foregroundStyle(AppDesign.ink)
+                Text(senseVoiceBadge(for: status))
+                  .font(.caption2.weight(.semibold))
+                  .foregroundStyle(senseVoiceBadgeColor(for: status, selected: selected))
+                  .padding(.horizontal, 6)
+                  .padding(.vertical, 2)
+                  .background(
+                    Capsule().fill(senseVoiceBadgeBackground(for: status, selected: selected))
+                  )
+              }
+              Text(senseVoiceSubtitle(for: status))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(AppDesign.inkSecondary)
+                .lineLimit(2, reservesSpace: true)
+            }
+
+            Spacer(minLength: 8)
+          }
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+
+        ZStack(alignment: .trailing) {
+          switch status {
+          case .notInstalled:
+            Button {
+              AppHaptics.selection()
+              Task { await downloadAndActivateSenseVoice() }
+            } label: {
+              Text("下载")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .frame(height: 32)
+                .liquidGlassProminent(tint: AppDesign.accent)
+                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+
+          case .downloading:
+            Button {
+              AppHaptics.selection()
+              Task { await voice.cancelSenseVoiceDownload() }
+            } label: {
+              Text("取消")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(AppDesign.inkSecondary)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .liquidGlassCapsule(interactive: true)
+                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+
+          case .installed(let sizeBytes):
+            HStack(spacing: 8) {
+              KubaiLineIcon(.checkCircle, size: 20, strokeWidth: 2.1)
+                .foregroundStyle(AppDesign.accent)
+                .opacity(selected ? 1 : 0)
+                .accessibilityHidden(!selected)
+
+              Button {
+                AppHaptics.selection()
+                confirmDeleteSenseVoice(sizeBytes: sizeBytes, wasSelected: selected)
+              } label: {
+                KubaiLineIcon(.trash, size: 16, strokeWidth: 1.9)
+                  .foregroundStyle(AppDesign.inkSecondary)
+                  .frame(width: 32, height: 32)
+                  .liquidGlassCircle(interactive: true)
+                  .frame(width: 44, height: 44)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+              .accessibilityLabel("删除离线语音模型")
+            }
+          }
+        }
+        .frame(minWidth: 72, minHeight: 44, alignment: .trailing)
+        .animation(AppDesign.Motion.resolve(.easeOut(duration: 0.16), reduceMotion: reduceMotion), value: status.isDownloading)
+        .animation(AppDesign.Motion.resolve(.easeOut(duration: 0.16), reduceMotion: reduceMotion), value: selected)
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 13)
+
+      AnimatedHeightReveal(isExpanded: status.isDownloading) {
+        if case .downloading(let downloaded, let total) = status {
+          ProgressView(value: Double(downloaded), total: Double(max(1, total)))
+            .tint(AppDesign.accent)
+            .padding(.leading, 62)
+            .padding(.trailing, 16)
+            .padding(.bottom, 12)
+        }
+      }
+    }
+  }
+
+  private func activateEngine(_ engine: LocalSpeechEngineKind, title: String) async {
+    do {
+      if providers.configuration.isOmni {
+        try await providers.setPipelineMode(.traditional)
+      }
+      try await providers.setActiveProvider(kind: .asr, channelID: engine.providerID)
+      await voice.selectLocalEngine(engine)
+      dialogAPI.showToast("已切换至 \(title)", tone: .success)
+    } catch {
+      dialogAPI.showToast(error.localizedDescription, tone: .error)
+    }
+  }
+
+  private func downloadAndActivateSenseVoice() async {
+    let installed = await voice.downloadSenseVoiceModel()
+    guard installed else { return }
+    await activateEngine(.senseVoice, title: "本地离线语音模型")
+  }
+
+  private func confirmDeleteSenseVoice(sizeBytes: Int64, wasSelected: Bool) {
+    let sizeText = Self.formatMB(sizeBytes)
+    dialogAPI.confirm(
+      title: "删除离线语音模型",
+      message: "将释放约 \(sizeText) 存储空间，后续可随时重新下载。",
+      confirmTitle: "删除"
+    ) {
+      Task {
+        do {
+          if wasSelected {
+            try await providers.setActiveProvider(
+              kind: .asr,
+              channelID: LocalSpeechEngineKind.appleSpeechAnalyzer.providerID
+            )
+            await voice.selectLocalEngine(.appleSpeechAnalyzer)
+          }
+          try await voice.deleteSenseVoiceModel()
+          dialogAPI.showToast("已删除离线语音模型", tone: .info)
+        } catch {
+          dialogAPI.showToast(error.localizedDescription, tone: .error)
+        }
+      }
+    }
+  }
+
+  private func senseVoiceBadge(for status: SenseVoiceModelInstallStatus) -> String {
+    switch status {
+    case .notInstalled: return "未下载"
+    case .downloading: return "下载中"
+    case .installed: return "已下载"
+    }
+  }
+
+  private func senseVoiceBadgeColor(for status: SenseVoiceModelInstallStatus, selected: Bool) -> Color {
+    switch status {
+    case .notInstalled: return .orange
+    case .downloading: return AppDesign.accent
+    case .installed: return selected ? AppDesign.accent : AppDesign.success
+    }
+  }
+
+  private func senseVoiceBadgeBackground(for status: SenseVoiceModelInstallStatus, selected: Bool) -> Color {
+    switch status {
+    case .notInstalled: return Color.orange.opacity(0.14)
+    case .downloading: return AppDesign.accentSoft
+    case .installed: return selected ? AppDesign.accentSoft : AppDesign.success.opacity(0.14)
+    }
+  }
+
+  private func senseVoiceSubtitle(for status: SenseVoiceModelInstallStatus) -> String {
+    switch status {
+    case .notInstalled(let expectedBytes):
+      return "约 \(Self.formatMB(expectedBytes)) · 单独下载，支持中英粤日韩混说"
+    case .downloading(let downloaded, let total):
+      let pct = Int((Double(downloaded) / Double(max(1, total)) * 100).rounded())
+      let etaPart = voice.senseVoiceDownloadETA.map { " · \($0)" } ?? ""
+      return "正在下载 \(pct)%（\(Self.formatMB(downloaded)) / \(Self.formatMB(total))）\(etaPart)"
+    case .installed(let sizeBytes):
+      return "已下载（\(Self.formatMB(sizeBytes))）· 支持中英粤日韩混说"
+    }
+  }
+
+  private static func formatMB(_ bytes: Int64) -> String {
+    let mb = Double(max(0, bytes)) / 1_048_576.0
+    if mb >= 10 {
+      return "\(Int(mb.rounded())) MB"
+    }
+    return String(format: "%.1f MB", mb)
   }
 
   private func engineOptionRow(
@@ -98,14 +322,7 @@ struct VoiceSettingsScreen: View {
       enginePulses[engine, default: 0] += 1
       guard !selected else { return }
       AppHaptics.selection()
-      Task {
-        await voice.selectLocalEngine(engine)
-        if providers.configuration.isOmni {
-          try? await providers.setPipelineMode(.traditional)
-        }
-        try? await providers.setActiveProvider(kind: .asr, channelID: engine.providerID)
-        dialogAPI.showToast("已切换至 \(title)", tone: .success)
-      }
+      Task { await activateEngine(engine, title: title) }
     } label: {
       HStack(spacing: 12) {
         ZStack {
@@ -136,16 +353,18 @@ struct VoiceSettingsScreen: View {
 
         Spacer()
 
-        if selected {
-          KubaiLineIcon(.checkCircle, size: 20, strokeWidth: 2.1)
-            .foregroundStyle(AppDesign.accent)
-        }
+        KubaiLineIcon(.checkCircle, size: 20, strokeWidth: 2.1)
+          .foregroundStyle(AppDesign.accent)
+          .frame(width: 20, height: 20)
+          .opacity(selected ? 1 : 0)
+          .accessibilityHidden(!selected)
       }
       .padding(.horizontal, 16)
       .padding(.vertical, 13)
       .contentShape(Rectangle())
+      .animation(AppDesign.Motion.resolve(.easeOut(duration: 0.16), reduceMotion: reduceMotion), value: selected)
     }
-    .buttonStyle(.plain)
+    .buttonStyle(FlatRowButtonStyle())
   }
 
   // MARK: - Dynamic Speech Language & Asset Preparation
@@ -155,11 +374,13 @@ struct VoiceSettingsScreen: View {
       FlatSectionHeader(title: "能力与配置")
       FlatGroupContainer {
         // Dynamic Speech Language Picker (Native Menu)
-        HStack {
+        HStack(spacing: 12) {
           Text("识别语言")
             .font(.body)
             .foregroundStyle(AppDesign.ink)
-          Spacer()
+            .lineLimit(1)
+            .layoutPriority(1)
+          Spacer(minLength: 8)
           Picker(
             "识别语言",
             selection: Binding(
@@ -174,7 +395,38 @@ struct VoiceSettingsScreen: View {
             }
           }
           .pickerStyle(.menu)
-          .fixedSize(horizontal: true, vertical: false)
+          .lineLimit(1)
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 52)
+
+        FlatRowDivider()
+
+        // Default Chinese Output Script Preference (Simplified default across all engines & LLM)
+        HStack(spacing: 12) {
+          Text("默认输出风格倾向")
+            .font(.body)
+            .foregroundStyle(AppDesign.ink)
+            .lineLimit(1)
+            .layoutPriority(1)
+          Spacer(minLength: 8)
+          Picker(
+            "默认输出风格倾向",
+            selection: Binding(
+              get: { voice.preferences.chineseScriptPreference },
+              set: { next in
+                Task {
+                  await voice.selectChineseScriptPreference(next)
+                  dialogAPI.showToast(next == .simplified ? "简体中文" : "繁体中文", tone: .success)
+                }
+              }
+            )
+          ) {
+            Text("简体中文").tag(ChineseScriptPreference.simplified)
+            Text("繁体中文").tag(ChineseScriptPreference.traditional)
+          }
+          .pickerStyle(.menu)
+          .lineLimit(1)
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 52)
@@ -190,76 +442,71 @@ struct VoiceSettingsScreen: View {
             Text(availabilityDescription)
               .font(.caption)
               .foregroundStyle(availabilityColor)
+              .lineLimit(2, reservesSpace: true)
           }
 
-          Spacer()
+          Spacer(minLength: 8)
 
-          if voice.isPreparingEngine {
-            ProgressView()
+          if case .ready = voice.localEngineAvailability {
+            KubaiLineIcon(.checkCircle, size: 20)
+              .foregroundStyle(AppDesign.success)
+              .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
           } else {
-            switch voice.localEngineAvailability {
-            case .ready:
-              KubaiLineIcon(.checkCircle, size: 20)
-                .foregroundStyle(AppDesign.success)
-            case .needsDownload:
-              Button {
-                AppHaptics.selection()
-                Task { await voice.prepareSelectedEngine(allowDownload: true) }
-              } label: {
-                Text("下载并准备")
-                  .font(.subheadline.weight(.semibold))
-                  .foregroundStyle(.white)
-                  .padding(.horizontal, 14)
-                  .frame(height: 32)
-                  .liquidGlassProminent(tint: AppDesign.accent)
-                  .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                  .contentShape(Rectangle())
+            let actionSpec: (title: String, style: WidthHoldingActionButton.Style, pad: CGFloat, handler: () -> Void) = {
+              switch voice.localEngineAvailability {
+              case .needsDownload:
+                return ("下载并准备", .prominent(tint: AppDesign.accent), 14, {
+                  Task { await voice.prepareSelectedEngine(allowDownload: true) }
+                })
+              case .needsPermission:
+                return ("准备语音识别", .prominent(tint: AppDesign.accent), 14, {
+                  Task { await voice.prepareSelectedEngine(allowDownload: false) }
+                })
+              case .unavailable, .ready:
+                return ("重试", .glass(tint: AppDesign.accent), 12, {
+                  Task { await voice.refreshEngineAvailability() }
+                })
               }
-              .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
-            case .needsPermission:
-              Button {
-                AppHaptics.selection()
-                Task { await voice.prepareSelectedEngine(allowDownload: false) }
-              } label: {
-                Text("准备语音识别")
-                  .font(.subheadline.weight(.semibold))
-                  .foregroundStyle(.white)
-                  .padding(.horizontal, 14)
-                  .frame(height: 32)
-                  .liquidGlassProminent(tint: AppDesign.accent)
-                  .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                  .contentShape(Rectangle())
-              }
-              .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
-            case .unavailable:
-              Button {
-                AppHaptics.selection()
-                Task { await voice.refreshEngineAvailability() }
-              } label: {
-                Text("重试")
-                  .font(.subheadline.weight(.semibold))
-                  .foregroundStyle(AppDesign.accent)
-                  .padding(.horizontal, 12)
-                  .frame(height: 32)
-                  .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
-                  .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                  .contentShape(Rectangle())
-              }
-              .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
-            }
+            }()
+            WidthHoldingActionButton(
+              title: actionSpec.title,
+              isBusy: voice.isPreparingEngine,
+              style: actionSpec.style,
+              height: 32,
+              horizontalPadding: actionSpec.pad,
+              font: .subheadline.weight(.semibold),
+              action: actionSpec.handler
+            )
           }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 13)
+        .animation(
+          AppDesign.Motion.resolve(AppDesign.Motion.accordionOpen, reduceMotion: reduceMotion),
+          value: voice.localEngineAvailability
+        )
 
-        if let err = voice.errorMessage, !err.isEmpty {
-          FlatRowDivider()
-          Text(err)
-            .font(.caption)
-            .foregroundStyle(AppDesign.danger)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        AnimatedHeightReveal(isExpanded: voice.appleSpeechDownloadProgress != nil) {
+          if let progress = voice.appleSpeechDownloadProgress {
+            ProgressView(value: min(1, max(0, progress)), total: 1)
+              .tint(AppDesign.accent)
+              .padding(.horizontal, 16)
+              .padding(.bottom, 12)
+          }
+        }
+
+        AnimatedHeightReveal(isExpanded: !(voice.errorMessage ?? "").isEmpty) {
+          if let err = voice.errorMessage, !err.isEmpty {
+            VStack(spacing: 0) {
+              FlatRowDivider()
+              Text(err)
+                .font(.caption)
+                .foregroundStyle(AppDesign.danger)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+          }
         }
       }
     }
@@ -334,36 +581,18 @@ struct VoiceSettingsScreen: View {
           }
           Spacer()
           if voice.isPiPSupported {
-            if voice.isPiPActive {
-              Button {
-                AppHaptics.selection()
+            WidthHoldingActionButton(
+              title: voice.isPiPActive ? "停止" : "启用",
+              isBusy: false,
+              style: .prominent(tint: voice.isPiPActive ? AppDesign.danger : AppDesign.accent),
+              height: 32,
+              font: .subheadline.weight(.semibold)
+            ) {
+              if voice.isPiPActive {
                 voice.deactivatePiPKeepAlive()
-              } label: {
-                Text("停止")
-                  .font(.subheadline.weight(.semibold))
-                  .foregroundStyle(.white)
-                  .padding(.horizontal, 14)
-                  .frame(height: 32)
-                  .liquidGlassProminent(tint: AppDesign.danger)
-                  .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                  .contentShape(Rectangle())
-              }
-              .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
-            } else {
-              Button {
-                AppHaptics.selection()
+              } else {
                 voice.activatePiPKeepAlive()
-              } label: {
-                Text("启用")
-                  .font(.subheadline.weight(.semibold))
-                  .foregroundStyle(.white)
-                  .padding(.horizontal, 14)
-                  .frame(height: 32)
-                  .liquidGlassProminent(tint: AppDesign.accent)
-                  .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                  .contentShape(Rectangle())
               }
-              .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
             }
           }
         }
@@ -437,7 +666,7 @@ struct VoiceSettingsScreen: View {
 
 struct AudioEnhancementScreen: View {
   @ObservedObject var voice: VoiceSessionUseCase
-  @ObservedObject var dialogAPI: DialogAPI
+  let dialogAPI: DialogAPI
 
   var body: some View {
     ScrollView {

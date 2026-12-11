@@ -5,9 +5,14 @@ nonisolated struct InstalledStyle: Codable, Identifiable, Equatable, Hashable, S
   let id: String
   let name: String
   let description: String
+  let author: String?
   let version: String
   let kind: String
   let baseMode: String
+  let prompt: String
+  let selectionPrompt: String
+  let voiceEditPrompt: String
+  let tags: [String]
   let enabled: Bool
   let active: Bool
   let recommendedModel: String?
@@ -17,13 +22,24 @@ nonisolated struct InstalledStyle: Codable, Identifiable, Equatable, Hashable, S
   var isRaw: Bool { id == "builtin.raw" }
   var canRemove: Bool { kind == "imported" || (!isRaw && !id.hasPrefix("builtin.")) }
 
+  private enum CodingKeys: String, CodingKey {
+    case id, name, description, author, version, kind, baseMode
+    case prompt, selectionPrompt, voiceEditPrompt, tags
+    case enabled, active, recommendedModel, originPackId, originAuthorLogin
+  }
+
   init(
     id: String,
     name: String,
     description: String = "",
+    author: String? = nil,
     version: String = "1.0.0",
     kind: String = "builtin",
-    baseMode: String = "polish",
+    baseMode: String = "light",
+    prompt: String = "",
+    selectionPrompt: String = "",
+    voiceEditPrompt: String = "",
+    tags: [String] = [],
     enabled: Bool = true,
     active: Bool = false,
     recommendedModel: String? = nil,
@@ -33,9 +49,14 @@ nonisolated struct InstalledStyle: Codable, Identifiable, Equatable, Hashable, S
     self.id = id
     self.name = name
     self.description = description
+    self.author = author
     self.version = version
     self.kind = kind
     self.baseMode = baseMode
+    self.prompt = prompt
+    self.selectionPrompt = selectionPrompt
+    self.voiceEditPrompt = voiceEditPrompt
+    self.tags = tags
     self.enabled = enabled
     self.active = active
     self.recommendedModel = recommendedModel
@@ -43,14 +64,39 @@ nonisolated struct InstalledStyle: Codable, Identifiable, Equatable, Hashable, S
     self.originAuthorLogin = originAuthorLogin
   }
 
+  init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.id = try container.decode(String.self, forKey: .id)
+    self.name = try container.decode(String.self, forKey: .name)
+    self.description = (try? container.decodeIfPresent(String.self, forKey: .description)) ?? ""
+    self.author = try? container.decodeIfPresent(String.self, forKey: .author)
+    self.version = (try? container.decodeIfPresent(String.self, forKey: .version)) ?? "1.0.0"
+    self.kind = (try? container.decodeIfPresent(String.self, forKey: .kind)) ?? "builtin"
+    self.baseMode = (try? container.decodeIfPresent(String.self, forKey: .baseMode)) ?? "light"
+    self.prompt = (try? container.decodeIfPresent(String.self, forKey: .prompt)) ?? ""
+    self.selectionPrompt = (try? container.decodeIfPresent(String.self, forKey: .selectionPrompt)) ?? ""
+    self.voiceEditPrompt = (try? container.decodeIfPresent(String.self, forKey: .voiceEditPrompt)) ?? ""
+    self.tags = (try? container.decodeIfPresent([String].self, forKey: .tags)) ?? []
+    self.enabled = (try? container.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
+    self.active = (try? container.decodeIfPresent(Bool.self, forKey: .active)) ?? false
+    self.recommendedModel = try? container.decodeIfPresent(String.self, forKey: .recommendedModel)
+    self.originPackId = try? container.decodeIfPresent(String.self, forKey: .originPackId)
+    self.originAuthorLogin = try? container.decodeIfPresent(String.self, forKey: .originAuthorLogin)
+  }
+
   func replacing(enabled: Bool? = nil, active: Bool? = nil) -> InstalledStyle {
     InstalledStyle(
       id: id,
       name: name,
       description: description,
+      author: author,
       version: version,
       kind: kind,
       baseMode: baseMode,
+      prompt: prompt,
+      selectionPrompt: selectionPrompt,
+      voiceEditPrompt: voiceEditPrompt,
+      tags: tags,
       enabled: enabled ?? self.enabled,
       active: active ?? self.active,
       recommendedModel: recommendedModel,
@@ -265,9 +311,9 @@ nonisolated struct StyleTranslationConfiguration: Codable, Equatable, Sendable {
 
   init(
     catalog: [Language] = Self.defaultCatalog,
-    targetLanguage: String = "en",
-    targetLanguages: [String]? = ["en"],
-    workingLanguages: [String] = ["zh-Hans", "en"],
+    targetLanguage: String = "English",
+    targetLanguages: [String]? = ["English"],
+    workingLanguages: [String] = ["简体中文", "English"],
     maxTargets: Int = 8,
     multipleTargetsSupported: Bool = true,
     targetOrderingSupported: Bool = true,
@@ -285,10 +331,18 @@ nonisolated struct StyleTranslationConfiguration: Codable, Equatable, Sendable {
     self.effective = effective
   }
 
-  func replacing(orderedTargets: [String]) -> StyleTranslationConfiguration {
-    StyleTranslationConfiguration(
+  func replacing(orderedTargets: [String], targetLanguage: String? = nil) -> StyleTranslationConfiguration {
+    let nextDefault: String
+    if let targetLanguage {
+      nextDefault = targetLanguage
+    } else if orderedTargets.contains(self.targetLanguage) {
+      nextDefault = self.targetLanguage
+    } else {
+      nextDefault = orderedTargets.first ?? ""
+    }
+    return StyleTranslationConfiguration(
       catalog: catalog,
-      targetLanguage: orderedTargets.first ?? targetLanguage,
+      targetLanguage: nextDefault,
       targetLanguages: orderedTargets,
       workingLanguages: workingLanguages,
       maxTargets: maxTargets,
@@ -316,16 +370,17 @@ nonisolated struct StyleTranslationConfiguration: Codable, Equatable, Sendable {
     return trimmed
   }
 
+  /// Canonical catalog fallback matching `openless-core/contract/language-catalog.json` native names.
   static let defaultCatalog: [Language] = [
-    Language(code: "en", nativeName: TranslationLanguageDisplay.displayName(for: "en", language: .zhHans)),
-    Language(code: "zh-Hans", nativeName: TranslationLanguageDisplay.displayName(for: "zh-Hans", language: .zhHans)),
-    Language(code: "zh-Hant", nativeName: TranslationLanguageDisplay.displayName(for: "zh-Hant", language: .zhHans)),
-    Language(code: "ja", nativeName: TranslationLanguageDisplay.displayName(for: "ja", language: .zhHans)),
-    Language(code: "ko", nativeName: TranslationLanguageDisplay.displayName(for: "ko", language: .zhHans)),
-    Language(code: "fr", nativeName: TranslationLanguageDisplay.displayName(for: "fr", language: .zhHans)),
-    Language(code: "de", nativeName: TranslationLanguageDisplay.displayName(for: "de", language: .zhHans)),
-    Language(code: "es", nativeName: TranslationLanguageDisplay.displayName(for: "es", language: .zhHans)),
-    Language(code: "pt", nativeName: TranslationLanguageDisplay.displayName(for: "pt", language: .zhHans)),
-    Language(code: "ru", nativeName: TranslationLanguageDisplay.displayName(for: "ru", language: .zhHans)),
+    Language(code: "en", nativeName: "English"),
+    Language(code: "zh-Hans", nativeName: "简体中文"),
+    Language(code: "zh-Hant", nativeName: "繁体中文"),
+    Language(code: "ja", nativeName: "日本語"),
+    Language(code: "ko", nativeName: "한국어"),
+    Language(code: "fr", nativeName: "Français"),
+    Language(code: "de", nativeName: "Deutsch"),
+    Language(code: "es", nativeName: "Español"),
+    Language(code: "pt", nativeName: "Português"),
+    Language(code: "ru", nativeName: "Русский"),
   ]
 }

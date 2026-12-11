@@ -11,7 +11,12 @@ final class KeyboardClipboardPanelModel: ObservableObject {
     case confirmClear
   }
 
-  @Published var history = KeyboardClipboardHistory()
+  @Published var history = KeyboardClipboardHistory() {
+    didSet {
+      orderedItems = history.orderedItems()
+    }
+  }
+  @Published private(set) var orderedItems: [KeyboardClipboardItem] = []
   @Published var currentSystemText: String?
   @Published var page: Page = .list
   @Published var feedback: String?
@@ -24,10 +29,6 @@ final class KeyboardClipboardPanelModel: ObservableObject {
   var onDelete: (UUID) -> Void = { _ in }
   var onClearHistory: (Bool) -> Void = { _ in }
 
-  var orderedItems: [KeyboardClipboardItem] {
-    history.orderedItems()
-  }
-
   func reset() {
     page = .list
     feedback = nil
@@ -39,52 +40,88 @@ struct KeyboardClipboardPanel: View {
   @ObservedObject var model: KeyboardClipboardPanelModel
   let localizer: InterfaceLocalizer
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var pageTransition: AnyTransition {
+    if reduceMotion {
+      return .opacity
+    }
+    return .asymmetric(
+      insertion: .opacity.combined(with: .offset(x: 12)),
+      removal: .opacity.combined(with: .offset(x: -10))
+    )
+  }
 
   var body: some View {
     VStack(spacing: 6) {
       header
-      if let feedback = model.feedback {
-        Text(verbatim: localizer.text(feedback))
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 6)
+      ZStack {
+        switch model.page {
+        case .list:
+          historyList
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: -10)))
+        case .preview(let item):
+          previewView(item)
+            .transition(pageTransition)
+        case .confirmClear:
+          clearConfirmationView
+            .transition(pageTransition)
+        }
       }
-      switch model.page {
-      case .list:
-        historyList
-      case .preview(let item):
-        previewView(item)
-      case .confirmClear:
-        clearConfirmationView
-      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .clipped()
     }
     .padding(.horizontal, 10)
     .padding(.top, 6)
     .padding(.bottom, 6)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    .overlay(alignment: .bottom) {
+      if let feedback = model.feedback {
+        Text(verbatim: localizer.text(feedback))
+          .font(.caption.weight(.medium))
+          .foregroundStyle(.primary)
+          .lineLimit(1)
+          .padding(.horizontal, 12)
+          .padding(.vertical, 6)
+          .dictusGlassCapsule(interactive: false)
+          .padding(.bottom, 10)
+          .allowsHitTesting(false)
+          .transition(.opacity)
+      }
+    }
+    .animation(
+      reduceMotion ? .easeOut(duration: 0.14) : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.22),
+      value: model.page
+    )
+    .animation(.easeOut(duration: 0.16), value: model.feedback)
     .environment(\.locale, localizer.language.locale)
   }
 
   private var header: some View {
     HStack(spacing: 4) {
-      if model.page == .list {
-        iconButton(
-          systemName: "xmark",
-          accessibilityLabel: localizer.text("关闭"),
-          identifier: "keyboardClipboardClose",
-          action: model.onClose
-        )
-      } else {
-        iconButton(
-          systemName: "chevron.backward",
-          accessibilityLabel: localizer.text("返回"),
-          identifier: "keyboardClipboardBack"
-        ) {
-          model.page = .list
+      ZStack {
+        if model.page == .list {
+          iconButton(
+            systemName: "xmark",
+            accessibilityLabel: localizer.text("关闭"),
+            identifier: "keyboardClipboardClose",
+            action: model.onClose
+          )
+          .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.88)))
+        } else {
+          iconButton(
+            systemName: "chevron.backward",
+            accessibilityLabel: localizer.text("返回"),
+            identifier: "keyboardClipboardBack"
+          ) {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.22)) {
+              model.page = .list
+            }
+          }
+          .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.88)))
         }
       }
+      .frame(width: 42, height: 42)
 
       Text(verbatim: localizer.text("系统剪贴板"))
         .font(.subheadline.weight(.semibold))
@@ -168,23 +205,26 @@ struct KeyboardClipboardPanel: View {
       Button {
         model.onInsert(item)
       } label: {
-        HStack(spacing: 6) {
-          if item.isPinned {
-            Image(systemName: "pin.fill")
-              .font(.system(size: 11, weight: .semibold))
-              .foregroundStyle(KeyboardThemeColors.voicePrimaryColor)
-          } else if let sys = model.currentSystemText,
-                    sys == item.text.trimmingCharacters(in: .whitespacesAndNewlines)
-          {
-            Text(verbatim: localizer.text("当前"))
-              .font(.system(size: 10, weight: .semibold))
-              .foregroundStyle(KeyboardThemeColors.voicePrimaryColor)
-              .padding(.horizontal, 5)
-              .padding(.vertical, 2)
-              .background(
-                Capsule().fill(KeyboardThemeColors.voicePrimaryColor.opacity(0.14))
-              )
+        let isCurrentSystem: Bool = {
+          guard let sys = model.currentSystemText else { return false }
+          return sys == item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }()
+        HStack(spacing: 8) {
+          // Fixed 14pt leading status indicator column so pin/current badge changes never reflow text.
+          ZStack {
+            if item.isPinned {
+              Image(systemName: "pin.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(KeyboardThemeColors.voicePrimaryColor)
+            } else if isCurrentSystem {
+              Circle()
+                .fill(KeyboardThemeColors.voicePrimaryColor)
+                .frame(width: 7, height: 7)
+                .accessibilityLabel(Text(verbatim: localizer.text("当前")))
+            }
           }
+          .frame(width: 14, height: 14)
+
           Text(verbatim: item.text)
             .font(.subheadline)
             .foregroundStyle(.primary)
@@ -193,7 +233,7 @@ struct KeyboardClipboardPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 8)
-        .padding(.leading, 12)
+        .padding(.leading, 10)
         .padding(.trailing, 4)
         .contentShape(Rectangle())
       }
@@ -268,11 +308,19 @@ struct KeyboardClipboardPanel: View {
               model.page = .preview(updated)
             }
           } label: {
-            Label(
-              localizer.text(item.isPinned ? "取消置顶" : "置顶"),
-              systemImage: item.isPinned ? "pin.slash" : "pin"
-            )
-            .font(.subheadline.weight(.medium))
+            // Reserve max width across Pin/Unpin (置顶/取消置顶) so Delete never shifts under the thumb.
+            ZStack {
+              Label(localizer.text("取消置顶"), systemImage: "pin.slash")
+                .font(.subheadline.weight(.medium))
+                .hidden()
+                .accessibilityHidden(true)
+
+              Label(
+                localizer.text(item.isPinned ? "取消置顶" : "置顶"),
+                systemImage: item.isPinned ? "pin.slash" : "pin"
+              )
+              .font(.subheadline.weight(.medium))
+            }
             .padding(.horizontal, 12)
             .frame(height: 36)
             .contentShape(Capsule())

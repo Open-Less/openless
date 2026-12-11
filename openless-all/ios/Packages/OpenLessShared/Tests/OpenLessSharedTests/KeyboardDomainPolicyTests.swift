@@ -307,10 +307,21 @@ struct KeyboardDomainPolicyTests {
     #expect(resolved.id == "custom.doubao")
     #expect(resolved.title == "豆包润色")
 
-    let override = KeyboardSelectionOverride(mode: .translation, stylePackID: "custom.doubao", targetLanguage: "en")
+    let override = KeyboardSelectionOverride(mode: .translation, stylePackID: "custom.doubao", targetLanguage: "English")
     let decoded = try JSONDecoder().decode(KeyboardSelectionOverride.self, from: JSONEncoder().encode(override))
+    #expect(decoded.id == override.id)
     #expect(decoded.mode == .translation)
     #expect(decoded.stylePackID == "custom.doubao")
-    #expect(decoded.targetLanguage == "en")
+    #expect(decoded.targetLanguage == "English")
+
+    // Legacy payload without `id` still decodes cleanly.
+    let legacyJSON = #"{"mode":"dictation","stylePackID":"builtin.light","updatedAt":1000}"#.data(using: .utf8)!
+    let legacyDecoded = try JSONDecoder().decode(KeyboardSelectionOverride.self, from: legacyJSON)
+    #expect(legacyDecoded.mode == .dictation)
+    #expect(legacyDecoded.stylePackID == "builtin.light")
+
+    // Default translation targets use canonical "简体中文" (never legacy "中文").
+    #expect(KeyboardVoiceCapabilities.defaultLocal.translationTargets.contains("简体中文"))
+    #expect(!KeyboardVoiceCapabilities.defaultLocal.translationTargets.contains("中文"))
   }
 }

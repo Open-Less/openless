@@ -22,6 +22,7 @@ struct DictusKeyboardPreviewCard: View {
   var renderMode: PreviewRenderMode = .compactCard
 
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var isActualSize: Bool {
     renderMode == .actualSize
@@ -100,10 +101,10 @@ struct DictusKeyboardPreviewCard: View {
           )
       }
     }
-    .animation(AppDesign.Motion.quickSpring, value: heightScale)
-    .animation(AppDesign.Motion.quickSpring, value: voiceButtonPlacement)
-    .animation(AppDesign.Motion.quickSpring, value: longPressSpaceRecords)
-    .animation(AppDesign.Motion.quickSpring, value: language)
+    .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: heightScale)
+    .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: voiceButtonPlacement)
+    .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: longPressSpaceRecords)
+    .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: language)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("OpenLess 键盘预览")
   }
@@ -138,8 +139,7 @@ struct DictusKeyboardPreviewCard: View {
         .background(Capsule().fill(Color(uiColor: themeColors.regularKey)))
 
         if voiceButtonPlacement == .toolbar {
-          DictusVoiceCapsuleButton(phase: .idle, isEnabled: true, onTap: {})
-            .allowsHitTesting(false)
+          previewVoiceCapsule(width: 56, height: 36, iconSize: 16)
         }
       } else {
         HStack(spacing: 5) {
@@ -162,15 +162,39 @@ struct DictusKeyboardPreviewCard: View {
         Spacer(minLength: 4)
 
         if voiceButtonPlacement == .toolbar {
-          DictusVoiceCapsuleButton(phase: .idle, isEnabled: true, onTap: {})
-            .scaleEffect(0.78)
-            .frame(width: 46, height: 30)
-            .allowsHitTesting(false)
+          previewVoiceCapsule(width: 46, height: 30, iconSize: 13.5)
         }
       }
     }
     .padding(.horizontal, isActualSize ? 10 : 8)
     .frame(height: toolbarHeight)
+  }
+
+  private func previewVoiceCapsule(width: CGFloat, height: CGFloat, iconSize: CGFloat) -> some View {
+    Capsule()
+      .fill(KeyboardThemeColors.voiceCapsuleGradient)
+      .frame(width: width, height: height)
+      .overlay {
+        Image(systemName: "mic.fill")
+          .font(.system(size: iconSize, weight: .semibold))
+          .foregroundStyle(.white)
+      }
+  }
+
+  private func stableKeyID(_ keyDef: KeyDefinition, rowIdx: Int, colIdx: Int) -> String {
+    switch keyDef.type {
+    case .input(let char, _): return "in:\(rowIdx):\(char):\(colIdx)"
+    case .shift: return "shift:\(rowIdx)"
+    case .backspace: return "backspace:\(rowIdx)"
+    case .globe: return "globe:\(rowIdx)"
+    case .symbols: return "symbols:\(rowIdx)"
+    case .shiftSymbols: return "shiftSymbols:\(rowIdx)"
+    case .languageSwitch: return "langSwitch:\(rowIdx)"
+    case .spacebar: return "spacebar:\(rowIdx)"
+    case .voiceMic: return "voiceMic:\(rowIdx)"
+    case .returnKey: return "returnKey:\(rowIdx)"
+    case .spacer: return "spacer:\(rowIdx):\(colIdx)"
+    }
   }
 
   // MARK: - 4-Row Key Grid Driven Directly by OpenLessKeyboardLayouts
@@ -184,7 +208,7 @@ struct DictusKeyboardPreviewCard: View {
     let topInset: CGFloat = isActualSize ? 4 : 0
 
     return VStack(spacing: rowSpacing) {
-      ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+      ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
         GeometryReader { proxy in
           let totalUnits = row.reduce(CGFloat(0)) { $0 + $1.widthUnits }
           let visibleCount = row.filter { $0.type != .spacer }.count
@@ -197,11 +221,13 @@ struct DictusKeyboardPreviewCard: View {
               if keyDef.type == .spacer {
                 Color.clear
                   .frame(width: proxy.size.width * fraction)
+                  .id(stableKeyID(keyDef, rowIdx: rowIdx, colIdx: idx))
               } else {
                 let isLastVisible = row[(idx + 1)...].allSatisfy { $0.type == .spacer }
                 keyCapView(for: keyDef)
                   .frame(width: max(12, usableWidth * fraction), height: proxy.size.height)
                   .padding(.trailing, isLastVisible ? 0 : keyGap)
+                  .id(stableKeyID(keyDef, rowIdx: rowIdx, colIdx: idx))
               }
             }
           }
@@ -224,7 +250,9 @@ struct DictusKeyboardPreviewCard: View {
     case .input(let char, _):
       shape
         .fill(Color(uiColor: themeColors.regularKey))
-        .shadow(color: Color(uiColor: themeColors.keyShadow).opacity(0.35), radius: 0, x: 0, y: 1)
+        .overlay(
+          shape.strokeBorder(Color(uiColor: themeColors.keyShadow).opacity(0.28), lineWidth: 0.5)
+        )
         .overlay(
           Text(char)
             .font(.system(size: charFontSize, weight: .regular))
@@ -265,7 +293,9 @@ struct DictusKeyboardPreviewCard: View {
       let showSpaceVoice = longPressSpaceRecords || voiceButtonPlacement == .spaceLongPress
       shape
         .fill(Color(uiColor: themeColors.regularKey))
-        .shadow(color: Color(uiColor: themeColors.keyShadow).opacity(0.35), radius: 0, x: 0, y: 1)
+        .overlay(
+          shape.strokeBorder(Color(uiColor: themeColors.keyShadow).opacity(0.28), lineWidth: 0.5)
+        )
         .overlay(
           HStack(spacing: isActualSize ? 5 : 4) {
             if showSpaceVoice {
@@ -311,7 +341,9 @@ struct DictusKeyboardPreviewCard: View {
   ) -> some View {
     shape
       .fill(Color(uiColor: themeColors.specialKey))
-      .shadow(color: Color(uiColor: themeColors.keyShadow).opacity(0.35), radius: 0, x: 0, y: 1)
+      .overlay(
+        shape.strokeBorder(Color(uiColor: themeColors.keyShadow).opacity(0.28), lineWidth: 0.5)
+      )
       .overlay(
         label()
           .foregroundStyle(Color(uiColor: themeColors.text))

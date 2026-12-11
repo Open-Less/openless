@@ -2,8 +2,8 @@ import Combine
 import SwiftUI
 
 /// L6 & L7 Unified Programmatic Dialog, Action Sheet, Keyboard-Docked Word Editor,
-/// Non-Blocking Top Toast, and Centered Royal-Blue Undo Capsule Manager.
-/// Business screens invoke `DialogAPI` APIs instead of scattering local sheet/alert booleans.
+/// Non-Blocking Stacking Top Toasts, Global Persistent Progress Notification Card,
+/// and Centered Royal-Blue Undo Capsule Manager.
 @MainActor
 final class DialogAPI: ObservableObject {
   static let shared = DialogAPI()
@@ -34,7 +34,7 @@ final class DialogAPI: ObservableObject {
     let onSubmit: @MainActor (String) async -> Bool
   }
 
-  // MARK: - L7 Top Non-Blocking Toast (Below Navigation Bar)
+  // MARK: - L7 Top Non-Blocking Stacking Toast (Below Navigation Bar)
 
   struct ToastItem: Identifiable, Equatable {
     enum Tone: Equatable {
@@ -47,6 +47,35 @@ final class DialogAPI: ObservableObject {
 
     static func == (lhs: ToastItem, rhs: ToastItem) -> Bool {
       lhs.id == rhs.id
+    }
+  }
+
+  // MARK: - L7 Global Persistent Progress Notification Card (Long Work > 300-500ms)
+
+  struct ProgressNotification: Identifiable, Equatable {
+    enum Phase: Equatable {
+      case running
+      case completed
+      case failed(String)
+    }
+
+    let id: String
+    var icon: KubaiLineName
+    var title: String
+    var detail: String
+    /// `nil` for indeterminate staged work; `0.0...1.0` for countable work.
+    var fraction: Double?
+    var phase: Phase
+    var canCancel: Bool
+
+    static func == (lhs: ProgressNotification, rhs: ProgressNotification) -> Bool {
+      lhs.id == rhs.id
+        && lhs.icon == rhs.icon
+        && lhs.title == rhs.title
+        && lhs.detail == rhs.detail
+        && lhs.fraction == rhs.fraction
+        && lhs.phase == rhs.phase
+        && lhs.canCancel == rhs.canCancel
     }
   }
 
@@ -64,10 +93,18 @@ final class DialogAPI: ObservableObject {
 
   @Published var confirmation: ConfirmationRequest?
   @Published var wordSheet: WordSheetRequest?
-  @Published private(set) var toast: ToastItem?
+  @Published private(set) var isWordSheetRecessing = false
+  @Published private(set) var toasts: [ToastItem] = []
+  @Published private(set) var progressNotification: ProgressNotification?
   @Published private(set) var undoCapsule: UndoCapsuleItem?
 
-  private var toastDismissTask: Task<Void, Never>?
+  /// Backwards-compatible accessor for any single-toast reader.
+  var toast: ToastItem? { toasts.last }
+
+  private var toastDismissTasks: [UUID: Task<Void, Never>] = [:]
+  private var progressCancelHandlers: [String: @MainActor () -> Void] = [:]
+  private var progressOpenHandlers: [String: @MainActor () -> Void] = [:]
+  private var progressDelayTasks: [String: Task<Void, Never>] = [:]
   private var undoAction: (@MainActor () -> Void)?
   private var pendingDeletionCommit: (@MainActor () -> Void)?
   private var pendingDeletionTask: Task<Void, Never>?
@@ -76,7 +113,6 @@ final class DialogAPI: ObservableObject {
 
   // MARK: - Public Programmatic API
 
-  /// Presents a centered native iOS Alert confirmation (`.alert`) without recessing background pages.
   func confirm(
     title: String,
     message: String? = nil,
@@ -95,7 +131,6 @@ final class DialogAPI: ObservableObject {
     )
   }
 
-  /// Presents the keyboard-docked lightweight Add / Edit Vocabulary Word panel.
   func presentWordEditor(
     title: String,
     initialPhrase: String = "",
@@ -107,6 +142,7 @@ final class DialogAPI: ObservableObject {
     onSubmit: @escaping @MainActor (String) async -> Bool
   ) {
     let normalized = Set(existingPhrases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+    isWordSheetRecessing = true
     wordSheet = WordSheetRequest(
       title: title,
       initialPhrase: initialPhrase,
@@ -119,27 +155,198 @@ final class DialogAPI: ObservableObject {
     )
   }
 
-  /// Shows a non-blocking L7 top toast below the navigation bar (`allowsHitTesting(false)`).
-  func showToast(
-    _ message: String,
-    tone: ToastItem.Tone = .info,
-    duration: TimeInterval = 2.4
-  ) {
-    toastDismissTask?.cancel()
-    let item = ToastItem(message: message, tone: tone)
-    withAnimation(AppDesign.Motion.quickSpring) {
-      toast = item
-    }
-    toastDismissTask = Task { [weak self] in
-      let ns = UInt64(max(0.8, duration) * 1_000_000_000)
-      try? await Task.sleep(nanoseconds: ns)
-      guard !Task.isCancelled, let self, self.toast?.id == item.id else { return }
-      self.dismissToast()
+  func beginWordSheetDismiss() {
+    if isWordSheetRecessing {
+      isWordSheetRecessing = false
     }
   }
 
-  /// Schedules a deferred deletion with a compact centered royal-blue Undo capsule in the L7 lower clearance zone.
-  /// If the user backgrounds the app or triggers another deletion, the previous pending deletion commits immediately.
+  /// Shows a non-blocking L7 top toast below the navigation bar (`allowsHitTesting(false)`).
+  /// Supports smooth stacking (up to 3 visible) shifting on the same 600/30 spring, auto-dismissing after ~3s.
+  func showToast(
+    _ message: String,
+    tone: ToastItem.Tone = .info,
+    duration: TimeInterval = 3.0
+  ) {
+    let item = ToastItem(message: message, tone: tone)
+    VoiceOverAnnouncer.announce(message)
+    let anim = AppDesign.Motion.resolve(AppDesign.Motion.toastSpring, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+    withAnimation(anim) {
+      toasts.append(item)
+      if toasts.count > 3 {
+        let removed = toasts.removeFirst()
+        toastDismissTasks[removed.id]?.cancel()
+        toastDismissTasks.removeValue(forKey: removed.id)
+      }
+    }
+    toastDismissTasks[item.id] = Task { [weak self] in
+      let ns = UInt64(max(1.0, duration) * 1_000_000_000)
+      try? await Task.sleep(nanoseconds: ns)
+      guard !Task.isCancelled, let self else { return }
+      self.dismissToast(id: item.id)
+    }
+  }
+
+  func dismissToast(id: UUID? = nil) {
+    let exitAnim = AppDesign.Motion.resolveExit(reduceMotion: UIAccessibility.isReduceMotionEnabled)
+    if let id {
+      toastDismissTasks[id]?.cancel()
+      toastDismissTasks.removeValue(forKey: id)
+      withAnimation(exitAnim) {
+        toasts.removeAll { $0.id == id }
+      }
+    } else {
+      for task in toastDismissTasks.values { task.cancel() }
+      toastDismissTasks.removeAll()
+      withAnimation(exitAnim) {
+        toasts.removeAll()
+      }
+    }
+  }
+
+  // MARK: - Global Persistent Progress Notification API (Long Work)
+
+  /// Starts or updates a persistent top progress card (optionally delayed by `delayMs` so <400ms jobs never flash).
+  func upsertProgress(
+    id: String,
+    icon: KubaiLineName,
+    title: String,
+    detail: String,
+    fraction: Double?,
+    delayMs: UInt64 = 0,
+    onCancel: (@MainActor () -> Void)? = nil,
+    onOpen: (@MainActor () -> Void)? = nil
+  ) {
+    if let onCancel { progressCancelHandlers[id] = onCancel }
+    if let onOpen { progressOpenHandlers[id] = onOpen }
+
+    let next = ProgressNotification(
+      id: id,
+      icon: icon,
+      title: title,
+      detail: detail,
+      fraction: fraction,
+      phase: .running,
+      canCancel: progressCancelHandlers[id] != nil
+    )
+
+    if progressNotification?.id == id || delayMs == 0 {
+      progressDelayTasks[id]?.cancel()
+      progressDelayTasks.removeValue(forKey: id)
+      withAnimation(AppDesign.Motion.easeOutDefault) {
+        progressNotification = next
+      }
+      return
+    }
+
+    if progressDelayTasks[id] == nil {
+      progressDelayTasks[id] = Task { @MainActor [weak self] in
+        try? await Task.sleep(nanoseconds: delayMs * 1_000_000)
+        guard !Task.isCancelled, let self else { return }
+        self.progressDelayTasks.removeValue(forKey: id)
+        withAnimation(AppDesign.Motion.easeOutDefault) {
+          self.progressNotification = next
+        }
+      }
+    }
+  }
+
+  /// Morphs an active progress card in-place into its green completed result (stays until opened or dismissed).
+  func completeProgress(
+    id: String,
+    title: String,
+    detail: String,
+    onOpen: (@MainActor () -> Void)? = nil
+  ) {
+    progressDelayTasks[id]?.cancel()
+    progressDelayTasks.removeValue(forKey: id)
+    progressCancelHandlers.removeValue(forKey: id)
+    if let onOpen { progressOpenHandlers[id] = onOpen }
+
+    VoiceOverAnnouncer.announce("\(title)，\(detail)")
+
+    // If the job finished before its appearance delay elapsed, show a clean short toast instead.
+    guard let existing = progressNotification, existing.id == id else {
+      showToast(title, tone: .success)
+      return
+    }
+
+    withAnimation(AppDesign.Motion.easeOutDefault) {
+      progressNotification = ProgressNotification(
+        id: id,
+        icon: existing.icon,
+        title: title,
+        detail: detail,
+        fraction: 1.0,
+        phase: .completed,
+        canCancel: false
+      )
+    }
+  }
+
+  func failProgress(id: String, title: String, reason: String) {
+    progressDelayTasks[id]?.cancel()
+    progressDelayTasks.removeValue(forKey: id)
+    progressCancelHandlers.removeValue(forKey: id)
+
+    VoiceOverAnnouncer.announce("\(title)：\(reason)")
+
+    guard let existing = progressNotification, existing.id == id else {
+      showToast(reason, tone: .error)
+      return
+    }
+
+    withAnimation(AppDesign.Motion.easeOutDefault) {
+      progressNotification = ProgressNotification(
+        id: id,
+        icon: existing.icon,
+        title: title,
+        detail: reason,
+        fraction: nil,
+        phase: .failed(reason),
+        canCancel: false
+      )
+    }
+  }
+
+  func cancelProgress(id: String) {
+    progressDelayTasks[id]?.cancel()
+    progressDelayTasks.removeValue(forKey: id)
+    let cancel = progressCancelHandlers.removeValue(forKey: id)
+    progressOpenHandlers.removeValue(forKey: id)
+    if progressNotification?.id == id {
+      withAnimation(AppDesign.Motion.exitQuick) {
+        progressNotification = nil
+      }
+    }
+    cancel?()
+  }
+
+  func openProgressResult(id: String) {
+    let open = progressOpenHandlers.removeValue(forKey: id)
+    progressCancelHandlers.removeValue(forKey: id)
+    if progressNotification?.id == id {
+      withAnimation(AppDesign.Motion.exitQuick) {
+        progressNotification = nil
+      }
+    }
+    open?()
+  }
+
+  func dismissProgress(id: String) {
+    progressDelayTasks[id]?.cancel()
+    progressDelayTasks.removeValue(forKey: id)
+    progressCancelHandlers.removeValue(forKey: id)
+    progressOpenHandlers.removeValue(forKey: id)
+    if progressNotification?.id == id {
+      withAnimation(AppDesign.Motion.exitQuick) {
+        progressNotification = nil
+      }
+    }
+  }
+
+  // MARK: - Deferred Deletion & Undo Capsule
+
   func scheduleUndoableDeletion(
     message: String,
     undoTitle: String = "撤销",
@@ -151,7 +358,8 @@ final class DialogAPI: ObservableObject {
     pendingDeletionCommit = onCommit
     undoAction = onUndo
     let capsule = UndoCapsuleItem(message: message, undoTitle: undoTitle)
-    withAnimation(AppDesign.Motion.quickSpring) {
+    VoiceOverAnnouncer.announce(message)
+    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.toastSpring, reduceMotion: UIAccessibility.isReduceMotionEnabled)) {
       undoCapsule = capsule
     }
     pendingDeletionTask = Task { [weak self] in
@@ -166,7 +374,7 @@ final class DialogAPI: ObservableObject {
     pendingDeletionTask?.cancel()
     pendingDeletionTask = nil
     undoAction = nil
-    withAnimation(AppDesign.Motion.quickSpring) {
+    withAnimation(AppDesign.Motion.resolveExit(reduceMotion: UIAccessibility.isReduceMotionEnabled)) {
       undoCapsule = nil
     }
     if let commit = pendingDeletionCommit {
@@ -181,18 +389,10 @@ final class DialogAPI: ObservableObject {
     pendingDeletionCommit = nil
     let action = undoAction
     undoAction = nil
-    withAnimation(AppDesign.Motion.quickSpring) {
+    withAnimation(AppDesign.Motion.resolveExit(reduceMotion: UIAccessibility.isReduceMotionEnabled)) {
       undoCapsule = nil
     }
     action?()
-  }
-
-  func dismissToast() {
-    toastDismissTask?.cancel()
-    toastDismissTask = nil
-    withAnimation(AppDesign.Motion.quickSpring) {
-      toast = nil
-    }
   }
 }
 
@@ -201,6 +401,8 @@ final class DialogAPI: ObservableObject {
 struct DialogAPIHostModifier: ViewModifier {
   @ObservedObject var api: DialogAPI
   @Environment(\.appAccentColor) private var appAccentColor
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.rootSafeAreaTop) private var rootSafeAreaTop
 
   private var confirmationBinding: Binding<Bool> {
     Binding(
@@ -231,26 +433,79 @@ struct DialogAPIHostModifier: ViewModifier {
           Text(msg)
         }
       }
-      // L6: Keyboard-docked lightweight Word Editor overlay (zero background recess, precise keyboard avoidance)
+      // L6: Keyboard-docked lightweight Word Editor overlay (precise keyboard avoidance, generation-safe dismiss)
       .overlay {
         if let request = api.wordSheet {
-          KeyboardDockedWordEditorOverlay(request: request) {
-            api.wordSheet = nil
-          }
+          KeyboardDockedWordEditorOverlay(
+            request: request,
+            onBeginDismiss: {
+              api.beginWordSheetDismiss()
+            },
+            onDismiss: {
+              api.beginWordSheetDismiss()
+              if api.wordSheet?.id == request.id {
+                api.wordSheet = nil
+              }
+            }
+          )
+          .id(request.id)
           .zIndex(85)
         }
       }
-      // L7: Top Non-Blocking Toast below navigation bar (`allowsHitTesting(false)`)
+      // L7: Persistent Top Progress Notification + Stacking Top Toasts (below navigation bar)
       .overlay(alignment: .top) {
-        if let toast = api.toast {
-          TopLiquidToastPill(toast: toast)
-            .id(toast.id)
-            .padding(.top, 60)
-            .padding(.horizontal, 20)
-            .allowsHitTesting(false)
-            .transition(.move(edge: .top).combined(with: .opacity))
-            .zIndex(92)
+        VStack(spacing: 8) {
+          if let job = api.progressNotification {
+            FloatingProgressNotificationCard(
+              job: job,
+              onTap: {
+                if case .completed = job.phase {
+                  api.openProgressResult(id: job.id)
+                }
+              },
+              onClose: {
+                if case .running = job.phase, job.canCancel {
+                  api.cancelProgress(id: job.id)
+                } else {
+                  api.dismissProgress(id: job.id)
+                }
+              }
+            )
+            .transition(
+              reduceMotion
+                ? .opacity
+                : .asymmetric(
+                  insertion: .offset(y: -28).combined(with: .scale(scale: 0.96)).combined(with: .opacity),
+                  removal: .offset(y: -12).combined(with: .opacity)
+                )
+            )
+          }
+
+          ForEach(api.toasts) { toast in
+            TopLiquidToastPill(toast: toast)
+              .id(toast.id)
+              .allowsHitTesting(false)
+              .transition(
+                reduceMotion
+                  ? .opacity
+                  : .asymmetric(
+                    insertion: .offset(y: -12).combined(with: .scale(scale: 0.96)).combined(with: .opacity),
+                    removal: .offset(y: -8).combined(with: .opacity)
+                  )
+              )
+          }
         }
+        .padding(.top, max(54, rootSafeAreaTop + 4))
+        .padding(.horizontal, 16)
+        .animation(
+          AppDesign.Motion.resolve(AppDesign.Motion.toastSpring, reduceMotion: reduceMotion),
+          value: api.toasts.map(\.id)
+        )
+        .animation(
+          AppDesign.Motion.resolve(AppDesign.Motion.toastSpring, reduceMotion: reduceMotion),
+          value: api.progressNotification?.id
+        )
+        .zIndex(92)
       }
       // L7: Centered Royal-Blue Undo Capsule in lower clearance zone
       .overlay(alignment: .bottom) {
@@ -265,10 +520,145 @@ struct DialogAPIHostModifier: ViewModifier {
           .padding(.bottom, 108)
           .padding(.horizontal, 20)
           .allowsHitTesting(true)
-          .transition(.scale(scale: 0.86).combined(with: .opacity))
+          .transition(
+            reduceMotion
+              ? .opacity
+              : .asymmetric(
+                insertion: .offset(y: 12).combined(with: .scale(scale: 0.96)).combined(with: .opacity),
+                removal: .offset(y: 8).combined(with: .opacity)
+              )
+          )
           .zIndex(93)
         }
       }
+  }
+}
+
+// MARK: - L7 Global Floating Progress Notification Card (Morphs In-Place on Completion)
+
+private struct FloatingProgressNotificationCard: View {
+  let job: DialogAPI.ProgressNotification
+  let onTap: () -> Void
+  let onClose: () -> Void
+
+  @State private var indeterminatePhase: CGFloat = -0.35
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var isCompleted: Bool {
+    if case .completed = job.phase { return true }
+    return false
+  }
+
+  private var isFailed: Bool {
+    if case .failed = job.phase { return true }
+    return false
+  }
+
+  var body: some View {
+    HStack(spacing: 12) {
+      ZStack {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .fill(tileBackground)
+          .frame(width: 32, height: 32)
+        if isCompleted {
+          KubaiLineIcon(.check, size: 17, strokeWidth: 2.5)
+            .foregroundStyle(.white)
+            .transition(.scale(scale: reduceMotion ? 1 : 0.7).combined(with: .opacity))
+        } else if isFailed {
+          KubaiLineIcon(.alert, size: 17, strokeWidth: 2.1)
+            .foregroundStyle(.white)
+        } else {
+          KubaiLineIcon(job.icon, size: 17, strokeWidth: 1.95)
+            .foregroundStyle(AppDesign.accent)
+        }
+      }
+      .animation(AppDesign.Motion.resolve(.easeOut(duration: 0.24), reduceMotion: reduceMotion), value: job.phase)
+
+      VStack(alignment: .leading, spacing: 3) {
+        Text(job.title)
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(AppDesign.ink)
+          .lineLimit(1)
+
+        Text(job.detail)
+          .font(.caption.monospacedDigit())
+          .foregroundStyle(isFailed ? AppDesign.danger : AppDesign.inkSecondary)
+          .lineLimit(1)
+
+        GeometryReader { proxy in
+          ZStack(alignment: .leading) {
+            Capsule()
+              .fill(AppDesign.accent.opacity(0.12))
+            if case .running = job.phase {
+              if let fraction = job.fraction {
+                Capsule()
+                  .fill(AppDesign.accent)
+                  .frame(width: max(8, proxy.size.width * min(1, max(0, fraction))))
+                  .animation(.easeOut(duration: 0.16), value: fraction)
+              } else {
+                Capsule()
+                  .fill(AppDesign.accent.opacity(0.78))
+                  .frame(width: proxy.size.width * 0.34)
+                  .offset(x: reduceMotion ? 0 : proxy.size.width * indeterminatePhase)
+                  .onAppear {
+                    guard !reduceMotion else { return }
+                    indeterminatePhase = -0.34
+                    withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: false)) {
+                      indeterminatePhase = 1.0
+                    }
+                  }
+              }
+            }
+          }
+          .clipShape(Capsule())
+        }
+        .frame(height: 4)
+        .padding(.top, 3)
+        .opacity({
+          if case .running = job.phase { return 1 }
+          return 0
+        }())
+        .accessibilityHidden(!{
+          if case .running = job.phase { return true }
+          return false
+        }())
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .animation(AppDesign.Motion.resolve(AppDesign.Motion.easeOutDefault, reduceMotion: reduceMotion), value: job.phase)
+
+      Button {
+        AppHaptics.selection()
+        onClose()
+      } label: {
+        KubaiLineIcon(.xmark, size: 13, strokeWidth: 2.3)
+          .foregroundStyle(AppDesign.inkSecondary)
+          .frame(width: 28, height: 28)
+          .liquidGlassCircle(interactive: true)
+          .frame(width: 40, height: 40)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+      .accessibilityLabel(job.canCancel && !isCompleted && !isFailed ? "取消" : "关闭")
+    }
+    .padding(.leading, 14)
+    .padding(.trailing, 8)
+    .padding(.vertical, 12)
+    .frame(maxWidth: 344)
+    .liquidGlassFloatingPanel(cornerRadius: 24, interactive: isCompleted)
+    .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+    .onTapGesture {
+      if isCompleted {
+        AppHaptics.selection()
+        onTap()
+      }
+    }
+    .accessibilityElement(children: .contain)
+  }
+
+  private var tileBackground: Color {
+    if isCompleted { return AppDesign.success }
+    if isFailed { return AppDesign.danger }
+    return AppDesign.accentSoft
   }
 }
 
@@ -297,17 +687,23 @@ private struct TopLiquidToastPill: View {
 
   var body: some View {
     HStack(spacing: 10) {
-      KubaiLineIcon(iconName, size: 17, strokeWidth: 2.0)
-        .foregroundStyle(iconColor)
+      ZStack {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .fill(iconColor.opacity(0.14))
+          .frame(width: 24, height: 24)
+        KubaiLineIcon(iconName, size: 15, strokeWidth: 2.1)
+          .foregroundStyle(iconColor)
+      }
 
       Text(toast.message)
         .font(.subheadline.weight(.medium))
         .foregroundStyle(AppDesign.ink)
         .lineLimit(2)
     }
-    .padding(.horizontal, 16)
-    .padding(.vertical, 10)
-    .liquidGlassCapsule(interactive: false)
+    .padding(.leading, 10)
+    .padding(.trailing, 16)
+    .frame(minHeight: 40)
+    .liquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: false)
     .allowsHitTesting(false)
     .accessibilityElement(children: .combine)
   }
@@ -341,22 +737,31 @@ private struct CenteredRoyalBlueUndoCapsule: View {
   }
 }
 
-// MARK: - L6 Keyboard-Docked Lightweight Word Editor (No Grabber, No Background Recess)
+// MARK: - L6 Keyboard-Docked Lightweight Word Editor (Zero Layout Jump, Generation-Safe Dismiss)
 
 private struct KeyboardDockedWordEditorOverlay: View {
   let request: DialogAPI.WordSheetRequest
+  let onBeginDismiss: () -> Void
   let onDismiss: () -> Void
 
   @State private var phrase: String
   @State private var saving = false
   @State private var validationError: String?
   @State private var appeared = false
+  @State private var contentVisible = false
+  @State private var dismissGeneration = 0
+  @State private var dismissTask: Task<Void, Never>?
   @FocusState private var inputFocused: Bool
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  init(request: DialogAPI.WordSheetRequest, onDismiss: @escaping () -> Void) {
+  init(
+    request: DialogAPI.WordSheetRequest,
+    onBeginDismiss: @escaping () -> Void,
+    onDismiss: @escaping () -> Void
+  ) {
     self.request = request
+    self.onBeginDismiss = onBeginDismiss
     self.onDismiss = onDismiss
     _phrase = State(initialValue: request.initialPhrase)
   }
@@ -393,14 +798,20 @@ private struct KeyboardDockedWordEditorOverlay: View {
         .opacity(appeared ? (colorScheme == .dark ? 0.56 : 0.24) : 0)
         .ignoresSafeArea(.all)
         .onTapGesture { dismissCleanly() }
+        .animation(
+          appeared
+            ? AppDesign.Motion.resolve(.easeOut(duration: 0.16), reduceMotion: reduceMotion)
+            : AppDesign.Motion.resolveExit(reduceMotion: reduceMotion),
+          value: appeared
+        )
 
-      VStack(spacing: 14) {
+      VStack(spacing: 12) {
         LiquidGlassGroup(spacing: 12) {
           HStack {
             LiquidGlassCircleButton(
               icon: .xmark,
               accessibilityLabel: "取消",
-              action: dismissCleanly
+              action: { dismissCleanly() }
             )
             Spacer()
             Text(request.title)
@@ -418,6 +829,8 @@ private struct KeyboardDockedWordEditorOverlay: View {
             .disabled(!canSubmit)
           }
         }
+        .opacity(contentVisible || reduceMotion ? 1 : 0.72)
+        .offset(y: contentVisible || reduceMotion ? 0 : 6)
 
         VStack(alignment: .leading, spacing: 6) {
           HStack(spacing: 8) {
@@ -429,9 +842,19 @@ private struct KeyboardDockedWordEditorOverlay: View {
               .submitLabel(.done)
               .onSubmit { if canSubmit { submit() } }
 
-            Text("\(trimmed.count)/20")
-              .font(.caption.monospacedDigit())
-              .foregroundStyle(trimmed.count > 20 ? AppDesign.danger : AppDesign.inkTertiary)
+            // Dynamic-Type-safe reserved counter slot (Layout 1d/1h) so 9/20 -> 100/20 never nudges the input.
+            ZStack(alignment: .trailing) {
+              Text("999/20")
+                .font(.caption.monospacedDigit())
+                .hidden()
+                .accessibilityHidden(true)
+
+              Text("\(trimmed.count)/20")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(trimmed.count > 20 ? AppDesign.danger : AppDesign.inkTertiary)
+                .contentTransition(.numericText())
+                .animation(.snappy(duration: 0.16), value: trimmed.count)
+            }
           }
           .padding(.horizontal, 18)
           .frame(height: 52)
@@ -444,21 +867,19 @@ private struct KeyboardDockedWordEditorOverlay: View {
               )
           )
 
-          if let err = validationError ?? currentError {
-            Text(err)
-              .font(.caption)
-              .foregroundStyle(AppDesign.danger)
-              .padding(.horizontal, 12)
-          }
+          // Fixed reserved message line (Layout 1c) — zero vertical jump when errors appear/clear!
+          FieldMessageSlot(error: validationError ?? currentError)
+            .padding(.horizontal, 12)
         }
+        .opacity(contentVisible || reduceMotion ? 1 : 0.72)
+        .offset(y: contentVisible || reduceMotion ? 0 : 8)
 
         if request.onToggleEnabled != nil || request.onDelete != nil {
           LiquidGlassGroup(spacing: 10) {
             HStack(spacing: 10) {
               if let onToggle = request.onToggleEnabled, let enabled = request.isEnabled {
                 Button {
-                  dismissCleanly()
-                  onToggle()
+                  dismissCleanly(then: onToggle)
                 } label: {
                   HStack(spacing: 6) {
                     KubaiLineIcon(enabled ? .stop : .checkCircle, size: 16, strokeWidth: 1.9)
@@ -476,8 +897,7 @@ private struct KeyboardDockedWordEditorOverlay: View {
 
               if let onDelete = request.onDelete {
                 Button {
-                  dismissCleanly()
-                  onDelete()
+                  dismissCleanly(then: onDelete)
                 } label: {
                   HStack(spacing: 6) {
                     KubaiLineIcon(.trash, size: 16, strokeWidth: 1.9)
@@ -494,6 +914,8 @@ private struct KeyboardDockedWordEditorOverlay: View {
               }
             }
           }
+          .opacity(contentVisible || reduceMotion ? 1 : 0.72)
+          .offset(y: contentVisible || reduceMotion ? 0 : 8)
         }
       }
       .padding(.horizontal, AppDesign.Space.page)
@@ -502,26 +924,53 @@ private struct KeyboardDockedWordEditorOverlay: View {
       .liquidGlassFloatingPanel(cornerRadius: 28, interactive: false)
       .padding(.horizontal, 10)
       .padding(.bottom, 8)
-      .offset(y: appeared ? 0 : 260)
+      .opacity(appeared ? 1 : 0)
+      .scaleEffect((appeared || reduceMotion) ? 1.0 : 0.96, anchor: .bottom)
+      .offset(y: (appeared || reduceMotion) ? 0 : 24)
+      .animation(
+        appeared
+          ? AppDesign.Motion.resolve(AppDesign.Motion.sheetOpen, reduceMotion: reduceMotion)
+          : AppDesign.Motion.resolveExit(reduceMotion: reduceMotion),
+        value: appeared
+      )
+      .animation(
+        AppDesign.Motion.resolve(AppDesign.Motion.sheetOpen, reduceMotion: reduceMotion)
+          .delay(reduceMotion ? 0 : 0.025),
+        value: contentVisible
+      )
     }
-    .animation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion), value: appeared)
+    .accessibilityAddTraits(.isModal)
+    .accessibilityAction(.escape) {
+      dismissCleanly()
+    }
     .onAppear {
+      dismissGeneration += 1
+      dismissTask?.cancel()
       appeared = true
-      Task { @MainActor in
-        try? await Task.sleep(for: .milliseconds(80))
-        inputFocused = true
-      }
+      contentVisible = true
+      inputFocused = true
+    }
+    .onDisappear {
+      dismissTask?.cancel()
     }
   }
 
-  private func dismissCleanly() {
+  private func dismissCleanly(then afterDismiss: (@MainActor () -> Void)? = nil) {
+    dismissGeneration += 1
+    let gen = dismissGeneration
+    dismissTask?.cancel()
     inputFocused = false
-    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+    onBeginDismiss()
+    withAnimation(AppDesign.Motion.resolveExit(reduceMotion: reduceMotion)) {
+      contentVisible = false
       appeared = false
     }
-    Task { @MainActor in
-      try? await Task.sleep(for: .milliseconds(160))
+    let exitMs: UInt64 = reduceMotion ? 100 : 155
+    dismissTask = Task { @MainActor in
+      try? await Task.sleep(nanoseconds: exitMs * 1_000_000)
+      guard !Task.isCancelled, dismissGeneration == gen else { return }
       onDismiss()
+      afterDismiss?()
     }
   }
 

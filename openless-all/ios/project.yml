@@ -47,8 +47,6 @@ targets:
       - path: Resources/Brand.xcassets
       - path: Resources/Licenses
         type: folder
-      - path: Resources/SenseVoiceCoreML
-        type: folder
       - path: Resources/PrivacyInfo.xcprivacy
     settings:
       base:
@@ -67,6 +65,7 @@ targets:
         CFBundleLocalizations: [zh-Hans, en]
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        ITSAppUsesNonExemptEncryption: false
         OLAppGroupIdentifier: "$(OL_APP_GROUP)"
         NSMicrophoneUsageDescription: "仅在你点按或按住录音时采集声音，结束后立即释放麦克风。"
         NSSpeechRecognitionUsageDescription: "使用 Apple 语音识别将你主动录制的声音转换成文字。"

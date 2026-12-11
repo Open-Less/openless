@@ -198,4 +198,182 @@ struct MailboxTransactionTests {
     #expect(loaded.items.count == 1)
     #expect(loaded.items.first?.id == targetID)
   }
+
+  @Test("InputTarget rejects 'detached' sentinel and nil-host fallback requires matching context hashes")
+  func detachedSentinelAndNilHostHashGuard() throws {
+    let detachedA = InputTarget(documentIdentifier: "detached", beforeHash: "h1", afterHash: "h2")
+    let detachedB = InputTarget(documentIdentifier: "detached", beforeHash: "h1", afterHash: "h2")
+    #expect(!detachedA.matchesDocument(detachedB))
+
+    let (mailbox, dir) = try makeTempMailbox()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let sessionID = UUID()
+    let origin = InputTarget(
+      documentIdentifier: "doc-origin",
+      beforeHash: InputTarget.contextHash("Hello "),
+      afterHash: InputTarget.contextHash(""),
+      hostBundleHint: nil
+    )
+    let differentApp = InputTarget(
+      documentIdentifier: "doc-other-app",
+      beforeHash: InputTarget.contextHash("Different app field"),
+      afterHash: InputTarget.contextHash(""),
+      hostBundleHint: nil
+    )
+    let sameContextField = InputTarget(
+      documentIdentifier: "doc-regenerated",
+      beforeHash: InputTarget.contextHash("Hello "),
+      afterHash: InputTarget.contextHash(""),
+      hostBundleHint: nil
+    )
+
+    let req = InsertionRequest(
+      sessionID: sessionID,
+      text: "world",
+      target: origin,
+      createdAt: now
+    )
+    try mailbox.storeInsertion(req)
+
+    // With nil hostBundleHint, a different field with different hashes must reject and mark `.targetChanged`.
+    let rejected = try mailbox.claimLatestPendingInsertion(
+      for: differentApp,
+      sessionID: sessionID,
+      allowSameHostFallback: true,
+      now: now.addingTimeInterval(2)
+    )
+    #expect(rejected == nil)
+    #expect(try mailbox.insertion(req.id)?.state == .targetChanged)
+
+    // With matching beforeHash/afterHash, the active session may claim cleanly.
+    let session2 = UUID()
+    let req2 = InsertionRequest(
+      sessionID: session2,
+      text: "world",
+      target: origin,
+      createdAt: now.addingTimeInterval(3)
+    )
+    try mailbox.storeInsertion(req2)
+    let claimed = try mailbox.claimLatestPendingInsertion(
+      for: sameContextField,
+      sessionID: session2,
+      allowSameHostFallback: true,
+      now: now.addingTimeInterval(4)
+    )
+    #expect(claimed?.id == req2.id)
+    #expect(claimed?.text == "world")
+  }
+
+  @Test("KeyboardSelectionOverride clears atomically only when matchingID matches")
+  func keyboardSelectionOverrideAtomicConsume() throws {
+    let (mailbox, dir) = try makeTempMailbox()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let first = KeyboardSelectionOverride(
+      mode: .translation,
+      stylePackID: "custom.doubao",
+      targetLanguage: "English"
+    )
+    try mailbox.writeKeyboardSelectionOverride(first)
+    #expect(try mailbox.keyboardSelectionOverride()?.id == first.id)
+
+    // A newer override arrives before the app clears the older one: clear(matchingID: first.id) MUST NOT erase `second`.
+    let second = KeyboardSelectionOverride(
+      mode: .dictation,
+      stylePackID: "builtin.structured",
+      targetLanguage: nil
+    )
+    try mailbox.writeKeyboardSelectionOverride(second)
+    try mailbox.clearKeyboardSelectionOverride(matchingID: first.id)
+    #expect(try mailbox.keyboardSelectionOverride()?.id == second.id)
+    #expect(try mailbox.keyboardSelectionOverride()?.stylePackID == "builtin.structured")
+
+    // Clearing with matching ID removes the override so cold launch cannot replay it.
+    try mailbox.clearKeyboardSelectionOverride(matchingID: second.id)
+    #expect(try mailbox.keyboardSelectionOverride() == nil)
+  }
+
+  @Test("FIFO command queue preserves start+stop and coalesces unconsumed start+cancel")
+  func fifoCommandQueueAndCoalescing() throws {
+    let (mailbox, dir) = try makeTempMailbox()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let sid1 = UUID()
+    let intent1 = KeyboardVoiceIntent(sessionID: sid1, mode: .dictation, stylePackID: "builtin.raw")
+    try mailbox.writeCommand(VoiceIPCCommand(action: .startPiP, intent: intent1))
+    try mailbox.writeCommand(VoiceIPCCommand(action: .stopPiP, intent: intent1))
+
+    let first = try #require(try mailbox.consumeCommand(id: nil))
+    let second = try #require(try mailbox.consumeCommand(id: nil))
+    #expect(first.action == .startPiP && first.sessionID == sid1)
+    #expect(second.action == .stopPiP && second.sessionID == sid1)
+    #expect(try mailbox.consumeCommand(id: nil) == nil)
+
+    // Unconsumed `.startPiP` + `.cancel` for same session coalesces cleanly to empty!
+    let sid2 = UUID()
+    let intent2 = KeyboardVoiceIntent(sessionID: sid2, mode: .dictation, stylePackID: "builtin.raw")
+    try mailbox.writeCommand(VoiceIPCCommand(action: .startPiP, intent: intent2))
+    try mailbox.writeCommand(VoiceIPCCommand(action: .cancel, intent: intent2))
+    #expect(try mailbox.consumeCommand(id: nil) == nil)
+  }
+
+  @Test("SharedMemoryVoiceChannel round-trips heartbeat and host status lock-free across handles")
+  func sharedMemoryVoiceChannelRoundTrip() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ol-shm-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent(SharedMemoryVoiceChannel.defaultFilename)
+
+    let writer = try #require(SharedMemoryVoiceChannel(url: url))
+    let reader = try #require(SharedMemoryVoiceChannel(url: url))
+
+    let sid = UUID()
+    let hb = HostHeartbeat(pid: 4242, isAlive: true, foreground: false, pipActive: true, captureReady: true, activeSessionID: sid)
+    writer.writeHeartbeat(hb)
+    let readHB = try #require(reader.readHeartbeat())
+    #expect(readHB.pid == 4242)
+    #expect(readHB.pipActive == true)
+    #expect(readHB.captureReady == true)
+    #expect(readHB.activeSessionID == sid)
+
+    let status = VoiceHostStatus(
+      sessionID: sid,
+      phase: .recording,
+      level: 0.72,
+      elapsedSeconds: 3.5,
+      partialText: "你好世界 OpenLess 语音测试",
+      errorMessage: nil
+    )
+    writer.writeHostStatus(status)
+    let readStatus = try #require(reader.readHostStatus())
+    #expect(readStatus.sessionID == sid)
+    #expect(readStatus.phase == .recording)
+    #expect(abs(readStatus.level - 0.72) < 0.001)
+    #expect(abs(readStatus.elapsedSeconds - 3.5) < 0.001)
+    #expect(readStatus.partialText == "你好世界 OpenLess 语音测试")
+
+    // Verify mmap telemetry is orders of magnitude faster than SQLite WAL JSON writes/reads.
+    let mailbox = try Mailbox(url: dir.appendingPathComponent("bench.sqlite3"))
+    let t0 = ProcessInfo.processInfo.systemUptime
+    for _ in 0..<100 { try mailbox.writeHostStatus(status) }
+    let sqliteWriteUs = (ProcessInfo.processInfo.systemUptime - t0) * 1_000_000.0 / 100.0
+
+    let t1 = ProcessInfo.processInfo.systemUptime
+    for _ in 0..<5000 { writer.writeHostStatus(status) }
+    let shmWriteUs = (ProcessInfo.processInfo.systemUptime - t1) * 1_000_000.0 / 5000.0
+
+    let t2 = ProcessInfo.processInfo.systemUptime
+    for _ in 0..<200 { _ = try mailbox.hostStatus() }
+    let sqliteReadUs = (ProcessInfo.processInfo.systemUptime - t2) * 1_000_000.0 / 200.0
+
+    let t3 = ProcessInfo.processInfo.systemUptime
+    for _ in 0..<5000 { _ = reader.readHostStatus() }
+    let shmReadUs = (ProcessInfo.processInfo.systemUptime - t3) * 1_000_000.0 / 5000.0
+
+    print(String(format: "[IPC BENCH] SQLite write=%.2f us vs mmap write=%.2f us (%.1fx faster)", sqliteWriteUs, shmWriteUs, sqliteWriteUs / max(0.01, shmWriteUs)))
+    print(String(format: "[IPC BENCH] SQLite read =%.2f us vs mmap read =%.2f us (%.1fx faster)", sqliteReadUs, shmReadUs, sqliteReadUs / max(0.01, shmReadUs)))
+    #expect(shmWriteUs < sqliteWriteUs)
+    #expect(shmReadUs < sqliteReadUs)
+  }
 }

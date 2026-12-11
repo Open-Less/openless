@@ -63,13 +63,40 @@ pub(crate) async fn resolve_session_provider(
         ),
         ProviderSlot::Omni => (CredentialNamespace::Omni, None, "omni.model"),
     };
-    let model_key = CredentialKey::new(namespace, channel_id, account)?;
-    let model = match credential_store.read(model_key).await {
-        Ok(value) => value
-            .map(crate::credentials::SecretValue::into_exposed)
-            .filter(|value| !value.trim().is_empty()),
-        Err(error) if error.code == BackendErrorCode::Unsupported => None,
-        Err(error) => return Err(error),
+    let model = if slot == ProviderSlot::Omni {
+        let scoped_key = CredentialKey::new(
+            CredentialNamespace::Omni,
+            Some(provider_id.as_str().to_string()),
+            "omni.model",
+        )?;
+        let scoped = match credential_store.read(scoped_key).await {
+            Ok(value) => value
+                .map(crate::credentials::SecretValue::into_exposed)
+                .filter(|value| !value.trim().is_empty()),
+            Err(error) if error.code == BackendErrorCode::Unsupported => None,
+            Err(error) => return Err(error),
+        };
+        if scoped.is_some() {
+            scoped
+        } else {
+            let legacy_key = CredentialKey::new(CredentialNamespace::Omni, None, "omni.model")?;
+            match credential_store.read(legacy_key).await {
+                Ok(value) => value
+                    .map(crate::credentials::SecretValue::into_exposed)
+                    .filter(|value| !value.trim().is_empty()),
+                Err(error) if error.code == BackendErrorCode::Unsupported => None,
+                Err(error) => return Err(error),
+            }
+        }
+    } else {
+        let model_key = CredentialKey::new(namespace, channel_id, account)?;
+        match credential_store.read(model_key).await {
+            Ok(value) => value
+                .map(crate::credentials::SecretValue::into_exposed)
+                .filter(|value| !value.trim().is_empty()),
+            Err(error) if error.code == BackendErrorCode::Unsupported => None,
+            Err(error) => return Err(error),
+        }
     };
     Ok(ProviderInvocation {
         provider_id: provider_id.into_inner(),

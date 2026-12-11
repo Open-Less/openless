@@ -3050,6 +3050,8 @@ pub struct OpenLessBackend {
     local_asr_channel_gate: tokio::sync::Mutex<()>,
     dictation_delivery_queue: Arc<OrderedDeliveryQueue>,
     capture_stopping_count: Arc<std::sync::atomic::AtomicUsize>,
+    pending_persistence_count: Arc<std::sync::atomic::AtomicUsize>,
+    persistence_drained: Arc<tokio::sync::Notify>,
     cloud_sync: Option<crate::cloud_sync::CloudSyncService>,
     encrypted_sync: Option<crate::cloud_sync_e2ee::EncryptedSyncService>,
     encrypted_sync_store: Option<Arc<crate::cloud_sync_e2ee_store::CoreSyncStore>>,
@@ -3975,6 +3977,8 @@ impl OpenLessBackend {
             local_asr_channel_gate: tokio::sync::Mutex::new(()),
             dictation_delivery_queue: Arc::new(OrderedDeliveryQueue::default()),
             capture_stopping_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            pending_persistence_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            persistence_drained: Arc::new(tokio::sync::Notify::new()),
             cloud_sync,
             encrypted_sync,
             encrypted_sync_store,
@@ -9453,7 +9457,38 @@ impl OpenLessBackend {
         options: DictationStartOptions,
         target_language: Option<String>,
     ) -> Result<SessionId, BackendError> {
-        let reservation = self.reserve_dictation_session(&options, None)?;
+        self.start_dictation_with_translation_target_and_observer(
+            options,
+            target_language,
+            |_| Ok(()),
+        )
+        .await
+    }
+
+    /// Starts a dictation session with an explicit session-local translation
+    /// target language override AND invokes `on_reserved(session_id)` BEFORE
+    /// any recorder or transcription engine starts.
+    pub async fn start_dictation_with_translation_target_and_observer(
+        &self,
+        options: DictationStartOptions,
+        target_language: Option<String>,
+        on_reserved: impl FnOnce(SessionId) -> Result<(), BackendError> + Send,
+    ) -> Result<SessionId, BackendError> {
+        let mut reservation = self.reserve_dictation_session(&options, None)?;
+        let session_id = reservation.session_id;
+        let admission =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_reserved(session_id)))
+                .unwrap_or_else(|_| {
+                    Err(BackendError::new(
+                        BackendErrorCode::Platform,
+                        "host reservation observer failed",
+                    ))
+                });
+        if let Err(error) = admission {
+            self.schedule_pending_audio_capture_discard(reservation.pending_capture.take());
+            let _ = self.cancel_dictation(Some(session_id)).await;
+            return Err(error);
+        }
         self.start_reserved_dictation_policy(reservation, options, false, target_language)
             .await
     }
@@ -9598,10 +9633,7 @@ impl OpenLessBackend {
                     .map(crate::settings::canonical_translation_target)
                     .filter(|value| !value.is_empty())
                 {
-                    context.polish.translation_target_language = target;
-                    if options.translation_requested {
-                        context.polish.translation_active = true;
-                    }
+                    context.apply_session_translation_target(target, options.translation_requested);
                 }
                 Arc::new(context)
             }
@@ -9967,6 +9999,39 @@ impl OpenLessBackend {
         .await
     }
 
+    /// Stops a dictation session and returns the completed transcript immediately
+    /// while committing history, vocabulary hits, and activity stats asynchronously
+    /// on a background blocking thread. Call `flush_pending_persistence()` before
+    /// reading history/activity or shutting down to observe all committed writes.
+    pub async fn stop_dictation_session_fast(
+        self: &Arc<Self>,
+        session_id: SessionId,
+    ) -> Result<DictationResult, BackendError> {
+        self.stop_dictation_session_inner(
+            Some(session_id),
+            DictationStopOptions::default(),
+            None,
+            Some(Arc::clone(self)),
+        )
+        .await
+    }
+
+    /// Waits for any background `stop_dictation_session_fast` persistence tasks
+    /// to finish committing to SQLite.
+    pub async fn flush_pending_persistence(&self) {
+        loop {
+            let notified = self.persistence_drained.notified();
+            if self
+                .pending_persistence_count
+                .load(std::sync::atomic::Ordering::Acquire)
+                == 0
+            {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     /// Preserve the recorded question while releasing Dictation before QA takes over.
     pub async fn stop_dictation_for_qa(
         &self,
@@ -9982,9 +10047,20 @@ impl OpenLessBackend {
 
     pub async fn stop_dictation_session_with_options(
         &self,
+        expected_session_id: Option<SessionId>,
+        options: DictationStopOptions,
+        output_target: Option<DictationOutputTarget>,
+    ) -> Result<DictationResult, BackendError> {
+        self.stop_dictation_session_inner(expected_session_id, options, output_target, None)
+            .await
+    }
+
+    async fn stop_dictation_session_inner(
+        &self,
         mut expected_session_id: Option<SessionId>,
         options: DictationStopOptions,
         output_target: Option<DictationOutputTarget>,
+        defer_persistence_host: Option<Arc<Self>>,
     ) -> Result<DictationResult, BackendError> {
         let (session_id, context, context_changed) = loop {
             // Register before inspecting the phase so a Starting -> Recording
@@ -10651,16 +10727,38 @@ impl OpenLessBackend {
         self.reset_dictation_session(session_id);
         self.cleanup_voice_activation_after_dictation(session_id)
             .await;
-        self.persist_completed_dictation(
-            &context,
-            &result,
-            insert_outcome,
-            &engine_result,
-            &references,
-        );
-        self.cleanup_cloud_note(session_id, true)?;
-        host_result?;
-        Ok(result)
+        if let Some(host) = defer_persistence_host {
+            let count = Arc::clone(&self.pending_persistence_count);
+            let drained = Arc::clone(&self.persistence_drained);
+            count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            let result_clone = result.clone();
+            tokio::task::spawn_blocking(move || {
+                host.persist_completed_dictation(
+                    &context,
+                    &result_clone,
+                    insert_outcome,
+                    &engine_result,
+                    &references,
+                );
+                let _ = host.cleanup_cloud_note(session_id, true);
+                if count.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 {
+                    drained.notify_waiters();
+                }
+            });
+            host_result?;
+            Ok(result)
+        } else {
+            self.persist_completed_dictation(
+                &context,
+                &result,
+                insert_outcome,
+                &engine_result,
+                &references,
+            );
+            self.cleanup_cloud_note(session_id, true)?;
+            host_result?;
+            Ok(result)
+        }
     }
 
     fn history_source_for_context(context: &DictationContext) -> HistorySource {

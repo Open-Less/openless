@@ -63,8 +63,31 @@ struct StreamingStagedAudioTests {
 
     #expect(StreamingStagedAudio.fileURL(in: dir, filename: "../escape.pcm") == nil)
     #expect(StreamingStagedAudio.fileURL(in: dir, filename: "sub/file.pcm") == nil)
-    #expect(StreamingStagedAudio.fileURL(in: dir, filename: "notpcm.wav") == nil)
+    #expect(StreamingStagedAudio.fileURL(in: dir, filename: "invalid.txt") == nil)
     #expect(StreamingStagedAudio.fileURL(in: dir, filename: "valid-id.pcm") != nil)
+    #expect(StreamingStagedAudio.fileURL(in: dir, filename: "valid-id.wav") != nil)
+  }
+
+  @Test("Zero-copy direct-to-WAV writer produces canonical 44-byte RIFF header and exact PCM")
+  func directToWAVWriter() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ol-wav-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let sid = UUID()
+    let writer = try StreamingStagedAudio.makeWAVWriter(in: dir, sessionID: sid)
+    let pcm = Data(repeating: 0x2A, count: 6_400)
+    try writer.append(pcm)
+    let desc = try writer.finish()
+    #expect(desc.fileURL.pathExtension == "wav")
+    #expect(desc.byteCount == 6_400)
+
+    let raw = try Data(contentsOf: desc.fileURL)
+    #expect(raw.count == 44 + 6_400)
+    #expect(String(data: raw[0..<4], encoding: .ascii) == "RIFF")
+    #expect(String(data: raw[8..<12], encoding: .ascii) == "WAVE")
+    let dataSize = raw.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 40, as: UInt32.self).littleEndian }
+    #expect(dataSize == 6_400)
+    #expect(raw[44...] == pcm)
   }
 
   @Test("Cleans up expired staged audio files while keeping recent ones")

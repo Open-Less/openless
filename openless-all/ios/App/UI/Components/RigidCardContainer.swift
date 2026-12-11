@@ -1,4 +1,46 @@
 import SwiftUI
+import UIKit
+
+/// Zero-overhead global frame lookup box: captures a weak `UIView` reference once on mount
+/// without triggering SwiftUI `PreferenceKey` or `@State` churn during 120Hz scrolling.
+@MainActor
+final class GlobalFrameRegistry {
+  private var providers: [String: () -> CGRect] = [:]
+
+  func register(id: String, provider: @escaping () -> CGRect) {
+    providers[id] = provider
+  }
+
+  func frame(for id: String) -> CGRect? {
+    guard let rect = providers[id]?(), rect.width > 1, rect.height > 1 else { return nil }
+    return rect
+  }
+}
+
+private struct GlobalFrameProbeView: UIViewRepresentable {
+  let id: String
+  let registry: GlobalFrameRegistry
+
+  func makeUIView(context: Context) -> UIView {
+    let view = UIView(frame: .zero)
+    view.isUserInteractionEnabled = false
+    view.backgroundColor = .clear
+    return view
+  }
+
+  func updateUIView(_ uiView: UIView, context: Context) {
+    registry.register(id: id) { [weak uiView] in
+      guard let uiView, uiView.window != nil else { return .zero }
+      return uiView.convert(uiView.bounds, to: nil)
+    }
+  }
+}
+
+extension View {
+  func registerGlobalFrame(id: String, in registry: GlobalFrameRegistry) -> some View {
+    background(GlobalFrameProbeView(id: id, registry: registry).allowsHitTesting(false))
+  }
+}
 
 // MARK: - L3 Rigid Card Container & Peel-Up / Zoom Motion Primitives
 
@@ -40,7 +82,6 @@ struct RigidCardContainer<Content: View>: View {
       )
       .clipShape(shape)
       .contentShape(shape)
-      .compositingGroup()
       .shadow(
         color: shadowEnabled && colorScheme == .light ? Color.black.opacity(0.04) : .clear,
         radius: shadowEnabled && colorScheme == .light ? 8 : 0,
@@ -50,8 +91,9 @@ struct RigidCardContainer<Content: View>: View {
   }
 }
 
-/// 3-Track Peel-Up Deletion Modifier (`0 -> 360ms` elevated `zIndex`, upward peel & dissolve)
-/// ensuring the departing card lifts cleanly above siblings without visually clipping or detaching text.
+/// Smooth Peel-Up Deletion Modifier (`0 -> 180ms` elevated `zIndex`, upward peel & dissolve).
+/// Keeps ONE stable structural view identity (no conditional `.compositingGroup()` branch) so
+/// toggling `isDeparting` never destroys/recreates the card subtree or stutters during collapse.
 struct PeelUpDepartureModifier: ViewModifier {
   let isDeparting: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -66,16 +108,15 @@ struct PeelUpDepartureModifier: ViewModifier {
       content
         .scaleEffect(isDeparting ? 0.96 : 1.0, anchor: .top)
         .rotation3DEffect(
-          .degrees(isDeparting ? -14 : 0),
+          .degrees(isDeparting ? -12 : 0),
           axis: (x: 1, y: 0, z: 0),
           anchor: .top,
           perspective: 0.45
         )
-        .offset(y: isDeparting ? -22 : 0)
+        .offset(y: isDeparting ? -18 : 0)
         .opacity(isDeparting ? 0 : 1)
         .zIndex(isDeparting ? 80 : 0)
         .allowsHitTesting(!isDeparting)
-        .animation(.easeOut(duration: AppDesign.Motion.peelDuration), value: isDeparting)
     }
   }
 }
@@ -98,8 +139,8 @@ extension View {
 
   /// Marks a detail view as the iOS 18+ fluid zoom destination matching `zoomTransitionSource`.
   @ViewBuilder
-  func zoomTransitionDestination<ID: Hashable>(id: ID, in namespace: Namespace.ID?) -> some View {
-    if #available(iOS 18.0, *), let namespace {
+  func zoomTransitionDestination<ID: Hashable>(id: ID?, in namespace: Namespace.ID?) -> some View {
+    if #available(iOS 18.0, *), let id, let namespace {
       self.navigationTransition(.zoom(sourceID: id, in: namespace))
     } else {
       self

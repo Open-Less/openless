@@ -9,6 +9,48 @@ import AVKit
 /// Private compatibility seam. Every selector and ObjC type encoding is verified
 /// before invocation; missing or changed runtime contracts gracefully fall back
 /// to unmodified AVKit behavior.
+/// In `OPENLESS_APPSTORE` builds, all private ObjC runtime hooks are compiled out
+/// and replaced with pure public-API AVKit no-ops.
+#if OPENLESS_APPSTORE
+nonisolated enum PiPHiddenControls {
+  static let proxyHiddenStyle = 5
+  #if os(iOS)
+  static func makeNativeController(source: AVPictureInPictureController.ContentSource) -> (controller: AVPictureInPictureController, hiddenControlsApplied: Bool) {
+    (AVPictureInPictureController(contentSource: source), false)
+  }
+  static func makeController(source: AVPictureInPictureController.ContentSource) -> AVPictureInPictureController? { nil }
+  #endif
+  static func maintainHidden(adapter: NSObject) -> Bool { false }
+  static func clear(adapter: NSObject) {}
+}
+
+nonisolated final class PiPCoexistenceAdapter: @unchecked Sendable {
+  static let transitionDelay: TimeInterval = 1.0
+  private(set) var submitted = false
+  var diagnosticReport: String { "appstore-public-only" }
+
+  #if os(iOS)
+  @discardableResult
+  static func setControlsStyleIfSupported(_ style: Int, on controller: AVPictureInPictureController) -> Bool { false }
+  static func controlsStyle(of controller: AVPictureInPictureController) -> Int? { nil }
+
+  @MainActor
+  func schedulePostStartCoexistence(
+    controller: AVPictureInPictureController,
+    isStillActive: @escaping @Sendable () -> Bool,
+    onApplied: (@Sendable () -> Void)? = nil
+  ) {}
+
+  @MainActor
+  @discardableResult
+  func maintainControlsHidden(controller: AVPictureInPictureController, resubmitAfterTransition: Bool = false) -> Bool { false }
+  #endif
+
+  func prepare(adapter candidate: NSObject, obtainProxy: () -> NSObject?) -> Bool { false }
+  func scheduleTransition(delay: TimeInterval = transitionDelay, isStillActive: @escaping @Sendable () -> Bool) {}
+  func restore() {}
+}
+#else
 nonisolated enum PiPRuntime {
   static func method(_ type: AnyClass, _ name: String, result: String, arguments: [String] = []) -> Method? {
     guard let method = class_getInstanceMethod(type, NSSelectorFromString(name)),
@@ -462,3 +504,4 @@ nonisolated final class PiPCoexistenceAdapter: @unchecked Sendable {
 
   deinit { restore() }
 }
+#endif

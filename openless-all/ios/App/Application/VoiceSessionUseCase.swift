@@ -3,6 +3,16 @@ import Foundation
 import OpenLessShared
 import UIKit
 
+/// High-frequency live dictation telemetry isolated from `VoiceSessionUseCase` so
+/// 30Hz audio meters, timers, and streaming partials only invalidate live dictation views
+/// (such as `KeyboardTrialView`) instead of re-evaluating Settings or Keyboard Preview screens.
+@MainActor
+final class VoiceLiveTelemetry: ObservableObject {
+  @Published var liveLevel: Float = 0
+  @Published var elapsedSeconds: TimeInterval = 0
+  @Published var partialText: String = ""
+}
+
 /// Single-responsibility UseCase orchestrating:
 /// 1. Main-App PiP background keep-alive dictation (`startPiP` / `stopPiP` / `cancel`)
 /// 2. WebView staged-audio recognition + polish/translation (`processStagedAudio`)
@@ -45,19 +55,39 @@ final class VoiceSessionUseCase: ObservableObject {
 
   // MARK: - Observable State
 
+  let liveTelemetry = VoiceLiveTelemetry()
+
   @Published private(set) var phase: VoicePhase = .idle
   @Published private(set) var activeSessionID: UUID?
-  @Published private(set) var liveLevel: Float = 0
-  @Published private(set) var elapsedSeconds: TimeInterval = 0
-  @Published private(set) var partialText: String = ""
   @Published private(set) var lastOutcome: DictationOutcome?
   @Published private(set) var errorMessage: String?
 
+  private(set) var liveLevel: Float {
+    get { liveTelemetry.liveLevel }
+    set { liveTelemetry.liveLevel = newValue }
+  }
+
+  private(set) var elapsedSeconds: TimeInterval {
+    get { liveTelemetry.elapsedSeconds }
+    set { liveTelemetry.elapsedSeconds = newValue }
+  }
+
+  private(set) var partialText: String {
+    get { liveTelemetry.partialText }
+    set { liveTelemetry.partialText = newValue }
+  }
+
   @Published private(set) var localEngineAvailability: SpeechEngineAvailabilityState = .ready
   @Published private(set) var isPreparingEngine = false
+  @Published private(set) var appleSpeechDownloadProgress: Double?
+  @Published private(set) var senseVoiceModelStatus: SenseVoiceModelInstallStatus = .notInstalled(expectedBytes: 239_913_642)
+  @Published private(set) var senseVoiceDownloadETA: String?
   @Published var preferences: KeyboardPreferences
 
   var onHistoryUpdated: (@MainActor () async -> Void)?
+
+  private var phaseWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+  private var isProcessingCommandQueue = false
 
   private let core: any CoreControlPort
   private let mailbox: any VoiceMailboxPort
@@ -72,22 +102,31 @@ final class VoiceSessionUseCase: ObservableObject {
   private var captureStartedByCoreEvent = false
   private var activeCaptureRunning = false
   private var processingBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+  private var processingBackgroundTaskRefCount = 0
 
-  /// Holds a finite iOS background execution assertion while starting/finishing ASR + LLM polish
-  /// so RunningBoard never throttles ANE inference or cloud HTTP sockets right after
+  /// Holds a finite, reference-counted iOS background execution assertion while starting/finishing
+  /// ASR + LLM polish so RunningBoard never throttles ANE inference or cloud HTTP sockets right after
   /// `AVAudioSession` deactivates behind heavy foreground apps like WeChat.
   private func beginVoiceBackgroundTask() {
+    processingBackgroundTaskRefCount += 1
     guard processingBackgroundTaskID == .invalid else { return }
     var taskID: UIBackgroundTaskIdentifier = .invalid
     taskID = UIApplication.shared.beginBackgroundTask(withName: "OpenLessVoiceProcessing") { [weak self] in
       Task { @MainActor [weak self] in
-        self?.endVoiceBackgroundTask()
+        self?.forceEndVoiceBackgroundTask()
       }
     }
     processingBackgroundTaskID = taskID
   }
 
   private func endVoiceBackgroundTask() {
+    processingBackgroundTaskRefCount = max(0, processingBackgroundTaskRefCount - 1)
+    guard processingBackgroundTaskRefCount == 0 else { return }
+    forceEndVoiceBackgroundTask()
+  }
+
+  private func forceEndVoiceBackgroundTask() {
+    processingBackgroundTaskRefCount = 0
     guard processingBackgroundTaskID != .invalid else { return }
     let id = processingBackgroundTaskID
     processingBackgroundTaskID = .invalid
@@ -108,7 +147,10 @@ final class VoiceSessionUseCase: ObservableObject {
     self.audio = audio
     self.speech = speech
     self.stagedAudio = stagedAudio
-    self.preferences = (try? mailbox.loadPreferences()) ?? KeyboardPreferences()
+    let loaded = (try? mailbox.loadPreferences()) ?? KeyboardPreferences()
+    self.preferences = loaded
+    self.speech.setChineseScriptPreference(loaded.chineseScriptPreference)
+    self.audio.setNoiseReductionEnabled(loaded.noiseReductionEnabled)
   }
 
   // MARK: - Preferences, Local Engine & Dynamic Locale
@@ -123,16 +165,39 @@ final class VoiceSessionUseCase: ObservableObject {
   var pipStatusTitle: String { audio.pipStatusTitle }
 
   func updatePreferences(_ mutation: (inout KeyboardPreferences) -> Void) {
-    var next = preferences
+    // Merge from Mailbox first so keyboard-side mutations (e.g. 中/En toggle) are never clobbered.
+    let latestFromMailbox = (try? mailbox.loadPreferences()) ?? preferences
+    var next = latestFromMailbox
     mutation(&next)
-    guard next != preferences else { return }
+    guard next != preferences || next != latestFromMailbox else { return }
     let engineChanged = next.preferredLocalEngine != preferences.preferredLocalEngine
     let localeChanged = next.preferredSpeechLocale != preferences.preferredSpeechLocale
+    let scriptChanged = next.chineseScriptPreference != preferences.chineseScriptPreference
+    let noiseChanged = next.noiseReductionEnabled != preferences.noiseReductionEnabled
     preferences = next
+    if scriptChanged {
+      speech.setChineseScriptPreference(next.chineseScriptPreference)
+    }
+    if noiseChanged {
+      audio.setNoiseReductionEnabled(next.noiseReductionEnabled)
+    }
     try? mailbox.savePreferences(next)
 
-    if engineChanged || localeChanged {
+    if engineChanged || localeChanged || scriptChanged {
       Task { await refreshEngineAvailability() }
+    }
+  }
+
+  /// Keeps `preferences.preferredLocalEngine` synchronized with CoreHost's authoritative active ASR
+  /// channel (for example after switching in Developer Settings or after E2EE cloud sync).
+  func syncLocalEngineFromCore(_ config: DeveloperConfiguration) {
+    guard !config.isOmni,
+          let localKind = LocalSpeechEngineKind.from(providerID: config.active.asr)
+    else {
+      return
+    }
+    if preferences.preferredLocalEngine != localKind {
+      updatePreferences { $0.preferredLocalEngine = localKind }
     }
   }
 
@@ -147,44 +212,287 @@ final class VoiceSessionUseCase: ObservableObject {
     await refreshEngineAvailability()
   }
 
+  func selectChineseScriptPreference(_ preference: ChineseScriptPreference) async {
+    updatePreferences { $0.chineseScriptPreference = preference }
+    do {
+      _ = try await core.send(action: "updatePreferences", payload: [
+        "chineseScriptPreference": preference.rawValue,
+      ])
+    } catch {
+      errorMessage = error.localizedDescription
+    }
+    await refreshEngineAvailability()
+  }
+
+  /// Tuned 48 kHz RNNoise + dereverb + vocal presence EQ + speech AGC profile pushed to CoreHost
+  /// whenever noise reduction is active on iOS.
+  private static let enhancedCoreAudioDspPayload: [String: Any] = [
+    "aecMode": "off",
+    "noiseReduction": "rnnoise",
+    "noiseStrength": 92,
+    "gainDb": 0,
+    "agcEnabled": true,
+    "agcTarget": 62,
+    "agcAttack": 40,
+    "agcDecay": 55,
+    "vadEnabled": false,
+    "vadThresholdDb": -50,
+    "dereverbLevel": 22,
+    "equalizerEnabled": true,
+    "equalizerPreampDb": 0,
+    "equalizerBandsDb": [-6, -3, 0, 1, 2, 3, 2, 1, 0, -2],
+  ]
+
   func setNoiseReductionEnabled(_ enabled: Bool) async {
     updatePreferences { $0.noiseReductionEnabled = enabled }
-    _ = try? await core.send(action: "updatePreferences", payload: [
+    audio.setNoiseReductionEnabled(enabled)
+    var payload: [String: Any] = [
       "audioEnhancementEnabled": enabled,
-    ])
+    ]
+    if enabled {
+      payload["audioDsp"] = Self.enhancedCoreAudioDspPayload
+    }
+    _ = try? await core.send(action: "updatePreferences", payload: payload)
   }
 
   func syncNoiseReductionFromCore() async {
+    speech.setChineseScriptPreference(preferences.chineseScriptPreference)
+    audio.setNoiseReductionEnabled(preferences.noiseReductionEnabled)
+
     guard let data = try? await core.send(action: "getPreferences", payload: [:]),
-          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let enabled = object["audioEnhancementEnabled"] as? Bool
+          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     else {
       return
     }
-    if preferences.noiseReductionEnabled != enabled {
-      updatePreferences { $0.noiseReductionEnabled = enabled }
+
+    var patch: [String: Any] = [:]
+
+    // Keep CoreHost's `chineseScriptPreference` aligned with iOS's user choice (`simplified` by default;
+    // Preferences are excluded from mobile E2EE sync, so never silently revert iOS's local choice back
+    // to a stale CoreHost value).
+    let coreScript = (object["chineseScriptPreference"] as? String)?.lowercased() ?? "auto"
+    if coreScript != preferences.chineseScriptPreference.rawValue {
+      patch["chineseScriptPreference"] = preferences.chineseScriptPreference.rawValue
+    }
+
+    // Ensure CoreHost activates our tuned RNNoise + vocal EQ + AGC chain whenever iOS noise reduction is enabled
+    // (don't let CoreHost's legacy default `false` silently turn off iOS noise reduction!).
+    let coreEnhanced = object["audioEnhancementEnabled"] as? Bool ?? false
+    let coreDsp = object["audioDsp"] as? [String: Any]
+    let currentStrength = coreDsp?["noiseStrength"] as? Int ?? 0
+    let currentAgcTarget = coreDsp?["agcTarget"] as? Int ?? 0
+    if preferences.noiseReductionEnabled {
+      if !coreEnhanced || currentStrength < 90 || currentAgcTarget < 55 {
+        patch["audioEnhancementEnabled"] = true
+        patch["audioDsp"] = Self.enhancedCoreAudioDspPayload
+      }
+    } else if coreEnhanced {
+      patch["audioEnhancementEnabled"] = false
+    }
+
+    if !patch.isEmpty {
+      _ = try? await core.send(action: "updatePreferences", payload: patch)
     }
   }
 
   func refreshEngineAvailability() async {
     let locale = selectedSpeechLocale.locale
     localEngineAvailability = await speech.availability(for: preferences.preferredLocalEngine, locale: locale)
+    if !senseVoiceModelStatus.isDownloading {
+      senseVoiceModelStatus = await speech.senseVoiceInstallStatus()
+    }
+  }
+
+  /// Downloads the standalone SenseVoice offline model (~229 MiB) with live progress, ETA,
+  /// and a root-level persistent progress notification card that stays visible across all tabs.
+  @discardableResult
+  func downloadSenseVoiceModel() async -> Bool {
+    guard !senseVoiceModelStatus.isDownloading else { return false }
+    let initialExpected: Int64
+    if case .notInstalled(let bytes) = senseVoiceModelStatus {
+      initialExpected = bytes
+    } else {
+      initialExpected = 239_913_642
+    }
+    errorMessage = nil
+    senseVoiceDownloadETA = "正在估算…"
+    senseVoiceModelStatus = .downloading(bytesDownloaded: 0, totalBytes: initialExpected)
+
+    let startedAt = ProcessInfo.processInfo.systemUptime
+    let jobID = "sensevoice-download"
+    DialogAPI.shared.upsertProgress(
+      id: jobID,
+      icon: .waveform,
+      title: "正在下载离线语音模型",
+      detail: "0 / \(Self.formatMB(initialExpected)) · 正在估算…",
+      fraction: 0,
+      delayMs: 350,
+      onCancel: { [weak self] in
+        Task { @MainActor [weak self] in
+          await self?.cancelSenseVoiceDownload()
+        }
+      }
+    )
+
+    do {
+      try await speech.downloadSenseVoiceModel { [weak self] downloaded, total in
+        guard let self else { return }
+        self.senseVoiceModelStatus = .downloading(bytesDownloaded: downloaded, totalBytes: total)
+        let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+        let eta: String
+        if elapsed >= 1.0 && downloaded > 65_536 && total > downloaded {
+          let bytesPerSec = Double(downloaded) / elapsed
+          let remainingSec = max(1, Int((Double(total - downloaded) / max(1, bytesPerSec)).rounded()))
+          eta = Self.formatETA(seconds: remainingSec)
+        } else {
+          eta = "正在估算…"
+        }
+        self.senseVoiceDownloadETA = eta
+        let pct = Int((Double(downloaded) / Double(max(1, total)) * 100).rounded())
+        DialogAPI.shared.upsertProgress(
+          id: jobID,
+          icon: .waveform,
+          title: "正在下载离线语音模型",
+          detail: "\(pct)% · \(Self.formatMB(downloaded)) / \(Self.formatMB(total)) · \(eta)",
+          fraction: Double(downloaded) / Double(max(1, total))
+        )
+      }
+      senseVoiceDownloadETA = nil
+      senseVoiceModelStatus = await speech.senseVoiceInstallStatus()
+      await refreshEngineAvailability()
+      if senseVoiceModelStatus.isInstalled {
+        DialogAPI.shared.completeProgress(
+          id: jobID,
+          title: "离线语音模型已就绪",
+          detail: "已下载 \(Self.formatMB(initialExpected))，可随时切换使用"
+        )
+      }
+      return senseVoiceModelStatus.isInstalled
+    } catch is CancellationError {
+      senseVoiceDownloadETA = nil
+      DialogAPI.shared.dismissProgress(id: jobID)
+      senseVoiceModelStatus = await speech.senseVoiceInstallStatus()
+      await refreshEngineAvailability()
+      return false
+    } catch {
+      senseVoiceDownloadETA = nil
+      let nsErr = error as NSError
+      let isCancelMessage = error.localizedDescription.contains("已取消") || nsErr.code == NSURLErrorCancelled
+      if isCancelMessage {
+        DialogAPI.shared.dismissProgress(id: jobID)
+      } else {
+        errorMessage = error.localizedDescription
+        DialogAPI.shared.failProgress(
+          id: jobID,
+          title: "离线语音模型下载失败",
+          reason: error.localizedDescription
+        )
+      }
+      senseVoiceModelStatus = await speech.senseVoiceInstallStatus()
+      await refreshEngineAvailability()
+      return false
+    }
+  }
+
+  private static func formatMB(_ bytes: Int64) -> String {
+    let mb = Double(max(0, bytes)) / 1_048_576.0
+    return mb >= 10 ? "\(Int(mb.rounded())) MB" : String(format: "%.1f MB", mb)
+  }
+
+  private static func formatETA(seconds: Int) -> String {
+    if seconds < 60 {
+      return "约剩 \(seconds) 秒"
+    }
+    let mins = seconds / 60
+    let secs = seconds % 60
+    return secs == 0 ? "约剩 \(mins) 分钟" : "约剩 \(mins) 分 \(secs) 秒"
+  }
+
+  func cancelSenseVoiceDownload() async {
+    await speech.cancelSenseVoiceDownload()
+    senseVoiceDownloadETA = nil
+    DialogAPI.shared.dismissProgress(id: "sensevoice-download")
+    senseVoiceModelStatus = await speech.senseVoiceInstallStatus()
+    await refreshEngineAvailability()
+  }
+
+  func deleteSenseVoiceModel() async throws {
+    errorMessage = nil
+    try await speech.deleteSenseVoiceModel()
+    senseVoiceModelStatus = await speech.senseVoiceInstallStatus()
+    await refreshEngineAvailability()
   }
 
   func prepareSelectedEngine(allowDownload: Bool) async {
     guard !isPreparingEngine else { return }
+    if preferences.preferredLocalEngine == .senseVoice && allowDownload && !senseVoiceModelStatus.isInstalled {
+      _ = await downloadSenseVoiceModel()
+      return
+    }
     isPreparingEngine = true
+    appleSpeechDownloadProgress = allowDownload ? 0 : nil
     errorMessage = nil
-    defer { isPreparingEngine = false }
+    let jobID = "apple-speech-asset"
+    let startedAt = ProcessInfo.processInfo.systemUptime
+    if allowDownload {
+      DialogAPI.shared.upsertProgress(
+        id: jobID,
+        icon: .cpu,
+        title: "正在准备系统语音资源",
+        detail: "正在估算…",
+        fraction: 0,
+        delayMs: 400
+      )
+    }
+    defer {
+      isPreparingEngine = false
+      appleSpeechDownloadProgress = nil
+    }
 
     do {
       try await speech.prepareEngine(
         preferences.preferredLocalEngine,
         locale: selectedSpeechLocale.locale,
-        allowDownload: allowDownload
+        allowDownload: allowDownload,
+        onProgress: { [weak self] progress in
+          guard let self else { return }
+          self.appleSpeechDownloadProgress = progress
+          guard allowDownload else { return }
+          let pct = Int((min(1, max(0, progress)) * 100).rounded())
+          let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+          let eta: String
+          if elapsed >= 1.0 && progress > 0.02 && progress < 0.99 {
+            let rem = max(1, Int((elapsed * (1.0 - progress) / progress).rounded()))
+            eta = Self.formatETA(seconds: rem)
+          } else {
+            eta = "正在估算…"
+          }
+          DialogAPI.shared.upsertProgress(
+            id: jobID,
+            icon: .cpu,
+            title: "正在准备系统语音资源",
+            detail: "\(pct)% · \(eta)",
+            fraction: progress,
+            delayMs: 400
+          )
+        }
       )
+      if allowDownload {
+        DialogAPI.shared.completeProgress(
+          id: jobID,
+          title: "系统语音资源已就绪",
+          detail: "可直接开始离线语音识别"
+        )
+      }
       await refreshEngineAvailability()
     } catch {
+      if allowDownload {
+        DialogAPI.shared.failProgress(
+          id: jobID,
+          title: "系统语音准备失败",
+          reason: error.localizedDescription
+        )
+      }
       errorMessage = error.localizedDescription
     }
   }
@@ -227,9 +535,64 @@ final class VoiceSessionUseCase: ObservableObject {
   // MARK: - Keyboard IPC Command Handling
 
   func processPendingIPCCommand() async {
-    guard let command = try? mailbox.consumeCommand(id: nil) else { return }
-    guard !command.isExpired() else { return }
-    await handleIPCCommand(command)
+    guard !isProcessingCommandQueue else { return }
+    isProcessingCommandQueue = true
+    defer { isProcessingCommandQueue = false }
+    // Drain FIFO command queue completely so rapid `.startPiP` -> `.stopPiP`/`.cancel`
+    // sequences execute in exact order without stranding the keyboard.
+    while let command = try? mailbox.consumeCommand(id: nil) {
+      guard !command.isExpired() else { continue }
+      await handleIPCCommand(command)
+    }
+  }
+
+  /// Event-driven waiter woken immediately on any phase transition for `sessionID` (zero 50ms polling).
+  func waitForRecordingReady(sessionID: UUID, maxWaitMilliseconds: Int = 4_200) async -> Bool {
+    if activeSessionID == sessionID && phase == .recording {
+      return true
+    }
+    let deadline = ProcessInfo.processInfo.systemUptime + Double(maxWaitMilliseconds) / 1000.0
+    while activeSessionID == sessionID && phase != .recording {
+      if case .failed = phase { return false }
+      let remaining = deadline - ProcessInfo.processInfo.systemUptime
+      if remaining <= 0 { return false }
+      await waitForNextPhaseChange(sessionID: sessionID, maxSeconds: min(remaining, 0.25))
+      if Task.isCancelled { return false }
+    }
+    return activeSessionID == sessionID && phase == .recording
+  }
+
+  /// Event-driven waiter returning the instant `sessionID` completes or transitions out.
+  func waitForSessionCompletion(sessionID: UUID, maxWaitSeconds: TimeInterval = 20.0) async {
+    let deadline = ProcessInfo.processInfo.systemUptime + maxWaitSeconds
+    while activeSessionID == sessionID {
+      let remaining = deadline - ProcessInfo.processInfo.systemUptime
+      if remaining <= 0 { break }
+      await waitForNextPhaseChange(sessionID: sessionID, maxSeconds: min(remaining, 0.5))
+      if Task.isCancelled { break }
+    }
+  }
+
+  private func waitForNextPhaseChange(sessionID: UUID, maxSeconds: TimeInterval) async {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      phaseWaiters[sessionID, default: []].append(continuation)
+      Task { @MainActor [weak self] in
+        try? await Task.sleep(nanoseconds: UInt64(max(0.005, maxSeconds) * 1_000_000_000))
+        self?.notifyPhaseWaiters(for: sessionID)
+      }
+    }
+  }
+
+  private func notifyPhaseWaiters(for sessionID: UUID?) {
+    if let sessionID, let waiters = phaseWaiters.removeValue(forKey: sessionID) {
+      for waiter in waiters { waiter.resume() }
+    } else if sessionID == nil && !phaseWaiters.isEmpty {
+      let all = phaseWaiters
+      phaseWaiters.removeAll()
+      for (_, waiters) in all {
+        for waiter in waiters { waiter.resume() }
+      }
+    }
   }
 
   /// Drains completed zero-jump cold keyboard dictations from the App Group Mailbox and persists
@@ -247,10 +610,13 @@ final class VoiceSessionUseCase: ObservableObject {
       guard !sourceText.isEmpty else { continue }
       let payload: [String: Any] = [
         "text": sourceText,
+        "finalText": final.isEmpty ? sourceText : final,
         "mode": "dictation",
         "stylePackId": "builtin.raw",
         "recordHistory": true,
         "durationMs": record.durationMs,
+        "skipCorrections": true,
+        "asrProvider": LocalSpeechEngineKind.appleSpeechAnalyzer.providerID,
       ]
       if (try? await core.send(action: "polishText", payload: payload)) != nil {
         ingested += 1
@@ -262,14 +628,32 @@ final class VoiceSessionUseCase: ObservableObject {
     return ingested
   }
 
+  func publishIdleStatusIfNotBusy() {
+    guard !phase.isBusy else { return }
+    try? mailbox.publishHostStatus(VoiceHostStatus(sessionID: nil, phase: .idle))
+  }
+
+  func handleCaptureInterrupted(_ message: String) async {
+    let sessionID = activeSessionID
+    await stopOrCancelCaptureIfRunning(cancel: true)
+    if let sessionID {
+      await speech.cancelSession(id: sessionID)
+      _ = try? await core.send(action: "cancelDictation", payload: [
+        "session": sessionID.uuidString.lowercased(),
+      ])
+    }
+    failSession(message)
+  }
+
   func handleIPCCommand(_ command: VoiceIPCCommand) async {
     switch command.action {
     case .startPiP:
       await startSession(intent: command.intent)
     case .stopPiP:
-      guard activeSessionID == command.sessionID || activeSessionID != nil else { return }
+      guard activeSessionID == command.sessionID else { return }
       await finishSession()
     case .cancel:
+      guard activeSessionID == nil || activeSessionID == command.sessionID else { return }
       await cancelSession()
     case .processStagedAudio:
       await processStagedAudio(command: command)
@@ -279,7 +663,16 @@ final class VoiceSessionUseCase: ObservableObject {
   // MARK: - Live PiP / In-App Dictation Session
 
   func startSession(intent: KeyboardVoiceIntent) async {
-    guard !phase.isBusy else { return }
+    if phase.isBusy {
+      // If a previous keyboard session was orphaned (e.g. keyboard Jetsam-killed before sending
+      // `.cancel`) and a new recording intent arrives, release the stale microphone immediately
+      // instead of dropping the new request and forcing a Main App jump.
+      if (phase == .recording || phase == .preparing), activeSessionID != intent.sessionID {
+        await cancelSession()
+      } else {
+        return
+      }
+    }
     activeSessionID = intent.sessionID
     activeIntent = intent
     partialText = ""
@@ -320,6 +713,7 @@ final class VoiceSessionUseCase: ObservableObject {
   }
 
   func finishSession() async {
+    guard phase == .recording || phase == .preparing else { return }
     guard let sessionID = activeSessionID, let intent = activeIntent else { return }
     beginVoiceBackgroundTask()
     defer { endVoiceBackgroundTask() }
@@ -367,6 +761,13 @@ final class VoiceSessionUseCase: ObservableObject {
     }
 
     defer { stagedAudio.removeStagedAudio(at: audioURL) }
+    if phase.isBusy {
+      if phase == .recording || phase == .preparing {
+        await cancelSession()
+      } else {
+        return
+      }
+    }
     beginVoiceBackgroundTask()
     defer { endVoiceBackgroundTask() }
 
@@ -505,7 +906,10 @@ final class VoiceSessionUseCase: ObservableObject {
       },
       onElapsed: { [weak self] seconds in
         Task { @MainActor [weak self] in
-          self?.elapsedSeconds = seconds
+          guard let self else { return }
+          if seconds == 0 || abs(seconds - self.elapsedSeconds) >= 0.25 {
+            self.elapsedSeconds = seconds
+          }
         }
       }
     )
@@ -530,20 +934,47 @@ final class VoiceSessionUseCase: ObservableObject {
     publishHostStatus(force: true)
   }
 
+  private var lastLevelPublishUptime: TimeInterval = 0
+
   private func handleLevel(_ level: Float) {
-    liveLevel = level
+    let now = ProcessInfo.processInfo.systemUptime
+    if level == 0 || (now - lastLevelPublishUptime >= 0.032 && abs(level - liveLevel) >= 0.015) {
+      lastLevelPublishUptime = now
+      liveLevel = level
+    }
     publishHostStatus(force: false)
   }
 
   private func deliverOutcome(_ outcome: DictationOutcome, for intent: KeyboardVoiceIntent) async throws {
-    let text = outcome.bestText.trimmingCharacters(in: .whitespacesAndNewlines)
+    let scriptPref = preferences.chineseScriptPreference
+    let locale = preferences.preferredSpeechLocale
+    let normalizedRaw = ChineseScriptConverter.apply(
+      to: outcome.rawText.trimmingCharacters(in: .whitespacesAndNewlines),
+      preference: scriptPref,
+      mode: .dictation,
+      recognizedLocale: locale
+    )
+    let normalizedFinal = ChineseScriptConverter.apply(
+      to: outcome.bestText.trimmingCharacters(in: .whitespacesAndNewlines),
+      preference: scriptPref,
+      mode: intent.mode,
+      targetLanguage: intent.targetLanguage,
+      recognizedLocale: locale
+    )
+    let text = normalizedFinal.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else {
       throw ApplicationFailure.emptyResult
     }
-    lastOutcome = outcome
+    lastOutcome = DictationOutcome(
+      rawText: normalizedRaw,
+      finalText: text,
+      polishApplied: outcome.polishApplied,
+      historyId: outcome.historyId
+    )
 
-    // Write insertion to Mailbox BEFORE broadcasting `.inserting` so the keyboard's
-    // Darwin `.hostStatus` handler claims & inserts immediately without waiting for poll.
+    // Write insertion to Mailbox BEFORE updating shared-memory status so the keyboard's
+    // Darwin `.insertionReady` handler claims & inserts immediately in 1 single round-trip
+    // (eliminating the previous 3 sequential SQLite commits + 3 Darwin broadcasts!).
     if !intent.inputTarget.documentIdentifier.isEmpty || intent.inputTarget.hostBundleHint != nil {
       let resolvedTarget: InputTarget
       if intent.inputTarget.documentIdentifier.isEmpty, let host = intent.inputTarget.hostBundleHint {
@@ -559,14 +990,12 @@ final class VoiceSessionUseCase: ObservableObject {
       let insertion = InsertionRequest(
         sessionID: intent.sessionID,
         text: text,
-        rawText: outcome.rawText,
+        rawText: normalizedRaw,
         target: resolvedTarget
       )
       try mailbox.storeInsertion(insertion)
     }
 
-    transition(to: .inserting)
-    try? await Task.sleep(for: .milliseconds(35))
     resetToIdle()
     Task { @MainActor [weak self] in
       await self?.onHistoryUpdated?()
@@ -574,13 +1003,16 @@ final class VoiceSessionUseCase: ObservableObject {
   }
 
   private func transition(to next: VoicePhase) {
+    let currentID = activeSessionID
     phase = next
     audio.updatePiPVisual(phase: next)
     publishHostStatus(force: true)
     publishLiveness()
+    notifyPhaseWaiters(for: currentID)
   }
 
   private func failSession(_ message: String) {
+    let previousID = activeSessionID
     errorMessage = message
     phase = .failed(message)
     audio.updatePiPVisual(phase: .failed(message))
@@ -589,9 +1021,11 @@ final class VoiceSessionUseCase: ObservableObject {
     activeIntent = nil
     captureStartedByCoreEvent = false
     publishLiveness()
+    notifyPhaseWaiters(for: previousID)
   }
 
   private func resetToIdle() {
+    let previousID = activeSessionID
     activeSessionID = nil
     activeIntent = nil
     captureStartedByCoreEvent = false
@@ -601,6 +1035,7 @@ final class VoiceSessionUseCase: ObservableObject {
     audio.updatePiPVisual(phase: .idle)
     publishHostStatus(force: true)
     publishLiveness()
+    notifyPhaseWaiters(for: previousID)
   }
 
   private func publishHostStatus(force: Bool) {

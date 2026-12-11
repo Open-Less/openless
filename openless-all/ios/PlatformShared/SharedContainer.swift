@@ -4,7 +4,7 @@ import OSLog
 
 /// Unified App Group container, shared WAL Mailbox, HostLivenessProbe, and Darwin IPC facade.
 /// Compiled into both `OpenLess` and `OpenLessKeyboard` (strictly extension-safe).
-enum SharedContainer {
+nonisolated enum SharedContainer {
   private static let logger = Logger(subsystem: "app.openless.ios", category: "shared-container")
   private static let stateCache = SharedContainerCache()
 
@@ -30,9 +30,18 @@ enum SharedContainer {
     location?.directory
   }
 
+  static var voiceSharedMemory: SharedMemoryVoiceChannel? {
+    stateCache.voiceSharedMemory {
+      guard let loc = location else { return nil }
+      return SharedMemoryVoiceChannel(url: loc.voiceSharedMemoryURL)
+    }
+  }
+
   static var hostLivenessProbe: HostLivenessProbe? {
-    guard let loc = location else { return nil }
-    return HostLivenessProbe(location: loc)
+    stateCache.hostLivenessProbe {
+      guard let loc = location else { return nil }
+      return HostLivenessProbe(location: loc, sharedMemory: voiceSharedMemory)
+    }
   }
 
   /// Returns the lazily cached App Group SQLite WAL `Mailbox` singleton.
@@ -128,8 +137,45 @@ enum SharedContainer {
 private nonisolated final class SharedContainerCache: @unchecked Sendable {
   private let locationLock = NSLock()
   private let mailboxLock = NSLock()
+  private let shmLock = NSLock()
   private var cachedLocation: AppGroupResolver.Location?
   private var cachedMailbox: Mailbox?
+  private var cachedSharedMemory: SharedMemoryVoiceChannel?
+  private var resolvedSharedMemory = false
+  private var cachedLivenessProbe: HostLivenessProbe?
+
+  func voiceSharedMemory(_ open: () -> SharedMemoryVoiceChannel?) -> SharedMemoryVoiceChannel? {
+    shmLock.lock()
+    if resolvedSharedMemory {
+      let existing = cachedSharedMemory
+      shmLock.unlock()
+      return existing
+    }
+    shmLock.unlock()
+    let created = open()
+    shmLock.lock()
+    defer { shmLock.unlock() }
+    if !resolvedSharedMemory {
+      cachedSharedMemory = created
+      resolvedSharedMemory = true
+    }
+    return cachedSharedMemory
+  }
+
+  func hostLivenessProbe(_ open: () -> HostLivenessProbe?) -> HostLivenessProbe? {
+    shmLock.lock()
+    if let existing = cachedLivenessProbe {
+      shmLock.unlock()
+      return existing
+    }
+    shmLock.unlock()
+    let created = open()
+    shmLock.lock()
+    defer { shmLock.unlock() }
+    if let existing = cachedLivenessProbe { return existing }
+    cachedLivenessProbe = created
+    return created
+  }
 
   func resolveLocation(_ lookup: () -> AppGroupResolver.Location?) -> AppGroupResolver.Location? {
     locationLock.lock()
@@ -172,8 +218,9 @@ private nonisolated final class SharedContainerCache: @unchecked Sendable {
   func closeSharedMailbox(checkpoint: Bool) {
     mailboxLock.lock()
     let mailbox = cachedMailbox
-    cachedMailbox = nil
     mailboxLock.unlock()
+    // Keep the single cached `Mailbox` reference intact so callers holding it never split
+    // into a second unmanaged WAL descriptor on reopen (`0xDEAD10CC` prevention).
     mailbox?.close(checkpoint: checkpoint)
   }
 }

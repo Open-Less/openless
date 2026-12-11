@@ -1,30 +1,55 @@
 import OpenLessShared
 import SwiftUI
 
-// MARK: - L2 Settings Root Screen (P09: iOS 26 Settings Proportions + Inline Leftward Search + Kubai Duotone Icons)
+// MARK: - L2 Settings Root Screen (P09: iOS 26 Settings Proportions + Inline Leftward Search + Kubai Line Icons)
 
 struct SettingsScreen: View {
   @ObservedObject var controller: AppController
   @ObservedObject var voice: VoiceSessionUseCase
   @ObservedObject var providers: ProviderConfigUseCase
   @ObservedObject var account: AccountSyncUseCase
-  @ObservedObject var router: AppRouter
-  @ObservedObject var dialogAPI: DialogAPI
+  let router: AppRouter
+  let scrollToTopTick: Int
+  let zoomNS: Namespace.ID
+  let search: SettingsSearchStore
+  @ObservedObject private var searchFilter: SettingsSearchFilterStore
+  let dialogAPI: DialogAPI
 
   @State private var versionTapCount = 0
   @State private var tapResetTask: Task<Void, Never>?
   @State private var rowPulses: [String: Int] = [:]
-  @State private var tabAppearPulse = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.appAccentColor) private var appAccentColor
+
+  init(
+    controller: AppController,
+    voice: VoiceSessionUseCase,
+    providers: ProviderConfigUseCase,
+    account: AccountSyncUseCase,
+    router: AppRouter,
+    scrollToTopTick: Int,
+    zoomNS: Namespace.ID,
+    search: SettingsSearchStore,
+    dialogAPI: DialogAPI
+  ) {
+    self.controller = controller
+    self.voice = voice
+    self.providers = providers
+    self.account = account
+    self.router = router
+    self.scrollToTopTick = scrollToTopTick
+    self.zoomNS = zoomNS
+    self.search = search
+    self._searchFilter = ObservedObject(wrappedValue: search.filter)
+    self.dialogAPI = dialogAPI
+  }
 
   private struct SettingEntry: Identifiable {
     let id: String
     let title: String
     let keywords: [String]
-    let icon: KubaiDuotoneName
-    let tint: Color
+    let icon: KubaiLineName
     let route: AppRoute
     let value: String?
     let accessibilityID: String
@@ -37,63 +62,86 @@ struct SettingsScreen: View {
   }
 
   private var trimmedQuery: String {
-    router.settingsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    searchFilter.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
   }
 
   var body: some View {
     let _ = appAccentColor
-    ScrollView {
-      VStack(alignment: .leading, spacing: AppDesign.Space.section) {
-        if #unavailable(iOS 18.0) {
-          GeometryReader { geo in
-            Color.clear.preference(
-              key: SettingsLegacyScrollOffsetKey.self,
-              value: geo.frame(in: .named("settingsScrollSpace")).minY
-            )
+    ScrollViewReader { scrollProxy in
+      ScrollView {
+        VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+          Color.clear.frame(height: 0).id("settingsTopAnchor")
+          if #unavailable(iOS 18.0) {
+            GeometryReader { geo in
+              Color.clear.preference(
+                key: SettingsLegacyScrollOffsetKey.self,
+                value: geo.frame(in: .named("settingsScrollSpace")).minY
+              )
+            }
+            .frame(height: 0)
           }
-          .frame(height: 0)
-        }
-        if trimmedQuery.isEmpty {
-          accountCard
+          if trimmedQuery.isEmpty {
+            accountCard
+              .transition(.opacity)
 
-          settingsGroup(title: "输入与文字", entries: inputEntries)
+            settingsGroup(title: "输入与文字", entries: inputEntries)
+              .transition(.opacity)
 
-          settingsGroup(title: "界面语言与外观", entries: preferenceEntries)
+            settingsGroup(title: "界面语言与外观", entries: preferenceEntries)
+              .transition(.opacity)
 
-          settingsGroup(title: "关于", entries: supportEntries)
+            settingsGroup(title: "关于", entries: supportEntries)
+              .transition(.opacity)
 
-          versionFooter
-        } else {
-          let results = allSearchableEntries.filter { entry in
-            entry.title.lowercased().contains(trimmedQuery)
-              || entry.keywords.contains(where: { $0.lowercased().contains(trimmedQuery) })
-          }
-          if results.isEmpty {
-            FlatEmptyStateView(
-              icon: .search,
-              title: "没有匹配的词条",
-              subtitle: "试试其他搜索词。"
-            )
-            .padding(.top, 24)
+            versionFooter
+              .transition(.opacity)
           } else {
-            settingsGroup(title: "搜索", entries: results)
+            let results = allSearchableEntries.filter { entry in
+              entry.title.lowercased().contains(trimmedQuery)
+                || entry.keywords.contains(where: { $0.lowercased().contains(trimmedQuery) })
+            }
+            if results.isEmpty {
+              FlatEmptyStateView(
+                icon: .search,
+                title: "没有匹配的设置项",
+                subtitle: "试试其他搜索词。"
+              )
+              .padding(.top, 24)
+              .transition(.opacity)
+            } else {
+              settingsGroup(title: "搜索", entries: results)
+                .transition(.opacity)
+            }
           }
+        }
+        .animation(
+          AppDesign.Motion.resolve(AppDesign.Motion.easeOutDefault, reduceMotion: reduceMotion),
+          value: trimmedQuery
+        )
+        .padding(.horizontal, AppDesign.Space.page)
+        .padding(.top, 8)
+        .padding(.bottom, AppDesign.Space.dockClearance)
+      }
+      .scrollDismissesKeyboard(.interactively)
+      .onChange(of: scrollToTopTick) { _ in
+        withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+          scrollProxy.scrollTo("settingsTopAnchor", anchor: .top)
         }
       }
-      .padding(.horizontal, AppDesign.Space.page)
-      .padding(.top, 8)
-      .padding(.bottom, AppDesign.Space.dockClearance)
     }
     .coordinateSpace(name: "settingsScrollSpace")
     .onPreferenceChange(SettingsLegacyScrollOffsetKey.self) { minY in
       if #unavailable(iOS 18.0) {
         let collapsed = minY < -24
-        if router.settingsTitleCollapsed != collapsed {
-          router.settingsTitleCollapsed = collapsed
+        if search.titleCollapsed != collapsed {
+          search.titleCollapsed = collapsed
         }
       }
     }
-    .modifier(SettingsScrollCollapseObserver(isCollapsed: $router.settingsTitleCollapsed))
+    .modifier(SettingsScrollCollapseObserver(isCollapsed: Binding(
+      get: { search.titleCollapsed },
+      set: { search.titleCollapsed = $0 }
+    )))
     .scrollContentBackground(.hidden)
     .background { PersistentAppBackground() }
     .softScrollEdges([.top, .bottom])
@@ -102,16 +150,12 @@ struct SettingsScreen: View {
     .toolbarBackground(.automatic, for: .navigationBar)
     .toolbar {
       // Only hide the inline centered "设置" title when scrolled into the top bar's search path.
-      // Never mutate `.navigationTitle` or ScrollView padding so opening search is 120Hz zero-stutter.
-      if router.settingsSearchOpen && router.settingsTitleCollapsed {
+      // Observing `searchFilter.hideInlineTitle` instead of `search.isOpen` guarantees ZERO
+      // `SettingsScreen.body` re-evaluation when opening search at the top of Settings.
+      if searchFilter.hideInlineTitle {
         ToolbarItem(placement: .principal) {
           Color.clear.frame(width: 1, height: 1)
         }
-      }
-    }
-    .onChange(of: router.selectedTab) { tab in
-      if tab == .settings {
-        tabAppearPulse += 1
       }
     }
     .task {
@@ -148,7 +192,7 @@ struct SettingsScreen: View {
 
     return Button {
       AppHaptics.selection()
-      router.push(.account)
+      router.push(.account, zoomSourceID: "settings-account")
     } label: {
       RigidCardContainer(shadowEnabled: true) {
         HStack(spacing: 14) {
@@ -177,11 +221,25 @@ struct SettingsScreen: View {
         .frame(minHeight: 88)
       }
     }
-    .buttonStyle(.plain)
+    .buttonStyle(RigidCardPressButtonStyle())
+    .zoomTransitionSource(id: "settings-account", in: zoomNS)
     .accessibilityIdentifier("settingsAccountCard")
   }
 
-  // MARK: - Settings Groups (29×29pt Duotone Icons, >= 52pt Row Height, 17pt Trailing Values)
+  // MARK: - Settings Groups (Kubai Line 22pt Icons, >= 52pt Row Height, 17pt Trailing Values)
+
+  private var activeVoiceEngineSummary: String {
+    if providers.configuration.isOmni {
+      return providers.configuration.activeOmni?.title ?? "全模态"
+    }
+    if let activeASR = providers.configuration.activeASR, !activeASR.isLocalEngine {
+      return activeASR.title
+    }
+    if let coreLocal = LocalSpeechEngineKind.from(providerID: providers.configuration.active.asr) {
+      return coreLocal == .appleSpeechAnalyzer ? "系统语音" : "本地模型"
+    }
+    return voice.preferences.preferredLocalEngine == .appleSpeechAnalyzer ? "系统语音" : "本地模型"
+  }
 
   private var inputEntries: [SettingEntry] {
     [
@@ -190,9 +248,8 @@ struct SettingsScreen: View {
         title: "语音识别",
         keywords: ["语音", "voice", "pip", "画中画", "sensevoice", "apple", "speechanalyzer", "asr", "语言"],
         icon: .waveform,
-        tint: AppDesign.accent,
         route: .speechSettings,
-        value: voice.preferences.preferredLocalEngine == .appleSpeechAnalyzer ? "系统语音" : "本地模型",
+        value: activeVoiceEngineSummary,
         accessibilityID: "settings.voice"
       ),
       SettingEntry(
@@ -200,7 +257,6 @@ struct SettingsScreen: View {
         title: "键盘",
         keywords: ["键盘", "keyboard", "高度", "预览", "dictus", "布局", "语音按钮"],
         icon: .keyboard,
-        tint: AppDesign.teal,
         route: .keyboardSettings,
         value: "\(Int((voice.preferences.heightScale.factor * 100).rounded()))%",
         accessibilityID: "settings.keyboard"
@@ -210,7 +266,6 @@ struct SettingsScreen: View {
         title: "默认打字布局",
         keywords: ["打字", "typing", "拼音", "pinyin", "触感", "声音", "联想", "模糊音"],
         icon: .sliders,
-        tint: .indigo,
         route: .typingSettings,
         value: voice.preferences.language == .chinese ? "中文全拼" : "英文键盘",
         accessibilityID: "settings.typing"
@@ -224,8 +279,7 @@ struct SettingsScreen: View {
         id: "interface",
         title: "界面语言与外观",
         keywords: ["语言", "外观", "深色", "浅色", "主题", "强调色", "appearance", "language", "theme"],
-        icon: .appearance,
-        tint: .orange,
+        icon: .brush,
         route: .interfacePreferences,
         value: controller.interfacePreferences.appearance.displayTitle,
         accessibilityID: "settings.interface"
@@ -235,7 +289,6 @@ struct SettingsScreen: View {
         title: "开发者模式",
         keywords: ["开发者", "developer", "api", "openai", "realtime", "llm", "asr", "omni", "提供商", "模型"],
         icon: .braces,
-        tint: .purple,
         route: .developerMode,
         value: providers.configuration.isOmni ? "全模态" : "传统处理",
         accessibilityID: "settings.developer"
@@ -250,7 +303,6 @@ struct SettingsScreen: View {
         title: "帮助中心",
         keywords: ["帮助", "help", "完全访问", "引导"],
         icon: .help,
-        tint: AppDesign.manualGreen,
         route: .help,
         value: nil,
         accessibilityID: "settings.help"
@@ -260,7 +312,6 @@ struct SettingsScreen: View {
         title: "数据与认证",
         keywords: ["隐私", "privacy", "安全", "本地"],
         icon: .shield,
-        tint: AppDesign.accent,
         route: .privacy,
         value: nil,
         accessibilityID: "settings.privacy"
@@ -270,7 +321,6 @@ struct SettingsScreen: View {
         title: "开源许可",
         keywords: ["许可", "license", "开源"],
         icon: .doc,
-        tint: .gray,
         route: .licenses,
         value: nil,
         accessibilityID: "settings.licenses"
@@ -285,7 +335,6 @@ struct SettingsScreen: View {
         title: "账户与同步",
         keywords: ["账户", "同步", "sync", "github", "e2ee", "加密", "云"],
         icon: .cloud,
-        tint: AppDesign.accent,
         route: .account,
         value: account.status?.profileLogin,
         accessibilityID: "settings.account"
@@ -299,7 +348,7 @@ struct SettingsScreen: View {
       FlatGroupContainer {
         ForEach(Array(entries.enumerated()), id: \.element.id) { idx, entry in
           if idx > 0 {
-            FlatRowDivider(leadingInset: 58)
+            FlatRowDivider(leadingInset: 57)
           }
           Button {
             rowPulses[entry.id, default: 0] += 1
@@ -307,12 +356,14 @@ struct SettingsScreen: View {
             router.push(entry.route)
           } label: {
             HStack(spacing: 13) {
-              KubaiDuotoneIcon(
+              KubaiLineIcon(
                 entry.icon,
-                tint: entry.tint,
-                size: 29,
-                pulseTrigger: tabAppearPulse + (rowPulses[entry.id] ?? 0)
+                size: 22,
+                strokeWidth: 1.85,
+                pulseTrigger: rowPulses[entry.id] ?? 0
               )
+              .foregroundStyle(AppDesign.ink)
+              .frame(width: 28, height: 28)
               Text(entry.title)
                 .font(.body)
                 .foregroundStyle(AppDesign.ink)
@@ -320,7 +371,7 @@ struct SettingsScreen: View {
               Spacer(minLength: 8)
               if let value = entry.value, !value.isEmpty {
                 Text(value)
-                  .font(.system(size: 17))
+                  .font(.body)
                   .foregroundStyle(AppDesign.inkSecondary)
                   .lineLimit(1)
               }
@@ -331,7 +382,7 @@ struct SettingsScreen: View {
             .frame(minHeight: 52)
             .contentShape(Rectangle())
           }
-          .buttonStyle(.plain)
+          .buttonStyle(FlatRowButtonStyle())
           .accessibilityIdentifier(entry.accessibilityID)
         }
       }
@@ -414,16 +465,17 @@ struct SettingsTopMorphSearchBar: View {
   @Binding var searchOpen: Bool
   @Binding var searchQuery: String
 
-  @State private var searchIconPulse = 0
+  @State private var focusTask: Task<Void, Never>?
   @FocusState private var searchFocused: Bool
   @Namespace private var searchGlassNS
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  private var morphAnimation: Animation {
-    AppDesign.Motion.resolve(
-      .spring(response: 0.34, dampingFraction: 0.84),
-      reduceMotion: reduceMotion
-    )
+  private var openAnimation: Animation {
+    AppDesign.Motion.resolve(AppDesign.Motion.toolbarWiden, reduceMotion: reduceMotion)
+  }
+
+  private var closeAnimation: Animation {
+    AppDesign.Motion.resolveExit(reduceMotion: reduceMotion)
   }
 
   var body: some View {
@@ -432,9 +484,8 @@ struct SettingsTopMorphSearchBar: View {
         HStack(spacing: searchOpen ? 8 : 0) {
           KubaiLineIcon(
             .search,
-            size: searchOpen ? 17 : 19,
-            strokeWidth: 1.9,
-            pulseTrigger: searchIconPulse
+            size: 18,
+            strokeWidth: 1.9
           )
           .foregroundStyle(searchOpen ? AppDesign.inkSecondary : AppDesign.ink)
 
@@ -448,22 +499,28 @@ struct SettingsTopMorphSearchBar: View {
               .accessibilityIdentifier("settingsSearchField")
               .transition(.opacity)
 
-            if !searchQuery.isEmpty {
-              Button {
-                AppHaptics.selection()
+            let showClear = !searchQuery.isEmpty
+            Button {
+              AppHaptics.selection()
+              withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
                 searchQuery = ""
-              } label: {
-                KubaiLineIcon(.xmark, size: 11, strokeWidth: 2.4)
-                  .foregroundStyle(AppDesign.inkSecondary)
-                  .frame(width: 24, height: 24)
-                  .liquidGlassCircle(interactive: true)
-                  .frame(width: 40, height: 40)
-                  .contentShape(Rectangle())
               }
-              .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
-              .padding(.trailing, -8)
-              .accessibilityLabel("清空")
+            } label: {
+              KubaiLineIcon(.xmark, size: 11, strokeWidth: 2.4)
+                .foregroundStyle(AppDesign.inkSecondary)
+                .frame(width: 24, height: 24)
+                .liquidGlassCircle(interactive: true)
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+            .padding(.trailing, -8)
+            .opacity(showClear ? 1 : 0)
+            .scaleEffect(showClear || reduceMotion ? 1 : 0.85)
+            .allowsHitTesting(showClear)
+            .accessibilityHidden(!showClear)
+            .animation(AppDesign.Motion.resolve(.easeOut(duration: 0.16), reduceMotion: reduceMotion), value: showClear)
+            .accessibilityLabel("清空")
           }
         }
         .padding(.horizontal, searchOpen ? 14 : 0)
@@ -475,7 +532,6 @@ struct SettingsTopMorphSearchBar: View {
         .overlay {
           if !searchOpen {
             Button {
-              searchIconPulse += 1
               AppHaptics.selection()
               openSearch()
             } label: {
@@ -502,36 +558,57 @@ struct SettingsTopMorphSearchBar: View {
           }
           .buttonStyle(LiquidGlassPressButtonStyle())
           .liquidGlassID("settingsSearch.close", in: searchGlassNS)
-          .transition(.scale(scale: 0.72).combined(with: .opacity))
+          .transition(
+            reduceMotion
+              ? .opacity
+              : .asymmetric(
+                insertion: .offset(x: -8).combined(with: .scale(scale: 0.96)).combined(with: .opacity),
+                removal: .opacity
+              )
+          )
           .accessibilityLabel("关闭搜索")
           .accessibilityIdentifier("settingsSearchClose")
         }
       }
       .frame(maxWidth: .infinity, alignment: .trailing)
     }
-    .animation(morphAnimation, value: searchOpen)
     .frame(height: 44)
     .onChange(of: searchOpen) { isOpen in
       if !isOpen {
+        focusTask?.cancel()
+        focusTask = nil
         searchFocused = false
       }
+    }
+    .onDisappear {
+      focusTask?.cancel()
+      focusTask = nil
     }
   }
 
   private func openSearch() {
-    withAnimation(morphAnimation) {
+    focusTask?.cancel()
+    withAnimation(openAnimation) {
       searchOpen = true
     }
-    DispatchQueue.main.async {
-      if searchOpen {
+    if reduceMotion {
+      searchFocused = true
+    } else {
+      // Defer software keyboard IPC slightly until the Liquid Glass capsule finishes its
+      // primary leftward expansion so Metal refraction runs at a locked 120Hz without hitching.
+      focusTask = Task { @MainActor in
+        try? await Task.sleep(for: .milliseconds(165))
+        guard !Task.isCancelled, searchOpen else { return }
         searchFocused = true
       }
     }
   }
 
   private func closeSearch() {
+    focusTask?.cancel()
+    focusTask = nil
     searchFocused = false
-    withAnimation(morphAnimation) {
+    withAnimation(closeAnimation) {
       searchQuery = ""
       searchOpen = false
     }

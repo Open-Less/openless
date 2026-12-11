@@ -21,18 +21,10 @@ final class GitHubAvatarLoader {
     self.memoryCache.countLimit = 32
   }
 
+  /// Fast O(1) memory-only lookup safe for synchronous SwiftUI `body` evaluation.
+  /// Never performs disk I/O or PNG/JPEG decoding on `@MainActor`.
   func cachedImage(for key: String) -> UIImage? {
-    if let hit = memoryCache.object(forKey: key as NSString) {
-      return hit
-    }
-    if let diskURL = diskFileURL(for: key),
-       let data = try? Data(contentsOf: diskURL),
-       let image = UIImage(data: data)
-    {
-      memoryCache.setObject(image, forKey: key as NSString)
-      return image
-    }
-    return nil
+    memoryCache.object(forKey: key as NSString)
   }
 
   func loadImage(primaryURL: URL, fallbackURL: URL?, cacheKey: String) async -> UIImage? {
@@ -43,12 +35,23 @@ final class GitHubAvatarLoader {
       return await existing.value
     }
 
-    let task = Task<UIImage?, Never> {
+    let diskURL = Self.diskFileURL(for: cacheKey)
+    let session = self.session
+    let task = Task.detached(priority: .utility) { () -> UIImage? in
+      if let diskURL,
+         let data = try? Data(contentsOf: diskURL),
+         let image = UIImage(data: data)
+      {
+        return image
+      }
+
       let candidates = [primaryURL, fallbackURL].compactMap { $0 }
       for url in candidates {
         if Task.isCancelled { return nil }
-        if let fetched = await fetchImage(from: url) {
-          saveToDisk(data: fetched.data, for: cacheKey)
+        if let fetched = await Self.fetchImage(from: url, using: session) {
+          if let diskURL {
+            try? fetched.data.write(to: diskURL, options: .atomic)
+          }
           return fetched.image
         }
       }
@@ -64,7 +67,10 @@ final class GitHubAvatarLoader {
     return image
   }
 
-  private func fetchImage(from url: URL) async -> (image: UIImage, data: Data)? {
+  private nonisolated static func fetchImage(
+    from url: URL,
+    using session: URLSession
+  ) async -> (image: UIImage, data: Data)? {
     var request = URLRequest(url: url)
     request.setValue("image/*", forHTTPHeaderField: "Accept")
     guard let (data, response) = try? await session.data(for: request),
@@ -78,7 +84,7 @@ final class GitHubAvatarLoader {
     return (image, data)
   }
 
-  private func cacheDirectory() -> URL? {
+  private nonisolated static func cacheDirectory() -> URL? {
     guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
       return nil
     }
@@ -87,16 +93,11 @@ final class GitHubAvatarLoader {
     return dir
   }
 
-  private func diskFileURL(for key: String) -> URL? {
+  private nonisolated static func diskFileURL(for key: String) -> URL? {
     guard let dir = cacheDirectory() else { return nil }
     let digest = SHA256.hash(data: Data(key.utf8))
     let hex = digest.map { String(format: "%02x", $0) }.joined()
     return dir.appendingPathComponent("\(hex).img")
-  }
-
-  private func saveToDisk(data: Data, for key: String) {
-    guard let url = diskFileURL(for: key) else { return }
-    try? data.write(to: url, options: .atomic)
   }
 }
 
@@ -109,6 +110,9 @@ struct GitHubAvatarView: View {
 
   @State private var loadedImage: UIImage?
   @State private var loadedKey: String?
+  @State private var isFetchingAvatar = false
+  @StateObject private var skeletonGate = DelayedLoadingController()
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var isSignedIn: Bool {
     status?.profileLogin != nil
@@ -133,7 +137,7 @@ struct GitHubAvatarView: View {
   var body: some View {
     ZStack {
       Circle()
-        .fill(AppDesign.accentSoft)
+        .fill(AppDesign.surfaceSecondary)
 
       if let image = displayedImage {
         Image(uiImage: image)
@@ -141,15 +145,20 @@ struct GitHubAvatarView: View {
           .scaledToFill()
           .clipShape(Circle())
           .transition(.opacity)
+      } else if isSignedIn && skeletonGate.isVisible {
+        SkeletonBlock(width: size, height: size, cornerRadius: size * 0.5)
+          .transition(.opacity)
       } else {
-        KubaiDuotoneIcon(
-          isSignedIn ? .userCheck : .user,
-          tint: AppDesign.accent,
-          size: fallbackIconSize
+        KubaiLineIcon(
+          isSignedIn ? .userCheck : .person,
+          size: fallbackIconSize * 0.78,
+          strokeWidth: 1.85
         )
+        .foregroundStyle(AppDesign.ink)
       }
     }
     .frame(width: size, height: size)
+    .animation(.easeOut(duration: 0.20), value: displayedImage != nil)
     .overlay(
       Circle()
         .strokeBorder(AppDesign.cardBorder, lineWidth: displayedImage == nil ? 0 : 0.75)
@@ -159,12 +168,22 @@ struct GitHubAvatarView: View {
       guard let key = cacheKey, let primaryURL = status?.profileAvatarURL else {
         loadedImage = nil
         loadedKey = nil
+        isFetchingAvatar = false
+        skeletonGate.update(active: false)
         return
       }
       if let cached = GitHubAvatarLoader.shared.cachedImage(for: key) {
         loadedImage = cached
         loadedKey = key
+        isFetchingAvatar = false
+        skeletonGate.update(active: false)
         return
+      }
+      isFetchingAvatar = true
+      skeletonGate.update(active: true)
+      defer {
+        isFetchingAvatar = false
+        skeletonGate.update(active: false)
       }
       let fetched = await GitHubAvatarLoader.shared.loadImage(
         primaryURL: primaryURL,

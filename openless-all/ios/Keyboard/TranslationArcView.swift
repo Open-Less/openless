@@ -70,10 +70,17 @@ final class TranslationArcView: UIView {
   private let nextPage = GlassArcButton(cornerRadius: 16)
   private let cancel = UIButton(type: .system)
   private var buttons: [GlassArcButton] = []
+  private let slotButtons: [GlassArcButton] = (0..<3).map { _ in GlassArcButton(cornerRadius: 14) }
+  private var slotOptionIDs: [String] = []
   private var targets: [TranslationArcOption] = []
+  private var activeOptionID: String?
   private var page = 0
   private var edgeHeld = false
   private(set) var gesture = TranslationSelectionGesture()
+  private let measureLabel = UILabel()
+  private var cachedButtonHeightKey: String = ""
+  private var cachedButtonHeight: CGFloat = 52
+  private var pageAnimator: UIViewPropertyAnimator?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -126,6 +133,20 @@ final class TranslationArcView: UIView {
     cancel.addAction(UIAction { [weak self] _ in self?.onCancel?() }, for: .touchUpInside)
     content.addSubview(cancel)
 
+    measureLabel.numberOfLines = 2
+    for (slotIndex, button) in slotButtons.enumerated() {
+      button.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+      button.titleLabel?.adjustsFontForContentSizeCategory = true
+      button.titleLabel?.numberOfLines = 2
+      button.titleLabel?.textAlignment = .center
+      button.isHidden = true
+      button.addAction(UIAction { [weak self] _ in
+        guard let self, slotIndex < self.slotOptionIDs.count else { return }
+        self.onChoose?(self.slotOptionIDs[slotIndex])
+      }, for: .touchUpInside)
+      content.addSubview(button)
+    }
+
     if #available(iOS 17.0, *) {
       registerForTraitChanges(
         [UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]
@@ -159,6 +180,7 @@ final class TranslationArcView: UIView {
 
   func configure(options: [TranslationArcOption], activeID: String? = nil, startGesture: Bool = false) {
     targets = options
+    activeOptionID = activeID
     if let activeID, let idx = options.firstIndex(where: { $0.id == activeID }) {
       page = idx / 3
     } else {
@@ -185,15 +207,29 @@ final class TranslationArcView: UIView {
     hint.frame = CGRect(x: 16, y: compact ? 6 : 18, width: max(1, width - 32), height: hintHeight)
 
     let count = max(1, buttons.count)
+    let canonicalSlotCount = min(3, max(1, targets.count))
     let gap: CGFloat = 10
     let buttonWidth = vertical
       ? max(44, width - 32)
-      : min(190, max(44, (width - 32 - CGFloat(count - 1) * gap) / CGFloat(count)))
-    let buttonHeight = max(52, buttons.map {
-      ($0.titleLabel?.sizeThatFits(CGSize(width: buttonWidth - 16, height: .greatestFiniteMagnitude)).height ?? 20) + 20
-    }.max() ?? 52)
+      : min(190, max(44, (width - 32 - CGFloat(canonicalSlotCount - 1) * gap) / CGFloat(canonicalSlotCount)))
+    // Measure uniform button height across ALL targets (cached per width/targets/language/Dynamic Type).
+    let heightCacheKey = "\(Int(buttonWidth.rounded()))|\(appLanguage.rawValue)|\(traitCollection.preferredContentSizeCategory.rawValue)|\(targets.map(\.id).joined(separator: ","))"
+    let buttonHeight: CGFloat
+    if heightCacheKey == cachedButtonHeightKey {
+      buttonHeight = cachedButtonHeight
+    } else {
+      measureLabel.font = UIFont.preferredFont(forTextStyle: .subheadline)
+      let maxTitleHeight = targets.map { option -> CGFloat in
+        measureLabel.text = TranslationLanguageDisplay.displayName(for: option.title, language: appLanguage)
+        return measureLabel.sizeThatFits(CGSize(width: max(20, buttonWidth - 16), height: .greatestFiniteMagnitude)).height
+      }.max() ?? 20
+      buttonHeight = max(52, ceil(maxTitleHeight) + 20)
+      cachedButtonHeightKey = heightCacheKey
+      cachedButtonHeight = buttonHeight
+    }
     let rowWidth = CGFloat(count) * buttonWidth + CGFloat(count - 1) * gap
     let rowY = hint.frame.maxY + (compact ? 8 : 20)
+    let arcDropUnit: CGFloat = compact ? 10 : 18
 
     for (index, button) in buttons.enumerated() {
       let offset = CGFloat(index) - CGFloat(buttons.count - 1) / 2
@@ -203,7 +239,7 @@ final class TranslationArcView: UIView {
         ? CGPoint(x: width / 2, y: rowY + buttonHeight / 2 + CGFloat(index) * (buttonHeight + gap))
         : CGPoint(
           x: (width - rowWidth) / 2 + buttonWidth / 2 + CGFloat(index) * (buttonWidth + gap),
-          y: rowY + buttonHeight / 2 + abs(offset) * (compact ? 10 : 18)
+          y: rowY + buttonHeight / 2 + abs(offset) * arcDropUnit
         )
       button.layer.cornerRadius = 14
       button.layer.cornerCurve = .continuous
@@ -212,7 +248,12 @@ final class TranslationArcView: UIView {
       }
     }
 
-    let buttonsBottom = buttons.map(\.frame.maxY).max() ?? rowY
+    // Reserve canonical 3-slot envelope bottom so paging bar & cancel button stay pinned on every page.
+    let maxCanonicalOffset = CGFloat(canonicalSlotCount - 1) / 2
+    let canonicalButtonsBottom: CGFloat = vertical
+      ? rowY + CGFloat(canonicalSlotCount) * buttonHeight + CGFloat(max(0, canonicalSlotCount - 1)) * gap
+      : rowY + buttonHeight + maxCanonicalOffset * arcDropUnit + 6
+    let buttonsBottom = max(canonicalButtonsBottom, buttons.map(\.frame.maxY).max() ?? rowY)
     let pagesY = buttonsBottom + (compact ? 6 : 14)
     let pagesHeight: CGFloat = pages.isHidden ? 0 : 32
     pages.frame = CGRect(x: 16, y: pagesY, width: max(1, width - 32), height: pagesHeight)
@@ -234,32 +275,55 @@ final class TranslationArcView: UIView {
     guard next != page else { return }
     page = next
     gesture.move(hitID: nil)
-    rebuild()
+    rebuild(slideDirection: delta > 0 ? 1 : -1)
   }
 
-  private func rebuild() {
-    buttons.forEach { $0.removeFromSuperview() }
-    buttons = []
-    for option in targets.dropFirst(page * 3).prefix(3) {
-      let button = GlassArcButton(cornerRadius: 14)
-      let displayTitle = TranslationLanguageDisplay.displayName(for: option.title, language: appLanguage)
-      button.setTitle(displayTitle, for: .normal)
-      button.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
-      button.titleLabel?.adjustsFontForContentSizeCategory = true
-      button.titleLabel?.numberOfLines = 2
-      button.titleLabel?.textAlignment = .center
-      button.accessibilityIdentifier = "translationTarget.\(option.id)"
-      button.accessibilityHint = uiText.text("选择此语言并开始翻译录音")
-      button.addAction(UIAction { [weak self] _ in self?.onChoose?(option.id) }, for: .touchUpInside)
-      content.addSubview(button)
-      buttons.append(button)
+  private func rebuild(slideDirection: CGFloat = 0) {
+    pageAnimator?.stopAnimation(true)
+    pageAnimator = nil
+
+    let visibleOptions = Array(targets.dropFirst(page * 3).prefix(3))
+    slotOptionIDs = visibleOptions.map(\.id)
+    var activeButtons: [GlassArcButton] = []
+    for (index, button) in slotButtons.enumerated() {
+      if index < visibleOptions.count {
+        let option = visibleOptions[index]
+        let displayTitle = TranslationLanguageDisplay.displayName(for: option.title, language: appLanguage)
+        button.setTitle(displayTitle, for: .normal)
+        button.accessibilityIdentifier = "translationTarget.\(option.id)"
+        button.accessibilityHint = uiText.text("选择此语言并开始翻译录音")
+        button.isHidden = false
+        button.alpha = 1
+        activeButtons.append(button)
+      } else {
+        button.isHidden = true
+      }
     }
+    buttons = activeButtons
     previous.isEnabled = page > 0
     nextPage.isEnabled = (page + 1) * 3 < targets.count
     pages.isHidden = targets.count <= 3
-    updateSelection()
+    updateSelection(animated: false)
     setNeedsLayout()
     layoutIfNeeded()
+
+    if slideDirection != 0 && !UIAccessibility.isReduceMotionEnabled {
+      let restingTransforms = buttons.map(\.transform)
+      for (index, button) in buttons.enumerated() {
+        button.alpha = 0.25
+        button.transform = restingTransforms[index].translatedBy(x: slideDirection * 18, y: 0)
+      }
+      let timing = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.22, y: 1.0), controlPoint2: CGPoint(x: 0.36, y: 1.0))
+      let animator = UIViewPropertyAnimator(duration: 0.22, timingParameters: timing)
+      animator.addAnimations {
+        for (index, button) in self.buttons.enumerated() {
+          button.alpha = 1
+          button.transform = restingTransforms[index]
+        }
+      }
+      pageAnimator = animator
+      animator.startAnimation()
+    }
   }
 
   func move(to point: CGPoint) {
@@ -267,8 +331,11 @@ final class TranslationArcView: UIView {
     let edge = bounds.contains(point) && point.y < bounds.midY && (point.x < 12 || point.x > bounds.width - 12)
     if edge && !edgeHeld { turn(point.x < 12 ? -1 : 1) }
     edgeHeld = edge
+    let previousID = gesture.selectedID
     gesture.move(hitID: target(at: point))
-    updateSelection()
+    if gesture.selectedID != previousID {
+      updateSelection(animated: true)
+    }
   }
 
   /// Terminal touch is authoritative even if UIKit coalesced the last move.
@@ -282,14 +349,14 @@ final class TranslationArcView: UIView {
     gesture.move(hitID: target(at: point))
     let selected = gesture.release()
     edgeHeld = false
-    updateSelection()
+    updateSelection(animated: false)
     return selected
   }
 
   func interrupt() {
     gesture.cancel()
     edgeHeld = false
-    updateSelection()
+    updateSelection(animated: false)
   }
 
   private func target(at point: CGPoint) -> String? {
@@ -300,17 +367,24 @@ final class TranslationArcView: UIView {
     }.map { targets[page * 3 + $0.offset].id }
   }
 
-  private func updateSelection() {
+  private func updateSelection(animated: Bool = false) {
     let accessible = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
     let isDark = traitCollection.userInterfaceStyle == .dark
-    hint.text = uiText.text(gesture.selectedID == nil ? (accessible ? "选择翻译语言" : "向上滑动以选择") : "释放以翻译")
-    cancel.setTitle(uiText.text(gesture.selectedID == nil && !accessible ? "松开以取消" : "取消"), for: .normal)
-    previous.applyGlassAppearance(selected: false, isDark: isDark)
-    nextPage.applyGlassAppearance(selected: false, isDark: isDark)
+    let isDragGesture = gesture.isSelecting
+    if isDragGesture {
+      hint.text = uiText.text(gesture.selectedID == nil ? (accessible ? "选择翻译语言" : "向上滑动以选择") : "释放以翻译")
+      cancel.setTitle(uiText.text(gesture.selectedID == nil && !accessible ? "松开以取消" : "取消"), for: .normal)
+    } else {
+      hint.text = uiText.text("选择翻译语言")
+      cancel.setTitle(uiText.text("取消"), for: .normal)
+    }
+    previous.applyGlassAppearance(selected: false, isDark: isDark, animated: false)
+    nextPage.applyGlassAppearance(selected: false, isDark: isDark, animated: false)
+    let highlightedID = isDragGesture ? gesture.selectedID : activeOptionID
     for (index, button) in buttons.enumerated() {
       guard page * 3 + index < targets.count else { continue }
-      let selected = targets[page * 3 + index].id == gesture.selectedID
-      button.applyGlassAppearance(selected: selected, isDark: isDark)
+      let selected = targets[page * 3 + index].id == highlightedID
+      button.applyGlassAppearance(selected: selected, isDark: isDark, animated: animated)
       button.setTitleColor(selected ? .white : .label, for: .normal)
       button.accessibilityTraits = selected ? [.button, .selected] : .button
     }
@@ -327,6 +401,8 @@ final class TranslationArcView: UIView {
 private final class GlassArcButton: UIButton {
   private let glassView = UIVisualEffectView()
   private let cornerRadius: CGFloat
+  private var lastAppliedSelected: Bool?
+  private var lastAppliedDark: Bool?
   var horizontalPadding: CGFloat = 0
   var verticalPadding: CGFloat = 0
 
@@ -367,26 +443,38 @@ private final class GlassArcButton: UIButton {
     sendSubviewToBack(glassView)
   }
 
-  func applyGlassAppearance(selected: Bool, isDark: Bool) {
-    backgroundColor = .clear
-    if #available(iOS 26.0, *) {
-      let effect = UIGlassEffect(style: .regular)
-      effect.isInteractive = true
-      effect.tintColor = selected ? UIColor.systemBlue : nil
-      glassView.effect = effect
-      glassView.contentView.backgroundColor = selected ? UIColor.systemBlue.withAlphaComponent(0.34) : .clear
-      layer.borderWidth = 0
+  func applyGlassAppearance(selected: Bool, isDark: Bool, animated: Bool = false) {
+    if lastAppliedSelected == selected && lastAppliedDark == isDark {
+      return
+    }
+    lastAppliedSelected = selected
+    lastAppliedDark = isDark
+    let apply = {
+      self.backgroundColor = .clear
+      if #available(iOS 26.0, *) {
+        let effect = UIGlassEffect(style: .regular)
+        effect.isInteractive = true
+        effect.tintColor = selected ? UIColor.systemBlue : nil
+        self.glassView.effect = effect
+        self.glassView.contentView.backgroundColor = selected ? UIColor.systemBlue.withAlphaComponent(0.34) : .clear
+        self.layer.borderWidth = 0
+      } else {
+        self.glassView.effect = UIBlurEffect(style: .systemUltraThinMaterial)
+        self.glassView.contentView.backgroundColor = selected
+          ? UIColor.systemBlue.withAlphaComponent(0.84)
+          : (isDark ? UIColor(white: 0.16, alpha: 0.45) : UIColor.white.withAlphaComponent(0.48))
+        self.layer.borderWidth = 0.75
+        self.layer.borderColor = (
+          selected
+            ? UIColor.white.withAlphaComponent(0.45)
+            : (isDark ? UIColor.white.withAlphaComponent(0.20) : UIColor.white.withAlphaComponent(0.82))
+        ).cgColor
+      }
+    }
+    if animated && !UIAccessibility.isReduceMotionEnabled {
+      UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: apply)
     } else {
-      glassView.effect = UIBlurEffect(style: .systemUltraThinMaterial)
-      glassView.contentView.backgroundColor = selected
-        ? UIColor.systemBlue.withAlphaComponent(0.84)
-        : (isDark ? UIColor(white: 0.16, alpha: 0.45) : UIColor.white.withAlphaComponent(0.48))
-      layer.borderWidth = 0.75
-      layer.borderColor = (
-        selected
-          ? UIColor.white.withAlphaComponent(0.45)
-          : (isDark ? UIColor.white.withAlphaComponent(0.20) : UIColor.white.withAlphaComponent(0.82))
-      ).cgColor
+      apply()
     }
   }
 }

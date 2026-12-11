@@ -5,12 +5,13 @@ import SwiftUI
 struct TranslationScreen: View {
   @ObservedObject var content: ContentLibraryUseCase
   @ObservedObject var providers: ProviderConfigUseCase
-  @ObservedObject var dialogAPI: DialogAPI
+  let dialogAPI: DialogAPI
 
   @State private var searchQuery = ""
   @State private var addSheetPresented = false
   @State private var swipedLanguage: String?
   @State private var addButtonPulse = 0
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var config: StyleTranslationConfiguration {
     content.translationState.value ?? StyleTranslationConfiguration()
@@ -28,18 +29,35 @@ struct TranslationScreen: View {
   }
 
   private var availableToAdd: [StyleTranslationConfiguration.Language] {
-    let existing = Set(config.orderedTargets)
-    return config.catalog.filter { !existing.contains($0.code) && !existing.contains($0.nativeName) }
+    let existingLower = Set(
+      config.orderedTargets.flatMap { raw -> [String] in
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localized = languageDisplayName(trimmed)
+        return [trimmed.lowercased(), localized.lowercased()]
+      }
+    )
+    return config.catalog.filter { candidate in
+      let codeLower = candidate.code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let nativeLower = candidate.nativeName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let displayLower = languageDisplayName(candidate.nativeName).lowercased()
+      return !existingLower.contains(codeLower)
+        && !existingLower.contains(nativeLower)
+        && !existingLower.contains(displayLower)
+    }
   }
 
   var body: some View {
     ZStack(alignment: .bottom) {
       ScrollView {
         VStack(alignment: .leading, spacing: AppDesign.Space.section) {
-          if content.translationState.isLoading && content.translationState.value == nil {
+          DelayedSkeletonContainer(
+            isLoading: content.translationState.isLoading,
+            hasContent: content.translationState.value != nil
+          ) {
             SkeletonCardListView(style: .translation)
-          } else {
-            // Native Menu for Default Target Output Language
+          } content: {
+            VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+              // Native Menu for Default Target Output Language
             VStack(alignment: .leading, spacing: 0) {
               FlatSectionHeader(title: "目标语言")
               FlatGroupContainer {
@@ -107,7 +125,7 @@ struct TranslationScreen: View {
                 }
               } else {
                 LazyVStack(spacing: 10) {
-                  ForEach(orderedTargets, id: \.self) { language in
+                  ForEach(Array(orderedTargets.enumerated()), id: \.element) { index, language in
                     SwipeableTranslationRow(
                       title: languageDisplayName(language),
                       code: language,
@@ -118,16 +136,27 @@ struct TranslationScreen: View {
                       onSelectDefault: { setDefault(language) },
                       onDelete: { deleteTarget(language) }
                     )
+                    .staggeredEntrance(index: index)
                   }
                 }
+                .animation(
+                  AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion),
+                  value: orderedTargets
+                )
+                .animation(
+                  AppDesign.Motion.resolve(.easeOut(duration: 0.18), reduceMotion: reduceMotion),
+                  value: config.targetLanguage
+                )
               }
             }
+          }
           }
         }
         .padding(.horizontal, AppDesign.Space.page)
         .padding(.top, 12)
         .padding(.bottom, AppDesign.Space.searchBarClearance + 20)
       }
+      .scrollDismissesKeyboard(.interactively)
       .softScrollEdges([.top, .bottom])
       .refreshable {
         await content.loadTranslationTargets()
@@ -254,21 +283,21 @@ private struct SwipeableTranslationRow: View {
 
       RigidCardContainer(cornerRadius: AppDesign.Radius.panel) {
         HStack(spacing: 12) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-              .font(.body.weight(.medium))
-              .foregroundStyle(AppDesign.ink)
-            if isDefault {
-              Text("默认目标")
-                .font(.caption2)
-                .foregroundStyle(AppDesign.accent)
-            }
-          }
-          Spacer()
-          if isDefault {
+          Text(title)
+            .font(.body.weight(.medium))
+            .foregroundStyle(AppDesign.ink)
+            .lineLimit(1)
+          Spacer(minLength: 8)
+          HStack(spacing: 6) {
+            Text("默认目标")
+              .font(.caption2.weight(.semibold))
+              .foregroundStyle(AppDesign.accent)
             KubaiLineIcon(.checkCircle, size: 18, strokeWidth: 2.1)
               .foregroundStyle(AppDesign.accent)
           }
+          .opacity(isDefault ? 1 : 0)
+          .accessibilityHidden(!isDefault)
+          .animation(.easeOut(duration: 0.16), value: isDefault)
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 54)
@@ -281,21 +310,25 @@ private struct SwipeableTranslationRow: View {
           onSelectDefault()
         }
       }
-      .gesture(
-        DragGesture(minimumDistance: 12)
+      .simultaneousGesture(
+        DragGesture(minimumDistance: 14)
           .updating($dragX) { value, state, _ in
-            if abs(value.translation.width) > abs(value.translation.height) {
+            if abs(value.translation.width) > abs(value.translation.height) * 1.6 {
               state = value.translation.width
             }
           }
           .onEnded { value in
-            if value.translation.width < -36 {
+            guard abs(value.translation.width) > abs(value.translation.height) * 1.4 else { return }
+            if value.translation.width < -36 || value.predictedEndTranslation.width < -90 {
               onSwipeOpen()
             } else {
               onSwipeClose()
             }
           }
       )
+      .accessibilityAction(named: "删除") {
+        onDelete()
+      }
     }
     .animation(AppDesign.Motion.quickSpring, value: isSwipedOpen)
   }
@@ -334,7 +367,8 @@ private struct AddTranslationTargetSheet: View {
         }
         .listRowBackground(AppDesign.surface)
       }
-      .opaqueRouteSurface()
+      .scrollDismissesKeyboard(.interactively)
+      .scrollContentBackground(.hidden)
       .searchable(text: $query, prompt: "搜索语言")
       .navigationTitle("添加翻译目标")
       .navigationBarTitleDisplayMode(.inline)
@@ -346,6 +380,7 @@ private struct AddTranslationTargetSheet: View {
     }
     .presentationDetents([.medium, .large])
     .liquidGlassSheetPresentation()
+    .sheetContentEntrance()
   }
 }
 

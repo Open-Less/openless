@@ -100,7 +100,11 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
   private var generation = UUID()
 
   override convenience init() {
+    #if OPENLESS_APPSTORE
+    self.init(usePrivateHooks: false)
+    #else
     self.init(usePrivateHooks: true)
+    #endif
   }
 
   init(usePrivateHooks: Bool) {

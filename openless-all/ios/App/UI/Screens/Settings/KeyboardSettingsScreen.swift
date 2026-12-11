@@ -8,7 +8,8 @@ struct KeyboardSettingsScreen: View {
   @ObservedObject var controller: AppController
   @ObservedObject var voice: VoiceSessionUseCase
   @ObservedObject var content: ContentLibraryUseCase
-  @ObservedObject var router: AppRouter
+  let router: AppRouter
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var activeStyleTitle: String {
     let activeID = content.installedStylesState.value?.activeStylePackId ?? "builtin.raw"
@@ -79,29 +80,34 @@ struct KeyboardSettingsScreen: View {
                   .font(.body)
                   .foregroundStyle(AppDesign.ink)
                 Spacer()
-                if !isDefaultHeight {
-                  Button {
-                    AppHaptics.selection()
-                    withAnimation(AppDesign.Motion.quickSpring) {
-                      voice.updatePreferences { $0.heightScale = .standard }
-                    }
-                  } label: {
-                    Text("重置")
-                      .font(.footnote.weight(.semibold))
-                      .foregroundStyle(AppDesign.accent)
-                      .padding(.horizontal, 10)
-                      .padding(.vertical, 4)
-                      .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
-                      .frame(minWidth: 44, minHeight: 44)
-                      .contentShape(Rectangle())
+                Button {
+                  AppHaptics.selection()
+                  withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+                    voice.updatePreferences { $0.heightScale = .standard }
                   }
-                  .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
-                  .padding(.trailing, 4)
+                } label: {
+                  Text("重置")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(AppDesign.accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+                .padding(.trailing, 4)
+                .opacity(isDefaultHeight ? 0 : 1)
+                .allowsHitTesting(!isDefaultHeight)
+                .accessibilityHidden(isDefaultHeight)
+                .animation(.easeOut(duration: 0.16), value: isDefaultHeight)
+
                 Text("\(Int((voice.preferences.heightScale.factor * 100).rounded()))%")
                   .font(.subheadline.monospacedDigit())
                   .foregroundStyle(AppDesign.inkSecondary)
+                  .frame(minWidth: 42, alignment: .trailing)
               }
+              .frame(minHeight: 44)
 
               Slider(value: heightStepBinding, in: 0...3, step: 1)
                 .tint(AppDesign.accent)
@@ -222,7 +228,7 @@ struct KeyboardSettingsScreen: View {
               .frame(minHeight: 52)
               .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FlatRowButtonStyle())
 
             FlatRowDivider()
 
@@ -242,7 +248,7 @@ struct KeyboardSettingsScreen: View {
               .frame(minHeight: 52)
               .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FlatRowButtonStyle())
           }
         }
         }
@@ -250,13 +256,17 @@ struct KeyboardSettingsScreen: View {
       }
       .padding(.top, AppDesign.Space.page)
       .padding(.bottom, 40)
+      .animation(
+        AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion),
+        value: voice.preferences.heightScale
+      )
     }
     .softScrollEdges()
     .opaqueRouteSurface()
     .navigationTitle("键盘")
     .navigationBarTitleDisplayMode(.inline)
     .onAppear {
-      controller.refreshKeyboardExtensionStatus()
+      controller.refreshKeyboardExtensionStatusAsync()
     }
   }
 
@@ -265,17 +275,11 @@ struct KeyboardSettingsScreen: View {
     case .off:
       return
     case .light:
-      let generator = UIImpactFeedbackGenerator(style: .light)
-      generator.prepare()
-      generator.impactOccurred(intensity: 0.45)
+      AppHaptics.impact(.light)
     case .medium:
-      let generator = UIImpactFeedbackGenerator(style: .medium)
-      generator.prepare()
-      generator.impactOccurred(intensity: 0.78)
+      AppHaptics.impact(.medium)
     case .heavy:
-      let generator = UIImpactFeedbackGenerator(style: .heavy)
-      generator.prepare()
-      generator.impactOccurred(intensity: 0.95)
+      AppHaptics.impact(.heavy)
     }
   }
 }
@@ -360,7 +364,7 @@ struct KeyboardInstallationView: View {
     .navigationTitle("添加键盘")
     .navigationBarTitleDisplayMode(.inline)
     .onAppear {
-      controller.refreshKeyboardExtensionStatus()
+      controller.refreshKeyboardExtensionStatusAsync()
     }
   }
 
@@ -390,10 +394,19 @@ struct KeyboardInstallationView: View {
 
 struct KeyboardTrialView: View {
   @ObservedObject var voice: VoiceSessionUseCase
+  @ObservedObject private var telemetry: VoiceLiveTelemetry
   @ObservedObject var preferences: AppInterfacePreferences
 
   @State private var trialText = ""
+  @State private var focusTask: Task<Void, Never>?
   @FocusState private var fieldFocused: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  init(voice: VoiceSessionUseCase, preferences: AppInterfacePreferences) {
+    self.voice = voice
+    self._telemetry = ObservedObject(wrappedValue: voice.liveTelemetry)
+    self.preferences = preferences
+  }
 
   var body: some View {
     ScrollView {
@@ -409,45 +422,67 @@ struct KeyboardTrialView: View {
 
         // In-App Voice Dictation Test Bar reusing Shared Dictus Controls
         RigidCardContainer {
-          VStack(spacing: 12) {
-            if voice.phase.isBusy {
-              DictusRecordingOverlayView(
-                phase: voice.phase,
-                level: voice.liveLevel,
-                elapsedSeconds: voice.elapsedSeconds,
-                partialText: voice.partialText.isEmpty ? nil : voice.partialText,
-                localizer: preferences.localizer,
-                onCancel: {
-                  Task { await voice.cancelSession() }
-                },
-                onConfirm: {
-                  Task { await voice.finishSession() }
-                }
-              )
-            } else {
-              HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                  Text("开始说话")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AppDesign.ink)
-                  Text(voice.errorMessage ?? "轻点开始，再点结束。")
-                    .font(.caption)
-                    .foregroundStyle(voice.errorMessage == nil ? AppDesign.inkSecondary : AppDesign.danger)
-                }
-                Spacer()
-                DictusVoiceCapsuleButton(
+          VStack(spacing: 0) {
+            ZStack {
+              if voice.phase.isBusy {
+                DictusRecordingOverlayView(
                   phase: voice.phase,
-                  isEnabled: true,
-                  onTap: {
-                    Task {
-                      let intent = KeyboardVoiceIntent(mode: .dictation)
-                      await voice.startSession(intent: intent)
-                    }
+                  level: telemetry.liveLevel,
+                  elapsedSeconds: telemetry.elapsedSeconds,
+                  partialText: nil,
+                  localizer: preferences.localizer,
+                  onCancel: {
+                    Task { await voice.cancelSession() }
+                  },
+                  onConfirm: {
+                    Task { await voice.finishSession() }
                   }
                 )
+                .transition(.opacity)
+              } else {
+                HStack {
+                  VStack(alignment: .leading, spacing: 3) {
+                    Text("开始说话")
+                      .font(.subheadline.weight(.semibold))
+                      .foregroundStyle(AppDesign.ink)
+                    FieldMessageSlot(
+                      error: voice.errorMessage,
+                      hint: "轻点开始，再点结束。",
+                      lines: 1
+                    )
+                  }
+                  Spacer()
+                  DictusVoiceCapsuleButton(
+                    phase: voice.phase,
+                    isEnabled: true,
+                    onTap: {
+                      Task {
+                        let intent = KeyboardVoiceIntent(mode: .dictation)
+                        await voice.startSession(intent: intent)
+                      }
+                    }
+                  )
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .transition(.opacity)
               }
-              .padding(.horizontal, 14)
-              .padding(.vertical, 10)
+            }
+            .frame(minHeight: 68)
+            .animation(
+              AppDesign.Motion.resolve(AppDesign.Motion.toolbarSurface, reduceMotion: reduceMotion),
+              value: voice.phase.isBusy
+            )
+
+            AnimatedHeightReveal(isExpanded: voice.phase.isBusy && !telemetry.partialText.isEmpty) {
+              Text(telemetry.partialText)
+                .font(.subheadline)
+                .foregroundStyle(AppDesign.ink)
+                .lineLimit(2)
+                .truncationMode(.head)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
             }
           }
         }
@@ -458,6 +493,18 @@ struct KeyboardTrialView: View {
     .opaqueRouteSurface()
     .navigationTitle("试用键盘")
     .navigationBarTitleDisplayMode(.inline)
+    .onAppear {
+      focusTask?.cancel()
+      focusTask = Task { @MainActor in
+        try? await Task.sleep(for: .milliseconds(reduceMotion ? 40 : 220))
+        guard !Task.isCancelled else { return }
+        fieldFocused = true
+      }
+    }
+    .onDisappear {
+      focusTask?.cancel()
+      focusTask = nil
+    }
     .onChange(of: voice.lastOutcome) { outcome in
       if let text = outcome?.bestText, !text.isEmpty {
         if !trialText.isEmpty && !trialText.hasSuffix(" ") {

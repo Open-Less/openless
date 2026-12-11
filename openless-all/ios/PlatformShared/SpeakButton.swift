@@ -20,20 +20,46 @@ struct DictusVoiceCapsuleButton: View {
   let phase: VoicePhase
   let isEnabled: Bool
   let onTap: () -> Void
+  var onTouchDownStart: (() -> Void)?
+  var onTouchUpKeepRecording: (() -> Void)?
   var onHoldBegan: (() -> Void)?
   var onHoldEnded: ((_ cancelled: Bool) -> Void)?
+  var onCancelDragChanged: ((Bool) -> Void)?
 
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var isPressed = false
   @State private var isHolding = false
   @State private var isCancelledDrag = false
+  @State private var startedOnTouchDown = false
+  @State private var touchDownUptime: TimeInterval = 0
+  @State private var showDelayedPreparingSpinner = false
+  @State private var preparingDelayTask: Task<Void, Never>?
 
   var body: some View {
     capsuleBody
       .frame(width: DictusCapsuleMetrics.width, height: DictusCapsuleMetrics.height)
-      .scaleEffect(isPressed ? 0.93 : 1.0)
+      .scaleEffect(isPressed && !reduceMotion ? 0.93 : 1.0)
       .opacity(isEnabled || phase.isBusy ? 1.0 : 0.45)
-      .animation(.spring(response: 0.22, dampingFraction: 0.72), value: isPressed)
+      .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72), value: isPressed)
       .animation(.easeInOut(duration: 0.16), value: phase)
+      .onChange(of: phase) { newPhase in
+        preparingDelayTask?.cancel()
+        if newPhase == .preparing {
+          showDelayedPreparingSpinner = false
+          preparingDelayTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            showDelayedPreparingSpinner = true
+          }
+        } else {
+          showDelayedPreparingSpinner = false
+        }
+      }
+      .onDisappear {
+        preparingDelayTask?.cancel()
+        preparingDelayTask = nil
+        showDelayedPreparingSpinner = false
+      }
       .frame(minWidth: 64, minHeight: 48)
       .contentShape(Rectangle())
       .gesture(
@@ -41,21 +67,55 @@ struct DictusVoiceCapsuleButton: View {
           .onChanged { value in
             if !isPressed {
               isPressed = true
+              touchDownUptime = ProcessInfo.processInfo.systemUptime
+              // Zero-latency touch-down trigger: begin mic/liveness startup immediately on
+              // finger-down (shaving 100–280ms off every press!) while still distinguishing
+              // tap-to-toggle (<280ms) from hold-to-talk (>=280ms) on finger-up.
+              if isEnabled, !phase.isBusy, let onTouchDownStart {
+                startedOnTouchDown = true
+                onTouchDownStart()
+              } else {
+                startedOnTouchDown = false
+              }
             }
-            if isHolding {
-              isCancelledDrag = value.translation.height < -44
+            if isHolding || startedOnTouchDown {
+              let nextCancelled = value.translation.height < -44
+              if nextCancelled != isCancelledDrag {
+                isCancelledDrag = nextCancelled
+                onCancelDragChanged?(nextCancelled)
+              }
             }
           }
           .onEnded { value in
             let wasHolding = isHolding
+            let didStartOnDown = startedOnTouchDown
+            let heldDuration = ProcessInfo.processInfo.systemUptime - touchDownUptime
             let cancelled = isCancelledDrag || value.translation.height < -44
+            let movedOffButton = abs(value.translation.width) >= 24 || abs(value.translation.height) >= 24
+            if isCancelledDrag {
+              onCancelDragChanged?(false)
+            }
             isPressed = false
             isHolding = false
             isCancelledDrag = false
+            startedOnTouchDown = false
+
+            if didStartOnDown {
+              if wasHolding || heldDuration >= VoiceGesture.holdDelay {
+                onHoldEnded?(cancelled)
+              } else if cancelled || movedOffButton {
+                onHoldEnded?(true)
+              } else {
+                // Quick tap (<280ms): recording already started on touch-down; transition to tap-toggle UI!
+                onTouchUpKeepRecording?()
+              }
+              return
+            }
+
             if wasHolding {
               guard isEnabled || phase.isBusy else { return }
               onHoldEnded?(cancelled)
-            } else if abs(value.translation.width) < 24 && abs(value.translation.height) < 24 {
+            } else if !movedOffButton {
               onTap()
             }
           }
@@ -63,6 +123,10 @@ struct DictusVoiceCapsuleButton: View {
       .simultaneousGesture(
         LongPressGesture(minimumDuration: VoiceGesture.holdDelay)
           .onEnded { _ in
+            if startedOnTouchDown {
+              isHolding = true
+              return
+            }
             guard isEnabled, !phase.isBusy, onHoldBegan != nil else { return }
             isHolding = true
             onHoldBegan?()
@@ -130,7 +194,17 @@ struct DictusVoiceCapsuleButton: View {
       Image(systemName: isCancelledDrag ? "xmark" : "stop.fill")
         .font(.system(size: 14, weight: .bold))
         .foregroundStyle(.white)
-    case .preparing, .processing, .inserting:
+    case .preparing:
+      if showDelayedPreparingSpinner {
+        ProgressView()
+          .tint(.white)
+          .scaleEffect(0.75)
+      } else {
+        Image(systemName: "mic.fill")
+          .font(.system(size: 16, weight: .semibold))
+          .foregroundStyle(.white)
+      }
+    case .processing, .inserting:
       ProgressView()
         .tint(.white)
         .scaleEffect(0.75)
@@ -150,10 +224,22 @@ struct DictusRecordingActionCapsule: View {
   }
 
   let role: Role
+  var isHoldCancelArmed: Bool = false
   let action: () -> Void
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var symbolName: String {
+    if role == .confirm && isHoldCancelArmed {
+      return "xmark"
+    }
+    return role == .cancel ? "xmark" : "checkmark"
+  }
 
   private var symbolColor: Color {
+    if role == .confirm && isHoldCancelArmed {
+      return .white
+    }
     switch role {
     case .cancel:
       return Color.primary
@@ -166,14 +252,26 @@ struct DictusRecordingActionCapsule: View {
 
   var body: some View {
     Button(action: action) {
-      Image(systemName: role == .cancel ? "xmark" : "checkmark")
-        .symbolRenderingMode(.monochrome)
-        .font(.system(size: 16, weight: .bold))
-        .foregroundStyle(symbolColor)
-        .frame(width: DictusCapsuleMetrics.width, height: DictusCapsuleMetrics.height)
-        .dictusGlassCapsule(tint: nil, interactive: true)
-        .frame(minWidth: 64, minHeight: 48)
-        .contentShape(Rectangle())
+      Group {
+        if role == .confirm && isHoldCancelArmed {
+          Image(systemName: symbolName)
+            .symbolRenderingMode(.monochrome)
+            .font(.system(size: 16, weight: .bold))
+            .foregroundStyle(symbolColor)
+            .frame(width: DictusCapsuleMetrics.width, height: DictusCapsuleMetrics.height)
+            .dictusGlassProminentCapsule(tint: KeyboardThemeColors.recordingRedColor, interactive: true)
+        } else {
+          Image(systemName: symbolName)
+            .symbolRenderingMode(.monochrome)
+            .font(.system(size: 16, weight: .bold))
+            .foregroundStyle(symbolColor)
+            .frame(width: DictusCapsuleMetrics.width, height: DictusCapsuleMetrics.height)
+            .dictusGlassCapsule(tint: nil, interactive: true)
+        }
+      }
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHoldCancelArmed)
+      .frame(minWidth: 64, minHeight: 48)
+      .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .accessibilityIdentifier(role == .cancel ? "dictus.recording.cancel" : "dictus.recording.confirm")
@@ -197,6 +295,7 @@ final class SpeakButton: UIControl {
   private var pressInside = true
   private var gesture = VoiceGesture()
   private var holdTimer: Timer?
+  private var preparingSpinnerWorkItem: DispatchWorkItem?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -257,6 +356,8 @@ final class SpeakButton: UIControl {
     self.phase = phase
     self.available = available
 
+    preparingSpinnerWorkItem?.cancel()
+    preparingSpinnerWorkItem = nil
     let localizer = InterfaceLocalizer(language: interfaceLanguage)
     let tint: UIColor
     switch phase {
@@ -266,11 +367,25 @@ final class SpeakButton: UIControl {
       iconView.isHidden = false
       spinner.stopAnimating()
       accessibilityLabel = localizer.text("结束录音")
-    case .preparing, .processing, .inserting:
+    case .preparing:
+      tint = UIColor(hexRGB: 0x4F46E5)
+      // Delay preparing spinner by 300ms so hot mic starts (20–180ms) never flash a spinner.
+      iconView.image = UIImage(systemName: "mic.fill")
+      iconView.isHidden = false
+      spinner.stopAnimating()
+      let item = DispatchWorkItem { [weak self] in
+        guard let self, self.phase == .preparing else { return }
+        self.iconView.isHidden = true
+        self.spinner.startAnimating()
+      }
+      preparingSpinnerWorkItem = item
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: item)
+      accessibilityLabel = localizer.text("准备中…")
+    case .processing, .inserting:
       tint = UIColor(hexRGB: 0x4F46E5)
       iconView.isHidden = true
       spinner.startAnimating()
-      accessibilityLabel = localizer.text(phase == .preparing ? "准备中…" : "处理中…")
+      accessibilityLabel = localizer.text("处理中…")
     case .idle, .failed:
       tint = KeyboardThemeColors.voicePrimaryUIColor
       iconView.image = UIImage(systemName: "mic.fill")
@@ -361,6 +476,8 @@ final class SpeakButton: UIControl {
     if window == nil {
       holdTimer?.invalidate()
       holdTimer = nil
+      preparingSpinnerWorkItem?.cancel()
+      preparingSpinnerWorkItem = nil
       _ = gesture.cancel()
       spinner.stopAnimating()
     }

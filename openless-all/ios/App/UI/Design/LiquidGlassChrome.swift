@@ -139,15 +139,11 @@ struct LiquidGlassProminentModifier<S: InsettableShape>: ViewModifier {
 
   func body(content: Content) -> some View {
     if #available(iOS 26.0, *) {
-      let tintedContent = content
-        .foregroundStyle(.white)
-        .background {
-          shape.fill(tint.opacity(colorScheme == .dark ? 0.34 : 0.42))
-        }
+      let styledContent = content.foregroundStyle(.white)
       if interactive {
-        tintedContent.glassEffect(.regular.tint(tint).interactive(), in: shape)
+        styledContent.glassEffect(.regular.tint(tint).interactive(), in: shape)
       } else {
-        tintedContent.glassEffect(.regular.tint(tint), in: shape)
+        styledContent.glassEffect(.regular.tint(tint), in: shape)
       }
     } else {
       content
@@ -328,13 +324,23 @@ extension View {
     modifier(LiquidGlassInteractiveMenuRowModifier(tint: tint, cornerRadius: cornerRadius))
   }
 
-  /// Applies a translucent Liquid Glass presentation backdrop to modal sheets on iOS 16.4+.
+  /// Applies a clean sheet corner radius on iOS 16.4+. When `opaqueContent` is true
+  /// (the default for full-bleed `.opaqueRouteSurface()` sheets), skips redundant
+  /// `.presentationBackground(.ultraThinMaterial)` so GPU doesn't blur an occluded backdrop.
   @ViewBuilder
-  func liquidGlassSheetPresentation(cornerRadius: CGFloat = AppDesign.Radius.sheet) -> some View {
+  func liquidGlassSheetPresentation(
+    cornerRadius: CGFloat = AppDesign.Radius.sheet,
+    opaqueContent: Bool = true
+  ) -> some View {
     if #available(iOS 16.4, *) {
-      self
-        .presentationBackground(.ultraThinMaterial)
-        .presentationCornerRadius(cornerRadius)
+      if opaqueContent {
+        self
+          .presentationCornerRadius(cornerRadius)
+      } else {
+        self
+          .presentationBackground(.ultraThinMaterial)
+          .presentationCornerRadius(cornerRadius)
+      }
     } else {
       self
     }
@@ -549,7 +555,7 @@ struct FloatingLiquidSearchBar: View {
 
   private var morphAnimation: Animation {
     AppDesign.Motion.resolve(
-      .spring(response: 0.36, dampingFraction: 0.80),
+      isExpanded ? AppDesign.Motion.toolbarWiden : AppDesign.Motion.exitEaseIn,
       reduceMotion: reduceMotion
     )
   }
@@ -568,36 +574,43 @@ struct FloatingLiquidSearchBar: View {
             .submitLabel(.search)
             .focused($focused)
             .onSubmit { onSubmit?() }
-
-          if !text.isEmpty && !focused {
-            Button {
-              AppHaptics.selection()
-              withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
-                text = ""
-              }
-            } label: {
-              KubaiLineIcon(.xmark, size: 12, strokeWidth: 2.3)
-                .foregroundStyle(AppDesign.inkSecondary)
-                .frame(width: 24, height: 24)
-                .liquidGlassCircle(interactive: true)
-                .frame(width: 40, height: 40)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
-            .padding(.trailing, -8)
-            .accessibilityLabel("清空搜索内容")
-          }
         }
-        .padding(.horizontal, 16)
+        .padding(.leading, 16)
+        .padding(.trailing, 38)
         .frame(maxWidth: .infinity)
         .frame(height: 48)
+        .overlay(alignment: .trailing) {
+          let showClear = !text.isEmpty && !focused
+          Button {
+            AppHaptics.selection()
+            withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+              text = ""
+            }
+          } label: {
+            KubaiLineIcon(.xmark, size: 12, strokeWidth: 2.3)
+              .foregroundStyle(AppDesign.inkSecondary)
+              .frame(width: 24, height: 24)
+              .liquidGlassCircle(interactive: true)
+              .frame(width: 40, height: 40)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+          .padding(.trailing, 4)
+          .opacity(showClear ? 1 : 0)
+          .scaleEffect(showClear || reduceMotion ? 1 : 0.85)
+          .allowsHitTesting(showClear)
+          .accessibilityHidden(!showClear)
+          .animation(AppDesign.Motion.resolve(.easeOut(duration: 0.16), reduceMotion: reduceMotion), value: showClear)
+          .accessibilityLabel("清空搜索内容")
+        }
         .liquidGlassCapsule(interactive: true)
         .liquidGlassID("floatingSearch.pill", in: searchGlassNS)
 
         if isExpanded {
           Button {
             AppHaptics.selection()
-            withAnimation(morphAnimation) {
+            let exitAnim = AppDesign.Motion.resolve(AppDesign.Motion.exitEaseIn, reduceMotion: reduceMotion)
+            withAnimation(exitAnim) {
               text = ""
               focused = false
             }
@@ -610,7 +623,14 @@ struct FloatingLiquidSearchBar: View {
           }
           .buttonStyle(LiquidGlassPressButtonStyle())
           .liquidGlassID("floatingSearch.close", in: searchGlassNS)
-          .transition(.scale(scale: 0.72).combined(with: .opacity))
+          .transition(
+            reduceMotion
+              ? .opacity
+              : .asymmetric(
+                insertion: .offset(x: -8).combined(with: .scale(scale: 0.96)).combined(with: .opacity),
+                removal: .opacity
+              )
+          )
           .accessibilityLabel("关闭搜索")
         }
       }
@@ -764,9 +784,13 @@ struct SlidingSegmentPicker<Option: Hashable & Identifiable>: View {
               selection = option
             }
           } label: {
-            Text(title(option))
-              .font(.subheadline.weight(selected ? .semibold : .medium))
-              .foregroundStyle(selected ? AppDesign.ink : AppDesign.inkSecondary)
+            StableWeightLabel(
+              title(option),
+              font: .subheadline.weight(.medium),
+              activeFont: .subheadline.weight(.semibold),
+              isActive: selected
+            )
+            .foregroundStyle(selected ? AppDesign.ink : AppDesign.inkSecondary)
               .frame(maxWidth: .infinity)
               .frame(height: 36)
               .background {

@@ -91,6 +91,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   var onPrepareForHeavyVoiceProcessing: (() -> Void)?
 
   private let mailboxProvider: () -> Mailbox?
+  private let sharedMemoryProvider: () -> SharedMemoryVoiceChannel?
   private let livenessProvider: () -> (any KeyboardHostLivenessChecking)?
   private let capturePort: (any AudioCapturePort)?
   private let localTranscriber: (any KeyboardSpeechTranscribing)?
@@ -103,6 +104,10 @@ final class KeyboardVoiceCoordinator: ObservableObject {
 
   private var activeIntent: KeyboardVoiceIntent?
   private var needsPendingInsertionCheck = true
+  private var pendingFinishAfterPrepare = false
+  private var lastSyncedDefaultTranslation: String?
+  private var pendingLocalOverrideStyleID: String?
+  private var pendingLocalOverrideAt: Date?
   private var notificationTokens: [DarwinNotificationToken] = []
   private var statusSyncTask: Task<Void, Never>?
   private var bannerDismissTask: Task<Void, Never>?
@@ -110,14 +115,17 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   private var hotHostFallbackTask: Task<Void, Never>?
   private var localTranscribeTask: Task<String, Error>?
 
-  private static let livenessProbeTimeout: TimeInterval = 0.080
-  private static let hotHostStartFallbackSeconds: TimeInterval = 1.4
+  private static let livenessProbeTimeout: TimeInterval = 0.045
+  /// 2.1s window stays safely above OnDemandAudioController's 1.8s AirPods HFP watchdog
+  /// so a slow Bluetooth SCO switch never collides with a premature WebView fallback.
+  private static let hotHostStartFallbackSeconds: TimeInterval = 2.1
   private static let hostPrepareTimeoutSeconds: TimeInterval = 10.0
   private static let hostProcessingTimeoutSeconds: TimeInterval = 45.0
   private static let bannerAutoClearSeconds: TimeInterval = 4.0
 
   init(
     mailboxProvider: @escaping () -> Mailbox?,
+    sharedMemoryProvider: @escaping () -> SharedMemoryVoiceChannel? = { nil },
     livenessProvider: @escaping () -> (any KeyboardHostLivenessChecking)?,
     capturePort: (any AudioCapturePort)? = nil,
     localTranscriber: (any KeyboardSpeechTranscribing)? = nil,
@@ -126,6 +134,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     defaults: UserDefaults = .standard
   ) {
     self.mailboxProvider = mailboxProvider
+    self.sharedMemoryProvider = sharedMemoryProvider
     self.livenessProvider = livenessProvider
     self.capturePort = capturePort
     self.localTranscriber = localTranscriber
@@ -134,6 +143,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     self.defaults = defaults
     self.styleState = KeyboardStyleSelection.loadState(from: defaults)
     self.activeMode = KeyboardStyleSelection.loadMode(from: defaults)
+    self.lastSyncedDefaultTranslation = KeyboardStyleSelection.loadLastSyncedDefaultTranslation(from: defaults)
     if let savedTarget = KeyboardStyleSelection.loadTranslationTarget(from: defaults) {
       self.selectedTranslationTarget = savedTarget
     }
@@ -182,24 +192,72 @@ final class KeyboardVoiceCoordinator: ObservableObject {
 
   func activate() {
     needsPendingInsertionCheck = true
+    if let mailbox = mailboxProvider() {
+      try? mailbox.recoverUncertainInsertions()
+    }
     refreshSharedState()
     startObservingDarwinNotifications()
+    if phase.isBusy, let expectedSession = activeIntent?.sessionID {
+      startHostStatusSyncLoop()
+      if phase == .preparing {
+        scheduleTimeout(seconds: Self.hostPrepareTimeoutSeconds, sessionID: expectedSession)
+      } else if phase == .processing {
+        scheduleTimeout(seconds: Self.hostProcessingTimeoutSeconds, sessionID: expectedSession)
+      }
+    }
     tryDeliverPendingInsertions()
+  }
+
+  /// Synchronously halts mailbox polling and Darwin observers before iOS suspends the extension
+  /// (for example while switching to Main App) to prevent `0xDEAD10CC` SQLite file-lock kills.
+  func prepareForExtensionSuspension() {
+    stopObservingDarwinNotifications()
+    stopTimers()
+    mailboxProvider()?.close(checkpoint: false)
   }
 
   func deactivate() {
     stopObservingDarwinNotifications()
     stopTimers()
-    if activeChannel == .webView {
+    switch activeChannel {
+    case .webView:
       let port = capturePort
       Task { await port?.cancel() }
       resetVoiceState(to: .idle)
+    case .pipHost:
+      // Keyboard disappeared while Host App was holding the microphone: immediately cancel
+      // the active recording so the mic is released and next keyboard open never jumps to Host.
+      if phase == .recording || phase == .preparing, let intent = activeIntent {
+        if let mailbox = mailboxProvider() {
+          let cancelCmd = VoiceIPCCommand(action: .cancel, intent: intent)
+          try? mailbox.writeCommand(cancelCmd)
+          postDarwin(.voiceCommand)
+        }
+        resetVoiceState(to: .idle)
+      }
+    case .coldHostLaunch:
+      // Keep `.preparing` intact while intentionally switching to Host App for cold wake;
+      // if already actively recording and keyboard is dismissed, cancel and release mic.
+      if phase == .recording, let intent = activeIntent {
+        if let mailbox = mailboxProvider() {
+          let cancelCmd = VoiceIPCCommand(action: .cancel, intent: intent)
+          try? mailbox.writeCommand(cancelCmd)
+          postDarwin(.voiceCommand)
+        }
+        resetVoiceState(to: .idle)
+      }
+    case .none:
+      break
     }
     mailboxProvider()?.close(checkpoint: false)
   }
 
   func handleMemoryWarning() {
-    if !phase.isBusy {
+    if activeChannel == .webView && phase.isBusy {
+      let port = capturePort
+      Task { await port?.cancel() }
+      failVoice("系统内存不足，录音已中止")
+    } else if !phase.isBusy {
       partialText = ""
       statusBanner = nil
       if activeChannel == .webView {
@@ -210,6 +268,18 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     }
     if let undoRecord, undoRecord.isExpired() {
       self.undoRecord = nil
+    }
+  }
+
+  /// Synchronously primes persisted preferences and voice capabilities before the first layout pass
+  /// so keyboard total height, Row-4 voice placement, and active style never jump after `viewDidLoad`.
+  func preloadSharedStateSynchronously() {
+    guard let mailbox = mailboxProvider() else { return }
+    if let loadedPreferences = try? mailbox.preferences() {
+      preferences = loadedPreferences
+    }
+    if let loadedCapabilities = try? mailbox.capabilities(), loadedCapabilities.isValid {
+      applyCapabilities(loadedCapabilities)
     }
   }
 
@@ -224,8 +294,26 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     if let loadedCapabilities = try? mailbox.capabilities(), loadedCapabilities.isValid {
       applyCapabilities(loadedCapabilities)
     }
-    if let status = try? mailbox.hostStatus(), status.isFresh() {
+    if let status = readFastHostStatus(), status.isFresh() {
       reconcileHostStatus(status)
+    }
+  }
+
+  /// Reads live `VoiceHostStatus` from lock-free 4 KiB `mmap` shared memory (~2 µs, zero SQLite WAL)
+  /// with seamless fallback to SQLite `Mailbox` when running in unit tests without `mmap`.
+  private func readFastHostStatus() -> VoiceHostStatus? {
+    if let shm = sharedMemoryProvider()?.readHostStatus() {
+      return shm
+    }
+    return try? mailboxProvider()?.hostStatus()
+  }
+
+  func updateInputLanguage(_ language: KeyboardLanguage) {
+    guard preferences.language != language else { return }
+    preferences.language = language
+    if let mailbox = mailboxProvider() {
+      try? mailbox.writePreferences(preferences)
+      postDarwin(.preferencesChanged)
     }
   }
 
@@ -236,6 +324,8 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       explicitRaw: isRaw,
       lastSyncedAppStyleID: styleState.lastSyncedAppStyleID
     )
+    pendingLocalOverrideStyleID = styleID
+    pendingLocalOverrideAt = Date()
     KeyboardStyleSelection.saveState(styleState, to: defaults)
     activeMode = .dictation
     KeyboardStyleSelection.saveMode(.dictation, to: defaults)
@@ -243,6 +333,10 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   }
 
   func selectTranslationTarget(_ targetLanguage: String) {
+    guard capabilities.canTranslate else {
+      showTransientBanner("请先在主应用中配置翻译模型")
+      return
+    }
     let trimmed = targetLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
     selectedTranslationTarget = trimmed
@@ -259,6 +353,11 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     }
     activeMode = mode
     KeyboardStyleSelection.saveMode(mode, to: defaults)
+    if mode == .translation {
+      publishSelectionOverrideToHost(mode: .translation, stylePackID: nil, targetLanguage: selectedTranslationTarget)
+    } else {
+      publishSelectionOverrideToHost(mode: .dictation, stylePackID: effectiveStyleID, targetLanguage: nil)
+    }
   }
 
   private func publishSelectionOverrideToHost(
@@ -272,7 +371,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       stylePackID: stylePackID,
       targetLanguage: targetLanguage
     )
-    try? mailbox.set(override, for: KeyboardSelectionOverride.mailboxKey)
+    try? mailbox.writeKeyboardSelectionOverride(override)
     if let appGroupID = appGroupIdentifierProvider() {
       notificationCenter.post(.preferencesChanged, appGroupIdentifier: appGroupID)
     }
@@ -436,12 +535,11 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       }
 
       // Cold Host routing:
-      // - When the active ASR is local (SenseVoice / Apple Speech), ALWAYS try 100% zero-jump
-      //   in-keyboard transcription first so tapping `✓` never unexpectedly leaves the host app.
-      // - When the user explicitly selected a Cloud ASR / Omni pipeline (e.g. Volcengine, OpenAI,
-      //   DashScope Omni) in a returnable host app, hand off staged audio to CoreHost (which runs
-      //   cloud ASR + polish + re-arms PiP for future zero-jump runs), falling back to local only
-      //   if URL wake fails.
+      // - When the user requested Translation, or a non-Raw Polish Style Pack (with LLM/Omni
+      //   configured), or a Cloud ASR / Omni provider, hand off staged audio to CoreHost so
+      //   real LLM polish / translation / cloud ASR executes AND PiP arms for subsequent 0-jump runs.
+      // - Only when pure local raw dictation is requested (or host cannot auto-return) do we run
+      //   zero-jump in-keyboard transcription directly.
       let hostIsStateLosing = intent.inputTarget.hostBundleHint.map {
         KnownHostAppSchemes.stateLosingBundleIDs.contains($0)
       } ?? false
@@ -449,26 +547,39 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         && (intent.inputTarget.hostBundleHint.flatMap {
           KnownHostAppSchemes.returnURL(forHostBundleID: $0)
         } != nil)
-      let prefersCloudHostPipeline =
-        !capabilities.isLocalProvider
+      let needsTranslation = intent.mode == .translation
+      let requestedStyleID = intent.stylePackID ?? effectiveStyleID
+      let needsStylePolish = intent.mode == .dictation
+        && capabilities.canPolish
+        && !requestedStyleID.isEmpty
+        && requestedStyleID != "builtin.raw"
+      let prefersHostPipeline =
+        (!capabilities.isLocalProvider || needsTranslation || needsStylePolish)
         && preferences.captureStrategy != .webViewOnly
         && canAutoReturnToHost
 
-      if prefersCloudHostPipeline {
+      if prefersHostPipeline {
         await handoffStagedAudioToColdHost(
           stagedURL: stagedURL,
           intent: intent,
           mailbox: mailbox,
-          allowLocalFallback: true
+          allowLocalFallback: !needsTranslation
         )
         return
       }
 
+      let fallbackBanner: String? = if needsTranslation {
+        "主应用未保活，已暂用本地原文"
+      } else if needsStylePolish {
+        "主应用未保活，已暂用本地原文"
+      } else {
+        nil
+      }
       if await tryLocalZeroJumpTranscription(
         stagedURL: stagedURL,
         intent: intent,
         mailbox: mailbox,
-        banner: nil
+        banner: fallbackBanner
       ) {
         return
       }
@@ -490,6 +601,12 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       return
 
     case .pipHost, .coldHostLaunch:
+      if phase == .preparing {
+        // Defer `.stopPiP` until the host confirms `.recording` (or cancel if user released
+        // before any audio was captured) — eliminates the racing `.stopPiP` before `.startPiP` bug.
+        pendingFinishAfterPrepare = true
+        return
+      }
       phase = .processing
       audioLevel = 0
       if let mailbox = mailboxProvider() {
@@ -683,6 +800,11 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       stagedAudioFilename: filename
     )
 
+    // Release App Group SQLite WAL descriptor BEFORE switching to Main App so RunningBoard
+    // never terminates the backgrounded keyboard extension with `0xDEAD10CC`.
+    stopTimers()
+    mailbox.close(checkpoint: false)
+
     let opened: Bool
     if let url = deepLink.makeURL(), let urlOpener {
       opened = await urlOpener.openVoiceURL(url)
@@ -691,12 +813,13 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     }
 
     if !opened {
-      try? mailbox.clearCommand()
+      try? mailboxProvider()?.clearCommand()
       if allowLocalFallback,
+         let reopened = mailboxProvider(),
          await tryLocalZeroJumpTranscription(
            stagedURL: stagedURL,
            intent: intent,
-           mailbox: mailbox,
+           mailbox: reopened,
            banner: "已免跳转本地识别上屏"
          )
       {
@@ -706,9 +829,8 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       failVoice("无法唤起 OpenLess 处理语音")
       return
     }
-
-    startHostStatusSyncLoop()
-    scheduleTimeout(seconds: Self.hostProcessingTimeoutSeconds, sessionID: intent.sessionID)
+    // Do NOT restart `statusSyncTask` while iOS is backgrounding the keyboard for Main App handoff;
+    // `viewWillAppear` -> `activate()` resumes polling and delivers the pending insertion on return.
   }
 
   private func tryLocalZeroJumpTranscription(
@@ -719,14 +841,24 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   ) async -> Bool {
     guard let localTranscriber else { return false }
     let localeIdentifier = preferences.preferredSpeechLocale
-    guard await localTranscriber.isAvailable(localeIdentifier: localeIdentifier) else {
+    let scriptPreference = preferences.chineseScriptPreference
+    let noiseReductionEnabled = preferences.noiseReductionEnabled
+    guard await localTranscriber.isAvailable(
+      localeIdentifier: localeIdentifier,
+      scriptPreference: scriptPreference
+    ) else {
       return false
     }
 
     let pcmByteCount = Self.pcmFileSize(at: stagedURL)
     let transcriber = localTranscriber
     let task = Task.detached(priority: .userInitiated) {
-      try await transcriber.transcribeStagedPCM(at: stagedURL, localeIdentifier: localeIdentifier)
+      try await transcriber.transcribeStagedPCM(
+        at: stagedURL,
+        localeIdentifier: localeIdentifier,
+        scriptPreference: scriptPreference,
+        noiseReductionEnabled: noiseReductionEnabled
+      )
     }
     localTranscribeTask?.cancel()
     localTranscribeTask = task
@@ -753,12 +885,24 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       return true
     }
 
-    let rawText = rawResult.trimmingCharacters(in: .whitespacesAndNewlines)
+    let rawText = ChineseScriptConverter.apply(
+      to: rawResult.trimmingCharacters(in: .whitespacesAndNewlines),
+      preference: scriptPreference,
+      mode: intent.mode,
+      targetLanguage: intent.targetLanguage,
+      recognizedLocale: localeIdentifier
+    )
     guard !rawText.isEmpty else { return false }
 
     let durationMs = pcmByteCount / 32
     let corrected = (try? mailbox.correctionRules())?.apply(to: rawText) ?? rawText
-    let finalText = corrected.isEmpty ? rawText : corrected
+    let finalText = ChineseScriptConverter.apply(
+      to: corrected.isEmpty ? rawText : corrected,
+      preference: scriptPreference,
+      mode: intent.mode,
+      targetLanguage: intent.targetLanguage,
+      recognizedLocale: localeIdentifier
+    )
 
     StreamingStagedAudio.remove(at: stagedURL)
     deliverLocalZeroJumpText(
@@ -784,8 +928,16 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       resetVoiceState(to: .idle)
       return
     }
-    phase = .inserting
     let currentTarget = contextProvider.currentInputTarget(includeHostBundle: false)
+    if !intent.inputTarget.documentIdentifier.isEmpty,
+       !currentTarget.documentIdentifier.isEmpty,
+       intent.inputTarget.documentIdentifier != currentTarget.documentIdentifier
+    {
+      resetVoiceState(to: .idle)
+      showTransientBanner("输入框已切换，未插入语音文本")
+      return
+    }
+    phase = .inserting
     let hadSelection = !(contextProvider.currentSelectedText()?.isEmpty ?? true)
     contextProvider.insertVoiceText(finalText)
 
@@ -939,16 +1091,22 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       targetLanguage: intent.targetLanguage
     )
     guard let url = deepLink.makeURL(), let urlOpener else {
+      clearAbandonedCommandIfMatching(intent.sessionID)
       failVoice("无法唤起 OpenLess 主应用")
       return
     }
+    // Release App Group SQLite WAL descriptor BEFORE switching to Main App so RunningBoard
+    // never kills `OpenLessKeyboard` with `0xDEAD10CC` during the app handoff.
+    stopTimers()
+    mailbox.close(checkpoint: false)
+
     let opened = await urlOpener.openVoiceURL(url)
     if !opened {
+      clearAbandonedCommandIfMatching(intent.sessionID)
       failVoice("无法唤起 OpenLess 主应用")
       return
     }
-    startHostStatusSyncLoop()
-    scheduleTimeout(seconds: Self.hostPrepareTimeoutSeconds, sessionID: intent.sessionID)
+    // `viewWillAppear` -> `activate()` resumes status polling cleanly once iOS returns to the keyboard.
   }
 
   // MARK: - Host Status Reconciliation & Darwin Notifications
@@ -993,9 +1151,8 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     notificationCenter.post(channel, appGroupIdentifier: groupID)
   }
 
-  private func pollHostStatusNow() {
-    guard let mailbox = mailboxProvider(),
-          let status = try? mailbox.hostStatus(),
+  func pollHostStatusNow() {
+    guard let status = readFastHostStatus(),
           status.isFresh()
     else { return }
     reconcileHostStatus(status)
@@ -1034,6 +1191,12 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         if let partial = status.partialText {
           partialText = partial
         }
+        if pendingFinishAfterPrepare {
+          pendingFinishAfterPrepare = false
+          Task { @MainActor [weak self] in
+            await self?.finishVoice()
+          }
+        }
       }
     case .processing:
       phase = .processing
@@ -1048,7 +1211,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       let display = status.errorMessage ?? (message.isEmpty ? "语音识别失败，请重试" : message)
       failVoice(display)
     case .idle:
-      if !tryDeliverPendingInsertions(), phase == .processing || phase == .preparing {
+      if !tryDeliverPendingInsertions(), phase == .processing || phase == .preparing || phase == .recording {
         resetVoiceState(to: .idle)
       }
     }
@@ -1056,14 +1219,54 @@ final class KeyboardVoiceCoordinator: ObservableObject {
 
   private func applyCapabilities(_ loaded: KeyboardVoiceCapabilities) {
     capabilities = loaded
-    let reconciled = KeyboardStyleSelection.reconcile(state: styleState, appActiveStyleID: loaded.activeStyleID)
-    if reconciled != styleState {
-      styleState = reconciled
-      KeyboardStyleSelection.saveState(reconciled, to: defaults)
+
+    // Ignore stale echo broadcasts from Host that predate an in-flight keyboard style selection
+    // (e.g. user rapidly switched A -> B in keyboard while Host is still broadcasting A).
+    let isStaleEcho: Bool = {
+      guard let pendingID = pendingLocalOverrideStyleID, let pendingAt = pendingLocalOverrideAt else {
+        return false
+      }
+      if loaded.activeStyleID == pendingID {
+        pendingLocalOverrideStyleID = nil
+        pendingLocalOverrideAt = nil
+        return false
+      }
+      if loaded.updatedAt < pendingAt.addingTimeInterval(0.35),
+         Date().timeIntervalSince(pendingAt) < 3.0
+      {
+        return true
+      }
+      pendingLocalOverrideStyleID = nil
+      pendingLocalOverrideAt = nil
+      return false
+    }()
+
+    if !isStaleEcho {
+      let appStyleChanged = loaded.activeStyleID != styleState.lastSyncedAppStyleID
+      let reconciled = KeyboardStyleSelection.reconcile(state: styleState, appActiveStyleID: loaded.activeStyleID)
+      if reconciled != styleState {
+        styleState = reconciled
+        KeyboardStyleSelection.saveState(reconciled, to: defaults)
+      }
+      // If Main App explicitly switched the active style pack, return Keyboard from `.translation`
+      // back to `.dictation` so the user's Main App style selection takes effect immediately.
+      if appStyleChanged && activeMode == .translation {
+        activeMode = .dictation
+        KeyboardStyleSelection.saveMode(.dictation, to: defaults)
+      }
     }
-    if !loaded.translationTargets.isEmpty && !loaded.translationTargets.contains(selectedTranslationTarget) {
-      selectedTranslationTarget = loaded.defaultTranslationLanguage
-      KeyboardStyleSelection.saveTranslationTarget(selectedTranslationTarget, to: defaults)
+
+    if !loaded.translationTargets.isEmpty {
+      let defaultChanged = !loaded.defaultTranslationLanguage.isEmpty
+        && loaded.defaultTranslationLanguage != lastSyncedDefaultTranslation
+      if defaultChanged || !loaded.translationTargets.contains(selectedTranslationTarget) {
+        selectedTranslationTarget = loaded.defaultTranslationLanguage
+        KeyboardStyleSelection.saveTranslationTarget(selectedTranslationTarget, to: defaults)
+      }
+      if !loaded.defaultTranslationLanguage.isEmpty {
+        lastSyncedDefaultTranslation = loaded.defaultTranslationLanguage
+        KeyboardStyleSelection.saveLastSyncedDefaultTranslation(loaded.defaultTranslationLanguage, to: defaults)
+      }
     }
     if activeMode == .translation && !loaded.canTranslate {
       activeMode = .dictation
@@ -1076,12 +1279,48 @@ final class KeyboardVoiceCoordinator: ObservableObject {
 
   private func startHostStatusSyncLoop() {
     statusSyncTask?.cancel()
+    let hasSharedMemory = sharedMemoryProvider() != nil
+    // With lock-free mmap shared memory (~2 µs read, zero SQLite), poll at 50 ms for
+    // butter-smooth live waveform levels and only hit SQLite on fallback/insertion ticks.
+    let intervalNanos: UInt64 = hasSharedMemory ? 50_000_000 : 150_000_000
+    let staleTickLimit = hasSharedMemory ? 60 : 20
     statusSyncTask = Task { @MainActor [weak self] in
+      var staleRecordingTicks = 0
+      var tickCount = 0
       while !Task.isCancelled {
-        do { try await Task.sleep(nanoseconds: 150_000_000) } catch { return }
+        do { try await Task.sleep(nanoseconds: intervalNanos) } catch { return }
         guard let self, self.phase.isBusy else { return }
-        self.pollHostStatusNow()
-        _ = self.tryDeliverPendingInsertions()
+        tickCount += 1
+        if self.activeChannel == .pipHost || self.activeChannel == .coldHostLaunch {
+          if let liveness = self.livenessProvider()?.checkFast(),
+             case .dead = liveness,
+             self.phase == .recording || self.phase == .processing
+          {
+            self.failVoice("主应用已停止响应，请重试")
+            return
+          }
+          let latestStatus = self.readFastHostStatus()
+          if self.phase == .recording {
+            let fresh = latestStatus?.isFresh() ?? false
+            if fresh {
+              staleRecordingTicks = 0
+            } else {
+              staleRecordingTicks += 1
+              if staleRecordingTicks >= staleTickLimit { // ~3s past staleness window
+                self.failVoice("主应用录音连接中断，请重试")
+                return
+              }
+            }
+          }
+          if let latestStatus {
+            self.reconcileHostStatus(latestStatus)
+          }
+        } else {
+          self.pollHostStatusNow()
+        }
+        if !hasSharedMemory || self.phase == .processing || tickCount % 4 == 0 {
+          _ = self.tryDeliverPendingInsertions()
+        }
       }
     }
   }
@@ -1091,8 +1330,17 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     timeoutTask = Task { @MainActor [weak self] in
       do { try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) } catch { return }
       guard let self, self.activeIntent?.sessionID == sessionID, self.phase.isBusy else { return }
+      self.clearAbandonedCommandIfMatching(sessionID)
       self.failVoice("语音处理超时，请重试")
     }
+  }
+
+  private func clearAbandonedCommandIfMatching(_ sessionID: UUID) {
+    guard let mailbox = mailboxProvider(),
+          let latest = try? mailbox.latestCommand(),
+          latest.sessionID == sessionID
+    else { return }
+    try? mailbox.clearCommand()
   }
 
   private func stopTimers() {
@@ -1108,6 +1356,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
 
   private func resetVoiceState(to nextPhase: VoicePhase) {
     stopTimers()
+    pendingFinishAfterPrepare = false
     activeIntent = nil
     activeChannel = .none
     audioLevel = 0

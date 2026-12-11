@@ -24,21 +24,37 @@ public enum KeyboardSizing: Sendable {
 public struct KeyboardSelectionOverride: Codable, Equatable, Sendable {
   public static let mailboxKey = "keyboard.selectionOverride"
 
+  public var id: UUID
   public var mode: VoiceIntentMode
   public var stylePackID: String?
   public var targetLanguage: String?
   public var updatedAt: Date
 
   public init(
+    id: UUID = UUID(),
     mode: VoiceIntentMode,
     stylePackID: String? = nil,
     targetLanguage: String? = nil,
     updatedAt: Date = Date()
   ) {
+    self.id = id
     self.mode = mode
     self.stylePackID = stylePackID
     self.targetLanguage = targetLanguage
     self.updatedAt = updatedAt
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, mode, stylePackID, targetLanguage, updatedAt
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+    self.mode = try container.decode(VoiceIntentMode.self, forKey: .mode)
+    self.stylePackID = try container.decodeIfPresent(String.self, forKey: .stylePackID)
+    self.targetLanguage = try container.decodeIfPresent(String.self, forKey: .targetLanguage)
+    self.updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
   }
 }
 
@@ -48,6 +64,7 @@ public enum KeyboardStyleSelection: Sendable {
   public static let explicitRawKey = "ol.keyboard.explicitRawOverride"
   public static let activeModeKey = "ol.keyboard.activeMode"
   public static let selectedTranslationTargetKey = "ol.keyboard.selectedTranslationTarget"
+  public static let lastSyncedDefaultTranslationKey = "ol.keyboard.lastSyncedDefaultTranslation"
 
   public struct State: Equatable, Sendable {
     public var selectedStyleID: String?
@@ -113,6 +130,19 @@ public enum KeyboardStyleSelection: Sendable {
     let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
     if !trimmed.isEmpty {
       defaults.set(trimmed, forKey: selectedTranslationTargetKey)
+    }
+  }
+
+  public static func loadLastSyncedDefaultTranslation(from defaults: UserDefaults = .standard) -> String? {
+    let raw = defaults.string(forKey: lastSyncedDefaultTranslationKey)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    return raw?.isEmpty == false ? raw : nil
+  }
+
+  public static func saveLastSyncedDefaultTranslation(_ target: String, to defaults: UserDefaults = .standard) {
+    let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmed.isEmpty {
+      defaults.set(trimmed, forKey: lastSyncedDefaultTranslationKey)
     }
   }
 

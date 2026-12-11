@@ -788,6 +788,115 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     let deviceID = try String(contentsOf: deviceIDURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
     XCTAssertNotNil(UUID(uuidString: deviceID))
   }
+
+  // MARK: - 12. Keyboard Dismiss Releases PiP Host Mic & Orphan Session Recovery
+
+  @MainActor
+  func testKeyboardDismissDuringPiPRecordingCancelsHostMicAndAvoidsNextOpenJump() async throws {
+    let tempDir = try Self.makeTempDir("dismiss-releases-mic")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let mailbox = try Mailbox(url: tempDir.appendingPathComponent("mailbox.sqlite3"))
+    defer { mailbox.close(checkpoint: false) }
+
+    let liveness = ToggleableMockLiveness()
+    liveness.isHot = true
+    let capture = CountingMockAudioCapturePort(stagedDir: tempDir)
+    let context = RecordingMockKeyboardContext()
+    let opener = RecordingMockURLOpener()
+
+    let coordinator = KeyboardVoiceCoordinator(
+      mailboxProvider: { mailbox },
+      livenessProvider: { liveness },
+      capturePort: capture,
+      localTranscriber: MockKeyboardSpeechTranscriber(available: true, result: "local"),
+      appGroupIdentifierProvider: { nil },
+      defaults: UserDefaults(suiteName: "test.dismiss.\(UUID().uuidString)") ?? .standard
+    )
+    coordinator.contextProvider = context
+    coordinator.urlOpener = opener
+    coordinator.activate()
+
+    // Start recording over hot PiP host channel.
+    await coordinator.startVoice()
+    let firstCommand = try mailbox.consumeCommand(id: nil)
+    XCTAssertEqual(firstCommand?.action, .startPiP)
+    let firstSessionID = try XCTUnwrap(firstCommand?.sessionID)
+
+    // Host confirms recording started.
+    try mailbox.writeHostStatus(VoiceHostStatus(sessionID: firstSessionID, phase: .recording))
+    coordinator.pollHostStatusNow()
+    XCTAssertEqual(coordinator.phase, .recording)
+
+    // Keyboard dismisses (`viewWillDisappear` -> `deactivate()`) while PiP host is actively recording.
+    coordinator.deactivate()
+    XCTAssertEqual(coordinator.phase, .idle)
+
+    // Mailbox MUST immediately contain a `.cancel` command for the active PiP session so host releases the mic!
+    let cancelCommand = try mailbox.consumeCommand(id: nil)
+    XCTAssertEqual(cancelCommand?.action, .cancel)
+    XCTAssertEqual(cancelCommand?.sessionID, firstSessionID)
+    XCTAssertTrue(opener.openedURLs.isEmpty, "Dismissing keyboard must release mic without jumping to Main App")
+  }
+
+  @MainActor
+  func testHostVoiceUseCaseAutoRecoversStaleOrphanedRecordingAndHandlesCaptureInterruption() async throws {
+    let tempDir = try Self.makeTempDir("orphan-recovery")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let core = MockCoreControlPort()
+    let mailbox = MockVoiceMailboxPort()
+    let liveness = MockHostLivenessPort()
+    let audio = MockAudioRuntimePort()
+    audio.isPiPActive = true
+    let speech = MockNativeSpeechPort()
+    let stagedAudio = MockStagedAudioPort()
+    let voice = VoiceSessionUseCase(
+      core: core,
+      mailbox: mailbox,
+      liveness: liveness,
+      audio: audio,
+      speech: speech,
+      stagedAudio: stagedAudio
+    )
+
+    let staleSessionID = UUID()
+    let target = InputTarget(documentIdentifier: "doc-1", beforeHash: "a", afterHash: "b")
+    await voice.handleIPCCommand(
+      VoiceIPCCommand(
+        action: .startPiP,
+        intent: KeyboardVoiceIntent(
+          sessionID: staleSessionID,
+          mode: .dictation,
+          stylePackID: "builtin.raw",
+          inputTarget: target
+        )
+      )
+    )
+    XCTAssertEqual(voice.phase, .recording)
+    XCTAssertEqual(voice.activeSessionID, staleSessionID)
+
+    // Simulate keyboard being Jetsam'd before sending `.cancel`, then reopened with a NEW `.startPiP`.
+    let freshSessionID = UUID()
+    await voice.handleIPCCommand(
+      VoiceIPCCommand(
+        action: .startPiP,
+        intent: KeyboardVoiceIntent(
+          sessionID: freshSessionID,
+          mode: .dictation,
+          stylePackID: "builtin.raw",
+          inputTarget: target
+        )
+      )
+    )
+    XCTAssertEqual(voice.phase, .recording, "New session must auto-cancel stale orphaned recording instead of rejecting")
+    XCTAssertEqual(voice.activeSessionID, freshSessionID)
+
+    // Simulate audio route disconnect / hardware interruption while recording.
+    await voice.handleCaptureInterrupted("音频输入设备已断开，请重试。")
+    XCTAssertEqual(voice.phase, .failed("音频输入设备已断开，请重试。"))
+    XCTAssertEqual(mailbox.hostStatuses.last?.phase, .failed("音频输入设备已断开，请重试。"))
+  }
 }
 
 // MARK: - Test Doubles

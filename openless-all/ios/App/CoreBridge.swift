@@ -8,9 +8,12 @@ private nonisolated enum KeychainAccessibilityUpgrader {
     "app.openless.ios.corehost.sync.v2",
   ]
 
+  private static let upgradedDefaultsKey = "ol.ios.keychainUpgraded.v2"
+
   /// Upgrades CoreHost Keychain items to `AfterFirstUnlockThisDeviceOnly`
   /// so background PiP wakeups and app relaunches never lose credential readability.
   static func upgradeIfNeeded() {
+    guard !UserDefaults.standard.bool(forKey: upgradedDefaultsKey) else { return }
     for service in services {
       let query: [CFString: Any] = [
         kSecClass: kSecClassGenericPassword,
@@ -21,6 +24,7 @@ private nonisolated enum KeychainAccessibilityUpgrader {
       ]
       _ = SecItemUpdate(query as CFDictionary, update as CFDictionary)
     }
+    UserDefaults.standard.set(true, forKey: upgradedDefaultsKey)
   }
 }
 
@@ -179,6 +183,7 @@ final class CoreBridge: Sendable {
   private var contextID: UInt64 = 0
   private var pendingResponses: [String: CheckedContinuation<Data, Error>] = [:]
   private var closed = false
+  private nonisolated let feederTracker = CorePCMFeederTracker()
 
   init(
     dataDirectory: URL,
@@ -251,6 +256,7 @@ final class CoreBridge: Sendable {
   }
 
   deinit {
+    feederTracker.invalidateAll()
     let handle = hostHandle
     let ctx = contextID
     if ctx != 0 {
@@ -269,6 +275,7 @@ final class CoreBridge: Sendable {
   func close() {
     guard !closed else { return }
     closed = true
+    feederTracker.invalidateAll()
     let waiters = pendingResponses
     pendingResponses.removeAll()
     for (_, continuation) in waiters {
@@ -351,7 +358,9 @@ final class CoreBridge: Sendable {
   /// Safe to call off MainActor using a captured `PCMFeeder`.
   func makePCMFeeder() -> CorePCMFeeder? {
     guard !closed, hostHandle != 0 else { return nil }
-    return CorePCMFeeder(hostHandle: hostHandle)
+    let feeder = CorePCMFeeder(hostHandle: hostHandle)
+    feederTracker.register(feeder)
+    return feeder
   }
 
   func feedPCM(session: String, data: Data) {
@@ -368,24 +377,33 @@ final class CoreBridge: Sendable {
 
   private func handleWireMessage(_ rawData: Data) {
     guard !closed else { return }
-    guard let envelope = try? JSONDecoder().decode(CoreWireEnvelope.self, from: rawData) else { return }
+    // Single-pass JSON parse (eliminates the previous JSONDecoder + JSONSerialization double-parse).
+    guard let object = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
+          let kind = object["kind"] as? String
+    else {
+      return
+    }
 
-    switch envelope.kind {
+    switch kind {
     case "response":
-      guard let id = envelope.id, let continuation = pendingResponses.removeValue(forKey: id) else { return }
-      if envelope.ok == true {
-        let valueData = Self.extractValuePayload(from: rawData)
+      guard let id = object["id"] as? String,
+            let continuation = pendingResponses.removeValue(forKey: id)
+      else {
+        return
+      }
+      if (object["ok"] as? Bool) == true {
+        let valueData = Self.serializeSubPayload(object["value"])
         continuation.resume(returning: valueData)
       } else {
-        let code = envelope.code ?? "core_error"
-        let rawMessage = envelope.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let code = (object["code"] as? String) ?? "core_error"
+        let rawMessage = (object["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let message = localizedCoreErrorMessage(rawMessage.isEmpty ? code : rawMessage)
         continuation.resume(throwing: CoreBridgeError(code: code, message: message))
       }
 
     case "event":
-      guard let eventName = envelope.event else { return }
-      let payloadData = Self.extractEventPayload(from: rawData)
+      guard let eventName = object["event"] as? String else { return }
+      let payloadData = Self.serializeSubPayload(object["payload"])
       onEvent?(CoreHostEvent(name: eventName, payloadData: payloadData))
 
     default:
@@ -393,13 +411,8 @@ final class CoreBridge: Sendable {
     }
   }
 
-  private static func extractValuePayload(from rawData: Data) -> Data {
-    guard let object = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
-          let value = object["value"]
-    else {
-      return Data("{}".utf8)
-    }
-    if value is NSNull {
+  private static func serializeSubPayload(_ value: Any?) -> Data {
+    guard let value, !(value is NSNull) else {
       return Data("{}".utf8)
     }
     if JSONSerialization.isValidJSONObject(value),
@@ -412,17 +425,31 @@ final class CoreBridge: Sendable {
     }
     return Data("{}".utf8)
   }
+}
 
-  private static func extractEventPayload(from rawData: Data) -> Data {
-    guard let object = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
-          let payload = object["payload"],
-          !(payload is NSNull),
-          JSONSerialization.isValidJSONObject(payload),
-          let serialized = try? JSONSerialization.data(withJSONObject: payload)
-    else {
-      return Data("{}".utf8)
+private nonisolated final class CorePCMFeederTracker: @unchecked Sendable {
+  private struct WeakBox {
+    weak var value: CorePCMFeeder?
+  }
+
+  private let lock = NSLock()
+  private var feeders: [WeakBox] = []
+
+  func register(_ feeder: CorePCMFeeder) {
+    lock.lock()
+    feeders.removeAll { $0.value == nil }
+    feeders.append(WeakBox(value: feeder))
+    lock.unlock()
+  }
+
+  func invalidateAll() {
+    lock.lock()
+    let snapshot = feeders.compactMap(\.value)
+    feeders.removeAll()
+    lock.unlock()
+    for feeder in snapshot {
+      feeder.invalidate()
     }
-    return serialized
   }
 }
 
@@ -445,8 +472,8 @@ nonisolated final class CorePCMFeeder: @unchecked Sendable {
   func feed(session: String, pcm: Data) {
     guard !pcm.isEmpty else { return }
     lock.lock()
+    defer { lock.unlock() }
     let handle = hostHandle
-    lock.unlock()
     guard handle != 0 else { return }
     session.withCString { cSession in
       pcm.withUnsafeBytes { rawBuffer in

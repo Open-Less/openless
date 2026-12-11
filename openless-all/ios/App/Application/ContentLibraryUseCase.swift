@@ -34,6 +34,7 @@ final class ContentLibraryUseCase: ObservableObject {
   @Published private(set) var deletionError: String?
 
   var onLibraryCapabilitiesChanged: (@MainActor ([InstalledStyle], String?, [String], String?) -> Void)?
+  var onActiveStyleChanged: (@MainActor () async -> Void)?
 
   private let core: any CoreControlPort
   private let mailbox: any ContentMailboxPort
@@ -47,12 +48,16 @@ final class ContentLibraryUseCase: ObservableObject {
 
   private var marketLastFetchedAt: Date?
   private var marketLastCacheKey: String?
-  private let marketCacheTTL: TimeInterval = 45
+  private let marketCacheTTL: TimeInterval = 180
   private var vocabularySyncGeneration: UInt64 = 1
+  private var vocabularyGroupsRevision: UInt64 = 0
+  private var lastHistoryQuery: String?
+  private var lastHistoryFromDate: Date?
+  private var lastHistoryToDate: Date?
 
   private var deferredTasks: [UUID: Task<Void, Never>] = [:]
-  private var hiddenHistoryIDs: Set<String> = []
-  private var hiddenVocabularyIDs: Set<String> = []
+  @Published private var hiddenHistoryIDs: Set<String> = []
+  @Published private var hiddenVocabularyIDs: Set<String> = []
 
   init(core: any CoreControlPort, mailbox: any ContentMailboxPort) {
     self.core = core
@@ -102,6 +107,9 @@ final class ContentLibraryUseCase: ObservableObject {
     let revision = historyState.revision
     historyState.isLoading = true
     historyState.error = nil
+    lastHistoryQuery = query
+    lastHistoryFromDate = fromDate
+    lastHistoryToDate = toDate
 
     var payload: [String: Any] = ["limit": limit, "offset": offset]
     if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -137,6 +145,14 @@ final class ContentLibraryUseCase: ObservableObject {
     }
     historyTask = task
     await task.value
+  }
+
+  func reloadHistoryPreservingFilter() async {
+    await loadHistory(
+      query: lastHistoryQuery,
+      fromDate: lastHistoryFromDate,
+      toDate: lastHistoryToDate
+    )
   }
 
   func loadActivityStats() async {
@@ -198,6 +214,7 @@ final class ContentLibraryUseCase: ObservableObject {
     else {
       throw ApplicationFailure.emptyResult
     }
+    await loadHistory()
     return text
   }
 
@@ -218,6 +235,9 @@ final class ContentLibraryUseCase: ObservableObject {
   }
 
   func clearAllHistory() async throws {
+    historyTask?.cancel()
+    historyState.revision &+= 1
+    historyState.isLoading = false
     await flushPendingDeletionsImmediately()
     _ = try await core.send(action: "clearHistory", payload: [:])
     historyState.value = []
@@ -263,11 +283,16 @@ final class ContentLibraryUseCase: ObservableObject {
     }
     vocabularyTask = task
     await task.value
-    await loadVocabularyGroups()
+    if vocabularyState.revision == revision {
+      await loadVocabularyGroups()
+    }
   }
 
   func loadVocabularyGroups() async {
+    vocabularyGroupsRevision &+= 1
+    let revision = vocabularyGroupsRevision
     guard let data = try? await core.send(action: "listVocabularyGroups", payload: [:]),
+          vocabularyGroupsRevision == revision,
           let snapshot = try? JSONDecoder().decode(CoreVocabularyGroupsSnapshot.self, from: data)
     else {
       return
@@ -365,18 +390,30 @@ final class ContentLibraryUseCase: ObservableObject {
   }
 
   func setVocabularyEnabled(id: String, enabled: Bool) async throws {
-    _ = try await core.send(action: "setVocabularyEnabled", payload: [
-      "id": id,
-      "enabled": enabled,
-    ])
+    vocabularyTask?.cancel()
+    vocabularyState.revision &+= 1
+    vocabularyState.isLoading = false
+    let previous = vocabularyState.value
     if var entries = vocabularyState.value, let index = entries.firstIndex(where: { $0.id == id }) {
       entries[index] = entries[index].replacing(enabled: enabled)
       vocabularyState.value = entries
     }
-    try await syncVocabularyToKeyboard()
+    do {
+      _ = try await core.send(action: "setVocabularyEnabled", payload: [
+        "id": id,
+        "enabled": enabled,
+      ])
+      try await syncVocabularyToKeyboard()
+    } catch {
+      vocabularyState.value = previous
+      throw error
+    }
   }
 
   func clearAllVocabulary() async throws {
+    vocabularyTask?.cancel()
+    vocabularyState.revision &+= 1
+    vocabularyState.isLoading = false
     await flushPendingDeletionsImmediately()
     _ = try await core.send(action: "clearVocabulary", payload: [:])
     vocabularyState.value = []
@@ -386,7 +423,9 @@ final class ContentLibraryUseCase: ObservableObject {
 
   func syncVocabularyToKeyboard() async throws {
     vocabularySyncGeneration &+= 1
+    let generation = vocabularySyncGeneration
     if let data = try? await core.send(action: "exportKeyboardVocabularySnapshot", payload: [:]) {
+      guard generation == vocabularySyncGeneration else { return }
       if let coreSnapshot = try? VocabularySnapshot.decode(data) {
         try mailbox.publishVocabulary(coreSnapshot)
         return
@@ -396,14 +435,15 @@ final class ContentLibraryUseCase: ObservableObject {
         let entries = exported.phrases.enumerated().map { idx, phrase in
           CoreVocabularyEntry(id: "core-\(idx)-\(phrase.hashValue)", phrase: phrase, enabled: true)
         }
-        let snapshot = VocabularyBridge.makeSnapshot(from: entries, generation: vocabularySyncGeneration)
+        let snapshot = VocabularyBridge.makeSnapshot(from: entries, generation: generation)
         try mailbox.publishVocabulary(snapshot)
         return
       }
     }
+    guard generation == vocabularySyncGeneration else { return }
     let snapshot = VocabularyBridge.makeSnapshot(
       from: visibleVocabulary,
-      generation: vocabularySyncGeneration
+      generation: generation
     )
     try mailbox.publishVocabulary(snapshot)
   }
@@ -445,10 +485,16 @@ final class ContentLibraryUseCase: ObservableObject {
   // MARK: - Undoable Deferred Deletions (Flushed Immediately on Background)
 
   @discardableResult
-  func scheduleDeleteHistory(ids: [String], delay: TimeInterval = 4.2) -> UUID {
+  func scheduleDeleteHistory(
+    ids: [String],
+    delay: TimeInterval = 4.2,
+    hideImmediately: Bool = true
+  ) -> UUID {
     let unique = Array(Set(ids))
     guard !unique.isEmpty else { return UUID() }
-    hiddenHistoryIDs.formUnion(unique)
+    if hideImmediately {
+      hiddenHistoryIDs.formUnion(unique)
+    }
     return enqueueDeferredDeletion(
       kind: .history(ids: unique),
       label: unique.count == 1 ? "已删除记录" : "已删除 \(unique.count) 条记录",
@@ -456,16 +502,44 @@ final class ContentLibraryUseCase: ObservableObject {
     )
   }
 
+  func hideScheduledHistory(ids: [String]) {
+    let pendingIDs = Set(pendingDeletions.flatMap { deletion -> [String] in
+      if case .history(let ids) = deletion.kind { return ids }
+      return []
+    })
+    let valid = ids.filter { pendingIDs.contains($0) }
+    if !valid.isEmpty {
+      hiddenHistoryIDs.formUnion(valid)
+    }
+  }
+
   @discardableResult
-  func scheduleDeleteVocabulary(ids: [String], delay: TimeInterval = 4.2) -> UUID {
+  func scheduleDeleteVocabulary(
+    ids: [String],
+    delay: TimeInterval = 4.2,
+    hideImmediately: Bool = true
+  ) -> UUID {
     let unique = Array(Set(ids))
     guard !unique.isEmpty else { return UUID() }
-    hiddenVocabularyIDs.formUnion(unique)
+    if hideImmediately {
+      hiddenVocabularyIDs.formUnion(unique)
+    }
     return enqueueDeferredDeletion(
       kind: .vocabulary(ids: unique),
       label: unique.count == 1 ? "已删除词条" : "已删除 \(unique.count) 个词条",
       delay: delay
     )
+  }
+
+  func hideScheduledVocabulary(ids: [String]) {
+    let pendingIDs = Set(pendingDeletions.flatMap { deletion -> [String] in
+      if case .vocabulary(let ids) = deletion.kind { return ids }
+      return []
+    })
+    let valid = ids.filter { pendingIDs.contains($0) }
+    if !valid.isEmpty {
+      hiddenVocabularyIDs.formUnion(valid)
+    }
   }
 
   func undoPendingDeletion(id: UUID) {
@@ -573,19 +647,133 @@ final class ContentLibraryUseCase: ObservableObject {
     await task.value
   }
 
-  func setActiveStylePack(id: String) async throws {
-    _ = try await core.send(action: "setActiveStylePack", payload: ["id": id])
-    if let snapshot = installedStylesState.value {
+  func setActiveStylePack(id: String, clearKeyboardOverride: Bool = true) async throws {
+    stylesTask?.cancel()
+    installedStylesState.revision &+= 1
+    installedStylesState.isLoading = false
+    let previous = installedStylesState.value
+    if let snapshot = previous {
       let updated = snapshot.packs.map { $0.replacing(active: $0.id == id) }
       installedStylesState.value = snapshot.replacing(packs: updated, activeStylePackId: id)
     }
+    do {
+      let data = try await core.send(action: "setActiveStylePack", payload: ["id": id])
+      if clearKeyboardOverride {
+        try? mailbox.clearKeyboardSelectionOverride()
+      }
+      if let canonical = try? Self.decodeStyleLibrary(from: data), !canonical.packs.isEmpty {
+        installedStylesState.value = canonical
+      }
+      notifyCapabilitiesProjection()
+      await onActiveStyleChanged?()
+    } catch {
+      installedStylesState.value = previous
+      throw error
+    }
+  }
+
+  func saveStylePack(
+    id: String?,
+    name: String,
+    description: String = "",
+    baseMode: String = "light",
+    prompt: String,
+    enabled: Bool = true,
+    activate: Bool = false
+  ) async throws -> InstalledStyle? {
+    stylesTask?.cancel()
+    installedStylesState.revision &+= 1
+    installedStylesState.isLoading = false
+    var payload: [String: Any] = [
+      "name": name.trimmingCharacters(in: .whitespacesAndNewlines),
+      "description": description.trimmingCharacters(in: .whitespacesAndNewlines),
+      "baseMode": baseMode,
+      "prompt": prompt,
+      "enabled": enabled,
+      "activate": activate,
+    ]
+    if let id, !id.isEmpty {
+      payload["id"] = id
+    }
+    let data = try await core.send(action: "saveStylePack", payload: payload)
+    if activate {
+      try? mailbox.clearKeyboardSelectionOverride()
+    }
+    struct SaveResponse: Decodable { let stylePack: InstalledStyle? }
+    let savedPack = (try? JSONDecoder().decode(SaveResponse.self, from: data))?.stylePack
+    if let canonical = try? Self.decodeStyleLibrary(from: data), !canonical.packs.isEmpty {
+      installedStylesState.value = canonical
+    } else {
+      await loadInstalledStyles()
+    }
     notifyCapabilitiesProjection()
+    await onActiveStyleChanged?()
+    return savedPack
+  }
+
+  func removeStylePacksLocally(ids: [String]) {
+    let removedSet = Set(ids)
+    guard !removedSet.isEmpty, let snapshot = installedStylesState.value else { return }
+    let remaining = snapshot.packs.filter { !removedSet.contains($0.id) }
+    let nextActiveID: String
+    if removedSet.contains(snapshot.activeStylePackId) {
+      nextActiveID = remaining.first(where: { $0.id == "builtin.raw" })?.id
+        ?? remaining.first?.id
+        ?? "builtin.raw"
+    } else {
+      nextActiveID = snapshot.activeStylePackId
+    }
+    let updated = remaining.map { $0.replacing(active: $0.id == nextActiveID) }
+    installedStylesState.value = snapshot.replacing(packs: updated, activeStylePackId: nextActiveID)
+    notifyCapabilitiesProjection()
+  }
+
+  func commitDeleteStylePacks(ids: [String]) async throws {
+    guard !ids.isEmpty else { return }
+    _ = try await core.send(action: "deleteStylePacks", payload: ["ids": ids])
+    // Sync canonical server/core snapshot silently only if active pack or list drifted.
+    if let data = try? await core.send(action: "listStylePacks", payload: [:]),
+       let canonical = try? Self.decodeStyleLibrary(from: data)
+    {
+      let currentIDs = installedStylesState.value?.packs.map(\.id)
+      let canonicalIDs = canonical.packs.map(\.id)
+      if currentIDs != canonicalIDs || installedStylesState.value?.activeStylePackId != canonical.activeStylePackId {
+        installedStylesState.value = canonical
+        notifyCapabilitiesProjection()
+      }
+    }
   }
 
   func deleteStylePacks(ids: [String]) async throws {
     guard !ids.isEmpty else { return }
-    _ = try await core.send(action: "deleteStylePacks", payload: ["ids": ids])
-    await loadInstalledStyles()
+    removeStylePacksLocally(ids: ids)
+    do {
+      try await commitDeleteStylePacks(ids: ids)
+    } catch {
+      await loadInstalledStyles()
+      throw error
+    }
+  }
+
+  /// Background Home-launch preload for Style Market that populates cache silently
+  /// without setting user-visible error banners if the device is currently offline.
+  func preloadMarketStylesSilently() async {
+    guard marketState.value == nil, !marketState.isLoading else { return }
+    let cacheKey = "||popular"
+    marketState.revision &+= 1
+    let revision = marketState.revision
+    do {
+      let data = try await core.send(action: "listMarketStyles", payload: ["sort": "popular"])
+      guard marketState.revision == revision else { return }
+      let styles = try Self.decodeMarketList(from: data)
+      marketState.value = styles
+      marketState.error = nil
+      marketLastFetchedAt = Date()
+      marketLastCacheKey = cacheKey
+    } catch {
+      // Leave `marketState.value == nil` and `error == nil` so opening Style Market
+      // retries cleanly with user-visible feedback if still offline.
+    }
   }
 
   func importStyleArchive(base64: String) async throws {
@@ -671,16 +859,11 @@ final class ContentLibraryUseCase: ObservableObject {
   }
 
   func toggleMarketLike(id: String) async throws {
-    let data = try await core.send(action: "toggleMarketLike", payload: ["id": id])
-    struct LikeResponse: Decodable {
-      let likeCount: Int?
-      let alreadyLiked: Bool?
-    }
-    let decoded = try? JSONDecoder().decode(LikeResponse.self, from: data)
-    if var items = marketState.value, let index = items.firstIndex(where: { $0.id == id }) {
+    let previous = marketState.value
+    if var items = previous, let index = items.firstIndex(where: { $0.id == id }) {
       let current = items[index]
-      let nextLiked = decoded?.alreadyLiked ?? !(current.liked ?? false)
-      let nextCount = decoded?.likeCount ?? max(0, current.likeCount + (nextLiked ? 1 : -1))
+      let optimisticLiked = !(current.liked ?? false)
+      let optimisticCount = max(0, current.likeCount + (optimisticLiked ? 1 : -1))
       items[index] = MarketStyle(
         id: current.id,
         name: current.name,
@@ -689,13 +872,45 @@ final class ContentLibraryUseCase: ObservableObject {
         version: current.version,
         baseMode: current.baseMode,
         tags: current.tags,
-        likeCount: nextCount,
+        likeCount: optimisticCount,
         downloadCount: current.downloadCount,
         originPackId: current.originPackId,
         originAuthorLogin: current.originAuthorLogin,
-        liked: nextLiked
+        liked: optimisticLiked
       )
       marketState.value = items
+    }
+
+    do {
+      let data = try await core.send(action: "toggleMarketLike", payload: ["id": id])
+      struct LikeResponse: Decodable {
+        let likeCount: Int?
+        let alreadyLiked: Bool?
+      }
+      let decoded = try? JSONDecoder().decode(LikeResponse.self, from: data)
+      if var items = marketState.value, let index = items.firstIndex(where: { $0.id == id }) {
+        let current = items[index]
+        let nextLiked = decoded?.alreadyLiked ?? (current.liked ?? false)
+        let nextCount = decoded?.likeCount ?? current.likeCount
+        items[index] = MarketStyle(
+          id: current.id,
+          name: current.name,
+          description: current.description,
+          authorLogin: current.authorLogin,
+          version: current.version,
+          baseMode: current.baseMode,
+          tags: current.tags,
+          likeCount: nextCount,
+          downloadCount: current.downloadCount,
+          originPackId: current.originPackId,
+          originAuthorLogin: current.originAuthorLogin,
+          liked: nextLiked
+        )
+        marketState.value = items
+      }
+    } catch {
+      marketState.value = previous
+      throw error
     }
   }
 
@@ -732,24 +947,55 @@ final class ContentLibraryUseCase: ObservableObject {
     await task.value
   }
 
-  func setTranslationDefault(language: String) async throws {
-    _ = try await core.send(action: "setTranslationDefault", payload: ["language": language])
-    if let current = translationState.value {
-      var updated = current.orderedTargets.filter { $0 != language }
-      updated.insert(language, at: 0)
-      translationState.value = current.replacing(orderedTargets: updated)
+  func setTranslationDefault(language: String, clearKeyboardOverride: Bool = true) async throws {
+    translationTask?.cancel()
+    translationState.revision &+= 1
+    translationState.isLoading = false
+    let previous = translationState.value
+    if let current = previous {
+      var updated = current.orderedTargets
+      if !updated.contains(language) {
+        updated.append(language)
+      }
+      translationState.value = current.replacing(orderedTargets: updated, targetLanguage: language)
     }
-    notifyCapabilitiesProjection()
+    do {
+      let data = try await core.send(action: "setTranslationDefault", payload: ["language": language])
+      if clearKeyboardOverride {
+        try? mailbox.clearKeyboardSelectionOverride()
+      }
+      if let canonical = try? Self.decodeTranslationConfig(from: data) {
+        translationState.value = canonical
+      }
+      notifyCapabilitiesProjection()
+    } catch {
+      translationState.value = previous
+      throw error
+    }
   }
 
   func addTranslationTarget(language: String) async throws {
-    _ = try await core.send(action: "addTranslationTarget", payload: ["language": language])
-    await loadTranslationTargets()
+    translationTask?.cancel()
+    translationState.revision &+= 1
+    translationState.isLoading = false
+    let data = try await core.send(action: "addTranslationTarget", payload: ["language": language])
+    if let canonical = try? Self.decodeTranslationConfig(from: data) {
+      translationState.value = canonical
+      notifyCapabilitiesProjection()
+    } else {
+      await loadTranslationTargets()
+    }
   }
 
   func deleteTranslationTarget(language: String) async throws {
-    _ = try await core.send(action: "deleteTranslationTarget", payload: ["language": language])
-    if let current = translationState.value {
+    translationTask?.cancel()
+    translationState.revision &+= 1
+    translationState.isLoading = false
+    let data = try await core.send(action: "deleteTranslationTarget", payload: ["language": language])
+    try? mailbox.clearKeyboardSelectionOverride()
+    if let canonical = try? Self.decodeTranslationConfig(from: data) {
+      translationState.value = canonical
+    } else if let current = translationState.value {
       let remaining = current.orderedTargets.filter { $0 != language }
       translationState.value = current.replacing(orderedTargets: remaining)
     }
@@ -757,8 +1003,13 @@ final class ContentLibraryUseCase: ObservableObject {
   }
 
   func reorderTranslationTargets(_ languages: [String]) async throws {
-    _ = try await core.send(action: "reorderTranslationTargets", payload: ["languages": languages])
-    if let current = translationState.value {
+    translationTask?.cancel()
+    translationState.revision &+= 1
+    translationState.isLoading = false
+    let data = try await core.send(action: "reorderTranslationTargets", payload: ["languages": languages])
+    if let canonical = try? Self.decodeTranslationConfig(from: data) {
+      translationState.value = canonical
+    } else if let current = translationState.value {
       translationState.value = current.replacing(orderedTargets: languages)
     }
     notifyCapabilitiesProjection()
@@ -851,6 +1102,7 @@ final class ContentLibraryUseCase: ObservableObject {
       let targetLanguages: [String]?
       let languages: [String]?
       let defaultLanguage: String?
+      let catalog: [StyleTranslationConfiguration.Language]?
     }
     let minimal = try JSONDecoder().decode(Minimal.self, from: data)
     let rawTargets = (minimal.languages ?? minimal.targetLanguages ?? [])
@@ -858,9 +1110,18 @@ final class ContentLibraryUseCase: ObservableObject {
       .filter { !$0.isEmpty }
     let rawDefault = (minimal.defaultLanguage ?? minimal.targetLanguage ?? "")
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    let defaultLang = !rawDefault.isEmpty ? rawDefault : (rawTargets.first ?? "en")
-    let targets = rawTargets.isEmpty ? [defaultLang] : rawTargets
+    let defaultLang = !rawDefault.isEmpty ? rawDefault : (rawTargets.first ?? "")
+    let targets: [String]
+    if rawTargets.isEmpty && !defaultLang.isEmpty {
+      targets = [defaultLang]
+    } else {
+      targets = rawTargets
+    }
+    let catalog = (minimal.catalog?.isEmpty == false)
+      ? minimal.catalog!
+      : StyleTranslationConfiguration.defaultCatalog
     return StyleTranslationConfiguration(
+      catalog: catalog,
       targetLanguage: defaultLang,
       targetLanguages: targets
     )

@@ -5,12 +5,17 @@ import UIKit
 
 struct AccountSettingsScreen: View {
   @ObservedObject var account: AccountSyncUseCase
-  @ObservedObject var dialogAPI: DialogAPI
+  let dialogAPI: DialogAPI
 
   @State private var passwordSheetMode: PasswordSheetMode?
   @State private var serverSheetPresented = false
   @State private var conflictSheetPresented = false
   @State private var pendingRestorePreviewAfterUnlock = false
+  @State private var syncingNow = false
+  @State private var startingSignIn = false
+  @State private var signingOut = false
+  @State private var initialLoadInFlight = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   fileprivate enum PasswordSheetMode: String, Identifiable {
     case enable
@@ -29,30 +34,48 @@ struct AccountSettingsScreen: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+      VStack(alignment: .leading, spacing: 0) {
         // 1. GitHub Identity & Device-Code Sign-In Card
         identitySection
 
         // 2. Active Device Flow Card (On-Demand Polling, Zero Idle Timer)
-        if let flow = account.flow {
-          deviceFlowSection(flow)
+        AnimatedHeightReveal(isExpanded: account.flow != nil) {
+          if let flow = account.flow {
+            deviceFlowSection(flow)
+              .padding(.top, AppDesign.Space.section)
+          }
         }
 
         // 3. 8-Class Whitelist E2EE Cloud Sync Controls
-        if loginName != nil {
-          e2eeSyncSection
+        AnimatedHeightReveal(isExpanded: loginName != nil) {
+          if loginName != nil {
+            e2eeSyncSection
+              .padding(.top, AppDesign.Space.section)
+          }
         }
 
         // 4. 8-Class Whitelist Scope Disclosure
         whitelistScopeSection
+          .padding(.top, AppDesign.Space.section)
 
-        if let bannerError = displayedSyncError, !bannerError.isEmpty {
-          RigidCardContainer {
-            Text(bannerError)
-              .font(.caption)
-              .foregroundStyle(AppDesign.danger)
+        AnimatedHeightReveal(isExpanded: !(displayedSyncError ?? "").isEmpty) {
+          if let bannerError = displayedSyncError, !bannerError.isEmpty {
+            RigidCardContainer {
+              HStack(spacing: 10) {
+                Text(bannerError)
+                  .font(.caption)
+                  .foregroundStyle(AppDesign.danger)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                Button("重试") {
+                  AppHaptics.selection()
+                  Task { await runSyncNow() }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(AppDesign.accent)
+              }
               .padding(14)
-              .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.top, AppDesign.Space.section)
           }
         }
       }
@@ -95,7 +118,15 @@ struct AccountSettingsScreen: View {
       }
     }
     .task {
+      if account.status == nil {
+        initialLoadInFlight = true
+      } else {
+        // Let push transition settle at 120Hz before refreshing sync state in the background.
+        try? await Task.sleep(for: .milliseconds(180))
+        guard !Task.isCancelled else { return }
+      }
       await account.load(forceRefreshSync: true)
+      initialLoadInFlight = false
     }
   }
 
@@ -104,9 +135,13 @@ struct AccountSettingsScreen: View {
   private var identitySection: some View {
     VStack(alignment: .leading, spacing: 0) {
       FlatSectionHeader(title: "账号登录")
-      if account.status == nil && account.busy {
+      DelayedSkeletonContainer(
+        isLoading: initialLoadInFlight || (account.status == nil && account.busy),
+        hasContent: account.status != nil,
+        placeholderMinHeight: 150
+      ) {
         SkeletonAccountCardView()
-      } else {
+      } content: {
         FlatGroupContainer {
           HStack(spacing: 14) {
             GitHubAvatarView(
@@ -125,49 +160,50 @@ struct AccountSettingsScreen: View {
             }
 
             Spacer()
-
-            if account.busy {
-              ProgressView()
-            }
           }
           .padding(16)
 
           FlatRowDivider()
 
           if loginName == nil {
-            Button {
-              AppHaptics.selection()
+            WidthHoldingActionButton(
+              title: "使用 GitHub 登录",
+              isBusy: startingSignIn,
+              isEnabled: account.flow == nil,
+              style: .prominent(tint: AppDesign.accent),
+              height: 46,
+              font: .body.weight(.semibold),
+              fullWidth: true
+            ) {
               Task {
+                startingSignIn = true
+                defer { startingSignIn = false }
                 do {
                   try await account.startDeviceSignIn()
                 } catch {
                   dialogAPI.showToast(error.localizedDescription, tone: .error)
                 }
               }
-            } label: {
-              Text("使用 GitHub 登录")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 46)
-                .contentShape(Capsule())
-                .liquidGlassProminent(
-                  tint: AppDesign.accent,
-                  interactive: !(account.busy || account.flow != nil)
-                )
             }
-            .buttonStyle(LiquidGlassPressButtonStyle())
-            .disabled(account.busy || account.flow != nil)
             .padding(12)
           } else {
-            Button {
-              AppHaptics.selection()
+            WidthHoldingActionButton(
+              title: "退出账户…",
+              isBusy: signingOut,
+              isEnabled: !account.busy,
+              style: .glass(tint: AppDesign.danger),
+              height: 46,
+              font: .body.weight(.semibold),
+              fullWidth: true
+            ) {
               dialogAPI.confirm(
                 title: "退出当前账户？",
                 message: "退出只移除账户认证，不删除本地词典、历史、设置或提供商密钥。",
                 confirmTitle: "退出账户，保留本地数据"
               ) {
                 Task {
+                  signingOut = true
+                  defer { signingOut = false }
                   do {
                     try await account.signOut()
                     dialogAPI.showToast("已退出账户", tone: .info)
@@ -176,17 +212,7 @@ struct AccountSettingsScreen: View {
                   }
                 }
               }
-            } label: {
-              Text("退出账户…")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(AppDesign.danger)
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
-                .contentShape(Capsule())
-                .liquidGlassCapsule(interactive: !account.busy, tint: AppDesign.danger)
             }
-            .buttonStyle(LiquidGlassPressButtonStyle())
-            .disabled(account.busy)
             .padding(12)
           }
         }
@@ -209,20 +235,25 @@ struct AccountSettingsScreen: View {
   private func deviceFlowSection(_ flow: AccountSyncUseCase.DeviceFlow) -> some View {
     RigidCardContainer(shadowEnabled: true) {
       VStack(alignment: .leading, spacing: 12) {
-        HStack {
+        HStack(spacing: 8) {
           Text("登录验证码：")
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(AppDesign.ink)
-          Spacer()
+            .lineLimit(1)
+            .layoutPriority(1)
+          Spacer(minLength: 4)
           if account.isPolling {
             HStack(spacing: 6) {
-              ProgressView().controlSize(.mini)
-              Text("正在等待授权确认…")
-                .font(.caption)
+              CompactRingSpinner(color: AppDesign.accent, size: 12)
+              Text(deviceFlowStatusText(flow))
+                .font(.caption.monospacedDigit())
                 .foregroundStyle(AppDesign.inkSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
             }
           }
         }
+        .frame(minHeight: 20)
 
         HStack {
           Text(flow.userCode)
@@ -301,20 +332,19 @@ struct AccountSettingsScreen: View {
         .padding(.horizontal, 16)
         .frame(minHeight: 50)
 
-        if let lastSynced = syncInfo?.lastSyncedAt, !lastSynced.isEmpty {
-          FlatRowDivider()
-          HStack {
-            Text("上次同步")
-              .font(.body)
-              .foregroundStyle(AppDesign.ink)
-            Spacer()
-            Text(lastSynced)
-              .font(.caption.monospacedDigit())
-              .foregroundStyle(AppDesign.inkSecondary)
-          }
-          .padding(.horizontal, 16)
-          .frame(minHeight: 46)
+        // Always reserve `"上次同步"` row when signed in so `"立即同步"` never jumps down 47pt on load!
+        FlatRowDivider()
+        HStack {
+          Text("上次同步")
+            .font(.body)
+            .foregroundStyle(AppDesign.ink)
+          Spacer()
+          Text((syncInfo?.lastSyncedAt).flatMap { $0.isEmpty ? nil : $0 } ?? "—")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(AppDesign.inkSecondary)
         }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 46)
 
         FlatRowDivider()
 
@@ -328,11 +358,7 @@ struct AccountSettingsScreen: View {
             passwordSheetMode = .unlock
           }
         case .unlocked, .syncing:
-          actionRow(title: "立即同步", tint: AppDesign.accent) {
-            Task {
-              await runSyncNow()
-            }
-          }
+          syncNowActionRow(title: "立即同步")
           FlatRowDivider()
           actionRow(title: "修改同步密码", tint: AppDesign.ink) {
             passwordSheetMode = .change
@@ -340,8 +366,12 @@ struct AccountSettingsScreen: View {
           FlatRowDivider()
           actionRow(title: "锁定同步密钥", tint: AppDesign.inkSecondary) {
             Task {
-              try? await account.lockEncryptedSync()
-              dialogAPI.showToast("已锁定", tone: .info)
+              do {
+                try await account.lockEncryptedSync()
+                dialogAPI.showToast("已锁定", tone: .info)
+              } catch {
+                dialogAPI.showToast(error.localizedDescription, tone: .error)
+              }
             }
           }
         case .conflict:
@@ -367,8 +397,12 @@ struct AccountSettingsScreen: View {
               confirmTitle: "重置"
             ) {
               Task {
-                try? await account.resetLocalSyncState()
-                dialogAPI.showToast("已重置同步状态", tone: .info)
+                do {
+                  try await account.resetLocalSyncState()
+                  dialogAPI.showToast("已重置同步状态", tone: .info)
+                } catch {
+                  dialogAPI.showToast(error.localizedDescription, tone: .error)
+                }
               }
             }
           }
@@ -380,6 +414,10 @@ struct AccountSettingsScreen: View {
           serverSheetPresented = true
         }
       }
+      .animation(
+        AppDesign.Motion.resolve(AppDesign.Motion.accordionOpen, reduceMotion: reduceMotion),
+        value: summary
+      )
     }
   }
 
@@ -397,6 +435,33 @@ struct AccountSettingsScreen: View {
           .frame(maxWidth: .infinity, alignment: .leading)
       }
     }
+  }
+
+  private func syncNowActionRow(title: String) -> some View {
+    Button {
+      guard !syncingNow && !account.busy else { return }
+      AppHaptics.selection()
+      Task { await runSyncNow() }
+    } label: {
+      HStack(spacing: 10) {
+        Text(title)
+          .font(.body.weight(.medium))
+          .foregroundStyle(AppDesign.accent)
+        Spacer()
+        TurningActionIcon(icon: .refresh, isActive: syncingNow, size: 16, strokeWidth: 2.0)
+          .foregroundStyle(AppDesign.accent)
+      }
+      .padding(.horizontal, 16)
+      .frame(minHeight: 50)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityValue(syncingNow ? "加载中" : "")
+  }
+
+  private func deviceFlowStatusText(_ flow: AccountSyncUseCase.DeviceFlow) -> String {
+    let mins = max(1, Int(ceil(flow.expiresAt.timeIntervalSinceNow / 60.0)))
+    return "等待网页授权（\(mins) 分钟内有效）"
   }
 
   private func actionRow(title: String, tint: Color, action: @escaping () -> Void) -> some View {
@@ -431,6 +496,8 @@ struct AccountSettingsScreen: View {
   }
 
   private func runSyncNow() async {
+    syncingNow = true
+    defer { syncingNow = false }
     do {
       try await account.syncNow()
       dialogAPI.showToast("同步完成", tone: .success)
@@ -494,7 +561,7 @@ private struct SyncPasswordSheet: View {
 
   let mode: Mode
   @ObservedObject var account: AccountSyncUseCase
-  @ObservedObject var dialogAPI: DialogAPI
+  let dialogAPI: DialogAPI
   let onUnlockedNeedsRestore: (() -> Void)?
 
   @State private var oldPassword = ""
@@ -502,6 +569,7 @@ private struct SyncPasswordSheet: View {
   @State private var confirmPassword = ""
   @State private var showPassword = false
   @State private var working = false
+  @State private var submitError: String?
   @Environment(\.dismiss) private var dismiss
 
   init(
@@ -568,8 +636,7 @@ private struct SyncPasswordSheet: View {
               AppHaptics.selection()
               showPassword.toggle()
             } label: {
-              Image(systemName: showPassword ? "eye" : "eye.slash")
-                .font(.subheadline)
+              KubaiLineIcon(showPassword ? .eye : .eyeSlash, size: 17, strokeWidth: 1.85)
                 .foregroundStyle(AppDesign.inkSecondary)
                 .frame(minWidth: 32, minHeight: 36)
                 .contentShape(Rectangle())
@@ -613,10 +680,10 @@ private struct SyncPasswordSheet: View {
         } header: {
           Text(mode == .unlock ? "同步密码" : "新同步密码（12–128 位，含大小写字母和数字）")
         } footer: {
-          if mode == .unlock {
-            Text("检测到云端已开启端到端加密同步，请输入原有同步密码解锁并同步数据。")
-              .fixedSize(horizontal: false, vertical: true)
-          }
+          FieldMessageSlot(
+            error: submitError,
+            hint: mode == .unlock ? "检测到云端已开启端到端加密同步，请输入原有同步密码解锁并同步数据。" : nil
+          )
         }
         .listRowBackground(AppDesign.surface)
       }
@@ -635,12 +702,15 @@ private struct SyncPasswordSheet: View {
         }
       }
     }
+    .sheetContentEntrance()
     .presentationDetents([.medium, .large])
     .liquidGlassSheetPresentation()
+    .sheetContentEntrance()
   }
 
   private func submit() async {
     working = true
+    submitError = nil
     defer { working = false }
     do {
       switch mode {
@@ -659,6 +729,7 @@ private struct SyncPasswordSheet: View {
       dialogAPI.showToast("操作完成", tone: .success)
       dismiss()
     } catch {
+      submitError = error.localizedDescription
       dialogAPI.showToast(error.localizedDescription, tone: .error)
     }
   }
@@ -667,7 +738,7 @@ private struct SyncPasswordSheet: View {
 private struct SyncServerOriginSheet: View {
   @State private var origin: String
   @ObservedObject var account: AccountSyncUseCase
-  @ObservedObject var dialogAPI: DialogAPI
+  let dialogAPI: DialogAPI
   @State private var saving = false
   @Environment(\.dismiss) private var dismiss
 
@@ -713,6 +784,7 @@ private struct SyncServerOriginSheet: View {
         }
       }
     }
+    .sheetContentEntrance()
     .presentationDetents([.medium])
     .liquidGlassSheetPresentation()
   }
@@ -721,7 +793,7 @@ private struct SyncServerOriginSheet: View {
 private struct SyncConflictResolutionSheet: View {
   let preview: RestorePreview
   @ObservedObject var account: AccountSyncUseCase
-  @ObservedObject var dialogAPI: DialogAPI
+  let dialogAPI: DialogAPI
 
   @State private var mode: RestoreApplyMode = .merge
   @State private var choices: [String: String]
@@ -819,6 +891,7 @@ private struct SyncConflictResolutionSheet: View {
         }
       }
     }
+    .sheetContentEntrance()
     .presentationDetents([.medium, .large])
     .liquidGlassSheetPresentation()
   }

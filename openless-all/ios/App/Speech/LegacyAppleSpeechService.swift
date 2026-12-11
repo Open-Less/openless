@@ -10,6 +10,7 @@ import Speech
 final class LegacyAppleSpeechService: AppleSpeechBackend {
   private var recognizer: SFSpeechRecognizer?
   private var request: SFSpeechAudioBufferRecognitionRequest?
+  private let cachedTargetFormat: AVAudioFormat? = AudioPCM.makeTargetFormat()
   private var recognitionTask: SFSpeechRecognitionTask?
   private var completion: CheckedContinuation<Void, Error>?
   private var finalDeadline: Task<Void, Never>?
@@ -21,8 +22,14 @@ final class LegacyAppleSpeechService: AppleSpeechBackend {
   private var receivedBytes: UInt64 = 0
   private(set) var sessionID: String?
 
-  private static func resolveOnDeviceRecognizer(localeIdentifier: String?) -> SFSpeechRecognizer? {
-    let candidates = SpeechLocaleResolver.candidateLocales(preferred: localeIdentifier)
+  private static func resolveOnDeviceRecognizer(
+    localeIdentifier: String?,
+    scriptPreference: ChineseScriptPreference = .simplified
+  ) -> SFSpeechRecognizer? {
+    let candidates = SpeechLocaleResolver.candidateLocales(
+      preferred: localeIdentifier,
+      scriptPreference: scriptPreference
+    )
     for locale in candidates {
       if let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition {
         return recognizer
@@ -31,15 +38,27 @@ final class LegacyAppleSpeechService: AppleSpeechBackend {
     return nil
   }
 
-  static func assetStatus(localeIdentifier: String?) -> AppleSpeechAssetStatus {
-    guard let recognizer = resolveOnDeviceRecognizer(localeIdentifier: localeIdentifier) else {
+  static func assetStatus(
+    localeIdentifier: String?,
+    scriptPreference: ChineseScriptPreference = .simplified
+  ) -> AppleSpeechAssetStatus {
+    guard let recognizer = resolveOnDeviceRecognizer(
+      localeIdentifier: localeIdentifier,
+      scriptPreference: scriptPreference
+    ) else {
       return .unsupported
     }
     return recognizer.isAvailable ? .installed : .unsupported
   }
 
-  static func prepare(localeIdentifier: String?) throws {
-    guard let recognizer = resolveOnDeviceRecognizer(localeIdentifier: localeIdentifier) else {
+  static func prepare(
+    localeIdentifier: String?,
+    scriptPreference: ChineseScriptPreference = .simplified
+  ) throws {
+    guard let recognizer = resolveOnDeviceRecognizer(
+      localeIdentifier: localeIdentifier,
+      scriptPreference: scriptPreference
+    ) else {
       throw VoiceFailure.unsupportedLanguage
     }
     guard recognizer.isAvailable else {
@@ -50,13 +69,17 @@ final class LegacyAppleSpeechService: AppleSpeechBackend {
   func start(
     id: String,
     localeIdentifier: String?,
+    scriptPreference: ChineseScriptPreference = .simplified,
     hotwords: [String] = [],
     onPartial: @escaping @MainActor @Sendable (String) -> Void,
     onFailure: @escaping @MainActor @Sendable (String) -> Void
   ) async throws {
     guard sessionID == nil else { throw ContractError.invalidTransition }
-    try Self.prepare(localeIdentifier: localeIdentifier)
-    guard let recognizer = Self.resolveOnDeviceRecognizer(localeIdentifier: localeIdentifier) else {
+    try Self.prepare(localeIdentifier: localeIdentifier, scriptPreference: scriptPreference)
+    guard let recognizer = Self.resolveOnDeviceRecognizer(
+      localeIdentifier: localeIdentifier,
+      scriptPreference: scriptPreference
+    ) else {
       throw VoiceFailure.unsupportedLanguage
     }
 
@@ -112,7 +135,7 @@ final class LegacyAppleSpeechService: AppleSpeechBackend {
     guard !finalReceived else {
       throw VoiceFailure.recognition("系统识别会话已结束，请重新开始。")
     }
-    guard let format = AudioPCM.makeTargetFormat() else { throw VoiceFailure.format }
+    guard let format = cachedTargetFormat ?? AudioPCM.makeTargetFormat() else { throw VoiceFailure.format }
     let buffer = try AudioPCM.makeBuffer(from: data, format: format)
     receivedBytes += UInt64(data.count)
     request.append(buffer)

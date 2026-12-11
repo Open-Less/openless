@@ -4,8 +4,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CACHE="$ROOT/.vendor/local-speech"
 COREML="$ROOT/Resources/SenseVoiceCoreML"
 FRAMEWORKS="$ROOT/Packages/LocalSpeech/Frameworks"
-mkdir -p "$CACHE" "$COREML/SenseVoicePreprocessor.mlmodelc/analytics" "$COREML/SenseVoicePreprocessor.mlmodelc/weights" \
-  "$COREML/SenseVoiceSmall_int8.mlmodelc/analytics" "$COREML/SenseVoiceSmall_int8.mlmodelc/weights" "$FRAMEWORKS"
+mkdir -p "$CACHE" "$FRAMEWORKS"
 
 fetch() {
   local sha="$1" output="$2"
@@ -52,22 +51,27 @@ fetch_no_hash() {
 COREML_MAIN="${HF_ENDPOINT:-https://huggingface.co}/FluidInference/sensevoice-small-coreml/resolve/main"
 COREML_MIRROR="https://hf-mirror.com/FluidInference/sensevoice-small-coreml/resolve/main"
 
-fetch a2594fc1474e78973149cba8cd1f603ebed8c39c7decb470631f66e70ce58e97 "$COREML/vocab.json" \
-  "$COREML_MAIN/vocab.json?download=true" "$COREML_MIRROR/vocab.json?download=true"
-fetch 69c630a115da5e4db36ec41662f0b776c0ef33ec6776d86f8cdaaba022518396 "$COREML/SenseVoicePreprocessor.mlmodelc/weights/weight.bin" \
-  "$COREML_MAIN/SenseVoicePreprocessor.mlmodelc/weights/weight.bin?download=true" "$COREML_MIRROR/SenseVoicePreprocessor.mlmodelc/weights/weight.bin?download=true"
-fetch dab122c65d5043cba5b47561d5c1d3a049dd123c662e802d9dbce8fdd0505a38 "$COREML/SenseVoiceSmall_int8.mlmodelc/weights/weight.bin" \
-  "$COREML_MAIN/SenseVoiceSmall_int8.mlmodelc/weights/weight.bin?download=true" "$COREML_MIRROR/SenseVoiceSmall_int8.mlmodelc/weights/weight.bin?download=true"
+if [ "${1:-}" = "--with-test-model" ]; then
+  mkdir -p "$COREML/SenseVoicePreprocessor.mlmodelc/analytics" "$COREML/SenseVoicePreprocessor.mlmodelc/weights" \
+    "$COREML/SenseVoiceSmall_int8.mlmodelc/analytics" "$COREML/SenseVoiceSmall_int8.mlmodelc/weights"
 
-for rel in \
-  "SenseVoicePreprocessor.mlmodelc/coremldata.bin" \
-  "SenseVoicePreprocessor.mlmodelc/model.mil" \
-  "SenseVoicePreprocessor.mlmodelc/analytics/coremldata.bin" \
-  "SenseVoiceSmall_int8.mlmodelc/coremldata.bin" \
-  "SenseVoiceSmall_int8.mlmodelc/model.mil" \
-  "SenseVoiceSmall_int8.mlmodelc/analytics/coremldata.bin"; do
-  fetch_no_hash "$COREML/$rel" "$COREML_MAIN/$rel?download=true" "$COREML_MIRROR/$rel?download=true"
-done
+  fetch a2594fc1474e78973149cba8cd1f603ebed8c39c7decb470631f66e70ce58e97 "$COREML/vocab.json" \
+    "$COREML_MAIN/vocab.json?download=true" "$COREML_MIRROR/vocab.json?download=true"
+  fetch 69c630a115da5e4db36ec41662f0b776c0ef33ec6776d86f8cdaaba022518396 "$COREML/SenseVoicePreprocessor.mlmodelc/weights/weight.bin" \
+    "$COREML_MAIN/SenseVoicePreprocessor.mlmodelc/weights/weight.bin?download=true" "$COREML_MIRROR/SenseVoicePreprocessor.mlmodelc/weights/weight.bin?download=true"
+  fetch dab122c65d5043cba5b47561d5c1d3a049dd123c662e802d9dbce8fdd0505a38 "$COREML/SenseVoiceSmall_int8.mlmodelc/weights/weight.bin" \
+    "$COREML_MAIN/SenseVoiceSmall_int8.mlmodelc/weights/weight.bin?download=true" "$COREML_MIRROR/SenseVoiceSmall_int8.mlmodelc/weights/weight.bin?download=true"
+
+  for rel in \
+    "SenseVoicePreprocessor.mlmodelc/coremldata.bin" \
+    "SenseVoicePreprocessor.mlmodelc/model.mil" \
+    "SenseVoicePreprocessor.mlmodelc/analytics/coremldata.bin" \
+    "SenseVoiceSmall_int8.mlmodelc/coremldata.bin" \
+    "SenseVoiceSmall_int8.mlmodelc/model.mil" \
+    "SenseVoiceSmall_int8.mlmodelc/analytics/coremldata.bin"; do
+    fetch_no_hash "$COREML/$rel" "$COREML_MAIN/$rel?download=true" "$COREML_MIRROR/$rel?download=true"
+  done
+fi
 
 if [ ! -d "$FRAMEWORKS/sherpa-onnx.xcframework" ]; then
   fetch 6b8e769cb153343270fdccbe92e3b3db0d1c421d67fa0989ab01fdf5b2fcf2de "$CACHE/sherpa.zip" \

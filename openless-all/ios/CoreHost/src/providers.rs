@@ -63,9 +63,10 @@ pub async fn ensure_initial_provider_defaults(
         return Ok(());
     }
 
-    // True first cold boot: default to `ios-sensevoice`.
+    // True first cold boot: default to Apple system speech (`apple-speech`).
+    // SenseVoice is downloaded on demand so fresh installs stay lean with zero model RAM overhead.
     backend
-        .set_active_provider(ProviderSlot::Asr, IOS_SENSEVOICE_CHANNEL_ID.into())
+        .set_active_provider(ProviderSlot::Asr, APPLE_SPEECH_CHANNEL_ID.into())
         .await?;
     Ok(())
 }
@@ -139,7 +140,12 @@ fn is_local_asr(provider_type: &str, channel_id: &str) -> bool {
 fn auto_polish_enabled_for_preferences(backend: &OpenLessBackend) -> bool {
     let prefs = backend.get_preferences();
     if let Ok(pack) = backend.get_active_style_pack(&prefs.active_style_pack_id) {
-        pack.base_mode != PolishMode::Raw
+        if pack.base_mode != PolishMode::Raw {
+            return true;
+        }
+        let default_raw =
+            openless_core::style_packs::default_style_system_prompt_for_mode(PolishMode::Raw);
+        !pack.prompt.trim().is_empty() && pack.prompt.trim() != default_raw.trim()
     } else {
         prefs.default_mode != PolishMode::Raw
     }
@@ -334,8 +340,8 @@ pub async fn get_provider_summary(
         )
     } else {
         (
-            IOS_SENSEVOICE_CHANNEL_ID.into(),
-            "SenseVoice (本机)".into(),
+            APPLE_SPEECH_CHANNEL_ID.into(),
+            "Apple 语音识别".into(),
             true,
         )
     };
@@ -528,19 +534,19 @@ pub async fn upsert_channel(
                 requested_id.filter(|id| existing.iter().any(|c| c.id == *id))
             {
                 if let Some(new_type) = provider_type {
-                    let _ = backend
+                    backend
                         .set_channel_provider_type(ch_kind, existing_id.clone(), new_type)
-                        .await;
+                        .await?;
                 }
                 if let Some(new_name) = name {
-                    let _ = backend
+                    backend
                         .rename_channel(ch_kind, existing_id.clone(), new_name)
-                        .await;
+                        .await?;
                 }
                 if let Some(flag) = enabled {
-                    let _ = backend
+                    backend
                         .set_channel_enabled(ch_kind, existing_id.clone(), flag)
-                        .await;
+                        .await?;
                 }
                 existing_id
             } else {
@@ -755,7 +761,9 @@ pub async fn test_channel(
         thinking_enabled: args["thinkingEnabled"].as_bool().unwrap_or(false),
         channel_id: channel_id.clone(),
     };
+    let started = std::time::Instant::now();
     let outcome = backend.services().provider.validate(request).await;
+    let latency_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
     if let (Some(id), Some(ch_kind)) = (
         channel_id,
         match kind {
@@ -769,13 +777,13 @@ pub async fn test_channel(
                 ch_kind,
                 id,
                 outcome.as_ref().is_ok_and(|res| res.ok),
-                None,
+                Some(latency_ms),
                 outcome.as_ref().err().map(|e| e.message.clone()),
             )
             .await;
     }
     let result = outcome?;
-    Ok(json!({ "ok": result.ok }))
+    Ok(json!({ "ok": result.ok, "latencyMs": latency_ms }))
 }
 
 pub async fn fetch_channel_models(

@@ -96,8 +96,22 @@ enum AppRoute: Hashable {
 /// Optional centered long-press preview context rendered in L5 + L6 at root shell level.
 struct CenterLiftPresentation: Identifiable {
   let id = UUID()
+  let sourceID: String?
+  let sourceFrame: CGRect?
   let cardContent: AnyView
   let actions: [CenterLiftMenuAction]
+
+  init(
+    sourceID: String? = nil,
+    sourceFrame: CGRect? = nil,
+    cardContent: AnyView,
+    actions: [CenterLiftMenuAction]
+  ) {
+    self.sourceID = sourceID
+    self.sourceFrame = sourceFrame
+    self.cardContent = cardContent
+    self.actions = actions
+  }
 }
 
 struct CenterLiftMenuAction: Identifiable {
@@ -121,20 +135,57 @@ struct CenterLiftMenuAction: Identifiable {
 }
 
 @MainActor
+final class SettingsSearchFilterStore: ObservableObject {
+  @Published var query = ""
+  @Published var hideInlineTitle = false
+}
+
+@MainActor
+final class SettingsSearchStore: ObservableObject {
+  @Published var isOpen = false {
+    didSet { syncInlineTitleVisibility() }
+  }
+  let filter = SettingsSearchFilterStore()
+  var titleCollapsed = false {
+    didSet { syncInlineTitleVisibility() }
+  }
+
+  private func syncInlineTitleVisibility() {
+    let shouldHide = isOpen && titleCollapsed
+    if filter.hideInlineTitle != shouldHide {
+      filter.hideInlineTitle = shouldHide
+    }
+  }
+
+  func close() {
+    if isOpen { isOpen = false }
+    if !filter.query.isEmpty { filter.query = "" }
+  }
+}
+
+@MainActor
+final class KeyboardVisibilityStore: ObservableObject {
+  @Published var isVisible = false
+}
+
+@MainActor
 final class AppRouter: ObservableObject {
   @Published var selectedTab: PrimaryTab = .home
   @Published var paths: [PrimaryTab: [AppRoute]] = [:]
   @Published var fabOpen = false
-  @Published var settingsSearchOpen = false
-  @Published var settingsSearchQuery = ""
-  @Published var settingsTitleCollapsed = false
   @Published var vocabSelectionMode = false
   @Published var vocabSelectedCount = 0
+  @Published var stylesSelectionMode = false
+  @Published var stylesSelectedCount = 0
   @Published var pendingAddWordTrigger = UUID()
   @Published var pendingImportStyleTrigger = UUID()
   @Published var centerLift: CenterLiftPresentation?
+  @Published var scrollToTopTick: [PrimaryTab: Int] = [:]
   var onVocabBatchDelete: (() -> Void)?
   var onVocabBatchSync: (() -> Void)?
+  var onStylesBatchDelete: (() -> Void)?
+  /// Non-published route-to-zoom-source mapping so setting/clearing a zoom ID never triggers extra redraws.
+  private var zoomSources: [AppRoute: String] = [:]
 
   var path: [AppRoute] {
     get { paths[selectedTab, default: []] }
@@ -148,11 +199,18 @@ final class AppRouter: ObservableObject {
     )
   }
 
-  func push(_ route: AppRoute) {
+  func zoomSourceID(for route: AppRoute) -> String? {
+    zoomSources[route]
+  }
+
+  func push(_ route: AppRoute, zoomSourceID: String? = nil) {
     fabOpen = false
     centerLift = nil
-    settingsSearchOpen = false
-    settingsSearchQuery = ""
+    if let zoomSourceID {
+      zoomSources[route] = zoomSourceID
+    } else {
+      zoomSources.removeValue(forKey: route)
+    }
     var current = paths[selectedTab, default: []]
     current.append(route)
     paths[selectedTab] = current
@@ -170,46 +228,70 @@ final class AppRouter: ObservableObject {
     paths[selectedTab] = []
   }
 
+  func handleActiveTabRetap(_ tab: PrimaryTab) {
+    if !paths[tab, default: []].isEmpty {
+      paths[tab] = []
+    } else {
+      scrollToTopTick[tab, default: 0] &+= 1
+    }
+  }
+
   func dismissOverlays() {
     fabOpen = false
     centerLift = nil
   }
 }
 
-// MARK: - Root 8-Layer Spatial Shell (L1 -> L7)
+/// Scoped host observing `SettingsSearchStore` and its `filter` so opening search,
+/// typing, or scrolling in Settings never re-evaluates `RootShellView` or the other 3 tabs.
+private struct SettingsTopSearchOverlayHost: View {
+  @ObservedObject var search: SettingsSearchStore
+  @ObservedObject var filter: SettingsSearchFilterStore
 
-struct RootShellView: View {
-  @ObservedObject var controller: AppController
-  @ObservedObject var dialogAPI: DialogAPI
-  @StateObject private var router = AppRouter()
+  init(search: SettingsSearchStore) {
+    self.search = search
+    self._filter = ObservedObject(wrappedValue: search.filter)
+  }
 
-  @State private var keyboardVisible = false
+  var body: some View {
+    VStack(spacing: 0) {
+      SettingsTopMorphSearchBar(
+        searchOpen: $search.isOpen,
+        searchQuery: $filter.query
+      )
+      .padding(.horizontal, AppDesign.Space.page)
+      Spacer(minLength: 0)
+    }
+  }
+}
+
+/// Scoped host observing `KeyboardVisibilityStore` so software keyboard show/hide
+/// only fades the bottom dock & contextual selection bars without re-evaluating
+/// `RootShellView` or the 4 `NavigationStack` tabs.
+private struct RootBottomChromeHost: View {
+  @ObservedObject var router: AppRouter
+  @ObservedObject var keyboard: KeyboardVisibilityStore
+  let indicatorNS: Namespace.ID
+  let onFABAction: (FABAction) -> Void
+
   @State private var measuredFABMenuSize: CGSize = .zero
-  @State private var rootSafeAreaTop: CGFloat = 54
-  @Namespace private var dockIndicatorNS
-  @Namespace private var zoomNS
+  @State private var fabOverlayMounted = false
+  @State private var fabUnmountTask: Task<Void, Never>?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colorScheme
-  @Environment(\.appAccentColor) private var appAccentColor
 
   private var isRootVisible: Bool {
     router.path.isEmpty
   }
 
-  private var settingsSearchOverlayVisible: Bool {
-    isRootVisible && router.selectedTab == .settings
-  }
-
   private var dockMounted: Bool {
-    isRootVisible && !(router.selectedTab == .vocab && router.vocabSelectionMode)
-  }
-
-  private var dockVisible: Bool {
-    dockMounted && !keyboardVisible
+    isRootVisible
+      && !(router.selectedTab == .vocab && router.vocabSelectionMode)
+      && !(router.selectedTab == .styles && router.stylesSelectionMode)
   }
 
   private var fabMenuActive: Bool {
-    router.fabOpen && !keyboardVisible
+    router.fabOpen && !keyboard.isVisible
   }
 
   private var fabMorphAnimation: Animation {
@@ -228,86 +310,15 @@ struct RootShellView: View {
   }
 
   private var vocabSelectionBarVisible: Bool {
-    isRootVisible && !keyboardVisible && router.selectedTab == .vocab && router.vocabSelectionMode
+    isRootVisible && !keyboard.isVisible && router.selectedTab == .vocab && router.vocabSelectionMode
   }
 
-  private var fabScrimActive: Bool {
-    router.fabOpen && dockVisible
-  }
-
-  private var rootScrimActive: Bool {
-    fabScrimActive || router.centerLift != nil
+  private var stylesSelectionBarVisible: Bool {
+    isRootVisible && !keyboard.isVisible && router.selectedTab == .styles && router.stylesSelectionMode
   }
 
   var body: some View {
     ZStack {
-      // L1: Persistent shared root canvas covering full viewport + safe areas (54pt top / 34pt bottom)
-      PersistentAppBackground()
-
-      // L2 + L3: 4 Independent Per-Tab NavigationStacks (native iOS 26 large-title collapse + preserved scroll)
-      rootPagesContainer
-        .environment(\.rootSafeAreaTop, rootSafeAreaTop)
-
-      // L4: Settings Top-Bar Leftward-Expanding Liquid Glass Search Overlay
-      // Mounted above `NavigationStack`'s `UINavigationBar` so touches are never intercepted,
-      // aligned 1:1 with the 44pt nav bar row, with zero `.safeAreaInset` scroll-view stutter.
-      if settingsSearchOverlayVisible {
-        VStack(spacing: 0) {
-          SettingsTopMorphSearchBar(
-            searchOpen: $router.settingsSearchOpen,
-            searchQuery: $router.settingsSearchQuery
-          )
-          .padding(.horizontal, AppDesign.Space.page)
-          .padding(.top, rootSafeAreaTop)
-          Spacer(minLength: 0)
-        }
-        .ignoresSafeArea(.container, edges: .top)
-        .zIndex(40)
-      }
-
-      // L5: Always-mounted full-viewport frosted backdrop scrim covering top status bar & bottom safe area.
-      // Visual material stays mounted with `allowsHitTesting(false)` to prevent CoreAnimation teardown flicker;
-      // dismiss tap catcher mounts ONLY while `rootScrimActive` is true so it can never block touches behind it.
-      ZStack {
-        Rectangle()
-          .fill(.ultraThinMaterial)
-          .opacity(colorScheme == .dark ? 0.68 : 0.78)
-        Color.black.opacity(
-          router.centerLift != nil
-            ? (colorScheme == .dark ? 0.42 : 0.16)
-            : (colorScheme == .dark ? 0.24 : 0.06)
-        )
-      }
-      .ignoresSafeArea(.all)
-      .opacity(rootScrimActive ? 1 : 0)
-      .allowsHitTesting(false)
-      .accessibilityHidden(true)
-      .animation(
-        AppDesign.Motion.resolve(.easeOut(duration: 0.22), reduceMotion: reduceMotion),
-        value: rootScrimActive
-      )
-      .zIndex(50)
-
-      if rootScrimActive {
-        Color.clear
-          .ignoresSafeArea(.all)
-          .contentShape(Rectangle())
-          .onTapGesture {
-            withAnimation(
-              AppDesign.Motion.resolve(
-                router.fabOpen ? AppDesign.Motion.fabMetaballClose : AppDesign.Motion.menuClose,
-                reduceMotion: reduceMotion
-              )
-            ) {
-              router.dismissOverlays()
-            }
-          }
-          .zIndex(51)
-      }
-
-      // L4 + L6: Official Bottom Row — Left 4-Item Liquid Glass Tab Capsule + Same-Row Right Circular `+` Button
-      // Plus Physical Liquid Metaball Sticky Pull-Up Flyout Menu directly above the `+`/`×` button.
-      // Kept mounted while software keyboard opens/closes to prevent view teardown stutter.
       if dockMounted {
         let fabSize: CGFloat = 60
         let fabGap: CGFloat = 12
@@ -319,8 +330,7 @@ struct RootShellView: View {
           Color.clear
             .allowsHitTesting(false)
 
-          // Physical Metal GPU Metaball Sticky Pull-Up Bridge (sits behind crisp `+` glyph and crisp menu rows)
-          if !reduceMotion {
+          if fabOverlayMounted && !reduceMotion {
             LiquidFABMetaballLayer(
               progress: fabMenuActive ? 1 : 0,
               menuSize: expectedFABMenuSize,
@@ -340,84 +350,276 @@ struct RootShellView: View {
           OfficialLiquidDockRow(
             selectedTab: $router.selectedTab,
             fabOpen: $router.fabOpen,
-            indicatorNS: dockIndicatorNS
+            indicatorNS: indicatorNS,
+            onActiveTabRetap: { tab in
+              router.handleActiveTabRetap(tab)
+            }
           )
           .padding(.horizontal, fabTrailingInset)
           .padding(.bottom, fabBottomInset)
-          .opacity(keyboardVisible ? 0 : 1)
-          .offset(y: keyboardVisible ? 24 : 0)
-          .allowsHitTesting(!keyboardVisible)
-          .accessibilityHidden(keyboardVisible)
+          .opacity(keyboard.isVisible ? 0 : 1)
+          .offset(y: keyboard.isVisible ? 24 : 0)
+          .allowsHitTesting(!keyboard.isVisible)
+          .accessibilityHidden(keyboard.isVisible)
           .animation(
             AppDesign.Motion.resolve(.easeOut(duration: 0.18), reduceMotion: reduceMotion),
-            value: keyboardVisible
+            value: keyboard.isVisible
           )
 
-          // Crisp Foreground Menu Card (100% outside blurred metaball Canvas; native Liquid Glass settles cleanly)
-          FABFlyoutMenuCard(
-            selectedTab: router.selectedTab,
-            isOpen: fabMenuActive,
-            onAction: { action in
-              withAnimation(
-                AppDesign.Motion.resolve(AppDesign.Motion.fabMetaballClose, reduceMotion: reduceMotion)
-              ) {
-                router.fabOpen = false
+          if fabOverlayMounted {
+            FABFlyoutMenuCard(
+              selectedTab: router.selectedTab,
+              isOpen: fabMenuActive,
+              onAction: { action in
+                withAnimation(
+                  AppDesign.Motion.resolve(AppDesign.Motion.fabMetaballClose, reduceMotion: reduceMotion)
+                ) {
+                  router.fabOpen = false
+                }
+                onFABAction(action)
               }
-              handleFABAction(action)
-            }
-          )
-          .background {
-            GeometryReader { proxy in
-              Color.clear.preference(key: FABMenuSizePreferenceKey.self, value: proxy.size)
-            }
-          }
-          .onPreferenceChange(FABMenuSizePreferenceKey.self) { size in
-            if size.width > 0, size.height > 0 {
-              measuredFABMenuSize = size
-            }
-          }
-          .modifier(
-            LiquidFABCardTransitionModifier(
-              progress: fabMenuActive ? 1 : 0,
-              reduceMotion: reduceMotion
             )
-          )
-          .animation(fabMorphAnimation, value: fabMenuActive)
-          .padding(.trailing, fabTrailingInset)
-          .padding(.bottom, fabBottomInset + fabSize + fabGap)
-          .allowsHitTesting(fabMenuActive)
-          .accessibilityHidden(!fabMenuActive)
+            .background {
+              GeometryReader { proxy in
+                Color.clear.preference(key: FABMenuSizePreferenceKey.self, value: proxy.size)
+              }
+            }
+            .onPreferenceChange(FABMenuSizePreferenceKey.self) { size in
+              if size.width > 0, size.height > 0 {
+                measuredFABMenuSize = size
+              }
+            }
+            .modifier(
+              LiquidFABCardTransitionModifier(
+                progress: fabMenuActive ? 1 : 0,
+                reduceMotion: reduceMotion
+              )
+            )
+            .animation(fabMorphAnimation, value: fabMenuActive)
+            .padding(.trailing, fabTrailingInset)
+            .padding(.bottom, fabBottomInset + fabSize + fabGap)
+            .allowsHitTesting(fabMenuActive)
+            .accessibilityHidden(!fabMenuActive)
+          }
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        .transition(
+          reduceMotion
+            ? .opacity
+            : .scale(scale: 0.96, anchor: .bottom).combined(with: .opacity)
+        )
         .zIndex(60)
       }
 
-      // L6: Vocabulary Multi-Select Contextual 3-Part Dock Bar
       if vocabSelectionBarVisible {
         VStack {
           Spacer()
           SelectionActionDockBar(
             selectedCount: router.vocabSelectedCount,
+            emptyTitle: "选择词条",
             onSync: { router.onVocabBatchSync?() },
             onDelete: { router.onVocabBatchDelete?() }
           )
         }
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .transition(
+          reduceMotion
+            ? .opacity
+            : .scale(scale: 0.96, anchor: .bottom).combined(with: .opacity)
+        )
         .zIndex(62)
       }
 
-      // L6: Centered Long-Press Card Lift Presentation (Styles)
+      if stylesSelectionBarVisible {
+        VStack {
+          Spacer()
+          SelectionActionDockBar(
+            selectedCount: router.stylesSelectedCount,
+            emptyTitle: "选择风格",
+            onSync: nil,
+            onDelete: { router.onStylesBatchDelete?() }
+          )
+        }
+        .transition(
+          reduceMotion
+            ? .opacity
+            : .scale(scale: 0.96, anchor: .bottom).combined(with: .opacity)
+        )
+        .zIndex(62)
+      }
+    }
+    .onChange(of: fabMenuActive) { active in
+      fabUnmountTask?.cancel()
+      fabUnmountTask = nil
+      if active {
+        fabOverlayMounted = true
+      } else if fabOverlayMounted {
+        let delayMs: UInt64 = reduceMotion ? 20 : 210
+        fabUnmountTask = Task { @MainActor in
+          try? await Task.sleep(for: .milliseconds(delayMs))
+          guard !Task.isCancelled, !fabMenuActive else { return }
+          fabOverlayMounted = false
+        }
+      }
+    }
+    .onDisappear {
+      fabUnmountTask?.cancel()
+      fabUnmountTask = nil
+    }
+    .animation(
+      AppDesign.Motion.resolve(AppDesign.Motion.toolbarSurface, reduceMotion: reduceMotion),
+      value: dockMounted
+    )
+    .animation(
+      AppDesign.Motion.resolve(AppDesign.Motion.toolbarSurface, reduceMotion: reduceMotion),
+      value: vocabSelectionBarVisible
+    )
+    .animation(
+      AppDesign.Motion.resolve(AppDesign.Motion.toolbarSurface, reduceMotion: reduceMotion),
+      value: stylesSelectionBarVisible
+    )
+  }
+}
+
+// MARK: - Root 8-Layer Spatial Shell (L1 -> L7)
+
+struct RootShellView: View {
+  @ObservedObject var controller: AppController
+  let dialogAPI: DialogAPI
+  @StateObject private var router = AppRouter()
+  @StateObject private var settingsSearch = SettingsSearchStore()
+  @StateObject private var keyboardVisibility = KeyboardVisibilityStore()
+
+  @State private var rootSafeAreaTop: CGFloat = RootShellView.initialSafeAreaTop()
+  @State private var wordSheetRecessed = false
+  @State private var tabTransitionDirection: CGFloat = 1
+  @State private var lastSelectedTab: PrimaryTab = .home
+  @Namespace private var dockIndicatorNS
+  @Namespace private var zoomNS
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.appAccentColor) private var appAccentColor
+
+  private static func initialSafeAreaTop() -> CGFloat {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.flatMap(\.windows).first
+    let top = window?.safeAreaInsets.top ?? 0
+    return top > 0 ? top : 54
+  }
+
+  private var isRootVisible: Bool {
+    router.path.isEmpty
+  }
+
+  private var settingsSearchOverlayVisible: Bool {
+    isRootVisible && router.selectedTab == .settings
+  }
+
+  private var dockMounted: Bool {
+    isRootVisible
+      && !(router.selectedTab == .vocab && router.vocabSelectionMode)
+      && !(router.selectedTab == .styles && router.stylesSelectionMode)
+  }
+
+  private var fabScrimActive: Bool {
+    router.fabOpen && dockMounted
+  }
+
+  private var rootScrimActive: Bool {
+    fabScrimActive || router.centerLift != nil
+  }
+
+  var body: some View {
+    ZStack {
+      // L1: Persistent shared root canvas covering full viewport + safe areas (54pt top / 34pt bottom)
+      PersistentAppBackground()
+
+      // L2 + L3: 4 Independent Per-Tab NavigationStacks (native iOS 26 large-title collapse + preserved scroll)
+      rootPagesContainer
+        .environment(\.rootSafeAreaTop, rootSafeAreaTop)
+        .backgroundRecession(router.centerLift != nil || wordSheetRecessed)
+
+      // L4: Settings Top-Bar Leftward-Expanding Liquid Glass Search Overlay
+      // Mounted above `NavigationStack`'s `UINavigationBar` so touches are never intercepted,
+      // aligned 1:1 with the 44pt nav bar row, with smooth push/pop entry & exit transitions.
+      if settingsSearchOverlayVisible {
+        SettingsTopSearchOverlayHost(search: settingsSearch)
+          .transition(
+            reduceMotion
+              ? .opacity
+              : .opacity.combined(with: .scale(scale: 0.90, anchor: .topTrailing))
+          )
+          .zIndex(40)
+      }
+
+      // L5: Conditional backdrop scrim covering top status bar & bottom safe area.
+      // When `centerLift` is active, `.backgroundRecession` already provides scale(0.95) + blur(4pt),
+      // so we use a clean dim scrim without stacking a second full-viewport `.ultraThinMaterial` blur pass.
+      if rootScrimActive {
+        ZStack {
+          if router.centerLift == nil {
+            Rectangle()
+              .fill(.ultraThinMaterial)
+              .opacity(colorScheme == .dark ? 0.68 : 0.78)
+          }
+          Color.black.opacity(
+            router.centerLift != nil
+              ? (colorScheme == .dark ? 0.44 : 0.22)
+              : (colorScheme == .dark ? 0.24 : 0.06)
+          )
+        }
+        .ignoresSafeArea(.all)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .transition(.opacity)
+        .zIndex(50)
+
+        Color.clear
+          .ignoresSafeArea(.all)
+          .contentShape(Rectangle())
+          .onTapGesture {
+            if router.centerLift != nil {
+              NotificationCenter.default.post(name: .openLessDismissCenterLift, object: nil)
+            } else {
+              withAnimation(
+                AppDesign.Motion.resolve(AppDesign.Motion.fabMetaballClose, reduceMotion: reduceMotion)
+              ) {
+                router.dismissOverlays()
+              }
+            }
+          }
+          .zIndex(51)
+      }
+
+      // L4 + L6: Scoped Bottom Chrome Host (4-Tab Liquid Dock + `+` FAB Menu + Vocab/Styles Selection Bars)
+      RootBottomChromeHost(
+        router: router,
+        keyboard: keyboardVisibility,
+        indicatorNS: dockIndicatorNS,
+        onFABAction: { action in
+          handleFABAction(action)
+        }
+      )
+      .zIndex(60)
+
+      // L6: Centered Long-Press Card Lift Presentation (Styles — lifts from real source CGRect)
       if let presentation = router.centerLift {
         RootCenterLiftView(presentation: presentation) {
-          withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.menuClose, reduceMotion: reduceMotion)) {
+          withAnimation(AppDesign.Motion.resolveExit(reduceMotion: reduceMotion)) {
             router.centerLift = nil
           }
         }
-        .transition(.scale(scale: 0.90).combined(with: .opacity))
         .zIndex(65)
       }
     }
+    .animation(
+      AppDesign.Motion.resolve(.easeOut(duration: 0.20), reduceMotion: reduceMotion),
+      value: settingsSearchOverlayVisible
+    )
+    .environment(\.rootSafeAreaTop, rootSafeAreaTop)
     .dialogAPIHost(dialogAPI)
+    .onReceive(dialogAPI.$isWordSheetRecessing.removeDuplicates()) { active in
+      wordSheetRecessed = active
+    }
     .background {
       GeometryReader { proxy in
         Color.clear
@@ -433,7 +635,10 @@ struct RootShellView: View {
           }
       }
     }
-    .onChange(of: router.selectedTab) { _ in
+    .onChange(of: router.selectedTab) { nextTab in
+      let dir: CGFloat = nextTab.rawValue >= lastSelectedTab.rawValue ? 1 : -1
+      lastSelectedTab = nextTab
+      tabTransitionDirection = dir
       if router.fabOpen {
         withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.fabMetaballClose, reduceMotion: reduceMotion)) {
           router.fabOpen = false
@@ -443,37 +648,55 @@ struct RootShellView: View {
         router.vocabSelectionMode = false
         router.vocabSelectedCount = 0
       }
-      if router.selectedTab != .settings && router.settingsSearchOpen {
-        router.settingsSearchOpen = false
-        router.settingsSearchQuery = ""
+      if router.selectedTab != .styles {
+        router.stylesSelectionMode = false
+        router.stylesSelectedCount = 0
+      }
+      if router.selectedTab != .settings && settingsSearch.isOpen {
+        withAnimation(AppDesign.Motion.resolveExit(reduceMotion: reduceMotion)) {
+          settingsSearch.close()
+        }
+      }
+    }
+    .onChange(of: router.path.count) { count in
+      if count > 0 && settingsSearch.isOpen {
+        withAnimation(AppDesign.Motion.resolveExit(reduceMotion: reduceMotion)) {
+          settingsSearch.close()
+        }
       }
     }
     .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-      keyboardVisible = true
+      if !keyboardVisibility.isVisible {
+        keyboardVisibility.isVisible = true
+      }
       if router.fabOpen {
         router.fabOpen = false
       }
     }
     .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-      keyboardVisible = false
+      if keyboardVisibility.isVisible {
+        keyboardVisibility.isVisible = false
+      }
     }
     .task {
       await controller.bootstrap()
     }
   }
 
-  // MARK: - L2 Persistent 4 Per-Tab NavigationStacks (Preserves Scroll Position, Native Large-Title Collapse & Tab State)
+  // MARK: - L2 Native TabView Hosting 4 Independent NavigationStacks
+  // Native `TabView` isolates status-bar `scrollsToTop`, VoiceOver focus, and lazy lifecycle
+  // while `.toolbar(.hidden, for: .tabBar)` keeps our custom Liquid Glass 4-tab + `+` FAB dock.
 
   private var rootPagesContainer: some View {
-    ZStack {
+    TabView(selection: $router.selectedTab) {
       tabNavigationStack(for: .home) {
         HomeScreen(
           controller: controller,
-          content: controller.content,
-          voice: controller.voice,
           router: router,
+          scrollToTopTick: router.scrollToTopTick[.home] ?? 0,
           zoomNS: zoomNS
         )
+        .modifier(TabContentEntranceModifier(isActive: router.selectedTab == .home, direction: tabTransitionDirection))
       }
 
       tabNavigationStack(for: .vocab) {
@@ -482,6 +705,7 @@ struct RootShellView: View {
           router: router,
           dialogAPI: dialogAPI
         )
+        .modifier(TabContentEntranceModifier(isActive: router.selectedTab == .vocab, direction: tabTransitionDirection))
       }
 
       tabNavigationStack(for: .styles) {
@@ -492,6 +716,7 @@ struct RootShellView: View {
           dialogAPI: dialogAPI,
           zoomNS: zoomNS
         )
+        .modifier(TabContentEntranceModifier(isActive: router.selectedTab == .styles, direction: tabTransitionDirection))
       }
 
       tabNavigationStack(for: .settings) {
@@ -501,8 +726,12 @@ struct RootShellView: View {
           providers: controller.providers,
           account: controller.account,
           router: router,
+          scrollToTopTick: router.scrollToTopTick[.settings] ?? 0,
+          zoomNS: zoomNS,
+          search: settingsSearch,
           dialogAPI: dialogAPI
         )
+        .modifier(TabContentEntranceModifier(isActive: router.selectedTab == .settings, direction: tabTransitionDirection))
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -513,18 +742,16 @@ struct RootShellView: View {
     for tab: PrimaryTab,
     @ViewBuilder root: () -> Root
   ) -> some View {
-    let isSelected = router.selectedTab == tab
     NavigationStack(path: router.pathBinding(for: tab)) {
       root()
         .navigationDestination(for: AppRoute.self) { route in
           destinationView(for: route)
         }
+        .toolbar(.hidden, for: .tabBar)
     }
     .tint(AppDesign.accentColor(for: appAccentColor))
-    .opacity(isSelected ? 1 : 0)
-    .allowsHitTesting(isSelected)
-    .accessibilityHidden(!isSelected)
-    .zIndex(isSelected ? 1 : 0)
+    .toolbar(.hidden, for: .tabBar)
+    .tag(tab)
   }
 
   // MARK: - Route Destinations
@@ -581,12 +808,14 @@ struct RootShellView: View {
         providers: controller.providers,
         dialogAPI: dialogAPI
       )
+      .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
 
     case .account:
       AccountSettingsScreen(
         account: controller.account,
         dialogAPI: dialogAPI
       )
+      .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
 
     case .speechSettings:
       VoiceSettingsScreen(
@@ -595,6 +824,7 @@ struct RootShellView: View {
         router: router,
         dialogAPI: dialogAPI
       )
+      .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
 
     case .audioEnhancement:
       AudioEnhancementScreen(
@@ -609,6 +839,7 @@ struct RootShellView: View {
         content: controller.content,
         router: router
       )
+      .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
 
     case .keyboardTrial:
       KeyboardTrialView(
@@ -618,9 +849,11 @@ struct RootShellView: View {
 
     case .keyboardInstallation:
       KeyboardInstallationView(controller: controller)
+        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
 
     case .typingSettings:
       TypingSettingsScreen(voice: controller.voice)
+        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
 
     case .interfacePreferences:
       InterfacePreferencesScreen(preferences: controller.interfacePreferences)
@@ -668,11 +901,15 @@ private struct OfficialLiquidDockRow: View {
   @Binding var selectedTab: PrimaryTab
   @Binding var fabOpen: Bool
   let indicatorNS: Namespace.ID
+  let onActiveTabRetap: (PrimaryTab) -> Void
 
   @State private var tabPulse: [PrimaryTab: Int] = [:]
   @State private var isScrubbing = false
   @State private var scrubCenterX: CGFloat = 0
   @State private var scrubStretchX: CGFloat = 0
+  @State private var tapStretchX: CGFloat = 0
+  @State private var tapSquashY: CGFloat = 0
+  @State private var tapStretchTask: Task<Void, Never>?
   @State private var lastDragX: CGFloat? = nil
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -762,10 +999,13 @@ private struct OfficialLiquidDockRow: View {
                   twoToneAccent: isSelected && tab == .home
                 )
                 .foregroundStyle(isSelected ? accent : AppDesign.ink)
-                Text(tab.title)
-                  .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
-                  .foregroundStyle(isSelected ? accent : AppDesign.ink)
-                  .lineLimit(1)
+                StableWeightLabel(
+                  tab.title,
+                  font: .system(size: 10.5, weight: .medium),
+                  activeFont: .system(size: 10.5, weight: .semibold),
+                  isActive: isSelected
+                )
+                .foregroundStyle(isSelected ? accent : AppDesign.ink)
               }
               .frame(maxWidth: .infinity)
               .frame(height: dockHeight - innerPadding * 2)
@@ -867,8 +1107,12 @@ private struct OfficialLiquidDockRow: View {
     }
     .frame(width: width, height: height)
     .scaleEffect(
-      x: lifted ? (1.07 + scrubStretchX) : 1.0,
-      y: lifted ? 1.09 : 1.0
+      x: lifted ? (1.07 + scrubStretchX) : (1.0 + tapStretchX),
+      y: lifted ? 1.09 : (1.0 - tapSquashY)
+    )
+    .animation(
+      AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.78), reduceMotion: reduceMotion),
+      value: tapStretchX
     )
     .shadow(
       color: lifted
@@ -881,9 +1125,35 @@ private struct OfficialLiquidDockRow: View {
   }
 
   private func selectTab(_ tab: PrimaryTab) {
+    if selectedTab == tab {
+      if fabOpen {
+        withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+          fabOpen = false
+        }
+      }
+      onActiveTabRetap(tab)
+      return
+    }
+    let distance = abs(tab.rawValue - selectedTab.rawValue)
     tabPulse[tab, default: 0] += 1
     AppHaptics.selection()
-    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+    if !isScrubbing && !reduceMotion {
+      tapStretchTask?.cancel()
+      let peakX = min(0.22, 0.12 + 0.045 * CGFloat(distance))
+      withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.13)) {
+        tapStretchX = peakX
+        tapSquashY = 0.14
+      }
+      tapStretchTask = Task { @MainActor in
+        try? await Task.sleep(for: .milliseconds(115))
+        guard !Task.isCancelled else { return }
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.76)) {
+          tapStretchX = 0
+          tapSquashY = 0
+        }
+      }
+    }
+    withAnimation(AppDesign.Motion.resolve(.spring(response: 0.40, dampingFraction: 0.80), reduceMotion: reduceMotion)) {
       fabOpen = false
       selectedTab = tab
     }
@@ -1002,17 +1272,18 @@ private struct LiquidFABCardTransitionModifier: ViewModifier, Animatable {
     if reduceMotion {
       content
         .opacity(Double(clamped))
-        .offset(y: (1 - clamped) * 6)
     } else {
-      let glassRaw = min(1.0, max(0.0, (clamped - 0.45) / 0.33))
+      // Opacity finishes in ~half the transform time; directional squash (0.96, 0.86) + +6pt toward bottom trigger
+      let glassRaw = min(1.0, max(0.0, (clamped - 0.18) / 0.34))
       let glassOpacity = glassRaw * glassRaw * (3.0 - 2.0 * glassRaw)
-      let liftRaw = min(1.0, max(0.0, (clamped - 0.36) / 0.64))
+      let liftRaw = min(1.0, max(0.0, (clamped - 0.12) / 0.88))
       let liftEase = 1.0 - pow(1.0 - liftRaw, 2.2)
-      let scale = 0.92 + 0.08 * liftEase
-      let yOffset = (1.0 - liftEase) * 20 - overshoot * 8
+      let scaleX = 0.96 + 0.04 * liftEase + overshoot * 0.02
+      let scaleY = 0.86 + 0.14 * liftEase + overshoot * 0.045
+      let yOffset = (1.0 - liftEase) * 6 - overshoot * 4
 
       content
-        .scaleEffect(scale, anchor: .bottomTrailing)
+        .scaleEffect(x: scaleX, y: scaleY, anchor: .bottomTrailing)
         .offset(y: yOffset)
         .opacity(Double(glassOpacity))
     }
@@ -1026,14 +1297,16 @@ private struct FABFlyoutMenuCard: View {
   let isOpen: Bool
   let onAction: (FABAction) -> Void
 
+  @State private var displayTab: PrimaryTab = .home
   @State private var rowsVisible = false
   @State private var itemPulses: [FABAction: Int] = [:]
   @State private var waveTask: Task<Void, Never>?
+  @State private var tabSyncTask: Task<Void, Never>?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.appAccentColor) private var appAccentColor
 
   private var contextualAction: FABAction? {
-    switch selectedTab {
+    switch displayTab {
     case .vocab: .addWord
     case .styles: .importStyle
     case .home, .settings: nil
@@ -1089,10 +1362,10 @@ private struct FABFlyoutMenuCard: View {
         .offset(y: rowsVisible || reduceMotion ? 0 : 8)
         .animation(
           reduceMotion
-            ? .easeOut(duration: 0.14)
+            ? .easeOut(duration: 0.12)
             : (rowsVisible
-              ? AppDesign.Motion.quickSpring.delay(0.075 + Double(index) * 0.035)
-              : .easeIn(duration: 0.12)),
+              ? AppDesign.Motion.easeOutDefault.delay(0.025 + Double(index) * 0.03)
+              : AppDesign.Motion.exitQuick),
           value: rowsVisible
         )
         .accessibilityIdentifier("fabMenu.\(item.rawValue)")
@@ -1102,15 +1375,34 @@ private struct FABFlyoutMenuCard: View {
     .frame(width: 204)
     .liquidGlassFloatingPanel(cornerRadius: 28, interactive: true)
     .onChange(of: isOpen) { opened in
+      tabSyncTask?.cancel()
+      tabSyncTask = nil
+      if opened {
+        displayTab = selectedTab
+      } else {
+        let targetTab = selectedTab
+        tabSyncTask = Task { @MainActor in
+          try? await Task.sleep(for: .milliseconds(reduceMotion ? 0 : 180))
+          guard !Task.isCancelled, !isOpen else { return }
+          displayTab = targetTab
+        }
+      }
       handleOpenStateChange(opened)
     }
+    .onChange(of: selectedTab) { nextTab in
+      if !isOpen && tabSyncTask == nil {
+        displayTab = nextTab
+      }
+    }
     .onAppear {
+      displayTab = selectedTab
       if isOpen {
         handleOpenStateChange(true)
       }
     }
     .onDisappear {
       waveTask?.cancel()
+      tabSyncTask?.cancel()
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("fabFlyoutMenu")
@@ -1138,60 +1430,179 @@ private struct FABFlyoutMenuCard: View {
   }
 }
 
-// MARK: - L6 Centered Long-Press Card Lift View
+// MARK: - Lightweight Per-Tab Content Entrance (Zero Full-TabView Offscreen Compositing)
+
+private struct TabContentEntranceModifier: ViewModifier {
+  let isActive: Bool
+  let direction: CGFloat
+
+  @State private var offsetX: CGFloat = 0
+  @State private var contentOpacity: Double = 1
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  func body(content: Content) -> some View {
+    content
+      .offset(x: reduceMotion ? 0 : offsetX)
+      .opacity(contentOpacity)
+      .onChange(of: isActive) { active in
+        guard active else { return }
+        if reduceMotion {
+          contentOpacity = 0.88
+          withAnimation(.easeOut(duration: 0.14)) {
+            contentOpacity = 1
+          }
+        } else {
+          offsetX = direction * 8
+          contentOpacity = 0.82
+          withAnimation(AppDesign.Motion.tabIn) {
+            offsetX = 0
+          }
+          withAnimation(AppDesign.Motion.tabInOpacity) {
+            contentOpacity = 1
+          }
+        }
+      }
+  }
+}
+
+private extension Notification.Name {
+  static let openLessDismissCenterLift = Notification.Name("openLessDismissCenterLift")
+}
+
+// MARK: - L6 Centered Long-Press Card Lift View (Continuous Source-Frame Lift + 60ms Menu Trail)
 
 private struct RootCenterLiftView: View {
   let presentation: CenterLiftPresentation
   let onDismiss: () -> Void
 
-  var body: some View {
-    VStack(spacing: 16) {
-      presentation.cardContent
-        .shadow(color: Color.black.opacity(0.22), radius: 24, x: 0, y: 10)
+  @State private var lifted = false
+  @State private var menuVisible = false
+  @State private var dismissing = false
+  @State private var dismissTask: Task<Void, Never>?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-      VStack(spacing: 2) {
-        ForEach(Array(presentation.actions.enumerated()), id: \.element.id) { idx, action in
-          if idx > 0 {
-            Rectangle()
-              .fill(AppDesign.separator.opacity(0.45))
-              .frame(height: 0.5)
-              .padding(.horizontal, 14)
-          }
-          Button {
-            AppHaptics.selection()
-            onDismiss()
-            action.handler()
-          } label: {
-            HStack(spacing: 12) {
-              Text(action.title)
-                .font(.callout.weight(.medium))
-              Spacer()
-              KubaiLineIcon(action.icon, size: 19, strokeWidth: 1.85)
+  var body: some View {
+    GeometryReader { proxy in
+      let globalFrame = proxy.frame(in: .global)
+      let targetCenterY = globalFrame.midY - 64
+      let sourceOffsetY: CGFloat = {
+        guard !reduceMotion, let src = presentation.sourceFrame else { return 0 }
+        let clampedSourceY = min(max(src.midY, globalFrame.minY + 90), globalFrame.maxY - 90)
+        return clampedSourceY - targetCenterY
+      }()
+      let hasSource = !reduceMotion && presentation.sourceFrame != nil
+
+      VStack(spacing: 16) {
+        presentation.cardContent
+          .shadow(
+            color: Color.black.opacity(lifted ? 0.24 : 0.04),
+            radius: lifted ? 24 : 6,
+            x: 0,
+            y: lifted ? 10 : 2
+          )
+          .scaleEffect(lifted ? 1.02 : (hasSource ? 1.0 : (reduceMotion ? 1.0 : 0.84)))
+          .offset(y: lifted ? 0 : sourceOffsetY)
+          .opacity(hasSource ? 1.0 : (lifted ? 1 : 0))
+          .animation(
+            lifted
+              ? AppDesign.Motion.resolve(AppDesign.Motion.previewOpen, reduceMotion: reduceMotion)
+              : AppDesign.Motion.resolve(.timingCurve(0.32, 0.72, 0.0, 1.0, duration: 0.22), reduceMotion: reduceMotion),
+            value: lifted
+          )
+
+        VStack(spacing: 2) {
+          ForEach(Array(presentation.actions.enumerated()), id: \.element.id) { idx, action in
+            if idx > 0 {
+              Rectangle()
+                .fill(AppDesign.separator.opacity(0.45))
+                .frame(height: 0.5)
+                .padding(.horizontal, 14)
             }
-            .foregroundStyle(action.isDestructive ? AppDesign.danger : AppDesign.ink)
-            .padding(.horizontal, 14)
-            .frame(height: 46)
-            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .liquidGlassInteractiveMenuRow(tint: action.isDestructive ? AppDesign.danger : nil)
+            Button {
+              AppHaptics.selection()
+              dismissCleanly(immediate: true) {
+                action.handler()
+              }
+            } label: {
+              HStack(spacing: 12) {
+                Text(action.title)
+                  .font(.callout.weight(.medium))
+                Spacer()
+                KubaiLineIcon(action.icon, size: 19, strokeWidth: 1.85)
+              }
+              .foregroundStyle(action.isDestructive ? AppDesign.danger : AppDesign.ink)
+              .padding(.horizontal, 14)
+              .frame(height: 46)
+              .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+              .liquidGlassInteractiveMenuRow(tint: action.isDestructive ? AppDesign.danger : nil)
+            }
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96, highlightCornerRadius: 20))
           }
-          .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96, highlightCornerRadius: 20))
         }
+        .padding(8)
+        .frame(width: 244)
+        .liquidGlassFloatingPanel(cornerRadius: 26, interactive: true)
+        .scaleEffect(x: menuVisible || reduceMotion ? 1 : 0.96, y: menuVisible || reduceMotion ? 1 : 0.86, anchor: .top)
+        .offset(y: menuVisible || reduceMotion ? 0 : -6)
+        .opacity(menuVisible ? 1 : 0)
+        .animation(
+          menuVisible
+            ? AppDesign.Motion.resolve(AppDesign.Motion.previewButtons, reduceMotion: reduceMotion)
+                .delay(reduceMotion ? 0 : 0.06)
+            : AppDesign.Motion.resolveExit(reduceMotion: reduceMotion),
+          value: menuVisible
+        )
       }
-      .padding(8)
-      .frame(width: 244)
-      .liquidGlassFloatingPanel(cornerRadius: 26, interactive: true)
+      .padding(.horizontal, AppDesign.Space.page)
+      .position(x: proxy.size.width * 0.5, y: proxy.size.height * 0.5)
     }
-    .padding(.horizontal, AppDesign.Space.page)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+    .accessibilityAddTraits(.isModal)
+    .accessibilityAction(.escape) {
+      dismissCleanly()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .openLessDismissCenterLift)) { _ in
+      dismissCleanly()
+    }
+    .onAppear {
+      lifted = true
+      menuVisible = true
+    }
+    .onDisappear {
+      dismissTask?.cancel()
+    }
+  }
+
+  private func dismissCleanly(immediate: Bool = false, after: (@MainActor () -> Void)? = nil) {
+    guard !dismissing else { return }
+    dismissing = true
+    dismissTask?.cancel()
+    if immediate || reduceMotion || presentation.sourceFrame == nil {
+      onDismiss()
+      after?()
+      return
+    }
+    menuVisible = false
+    lifted = false
+    dismissTask = Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(200))
+      guard !Task.isCancelled else { return }
+      onDismiss()
+      after?()
+    }
   }
 }
 
-// MARK: - Contextual 3-Part Selection Dock Bar
+// MARK: - Contextual 3-Part Selection Dock Bar (Preset 2e: Surface First, Buttons Lag 30ms)
 
 struct SelectionActionDockBar: View {
   let selectedCount: Int
+  var emptyTitle: String = "选择词条"
   var onSync: (() -> Void)? = nil
   let onDelete: () -> Void
+
+  @State private var appeared = false
+  @State private var buttonsVisible = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     HStack(spacing: 10) {
@@ -1208,12 +1619,16 @@ struct SelectionActionDockBar: View {
         }
         .buttonStyle(LiquidGlassPressButtonStyle())
         .disabled(selectedCount == 0)
+        .opacity(buttonsVisible || reduceMotion ? 1 : 0.72)
+        .offset(x: buttonsVisible || reduceMotion ? 0 : -8)
         .accessibilityLabel("同步至键盘")
       }
 
-      Text(selectedCount > 0 ? "已选 \(selectedCount) 项" : "选择词条")
-        .font(.subheadline.weight(.semibold))
+      Text(selectedCount > 0 ? "已选 \(selectedCount) 项" : emptyTitle)
+        .font(.subheadline.weight(.semibold).monospacedDigit())
         .foregroundStyle(AppDesign.ink)
+        .contentTransition(.numericText())
+        .animation(.snappy(duration: 0.22), value: selectedCount)
         .frame(maxWidth: .infinity)
         .frame(height: 48)
         .liquidGlassCapsule(interactive: false)
@@ -1234,9 +1649,24 @@ struct SelectionActionDockBar: View {
       }
       .buttonStyle(LiquidGlassPressButtonStyle())
       .disabled(selectedCount == 0)
+      .opacity(buttonsVisible || reduceMotion ? 1 : 0.72)
+      .offset(x: buttonsVisible || reduceMotion ? 0 : -8)
       .accessibilityLabel("删除")
     }
     .padding(.horizontal, AppDesign.Space.page)
     .padding(.bottom, 8)
+    .scaleEffect(appeared || reduceMotion ? 1.0 : 0.96)
+    .offset(y: appeared || reduceMotion ? 0 : 6)
+    .opacity(appeared ? 1 : 0)
+    .animation(AppDesign.Motion.resolve(AppDesign.Motion.toolbarSurface, reduceMotion: reduceMotion), value: appeared)
+    .animation(
+      AppDesign.Motion.resolve(AppDesign.Motion.toolbarButtons, reduceMotion: reduceMotion)
+        .delay(reduceMotion ? 0 : 0.03),
+      value: buttonsVisible
+    )
+    .onAppear {
+      appeared = true
+      buttonsVisible = true
+    }
   }
 }

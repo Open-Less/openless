@@ -34,11 +34,13 @@ final class GiellaKeyboardView: UIView,
   DictusLongPressCursorMovementDelegate,
   UIGestureRecognizerDelegate
 {
-  private static let pauseBeforeRepeatTimeInterval: TimeInterval = 0.5
-  private static let keyRepeatTimeInterval: TimeInterval = 0.1
-  private static let wordModeRepeatTimeInterval: TimeInterval = 0.35
+  private static let pauseBeforeRepeatTimeInterval: TimeInterval = 0.38
+  private static let keyRepeatTimeInterval: TimeInterval = 0.085
+  private static let fastKeyRepeatTimeInterval: TimeInterval = 0.055
+  private static let wordModeRepeatTimeInterval: TimeInterval = 0.22
   private static let overlayDismissDelay: TimeInterval = 0.04
-  private static let wordModeThreshold = 20
+  private static let fastRepeatThreshold = 4
+  private static let wordModeThreshold = 10
   private static let keyHoldDelay: TimeInterval = 0.5
   private static let micHoldDelay: TimeInterval = VoiceGesture.holdDelay
 
@@ -58,19 +60,46 @@ final class GiellaKeyboardView: UIView,
   private weak var spaceHoldTouch: UITouch?
   private var voiceMicHoldActive = false
   private var voiceMicHoldStartPoint: CGPoint = .zero
+  private var isTrackpadDimmed = false
 
   var page: KeyboardPage = .normal {
     didSet {
       guard page != oldValue else { return }
-      update()
+      if Self.isLetterCasePage(oldValue) && Self.isLetterCasePage(page) {
+        refreshVisibleCellsInPlaceForCaseChange()
+      } else {
+        update()
+      }
+    }
+  }
+
+  private static func isLetterCasePage(_ p: KeyboardPage) -> Bool {
+    p == .normal || p == .shifted || p == .capslock
+  }
+
+  private func refreshVisibleCellsInPlaceForCaseChange() {
+    let rows = currentPage
+    for indexPath in collectionView.indexPathsForVisibleItems {
+      guard indexPath.section < rows.count,
+            indexPath.row < rows[indexPath.section].count,
+            let cell = collectionView.cellForItem(at: indexPath) as? KeyCell,
+            let keyView = cell.keyView
+      else { continue }
+      let key = rows[indexPath.section][indexPath.row]
+      keyView.applyInPlaceCaseUpdate(page: page, key: key)
+      if let label = key.accessibilityLabel(for: page, localizer: localizer) {
+        keyView.accessibilityLabel = label
+      }
     }
   }
 
   private(set) var returnKeyAppearance: ReturnKeyAppearance = .standard
   private(set) var voiceRecording: Bool = false
+  private(set) var spacebarStreamingText: String?
 
   /// Strict mutual exclusion: when `true`, holding Space starts voice recording and NEVER enters TrackpadCursor.
   var spaceHoldUsesRecording = false
+  private(set) var lastVoiceHoldWasSpacebar = false
 
   private var currentPage: [[KeyDefinition]] {
     definition.rows(for: page)
@@ -152,6 +181,7 @@ final class GiellaKeyboardView: UIView,
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   func updateTheme(_ theme: DictusTheme) {
+    guard theme != self.theme else { return }
     self.theme = theme
     update()
   }
@@ -166,7 +196,10 @@ final class GiellaKeyboardView: UIView,
 
   func update() {
     backgroundColor = .clear
-    keyboardButtonFrame = nil
+    let pageHasGlobe = currentPage.contains { row in row.contains { $0.type == .globe } }
+    if !pageHasGlobe {
+      keyboardButtonFrame = nil
+    }
     calculateRows()
   }
 
@@ -180,12 +213,19 @@ final class GiellaKeyboardView: UIView,
         let indexPath = IndexPath(row: row, section: section)
         guard let cell = collectionView.cellForItem(at: indexPath) as? KeyCell else { continue }
         let isPressed = activeKey?.indexPath == indexPath
-        cell.configure(
-          page: page, key: key, theme: theme, traits: traitCollection,
-          returnKey: appearance, voiceRecording: voiceRecording, localizer: localizer,
-          capInsets: capInsets(at: indexPath)
-        )
-        cell.keyView?.active = isPressed
+        if let kv = cell.keyView {
+          kv.applyReturnKeyAppearance(appearance, isPressed: isPressed)
+          kv.accessibilityLabel = appearance.style.localizedLabel(localizer: localizer)
+          kv.accessibilityTraits = appearance.isEnabled ? .keyboardKey : [.keyboardKey, .notEnabled]
+        } else {
+          cell.configure(
+            page: page, key: key, theme: theme, traits: traitCollection,
+            returnKey: appearance, voiceRecording: voiceRecording,
+            spacebarStreamingText: spacebarStreamingText, localizer: localizer,
+            capInsets: capInsets(at: indexPath)
+          )
+          cell.keyView?.active = isPressed
+        }
       }
     }
   }
@@ -199,11 +239,34 @@ final class GiellaKeyboardView: UIView,
         guard case .voiceMic = key.type else { continue }
         let indexPath = IndexPath(row: row, section: section)
         guard let cell = collectionView.cellForItem(at: indexPath) as? KeyCell else { continue }
-        cell.configure(
-          page: page, key: key, theme: theme, traits: traitCollection,
-          returnKey: returnKeyAppearance, voiceRecording: voiceRecording, localizer: localizer,
-          capInsets: capInsets(at: indexPath)
-        )
+        if let kv = cell.keyView {
+          kv.applyVoiceRecording(recording)
+        } else {
+          cell.configure(
+            page: page, key: key, theme: theme, traits: traitCollection,
+            returnKey: returnKeyAppearance, voiceRecording: voiceRecording,
+            spacebarStreamingText: spacebarStreamingText, localizer: localizer,
+            capInsets: capInsets(at: indexPath)
+          )
+        }
+      }
+    }
+  }
+
+  /// Updates the live streaming transcript displayed inside the spacebar key in-place
+  /// without reloading the collection view or interrupting touches.
+  func updateSpacebarStreamingText(_ text: String?) {
+    let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let normalized = (trimmed?.isEmpty ?? true) ? nil : trimmed
+    guard normalized != spacebarStreamingText else { return }
+    spacebarStreamingText = normalized
+    for section in 0..<currentPage.count {
+      for row in 0..<currentPage[section].count {
+        let key = currentPage[section][row]
+        guard case .spacebar = key.type else { continue }
+        let indexPath = IndexPath(row: row, section: section)
+        guard let cell = collectionView.cellForItem(at: indexPath) as? KeyCell else { continue }
+        cell.keyView?.applySpacebarStreamingText(normalized)
       }
     }
   }
@@ -234,6 +297,7 @@ final class GiellaKeyboardView: UIView,
     ghost.topAnchor.constraint(equalTo: topAnchor, constant: ghost.frame.minY).dictusEnable(priority: .required)
     ghost.widthAnchor.constraint(equalToConstant: ghost.frame.width).dictusEnable(priority: .required)
     ghost.heightAnchor.constraint(equalToConstant: ghost.frame.height).dictusEnable(priority: .required)
+    ghost.layoutIfNeeded()
 
     let overlay = DictusKeyOverlayView(ghostKeyView: ghost, key: key, theme: theme)
     overlay.translatesAutoresizingMaskIntoConstraints = false
@@ -293,6 +357,7 @@ final class GiellaKeyboardView: UIView,
     (longpressController as? DictusLongPressCursorMovementController)?.cancel()
     longpressController = nil
     currentlyLongpressedKey = nil
+    setTrackpadKeysDimmed(false, animated: false)
     collectionView.alpha = 1.0
     spaceHoldTouch = nil
     activeTouch = nil
@@ -301,6 +366,26 @@ final class GiellaKeyboardView: UIView,
     dismissOverlayTimer = nil
     cancelKeyRepeat()
     removeAllOverlays()
+  }
+
+  private func setTrackpadKeysDimmed(_ dimmed: Bool, animated: Bool) {
+    guard isTrackpadDimmed != dimmed || !animated else { return }
+    isTrackpadDimmed = dimmed
+    let apply = {
+      for cell in self.collectionView.visibleCells {
+        (cell as? KeyCell)?.keyView?.setTrackpadDimmed(dimmed)
+      }
+    }
+    if animated && !UIAccessibility.isReduceMotionEnabled {
+      UIView.animate(
+        withDuration: dimmed ? 0.16 : 0.14,
+        delay: 0,
+        options: [.beginFromCurrentState, .curveEaseOut],
+        animations: apply
+      )
+    } else {
+      apply()
+    }
   }
 
   func removeAllOverlays() {
@@ -339,7 +424,12 @@ final class GiellaKeyboardView: UIView,
   func longpressDidCancel() {
     longpressController = nil
     currentlyLongpressedKey = nil
-    collectionView.alpha = 1.0
+    setTrackpadKeysDimmed(false, animated: true)
+    if collectionView.alpha < 1.0 {
+      UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
+        self.collectionView.alpha = 1.0
+      }
+    }
   }
 
   func longpress(didSelectKey key: KeyDefinition) {
@@ -504,10 +594,18 @@ final class GiellaKeyboardView: UIView,
   }
 
   private func handleTouches(_ touches: Set<UITouch>) {
-    for touch in touches {
+    let ordered = touches.sorted { $0.timestamp < $1.timestamp }
+    for touch in ordered {
       guard let indexPath = resolvedIndexPath(at: touch.location(in: collectionView)) else { continue }
       let key = currentPage[indexPath.section][indexPath.row]
       guard key.type != .spacer else { continue }
+
+      // Multi-touch rollover within the same frame: commit the previous touch-up key before activating the next.
+      if let prior = activeKey?.key, prior.type.triggersOnTouchUp {
+        delegate?.didTriggerKey(prior)
+        activeTouch = nil
+        activeKey = nil
+      }
 
       if case .spacebar = key.type, !spaceHoldUsesRecording {
         spaceHoldTouch = touch
@@ -526,6 +624,10 @@ final class GiellaKeyboardView: UIView,
           return
         }
         keyTriggerTiming = KeyTriggerTiming(time: now, key: key)
+      } else {
+        // Pressing any non-Shift key resets double-tap Shift timing so rapid `Shift -> letter -> Shift`
+        // never falsely triggers CapsLock.
+        keyTriggerTiming = nil
       }
 
       if !key.type.isInputKey { removeAllOverlays() }
@@ -571,9 +673,14 @@ final class GiellaKeyboardView: UIView,
         let key = currentPage[indexPath.section][indexPath.row]
         guard key.type != .spacer else { continue }
         // If touch began on an input key (e.g. 'm') and finger slides onto an action/modifier key
-        // (Return/Send, Backspace, Shift, Space, etc.), cancel cleanly instead of drifting the popup
-        // or accidentally firing Send/Delete.
+        // (Return/Send, Backspace, Shift, Space, etc.), apply a 12pt edge hysteresis so minor thumb
+        // drift from Row 3 letters doesn't drop the keystroke; beyond hysteresis, cancel cleanly.
         if currentActive.key.type.isInputKey && !key.type.isInputKey {
+          if let originRect = collectionView.layoutAttributesForItem(at: currentActive.indexPath)?.frame,
+             originRect.insetBy(dx: -8, dy: -12).contains(location)
+          {
+            return
+          }
           removeAllOverlays()
           activeTouch = nil
           activeKey = nil
@@ -666,6 +773,7 @@ final class GiellaKeyboardView: UIView,
       case .spacebar:
         if spaceHoldUsesRecording {
           // Strict mutual exclusion: hold-to-talk ONLY, never enters TrackpadCursor.
+          lastVoiceHoldWasSpacebar = true
           voiceMicHoldActive = true
           voiceMicHoldStartPoint = recognizer.location(in: self)
           activeKey = nil
@@ -675,11 +783,12 @@ final class GiellaKeyboardView: UIView,
           trackpad.delegate = self
           longpressController = trackpad
           activeKey = nil
-          trackpad.showBlankKeys(over: collectionView)
-          collectionView.alpha = 0
+          KeyboardClickSounds.playVoiceBoundaryFeedback(hapticStrength: .medium)
+          setTrackpadKeysDimmed(true, animated: true)
           trackpad.touchesBegan(recognizer.location(in: collectionView))
         }
       case .voiceMic:
+        lastVoiceHoldWasSpacebar = false
         voiceMicHoldActive = true
         voiceMicHoldStartPoint = recognizer.location(in: self)
         activeKey = nil
@@ -720,7 +829,10 @@ final class GiellaKeyboardView: UIView,
       if timer.timeInterval == Self.pauseBeforeRepeatTimeInterval {
         keyRepeatTimer?.invalidate()
         keyRepeatTimer = makeKeyRepeatTimer(timeInterval: Self.keyRepeatTimeInterval)
-      } else if deleteRepeatCount == Self.wordModeThreshold + 1 && timer.timeInterval == Self.keyRepeatTimeInterval {
+      } else if deleteRepeatCount == Self.fastRepeatThreshold && timer.timeInterval == Self.keyRepeatTimeInterval {
+        keyRepeatTimer?.invalidate()
+        keyRepeatTimer = makeKeyRepeatTimer(timeInterval: Self.fastKeyRepeatTimeInterval)
+      } else if deleteRepeatCount == Self.wordModeThreshold + 1 && timer.timeInterval == Self.fastKeyRepeatTimeInterval {
         keyRepeatTimer?.invalidate()
         keyRepeatTimer = makeKeyRepeatTimer(timeInterval: Self.wordModeRepeatTimeInterval)
       }
@@ -806,7 +918,8 @@ final class GiellaKeyboardView: UIView,
     let key = currentPage[indexPath.section][indexPath.row]
     cell.configure(
       page: page, key: key, theme: theme, traits: traitCollection,
-      returnKey: returnKeyAppearance, voiceRecording: voiceRecording, localizer: localizer,
+      returnKey: returnKeyAppearance, voiceRecording: voiceRecording,
+      spacebarStreamingText: spacebarStreamingText, localizer: localizer,
       capInsets: capInsets(at: indexPath)
     )
     return cell
@@ -853,43 +966,71 @@ final class GiellaKeyboardView: UIView,
       traits: UITraitCollection,
       returnKey: ReturnKeyAppearance,
       voiceRecording: Bool,
+      spacebarStreamingText: String?,
       localizer: InterfaceLocalizer,
       capInsets: UIEdgeInsets?
     ) {
-      contentView.subviews.forEach { $0.removeFromSuperview() }
-      keyView = nil
       if case .spacer = key.type {
+        contentView.subviews.forEach { $0.removeFromSuperview() }
+        keyView = nil
         let empty = UIView(frame: .zero)
         empty.translatesAutoresizingMaskIntoConstraints = false
         empty.backgroundColor = .clear
         contentView.addSubview(empty)
         empty.dictusFill(superview: contentView)
-      } else {
-        let kv = DictusKeyView(
-          page: page, key: key, theme: theme, traits: traits,
-          returnKey: returnKey, voiceRecording: voiceRecording, localizer: localizer, capInsets: capInsets
+        return
+      }
+
+      let kv: DictusKeyView
+      if let existing = keyView,
+         existing.canReuseInPlace(for: key, page: page, theme: theme, capInsets: capInsets)
+      {
+        existing.applyInPlaceUpdate(
+          page: page,
+          key: key,
+          returnKey: returnKey,
+          voiceRecording: voiceRecording,
+          spacebarStreamingText: spacebarStreamingText
         )
-        if let label = key.accessibilityLabel(for: page, localizer: localizer) {
-          kv.isAccessibilityElement = true
-          kv.accessibilityLabel = label
-          switch key.type {
-          case .input(let character, _):
-            kv.accessibilityIdentifier = "keyboardKey-" + character.lowercased()
-          case .languageSwitch(let currentLanguage):
-            kv.accessibilityIdentifier = "keyboardLanguageToggle"
-            kv.accessibilityValue = currentLanguage
-            kv.accessibilityTraits = .button
-          case .returnKey:
-            kv.accessibilityLabel = returnKey.style.localizedLabel(localizer: localizer)
-            kv.accessibilityTraits = returnKey.isEnabled ? .keyboardKey : [.keyboardKey, .notEnabled]
-          default:
-            break
-          }
+        kv = existing
+      } else {
+        contentView.subviews.forEach { $0.removeFromSuperview() }
+        let created = DictusKeyView(
+          page: page, key: key, theme: theme, traits: traits,
+          returnKey: returnKey, voiceRecording: voiceRecording,
+          spacebarStreamingText: spacebarStreamingText, localizer: localizer, capInsets: capInsets
+        )
+        created.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(created)
+        created.dictusFill(superview: contentView)
+        keyView = created
+        kv = created
+      }
+
+      if let label = key.accessibilityLabel(for: page, localizer: localizer) {
+        kv.isAccessibilityElement = true
+        kv.accessibilityLabel = label
+        kv.accessibilityIdentifier = nil
+        kv.accessibilityValue = nil
+        kv.accessibilityTraits = .keyboardKey
+        switch key.type {
+        case .input(let character, _):
+          kv.accessibilityIdentifier = "keyboardKey-" + character.lowercased()
+        case .languageSwitch(let currentLanguage):
+          kv.accessibilityIdentifier = "keyboardLanguageToggle"
+          kv.accessibilityValue = currentLanguage
+          kv.accessibilityTraits = .button
+        case .returnKey:
+          kv.accessibilityLabel = returnKey.style.localizedLabel(localizer: localizer)
+          kv.accessibilityTraits = returnKey.isEnabled ? .keyboardKey : [.keyboardKey, .notEnabled]
+        default:
+          break
         }
-        kv.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(kv)
-        kv.dictusFill(superview: contentView)
-        keyView = kv
+      } else {
+        kv.isAccessibilityElement = false
+        kv.accessibilityLabel = nil
+        kv.accessibilityIdentifier = nil
+        kv.accessibilityValue = nil
       }
     }
 

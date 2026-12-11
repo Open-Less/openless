@@ -47,6 +47,7 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
   private static let modernSpeechMinAvailableBytes: UInt64 = 10 * 1024 * 1024
   private static let legacySpeechMinAvailableBytes: UInt64 = 12 * 1024 * 1024
   private static let legacyOnDeviceMinAvailableBytes: UInt64 = 20 * 1024 * 1024
+  private static let modernLocaleCache = ModernSpeechLocaleCache()
 
   init() {}
 
@@ -63,13 +64,28 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
 
   // MARK: - Locale & Streaming Temporary WAV Helpers
 
-  func resolveLocale(_ identifier: String) -> Locale {
+  func resolveLocale(
+    _ identifier: String,
+    scriptPreference: ChineseScriptPreference = .simplified
+  ) -> Locale {
     let normalized = Self.normalizeLocaleIdentifier(identifier)
     if !normalized.isEmpty {
       return Locale(identifier: normalized)
     }
+    if scriptPreference == .traditional {
+      for preferred in Locale.preferredLanguages {
+        let candidate = Self.normalizeLocaleIdentifier(preferred)
+        if candidate.hasPrefix("zh-Hant") {
+          return Locale(identifier: candidate)
+        }
+      }
+      return Locale(identifier: "zh-Hant-TW")
+    }
     for preferred in Locale.preferredLanguages {
       let candidate = Self.normalizeLocaleIdentifier(preferred)
+      if candidate.hasPrefix("zh-Hant") {
+        return Locale(identifier: "zh-Hans-CN")
+      }
       if !candidate.isEmpty {
         return Locale(identifier: candidate)
       }
@@ -77,7 +93,10 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
     return Locale(identifier: "zh-Hans-CN")
   }
 
-  func makeTemporaryWAV(fromPCMURL pcmURL: URL) throws -> URL {
+  func makeTemporaryWAV(
+    fromPCMURL pcmURL: URL,
+    noiseReductionEnabled: Bool = true
+  ) throws -> URL {
     guard FileManager.default.fileExists(atPath: pcmURL.path) else {
       throw StagedAudioError.fileNotFound
     }
@@ -94,7 +113,18 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
       throw StagedAudioError.exceedsMaxSize
     }
 
-    let dataByteCount = UInt32(pcmByteCount)
+    let shouldEnhance = noiseReductionEnabled
+      && pcmByteCount <= 4 * 1024 * 1024
+      && Self.hasMemoryHeadroom(available: Self.availableMemoryBytes(), atLeast: 16 * 1024 * 1024)
+    let enhancedPCM: Data? = shouldEnhance
+      ? (try? autoreleasepool {
+        let raw = try Data(contentsOf: pcmURL)
+        return SpeechAudioEnhancer.enhancePCM16kMono(raw)
+      })
+      : nil
+    let effectiveByteCount = enhancedPCM?.count ?? pcmByteCount
+
+    let dataByteCount = UInt32(effectiveByteCount)
     let riffChunkSize = 36 &+ dataByteCount
     let byteRate = Self.sampleRate * UInt32(Self.channelCount) * UInt32(Self.bitsPerSample / 8)
     let blockAlign = Self.channelCount * (Self.bitsPerSample / 8)
@@ -122,13 +152,18 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
     }
 
     do {
-      let inputHandle = try FileHandle(forReadingFrom: pcmURL)
-      defer { try? inputHandle.close() }
-
       let outputHandle = try FileHandle(forWritingTo: wavURL)
       defer { try? outputHandle.close() }
 
       try outputHandle.write(contentsOf: header)
+
+      if let enhancedPCM {
+        try outputHandle.write(contentsOf: enhancedPCM)
+        return wavURL
+      }
+
+      let inputHandle = try FileHandle(forReadingFrom: pcmURL)
+      defer { try? inputHandle.close() }
 
       var remaining = pcmByteCount
       while remaining > 0 {
@@ -159,12 +194,20 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
   // MARK: - KeyboardSpeechTranscribing
 
   func isAvailable(localeIdentifier: String) async -> Bool {
+    await isAvailable(localeIdentifier: localeIdentifier, scriptPreference: .simplified)
+  }
+
+  func isAvailable(
+    localeIdentifier: String,
+    scriptPreference: ChineseScriptPreference
+  ) async -> Bool {
     let available = Self.availableMemoryBytes()
     if #available(iOS 26.0, *) {
       if Self.hasMemoryHeadroom(available: available, atLeast: Self.modernSpeechMinAvailableBytes),
          await resolveInstalledModernModule(
-           for: resolveLocale(localeIdentifier),
-           rawIdentifier: localeIdentifier
+           for: resolveLocale(localeIdentifier, scriptPreference: scriptPreference),
+           rawIdentifier: localeIdentifier,
+           scriptPreference: scriptPreference
          ) != nil
       {
         return true
@@ -177,6 +220,20 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
   }
 
   func transcribeStagedPCM(at pcmURL: URL, localeIdentifier: String) async throws -> String {
+    try await transcribeStagedPCM(
+      at: pcmURL,
+      localeIdentifier: localeIdentifier,
+      scriptPreference: .simplified,
+      noiseReductionEnabled: true
+    )
+  }
+
+  func transcribeStagedPCM(
+    at pcmURL: URL,
+    localeIdentifier: String,
+    scriptPreference: ChineseScriptPreference,
+    noiseReductionEnabled: Bool
+  ) async throws -> String {
     guard Self.fileByteSize(at: pcmURL) >= StreamingStagedAudio.minimumBytes else {
       throw TranscriberError.audioTooShort
     }
@@ -193,10 +250,30 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
       throw TranscriberError.unavailable
     }
 
-    let wavURL = try makeTemporaryWAV(fromPCMURL: pcmURL)
-    defer { try? FileManager.default.removeItem(at: wavURL) }
+    // Zero-copy fast path: when `WebViewAudioCapture` already streamed directly into a canonical
+    // 16kHz Int16 mono `.wav` file (with WebKit's native `noiseSuppression` + `autoGainControl`
+    // already applied during capture), pass the `.wav` URL straight to `SpeechAnalyzer` /
+    // `SFSpeechRecognizer` — zero RAM copy, zero temp file write, zero double-denoise!
+    let isPreFormattedWAV = pcmURL.pathExtension.lowercased() == "wav"
+    let wavURL: URL
+    let shouldDeleteWAV: Bool
+    if isPreFormattedWAV {
+      wavURL = pcmURL
+      shouldDeleteWAV = false
+    } else {
+      wavURL = try makeTemporaryWAV(
+        fromPCMURL: pcmURL,
+        noiseReductionEnabled: noiseReductionEnabled
+      )
+      shouldDeleteWAV = true
+    }
+    defer {
+      if shouldDeleteWAV {
+        try? FileManager.default.removeItem(at: wavURL)
+      }
+    }
 
-    let locale = resolveLocale(localeIdentifier)
+    let locale = resolveLocale(localeIdentifier, scriptPreference: scriptPreference)
     var modernError: Error?
 
     if #available(iOS 26.0, *),
@@ -209,9 +286,15 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
         if let text = try await transcribeWithModernSpeechIfInstalled(
           wavURL: wavURL,
           locale: locale,
-          rawIdentifier: localeIdentifier
+          rawIdentifier: localeIdentifier,
+          scriptPreference: scriptPreference
         ) {
-          let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+          let trimmed = ChineseScriptConverter.apply(
+            to: text.trimmingCharacters(in: .whitespacesAndNewlines),
+            preference: scriptPreference,
+            mode: .dictation,
+            recognizedLocale: localeIdentifier
+          )
           if !trimmed.isEmpty {
             return trimmed
           }
@@ -226,9 +309,15 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
       let legacyText = try await transcribeWithLegacySpeech(
         wavURL: wavURL,
         locale: locale,
-        rawIdentifier: localeIdentifier
+        rawIdentifier: localeIdentifier,
+        scriptPreference: scriptPreference
       )
-      let trimmed = legacyText.trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmed = ChineseScriptConverter.apply(
+        to: legacyText.trimmingCharacters(in: .whitespacesAndNewlines),
+        preference: scriptPreference,
+        mode: .dictation,
+        recognizedLocale: localeIdentifier
+      )
       guard !trimmed.isEmpty else { throw TranscriberError.emptyResult }
       return trimmed
     } catch {
@@ -244,7 +333,8 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
   @available(iOS 26.0, *)
   private func resolveInstalledModernModule(
     for primary: Locale,
-    rawIdentifier: String
+    rawIdentifier: String,
+    scriptPreference: ChineseScriptPreference
   ) async -> (any SpeechModule)? {
     guard Self.hasMemoryHeadroom(
       available: Self.availableMemoryBytes(),
@@ -252,12 +342,29 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
     ) else {
       return nil
     }
-    let candidates = candidateLocales(primary: primary, rawIdentifier: rawIdentifier)
+    let cacheKey = "\(rawIdentifier.lowercased())|\(scriptPreference.rawValue)"
+    if let cached = Self.modernLocaleCache.lookup(key: cacheKey) {
+      switch cached {
+      case .speechTranscriber(let localeID):
+        return SpeechTranscriber(locale: Locale(identifier: localeID), preset: .transcription)
+      case .dictationTranscriber(let localeID):
+        return DictationTranscriber(locale: Locale(identifier: localeID), preset: .shortDictation)
+      case .unavailable:
+        return nil
+      }
+    }
+
+    let candidates = candidateLocales(
+      primary: primary,
+      rawIdentifier: rawIdentifier,
+      scriptPreference: scriptPreference
+    )
     if SpeechTranscriber.isAvailable {
       for candidate in candidates {
         if let supported = await SpeechTranscriber.supportedLocale(equivalentTo: candidate) {
           let transcriber = SpeechTranscriber(locale: supported, preset: .transcription)
           if await AssetInventory.status(forModules: [transcriber]) == .installed {
+            Self.modernLocaleCache.store(.speechTranscriber(supported.identifier), for: cacheKey)
             return transcriber
           }
         }
@@ -267,10 +374,12 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
       if let supported = await DictationTranscriber.supportedLocale(equivalentTo: candidate) {
         let dictation = DictationTranscriber(locale: supported, preset: .shortDictation)
         if await AssetInventory.status(forModules: [dictation]) == .installed {
+          Self.modernLocaleCache.store(.dictationTranscriber(supported.identifier), for: cacheKey)
           return dictation
         }
       }
     }
+    Self.modernLocaleCache.store(.unavailable, for: cacheKey)
     return nil
   }
 
@@ -278,9 +387,14 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
   private func transcribeWithModernSpeechIfInstalled(
     wavURL: URL,
     locale: Locale,
-    rawIdentifier: String
+    rawIdentifier: String,
+    scriptPreference: ChineseScriptPreference
   ) async throws -> String? {
-    guard let module = await resolveInstalledModernModule(for: locale, rawIdentifier: rawIdentifier) else {
+    guard let module = await resolveInstalledModernModule(
+      for: locale,
+      rawIdentifier: rawIdentifier,
+      scriptPreference: scriptPreference
+    ) else {
       return nil
     }
 
@@ -350,8 +464,16 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
 
   // MARK: - iOS 16–25 / Fallback SFSpeechRecognizer Path
 
-  private func resolveLegacyRecognizer(for primary: Locale, rawIdentifier: String) -> SFSpeechRecognizer? {
-    for candidate in candidateLocales(primary: primary, rawIdentifier: rawIdentifier) {
+  private func resolveLegacyRecognizer(
+    for primary: Locale,
+    rawIdentifier: String,
+    scriptPreference: ChineseScriptPreference
+  ) -> SFSpeechRecognizer? {
+    for candidate in candidateLocales(
+      primary: primary,
+      rawIdentifier: rawIdentifier,
+      scriptPreference: scriptPreference
+    ) {
       if let recognizer = SFSpeechRecognizer(locale: candidate), recognizer.isAvailable {
         return recognizer
       }
@@ -362,7 +484,8 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
   private func transcribeWithLegacySpeech(
     wavURL: URL,
     locale: Locale,
-    rawIdentifier: String
+    rawIdentifier: String,
+    scriptPreference: ChineseScriptPreference
   ) async throws -> String {
     let available = Self.availableMemoryBytes()
     guard Self.hasMemoryHeadroom(available: available, atLeast: Self.legacySpeechMinAvailableBytes) else {
@@ -371,16 +494,25 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
     guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
       throw TranscriberError.unauthorized
     }
-    guard let recognizer = resolveLegacyRecognizer(for: locale, rawIdentifier: rawIdentifier) else {
+    guard let recognizer = resolveLegacyRecognizer(
+      for: locale,
+      rawIdentifier: rawIdentifier,
+      scriptPreference: scriptPreference
+    ) else {
       throw TranscriberError.unavailable
     }
 
-    let request = SFSpeechURLRecognitionRequest(url: wavURL)
     let allowOnDevice = Self.hasMemoryHeadroom(
       available: available,
       atLeast: Self.legacyOnDeviceMinAvailableBytes
     )
-    request.requiresOnDeviceRecognition = allowOnDevice && recognizer.supportsOnDeviceRecognition
+    // Strictly enforce on-device recognition in the keyboard extension: never silently upload
+    // voice audio to Apple servers when memory headroom is tight.
+    guard allowOnDevice, recognizer.supportsOnDeviceRecognition else {
+      throw TranscriberError.unavailable
+    }
+    let request = SFSpeechURLRecognitionRequest(url: wavURL)
+    request.requiresOnDeviceRecognition = true
     request.shouldReportPartialResults = false
     request.addsPunctuation = true
     request.taskHint = .dictation
@@ -424,7 +556,11 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
 
   // MARK: - Utilities
 
-  private func candidateLocales(primary: Locale, rawIdentifier: String) -> [Locale] {
+  private func candidateLocales(
+    primary: Locale,
+    rawIdentifier: String,
+    scriptPreference: ChineseScriptPreference = .simplified
+  ) -> [Locale] {
     var result: [Locale] = []
     var seen: Set<String> = []
 
@@ -441,10 +577,24 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
     let trimmed = rawIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
     let isAuto = trimmed.isEmpty || trimmed.caseInsensitiveCompare("auto") == .orderedSame
     if isAuto {
+      if scriptPreference == .simplified {
+        appendUnique("zh-Hans-CN")
+        appendUnique("en-US")
+      } else {
+        appendUnique("zh-Hant-TW")
+        appendUnique("zh-Hant-HK")
+      }
       for preferred in Locale.preferredLanguages.prefix(3) {
+        let canonical = Self.normalizeLocaleIdentifier(preferred)
+        if scriptPreference == .simplified && canonical.hasPrefix("zh-Hant") {
+          continue
+        }
         appendUnique(preferred)
       }
-      for fallback in ["zh-Hans-CN", "en-US", "zh-Hant-TW", "ja-JP", "ko-KR"] {
+      let fallbacks = scriptPreference == .simplified
+        ? ["zh-Hans-CN", "en-US", "zh-Hant-TW", "ja-JP", "ko-KR"]
+        : ["zh-Hant-TW", "zh-Hant-HK", "zh-Hans-CN", "en-US", "ja-JP", "ko-KR"]
+      for fallback in fallbacks {
         appendUnique(fallback)
       }
     }
@@ -565,5 +715,43 @@ private nonisolated final class LegacyRecognitionWaiter: @unchecked Sendable {
     timer?.cancel()
     runningTask?.cancel()
     cont?.resume(with: result)
+  }
+}
+
+/// Process-lifetime cache for iOS 26+ `SpeechTranscriber`/`DictationTranscriber` installed locale
+/// resolution (avoids 2 serial `speechd` AssetInventory IPC probes on every cold dictation).
+private nonisolated final class ModernSpeechLocaleCache: @unchecked Sendable {
+  enum Entry {
+    case speechTranscriber(String)
+    case dictationTranscriber(String)
+    case unavailable
+  }
+
+  private let lock = NSLock()
+  private var entries: [String: (entry: Entry, expiresAt: TimeInterval)] = [:]
+
+  func lookup(key: String) -> Entry? {
+    let now = ProcessInfo.processInfo.systemUptime
+    lock.lock()
+    defer { lock.unlock() }
+    guard let record = entries[key], record.expiresAt > now else {
+      entries.removeValue(forKey: key)
+      return nil
+    }
+    return record.entry
+  }
+
+  func store(_ entry: Entry, for key: String) {
+    // Cache installed locales for 10 minutes; cache `.unavailable` briefly (15s) so newly
+    // downloaded assets are discovered promptly.
+    let ttl: TimeInterval
+    switch entry {
+    case .unavailable: ttl = 15
+    case .speechTranscriber, .dictationTranscriber: ttl = 600
+    }
+    let expiresAt = ProcessInfo.processInfo.systemUptime + ttl
+    lock.lock()
+    entries[key] = (entry, expiresAt)
+    lock.unlock()
   }
 }

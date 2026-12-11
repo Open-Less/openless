@@ -13,9 +13,13 @@ final class ProviderConfigUseCase: ObservableObject {
   @Published private(set) var runtimeSummary: ProviderRuntimeSummary?
   @Published private(set) var isLoading = false
   @Published private(set) var isMutating = false
+  @Published private(set) var isTestingChannel = false
   @Published private(set) var error: String?
   @Published private(set) var lastTestResult: ChannelTestResult?
   @Published private(set) var fetchedModels: [String] = []
+
+  var onAutoPolishMutated: (@MainActor () async -> Void)?
+  var onConfigurationRefreshed: (@MainActor (DeveloperConfiguration) -> Void)?
 
   private let core: any CoreControlPort
   private let mailbox: any VoiceMailboxPort
@@ -25,11 +29,12 @@ final class ProviderConfigUseCase: ObservableObject {
     .init(id: "builtin.raw", name: "原文", enabled: true),
   ]
   private var cachedActiveStyleID: String? = "builtin.raw"
-  private var cachedTranslationTargets: [String] = ["English", "中文", "日本語"]
+  private var cachedTranslationTargets: [String] = ["English", "简体中文", "日本語"]
   private var cachedDefaultTranslation: String? = "English"
   private var wireCanPolish: Bool?
   private var wireCanTranslate: Bool?
   private var loadRevision: UInt64 = 0
+  private var hasPublishedProjection = false
 
   init(
     core: any CoreControlPort,
@@ -58,6 +63,7 @@ final class ProviderConfigUseCase: ObservableObject {
       let decoded = try decodeConfiguration(from: data)
       configuration = decoded
       error = nil
+      onConfigurationRefreshed?(decoded)
       try publishProjection(for: decoded)
     } catch is CancellationError {
       return
@@ -79,11 +85,11 @@ final class ProviderConfigUseCase: ObservableObject {
       KeyboardCapabilityProjection.StyleEntry(id: $0.id, name: $0.name, enabled: $0.enabled)
     }
     cachedActiveStyleID = activeStylePackID
-    if !translationTargets.isEmpty {
-      cachedTranslationTargets = translationTargets
-    }
+    cachedTranslationTargets = translationTargets
     if let defaultTranslationLanguage, !defaultTranslationLanguage.isEmpty {
       cachedDefaultTranslation = defaultTranslationLanguage
+    } else {
+      cachedDefaultTranslation = translationTargets.first
     }
     try? publishProjection(for: configuration)
   }
@@ -117,6 +123,7 @@ final class ProviderConfigUseCase: ObservableObject {
         "enabled": enabled,
       ])
     }
+    await onAutoPolishMutated?()
   }
 
   // MARK: - Channel CRUD, Credentials, Model Fetch & Connectivity Test
@@ -129,20 +136,34 @@ final class ProviderConfigUseCase: ObservableObject {
     endpoint: String,
     model: String,
     apiKey: String? = nil,
+    extraCredentials: [String: String] = [:],
     activate: Bool = false
   ) async throws {
     let cleanEndpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
     let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
     let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let isEditingExisting = id?.isEmpty == false
 
     var credentialsMap: [String: String] = [:]
     let keys = Self.credentialKeys(for: kind)
-    if !cleanEndpoint.isEmpty { credentialsMap[keys.endpoint] = cleanEndpoint }
-    if !cleanModel.isEmpty { credentialsMap[keys.model] = cleanModel }
+    // When editing an existing channel, always send endpoint/model (including "" to clear)
+    // so CoreHost deletes stale Keychain values instead of keeping them forever.
+    if isEditingExisting || !cleanEndpoint.isEmpty {
+      credentialsMap[keys.endpoint] = cleanEndpoint
+    }
+    if isEditingExisting || !cleanModel.isEmpty {
+      credentialsMap[keys.model] = cleanModel
+    }
     if let apiKey {
       let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
       if !trimmedKey.isEmpty {
         credentialsMap[keys.apiKey] = trimmedKey
+      }
+    }
+    for (account, rawValue) in extraCredentials {
+      let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+      if isEditingExisting || !trimmed.isEmpty {
+        credentialsMap[account] = trimmed
       }
     }
 
@@ -199,26 +220,25 @@ final class ProviderConfigUseCase: ObservableObject {
 
   @discardableResult
   func testChannel(kind: ProviderKind, id: String) async throws -> ChannelTestResult {
-    guard !isMutating else { throw ApplicationFailure.busy }
-    isMutating = true
+    guard !isTestingChannel else { throw ApplicationFailure.busy }
+    isTestingChannel = true
     error = nil
-    defer { isMutating = false }
+    defer { isTestingChannel = false }
     let data = try await core.send(action: "testChannel", payload: [
       "kind": kind.rawValue,
       "channelId": id,
     ])
-    let result = (try? JSONDecoder().decode(ChannelTestResult.self, from: data))
-      ?? ChannelTestResult(ok: true, latencyMs: nil, message: "连接成功", detail: nil)
+    let result = try JSONDecoder().decode(ChannelTestResult.self, from: data)
     lastTestResult = result
     return result
   }
 
   @discardableResult
   func fetchChannelModels(kind: ProviderKind, id: String) async throws -> [String] {
-    guard !isMutating else { throw ApplicationFailure.busy }
-    isMutating = true
+    guard !isTestingChannel else { throw ApplicationFailure.busy }
+    isTestingChannel = true
     error = nil
-    defer { isMutating = false }
+    defer { isTestingChannel = false }
     let data = try await core.send(action: "fetchChannelModels", payload: [
       "kind": kind.rawValue,
       "channelId": id,
@@ -249,13 +269,17 @@ final class ProviderConfigUseCase: ObservableObject {
     guard !isMutating else { throw ApplicationFailure.busy }
     isMutating = true
     error = nil
+    loadRevision &+= 1
+    let revision = loadRevision
     defer { isMutating = false }
 
     do {
       try await work()
       let data = try await core.send(action: "listProviders", payload: [:])
+      guard loadRevision == revision else { return }
       let refreshed = try decodeConfiguration(from: data)
       configuration = refreshed
+      onConfigurationRefreshed?(refreshed)
       try publishProjection(for: refreshed)
     } catch {
       self.error = error.localizedDescription
@@ -286,8 +310,11 @@ final class ProviderConfigUseCase: ObservableObject {
     )
 
     let projectedCapabilities = projection.project() ?? .defaultLocal
-    capabilities = projectedCapabilities
-    try mailbox.publishCapabilities(projectedCapabilities)
+    let capabilitiesChanged = !hasPublishedProjection || projectedCapabilities != capabilities
+    if capabilitiesChanged {
+      capabilities = projectedCapabilities
+      try mailbox.publishCapabilities(projectedCapabilities)
+    }
 
     let runtime = ProviderRuntimeSummary(
       revision: UUID(),
@@ -297,8 +324,17 @@ final class ProviderConfigUseCase: ObservableObject {
       usesOmni: config.isOmni,
       requiresHostProcessing: !isLocal || resolvedCanPolish || config.polishEnabled
     )
-    runtimeSummary = runtime
-    try mailbox.publishProviderRuntime(runtime)
+    let runtimeChanged = !hasPublishedProjection
+      || runtimeSummary?.activeASR != runtime.activeASR
+      || runtimeSummary?.activeLLM != runtime.activeLLM
+      || runtimeSummary?.activeOmni != runtime.activeOmni
+      || runtimeSummary?.usesOmni != runtime.usesOmni
+      || runtimeSummary?.requiresHostProcessing != runtime.requiresHostProcessing
+    if runtimeChanged || capabilitiesChanged {
+      runtimeSummary = runtime
+      try mailbox.publishProviderRuntime(runtime)
+    }
+    hasPublishedProjection = true
   }
 
   /// Decodes BOTH `CoreHost/src/providers.rs`'s live `listProviders` wire JSON

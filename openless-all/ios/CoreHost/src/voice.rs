@@ -2,7 +2,7 @@
 //! staged PCM processing, and direct polish/translation orchestration.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -148,7 +148,7 @@ impl NativeBroker {
         }));
     }
 
-    pub fn forward_pcm(&self, session: &str, pcm: &[u8]) {
+    pub fn forward_pcm_cstr(&self, session_cstr: &CStr, pcm: &[u8]) {
         if self.closed.load(Ordering::Acquire) || pcm.is_empty() {
             return;
         }
@@ -159,9 +159,7 @@ impl NativeBroker {
             ..
         }) = cb
         {
-            if let Ok(c_session) = CString::new(session) {
-                callback(context, c_session.as_ptr(), pcm.as_ptr(), pcm.len());
-            }
+            callback(context, session_cstr.as_ptr(), pcm.as_ptr(), pcm.len());
         }
     }
 
@@ -256,23 +254,17 @@ pub fn error_code_str(code: BackendErrorCode) -> &'static str {
 
 /// Maps client session identifiers to Core `SessionId`s and tracks whether a
 /// session uses staged audio (skipping live microphone capture callbacks).
+/// Bound deterministically inside `start_dictation_with_translation_target_and_observer`
+/// BEFORE recorder or transcription startup — eliminating session ID mismatches
+/// and global staged-flag races.
 #[derive(Default)]
 pub struct SessionRegistry {
     client_to_core: Mutex<HashMap<String, SessionId>>,
     core_to_client: Mutex<HashMap<SessionId, String>>,
     staged_sessions: Mutex<HashSet<SessionId>>,
-    pending_staged: AtomicBool,
 }
 
 impl SessionRegistry {
-    pub fn mark_next_staged(&self) {
-        self.pending_staged.store(true, Ordering::Release);
-    }
-
-    fn take_pending_staged(&self) -> bool {
-        self.pending_staged.swap(false, Ordering::AcqRel)
-    }
-
     pub fn bind(&self, client_session: String, core_session: SessionId, staged: bool) {
         self.client_to_core
             .lock()
@@ -364,7 +356,8 @@ impl IosAudioRecorder {
         sessions: Arc<SessionRegistry>,
     ) -> Self {
         Self {
-            inner: ExternalAudioRecorder::with_recordings_directory(recordings_dir),
+            inner: ExternalAudioRecorder::with_recordings_directory(recordings_dir)
+                .with_memory_first_ephemeral_archive(true),
             broker,
             sessions,
         }
@@ -410,7 +403,7 @@ impl AudioRecorder for IosAudioRecorder {
         let inner_fut = self.inner.start(session_id, context, consumer, progress);
         let broker = Arc::clone(&self.broker);
         let sessions = Arc::clone(&self.sessions);
-        let staged = sessions.take_pending_staged() || sessions.is_staged(session_id);
+        let staged = sessions.is_staged(session_id);
         Box::pin(async move {
             let active = inner_fut.await?;
             let session_label = sessions.client_label(session_id);
@@ -456,6 +449,7 @@ impl NativeTranscriptionEngine {
 struct NativeTranscriptionSession {
     broker: Arc<NativeBroker>,
     session_label: String,
+    session_cstr: CString,
     provider: &'static str,
     bytes_sent: AtomicU64,
     cancelled: AtomicBool,
@@ -467,7 +461,7 @@ impl AudioConsumer for NativeTranscriptionSession {
             return;
         }
         self.bytes_sent.fetch_add(pcm.len() as u64, Ordering::Relaxed);
-        self.broker.forward_pcm(&self.session_label, pcm);
+        self.broker.forward_pcm_cstr(&self.session_cstr, pcm);
     }
 }
 
@@ -574,9 +568,12 @@ impl TranscriptionEngine for NativeTranscriptionEngine {
                     }),
                 )
                 .await?;
+            let session_cstr = CString::new(session_label.as_str())
+                .unwrap_or_else(|_| CString::new("session").expect("static cstr"));
             Ok(Arc::new(NativeTranscriptionSession {
                 broker,
                 session_label,
+                session_cstr,
                 provider,
                 bytes_sent: AtomicU64::new(0),
                 cancelled: AtomicBool::new(false),
@@ -593,77 +590,139 @@ impl TextStreamSink for DiscardTextStream {
     }
 }
 
-/// Evaluates whether polish and translation intents can be executed using any
-/// configured LLM or Omni provider (including providers restored from E2EE sync).
+/// Evaluates whether polish and translation intents can be executed using the
+/// ACTIVE pipeline mode's configured providers (Traditional -> enabled LLM channel;
+/// Multimodal -> enabled Omni channel). Never advertises false cross-pipeline capability.
 pub async fn evaluate_polish_translate_capabilities(
     backend: &OpenLessBackend,
     credentials: &IosCredentialStore,
 ) -> (bool, bool) {
     let prefs = backend.get_preferences();
-    if let Ok(status) = credentials.status(prefs.clone()).await {
-        if status.llm_configured || status.omni_configured {
-            return (true, true);
-        }
-    }
-    // Also inspect any enabled configured LLM or Omni channel (e.g. synced from desktop).
-    if let Ok(llm_channels) = credentials.list_channels(ChannelKind::Llm).await {
-        for ch in llm_channels.into_iter().filter(|c| c.enabled) {
-            let cfg = credentials.credential_configuration(CredentialNamespace::Llm, &ch.id);
-            if provider_rules::llm_configured(&ch.provider_type, &cfg) {
-                return (true, true);
+    let mode = effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode);
+    match mode {
+        PipelineMode::Traditional | PipelineMode::Deepseek => {
+            if let Ok(status) = credentials.status(prefs.clone()).await {
+                if status.llm_configured {
+                    return (true, true);
+                }
             }
+            if let Ok(llm_channels) = credentials.list_channels(ChannelKind::Llm).await {
+                for ch in llm_channels.into_iter().filter(|c| c.enabled) {
+                    let cfg = credentials.credential_configuration(CredentialNamespace::Llm, &ch.id);
+                    if provider_rules::llm_configured(&ch.provider_type, &cfg) {
+                        return (true, true);
+                    }
+                }
+            }
+            (false, false)
+        }
+        PipelineMode::Multimodal => {
+            if let Ok(status) = credentials.status(prefs.clone()).await {
+                if status.omni_configured {
+                    return (true, true);
+                }
+            }
+            for omni in credentials
+                .list_omni_channels()
+                .into_iter()
+                .filter(|c| c.enabled)
+            {
+                let ptype = if omni.provider_type.is_empty() {
+                    omni.id.as_str()
+                } else {
+                    omni.provider_type.as_str()
+                };
+                let cfg = credentials.credential_configuration(CredentialNamespace::Omni, &omni.id);
+                if provider_rules::omni_configured(ptype, &cfg) {
+                    return (true, true);
+                }
+            }
+            (false, false)
         }
     }
-    for omni in credentials
-        .list_omni_channels()
-        .into_iter()
-        .filter(|c| c.enabled)
-    {
-        let ptype = if omni.provider_type.is_empty() {
-            omni.id.as_str()
-        } else {
-            omni.provider_type.as_str()
-        };
-        let cfg = credentials.credential_configuration(CredentialNamespace::Omni, &omni.id);
-        if provider_rules::omni_configured(ptype, &cfg) {
-            return (true, true);
-        }
-    }
-    (false, false)
 }
 
-/// Ensures at least one usable LLM/Omni provider slot is active when polish or
-/// translation is requested and a configured channel exists (e.g. synced from desktop).
+/// Ensures the active pipeline mode has a usable configured LLM (Traditional) or
+/// Omni (Multimodal) channel selected before polish or translation runs.
 async fn ensure_usable_polish_slot(
     backend: &OpenLessBackend,
     credentials: &IosCredentialStore,
 ) -> Result<(), BackendError> {
     let prefs = backend.get_preferences();
-    if let Ok(status) = credentials.status(prefs.clone()).await {
-        let mode = effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode);
-        if (mode == PipelineMode::Traditional && status.llm_configured)
-            || (mode == PipelineMode::Multimodal && status.omni_configured)
-        {
-            return Ok(());
+    let mode = effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode);
+    match mode {
+        PipelineMode::Traditional | PipelineMode::Deepseek => {
+            if let Ok(status) = credentials.status(prefs.clone()).await {
+                if status.llm_configured {
+                    return Ok(());
+                }
+            }
+            if let Ok(llm_channels) = credentials.list_channels(ChannelKind::Llm).await {
+                for ch in llm_channels.into_iter().filter(|c| c.enabled) {
+                    let cfg = credentials.credential_configuration(CredentialNamespace::Llm, &ch.id);
+                    if provider_rules::llm_configured(&ch.provider_type, &cfg) {
+                        let _ = backend.set_active_provider(ProviderSlot::Llm, ch.id).await;
+                        return Ok(());
+                    }
+                }
+            }
         }
-        if status.llm_configured {
-            return Ok(());
-        }
-        if status.omni_configured {
-            return Ok(());
-        }
-    }
-    // Check if an enabled LLM channel is configured and activate it.
-    if let Ok(llm_channels) = credentials.list_channels(ChannelKind::Llm).await {
-        for ch in llm_channels.into_iter().filter(|c| c.enabled) {
-            let cfg = credentials.credential_configuration(CredentialNamespace::Llm, &ch.id);
-            if provider_rules::llm_configured(&ch.provider_type, &cfg) {
-                let _ = backend.set_active_provider(ProviderSlot::Llm, ch.id).await;
-                return Ok(());
+        PipelineMode::Multimodal => {
+            if let Ok(status) = credentials.status(prefs.clone()).await {
+                if status.omni_configured {
+                    return Ok(());
+                }
+            }
+            for omni in credentials
+                .list_omni_channels()
+                .into_iter()
+                .filter(|c| c.enabled)
+            {
+                let ptype = if omni.provider_type.is_empty() {
+                    omni.id.as_str()
+                } else {
+                    omni.provider_type.as_str()
+                };
+                let cfg = credentials.credential_configuration(CredentialNamespace::Omni, &omni.id);
+                if provider_rules::omni_configured(ptype, &cfg) {
+                    let _ = backend.set_active_provider(ProviderSlot::Omni, omni.id).await;
+                    return Ok(());
+                }
             }
         }
     }
     Ok(())
+}
+
+fn style_pack_uses_llm(pack: &openless_core::style_packs::StylePack) -> bool {
+    if pack.base_mode != PolishMode::Raw {
+        return true;
+    }
+    let default_raw =
+        openless_core::style_packs::default_style_system_prompt_for_mode(PolishMode::Raw);
+    !pack.prompt.trim().is_empty() && pack.prompt.trim() != default_raw.trim()
+}
+
+fn resolve_explicit_translation_target(
+    backend: &OpenLessBackend,
+    requested: Option<String>,
+) -> Option<String> {
+    let from_arg = requested
+        .as_deref()
+        .map(openless_core::settings::canonical_translation_target)
+        .filter(|s| !s.is_empty());
+    if from_arg.is_some() {
+        return from_arg;
+    }
+    let (targets, default_lang) = backend.list_translation_targets();
+    let default_canonical = openless_core::settings::canonical_translation_target(&default_lang);
+    if !default_canonical.is_empty() {
+        return Some(default_canonical);
+    }
+    targets
+        .into_iter()
+        .map(|t| openless_core::settings::canonical_translation_target(&t))
+        .find(|t| !t.is_empty())
 }
 
 /// Extracts raw 16kHz Int16 mono PCM bytes from either a raw `.pcm` file or a
@@ -787,7 +846,7 @@ impl VoiceController {
                 .await?;
         }
 
-        if is_translation {
+        let resolved_target_language = if is_translation {
             let (_, can_translate) =
                 evaluate_polish_translate_capabilities(&self.backend, &self.credentials).await;
             if !can_translate {
@@ -797,9 +856,13 @@ impl VoiceController {
                 ));
             }
             ensure_usable_polish_slot(&self.backend, &self.credentials).await?;
-        } else if style_pack_id.as_deref() != Some("builtin.raw") {
-            let _ = ensure_usable_polish_slot(&self.backend, &self.credentials).await;
-        }
+            resolve_explicit_translation_target(&self.backend, target_language)
+        } else {
+            if style_pack_id.as_deref() != Some("builtin.raw") {
+                let _ = ensure_usable_polish_slot(&self.backend, &self.credentials).await;
+            }
+            target_language
+        };
 
         if let Some(audio_path) = staged_audio_path {
             return self
@@ -808,7 +871,7 @@ impl VoiceController {
                     audio_path,
                     is_translation,
                     style_pack_id,
-                    target_language,
+                    resolved_target_language,
                 )
                 .await;
         }
@@ -818,16 +881,28 @@ impl VoiceController {
             audio_source: DictationAudioSource::External,
             insert_text: false,
             output_target: DictationOutputTarget::ForegroundApp,
-            style_pack_id,
+            style_pack_id: style_pack_id.clone(),
             ..DictationStartOptions::default()
         };
 
+        let sessions_for_bind = Arc::clone(&self.sessions);
+        let client_for_bind = client_session.clone();
         let core_session = self
             .backend
-            .start_dictation_with_translation_target(options, target_language)
+            .start_dictation_with_translation_target_and_observer(
+                options,
+                resolved_target_language,
+                move |reserved_id| {
+                    sessions_for_bind.bind(client_for_bind, reserved_id, false);
+                    Ok(())
+                },
+            )
             .await?;
-        self.sessions
-            .bind(client_session.clone(), core_session, false);
+        // Fire-and-forget DNS + TCP + TLS + HTTP/2 pre-warm for cloud polish/translate
+        // while the user is speaking so post-stop LLM latency skips handshake RTT (~150-400ms).
+        if is_translation || style_pack_id.as_deref() != Some("builtin.raw") {
+            self.spawn_llm_connection_prewarm();
+        }
         self.broker.emit_event(
             "dictationProgress",
             json!({
@@ -840,6 +915,30 @@ impl VoiceController {
             "session": client_session,
             "coreSessionId": core_session.to_string(),
         }))
+    }
+
+    /// Lightweight fire-and-forget TLS + keep-alive connection pre-warmer that runs
+    /// while the user speaks so `reqwest`'s pooled client already holds a hot
+    /// socket when polish/translation fires after ASR completes.
+    fn spawn_llm_connection_prewarm(&self) {
+        let prefs = self.backend.get_preferences();
+        let mode = effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode);
+        let endpoint = match mode {
+            PipelineMode::Traditional | PipelineMode::Deepseek => self
+                .credentials
+                .cached_endpoint(CredentialNamespace::Llm, &prefs.active_llm_provider),
+            PipelineMode::Multimodal => self
+                .credentials
+                .cached_endpoint(CredentialNamespace::Omni, &prefs.active_omni_provider),
+        };
+        let Some(base_url) = endpoint else {
+            return;
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                openless_core::net::prewarm_llm_origin(&base_url).await;
+            });
+        }
     }
 
     pub async fn finish_dictation(&self, args: Value) -> Result<Value, BackendError> {
@@ -868,7 +967,7 @@ impl VoiceController {
             }),
         );
 
-        let result = self.backend.stop_dictation_session(core_session).await;
+        let result = self.backend.stop_dictation_session_fast(core_session).await;
         self.sessions.remove_by_core(core_session);
 
         match result {
@@ -940,7 +1039,7 @@ impl VoiceController {
             .filter(|s| !s.trim().is_empty())
             .map(str::to_owned);
 
-        if is_translation {
+        let resolved_target_language = if is_translation {
             let (_, can_translate) =
                 evaluate_polish_translate_capabilities(&self.backend, &self.credentials).await;
             if !can_translate {
@@ -950,16 +1049,20 @@ impl VoiceController {
                 ));
             }
             ensure_usable_polish_slot(&self.backend, &self.credentials).await?;
-        } else if style_pack_id.as_deref() != Some("builtin.raw") {
-            let _ = ensure_usable_polish_slot(&self.backend, &self.credentials).await;
-        }
+            resolve_explicit_translation_target(&self.backend, target_language)
+        } else {
+            if style_pack_id.as_deref() != Some("builtin.raw") {
+                let _ = ensure_usable_polish_slot(&self.backend, &self.credentials).await;
+            }
+            target_language
+        };
 
         self.process_staged_audio_inner(
             client_session,
             audio_path,
             is_translation,
             style_pack_id,
-            target_language,
+            resolved_target_language,
         )
         .await
     }
@@ -973,7 +1076,6 @@ impl VoiceController {
         target_language: Option<String>,
     ) -> Result<Value, BackendError> {
         let pcm = read_staged_pcm_bytes(&audio_path)?;
-        self.sessions.mark_next_staged();
 
         let options = DictationStartOptions {
             translation_requested: is_translation,
@@ -984,12 +1086,19 @@ impl VoiceController {
             ..DictationStartOptions::default()
         };
 
+        let sessions_for_bind = Arc::clone(&self.sessions);
+        let client_for_bind = client_session.clone();
         let core_session = self
             .backend
-            .start_dictation_with_translation_target(options, target_language)
+            .start_dictation_with_translation_target_and_observer(
+                options,
+                target_language,
+                move |reserved_id| {
+                    sessions_for_bind.bind(client_for_bind, reserved_id, true);
+                    Ok(())
+                },
+            )
             .await?;
-        self.sessions
-            .bind(client_session.clone(), core_session, true);
 
         self.broker.emit_event(
             "dictationProgress",
@@ -1016,7 +1125,7 @@ impl VoiceController {
             }
         }
 
-        let result = self.backend.stop_dictation_session(core_session).await;
+        let result = self.backend.stop_dictation_session_fast(core_session).await;
         self.sessions.remove_by_core(core_session);
 
         match result {
@@ -1072,16 +1181,31 @@ impl VoiceController {
             .map(str::to_owned);
         let record_history = args["recordHistory"].as_bool().unwrap_or(true);
         let duration_ms = args["durationMs"].as_u64().unwrap_or(0);
+        let skip_corrections = args["skipCorrections"].as_bool().unwrap_or(false);
+        let asr_provider_override = args["asrProvider"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let final_text_override = args["finalText"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
 
-        // Apply deterministic user correction rules first.
-        let rules: Vec<_> = self
-            .backend
-            .list_correction_rules()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|r| r.enabled)
-            .collect();
-        let corrected = apply_correction_rules(&raw_trimmed, &rules);
+        // Apply deterministic user correction rules first (unless already applied in cold keyboard).
+        let corrected = if skip_corrections {
+            final_text_override.unwrap_or_else(|| raw_trimmed.clone())
+        } else {
+            let rules: Vec<_> = self
+                .backend
+                .list_correction_rules()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| r.enabled)
+                .collect();
+            apply_correction_rules(&raw_trimmed, &rules)
+        };
 
         let (can_polish, can_translate) =
             evaluate_polish_translate_capabilities(&self.backend, &self.credentials).await;
@@ -1104,7 +1228,8 @@ impl VoiceController {
             .get_style_pack(&effective_style_id)
             .or_else(|_| self.backend.get_active_style_pack(&prefs.active_style_pack_id))?;
 
-        let should_run_model = is_translation || (can_polish && style_pack.base_mode != PolishMode::Raw);
+        let should_run_model =
+            is_translation || (can_polish && style_pack_uses_llm(&style_pack));
 
         let mut final_text = corrected.clone();
         let mut polish_applied = false;
@@ -1125,32 +1250,8 @@ impl VoiceController {
             ctx.pipeline_mode =
                 effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode);
 
-            // If user is in traditional mode without a configured LLM but has a configured Omni,
-            // fall over to Multimodal for this polish/translation request so PRD 5.1 holds.
-            let cred_status = self.credentials.status(prefs.clone()).await.unwrap_or_default();
-            if ctx.pipeline_mode == PipelineMode::Traditional
-                && !cred_status.llm_configured
-                && cred_status.omni_configured
-            {
-                ctx.pipeline_mode = PipelineMode::Multimodal;
-            } else if ctx.pipeline_mode == PipelineMode::Multimodal
-                && !cred_status.omni_configured
-                && cred_status.llm_configured
-            {
-                ctx.pipeline_mode = PipelineMode::Traditional;
-            }
-
             if is_translation {
-                let target = target_language
-                    .as_deref()
-                    .map(openless_core::settings::canonical_translation_target)
-                    .filter(|t| !t.is_empty())
-                    .or_else(|| {
-                        let configured = openless_core::settings::canonical_translation_target(
-                            &prefs.translation_target_language,
-                        );
-                        (!configured.is_empty()).then_some(configured)
-                    })
+                let target = resolve_explicit_translation_target(&self.backend, target_language)
                     .unwrap_or_else(|| "English".into());
                 ctx.polish.translation_target_language = target;
                 ctx.polish.translation_active = true;
@@ -1212,7 +1313,9 @@ impl VoiceController {
                 duration_ms: (duration_ms > 0).then_some(duration_ms),
                 dictionary_entry_count: None,
                 has_audio_recording: Some(false),
-                asr_provider: Some(prefs.active_asr_provider.clone()),
+                asr_provider: Some(
+                    asr_provider_override.unwrap_or_else(|| prefs.active_asr_provider.clone()),
+                ),
                 asr_model: None,
                 llm_provider: llm_provider_used,
                 llm_model: llm_model_used,

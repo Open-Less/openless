@@ -83,6 +83,9 @@ final class KeyboardOpenURLBridge {
     from controller: UIInputViewController?,
     gate: OpenURLCompletionGate
   ) {
+    #if OPENLESS_APPSTORE
+    Self.openViaExtensionContext(url, from: controller, gate: gate)
+    #else
     guard let controller else {
       gate.finish(false)
       return
@@ -96,6 +99,7 @@ final class KeyboardOpenURLBridge {
         }
       }
     }
+    #endif
   }
 
   private static func openViaExtensionContext(

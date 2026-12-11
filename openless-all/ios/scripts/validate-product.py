@@ -134,39 +134,14 @@ require_file(keyboard / "Prediction/lexicon.sqlite3")
 prediction_manifest = json.loads((keyboard / "Prediction/manifest.json").read_text())
 if hashlib.sha256((keyboard / "Prediction/lexicon.sqlite3").read_bytes()).hexdigest() != prediction_manifest["database_sha256"]:
     parser.error("Packaged prediction dictionary does not match its source manifest")
-# Verify actual product resources, not only the bootstrap download cache.
-coreml_root = app / "SenseVoiceCoreML"
-if coreml_root.is_dir():
-    for rel, expected in {
-        "vocab.json": "a2594fc1474e78973149cba8cd1f603ebed8c39c7decb470631f66e70ce58e97",
-        "SenseVoicePreprocessor.mlmodelc/weights/weight.bin": "69c630a115da5e4db36ec41662f0b776c0ef33ec6776d86f8cdaaba022518396",
-        "SenseVoiceSmall_int8.mlmodelc/weights/weight.bin": "dab122c65d5043cba5b47561d5c1d3a049dd123c662e802d9dbce8fdd0505a38",
-    }.items():
-        path = coreml_root / rel
-        require_file(path)
-        digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-        if digest.hexdigest() != expected:
-            parser.error(f"Bundled SenseVoiceCoreML checksum mismatch: {path}")
-else:
-    for name, expected in {
-        "model.int8.onnx": "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
-        "tokens.txt": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
-    }.items():
-        path = app / "SenseVoice" / name
-        require_file(path)
-        digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-        if digest.hexdigest() != expected:
-            parser.error(f"Bundled SenseVoice checksum mismatch: {path}")
-if (keyboard / "SenseVoice").exists() or (keyboard / "SenseVoiceCoreML").exists():
-    parser.error("The speech model must not be bundled inside the keyboard")
+# SenseVoice offline models are downloaded on demand at runtime into Documents/Models/SenseVoice
+# so the app bundle stays lean and never forces unused neural weights into memory or IPA size.
+for bundle_label, bundle_root in [("app", app), ("keyboard", keyboard)]:
+    for forbidden in ("SenseVoice", "SenseVoiceCoreML"):
+        if (bundle_root / forbidden).exists():
+            parser.error(f"Offline speech model {forbidden} must be downloaded on demand, not bundled in {bundle_label}")
 subprocess.run([sys.executable, str(Path(__file__).with_name("validate-deployment.py")), "--app", str(app)], check=True)
 if args.unsigned_device:
-    print(f"Unsigned device structure verified: {info['CFBundleIdentifier']}; app/keyboard iOS 16, declared App Group IDs, icon, Rime and pinned speech resources. Signed entitlements, provisioning and iPhone installation are NOT verified.")
+    print(f"Unsigned device structure verified: {info['CFBundleIdentifier']}; app/keyboard iOS 16, declared App Group IDs, icon, Rime and on-demand offline speech boundary. Signed entitlements, provisioning and iPhone installation are NOT verified.")
 else:
-    print(f"Product verified: {info['CFBundleIdentifier']}; app/keyboard iOS 16, matching product App Groups, icon, Rime and pinned local speech resources.")
+    print(f"Product verified: {info['CFBundleIdentifier']}; app/keyboard iOS 16, matching product App Groups, icon, Rime and on-demand offline speech boundary.")

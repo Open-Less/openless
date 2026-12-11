@@ -7,59 +7,116 @@ import UIKit
 struct DeveloperSettingsScreen: View {
   @ObservedObject var controller: AppController
   @ObservedObject var providers: ProviderConfigUseCase
-  @ObservedObject var dialogAPI: DialogAPI
+  @ObservedObject var voice: VoiceSessionUseCase
+  let dialogAPI: DialogAPI
 
   @State private var editorKind: ProviderKind?
   @State private var editingChannel: DeveloperChannel?
   @State private var testingChannelID: String?
   @State private var addProviderPulses: [ProviderKind: Int] = [:]
+  @State private var hasLoadedChannels = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  init(
+    controller: AppController,
+    providers: ProviderConfigUseCase,
+    dialogAPI: DialogAPI
+  ) {
+    self.controller = controller
+    self.providers = providers
+    self.voice = controller.voice
+    self.dialogAPI = dialogAPI
+  }
 
   private var config: DeveloperConfiguration { providers.configuration }
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+      VStack(alignment: .leading, spacing: 0) {
         // Pipeline Mode Selector (Traditional ASR+LLM vs Multimodal/Realtime Omni)
         pipelineSection
 
-        if config.isOmni {
-          channelSection(
-            title: "全模态提供商",
-            subtitle: "支持 OpenAI、通义千问等原生实时语音协议",
-            kind: .omni,
-            channels: config.omniConfigurations,
-            activeID: config.active.omni
-          )
-        } else {
-          channelSection(
-            title: "语音识别服务",
-            subtitle: "支持本机离线引擎与云端实时/批量转写",
-            kind: .asr,
-            channels: config.channels.asr,
-            activeID: config.active.asr
-          )
+        Group {
+          if config.isOmni {
+            channelSection(
+              title: "全模态提供商",
+              subtitle: "支持 OpenAI、通义千问等原生实时语音协议",
+              kind: .omni,
+              channels: config.omniConfigurations,
+              activeID: config.active.omni
+            )
+            .padding(.top, AppDesign.Space.section)
+            .transition(
+              reduceMotion
+                ? .opacity
+                : .opacity.combined(with: .offset(y: 6))
+            )
+          } else {
+            VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+              channelSection(
+                title: "语音识别服务",
+                subtitle: "支持本机离线引擎与云端实时/批量转写",
+                kind: .asr,
+                channels: config.channels.asr,
+                activeID: config.active.asr
+              )
 
-          channelSection(
-            title: "文字润色模型",
-            subtitle: "用于风格润色与实时翻译（支持 OpenAI、DeepSeek、Gemini 等）",
-            kind: .llm,
-            channels: config.channels.llm,
-            activeID: config.active.llm
-          )
+              channelSection(
+                title: "文字润色模型",
+                subtitle: "用于风格润色与实时翻译（支持 OpenAI、DeepSeek、Gemini 等）",
+                kind: .llm,
+                channels: config.channels.llm,
+                activeID: config.active.llm
+              )
+            }
+            .padding(.top, AppDesign.Space.section)
+            .transition(
+              reduceMotion
+                ? .opacity
+                : .opacity.combined(with: .offset(y: 6))
+            )
+          }
         }
+        .animation(
+          AppDesign.Motion.resolve(AppDesign.Motion.easeOutDefault, reduceMotion: reduceMotion),
+          value: config.isOmni
+        )
 
-        if let err = providers.error, !err.isEmpty {
-          RigidCardContainer {
-            Text(err)
-              .font(.caption)
-              .foregroundStyle(AppDesign.danger)
+        AnimatedHeightReveal(isExpanded: !(providers.error ?? "").isEmpty) {
+          if let err = providers.error, !err.isEmpty {
+            RigidCardContainer {
+              HStack(spacing: 10) {
+                Text(err)
+                  .font(.caption)
+                  .foregroundStyle(AppDesign.danger)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                Button("重试") {
+                  AppHaptics.selection()
+                  Task { await providers.refresh() }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(AppDesign.accent)
+              }
               .padding(14)
-              .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.top, AppDesign.Space.section)
           }
         }
       }
       .padding(AppDesign.Space.page)
       .padding(.bottom, 24)
+      .animation(
+        AppDesign.Motion.resolve(AppDesign.Motion.accordionOpen, reduceMotion: reduceMotion),
+        value: config.channels.asr.count
+      )
+      .animation(
+        AppDesign.Motion.resolve(AppDesign.Motion.accordionOpen, reduceMotion: reduceMotion),
+        value: config.channels.llm.count
+      )
+      .animation(
+        AppDesign.Motion.resolve(AppDesign.Motion.accordionOpen, reduceMotion: reduceMotion),
+        value: config.omniConfigurations.count
+      )
     }
     .softScrollEdges()
     .opaqueRouteSurface()
@@ -68,7 +125,9 @@ struct DeveloperSettingsScreen: View {
     .refreshable {
       await providers.refresh()
     }
-    .sheet(item: $editorKind) { kind in
+    .sheet(item: $editorKind, onDismiss: {
+      editingChannel = nil
+    }) { kind in
       ProviderEditorSheet(
         kind: kind,
         existing: editingChannel,
@@ -78,7 +137,14 @@ struct DeveloperSettingsScreen: View {
       )
     }
     .task {
+      if !config.channels.asr.isEmpty || !config.channels.llm.isEmpty || !config.omniConfigurations.isEmpty {
+        hasLoadedChannels = true
+        try? await Task.sleep(for: .milliseconds(180))
+        guard !Task.isCancelled else { return }
+      }
       await providers.refresh()
+      hasLoadedChannels = true
+      await voice.refreshEngineAvailability()
     }
   }
 
@@ -181,26 +247,42 @@ struct DeveloperSettingsScreen: View {
         .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
       }
 
-      if channels.isEmpty {
+      DelayedSkeletonContainer(
+        isLoading: !hasLoadedChannels,
+        hasContent: !channels.isEmpty,
+        placeholderMinHeight: 86
+      ) {
         RigidCardContainer {
-          VStack(alignment: .leading, spacing: 6) {
-            Text("尚未添加；默认不预置任何云端密钥或模型。")
-              .font(.subheadline)
-              .foregroundStyle(AppDesign.inkSecondary)
-            Text(subtitle)
-              .font(.caption)
-              .foregroundStyle(AppDesign.inkTertiary)
+          VStack(alignment: .leading, spacing: 8) {
+            SkeletonBlock(width: 140, height: 15, cornerRadius: 5)
+            SkeletonBlock(width: 210, height: 12, cornerRadius: 4)
           }
           .padding(16)
-          .frame(maxWidth: .infinity, alignment: .leading)
+          .frame(maxWidth: .infinity, minHeight: 86, alignment: .leading)
         }
-      } else {
-        FlatGroupContainer {
-          ForEach(Array(channels.enumerated()), id: \.element.id) { idx, channel in
-            if idx > 0 {
-              FlatRowDivider()
+        .modifier(SynchronizedSkeletonShimmerModifier())
+      } content: {
+        if channels.isEmpty {
+          RigidCardContainer {
+            VStack(alignment: .leading, spacing: 6) {
+              Text("尚未添加；默认不预置任何云端密钥或模型。")
+                .font(.subheadline)
+                .foregroundStyle(AppDesign.inkSecondary)
+              Text(subtitle)
+                .font(.caption)
+                .foregroundStyle(AppDesign.inkTertiary)
             }
-            channelRow(channel: channel, kind: kind, isActive: channel.id == activeID)
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: 86, alignment: .leading)
+          }
+        } else {
+          FlatGroupContainer {
+            ForEach(Array(channels.enumerated()), id: \.element.id) { idx, channel in
+              if idx > 0 {
+                FlatRowDivider()
+              }
+              channelRow(channel: channel, kind: kind, isActive: channel.id == activeID)
+            }
           }
         }
       }
@@ -208,10 +290,36 @@ struct DeveloperSettingsScreen: View {
   }
 
   private func channelRow(channel: DeveloperChannel, kind: ProviderKind, isActive: Bool) -> some View {
-    HStack(spacing: 12) {
+    let isSenseVoice = channel.id == LocalSpeechEngineKind.senseVoice.providerID
+    let svStatus = voice.senseVoiceModelStatus
+
+    return HStack(spacing: 12) {
       Button {
         guard !isActive else { return }
         AppHaptics.selection()
+        if isSenseVoice && !svStatus.isInstalled {
+          if svStatus.isDownloading {
+            dialogAPI.showToast("离线模型正在下载中", tone: .info)
+            return
+          }
+          dialogAPI.confirm(
+            title: "下载离线语音模型",
+            message: "该离线模型约 229 MB，需单独下载后才能启用。",
+            confirmTitle: "下载"
+          ) {
+            Task {
+              let ok = await voice.downloadSenseVoiceModel()
+              guard ok else { return }
+              do {
+                try await providers.setActiveProvider(kind: kind, channelID: channel.id)
+                dialogAPI.showToast("已选用 \(localizedChannelTitle(channel))", tone: .success)
+              } catch {
+                dialogAPI.showToast(error.localizedDescription, tone: .error)
+              }
+            }
+          }
+          return
+        }
         Task {
           do {
             try await providers.setActiveProvider(kind: kind, channelID: channel.id)
@@ -247,6 +355,17 @@ struct DeveloperSettingsScreen: View {
                   .padding(.horizontal, 6)
                   .padding(.vertical, 1)
                   .background(Capsule().fill(AppDesign.teal.opacity(0.14)))
+              } else if isSenseVoice && !svStatus.isInstalled {
+                Text(svStatus.isDownloading ? "下载中" : "未下载")
+                  .font(.caption2.weight(.semibold))
+                  .foregroundStyle(svStatus.isDownloading ? AppDesign.accent : .orange)
+                  .padding(.horizontal, 6)
+                  .padding(.vertical, 1)
+                  .background(
+                    Capsule().fill(
+                      svStatus.isDownloading ? AppDesign.accentSoft : Color.orange.opacity(0.14)
+                    )
+                  )
               } else if channel.isLocalEngine {
                 Text("本地")
                   .font(.caption2.weight(.semibold))
@@ -382,19 +501,23 @@ private struct ProviderEditorSheet: View {
   let existing: DeveloperChannel?
   let descriptors: [DeveloperProvider]
   @ObservedObject var providers: ProviderConfigUseCase
-  @ObservedObject var dialogAPI: DialogAPI
+  let dialogAPI: DialogAPI
 
   @State private var selectedProviderType: String
   @State private var name: String
   @State private var endpoint: String
   @State private var model: String
   @State private var apiKey = ""
+  @State private var volcengineAppKey = ""
+  @State private var volcengineAccessKey = ""
   @State private var maskAPIKey = false
   @State private var activateOnSave = true
   @State private var fetchedModels: [String] = []
   @State private var fetchingModels = false
+  @State private var fetchModelsError: String?
   @State private var saving = false
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   init(
     kind: ProviderKind,
@@ -423,6 +546,23 @@ private struct ProviderEditorSheet: View {
   private var suggestedModels: [String] {
     if !fetchedModels.isEmpty { return fetchedModels }
     return selectedDescriptor?.staticModels ?? []
+  }
+
+  private var isVolcengineASR: Bool {
+    kind == .asr && selectedProviderType == "volcengine"
+  }
+
+  private var hasUnsavedChanges: Bool {
+    if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+    if !volcengineAppKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+    if !volcengineAccessKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+    if let existing {
+      return name != (existing.name ?? "")
+        || endpoint != existing.endpoint
+        || model != existing.model
+    }
+    return !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      || !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   var body: some View {
@@ -494,45 +634,55 @@ private struct ProviderEditorSheet: View {
           }
 
           if let existingID = existing?.id {
-            Button {
-              AppHaptics.selection()
-              Task {
-                fetchingModels = true
-                defer { fetchingModels = false }
-                do {
-                  fetchedModels = try await providers.fetchChannelModels(kind: kind, id: existingID)
-                } catch {
-                  dialogAPI.showToast(error.localizedDescription, tone: .error)
+            VStack(alignment: .leading, spacing: 4) {
+              WidthHoldingActionButton(
+                title: "获取模型列表",
+                icon: .refresh,
+                isBusy: fetchingModels,
+                style: .glass(tint: AppDesign.accent),
+                height: 34,
+                horizontalPadding: 12,
+                font: .subheadline.weight(.semibold)
+              ) {
+                Task {
+                  fetchingModels = true
+                  fetchModelsError = nil
+                  defer { fetchingModels = false }
+                  do {
+                    fetchedModels = try await providers.fetchChannelModels(kind: kind, id: existingID)
+                  } catch {
+                    fetchModelsError = error.localizedDescription
+                  }
                 }
               }
-            } label: {
-              Text(fetchingModels ? "正在读取…" : "获取模型列表")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(AppDesign.accent)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .liquidGlassCapsule(interactive: !fetchingModels, tint: AppDesign.accent)
-                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+              FieldMessageSlot(error: fetchModelsError)
             }
-            .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
-            .disabled(fetchingModels)
           }
         }
         .listRowBackground(AppDesign.surface)
 
         Section("API 密钥") {
-          HStack(spacing: 8) {
+          if isVolcengineASR {
+            TextField(
+              existing?.hasAPIKey == true ? "App ID (saved, leave blank to keep)" : "App ID",
+              text: $volcengineAppKey
+            )
+            .font(.body.monospaced())
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .keyboardType(.asciiCapable)
+            .privacySensitive()
+
             Group {
               if maskAPIKey {
                 SecureField(
-                  existing?.hasAPIKey == true ? "API 密钥（已保存，留空保留）" : "API 密钥",
-                  text: $apiKey
+                  existing?.hasAPIKey == true ? "Access Token (saved, leave blank to keep)" : "Access Token",
+                  text: $volcengineAccessKey
                 )
               } else {
                 TextField(
-                  existing?.hasAPIKey == true ? "API 密钥（已保存，留空保留）" : "API 密钥",
-                  text: $apiKey
+                  existing?.hasAPIKey == true ? "Access Token (saved, leave blank to keep)" : "Access Token",
+                  text: $volcengineAccessKey
                 )
               }
             }
@@ -541,59 +691,87 @@ private struct ProviderEditorSheet: View {
             .autocorrectionDisabled()
             .keyboardType(.asciiCapable)
             .privacySensitive()
+          } else {
+            HStack(spacing: 8) {
+              Group {
+                if maskAPIKey {
+                  SecureField(
+                    existing?.hasAPIKey == true ? "API 密钥（已保存，留空保留）" : "API 密钥",
+                    text: $apiKey
+                  )
+                } else {
+                  TextField(
+                    existing?.hasAPIKey == true ? "API 密钥（已保存，留空保留）" : "API 密钥",
+                    text: $apiKey
+                  )
+                }
+              }
+              .font(.body.monospaced())
+              .textInputAutocapitalization(.never)
+              .autocorrectionDisabled()
+              .keyboardType(.asciiCapable)
+              .privacySensitive()
 
-            if !apiKey.isEmpty {
+              if !apiKey.isEmpty {
+                Button {
+                  AppHaptics.selection()
+                  apiKey = ""
+                } label: {
+                  KubaiLineIcon(.xmark, size: 13, strokeWidth: 2.2)
+                    .foregroundStyle(AppDesign.inkTertiary)
+                    .frame(minWidth: 32, minHeight: 36)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+              }
+
               Button {
                 AppHaptics.selection()
-                apiKey = ""
+                maskAPIKey.toggle()
               } label: {
-                Image(systemName: "xmark.circle.fill")
-                  .foregroundStyle(AppDesign.inkTertiary)
+                KubaiLineIcon(maskAPIKey ? .eyeSlash : .eye, size: 17, strokeWidth: 1.85)
+                  .foregroundStyle(AppDesign.inkSecondary)
                   .frame(minWidth: 32, minHeight: 36)
                   .contentShape(Rectangle())
               }
               .buttonStyle(.plain)
-            }
 
-            Button {
-              AppHaptics.selection()
-              maskAPIKey.toggle()
-            } label: {
-              Image(systemName: maskAPIKey ? "eye.slash" : "eye")
-                .font(.subheadline)
-                .foregroundStyle(AppDesign.inkSecondary)
-                .frame(minWidth: 32, minHeight: 36)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Button {
-              AppHaptics.selection()
-              let pasted = (UIPasteboard.general.string ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-              if pasted.isEmpty {
-                dialogAPI.showToast("剪贴板为空", tone: .info)
-              } else {
-                apiKey = pasted
-                dialogAPI.showToast("已粘贴", tone: .success)
+              Button {
+                AppHaptics.selection()
+                let pasted = (UIPasteboard.general.string ?? "")
+                  .trimmingCharacters(in: .whitespacesAndNewlines)
+                if pasted.isEmpty {
+                  dialogAPI.showToast("剪贴板为空", tone: .info)
+                } else {
+                  apiKey = pasted
+                  dialogAPI.showToast("已粘贴", tone: .success)
+                }
+              } label: {
+                Text("粘贴")
+                  .font(.caption.weight(.semibold))
+                  .foregroundStyle(AppDesign.accent)
+                  .padding(.horizontal, 10)
+                  .padding(.vertical, 6)
+                  .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
+                  .frame(minWidth: 44, minHeight: 36)
+                  .contentShape(Rectangle())
               }
-            } label: {
-              Text("粘贴")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(AppDesign.accent)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
-                .frame(minWidth: 44, minHeight: 36)
-                .contentShape(Rectangle())
+              .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
             }
-            .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
           }
 
           Toggle("保存后立即设为当前提供商", isOn: $activateOnSave)
         }
         .listRowBackground(AppDesign.surface)
       }
+      .animation(
+        AppDesign.Motion.resolve(AppDesign.Motion.accordionOpen, reduceMotion: reduceMotion),
+        value: suggestedModels.isEmpty
+      )
+      .animation(
+        AppDesign.Motion.resolve(AppDesign.Motion.accordionOpen, reduceMotion: reduceMotion),
+        value: isVolcengineASR
+      )
       .opaqueRouteSurface()
       .navigationTitle(existing == nil ? "添加提供商" : "提供商配置")
       .navigationBarTitleDisplayMode(.inline)
@@ -605,11 +783,13 @@ private struct ProviderEditorSheet: View {
           Button("保存") {
             Task { await save() }
           }
-          .disabled(saving || model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          .disabled(saving || (!isVolcengineASR && model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
         }
       }
     }
+    .sheetContentEntrance()
     .liquidGlassSheetPresentation()
+    .interactiveDismissDisabled(saving || hasUnsavedChanges)
   }
 
   private func save() async {
@@ -617,6 +797,13 @@ private struct ProviderEditorSheet: View {
     defer { saving = false }
     do {
       let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+      var extraCredentials: [String: String] = [:]
+      if isVolcengineASR {
+        let appKey = volcengineAppKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let accessKey = volcengineAccessKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !appKey.isEmpty { extraCredentials["volcengine.app_key"] = appKey }
+        if !accessKey.isEmpty { extraCredentials["volcengine.access_key"] = accessKey }
+      }
       try await providers.upsertChannel(
         id: existing?.id,
         kind: kind,
@@ -624,7 +811,8 @@ private struct ProviderEditorSheet: View {
         name: name,
         endpoint: endpoint,
         model: model,
-        apiKey: trimmedKey.isEmpty ? nil : trimmedKey,
+        apiKey: isVolcengineASR || trimmedKey.isEmpty ? nil : trimmedKey,
+        extraCredentials: extraCredentials,
         activate: activateOnSave
       )
       dialogAPI.showToast("已保存并同步至键盘", tone: .success)

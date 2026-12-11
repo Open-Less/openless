@@ -13,7 +13,7 @@ private struct VocabItemFramePreferenceKey: PreferenceKey {
 struct VocabularyScreen: View {
   @ObservedObject var content: ContentLibraryUseCase
   @ObservedObject var router: AppRouter
-  @ObservedObject var dialogAPI: DialogAPI
+  let dialogAPI: DialogAPI
 
   @State private var selectedSource: VocabularySource = .all
   @State private var searchQuery = ""
@@ -63,9 +63,11 @@ struct VocabularyScreen: View {
 
   var body: some View {
     let _ = appAccentColor
-    ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
-        if let group = activeGroup {
+    ScrollViewReader { scrollProxy in
+      ScrollView {
+        VStack(alignment: .leading, spacing: 16) {
+          Color.clear.frame(height: 0).id("vocabTopAnchor")
+          if let group = activeGroup {
           if filteredGroupPhrases.isEmpty {
             VStack(spacing: 0) {
               FlatEmptyStateView(
@@ -92,76 +94,108 @@ struct VocabularyScreen: View {
             }
           } else {
             LazyVStack(spacing: 10) {
-              ForEach(filteredGroupPhrases, id: \.self) { phrase in
+              ForEach(Array(filteredGroupPhrases.enumerated()), id: \.element) { idx, phrase in
                 groupPhraseRow(phrase, in: group)
+                  .staggeredEntrance(index: idx)
               }
             }
-          }
-        } else if content.vocabularyState.isLoading && filteredEntries.isEmpty {
-          SkeletonCardListView(style: .vocabulary)
-        } else if filteredEntries.isEmpty {
-          VStack(spacing: 0) {
-            FlatEmptyStateView(
-              icon: .book,
-              title: searchQuery.isEmpty ? "还没有词条" : "没有匹配的词条",
-              subtitle: searchQuery.isEmpty ? "点击右下角加号，添加常用人名或术语。" : "试试其他来源或搜索词。"
+            .modifier(ListEntranceScopeModifier())
+            .animation(
+              AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion),
+              value: filteredGroupPhrases
             )
-            if searchQuery.isEmpty {
-              Button {
-                AppHaptics.selection()
-                openAddWordEditor()
-              } label: {
-                Text("添加词条")
-                  .font(.subheadline.weight(.semibold))
-                  .foregroundStyle(.white)
-                  .padding(.horizontal, 20)
-                  .frame(height: 40)
-                  .contentShape(Capsule())
-                  .liquidGlassProminent(tint: AppDesign.accent)
-              }
-              .buttonStyle(LiquidGlassPressButtonStyle())
-              .padding(.top, -24)
-            }
           }
         } else {
-          LazyVStack(spacing: 10) {
-            ForEach(filteredEntries) { entry in
-              vocabularyRow(entry)
-                .background(
-                  GeometryReader { proxy in
-                    Color.clear.preference(
-                      key: VocabItemFramePreferenceKey.self,
-                      value: [entry.id: proxy.frame(in: .named("vocabListSpace"))]
-                    )
-                  }
+          DelayedSkeletonContainer(
+            isLoading: content.vocabularyState.isLoading,
+            hasContent: !filteredEntries.isEmpty
+          ) {
+            SkeletonCardListView(style: .vocabulary)
+          } content: {
+            if filteredEntries.isEmpty {
+              VStack(spacing: 0) {
+                FlatEmptyStateView(
+                  icon: .book,
+                  title: searchQuery.isEmpty ? "还没有词条" : "没有匹配的词条",
+                  subtitle: searchQuery.isEmpty ? "点击右下角加号，添加常用人名或术语。" : "试试其他来源或搜索词。"
                 )
+                if searchQuery.isEmpty {
+                  Button {
+                    AppHaptics.selection()
+                    openAddWordEditor()
+                  } label: {
+                    Text("添加词条")
+                      .font(.subheadline.weight(.semibold))
+                      .foregroundStyle(.white)
+                      .padding(.horizontal, 20)
+                      .frame(height: 40)
+                      .contentShape(Capsule())
+                      .liquidGlassProminent(tint: AppDesign.accent)
+                  }
+                  .buttonStyle(LiquidGlassPressButtonStyle())
+                  .padding(.top, -24)
+                }
+              }
+            } else {
+              LazyVStack(spacing: 10) {
+                ForEach(Array(filteredEntries.enumerated()), id: \.element.id) { idx, entry in
+                  vocabularyRow(entry)
+                    .staggeredEntrance(index: idx)
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                    .background {
+                      if router.vocabSelectionMode {
+                        GeometryReader { proxy in
+                          Color.clear.preference(
+                            key: VocabItemFramePreferenceKey.self,
+                            value: [entry.id: proxy.frame(in: .named("vocabListSpace"))]
+                          )
+                        }
+                      }
+                    }
+                }
+              }
+              .coordinateSpace(name: "vocabListSpace")
+              .onPreferenceChange(VocabItemFramePreferenceKey.self) { frames in
+                itemFrames = frames
+              }
+              .simultaneousGesture(
+                router.vocabSelectionMode
+                  ? DragGesture(minimumDistance: 12, coordinateSpace: .named("vocabListSpace"))
+                    .onChanged { value in
+                      handleGalleryDragSelection(at: value.location)
+                    }
+                    .onEnded { _ in
+                      dragSelectingMode = nil
+                      dragVisitedIDs.removeAll()
+                    }
+                  : nil
+              )
             }
           }
-          .coordinateSpace(name: "vocabListSpace")
-          .onPreferenceChange(VocabItemFramePreferenceKey.self) { frames in
-            itemFrames = frames
-          }
-          .simultaneousGesture(
-            router.vocabSelectionMode
-              ? DragGesture(minimumDistance: 12, coordinateSpace: .named("vocabListSpace"))
-                .onChanged { value in
-                  handleGalleryDragSelection(at: value.location)
-                }
-                .onEnded { _ in
-                  dragSelectingMode = nil
-                  dragVisitedIDs.removeAll()
-                }
-              : nil
-          )
         }
       }
       .padding(.horizontal, AppDesign.Space.page)
       .padding(.top, 8)
       .padding(.bottom, AppDesign.Space.dockClearance)
+      .animation(
+        AppDesign.Motion.resolve(AppDesign.Motion.easeOutDefault, reduceMotion: reduceMotion),
+        value: selectedSource
+      )
+      .animation(
+        AppDesign.Motion.resolve(AppDesign.Motion.easeOutDefault, reduceMotion: reduceMotion),
+        value: content.activeVocabularyGroupID
+      )
+      }
+      .scrollDismissesKeyboard(.interactively)
+      .softScrollEdges([.top, .bottom])
+      .onChange(of: router.scrollToTopTick[.vocab] ?? 0) { _ in
+        withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+          scrollProxy.scrollTo("vocabTopAnchor", anchor: .top)
+        }
+      }
     }
     .scrollContentBackground(.hidden)
     .background { PersistentAppBackground() }
-    .softScrollEdges([.top, .bottom])
     .safeAreaInset(edge: .top, spacing: 0) {
       fixedTopControls
         .padding(.horizontal, AppDesign.Space.page)
@@ -222,7 +256,9 @@ struct VocabularyScreen: View {
                 ForEach(VocabularySource.filters) { source in
                   Button {
                     AppHaptics.selection()
-                    selectedSource = source
+                    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.easeOutDefault, reduceMotion: reduceMotion)) {
+                      selectedSource = source
+                    }
                   } label: {
                     if selectedSource == source {
                       Label(source.title, systemImage: "checkmark")
@@ -335,24 +371,31 @@ struct VocabularyScreen: View {
         .textFieldStyle(.plain)
         .font(.subheadline)
         .foregroundStyle(AppDesign.ink)
-      if !searchQuery.isEmpty {
-        Button {
-          AppHaptics.selection()
-          searchQuery = ""
-        } label: {
-          KubaiLineIcon(.xmark, size: 11, strokeWidth: 2.3)
-            .foregroundStyle(AppDesign.inkSecondary)
-            .frame(width: 24, height: 24)
-            .liquidGlassCircle(interactive: true)
-            .frame(width: 40, height: 40)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
-        .padding(.trailing, -8)
-      }
     }
-    .padding(.horizontal, 14)
+    .padding(.leading, 14)
+    .padding(.trailing, 38)
     .frame(height: 44)
+    .overlay(alignment: .trailing) {
+      let showClear = !searchQuery.isEmpty
+      Button {
+        AppHaptics.selection()
+        searchQuery = ""
+      } label: {
+        KubaiLineIcon(.xmark, size: 11, strokeWidth: 2.3)
+          .foregroundStyle(AppDesign.inkSecondary)
+          .frame(width: 24, height: 24)
+          .liquidGlassCircle(interactive: true)
+          .frame(width: 40, height: 40)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+      .padding(.trailing, 2)
+      .opacity(showClear ? 1 : 0)
+      .scaleEffect(showClear || reduceMotion ? 1 : 0.85)
+      .allowsHitTesting(showClear)
+      .accessibilityHidden(!showClear)
+      .animation(AppDesign.Motion.resolve(.easeOut(duration: 0.16), reduceMotion: reduceMotion), value: showClear)
+    }
     .liquidGlassCapsule(interactive: false)
   }
 
@@ -449,7 +492,8 @@ struct VocabularyScreen: View {
           }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 13)
+        .padding(.vertical, 10)
+        .frame(minHeight: 60)
       }
       .onTapGesture {
         AppHaptics.selection()
@@ -467,7 +511,6 @@ struct VocabularyScreen: View {
       }
     }
     .peelUpDeparture(departing)
-    .animation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion), value: router.vocabSelectionMode)
   }
 
   // MARK: - Actions
@@ -603,23 +646,31 @@ struct VocabularyScreen: View {
     }
   }
 
-  private func peelAndDelete(ids: [String]) {
+  private func peelAndDelete(ids: [String], exitSelection: Bool = false) {
     guard !ids.isEmpty else { return }
     AppHaptics.impact(.medium)
+    // Register deferred deletion immediately so backgrounding during the 180ms peel
+    // animation still flushes the deletion safely instead of silently dropping it.
+    let pendingID = content.scheduleDeleteVocabulary(ids: ids, hideImmediately: false)
     withAnimation(.easeOut(duration: AppDesign.Motion.peelDuration)) {
       departingIDs.formUnion(ids)
     }
     Task { @MainActor in
-      try? await Task.sleep(for: .milliseconds(180))
-      let pendingID = withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
-        let token = content.scheduleDeleteVocabulary(ids: ids)
-        departingIDs.subtract(ids)
-        return token
+      try? await Task.sleep(for: .milliseconds(185))
+      withAnimation(AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.88), reduceMotion: reduceMotion)) {
+        if exitSelection {
+          router.vocabSelectionMode = false
+          selectedIDs.removeAll()
+          router.vocabSelectedCount = 0
+        }
+        content.hideScheduledVocabulary(ids: ids)
       }
+      try? await Task.sleep(for: .milliseconds(60))
       dialogAPI.scheduleUndoableDeletion(
         message: ids.count == 1 ? "已删除词条" : "已删除 \(ids.count) 个词条",
         onUndo: {
-          withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
+          withAnimation(AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.88), reduceMotion: reduceMotion)) {
+            departingIDs.subtract(ids)
             content.undoPendingDeletion(id: pendingID)
           }
         },
@@ -627,6 +678,12 @@ struct VocabularyScreen: View {
           Task { await content.flushPendingDeletionsImmediately() }
         }
       )
+      try? await Task.sleep(for: .milliseconds(300))
+      var transaction = Transaction()
+      transaction.disablesAnimations = true
+      withTransaction(transaction) {
+        departingIDs.subtract(ids)
+      }
     }
   }
 
@@ -638,8 +695,7 @@ struct VocabularyScreen: View {
       message: "将删除选中的 \(ids.count) 个词条。",
       confirmTitle: "删除词条"
     ) {
-      exitSelectionMode()
-      peelAndDelete(ids: ids)
+      peelAndDelete(ids: ids, exitSelection: true)
     }
   }
 
@@ -774,11 +830,8 @@ private struct VocabularyGroupEditorSheet: View {
               }
             }
 
-            if let errorMessage, !errorMessage.isEmpty {
-              Text(errorMessage)
-                .font(.caption)
-                .foregroundStyle(AppDesign.danger)
-            }
+            FieldMessageSlot(error: errorMessage)
+              .padding(.horizontal, 6)
           }
           .padding(AppDesign.Space.page)
         }

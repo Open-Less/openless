@@ -56,25 +56,30 @@ public final class HostLivenessProbe: Sendable {
 
   public let heartbeatURL: URL
   public let appGroupIdentifier: String?
+  private let sharedMemory: SharedMemoryVoiceChannel?
   private let pidChecker: @Sendable (Int32) -> Bool
 
   public init(
     heartbeatURL: URL,
     appGroupIdentifier: String? = nil,
+    sharedMemory: SharedMemoryVoiceChannel? = nil,
     pidChecker: @escaping @Sendable (Int32) -> Bool = HostLivenessProbe.systemProcessExists
   ) {
     self.heartbeatURL = heartbeatURL
     self.appGroupIdentifier = appGroupIdentifier
+    self.sharedMemory = sharedMemory
     self.pidChecker = pidChecker
   }
 
   public convenience init(
     location: AppGroupResolver.Location,
+    sharedMemory: SharedMemoryVoiceChannel? = nil,
     pidChecker: @escaping @Sendable (Int32) -> Bool = HostLivenessProbe.systemProcessExists
   ) {
     self.init(
       heartbeatURL: location.hostHeartbeatURL,
       appGroupIdentifier: location.identifier,
+      sharedMemory: sharedMemory ?? SharedMemoryVoiceChannel(url: location.voiceSharedMemoryURL),
       pidChecker: pidChecker
     )
   }
@@ -91,6 +96,10 @@ public final class HostLivenessProbe: Sendable {
   // MARK: - Host Writer API
 
   public func writeHeartbeat(_ heartbeat: HostHeartbeat) throws {
+    if let sharedMemory {
+      sharedMemory.writeHeartbeat(heartbeat)
+      return
+    }
     let directory = heartbeatURL.deletingLastPathComponent()
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let data = try JSONEncoder().encode(heartbeat)
@@ -115,12 +124,27 @@ public final class HostLivenessProbe: Sendable {
   }
 
   public func clear() {
+    if let sharedMemory {
+      sharedMemory.writeHeartbeat(
+        HostHeartbeat(
+          pid: ProcessInfo.processInfo.processIdentifier,
+          isAlive: false,
+          foreground: false,
+          pipActive: false,
+          captureReady: false,
+          activeSessionID: nil
+        )
+      )
+    }
     try? FileManager.default.removeItem(at: heartbeatURL)
   }
 
   // MARK: - Keyboard Reader & Fast Probe (< 20ms)
 
   public func readHeartbeat() -> HostHeartbeat? {
+    if let sharedMemory, let shm = sharedMemory.readHeartbeat() {
+      return shm
+    }
     guard let data = try? Data(contentsOf: heartbeatURL), data.count <= 4096 else { return nil }
     return try? JSONDecoder().decode(HostHeartbeat.self, from: data)
   }

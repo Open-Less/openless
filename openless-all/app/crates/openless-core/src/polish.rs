@@ -1826,7 +1826,10 @@ pub(crate) fn chat_completions_url(base_url: &str) -> String {
 pub fn http_client_builder(base_url: &str, timeout_secs: u64) -> reqwest::ClientBuilder {
     let builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(timeout_secs));
+        .timeout(Duration::from_secs(timeout_secs))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(8)
+        .tcp_keepalive(Duration::from_secs(30));
     if crate::net::should_bypass_proxy(base_url, crate::net::use_system_proxy()) {
         builder.no_proxy()
     } else {

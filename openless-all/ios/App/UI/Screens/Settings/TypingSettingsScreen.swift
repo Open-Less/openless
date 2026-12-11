@@ -133,17 +133,11 @@ struct TypingSettingsScreen: View {
     case .off:
       return
     case .light:
-      let generator = UIImpactFeedbackGenerator(style: .light)
-      generator.prepare()
-      generator.impactOccurred(intensity: 0.45)
+      AppHaptics.impact(.light)
     case .medium:
-      let generator = UIImpactFeedbackGenerator(style: .medium)
-      generator.prepare()
-      generator.impactOccurred(intensity: 0.78)
+      AppHaptics.impact(.medium)
     case .heavy:
-      let generator = UIImpactFeedbackGenerator(style: .heavy)
-      generator.prepare()
-      generator.impactOccurred(intensity: 0.95)
+      AppHaptics.impact(.heavy)
     }
   }
 }

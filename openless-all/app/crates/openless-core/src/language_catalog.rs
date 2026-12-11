@@ -48,6 +48,14 @@ pub fn apple_speech_locale(native_name: &str) -> Option<String> {
     language(native_name).map(|language| language.apple_locale.clone())
 }
 
+/// Returns all built-in catalog languages as `(code, nativeName)` pairs in canonical order.
+pub fn catalog_entries() -> Vec<(String, String)> {
+    LANGUAGES
+        .iter()
+        .map(|lang| (lang.code.clone(), lang.native_name.clone()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,29 +5,37 @@ import SwiftUI
 
 struct HomeScreen: View {
   @ObservedObject var controller: AppController
-  @ObservedObject var content: ContentLibraryUseCase
-  @ObservedObject var voice: VoiceSessionUseCase
-  @ObservedObject var router: AppRouter
+  let router: AppRouter
+  let scrollToTopTick: Int
   let zoomNS: Namespace.ID
 
   @State private var heroIndex = 0
   @State private var shortcutPulses: [String: Int] = [:]
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.appAccentColor) private var appAccentColor
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     let _ = appAccentColor
-    ScrollView {
-      VStack(alignment: .leading, spacing: 18) {
-        // Official Full-Width Hero Showcase Carousel (matches Image #1)
-        heroShowcaseCard
+    ScrollViewReader { scrollProxy in
+      ScrollView {
+        VStack(alignment: .leading, spacing: 18) {
+          Color.clear.frame(height: 0).id("homeTopAnchor")
+          // Official Full-Width Hero Showcase Carousel (matches Image #1)
+          heroShowcaseCard
 
-        // Settings 2x2 Clean White Shortcut Cards (includes explicit Add Keyboard card)
-        settingsShortcutSection
+          // Settings 2x2 Clean White Shortcut Cards (includes explicit Add Keyboard card)
+          settingsShortcutSection
+        }
+        .padding(.horizontal, AppDesign.Space.page)
+        .padding(.top, 8)
+        .padding(.bottom, AppDesign.Space.dockClearance)
       }
-      .padding(.horizontal, AppDesign.Space.page)
-      .padding(.top, 8)
-      .padding(.bottom, AppDesign.Space.dockClearance)
+      .onChange(of: scrollToTopTick) { _ in
+        withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+          scrollProxy.scrollTo("homeTopAnchor", anchor: .top)
+        }
+      }
     }
     .scrollContentBackground(.hidden)
     .background { PersistentAppBackground() }
@@ -43,6 +51,11 @@ struct HomeScreen: View {
     }
     .refreshable {
       controller.refreshKeyboardExtensionStatus()
+      await controller.content.preloadMarketStylesSilently()
+    }
+    .task {
+      await controller.bootstrap()
+      await controller.content.preloadMarketStylesSilently()
     }
   }
 
@@ -60,6 +73,7 @@ struct HomeScreen: View {
               Color(red: 204 / 255, green: 224 / 255, blue: 252 / 255),
               Color(red: 238 / 255, green: 244 / 255, blue: 252 / 255),
             ],
+            zoomID: "home-hero-install",
             artwork: {
               DictusKeyboardPreviewCard(
                 heightScale: .compact,
@@ -75,7 +89,7 @@ struct HomeScreen: View {
               .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.08), radius: 12, x: 0, y: 6)
             }
           ) {
-            router.push(.keyboardInstallation)
+            router.push(.keyboardInstallation, zoomSourceID: "home-hero-install")
           }
           .tag(0)
 
@@ -87,12 +101,13 @@ struct HomeScreen: View {
               Color(red: 214 / 255, green: 232 / 255, blue: 252 / 255),
               Color(red: 240 / 255, green: 246 / 255, blue: 253 / 255),
             ],
+            zoomID: "home-hero-translation",
             artwork: {
               PolishHeroIllustration()
                 .scaleEffect(1.32)
             }
           ) {
-            router.push(.translation)
+            router.push(.translation, zoomSourceID: "home-hero-translation")
           }
           .tag(1)
 
@@ -100,16 +115,17 @@ struct HomeScreen: View {
             title: "账户与同步",
             subtitle: "端到端加密安全跨设备同步",
             bannerGradient: [
-              Color(red: 164 / 255, green: 210 / 255, blue: 238 / 255),
-              Color(red: 218 / 255, green: 238 / 255, blue: 248 / 255),
-              Color(red: 240 / 255, green: 247 / 255, blue: 252 / 255),
+              Color(red: 152 / 255, green: 192 / 255, blue: 248 / 255),
+              Color(red: 210 / 255, green: 229 / 255, blue: 253 / 255),
+              Color(red: 240 / 255, green: 246 / 255, blue: 253 / 255),
             ],
+            zoomID: "home-hero-account",
             artwork: {
               CloudSyncHeroIllustration()
                 .scaleEffect(1.32)
             }
           ) {
-            router.push(.account)
+            router.push(.account, zoomSourceID: "home-hero-account")
           }
           .tag(2)
         }
@@ -135,6 +151,7 @@ struct HomeScreen: View {
     title: String,
     subtitle: String,
     bannerGradient: [Color],
+    zoomID: String,
     @ViewBuilder artwork: @escaping () -> Artwork,
     action: @escaping () -> Void
   ) -> some View {
@@ -177,7 +194,8 @@ struct HomeScreen: View {
         .background(AppDesign.surface)
       }
     }
-    .buttonStyle(.plain)
+    .buttonStyle(RigidCardPressButtonStyle())
+    .zoomTransitionSource(id: zoomID, in: zoomNS)
   }
 
   // MARK: - Settings 2x2 Clean White Shortcut Cards (Image #1 Fidelity)
@@ -192,16 +210,16 @@ struct HomeScreen: View {
       let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
       LazyVGrid(columns: columns, spacing: 12) {
         cleanShortcutCard(title: "语音设置", icon: .mic, id: "homeShortcutVoice") {
-          router.push(.speechSettings)
+          router.push(.speechSettings, zoomSourceID: "homeShortcutVoice")
         }
         cleanShortcutCard(title: "键盘设置", icon: .keyboard, id: "homeShortcutKeyboard") {
-          router.push(.keyboardSettings)
+          router.push(.keyboardSettings, zoomSourceID: "homeShortcutKeyboard")
         }
         cleanShortcutCard(title: "打字设置", icon: .pencil, id: "homeShortcutTyping") {
-          router.push(.typingSettings)
+          router.push(.typingSettings, zoomSourceID: "homeShortcutTyping")
         }
         cleanShortcutCard(title: "添加键盘", icon: .keyboardPlus, id: "homeAddKeyboardCard") {
-          router.push(.keyboardInstallation)
+          router.push(.keyboardInstallation, zoomSourceID: "homeAddKeyboardCard")
         }
       }
     }
@@ -240,6 +258,7 @@ struct HomeScreen: View {
       .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
     .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97, highlightCornerRadius: 22, showPressOverlay: false))
+    .zoomTransitionSource(id: id, in: zoomNS)
     .accessibilityIdentifier(id)
   }
 }

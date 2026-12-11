@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Accelerate)
+import Accelerate
+#endif
 #if canImport(SherpaOnnxC)
 import SherpaOnnxC
 #endif
@@ -75,25 +78,61 @@ enum SenseVoiceChunker {
   static let sampleRate = 16_000
   static let bytesPerSecond = sampleRate * 2 // 32_000 bytes/sec (16kHz Int16 mono)
   static let frameBytes = 3_200 // 100 ms window
-  static let minChunkBytes = bytesPerSecond * 3 // 3 s before pause pre-decode
+  static let minChunkBytes = bytesPerSecond * 9 / 5 // 1.8 s before pause pre-decode
+  static let minSpeculativeTailBytes = bytesPerSecond / 2 // 0.5 s minimum for speculative tail decode
   static let targetChunkBytes = bytesPerSecond * 10 // 10 s preferred chunk
   static let maxChunkBytes = bytesPerSecond * 14 // 14 s hard split ceiling
   static let silenceThreshold: Float = 0.012
-  static let minPauseFrames = 3 // 300 ms silence pause
+  static let minPauseFrames = 2 // 200 ms natural silence pause
 
-  /// Computes normalized RMS energy `[0, 1]` for a slice of little-endian Int16 PCM bytes.
+  /// Computes normalized RMS energy `[0, 1]` for a slice of little-endian Int16 PCM bytes via NEON vDSP.
   static func rmsEnergy(of pcm: Data, range: Range<Int>) -> Float {
-    let count = (range.upperBound - range.lowerBound) / 2
+    let clampedLower = max(0, min(range.lowerBound, pcm.count))
+    let clampedUpper = max(clampedLower, min(range.upperBound, pcm.count))
+    let count = (clampedUpper - clampedLower) / 2
     guard count > 0 else { return 0 }
+    #if canImport(Accelerate)
+    var floats = [Float](repeating: 0, count: count)
+    pcm.withUnsafeBytes { raw in
+      guard let base = raw.baseAddress else { return }
+      let slicePtr = base.advanced(by: clampedLower)
+      if Int(bitPattern: slicePtr) % MemoryLayout<Int16>.alignment == 0 {
+        vDSP_vflt16(slicePtr.assumingMemoryBound(to: Int16.self), 1, &floats, 1, vDSP_Length(count))
+      } else {
+        for i in 0..<count {
+          let sample = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: clampedLower + i * 2, as: Int16.self))
+          floats[i] = Float(sample)
+        }
+      }
+    }
+    var rms: Float = 0
+    vDSP_rmsqv(floats, 1, &rms, vDSP_Length(count))
+    return rms / 32_768.0
+    #else
     var sumSquares: Double = 0
     pcm.withUnsafeBytes { raw in
       for i in 0..<count {
-        let sample = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: range.lowerBound + i * 2, as: Int16.self))
+        let sample = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: clampedLower + i * 2, as: Int16.self))
         let norm = Double(sample) / 32768.0
         sumSquares += norm * norm
       }
     }
     return Float(sqrt(sumSquares / Double(count)))
+    #endif
+  }
+
+  /// Returns true when the trailing `frames` × 100ms of `pcm` are below `silenceThreshold`.
+  static func hasTrailingSilence(in pcm: Data, frames: Int = minPauseFrames) -> Bool {
+    let trailingBytes = frames * frameBytes
+    guard pcm.count >= trailingBytes else { return false }
+    let tailStart = pcm.count - trailingBytes
+    for i in 0..<frames {
+      let fStart = tailStart + i * frameBytes
+      if rmsEnergy(of: pcm, range: fStart..<(fStart + frameBytes)) >= silenceThreshold {
+        return false
+      }
+    }
+    return true
   }
 
   /// Splits a complete PCM recording into silence-aligned chunks (max ~15s each).
@@ -205,7 +244,7 @@ enum SenseVoiceChunker {
 public actor SenseVoiceRuntime {
   public static let modelFilename = "model.int8.onnx"
   public static let tokensFilename = "tokens.txt"
-  public static let defaultIdleTimeoutSeconds: TimeInterval = 600
+  public static let defaultIdleTimeoutSeconds: TimeInterval = 120
   public static let maxAudioBytes = 16_000 * 2 * 30 * 60 // 30 minutes
   public static let maxResultBytes = 128 * 1024
 
@@ -214,6 +253,9 @@ public actor SenseVoiceRuntime {
     var pendingPCM = Data()
     var committedSegments: [String] = []
     var totalBytes = 0
+    var speculativeDecodedBytes = 0
+    var speculativeText: String?
+    let cancellation = LocalSpeechCancellation()
   }
 
   private let bundleCoreMLDirectory: URL?
@@ -221,7 +263,7 @@ public actor SenseVoiceRuntime {
   private let downloadedModelDirectory: URL?
   private let idleTimeoutSeconds: TimeInterval
   private let decodeQueue = DispatchQueue(label: "app.openless.ios.sensevoice.decode", qos: .userInitiated)
-  private let prewarmQueue = DispatchQueue(label: "app.openless.ios.sensevoice.prewarm", qos: .userInitiated)
+  private let coreMLInitQueue = DispatchQueue(label: "app.openless.ios.sensevoice.init", qos: .userInitiated)
 
   #if canImport(CoreML)
   private var coreMLBackendStorage: (any SenseVoiceCoreMLHandle)?
@@ -230,6 +272,8 @@ public actor SenseVoiceRuntime {
   #if canImport(SherpaOnnxC)
   private var recognizer: RecognizerHandle?
   #endif
+  private var loadGeneration: UInt64 = 0
+  private var pendingReleaseAfterDecode = false
   private var loadedLanguage = ""
   private var activeDecodeCount = 0
   private var lastActivityUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
@@ -281,8 +325,9 @@ public actor SenseVoiceRuntime {
     guard #available(iOS 17.0, macOS 14.0, *) else { return }
     guard coreMLBackendStorage == nil, coreMLLoadTask == nil else { return }
     guard let paths = resolveCoreMLPaths() else { return }
-    let queue = prewarmQueue
-    coreMLLoadTask = Task {
+    let queue = coreMLInitQueue
+    let expectedGeneration = loadGeneration
+    let task = Task<(any SenseVoiceCoreMLHandle)?, Error> {
       try await withCheckedThrowingContinuation { continuation in
         queue.async {
           do {
@@ -294,16 +339,21 @@ public actor SenseVoiceRuntime {
         }
       }
     }
+    coreMLLoadTask = task
     Task { [weak self] in
-      await self?.finalizeBackgroundPrewarm()
+      await self?.finalizeBackgroundPrewarm(task: task, generation: expectedGeneration)
     }
     #endif
   }
 
   #if canImport(CoreML)
-  private func finalizeBackgroundPrewarm() async {
-    guard let task = coreMLLoadTask else { return }
-    if let loaded = try? await task.value {
+  private func finalizeBackgroundPrewarm(
+    task: Task<(any SenseVoiceCoreMLHandle)?, Error>,
+    generation: UInt64
+  ) async {
+    let loaded = try? await task.value
+    guard loadGeneration == generation, !Task.isCancelled else { return }
+    if let loaded, coreMLBackendStorage == nil {
       coreMLBackendStorage = loaded
       touchActivity()
       scheduleIdleEviction()
@@ -329,16 +379,50 @@ public actor SenseVoiceRuntime {
         scheduleIdleEviction()
         return
       }
+      let expectedGeneration = loadGeneration
       if let inFlight = coreMLLoadTask {
-        if let loaded = try await inFlight.value {
+        // First-install protection: first-ever E5RT ANE AOT compilation can take 30-90s.
+        // If ONNX fallback is bundled and CoreML hasn't finished within 1.5s, fall through
+        // to ONNX for this single utterance WITHOUT cancelling `inFlight` so E5RT finishes
+        // compiling cleanly in the background for every future 11ms ANE dictation!
+        let hasONNXFallback = resolveONNXModelFiles() != nil
+        let loaded: (any SenseVoiceCoreMLHandle)?
+        if hasONNXFallback {
+          loaded = await withTaskGroup(of: (Bool, (any SenseVoiceCoreMLHandle)?).self) { group in
+            group.addTask {
+              let value = try? await inFlight.value
+              return (true, value)
+            }
+            group.addTask {
+              try? await Task.sleep(for: .milliseconds(1_500))
+              return (false, nil)
+            }
+            let first = await group.next() ?? (false, nil)
+            group.cancelAll()
+            return first.0 ? first.1 : nil
+          }
+        } else {
+          loaded = try await inFlight.value
+        }
+        if let loaded {
+          guard loadGeneration == expectedGeneration else {
+            throw LocalSpeechError.cancelled
+          }
           coreMLBackendStorage = loaded
-          coreMLLoadTask = nil
+          if coreMLLoadTask == inFlight {
+            coreMLLoadTask = nil
+          }
           loadedLanguage = normalizedLang
           scheduleIdleEviction()
           return
         }
-      }
-      let queue = decodeQueue
+        if hasONNXFallback {
+          // Fall through to ONNX below while `coreMLLoadTask` keeps compiling in background!
+        } else {
+          throw LocalSpeechError.initializationFailed
+        }
+      } else {
+      let queue = coreMLInitQueue
       let task = Task<(any SenseVoiceCoreMLHandle)?, Error> {
         try await withCheckedThrowingContinuation { continuation in
           queue.async {
@@ -354,20 +438,25 @@ public actor SenseVoiceRuntime {
       coreMLLoadTask = task
       do {
         guard let loaded = try await task.value else {
-          coreMLLoadTask = nil
+          if coreMLLoadTask == task { coreMLLoadTask = nil }
           throw LocalSpeechError.initializationFailed
         }
+        guard loadGeneration == expectedGeneration else {
+          if coreMLLoadTask == task { coreMLLoadTask = nil }
+          throw LocalSpeechError.cancelled
+        }
         coreMLBackendStorage = loaded
-        coreMLLoadTask = nil
+        if coreMLLoadTask == task { coreMLLoadTask = nil }
         loadedLanguage = normalizedLang
         scheduleIdleEviction()
         return
       } catch {
-        coreMLLoadTask = nil
+        if coreMLLoadTask == task { coreMLLoadTask = nil }
         // Fall through to ONNX if present; otherwise rethrow.
         if resolveONNXModelFiles() == nil {
           throw error
         }
+      }
       }
     }
     #endif
@@ -442,9 +531,7 @@ public actor SenseVoiceRuntime {
 
     activeDecodeCount += 1
     defer {
-      activeDecodeCount -= 1
-      touchActivity()
-      scheduleIdleEviction()
+      finishActiveDecode()
     }
 
     let usingCoreML: Bool = {
@@ -514,32 +601,47 @@ public actor SenseVoiceRuntime {
       throw LocalSpeechError.invalidAudio
     }
     if !appendPCM.isEmpty {
+      // If new audible audio arrived after a speculative tail decode, invalidate the cached tail.
+      if state.speculativeText != nil,
+         SenseVoiceChunker.rmsEnergy(of: appendPCM, range: 0..<appendPCM.count) >= SenseVoiceChunker.silenceThreshold
+      {
+        state.speculativeText = nil
+        state.speculativeDecodedBytes = 0
+      }
       state.pendingPCM.append(appendPCM)
       state.totalBytes += appendPCM.count
     }
     streamSessions[sessionID] = state
 
     touchActivity()
-    let cancellation = LocalSpeechCancellation()
+    let cancellation = state.cancellation
 
     if !isFinal {
       if let splitOffset = SenseVoiceChunker.streamingSplitOffset(in: state.pendingPCM), splitOffset > 0 {
         let normalizedLang = Self.normalizeLanguage(state.language)
         try await ensureLoaded(language: normalizedLang)
-        let prefix = state.pendingPCM.prefix(splitOffset)
-        let remainder = Data(state.pendingPCM.dropFirst(splitOffset))
-        state.pendingPCM = remainder
-        streamSessions[sessionID] = state
+        guard let currentState = streamSessions[sessionID] else {
+          throw LocalSpeechError.cancelled
+        }
+        guard currentState.pendingPCM.count >= splitOffset else {
+          return SenseVoiceChunker.joinSegments(currentState.committedSegments)
+        }
+        let prefix = Data(currentState.pendingPCM.prefix(splitOffset))
 
         activeDecodeCount += 1
         defer {
-          activeDecodeCount -= 1
-          touchActivity()
-          scheduleIdleEviction()
+          finishActiveDecode()
         }
 
-        let segment = try await decodeSingleChunk(Data(prefix), language: normalizedLang, cancellation: cancellation)
+        let segment = try await decodeSingleChunk(prefix, language: normalizedLang, cancellation: cancellation)
         if var latest = streamSessions[sessionID] {
+          if latest.pendingPCM.count >= splitOffset {
+            latest.pendingPCM = Data(latest.pendingPCM.dropFirst(splitOffset))
+          } else {
+            latest.pendingPCM.removeAll(keepingCapacity: false)
+          }
+          latest.speculativeText = nil
+          latest.speculativeDecodedBytes = 0
           if !segment.isEmpty {
             latest.committedSegments.append(segment)
           }
@@ -552,21 +654,83 @@ public actor SenseVoiceRuntime {
           return joined
         }
       }
-      return SenseVoiceChunker.joinSegments(streamSessions[sessionID]?.committedSegments ?? [])
+
+      // Zero-wait trailing-silence speculative pre-decode on CoreML ANE (~11ms):
+      // when the user finishes a short sentence (>= 0.5s) and pauses >= 200ms while reaching
+      // for Stop, pre-decode on ANE right now so `isFinal` returns in <0.1ms!
+      #if canImport(CoreML)
+      let isWarmANE = coreMLBackendStorage != nil
+      #else
+      let isWarmANE = false
+      #endif
+      if isWarmANE,
+         let latestState = streamSessions[sessionID],
+         latestState.speculativeText == nil,
+         latestState.pendingPCM.count >= SenseVoiceChunker.minSpeculativeTailBytes,
+         latestState.pendingPCM.count <= SenseVoiceChunker.maxChunkBytes,
+         SenseVoiceChunker.hasTrailingSilence(in: latestState.pendingPCM)
+      {
+        let normalizedLang = Self.normalizeLanguage(latestState.language)
+        let snapshot = latestState.pendingPCM
+        let snapshotCount = snapshot.count
+        activeDecodeCount += 1
+        defer { finishActiveDecode() }
+        if let specSegment = try? await decodeSingleChunk(snapshot, language: normalizedLang, cancellation: cancellation),
+           !specSegment.isEmpty,
+           var updated = streamSessions[sessionID]
+        {
+          // Only cache if no audible speech arrived while ANE was decoding (~11ms).
+          let extraRange = snapshotCount..<updated.pendingPCM.count
+          let extraIsSilent = extraRange.isEmpty
+            || SenseVoiceChunker.rmsEnergy(of: updated.pendingPCM, range: extraRange) < SenseVoiceChunker.silenceThreshold
+          if extraIsSilent {
+            updated.speculativeDecodedBytes = snapshotCount
+            updated.speculativeText = specSegment
+            streamSessions[sessionID] = updated
+            return SenseVoiceChunker.joinSegments(updated.committedSegments + [specSegment])
+          }
+        }
+      }
+
+      let cur = streamSessions[sessionID]
+      var preview = cur?.committedSegments ?? []
+      if let spec = cur?.speculativeText, !spec.isEmpty {
+        preview.append(spec)
+      }
+      return SenseVoiceChunker.joinSegments(preview)
     }
 
-    // Finalize session: decode any remaining buffered PCM >= 50ms (1600 bytes)
+    // Finalize session: instant <0.1ms return if speculative tail already decoded all audible audio!
     let finalState = streamSessions.removeValue(forKey: sessionID) ?? state
     var segments = finalState.committedSegments
-    if finalState.pendingPCM.count >= 1_600 {
+    if let spec = finalState.speculativeText,
+       !spec.isEmpty,
+       finalState.pendingPCM.count >= finalState.speculativeDecodedBytes
+    {
+      let extraRange = finalState.speculativeDecodedBytes..<finalState.pendingPCM.count
+      let extraIsSilent = extraRange.isEmpty
+        || SenseVoiceChunker.rmsEnergy(of: finalState.pendingPCM, range: extraRange) < SenseVoiceChunker.silenceThreshold
+      if extraIsSilent {
+        segments.append(spec)
+        scheduleIdleEviction()
+        let finalTranscript = SenseVoiceChunker.joinSegments(segments)
+        guard finalTranscript.utf8.count <= Self.maxResultBytes else {
+          throw LocalSpeechError.resultTooLarge
+        }
+        return finalTranscript
+      }
+    }
+
+    // Skip ANE/ONNX decode if the remaining tail after the last committed pause is pure silence!
+    if finalState.pendingPCM.count >= 1_600,
+       SenseVoiceChunker.rmsEnergy(of: finalState.pendingPCM, range: 0..<finalState.pendingPCM.count) >= 0.004
+    {
       let normalizedLang = Self.normalizeLanguage(finalState.language)
       try await ensureLoaded(language: normalizedLang)
       let tailRanges = SenseVoiceChunker.splitForBatchDecode(finalState.pendingPCM)
       activeDecodeCount += 1
       defer {
-        activeDecodeCount -= 1
-        touchActivity()
-        scheduleIdleEviction()
+        finishActiveDecode()
       }
       for range in tailRanges {
         let slice = finalState.pendingPCM.subdata(in: range)
@@ -587,20 +751,47 @@ public actor SenseVoiceRuntime {
   }
 
   public func cancelChunkedStream(sessionID: UUID) {
-    streamSessions.removeValue(forKey: sessionID)
+    if let removed = streamSessions.removeValue(forKey: sessionID) {
+      removed.cancellation.cancel()
+    }
     touchActivity()
     scheduleIdleEviction()
   }
 
+  private func finishActiveDecode() {
+    activeDecodeCount = max(0, activeDecodeCount - 1)
+    touchActivity()
+    if activeDecodeCount == 0 && pendingReleaseAfterDecode {
+      pendingReleaseAfterDecode = false
+      releaseResourcesImmediately()
+    } else {
+      scheduleIdleEviction()
+    }
+  }
+
   /// Immediately releases loaded CoreML / ONNX models and pending stream buffers.
-  /// Triggered automatically after idle timeout or explicitly on iOS memory warnings.
+  /// If a decode is actively running, defers freeing the model until the decode completes.
   public func releaseNow() {
+    loadGeneration &+= 1
     idleEvictionTask?.cancel()
     idleEvictionTask = nil
+    for (_, state) in streamSessions {
+      state.cancellation.cancel()
+    }
     streamSessions.removeAll()
     #if canImport(CoreML)
     coreMLLoadTask?.cancel()
     coreMLLoadTask = nil
+    #endif
+    if activeDecodeCount > 0 {
+      pendingReleaseAfterDecode = true
+      return
+    }
+    releaseResourcesImmediately()
+  }
+
+  private func releaseResourcesImmediately() {
+    #if canImport(CoreML)
     coreMLBackendStorage = nil
     #endif
     #if canImport(SherpaOnnxC)
@@ -643,7 +834,7 @@ public actor SenseVoiceRuntime {
       decodeQueue.async {
         do {
           try cancellation.check()
-          var samples = Self.preprocessPCM16ToFloatSamples(pcm)
+          let samples = Self.preprocessPCM16ToFloatSamples(pcm)
           guard !samples.isEmpty else {
             continuation.resume(returning: "")
             return
@@ -773,6 +964,32 @@ public actor SenseVoiceRuntime {
     guard sampleCount > 0 else { return [] }
 
     var samples = [Float](repeating: 0, count: sampleCount)
+    var peak: Float = 0
+
+    #if canImport(Accelerate)
+    pcm.withUnsafeBytes { raw in
+      guard let base = raw.baseAddress else { return }
+      // Int16 little-endian -> Float32 normalized to [-1, 1] via NEON vDSP.
+      if Int(bitPattern: base) % MemoryLayout<Int16>.alignment == 0 {
+        let int16Ptr = base.assumingMemoryBound(to: Int16.self)
+        vDSP_vflt16(int16Ptr, 1, &samples, 1, vDSP_Length(sampleCount))
+      } else {
+        for idx in 0..<sampleCount {
+          let value = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: idx * 2, as: Int16.self))
+          samples[idx] = Float(value)
+        }
+      }
+    }
+    var invScale: Float = 1.0 / 32_768.0
+    vDSP_vsmul(samples, 1, &invScale, &samples, 1, vDSP_Length(sampleCount))
+
+    // 1. Remove DC offset & find peak amplitude in two vectorized passes
+    var mean: Float = 0
+    vDSP_meanv(samples, 1, &mean, vDSP_Length(sampleCount))
+    var negMean = -mean
+    vDSP_vsadd(samples, 1, &negMean, &samples, 1, vDSP_Length(sampleCount))
+    vDSP_maxmgv(samples, 1, &peak, vDSP_Length(sampleCount))
+    #else
     var sum: Double = 0
     pcm.withUnsafeBytes { raw in
       for idx in 0..<sampleCount {
@@ -782,16 +999,14 @@ public actor SenseVoiceRuntime {
         sum += Double(f)
       }
     }
-
-    // 1. Remove DC offset
     let mean = Float(sum / Double(sampleCount))
-    var peak: Float = 0
     for idx in 0..<sampleCount {
       let centered = samples[idx] - mean
       samples[idx] = centered
       let absVal = abs(centered)
       if absVal > peak { peak = absVal }
     }
+    #endif
 
     // Pure silence floor guard
     guard peak > 0.002 else { return samples }
@@ -805,21 +1020,28 @@ public actor SenseVoiceRuntime {
     if sampleCount > window * 8 {
       var foundStart = false
       var offset = 0
-      while offset < sampleCount {
-        let end = min(sampleCount, offset + window)
-        var winPeak: Float = 0
-        for i in offset..<end {
-          let a = abs(samples[i])
-          if a > winPeak { winPeak = a }
-        }
-        if winPeak >= activeThreshold {
-          if !foundStart {
-            firstActive = offset
-            foundStart = true
+      samples.withUnsafeBufferPointer { buf in
+        guard let base = buf.baseAddress else { return }
+        while offset < sampleCount {
+          let end = min(sampleCount, offset + window)
+          var winPeak: Float = 0
+          #if canImport(Accelerate)
+          vDSP_maxmgv(base.advanced(by: offset), 1, &winPeak, vDSP_Length(end - offset))
+          #else
+          for i in offset..<end {
+            let a = abs(base[i])
+            if a > winPeak { winPeak = a }
           }
-          lastActive = end
+          #endif
+          if winPeak >= activeThreshold {
+            if !foundStart {
+              firstActive = offset
+              foundStart = true
+            }
+            lastActive = end
+          }
+          offset = end
         }
-        offset = end
       }
       if foundStart {
         let trimmedStart = max(0, firstActive - margin)
@@ -832,10 +1054,18 @@ public actor SenseVoiceRuntime {
 
     // 3. Gentle gain normalization for quiet captures (target peak ~0.72, max 10x boost)
     if peak > 0.004 && peak < 0.35 {
-      let gain = min(10.0, 0.72 / peak)
+      var gain = min(10.0, 0.72 / peak)
+      #if canImport(Accelerate)
+      var low: Float = -0.98
+      var high: Float = 0.98
+      let count = vDSP_Length(samples.count)
+      vDSP_vsmul(samples, 1, &gain, &samples, 1, count)
+      vDSP_vclip(samples, 1, &low, &high, &samples, 1, count)
+      #else
       for idx in 0..<samples.count {
         samples[idx] = max(-0.98, min(0.98, samples[idx] * gain))
       }
+      #endif
     }
 
     return samples

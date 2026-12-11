@@ -96,7 +96,7 @@ nonisolated struct VocabularySelection: Equatable, Sendable {
 }
 
 nonisolated enum VocabularyInput {
-  static let maxCharacters = 20
+  static let maxCharacters = 64
   static let maxUTF8Bytes = 512
 
   static func normalized(_ phrase: String) -> String {

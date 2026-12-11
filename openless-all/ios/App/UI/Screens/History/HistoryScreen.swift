@@ -7,8 +7,8 @@ import UIKit
 struct HistoryScreen: View {
   @ObservedObject var content: ContentLibraryUseCase
   @ObservedObject var providers: ProviderConfigUseCase
-  @ObservedObject var router: AppRouter
-  @ObservedObject var dialogAPI: DialogAPI
+  let router: AppRouter
+  let dialogAPI: DialogAPI
   let zoomNS: Namespace.ID
 
   @State private var searchQuery = ""
@@ -75,32 +75,39 @@ struct HistoryScreen: View {
     ZStack(alignment: .bottom) {
       ScrollView {
         VStack(alignment: .leading, spacing: 14) {
-          if hasActiveDateFilter {
+          AnimatedHeightReveal(isExpanded: hasActiveDateFilter) {
             activeDateFilterBanner
           }
 
-          if content.historyState.isLoading && filteredEntries.isEmpty {
+          DelayedSkeletonContainer(
+            isLoading: content.historyState.isLoading,
+            hasContent: !filteredEntries.isEmpty
+          ) {
             SkeletonCardListView(style: .history)
-          } else if filteredEntries.isEmpty {
-            FlatEmptyStateView(
-              icon: .clock,
-              title: "还没有识别记录",
-              subtitle: searchQuery.isEmpty ? "开始说话后，历史记录会保存在本机。" : "试试其他搜索词。"
-            )
-          } else {
-            LazyVStack(alignment: .leading, spacing: selectionMode ? 10 : 18) {
-              ForEach(groupedEntries) { group in
-                VStack(alignment: .leading, spacing: 10) {
-                  if !selectionMode {
-                    Text(group.title)
-                      .font(.footnote.weight(.semibold))
-                      .foregroundStyle(AppDesign.inkSecondary)
-                      .padding(.horizontal, 6)
-                      .transition(.opacity.combined(with: .move(edge: .top)))
-                  }
+          } content: {
+            if filteredEntries.isEmpty {
+              FlatEmptyStateView(
+                icon: .clock,
+                title: "还没有识别记录",
+                subtitle: searchQuery.isEmpty ? "开始说话后，历史记录会保存在本机。" : "试试其他搜索词。"
+              )
+            } else {
+              LazyVStack(alignment: .leading, spacing: selectionMode ? 10 : 18) {
+                ForEach(Array(groupedEntries.enumerated()), id: \.element.id) { groupIdx, group in
+                  VStack(alignment: .leading, spacing: 10) {
+                    AnimatedHeightReveal(isExpanded: !selectionMode) {
+                      Text(group.title)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(AppDesign.inkSecondary)
+                        .padding(.horizontal, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
 
-                  ForEach(group.entries) { entry in
-                    historyCardRow(entry)
+                    ForEach(Array(group.entries.enumerated()), id: \.element.id) { rowIdx, entry in
+                      historyCardRow(entry)
+                        .staggeredEntrance(index: groupIdx * 3 + rowIdx)
+                        .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                    }
                   }
                 }
               }
@@ -111,6 +118,7 @@ struct HistoryScreen: View {
         .padding(.top, 12)
         .padding(.bottom, AppDesign.Space.searchBarClearance + 24)
       }
+      .scrollDismissesKeyboard(.interactively)
       .softScrollEdges([.top, .bottom])
       .refreshable {
         await content.loadHistory(query: searchQuery, fromDate: filterFromDate, toDate: filterToDate)
@@ -120,6 +128,7 @@ struct HistoryScreen: View {
       if selectionMode {
         SelectionActionDockBar(
           selectedCount: selectedIDs.count,
+          emptyTitle: "选择记录",
           onDelete: {
             confirmBatchDelete()
           }
@@ -284,7 +293,6 @@ struct HistoryScreen: View {
       }
     }
     .peelUpDeparture(departing)
-    .animation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion), value: showSelectionRings)
   }
 
   private var activeDateFilterBanner: some View {
@@ -359,25 +367,33 @@ struct HistoryScreen: View {
     }
   }
 
-  private func peelAndDelete(ids: [String]) {
+  private func peelAndDelete(ids: [String], exitSelection: Bool = false) {
     guard !ids.isEmpty else { return }
     AppHaptics.impact(.medium)
+    // Register deferred deletion immediately so backgrounding during the 180ms peel
+    // animation still flushes the deletion safely instead of silently dropping it.
+    let pendingID = content.scheduleDeleteHistory(ids: ids, hideImmediately: false)
     withAnimation(.easeOut(duration: AppDesign.Motion.peelDuration)) {
       departingIDs.formUnion(ids)
     }
 
     Task { @MainActor in
-      // Stage 2: half-clearance (~180ms) before shifting sibling RigidCardContainers smoothly upward
-      try? await Task.sleep(for: .milliseconds(180))
-      let pendingID = withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
-        let token = content.scheduleDeleteHistory(ids: ids)
-        departingIDs.subtract(ids)
-        return token
+      // Wait for full 180ms peel fade-out so the card is at opacity 0 before sibling reflow begins.
+      try? await Task.sleep(for: .milliseconds(185))
+      withAnimation(AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.88), reduceMotion: reduceMotion)) {
+        if exitSelection {
+          showSelectionRings = false
+          selectionMode = false
+          selectedIDs.removeAll()
+        }
+        content.hideScheduledHistory(ids: ids)
       }
+      try? await Task.sleep(for: .milliseconds(60))
       dialogAPI.scheduleUndoableDeletion(
         message: ids.count == 1 ? "已删除记录" : "已删除 \(ids.count) 条记录",
         onUndo: {
-          withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
+          withAnimation(AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.88), reduceMotion: reduceMotion)) {
+            departingIDs.subtract(ids)
             content.undoPendingDeletion(id: pendingID)
           }
         },
@@ -385,6 +401,12 @@ struct HistoryScreen: View {
           Task { await content.flushPendingDeletionsImmediately() }
         }
       )
+      try? await Task.sleep(for: .milliseconds(300))
+      var transaction = Transaction()
+      transaction.disablesAnimations = true
+      withTransaction(transaction) {
+        departingIDs.subtract(ids)
+      }
     }
   }
 
@@ -396,8 +418,7 @@ struct HistoryScreen: View {
       message: "将删除已选中的 \(ids.count) 条记录及其录音。",
       confirmTitle: "删除"
     ) {
-      exitSelectionMode()
-      peelAndDelete(ids: ids)
+      peelAndDelete(ids: ids, exitSelection: true)
     }
   }
 
@@ -451,17 +472,14 @@ private struct HistoryDateFilterSheet: View {
           if enableTo {
             DatePicker("结束", selection: $toDate, displayedComponents: .date)
           }
+        } footer: {
+          FieldMessageSlot(error: errorText, lines: 2)
+            .padding(.top, 4)
         }
         .listRowBackground(AppDesign.surface)
-        if let errorText {
-          Section {
-            Text(errorText)
-              .font(.footnote)
-              .foregroundStyle(AppDesign.danger)
-          }
-          .listRowBackground(AppDesign.surface)
-        }
       }
+      .animation(AppDesign.Motion.accordionOpen, value: enableFrom)
+      .animation(AppDesign.Motion.accordionOpen, value: enableTo)
       .opaqueRouteSurface()
       .navigationTitle("按日期筛选")
       .navigationBarTitleDisplayMode(.inline)
@@ -494,14 +512,23 @@ struct HistoryDetailView: View {
   let entry: CoreHistoryEntry
   @ObservedObject var content: ContentLibraryUseCase
   @ObservedObject var providers: ProviderConfigUseCase
-  @ObservedObject var dialogAPI: DialogAPI
+  let dialogAPI: DialogAPI
 
   @StateObject private var audioPlayer = HistoryAudioPlayer()
   @State private var audioURL: URL?
   @State private var repolishedPreview: String?
+  @State private var repolishError: String?
+  @State private var repolishSteps: [AIProcessingStep] = []
+  @State private var repolishStyleID: String?
+  @State private var repolishTask: Task<Void, Never>?
   @State private var repolishing = false
   @State private var retranscribing = false
+  @State private var retranscribeError: String?
   @Environment(\.dismiss) private var dismiss
+
+  private var liveEntry: CoreHistoryEntry {
+    content.historyState.value?.first(where: { $0.id == entry.id }) ?? entry
+  }
 
   private var availableStyles: [InstalledStyle] {
     (content.installedStylesState.value?.packs ?? []).filter { $0.enabled && !$0.isRaw }
@@ -515,7 +542,7 @@ struct HistoryDetailView: View {
           FlatSectionHeader(title: "处理结果")
           RigidCardContainer {
             VStack(alignment: .leading, spacing: 12) {
-              Text(entry.displayText.isEmpty ? "尚未生成文字。" : entry.displayText)
+              Text(liveEntry.displayText.isEmpty ? "尚未生成文字。" : liveEntry.displayText)
                 .font(.body)
                 .foregroundStyle(AppDesign.ink)
                 .textSelection(.enabled)
@@ -525,7 +552,7 @@ struct HistoryDetailView: View {
                 HStack(spacing: 10) {
                   Button {
                     AppHaptics.selection()
-                    UIPasteboard.general.string = entry.displayText
+                    UIPasteboard.general.string = liveEntry.displayText
                     dialogAPI.showToast("已复制", tone: .success)
                   } label: {
                     HStack(spacing: 5) {
@@ -541,27 +568,29 @@ struct HistoryDetailView: View {
                     .contentShape(Rectangle())
                   }
                   .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
-                  .disabled(entry.displayText.isEmpty)
+                  .disabled(liveEntry.displayText.isEmpty)
 
                   if providers.configuration.canPolish && !availableStyles.isEmpty {
                     Menu {
                       ForEach(availableStyles) { style in
                         Button(style.name) {
-                          Task { await runRepolish(styleID: style.id) }
+                          startRepolish(styleID: style.id, styleName: style.name)
                         }
                       }
                     } label: {
                       HStack(spacing: 5) {
                         KubaiLineIcon(.sparkles, size: 14, strokeWidth: 2.0)
-                        Text(repolishing ? "正在重新润色…" : "重新润色")
+                        Text("重新润色")
                           .font(.caption.weight(.semibold))
+                          .lineLimit(1)
                       }
                       .foregroundStyle(AppDesign.ink)
                       .padding(.horizontal, 12)
                       .padding(.vertical, 7)
-                      .liquidGlassCapsule(interactive: true)
+                      .liquidGlassCapsule(interactive: !repolishing)
                       .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                       .contentShape(Rectangle())
+                      .opacity(repolishing ? 0.55 : 1.0)
                     }
                     .disabled(repolishing)
                   }
@@ -572,127 +601,148 @@ struct HistoryDetailView: View {
           }
         }
 
-        // Re-polish Preview (Non-Destructive)
-        if let preview = repolishedPreview {
-          VStack(alignment: .leading, spacing: 0) {
-            FlatSectionHeader(title: "重新润色")
-            RigidCardContainer {
-              VStack(alignment: .leading, spacing: 10) {
-                Text(preview)
-                  .font(.body)
-                  .foregroundStyle(AppDesign.ink)
-                  .textSelection(.enabled)
-                  .frame(maxWidth: .infinity, alignment: .leading)
-                Button {
-                  AppHaptics.selection()
-                  UIPasteboard.general.string = preview
-                  dialogAPI.showToast("已复制", tone: .success)
-                } label: {
-                  Text("复制")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppDesign.accent)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .contentShape(Capsule())
-                    .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
-                }
-                .buttonStyle(LiquidGlassPressButtonStyle())
+        // Re-polish Streaming AI Answer Card (Reserved Height + Progressive Steps + Stop / Copy / Retry)
+        AnimatedHeightReveal(isExpanded: repolishing || repolishedPreview != nil || repolishError != nil) {
+          StreamingAIAnswerCard(
+            title: "重新润色",
+            steps: repolishSteps,
+            text: repolishedPreview ?? "",
+            isStreaming: repolishing,
+            errorMessage: repolishError,
+            onStop: {
+              repolishTask?.cancel()
+              repolishTask = nil
+              repolishing = false
+              if repolishSteps.count >= 2 {
+                repolishSteps[1].state = .failed
               }
-              .padding(16)
+            },
+            onCopy: {
+              guard let text = repolishedPreview, !text.isEmpty else { return }
+              UIPasteboard.general.string = text
+              dialogAPI.showToast("已复制", tone: .success)
+            },
+            onRetry: {
+              if let styleID = repolishStyleID {
+                let name = availableStyles.first(where: { $0.id == styleID })?.name ?? "当前风格"
+                startRepolish(styleID: styleID, styleName: name)
+              }
             }
-          }
+          )
         }
 
         // Original Recognition Transcript
-        if !entry.originalText.isEmpty && entry.originalText != entry.displayText {
-          VStack(alignment: .leading, spacing: 0) {
-            FlatSectionHeader(title: "识别原文")
-            RigidCardContainer {
-              VStack(alignment: .leading, spacing: 10) {
-                Text(entry.originalText)
-                  .font(.subheadline)
-                  .foregroundStyle(AppDesign.inkSecondary)
-                  .textSelection(.enabled)
-                  .frame(maxWidth: .infinity, alignment: .leading)
-                Button {
-                  AppHaptics.selection()
-                  UIPasteboard.general.string = entry.originalText
-                  dialogAPI.showToast("已复制", tone: .success)
-                } label: {
-                  Text("复制")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppDesign.accent)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .contentShape(Capsule())
-                    .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
+        AnimatedHeightReveal(
+          isExpanded: !liveEntry.originalText.isEmpty && liveEntry.originalText != liveEntry.displayText
+        ) {
+          if !liveEntry.originalText.isEmpty && liveEntry.originalText != liveEntry.displayText {
+            VStack(alignment: .leading, spacing: 0) {
+              FlatSectionHeader(title: "识别原文")
+              RigidCardContainer {
+                VStack(alignment: .leading, spacing: 10) {
+                  Text(liveEntry.originalText)
+                    .font(.subheadline)
+                    .foregroundStyle(AppDesign.inkSecondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                  Button {
+                    AppHaptics.selection()
+                    UIPasteboard.general.string = liveEntry.originalText
+                    dialogAPI.showToast("已复制", tone: .success)
+                  } label: {
+                    Text("复制")
+                      .font(.caption.weight(.semibold))
+                      .foregroundStyle(AppDesign.accent)
+                      .padding(.horizontal, 12)
+                      .padding(.vertical, 6)
+                      .contentShape(Capsule())
+                      .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
+                  }
+                  .buttonStyle(LiquidGlassPressButtonStyle())
                 }
-                .buttonStyle(LiquidGlassPressButtonStyle())
+                .padding(16)
               }
-              .padding(16)
             }
           }
         }
 
-        // Retained Audio Playback & Retranscribe
-        if let audioURL {
+        // Retained Audio Playback & Retranscribe (Reserved on frame 0 when entry has recording -> zero 110pt jump!)
+        if liveEntry.hasAudioRecording == true || audioURL != nil {
           VStack(alignment: .leading, spacing: 0) {
             FlatSectionHeader(title: "录音")
             RigidCardContainer {
-              LiquidGlassGroup(spacing: 10) {
-                HStack(spacing: 12) {
-                  Button {
-                    AppHaptics.selection()
-                    audioPlayer.togglePlay(url: audioURL)
-                  } label: {
-                    KubaiLineIcon(audioPlayer.isPlaying ? .stop : .play, size: 16, strokeWidth: 2.1)
-                      .foregroundStyle(.white)
-                      .frame(width: 40, height: 40)
-                      .liquidGlassProminent(tint: AppDesign.accent, shape: Circle())
-                      .frame(width: 44, height: 44)
-                      .contentShape(Rectangle())
-                  }
-                  .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+              VStack(alignment: .leading, spacing: 8) {
+                LiquidGlassGroup(spacing: 10) {
+                  HStack(spacing: 12) {
+                    Button {
+                      guard let audioURL else { return }
+                      AppHaptics.selection()
+                      audioPlayer.togglePlay(url: audioURL)
+                    } label: {
+                      KubaiLineIcon(audioPlayer.isPlaying ? .stop : .play, size: 16, strokeWidth: 2.1)
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .liquidGlassProminent(tint: AppDesign.accent, shape: Circle(), interactive: audioURL != nil)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .opacity(audioURL == nil ? 0.5 : 1.0)
+                    }
+                    .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+                    .disabled(audioURL == nil)
 
-                  VStack(alignment: .leading, spacing: 3) {
-                    Text(audioPlayer.isPlaying ? "停止播放" : "播放录音")
-                      .font(.subheadline.weight(.semibold))
-                      .foregroundStyle(AppDesign.ink)
-                    if audioPlayer.duration > 0 {
-                      Text("\(Int(audioPlayer.currentTime)) 秒 / \(Int(audioPlayer.duration)) 秒")
+                    VStack(alignment: .leading, spacing: 3) {
+                      Text(audioPlayer.isPlaying ? "停止播放" : "播放录音")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppDesign.ink)
+                      // Always reserve duration line (Layout 1c) so pressing Play never jumps card height by 18pt!
+                      Text(audioDurationLabel)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(AppDesign.inkSecondary)
                     }
-                  }
 
-                  Spacer()
+                    Spacer()
 
-                  if entry.canExportAudio {
-                    ShareLink(item: audioURL) {
-                      KubaiLineIcon(.share, size: 17, strokeWidth: 2.0)
-                        .foregroundStyle(AppDesign.accent)
-                        .frame(width: 36, height: 36)
-                        .liquidGlassCircle(interactive: true, tint: AppDesign.accent)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                    if liveEntry.canExportAudio {
+                      // Always reserve 44x44 share slot on frame 0 so async audioURL resolution never compresses the row.
+                      if let audioURL {
+                        ShareLink(item: audioURL) {
+                          KubaiLineIcon(.share, size: 17, strokeWidth: 2.0)
+                            .foregroundStyle(AppDesign.accent)
+                            .frame(width: 36, height: 36)
+                            .liquidGlassCircle(interactive: true, tint: AppDesign.accent)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                        }
+                      } else {
+                        KubaiLineIcon(.share, size: 17, strokeWidth: 2.0)
+                          .foregroundStyle(AppDesign.accent.opacity(0.4))
+                          .frame(width: 36, height: 36)
+                          .liquidGlassCircle(interactive: false, tint: AppDesign.accent)
+                          .frame(width: 44, height: 44)
+                          .accessibilityHidden(true)
+                      }
+                    }
+
+                    WidthHoldingActionButton(
+                      title: "重试",
+                      isBusy: retranscribing,
+                      style: .glass(tint: AppDesign.accent),
+                      height: 30,
+                      horizontalPadding: 12,
+                      font: .caption.weight(.semibold)
+                    ) {
+                      Task { await runRetranscribe() }
                     }
                   }
+                }
 
-                  Button {
-                    AppHaptics.selection()
-                    Task { await runRetranscribe() }
-                  } label: {
-                    Text(retranscribing ? "识别中…" : "重试")
-                      .font(.caption.weight(.semibold))
-                      .foregroundStyle(AppDesign.accent)
-                      .padding(.horizontal, 12)
-                      .padding(.vertical, 7)
-                      .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
-                      .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                      .contentShape(Rectangle())
+                AnimatedHeightReveal(isExpanded: !(retranscribeError ?? "").isEmpty) {
+                  if let err = retranscribeError, !err.isEmpty {
+                    Text(err)
+                      .font(.caption)
+                      .foregroundStyle(AppDesign.danger)
+                      .frame(maxWidth: .infinity, alignment: .leading)
                   }
-                  .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
-                  .disabled(retranscribing)
                 }
               }
               .padding(14)
@@ -704,18 +754,18 @@ struct HistoryDetailView: View {
         VStack(alignment: .leading, spacing: 0) {
           FlatSectionHeader(title: "详细信息")
           FlatGroupContainer {
-            detailRow(title: "状态", value: entry.statusTitle)
+            detailRow(title: "状态", value: liveEntry.statusTitle)
             FlatRowDivider()
-            detailRow(title: "日期", value: entry.date?.formatted(date: .abbreviated, time: .shortened) ?? entry.createdAt)
-            if let ms = entry.durationMs {
+            detailRow(title: "日期", value: liveEntry.date?.formatted(date: .abbreviated, time: .shortened) ?? liveEntry.createdAt)
+            if let ms = liveEntry.durationMs {
               FlatRowDivider()
               detailRow(title: "时长", value: HistoryFormatting.duration(ms))
             }
-            if let provider = entry.asrProvider, !provider.isEmpty {
+            if let provider = liveEntry.asrProvider, !provider.isEmpty {
               FlatRowDivider()
               detailRow(title: "语音识别引擎", value: localizedHistoryProviderTitle(provider))
             }
-            if let llm = entry.llmProvider, !llm.isEmpty {
+            if let llm = liveEntry.llmProvider, !llm.isEmpty {
               FlatRowDivider()
               detailRow(title: "润色模型", value: localizedHistoryProviderTitle(llm))
             }
@@ -754,8 +804,20 @@ struct HistoryDetailView: View {
       }
     }
     .onDisappear {
+      repolishTask?.cancel()
+      repolishTask = nil
       audioPlayer.stop()
     }
+  }
+
+  private var audioDurationLabel: String {
+    if audioPlayer.duration > 0 {
+      return "\(Int(audioPlayer.currentTime)) 秒 / \(Int(audioPlayer.duration)) 秒"
+    }
+    if let ms = liveEntry.durationMs, ms > 0 {
+      return "0 秒 / \(max(1, Int((Double(ms) / 1000.0).rounded()))) 秒"
+    }
+    return audioURL == nil ? "准备中…" : "点击播放"
   }
 
   private func detailRow(title: String, value: String) -> some View {
@@ -772,24 +834,45 @@ struct HistoryDetailView: View {
     .frame(minHeight: 46)
   }
 
-  private func runRepolish(styleID: String) async {
+  private func startRepolish(styleID: String, styleName: String) {
+    repolishTask?.cancel()
+    repolishStyleID = styleID
+    repolishError = nil
+    repolishedPreview = ""
     repolishing = true
-    defer { repolishing = false }
-    do {
-      repolishedPreview = try await content.repolishHistory(id: entry.id, stylePackID: styleID)
-    } catch {
-      dialogAPI.showToast(error.localizedDescription, tone: .error)
+    repolishSteps = [
+      AIProcessingStep(id: "read", title: "读取历史原文", state: .done),
+      AIProcessingStep(id: "polish", title: "按「\(styleName)」整理中…", state: .active),
+    ]
+    repolishTask = Task { @MainActor in
+      defer { repolishing = false }
+      do {
+        let result = try await content.repolishHistory(id: entry.id, stylePackID: styleID)
+        guard !Task.isCancelled else { return }
+        repolishSteps[1].state = .done
+        repolishedPreview = result
+        VoiceOverAnnouncer.announce("重新润色完成")
+      } catch is CancellationError {
+        return
+      } catch {
+        guard !Task.isCancelled else { return }
+        repolishSteps[1].state = .failed
+        repolishError = error.localizedDescription
+        VoiceOverAnnouncer.announce("重新润色失败")
+      }
     }
   }
 
   private func runRetranscribe() async {
     retranscribing = true
+    retranscribeError = nil
     defer { retranscribing = false }
     do {
       _ = try await content.retranscribeHistory(id: entry.id)
       dialogAPI.showToast("识别完成", tone: .success)
     } catch {
-      dialogAPI.showToast(error.localizedDescription, tone: .error)
+      retranscribeError = error.localizedDescription
+      VoiceOverAnnouncer.announce("重新识别失败")
     }
   }
 

@@ -62,7 +62,10 @@ nonisolated struct DeveloperChannel: Codable, Identifiable, Equatable, Hashable,
   }
 
   var isLocalEngine: Bool {
-    isLocal ?? (providerType == "ios-sensevoice" || providerType == "apple-speech")
+    isLocal
+      ?? (providerType == "ios-sensevoice"
+        || providerType == "sherpa-onnx-local"
+        || providerType == "apple-speech")
   }
 
   var isRealtimeProtocol: Bool {
@@ -94,15 +97,17 @@ nonisolated struct DeveloperProvider: Codable, Identifiable, Equatable, Hashable
 
   static func displayTitle(for providerType: String) -> String {
     switch providerType {
-    case "ios-sensevoice": "SenseVoice Small · 本地"
+    case "ios-sensevoice", "sherpa-onnx-local": "SenseVoice Small · 本地"
     case "apple-speech": "Apple Speech · 系统"
     case "openai": "OpenAI"
+    case "whisper": "OpenAI Whisper"
     case "openai-fast": "OpenAI Fast"
     case "openai-realtime": "OpenAI Realtime"
     case "dashscope-realtime": "通义千问 Realtime"
     case "dashscope-realtime-legacy": "通义千问 Realtime Legacy"
     case "bailian-qwen3-realtime": "阿里云百炼 Qwen3 Realtime"
-    case "dashscope-omni", "bailian": "阿里云百炼"
+    case "dashscope-omni", "bailian", "alibabaCoding": "阿里云百炼"
+    case "anthropic": "Anthropic"
     case "stepfun-realtime": "阶跃星辰 Realtime"
     case "volcengine": "火山引擎"
     case "gemini": "Google Gemini"
@@ -141,7 +146,7 @@ nonisolated struct DeveloperConfiguration: Codable, Equatable, Sendable {
     let llm: String
     let omni: String
 
-    init(asr: String = "ios-sensevoice", llm: String = "", omni: String = "") {
+    init(asr: String = "apple-speech", llm: String = "", omni: String = "") {
       self.asr = asr
       self.llm = llm
       self.omni = omni
@@ -206,30 +211,30 @@ nonisolated struct DeveloperConfiguration: Codable, Equatable, Sendable {
     polishEnabled: false,
     channels: Channels(
       asr: [
-        DeveloperChannel(id: "ios-sensevoice", kind: .asr, providerType: "ios-sensevoice", name: "SenseVoice Small · 本地", model: "sensevoice-small-int8", hasAPIKey: true, supported: true, isLocal: true),
         DeveloperChannel(id: "apple-speech", kind: .asr, providerType: "apple-speech", name: "Apple Speech · 系统", model: "speech-analyzer", hasAPIKey: true, supported: true, isLocal: true),
+        DeveloperChannel(id: "ios-sensevoice", kind: .asr, providerType: "ios-sensevoice", name: "SenseVoice Small · 本地", model: "sensevoice-small-int8", hasAPIKey: true, supported: true, isLocal: true),
       ],
       llm: []
     ),
-    active: Active(asr: "ios-sensevoice", llm: "", omni: ""),
+    active: Active(asr: "apple-speech", llm: "", omni: ""),
     providerDescriptors: [
-      DeveloperProvider(kind: "asr", providerType: "ios-sensevoice", labelKey: nil, defaultEndpoint: nil, defaultModel: "sensevoice-small-int8", staticModels: ["sensevoice-small-int8"], supported: true),
       DeveloperProvider(kind: "asr", providerType: "apple-speech", labelKey: nil, defaultEndpoint: nil, defaultModel: "speech-analyzer", staticModels: ["speech-analyzer"], supported: true),
-      DeveloperProvider(kind: "asr", providerType: "openai", labelKey: nil, defaultEndpoint: "https://api.openai.com/v1", defaultModel: "gpt-4o-mini-transcribe", staticModels: ["gpt-4o-mini-transcribe", "gpt-transcribe", "whisper-1"], supported: true),
+      DeveloperProvider(kind: "asr", providerType: "ios-sensevoice", labelKey: nil, defaultEndpoint: nil, defaultModel: "sensevoice-small-int8", staticModels: ["sensevoice-small-int8"], supported: true),
+      DeveloperProvider(kind: "asr", providerType: "whisper", labelKey: nil, defaultEndpoint: "https://api.openai.com/v1", defaultModel: "gpt-4o-mini-transcribe", staticModels: ["gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"], supported: true),
       DeveloperProvider(kind: "asr", providerType: "bailian-qwen3-realtime", labelKey: nil, defaultEndpoint: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime", defaultModel: "qwen3-asr-flash-realtime", staticModels: ["qwen3-asr-flash-realtime", "fun-asr-realtime"], supported: true),
       DeveloperProvider(kind: "asr", providerType: "volcengine", labelKey: nil, defaultEndpoint: "https://openspeech.bytedance.com", defaultModel: "bigmodel", staticModels: ["bigmodel"], supported: true),
-      DeveloperProvider(kind: "asr", providerType: "custom", labelKey: nil, defaultEndpoint: "https://api.openai.com/v1", defaultModel: "whisper-1", staticModels: nil, supported: true),
-      DeveloperProvider(kind: "llm", providerType: "openai", labelKey: nil, defaultEndpoint: "https://api.openai.com/v1", defaultModel: "gpt-4.1-nano", staticModels: ["gpt-4.1-nano", "gpt-4o-mini", "gpt-4.1-mini"], supported: true),
-      DeveloperProvider(kind: "llm", providerType: "deepseek", labelKey: nil, defaultEndpoint: "https://api.deepseek.com/v1", defaultModel: "deepseek-chat", staticModels: ["deepseek-chat"], supported: true),
-      DeveloperProvider(kind: "llm", providerType: "gemini", labelKey: nil, defaultEndpoint: "https://generativelanguage.googleapis.com/v1beta/openai", defaultModel: "gemini-2.5-flash", staticModels: ["gemini-2.5-flash", "gemini-2.5-flash-lite"], supported: true),
-      DeveloperProvider(kind: "llm", providerType: "bailian", labelKey: nil, defaultEndpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1", defaultModel: "qwen-turbo", staticModels: ["qwen-turbo", "qwen-plus", "qwen3-32b"], supported: true),
+      DeveloperProvider(kind: "asr", providerType: "openai-compatible", labelKey: nil, defaultEndpoint: "https://api.openai.com/v1", defaultModel: "whisper-1", staticModels: nil, supported: true),
+      DeveloperProvider(kind: "llm", providerType: "openai", labelKey: nil, defaultEndpoint: "https://api.openai.com/v1", defaultModel: "gpt-4o", staticModels: ["gpt-4o", "gpt-4o-mini", "gpt-4.1-nano"], supported: true),
+      DeveloperProvider(kind: "llm", providerType: "deepseek", labelKey: nil, defaultEndpoint: "https://api.deepseek.com/v1", defaultModel: "deepseek-chat", staticModels: ["deepseek-chat", "deepseek-flash"], supported: true),
+      DeveloperProvider(kind: "llm", providerType: "gemini", labelKey: nil, defaultEndpoint: "https://generativelanguage.googleapis.com/v1beta", defaultModel: "gemini-2.5-flash", staticModels: ["gemini-2.5-flash", "gemini-2.5-flash-lite"], supported: true),
+      DeveloperProvider(kind: "llm", providerType: "alibabaCoding", labelKey: nil, defaultEndpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1", defaultModel: "qwen-turbo", staticModels: ["qwen-turbo", "qwen-plus", "qwen3-32b"], supported: true),
       DeveloperProvider(kind: "llm", providerType: "custom", labelKey: nil, defaultEndpoint: "https://api.openai.com/v1", defaultModel: "", staticModels: nil, supported: true),
       DeveloperProvider(kind: "llm", providerType: "custom_responses", labelKey: nil, defaultEndpoint: "https://api.openai.com/v1", defaultModel: "", staticModels: nil, supported: true),
       DeveloperProvider(kind: "llm", providerType: "custom_messages", labelKey: nil, defaultEndpoint: "https://api.anthropic.com/v1", defaultModel: "", staticModels: nil, supported: true),
       DeveloperProvider(kind: "omni", providerType: "openai-realtime", labelKey: nil, defaultEndpoint: "wss://api.openai.com/v1/realtime", defaultModel: "gpt-realtime-2.1-mini", staticModels: ["gpt-realtime-2.1-mini", "gpt-realtime-2.1"], supported: true),
       DeveloperProvider(kind: "omni", providerType: "dashscope-realtime", labelKey: nil, defaultEndpoint: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime", defaultModel: "qwen3.5-omni-flash-realtime", staticModels: ["qwen3.5-omni-flash-realtime", "qwen3.5-omni-plus-realtime", "qwen3.8-omni-flash-realtime"], supported: true),
-      DeveloperProvider(kind: "omni", providerType: "dashscope-omni", labelKey: nil, defaultEndpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1", defaultModel: "qwen-omni-turbo", staticModels: ["qwen-omni-turbo"], supported: true),
-      DeveloperProvider(kind: "omni", providerType: "gemini", labelKey: nil, defaultEndpoint: "https://generativelanguage.googleapis.com/v1beta/openai", defaultModel: "gemini-2.5-flash", staticModels: ["gemini-2.5-flash"], supported: true),
+      DeveloperProvider(kind: "omni", providerType: "dashscope-omni", labelKey: nil, defaultEndpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1", defaultModel: "qwen3-omni-flash", staticModels: ["qwen3-omni-flash", "qwen-omni-turbo"], supported: true),
+      DeveloperProvider(kind: "omni", providerType: "gemini", labelKey: nil, defaultEndpoint: "https://generativelanguage.googleapis.com/v1beta", defaultModel: "gemini-2.5-flash", staticModels: ["gemini-2.5-flash"], supported: true),
       DeveloperProvider(kind: "omni", providerType: "custom", labelKey: nil, defaultEndpoint: "https://api.openai.com/v1", defaultModel: "", staticModels: nil, supported: true),
     ],
     omniConfigurations: [],

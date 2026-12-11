@@ -8,6 +8,7 @@ protocol AppleSpeechBackend: AnyObject {
   func start(
     id: String,
     localeIdentifier: String?,
+    scriptPreference: ChineseScriptPreference,
     hotwords: [String],
     onPartial: @escaping @MainActor @Sendable (String) -> Void,
     onFailure: @escaping @MainActor @Sendable (String) -> Void
@@ -32,26 +33,40 @@ final class AppleSpeechService {
     }
   }
 
-  static func assetStatus(localeIdentifier: String? = nil) async -> AppleSpeechAssetStatus {
+  static func assetStatus(
+    localeIdentifier: String? = nil,
+    scriptPreference: ChineseScriptPreference = .simplified
+  ) async -> AppleSpeechAssetStatus {
     if #available(iOS 26, *) {
-      return await ModernAppleSpeechService.assetStatus(localeIdentifier: localeIdentifier)
+      return await ModernAppleSpeechService.assetStatus(
+        localeIdentifier: localeIdentifier,
+        scriptPreference: scriptPreference
+      )
     }
-    return LegacyAppleSpeechService.assetStatus(localeIdentifier: localeIdentifier)
+    return LegacyAppleSpeechService.assetStatus(
+      localeIdentifier: localeIdentifier,
+      scriptPreference: scriptPreference
+    )
   }
 
   static func prepareAssets(
     localeIdentifier: String? = nil,
+    scriptPreference: ChineseScriptPreference = .simplified,
     allowDownload: Bool,
     onProgress: (@MainActor @Sendable (Double) -> Void)? = nil
   ) async throws {
     if #available(iOS 26, *) {
       try await ModernAppleSpeechService.prepareAssets(
         localeIdentifier: localeIdentifier,
+        scriptPreference: scriptPreference,
         allowDownload: allowDownload,
         onProgress: onProgress
       )
     } else {
-      try LegacyAppleSpeechService.prepare(localeIdentifier: localeIdentifier)
+      try LegacyAppleSpeechService.prepare(
+        localeIdentifier: localeIdentifier,
+        scriptPreference: scriptPreference
+      )
       onProgress?(1.0)
     }
   }
@@ -59,6 +74,7 @@ final class AppleSpeechService {
   func start(
     id: String,
     localeIdentifier: String? = nil,
+    scriptPreference: ChineseScriptPreference = .simplified,
     hotwords: [String] = [],
     onPartial: @escaping @MainActor @Sendable (String) -> Void,
     onFailure: @escaping @MainActor @Sendable (String) -> Void
@@ -75,6 +91,7 @@ final class AppleSpeechService {
       try await current.start(
         id: id,
         localeIdentifier: localeIdentifier,
+        scriptPreference: scriptPreference,
         hotwords: hotwords,
         onPartial: onPartial,
         onFailure: onFailure

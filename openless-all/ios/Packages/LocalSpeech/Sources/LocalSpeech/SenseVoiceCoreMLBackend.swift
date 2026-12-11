@@ -34,6 +34,11 @@ final class SenseVoiceCoreMLBackend: SenseVoiceCoreMLHandle, @unchecked Sendable
   private let encoder: MLModel
   private let vocab: [String]
   private let tagRegex: NSRegularExpression?
+  private var speechArrayPool: [Int: MLMultiArray] = [:]
+  private var cachedLengthArray: MLMultiArray?
+  private var cachedLangArray: MLMultiArray?
+  private var cachedTextnormArray: MLMultiArray?
+  private var ctcRowScratch: [Float]
 
   struct ModelPaths: Sendable {
     let directory: URL
@@ -75,7 +80,9 @@ final class SenseVoiceCoreMLBackend: SenseVoiceCoreMLHandle, @unchecked Sendable
 
     let encConfig = MLModelConfiguration()
     #if targetEnvironment(simulator)
-    encConfig.computeUnits = .all
+    // Simulator Espresso lacks MPSGraph and ANE; `.cpuOnly` skips the failing MPSGraph
+    // probe and compiles cleanly in ~1-2s instead of stalling on E5RT fallback exceptions.
+    encConfig.computeUnits = .cpuOnly
     #else
     // SenseVoiceSmall_int8 FP16 activations require ANE (`.cpuAndNeuralEngine`).
     encConfig.computeUnits = .cpuAndNeuralEngine
@@ -84,37 +91,61 @@ final class SenseVoiceCoreMLBackend: SenseVoiceCoreMLHandle, @unchecked Sendable
     self.encoder = try MLModel(contentsOf: paths.encoder, configuration: encConfig)
 
     self.tagRegex = try? NSRegularExpression(pattern: "<\\|[^|]+\\|>")
-    // Prime the smallest ANE bucket (128 frames, ~12ms) once during background warmup
-    // so the user's very first utterance hits a hot ANE execution pipeline.
-    warmupSmallestBucket()
+    self.ctcRowScratch = [Float](repeating: 0, count: self.vocab.count)
+    // Prime CPU preprocessor + smallest primary bucket (128 frames, 0-7.7s) once and retain
+    // the pooled MLMultiArrays so the first utterance reuses warm buffers immediately.
+    warmupExecutionPipelines()
   }
 
-  private func warmupSmallestBucket() {
-    guard let bucket = Self.buckets.first,
-          let speechArray = try? MLMultiArray(
-            shape: [1, NSNumber(value: bucket), NSNumber(value: Self.featureDim)],
-            dataType: .float32
-          ),
-          let lengthArray = try? MLMultiArray(shape: [1], dataType: .int32),
-          let langArray = try? MLMultiArray(shape: [1], dataType: .int32),
-          let textnormArray = try? MLMultiArray(shape: [1], dataType: .int32)
-    else {
-      return
+  private func warmupExecutionPipelines() {
+    // 1. Prime CPU preprocessor graph with 0.2s silence
+    if let waveArray = try? MLMultiArray(shape: [1, NSNumber(value: Self.minWaveformSamples)], dataType: .float32) {
+      let ptr = waveArray.dataPointer.assumingMemoryBound(to: Float32.self)
+      ptr.initialize(repeating: 0, count: Self.minWaveformSamples)
+      if let preProvider = try? MLDictionaryFeatureProvider(dictionary: ["waveform": waveArray]) {
+        _ = try? preprocessor.prediction(from: preProvider)
+      }
     }
-    let speechPtr = speechArray.dataPointer.assumingMemoryBound(to: Float32.self)
-    speechPtr.initialize(repeating: 0, count: bucket * Self.featureDim)
+
+    // 2. Prime primary encoder buckets ([128] on Simulator; [128, 256] on iPhone ANE synchronously
+    // so cached startup stays ~190ms, and lazily warm bucket 512 on a utility thread afterward).
+    #if targetEnvironment(simulator)
+    let warmBuckets = [Self.buckets[0]]
+    #else
+    let warmBuckets = Array(Self.buckets.prefix(2))
+    #endif
+
+    let lengthArray = try? MLMultiArray(shape: [1], dataType: .int32)
+    let langArray = try? MLMultiArray(shape: [1], dataType: .int32)
+    let textnormArray = try? MLMultiArray(shape: [1], dataType: .int32)
+    cachedLengthArray = lengthArray
+    cachedLangArray = langArray
+    cachedTextnormArray = textnormArray
+    guard let lengthArray, let langArray, let textnormArray else { return }
     lengthArray.dataPointer.assumingMemoryBound(to: Int32.self)[0] = 16
     langArray.dataPointer.assumingMemoryBound(to: Int32.self)[0] = 0
     textnormArray.dataPointer.assumingMemoryBound(to: Int32.self)[0] = Self.textnormWithITN
-    guard let provider = try? MLDictionaryFeatureProvider(dictionary: [
-      "speech": speechArray,
-      "speech_lengths": lengthArray,
-      "language": langArray,
-      "textnorm": textnormArray,
-    ]) else {
-      return
+
+    for bucket in warmBuckets {
+      guard let speechArray = try? MLMultiArray(
+        shape: [1, NSNumber(value: bucket), NSNumber(value: Self.featureDim)],
+        dataType: .float32
+      ) else {
+        continue
+      }
+      speechArrayPool[bucket] = speechArray
+      let speechPtr = speechArray.dataPointer.assumingMemoryBound(to: Float32.self)
+      speechPtr.initialize(repeating: 0, count: bucket * Self.featureDim)
+      guard let provider = try? MLDictionaryFeatureProvider(dictionary: [
+        "speech": speechArray,
+        "speech_lengths": lengthArray,
+        "language": langArray,
+        "textnorm": textnormArray,
+      ]) else {
+        continue
+      }
+      _ = try? encoder.prediction(from: provider)
     }
-    _ = try? encoder.prediction(from: provider)
   }
 
   func decode(
@@ -153,21 +184,32 @@ final class SenseVoiceCoreMLBackend: SenseVoiceCoreMLHandle, @unchecked Sendable
     try cancellation.check()
     let preProvider = try MLDictionaryFeatureProvider(dictionary: ["waveform": waveArray])
     let preOutput = try preprocessor.prediction(from: preProvider)
-    guard let features = preOutput.featureValue(for: "features")?.multiArrayValue else {
+    guard let features = preOutput.featureValue(for: "features")?.multiArrayValue,
+          features.dataType == .float32,
+          features.shape.count >= 3,
+          features.strides.count >= 3,
+          features.shape[2].intValue >= Self.featureDim
+    else {
       throw LocalSpeechError.initializationFailed
     }
 
     let frameCount = features.shape[1].intValue
     guard frameCount > 0 else { return "" }
-    let bucket = Self.buckets.first(where: { $0 >= frameCount }) ?? Self.buckets.last!
+    let bucket = Self.buckets.first(where: { $0 >= frameCount }) ?? (Self.buckets.last ?? 1800)
     let validFrames = min(frameCount, bucket)
 
-    let speechArray = try MLMultiArray(
-      shape: [1, NSNumber(value: bucket), NSNumber(value: Self.featureDim)],
-      dataType: .float32
-    )
+    let speechArray: MLMultiArray
+    if let pooled = speechArrayPool[bucket] {
+      speechArray = pooled
+    } else {
+      let created = try MLMultiArray(
+        shape: [1, NSNumber(value: bucket), NSNumber(value: Self.featureDim)],
+        dataType: .float32
+      )
+      speechArrayPool[bucket] = created
+      speechArray = created
+    }
     let dst = speechArray.dataPointer.assumingMemoryBound(to: Float32.self)
-    dst.initialize(repeating: 0, count: bucket * Self.featureDim)
 
     let src = features.dataPointer.assumingMemoryBound(to: Float32.self)
     let strideT = features.strides[1].intValue
@@ -182,6 +224,11 @@ final class SenseVoiceCoreMLBackend: SenseVoiceCoreMLHandle, @unchecked Sendable
           dst[dstRow + f] = src[srcRow + f * strideF]
         }
       }
+    }
+    if bucket > validFrames {
+      let tailStart = validFrames * Self.featureDim
+      let tailCount = (bucket - validFrames) * Self.featureDim
+      dst.advanced(by: tailStart).initialize(repeating: 0, count: tailCount)
     }
 
     try cancellation.check()
@@ -219,13 +266,31 @@ final class SenseVoiceCoreMLBackend: SenseVoiceCoreMLHandle, @unchecked Sendable
     languageID: Int32,
     cancellation: LocalSpeechCancellation
   ) throws -> String {
-    let lengthArray = try MLMultiArray(shape: [1], dataType: .int32)
+    let lengthArray: MLMultiArray
+    if let cached = cachedLengthArray {
+      lengthArray = cached
+    } else {
+      lengthArray = try MLMultiArray(shape: [1], dataType: .int32)
+      cachedLengthArray = lengthArray
+    }
     lengthArray.dataPointer.assumingMemoryBound(to: Int32.self)[0] = Int32(validFrames)
 
-    let langArray = try MLMultiArray(shape: [1], dataType: .int32)
+    let langArray: MLMultiArray
+    if let cached = cachedLangArray {
+      langArray = cached
+    } else {
+      langArray = try MLMultiArray(shape: [1], dataType: .int32)
+      cachedLangArray = langArray
+    }
     langArray.dataPointer.assumingMemoryBound(to: Int32.self)[0] = languageID
 
-    let textnormArray = try MLMultiArray(shape: [1], dataType: .int32)
+    let textnormArray: MLMultiArray
+    if let cached = cachedTextnormArray {
+      textnormArray = cached
+    } else {
+      textnormArray = try MLMultiArray(shape: [1], dataType: .int32)
+      cachedTextnormArray = textnormArray
+    }
     textnormArray.dataPointer.assumingMemoryBound(to: Int32.self)[0] = Self.textnormWithITN
 
     let encProvider = try MLDictionaryFeatureProvider(dictionary: [
@@ -244,6 +309,7 @@ final class SenseVoiceCoreMLBackend: SenseVoiceCoreMLHandle, @unchecked Sendable
   }
 
   private func greedyCTCDecode(logits: MLMultiArray, validFrames: Int) -> String {
+    guard logits.shape.count >= 3, logits.strides.count >= 3 else { return "" }
     let totalFrames = logits.shape[1].intValue
     let vocabSize = min(logits.shape[2].intValue, vocab.count)
     let startFrame = Self.leadingQueryTokens
@@ -252,6 +318,7 @@ final class SenseVoiceCoreMLBackend: SenseVoiceCoreMLHandle, @unchecked Sendable
 
     let strideT = logits.strides[1].intValue
     let strideV = logits.strides[2].intValue
+    guard strideT > 0, strideV > 0 else { return "" }
     var tokenIDs: [Int] = []
     tokenIDs.reserveCapacity(endFrame - startFrame)
     var previousToken = -1
@@ -261,10 +328,12 @@ final class SenseVoiceCoreMLBackend: SenseVoiceCoreMLHandle, @unchecked Sendable
       let rawBase = logits.dataPointer
       #if canImport(Accelerate)
       if strideV == 1 {
-        // Hardware NEON SIMD Float16 -> Float32 row conversion + vDSP_maxvi argmax:
-        // 10-20x faster and dramatically lower CPU energy than scalar Swift Float16 loops.
-        var rowScratch = [Float](repeating: 0, count: vocabSize)
-        rowScratch.withUnsafeMutableBufferPointer { dstBuf in
+        // Hardware NEON SIMD Float16 -> Float32 row conversion + vDSP_maxvi argmax using
+        // pre-allocated `ctcRowScratch` (zero heap allocation per decode!).
+        if ctcRowScratch.count < vocabSize {
+          ctcRowScratch = [Float](repeating: 0, count: vocabSize)
+        }
+        ctcRowScratch.withUnsafeMutableBufferPointer { dstBuf in
           guard let dstBase = dstBuf.baseAddress else { return }
           for t in startFrame..<endFrame {
             let rowPtr = rawBase.advanced(by: t * strideT * MemoryLayout<UInt16>.stride)

@@ -467,8 +467,13 @@ impl HistoryStore {
             return Ok(Vec::new());
         }
         let _guard = self.lock_store()?;
-        let sessions = self.read_locked()?;
         let cutoff = self.now_utc() - chrono::Duration::minutes(i64::from(minutes));
+        let cutoff_ms = cutoff.timestamp_millis();
+        // Bounded indexed read (max 32 recent turns; polish uses at most 5 turns)
+        // avoids deserializing all 200 historical rows twice per dictation.
+        let sessions = self.doc.load_rows(&[], |conn| {
+            crate::store::history_rows::load_recent_since(conn, cutoff_ms, 32)
+        })?;
         Ok(sessions
             .into_iter()
             .take_while(|session| {

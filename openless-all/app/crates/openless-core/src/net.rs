@@ -117,6 +117,30 @@ where
     CACHE.lock().entry(key).or_insert_with(build).clone()
 }
 
+/// Best-effort TLS + keep-alive socket pre-warming for an LLM/Omni endpoint origin.
+/// Intended to run asynchronously while the user is speaking so the connection pool
+/// already holds a warm TLS socket by the time ASR finishes.
+pub async fn prewarm_llm_origin(base_url: &str) {
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() || should_bypass_proxy(trimmed, true) {
+        return;
+    }
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return;
+    };
+    let origin = parsed.origin().ascii_serialization();
+    if origin == "null" || (!origin.starts_with("https://") && !origin.starts_with("http://")) {
+        return;
+    }
+    let no_proxy = should_bypass_proxy(trimmed, use_system_proxy());
+    let client = cached_client((30, no_proxy), || {
+        crate::polish::http_client_builder(trimmed, 30)
+            .build()
+            .unwrap_or_else(|_| http())
+    });
+    let _ = tokio::time::timeout(Duration::from_secs(3), client.head(origin).send()).await;
+}
+
 /// Render a user-configured URL for logs without credentials or secret-bearing components.
 pub fn sanitized_url_for_logs(raw_url: &str) -> String {
     let Ok(mut url) = reqwest::Url::parse(raw_url.trim()) else {

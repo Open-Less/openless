@@ -16,15 +16,37 @@ private extension View {
   }
 }
 
+private struct DictusCandidateButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .background(
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .fill(Color.primary.opacity(configuration.isPressed ? 0.10 : 0))
+          .padding(.vertical, 6)
+          .padding(.horizontal, 2)
+      )
+      .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+      .animation(.easeOut(duration: configuration.isPressed ? 0.04 : 0.14), value: configuration.isPressed)
+  }
+}
+
+/// Dedicated 60Hz audio-level observable so voice meter ticks ONLY invalidate `WaveformBarsView`,
+/// never re-evaluating `DictusToolbarView`, `modeMenuCapsule`, or `KeyboardCandidateDrawerView`.
+@MainActor
+final class KeyboardAudioMeterModel: ObservableObject {
+  @Published var audioLevel: Float = 0
+}
+
 @MainActor
 final class KeyboardChromeModel: ObservableObject {
+  let audioMeter = KeyboardAudioMeterModel()
+
   @Published var preedit: String = ""
   @Published var candidates: [String] = []
   @Published var hasMoreCandidates: Bool = false
   @Published var isCandidateDrawerExpanded: Bool = false
 
   @Published var voicePhase: VoicePhase = .idle
-  @Published var audioLevel: Float = 0
   @Published var elapsedSeconds: TimeInterval = 0
   @Published var partialText: String = ""
   @Published var statusBanner: String?
@@ -41,6 +63,14 @@ final class KeyboardChromeModel: ObservableObject {
   @Published var selectedTranslationTarget: String = "English"
   @Published var localizer: InterfaceLocalizer = InterfaceLocalizer(language: .system)
   @Published var accentColor: AppAccentColor = .blue
+  @Published var isToolbarVoiceHolding: Bool = false
+  @Published var isToolbarVoiceCancelArmed: Bool = false
+  @Published var isSpaceOverlayActive: Bool = false
+
+  var audioLevel: Float {
+    get { audioMeter.audioLevel }
+    set { audioMeter.audioLevel = newValue }
+  }
 
   var onSelectCandidate: (Int) -> Void = { _ in }
   var onToggleCandidateDrawer: () -> Void = {}
@@ -51,13 +81,45 @@ final class KeyboardChromeModel: ObservableObject {
   var onSelectTranslationTarget: (String) -> Void = { _ in }
   var onOpenTranslationArc: () -> Void = {}
   var onVoiceTap: () -> Void = {}
+  var onVoiceTouchDownStart: (() -> Void)?
+  var onVoiceTouchUpKeepRecording: (() -> Void)?
   var onVoiceHoldBegan: () -> Void = {}
   var onVoiceHoldEnded: (Bool) -> Void = { _ in }
+  var onVoiceCancelDragChanged: (Bool) -> Void = { _ in }
   var onVoiceCancel: () -> Void = {}
   var onVoiceConfirm: () -> Void = {}
 
+  var showsToolbarRecordingOverlay: Bool {
+    voicePhase.isBusy && !isSpaceOverlayActive
+  }
+
   var showsCandidates: Bool {
     !voicePhase.isBusy && (!preedit.isEmpty || !candidates.isEmpty)
+  }
+}
+
+/// Scoped host observing `KeyboardAudioMeterModel` so 60Hz RMS level changes only redraw the waveform.
+private struct DictusLiveRecordingOverlayHost: View {
+  @ObservedObject var audioMeter: KeyboardAudioMeterModel
+  let phase: VoicePhase
+  let elapsedSeconds: TimeInterval
+  let partialText: String?
+  let localizer: InterfaceLocalizer
+  let isHoldCancelArmed: Bool
+  let onCancel: () -> Void
+  let onConfirm: () -> Void
+
+  var body: some View {
+    DictusRecordingOverlayView(
+      phase: phase,
+      level: audioMeter.audioLevel,
+      elapsedSeconds: elapsedSeconds,
+      partialText: partialText,
+      localizer: localizer,
+      isHoldCancelArmed: isHoldCancelArmed,
+      onCancel: onCancel,
+      onConfirm: onConfirm
+    )
   }
 }
 
@@ -65,25 +127,58 @@ final class KeyboardChromeModel: ObservableObject {
 
 struct DictusToolbarView: View {
   @ObservedObject var model: KeyboardChromeModel
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var toolbarOverlayTransition: AnyTransition {
+    if reduceMotion {
+      return .opacity
+    }
+    return .asymmetric(
+      insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .center)).combined(with: .offset(y: -3)),
+      removal: .opacity
+    )
+  }
 
   var body: some View {
-    Group {
-      if model.voicePhase.isBusy {
-        DictusRecordingOverlayView(
+    ZStack {
+      // Keep `idleToolbar` mounted while hold-to-talk is active so `DictusVoiceCapsuleButton`'s
+      // `DragGesture.onEnded` is never destroyed mid-hold when `voicePhase` flips to `.preparing`.
+      if !model.showsToolbarRecordingOverlay || model.isToolbarVoiceHolding {
+        idleToolbar
+          .opacity(model.showsToolbarRecordingOverlay || model.showsCandidates ? 0 : 1)
+          .allowsHitTesting(!model.showsCandidates && (!model.showsToolbarRecordingOverlay || model.isToolbarVoiceHolding))
+      }
+
+      if model.showsToolbarRecordingOverlay {
+        DictusLiveRecordingOverlayHost(
+          audioMeter: model.audioMeter,
           phase: model.voicePhase,
-          level: model.audioLevel,
           elapsedSeconds: model.elapsedSeconds,
           partialText: model.partialText.isEmpty ? nil : model.partialText,
           localizer: model.localizer,
+          isHoldCancelArmed: model.isToolbarVoiceCancelArmed,
           onCancel: model.onVoiceCancel,
           onConfirm: model.onVoiceConfirm
         )
+        .allowsHitTesting(!model.isToolbarVoiceHolding)
+        .transition(toolbarOverlayTransition)
       } else if model.showsCandidates {
         candidateStrip
-      } else {
-        idleToolbar
+          .transition(toolbarOverlayTransition)
       }
     }
+    .animation(
+      reduceMotion
+        ? .easeOut(duration: 0.14)
+        : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.18),
+      value: model.showsToolbarRecordingOverlay
+    )
+    .animation(
+      reduceMotion
+        ? .easeOut(duration: 0.14)
+        : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.16),
+      value: model.showsCandidates
+    )
     .frame(maxWidth: .infinity)
     .frame(height: KeyPlaneGeometry.toolbarHeight)
     .environment(\.locale, model.localizer.language.locale)
@@ -98,23 +193,33 @@ struct DictusToolbarView: View {
           .font(.system(size: 13, weight: .medium))
           .foregroundStyle(KeyboardThemeColors.voicePrimaryColor)
           .lineLimit(1)
-          .fixedSize(horizontal: true, vertical: false)
-          .padding(.horizontal, 8)
+          .truncationMode(.head)
+          .frame(width: 38, alignment: .center)
+          .padding(.horizontal, 6)
           .frame(height: 28)
           .dictusGlassCapsule()
       }
 
-      ScrollView(.horizontal, showsIndicators: false) {
-        LazyHStack(spacing: 0) {
-          ForEach(Array(model.candidates.enumerated()), id: \.offset) { index, candidate in
-            Button {
-              model.onSelectCandidate(index)
-            } label: {
-              Text(verbatim: candidate)
-                .font(.system(size: 18, weight: index == 0 ? .semibold : .regular))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+      ScrollViewReader { scrollProxy in
+        ScrollView(.horizontal, showsIndicators: false) {
+          LazyHStack(spacing: 0) {
+            ForEach(Array(model.candidates.enumerated()), id: \.offset) { index, candidate in
+              Button {
+                model.onSelectCandidate(index)
+              } label: {
+                ZStack {
+                  Text(verbatim: candidate)
+                    .font(.system(size: 18, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .hidden()
+                    .accessibilityHidden(true)
+                  Text(verbatim: candidate)
+                    .font(.system(size: 18, weight: index == 0 ? .semibold : .regular))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
                 .padding(.horizontal, 16)
                 .frame(minWidth: 54, minHeight: KeyPlaneGeometry.toolbarHeight, maxHeight: .infinity)
                 .overlay(alignment: .trailing) {
@@ -125,29 +230,41 @@ struct DictusToolbarView: View {
                   }
                 }
                 .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("keyboardCandidate-\(index)")
-            .onAppear {
-              if model.hasMoreCandidates
-                && model.candidates.count < 80
-                && index >= max(0, model.candidates.count - 2)
-              {
-                model.onLoadMoreCandidates()
+              }
+              .buttonStyle(DictusCandidateButtonStyle())
+              .id(index)
+              .accessibilityIdentifier("keyboardCandidate-\(index)")
+              .onAppear {
+                if model.hasMoreCandidates
+                  && model.candidates.count < 80
+                  && index >= max(0, model.candidates.count - 2)
+                {
+                  model.onLoadMoreCandidates()
+                }
               }
             }
           }
+          .padding(.horizontal, 2)
+          .frame(minHeight: KeyPlaneGeometry.toolbarHeight)
         }
-        .padding(.horizontal, 2)
-        .frame(minHeight: KeyPlaneGeometry.toolbarHeight)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .disableCompactScrollEdgeBlur()
+        .onChange(of: model.preedit) { _ in
+          if !model.candidates.isEmpty {
+            scrollProxy.scrollTo(0, anchor: .leading)
+          }
+        }
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .disableCompactScrollEdgeBlur()
 
       Button(action: model.onToggleCandidateDrawer) {
-        Image(systemName: model.isCandidateDrawerExpanded ? "chevron.up" : "chevron.down")
+        Image(systemName: "chevron.down")
           .font(.system(size: 14, weight: .semibold))
           .foregroundStyle(.primary)
+          .rotationEffect(.degrees(model.isCandidateDrawerExpanded ? 180 : 0))
+          .animation(
+            reduceMotion ? .easeOut(duration: 0.14) : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.24),
+            value: model.isCandidateDrawerExpanded
+          )
           .frame(width: 36, height: 36)
           .dictusGlassCapsule()
           .frame(minWidth: 48, minHeight: KeyPlaneGeometry.toolbarHeight)
@@ -166,20 +283,22 @@ struct DictusToolbarView: View {
   private var idleToolbar: some View {
     DictusGlassGroup(spacing: 8) {
       HStack(spacing: 4) {
-        if model.canShowClipboard {
-          Button(action: model.onOpenClipboard) {
-            Image(systemName: "doc.on.clipboard")
-              .font(.system(size: 15, weight: .medium))
-              .foregroundStyle(.primary)
-              .frame(width: 36, height: 36)
-              .dictusGlassCapsule()
-              .frame(minWidth: 48, minHeight: KeyPlaneGeometry.toolbarHeight)
-              .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel(Text(verbatim: model.localizer.text("剪贴板历史")))
-          .accessibilityIdentifier("keyboardClipboardButton")
+        // Reserve fixed 48pt leading slot so password-field clipboard hiding never shifts neighbors.
+        Button(action: model.onOpenClipboard) {
+          Image(systemName: "doc.on.clipboard")
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(.primary)
+            .frame(width: 36, height: 36)
+            .dictusGlassCapsule()
+            .frame(minWidth: 48, minHeight: KeyPlaneGeometry.toolbarHeight)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .opacity(model.canShowClipboard ? 1 : 0)
+        .allowsHitTesting(model.canShowClipboard)
+        .accessibilityHidden(!model.canShowClipboard)
+        .accessibilityLabel(Text(verbatim: model.localizer.text("剪贴板历史")))
+        .accessibilityIdentifier("keyboardClipboardButton")
 
         if model.canUndoVoiceInsertion {
           Button(action: model.onUndoVoiceInsertion) {
@@ -199,15 +318,8 @@ struct DictusToolbarView: View {
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
+          .transition(.opacity)
           .accessibilityIdentifier("keyboardVoiceUndoButton")
-        }
-
-        if let banner = model.statusBanner, !banner.isEmpty {
-          Text(verbatim: model.localizer.text(banner))
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
         }
 
         Spacer(minLength: 4)
@@ -219,13 +331,33 @@ struct DictusToolbarView: View {
             phase: model.voicePhase,
             isEnabled: model.hasFullAccess,
             onTap: model.onVoiceTap,
+            onTouchDownStart: model.onVoiceTouchDownStart,
+            onTouchUpKeepRecording: model.onVoiceTouchUpKeepRecording,
             onHoldBegan: model.onVoiceHoldBegan,
-            onHoldEnded: model.onVoiceHoldEnded
+            onHoldEnded: model.onVoiceHoldEnded,
+            onCancelDragChanged: model.onVoiceCancelDragChanged
           )
           .accessibilityLabel(Text(verbatim: model.localizer.text("开始说话")))
         }
       }
+      .animation(.easeOut(duration: 0.16), value: model.canUndoVoiceInsertion)
     }
+    .overlay {
+      if let banner = model.statusBanner, !banner.isEmpty {
+        Text(verbatim: model.localizer.text(banner))
+          .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 5)
+          .dictusGlassCapsule(interactive: false)
+          .frame(maxWidth: 168)
+          .allowsHitTesting(false)
+          .transition(.opacity)
+      }
+    }
+    .animation(.easeOut(duration: 0.16), value: model.statusBanner)
     .padding(.horizontal, 4)
   }
 
@@ -299,19 +431,24 @@ struct DictusToolbarView: View {
               ? KeyboardThemeColors.voicePrimaryColor
               : .secondary
           )
+          .frame(width: 14, alignment: .center)
         Text(verbatim: modePillLabel)
           .font(.system(size: 13, weight: .medium))
           .foregroundStyle(.primary)
           .lineLimit(1)
-          .fixedSize(horizontal: true, vertical: false)
+          .truncationMode(.tail)
+          .frame(width: 60, alignment: .center)
         Image(systemName: "chevron.up.chevron.down")
           .font(.system(size: 9, weight: .semibold))
           .foregroundStyle(.secondary)
+          .frame(width: 10, alignment: .center)
       }
-      .padding(.horizontal, 11)
-      .frame(height: 36)
+      .padding(.horizontal, 10)
+      .frame(width: 114, height: 36)
       .dictusGlassCapsule()
-      .frame(minWidth: 48, minHeight: KeyPlaneGeometry.toolbarHeight)
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: modePillLabel)
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: model.activeMode)
+      .frame(minWidth: 114, minHeight: KeyPlaneGeometry.toolbarHeight)
       .contentShape(Rectangle())
     }
     .contentShape(Rectangle())
@@ -344,42 +481,50 @@ private struct CandidateFlowLayout: Layout {
   var verticalSpacing: CGFloat = 7
   var minItemWidth: CGFloat = 52
 
+  struct Cache {
+    var cachedWidth: CGFloat = -1
+    var cachedSubviewCount: Int = -1
+    var rows: [Row] = []
+    var totalHeight: CGFloat = 0
+  }
+
+  func makeCache(subviews: Subviews) -> Cache {
+    Cache()
+  }
+
+  func updateCache(_ cache: inout Cache, subviews: Subviews) {
+    cache.cachedWidth = -1
+    cache.cachedSubviewCount = -1
+    cache.rows.removeAll(keepingCapacity: true)
+    cache.totalHeight = 0
+  }
+
   func sizeThatFits(
     proposal: ProposedViewSize,
     subviews: Subviews,
-    cache: inout ()
+    cache: inout Cache
   ) -> CGSize {
     let maxWidth = proposal.width ?? 360
     guard maxWidth > 0, !subviews.isEmpty else { return .zero }
-    let rows = buildRows(maxWidth: maxWidth, subviews: subviews)
-    let totalHeight = rows.reduce(CGFloat(0)) { acc, row in
-      acc + row.height
-    } + CGFloat(max(0, rows.count - 1)) * verticalSpacing
-    return CGSize(width: maxWidth, height: totalHeight)
+    let rows = resolvedRows(maxWidth: maxWidth, subviews: subviews, cache: &cache)
+    return CGSize(width: maxWidth, height: cache.totalHeight > 0 || rows.isEmpty ? cache.totalHeight : computeHeight(rows))
   }
 
   func placeSubviews(
     in bounds: CGRect,
     proposal: ProposedViewSize,
     subviews: Subviews,
-    cache: inout ()
+    cache: inout Cache
   ) {
     guard bounds.width > 0, !subviews.isEmpty else { return }
-    let rows = buildRows(maxWidth: bounds.width, subviews: subviews)
+    let rows = resolvedRows(maxWidth: bounds.width, subviews: subviews, cache: &cache)
     var y = bounds.minY
-    for (rowIndex, row) in rows.enumerated() {
-      let totalSpacing = horizontalSpacing * CGFloat(max(0, row.items.count - 1))
-      let naturalRowWidth = row.items.reduce(CGFloat(0)) { $0 + $1.width } + totalSpacing
-      // Distribute leftover row width evenly on full/wrapped rows so edges stay aligned like native iOS Pinyin;
-      // keep the last incomplete row naturally left-aligned if it only has 1-2 short items.
-      let isLastRow = rowIndex == rows.count - 1
-      let extraPerItem: CGFloat = (!isLastRow || naturalRowWidth > bounds.width * 0.68)
-        ? max(0, (bounds.width - naturalRowWidth) / CGFloat(row.items.count))
-        : 0
-
+    for row in rows {
+      // Keep natural item widths across every row so appending paginated candidates never
+      // retroactively expands or shifts tiles on previously rendered rows under the user's thumb.
       var x = bounds.minX
       for item in row.items {
-        let finalWidth = min(bounds.width, item.width + extraPerItem)
+        let finalWidth = min(bounds.width, item.width)
         subviews[item.index].place(
           at: CGPoint(x: x, y: y),
           proposal: ProposedViewSize(width: finalWidth, height: row.height)
@@ -390,13 +535,29 @@ private struct CandidateFlowLayout: Layout {
     }
   }
 
-  private struct RowItem {
+  private func resolvedRows(maxWidth: CGFloat, subviews: Subviews, cache: inout Cache) -> [Row] {
+    if abs(cache.cachedWidth - maxWidth) < 0.5 && cache.cachedSubviewCount == subviews.count {
+      return cache.rows
+    }
+    let rows = buildRows(maxWidth: maxWidth, subviews: subviews)
+    cache.cachedWidth = maxWidth
+    cache.cachedSubviewCount = subviews.count
+    cache.rows = rows
+    cache.totalHeight = computeHeight(rows)
+    return rows
+  }
+
+  private func computeHeight(_ rows: [Row]) -> CGFloat {
+    rows.reduce(CGFloat(0)) { $0 + $1.height } + CGFloat(max(0, rows.count - 1)) * verticalSpacing
+  }
+
+  struct RowItem {
     let index: Int
     let width: CGFloat
     let height: CGFloat
   }
 
-  private struct Row {
+  struct Row {
     var items: [RowItem] = []
     var width: CGFloat = 0
     var height: CGFloat = 0
@@ -471,15 +632,23 @@ struct KeyboardCandidateDrawerView: View {
             Button {
               model.onSelectCandidate(index)
             } label: {
-              Text(verbatim: candidate)
-                .font(.system(size: 18, weight: index == 0 ? .semibold : .regular))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 44)
-                .frame(maxWidth: .infinity)
-                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+              ZStack {
+                Text(verbatim: candidate)
+                  .font(.system(size: 18, weight: .semibold))
+                  .lineLimit(1)
+                  .fixedSize(horizontal: true, vertical: false)
+                  .hidden()
+                  .accessibilityHidden(true)
+                Text(verbatim: candidate)
+                  .font(.system(size: 18, weight: index == 0 ? .semibold : .regular))
+                  .foregroundStyle(.primary)
+                  .lineLimit(1)
+                  .fixedSize(horizontal: true, vertical: false)
+              }
+              .padding(.horizontal, 14)
+              .frame(minHeight: 44)
+              .frame(maxWidth: .infinity)
+              .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             .buttonStyle(CandidateTileButtonStyle())
             .onAppear {

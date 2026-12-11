@@ -599,7 +599,7 @@ impl IosCredentialStore {
             return Ok(());
         }
         self.vault.update(|doc| {
-            let mut asr_channels = doc.metadata.list_channels(ChannelKind::Asr);
+            let mut asr_channels = doc.metadata.raw_channels(ChannelKind::Asr).to_vec();
             let removed_ids: BTreeSet<String> = asr_channels
                 .iter()
                 .filter(|c| Self::is_foreign_local_asr_channel(&c.id, &c.provider_type))
@@ -615,10 +615,10 @@ impl IosCredentialStore {
                             .is_some_and(|pid| removed_ids.contains(pid)))
                 });
             }
-            let llm_channels = doc.metadata.list_channels(ChannelKind::Llm);
+            let llm_channels = doc.metadata.raw_channels(ChannelKind::Llm).to_vec();
             let mut active_asr = doc.metadata.active_provider(ProviderSlot::Asr);
             if removed_ids.contains(&active_asr) {
-                active_asr = IOS_SENSEVOICE_CHANNEL_ID.into();
+                active_asr = APPLE_SPEECH_CHANNEL_ID.into();
             }
             let active_llm = doc.metadata.active_provider(ProviderSlot::Llm);
             let active_omni = doc.metadata.active_provider(ProviderSlot::Omni);
@@ -632,23 +632,23 @@ impl IosCredentialStore {
                     .unwrap_or(0)
             };
 
-            if !asr_channels.iter().any(|c| c.id == IOS_SENSEVOICE_CHANNEL_ID) {
-                let order = next_order(&asr_channels);
-                asr_channels.push(ChannelSummary {
-                    id: IOS_SENSEVOICE_CHANNEL_ID.into(),
-                    name: "SenseVoice (本机)".into(),
-                    provider_type: IOS_SENSEVOICE_PROVIDER_TYPE.into(),
-                    enabled: true,
-                    order,
-                    last_test: None,
-                });
-            }
             if !asr_channels.iter().any(|c| c.id == APPLE_SPEECH_CHANNEL_ID) {
                 let order = next_order(&asr_channels);
                 asr_channels.push(ChannelSummary {
                     id: APPLE_SPEECH_CHANNEL_ID.into(),
                     name: "Apple 语音识别".into(),
                     provider_type: APPLE_SPEECH_PROVIDER_TYPE.into(),
+                    enabled: true,
+                    order,
+                    last_test: None,
+                });
+            }
+            if !asr_channels.iter().any(|c| c.id == IOS_SENSEVOICE_CHANNEL_ID) {
+                let order = next_order(&asr_channels);
+                asr_channels.push(ChannelSummary {
+                    id: IOS_SENSEVOICE_CHANNEL_ID.into(),
+                    name: "SenseVoice (本机)".into(),
+                    provider_type: IOS_SENSEVOICE_PROVIDER_TYPE.into(),
                     enabled: true,
                     order,
                     last_test: None,
@@ -801,7 +801,31 @@ impl IosCredentialStore {
             .read_document(|doc| build_credential_configuration(doc, namespace, channel_id))
     }
 
-    fn export_sync_credentials_inner(&self) -> SyncCredentials {
+    pub fn cached_endpoint(
+        &self,
+        namespace: CredentialNamespace,
+        channel_id: &str,
+    ) -> Option<String> {
+        const KEYS: [&str; 4] = ["ark.endpoint", "omni.endpoint", "llm.endpoint", "openai.endpoint"];
+        self.vault.read_document(|doc| {
+            for key in KEYS {
+                if let Some((_, val)) = doc.values.iter().find(|(k, v)| {
+                    k.namespace == namespace
+                        && k.provider_id.as_deref() == Some(channel_id)
+                        && k.account == key
+                        && !v.trim().is_empty()
+                }) {
+                    let trimmed = val.trim();
+                    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+                        return Some(trimmed.to_owned());
+                    }
+                }
+            }
+            None
+        })
+    }
+
+    pub(crate) fn export_sync_credentials_inner(&self) -> SyncCredentials {
         self.vault.read_document(|doc| {
             let mut channels = Vec::new();
             let mut credentials = Vec::new();
@@ -845,6 +869,19 @@ impl IosCredentialStore {
                 (ChannelKind::Llm, SyncNamespace::Llm, active_llm.as_str()),
             ] {
                 for ch in doc.metadata.raw_channels(kind) {
+                    // Never export iOS device-local ASR engines (SenseVoice / Apple Speech) into
+                    // cross-device E2EE cloud sync.
+                    if kind == ChannelKind::Asr
+                        && (matches!(
+                            ch.id.as_str(),
+                            IOS_SENSEVOICE_CHANNEL_ID | APPLE_SPEECH_CHANNEL_ID
+                        ) || matches!(
+                            ch.provider_type.as_str(),
+                            IOS_SENSEVOICE_PROVIDER_TYPE | APPLE_SPEECH_PROVIDER_TYPE
+                        ))
+                    {
+                        continue;
+                    }
                     let accounts = collect_accounts(ns, &ch.id);
                     let configuration = public_config(ns, &accounts);
                     channels.push(SyncChannel {
@@ -912,6 +949,24 @@ impl IosCredentialStore {
             for ch in &snapshot.channels {
                 match ch.namespace {
                     SyncNamespace::Asr => {
+                        // Never import desktop-only local ASR channels (e.g. macOS sherpa-onnx/foundry/whisper)
+                        // into iOS's channel list; iOS owns its own local engines.
+                        if matches!(
+                            ch.provider_type.as_str(),
+                            IOS_SENSEVOICE_PROVIDER_TYPE
+                                | "sherpa-onnx"
+                                | "foundry-local"
+                                | "foundry-whisper"
+                                | "foundry-local-whisper"
+                                | "local-whisper"
+                                | "local-qwen3"
+                                | "local-qwen3-mlx"
+                                | "local-qwen3-c"
+                                | "apple-whisper"
+                        ) && ch.id != IOS_SENSEVOICE_CHANNEL_ID
+                        {
+                            continue;
+                        }
                         if ch.active {
                             active_asr = ch.id.clone();
                         }
@@ -988,7 +1043,8 @@ impl IosCredentialStore {
             );
             doc.omni_channels = omni_channels;
             Ok(())
-        })
+        })?;
+        self.ensure_local_asr_channels()
     }
 }
 

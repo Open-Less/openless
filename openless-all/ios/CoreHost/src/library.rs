@@ -709,7 +709,13 @@ pub fn set_active_style_pack(backend: &OpenLessBackend, args: Value) -> Result<V
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| BackendError::new(BackendErrorCode::InvalidArgument, "id is required"))?;
     let active = backend.activate_style_pack(id)?;
-    Ok(json!({ "stylePack": active }))
+    let prefs = backend.get_preferences();
+    let packs = backend.list_style_packs(&prefs.active_style_pack_id)?;
+    Ok(json!({
+        "stylePack": active,
+        "activeStylePackId": prefs.active_style_pack_id,
+        "items": packs,
+    }))
 }
 
 pub fn save_style_pack(backend: &OpenLessBackend, args: Value) -> Result<Value, BackendError> {
@@ -732,6 +738,16 @@ pub fn save_style_pack(backend: &OpenLessBackend, args: Value) -> Result<Value, 
             if let Some(sel_prompt) = args["selectionPrompt"].as_str() {
                 current.selection_prompt = sel_prompt.to_owned();
             }
+            if let Some(ve_prompt) = args["voiceEditPrompt"].as_str() {
+                current.voice_edit_prompt = ve_prompt.to_owned();
+            }
+            if let Some(rec) = args.get("recommendedModel") {
+                current.recommended_model = rec
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
             if let Some(enabled) = args["enabled"].as_bool() {
                 current.enabled = enabled;
             }
@@ -742,7 +758,16 @@ pub fn save_style_pack(backend: &OpenLessBackend, args: Value) -> Result<Value, 
                 current.base_mode = mode;
             }
             let updated = backend.update_style_pack(current)?;
-            return Ok(json!({ "stylePack": updated }));
+            if args["activate"].as_bool() == Some(true) {
+                let _ = backend.activate_style_pack(&updated.id)?;
+            }
+            let prefs = backend.get_preferences();
+            let packs = backend.list_style_packs(&prefs.active_style_pack_id)?;
+            return Ok(json!({
+                "stylePack": updated,
+                "activeStylePackId": prefs.active_style_pack_id,
+                "items": packs,
+            }));
         }
     }
 
@@ -779,7 +804,10 @@ pub fn save_style_pack(backend: &OpenLessBackend, args: Value) -> Result<Value, 
             .as_str()
             .unwrap_or_default()
             .to_owned(),
-        voice_edit_prompt: String::new(),
+        voice_edit_prompt: args["voiceEditPrompt"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
         prompt,
         examples: Vec::new(),
         tags: args["tags"]
@@ -796,13 +824,26 @@ pub fn save_style_pack(backend: &OpenLessBackend, args: Value) -> Result<Value, 
         updated_at: Some(chrono::Utc::now().to_rfc3339()),
         enabled: args["enabled"].as_bool().unwrap_or(true),
         active: false,
-        recommended_model: None,
+        recommended_model: args["recommendedModel"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
         compatible_app_version: None,
         origin_pack_id: None,
         origin_author_login: None,
     };
     let created = backend.create_style_pack(pack)?;
-    Ok(json!({ "stylePack": created }))
+    if args["activate"].as_bool() == Some(true) {
+        let _ = backend.activate_style_pack(&created.id)?;
+    }
+    let prefs = backend.get_preferences();
+    let packs = backend.list_style_packs(&prefs.active_style_pack_id)?;
+    Ok(json!({
+        "stylePack": created,
+        "activeStylePackId": prefs.active_style_pack_id,
+        "items": packs,
+    }))
 }
 
 pub fn delete_style_packs(backend: &OpenLessBackend, args: Value) -> Result<Value, BackendError> {
@@ -944,9 +985,19 @@ pub async fn toggle_market_like(
 
 pub fn list_translation_targets(backend: &OpenLessBackend) -> Result<Value, BackendError> {
     let (languages, default_language) = backend.list_translation_targets();
+    let catalog: Vec<Value> = openless_core::language_catalog::catalog_entries()
+        .into_iter()
+        .map(|(code, native_name)| {
+            json!({
+                "code": code,
+                "nativeName": native_name,
+            })
+        })
+        .collect();
     Ok(json!({
         "languages": languages,
         "defaultLanguage": default_language,
+        "catalog": catalog,
     }))
 }
 

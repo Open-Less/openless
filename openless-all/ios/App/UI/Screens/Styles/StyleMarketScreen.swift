@@ -4,13 +4,16 @@ import SwiftUI
 
 struct StyleMarketScreen: View {
   @ObservedObject var content: ContentLibraryUseCase
-  @ObservedObject var router: AppRouter
-  @ObservedObject var dialogAPI: DialogAPI
+  let router: AppRouter
+  let dialogAPI: DialogAPI
   let zoomNS: Namespace.ID
 
   @State private var searchQuery = ""
   @State private var installingIDs: Set<String> = []
+  @State private var failedInstallIDs: Set<String> = []
   @State private var likingIDs: Set<String> = []
+  @State private var likeShakeTriggers: [String: CGFloat] = [:]
+  @State private var likeErrors: [String: String] = [:]
 
   private var installedOriginIDs: Set<String> {
     Set((content.installedStylesState.value?.packs ?? []).compactMap(\.originPackId))
@@ -31,40 +34,46 @@ struct StyleMarketScreen: View {
     ZStack(alignment: .bottom) {
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
-          if content.marketState.isLoading && filteredItems.isEmpty {
+          DelayedSkeletonContainer(
+            isLoading: content.marketState.isLoading,
+            hasContent: !filteredItems.isEmpty || content.marketState.error != nil
+          ) {
             SkeletonCardListView(style: .market)
-          } else if let err = content.marketState.error, filteredItems.isEmpty {
-            VStack(spacing: 0) {
-              FlatEmptyStateView(
-                icon: .alert,
-                title: "无法读取风格市场",
-                subtitle: err
-              )
-              Button {
-                AppHaptics.selection()
-                Task { await content.loadMarketStyles(query: searchQuery, forceRefresh: true) }
-              } label: {
-                Text("重试")
-                  .font(.subheadline.weight(.semibold))
-                  .foregroundStyle(.white)
-                  .padding(.horizontal, 20)
-                  .frame(height: 40)
-                  .contentShape(Capsule())
-                  .liquidGlassProminent(tint: AppDesign.accent)
+          } content: {
+            if let err = content.marketState.error, filteredItems.isEmpty {
+              VStack(spacing: 0) {
+                FlatEmptyStateView(
+                  icon: .alert,
+                  title: "无法读取风格市场",
+                  subtitle: err
+                )
+                Button {
+                  AppHaptics.selection()
+                  Task { await content.loadMarketStyles(query: searchQuery, forceRefresh: true) }
+                } label: {
+                  Text("重试")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 20)
+                    .frame(height: 40)
+                    .contentShape(Capsule())
+                    .liquidGlassProminent(tint: AppDesign.accent)
+                }
+                .buttonStyle(LiquidGlassPressButtonStyle())
+                .padding(.top, -24)
               }
-              .buttonStyle(LiquidGlassPressButtonStyle())
-              .padding(.top, -24)
-            }
-          } else if filteredItems.isEmpty {
-            FlatEmptyStateView(
-              icon: .grid,
-              title: "没有匹配的市场风格",
-              subtitle: "试试其他关键词或下拉刷新。"
-            )
-          } else {
-            LazyVStack(spacing: 10) {
-              ForEach(filteredItems) { item in
-                marketRow(item)
+            } else if filteredItems.isEmpty {
+              FlatEmptyStateView(
+                icon: .grid,
+                title: "没有匹配的市场风格",
+                subtitle: "试试其他关键词或下拉刷新。"
+              )
+            } else {
+              LazyVStack(spacing: 10) {
+                ForEach(Array(filteredItems.enumerated()), id: \.element.id) { index, item in
+                  marketRow(item)
+                    .staggeredEntrance(index: index)
+                }
               }
             }
           }
@@ -73,6 +82,7 @@ struct StyleMarketScreen: View {
         .padding(.top, 12)
         .padding(.bottom, AppDesign.Space.searchBarClearance + 20)
       }
+      .scrollDismissesKeyboard(.interactively)
       .softScrollEdges([.top, .bottom])
       .refreshable {
         await content.loadMarketStyles(query: searchQuery, forceRefresh: true)
@@ -96,6 +106,9 @@ struct StyleMarketScreen: View {
   private func marketRow(_ item: MarketStyle) -> some View {
     let installed = installedOriginIDs.contains(item.id)
     let installing = installingIDs.contains(item.id)
+    let installFailed = failedInstallIDs.contains(item.id)
+    let shakeValue = likeShakeTriggers[item.id] ?? 0
+    let likeError = likeErrors[item.id]
 
     return RigidCardContainer {
       HStack(spacing: 12) {
@@ -114,15 +127,33 @@ struct StyleMarketScreen: View {
             .lineLimit(1)
 
           HStack(spacing: 8) {
-            if !item.authorLogin.isEmpty {
-              Text("@\(item.authorLogin)")
-                .font(.caption2)
-                .foregroundStyle(AppDesign.inkTertiary)
-                .lineLimit(1)
+            // Keep metadata width intact under inline error overlay so the Heart button NEVER jumps under the user's finger.
+            ZStack(alignment: .leading) {
+              HStack(spacing: 8) {
+                if !item.authorLogin.isEmpty {
+                  Text("@\(item.authorLogin)")
+                    .font(.caption2)
+                    .foregroundStyle(AppDesign.inkTertiary)
+                    .lineLimit(1)
+                }
+                Text("↓ \(item.downloadCount)")
+                  .font(.caption2.monospacedDigit())
+                  .foregroundStyle(AppDesign.inkTertiary)
+                  .frame(minWidth: 32, alignment: .leading)
+                  .contentTransition(.numericText())
+              }
+              .opacity((likeError?.isEmpty ?? true) ? 1 : 0)
+
+              if let likeError, !likeError.isEmpty {
+                Text(likeError)
+                  .font(.caption2)
+                  .foregroundStyle(AppDesign.danger)
+                  .lineLimit(1)
+                  .transition(.opacity)
+              }
             }
-            Text("↓ \(item.downloadCount)")
-              .font(.caption2.monospacedDigit())
-              .foregroundStyle(AppDesign.inkTertiary)
+            .animation(.easeOut(duration: 0.16), value: likeError)
+
             Button {
               toggleLike(item)
             } label: {
@@ -133,6 +164,8 @@ struct StyleMarketScreen: View {
                 Text("\(item.likeCount)")
                   .font(.caption2.monospacedDigit())
                   .foregroundStyle(item.liked == true ? AppDesign.danger : AppDesign.inkTertiary)
+                  .frame(minWidth: 20, alignment: .leading)
+                  .contentTransition(.numericText())
               }
               .padding(.vertical, 4)
               .padding(.horizontal, 4)
@@ -140,45 +173,29 @@ struct StyleMarketScreen: View {
             }
             .buttonStyle(.plain)
             .disabled(likingIDs.contains(item.id))
+            .animation(.easeOut(duration: 0.32), value: item.likeCount)
           }
         }
 
         Spacer()
 
-        Button {
-          install(item)
-        } label: {
-          Group {
-            if installing {
-              ProgressView()
-                .controlSize(.small)
-                .frame(width: 58, height: 30)
-                .liquidGlassCapsule(interactive: false)
-            } else if installed {
-              Text("已安装")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(AppDesign.inkSecondary)
-                .padding(.horizontal, 14)
-                .frame(height: 30)
-                .liquidGlassCapsule(interactive: true)
-            } else {
-              Text("安装")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .frame(height: 30)
-                .liquidGlassProminent(tint: AppDesign.accent)
-            }
-          }
-          .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
-        .disabled(installing)
+        WidthHoldingActionButton(
+          title: installed ? "已安装" : (installFailed ? "重试" : "安装"),
+          isBusy: installing,
+          style: installed
+            ? .glass(tint: nil)
+            : (installFailed ? .prominent(tint: AppDesign.danger) : .prominent(tint: AppDesign.accent)),
+          height: 30,
+          horizontalPadding: 14,
+          font: .caption.weight(.semibold),
+          action: { install(item) }
+        )
+        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
       }
       .padding(.horizontal, 14)
       .padding(.vertical, 12)
     }
+    .modifier(OptimisticShakeEffect(shakes: shakeValue))
     .zoomTransitionSource(id: "market-\(item.id)", in: zoomNS)
     .onTapGesture {
       AppHaptics.selection()
@@ -187,6 +204,7 @@ struct StyleMarketScreen: View {
   }
 
   private func install(_ item: MarketStyle) {
+    failedInstallIDs.remove(item.id)
     installingIDs.insert(item.id)
     Task {
       defer { installingIDs.remove(item.id) }
@@ -194,6 +212,7 @@ struct StyleMarketScreen: View {
         try await content.installMarketStyle(id: item.id)
         dialogAPI.showToast("已安装", tone: .success)
       } catch {
+        failedInstallIDs.insert(item.id)
         dialogAPI.showToast(error.localizedDescription, tone: .error)
       }
     }
@@ -202,12 +221,17 @@ struct StyleMarketScreen: View {
   private func toggleLike(_ item: MarketStyle) {
     guard !likingIDs.contains(item.id) else { return }
     AppHaptics.selection()
+    likeErrors.removeValue(forKey: item.id)
     likingIDs.insert(item.id)
     Task {
       defer { likingIDs.remove(item.id) }
       do {
         try await content.toggleMarketLike(id: item.id)
       } catch {
+        likeErrors[item.id] = "点赞未保存"
+        withAnimation(.linear(duration: 0.36)) {
+          likeShakeTriggers[item.id, default: 0] += 1
+        }
         dialogAPI.showToast(error.localizedDescription, tone: .error)
       }
     }
@@ -219,11 +243,18 @@ struct StyleMarketScreen: View {
 struct StyleMarketDetailView: View {
   let style: MarketStyle
   @ObservedObject var content: ContentLibraryUseCase
-  @ObservedObject var dialogAPI: DialogAPI
+  let dialogAPI: DialogAPI
 
   @State private var detail: MarketStyleDetail?
   @State private var loading = false
+  @State private var detailError: String?
   @State private var installing = false
+  @State private var installError: String?
+  @State private var likeShakeTrigger: CGFloat = 0
+
+  private var isInstalled: Bool {
+    (content.installedStylesState.value?.packs ?? []).contains { $0.originPackId == style.id }
+  }
 
   private var liveSummary: MarketStyle {
     let base = content.marketState.value?.first(where: { $0.id == style.id }) ?? style
@@ -271,6 +302,9 @@ struct StyleMarketDetailView: View {
                   do {
                     try await content.toggleMarketLike(id: style.id)
                   } catch {
+                    withAnimation(.linear(duration: 0.36)) {
+                      likeShakeTrigger += 1
+                    }
                     dialogAPI.showToast(error.localizedDescription, tone: .error)
                   }
                 }
@@ -281,6 +315,8 @@ struct StyleMarketDetailView: View {
                   Text("\(liveSummary.likeCount)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(liveSummary.liked == true ? AppDesign.danger : AppDesign.inkSecondary)
+                    .frame(minWidth: 20, alignment: .leading)
+                    .contentTransition(.numericText())
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -292,6 +328,8 @@ struct StyleMarketDetailView: View {
                 .contentShape(Rectangle())
               }
               .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+              .modifier(OptimisticShakeEffect(shakes: likeShakeTrigger))
+              .animation(.easeOut(duration: 0.32), value: liveSummary.likeCount)
             }
 
             if !liveSummary.description.isEmpty {
@@ -301,49 +339,82 @@ struct StyleMarketDetailView: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
 
-            Button {
+            WidthHoldingActionButton(
+              title: isInstalled ? "已安装" : (installError != nil ? "重试" : "安装"),
+              isBusy: installing,
+              style: isInstalled
+                ? .glass(tint: nil)
+                : (installError != nil ? .prominent(tint: AppDesign.danger) : .prominent(tint: AppDesign.accent)),
+              height: 44,
+              horizontalPadding: 20,
+              font: .subheadline.weight(.semibold),
+              fullWidth: true
+            ) {
               Task {
                 installing = true
+                installError = nil
                 defer { installing = false }
                 do {
                   try await content.installMarketStyle(id: style.id)
                   dialogAPI.showToast("已安装", tone: .success)
                 } catch {
+                  installError = error.localizedDescription
                   dialogAPI.showToast(error.localizedDescription, tone: .error)
                 }
               }
-            } label: {
-              HStack {
-                if installing { ProgressView().tint(.white).controlSize(.small) }
-                Text("安装")
-                  .font(.subheadline.weight(.semibold))
-              }
-              .foregroundStyle(.white)
-              .frame(maxWidth: .infinity)
-              .frame(height: 44)
-              .contentShape(Capsule())
-              .liquidGlassProminent(tint: AppDesign.accent, interactive: !installing)
             }
-            .buttonStyle(LiquidGlassPressButtonStyle())
-            .disabled(installing)
+
+            AnimatedHeightReveal(isExpanded: installError != nil) {
+              if let installError {
+                Text(installError)
+                  .font(.caption)
+                  .foregroundStyle(AppDesign.danger)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+            }
           }
           .padding(16)
         }
 
-        if let prompt = detail?.prompt, !prompt.isEmpty {
-          VStack(alignment: .leading, spacing: 0) {
-            FlatSectionHeader(title: "提示词（不受信任的展示文本）")
+        DelayedSkeletonContainer(
+          isLoading: loading,
+          hasContent: detail != nil || detailError != nil,
+          placeholderMinHeight: 150
+        ) {
+          SkeletonPromptCardView()
+        } content: {
+          if let prompt = detail?.prompt, !prompt.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+              FlatSectionHeader(title: "提示词（不受信任的展示文本）")
+              RigidCardContainer {
+                Text(prompt)
+                  .font(.footnote.monospaced())
+                  .foregroundStyle(AppDesign.inkSecondary)
+                  .textSelection(.enabled)
+                  .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
+                  .padding(14)
+              }
+            }
+          } else if let detailError {
             RigidCardContainer {
-              Text(prompt)
-                .font(.footnote.monospaced())
-                .foregroundStyle(AppDesign.inkSecondary)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
+              HStack(spacing: 10) {
+                Text(detailError)
+                  .font(.footnote)
+                  .foregroundStyle(AppDesign.danger)
+                  .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button("重试") {
+                  AppHaptics.selection()
+                  Task { await loadDetail() }
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(AppDesign.accent)
+                .buttonStyle(.plain)
+              }
+              .frame(maxWidth: .infinity, minHeight: 64)
+              .padding(14)
             }
           }
-        } else if loading {
-          SkeletonPromptCardView()
         }
       }
       .padding(AppDesign.Space.page)
@@ -353,9 +424,18 @@ struct StyleMarketDetailView: View {
     .navigationTitle("市场详情")
     .navigationBarTitleDisplayMode(.inline)
     .task {
-      loading = true
-      defer { loading = false }
-      detail = try? await content.getMarketStyleDetail(id: style.id)
+      await loadDetail()
+    }
+  }
+
+  private func loadDetail() async {
+    loading = true
+    detailError = nil
+    defer { loading = false }
+    do {
+      detail = try await content.getMarketStyleDetail(id: style.id)
+    } catch {
+      detailError = error.localizedDescription
     }
   }
 }

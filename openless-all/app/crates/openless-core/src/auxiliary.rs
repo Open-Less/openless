@@ -132,18 +132,36 @@ impl AuxiliaryService {
         front_app: Option<String>,
     ) -> Result<Arc<DictationContext>, BackendError> {
         let preferences = self.preferences.get();
-        let llm = crate::provider_resolution::resolve_session_provider(
+        let mode = crate::shared_types::effective_pipeline_mode(
+            preferences.multimodal_pipeline_enabled,
+            preferences.pipeline_mode,
+        );
+        let llm = match crate::provider_resolution::resolve_session_provider(
             &self.credential_store,
             ProviderSlot::Llm,
             &preferences.active_llm_provider,
         )
-        .await?;
-        let omni = crate::provider_resolution::resolve_session_provider(
+        .await
+        {
+            Ok(invocation) => invocation,
+            Err(_) if mode == crate::shared_types::PipelineMode::Multimodal => {
+                ProviderInvocation::for_provider("auxiliary-unused-llm")
+            }
+            Err(error) => return Err(error),
+        };
+        let omni = match crate::provider_resolution::resolve_session_provider(
             &self.credential_store,
             ProviderSlot::Omni,
             &preferences.active_omni_provider,
         )
-        .await?;
+        .await
+        {
+            Ok(invocation) => invocation,
+            Err(_) if mode != crate::shared_types::PipelineMode::Multimodal => {
+                ProviderInvocation::for_provider("auxiliary-unused-omni")
+            }
+            Err(error) => return Err(error),
+        };
         self.capture_context(
             preferences,
             style_pack_id,

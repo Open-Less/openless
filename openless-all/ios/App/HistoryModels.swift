@@ -17,6 +17,13 @@ nonisolated struct CoreHistoryEntry: Codable, Identifiable, Hashable, Sendable {
   let llmModel: String?
   let characterCount: UInt64?
   let isPreview: Bool?
+  private let cachedDate: Date?
+
+  private enum CodingKeys: String, CodingKey {
+    case id, createdAt, finalText, rawTranscript, errorCode, durationMs
+    case mode, stylePackId, hasAudioRecording, asrTranscript
+    case asrProvider, asrModel, llmProvider, llmModel, characterCount, isPreview
+  }
 
   init(
     id: String,
@@ -52,11 +59,33 @@ nonisolated struct CoreHistoryEntry: Codable, Identifiable, Hashable, Sendable {
     self.llmModel = llmModel
     self.characterCount = characterCount
     self.isPreview = isPreview
+    self.cachedDate = HistoryFormatting.date(createdAt)
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    createdAt = try c.decode(String.self, forKey: .createdAt)
+    finalText = try c.decode(String.self, forKey: .finalText)
+    rawTranscript = try c.decode(String.self, forKey: .rawTranscript)
+    errorCode = try c.decodeIfPresent(String.self, forKey: .errorCode)
+    durationMs = try c.decodeIfPresent(UInt64.self, forKey: .durationMs)
+    mode = try c.decodeIfPresent(String.self, forKey: .mode)
+    stylePackId = try c.decodeIfPresent(String.self, forKey: .stylePackId)
+    hasAudioRecording = try c.decodeIfPresent(Bool.self, forKey: .hasAudioRecording)
+    asrTranscript = try c.decodeIfPresent(String.self, forKey: .asrTranscript)
+    asrProvider = try c.decodeIfPresent(String.self, forKey: .asrProvider)
+    asrModel = try c.decodeIfPresent(String.self, forKey: .asrModel)
+    llmProvider = try c.decodeIfPresent(String.self, forKey: .llmProvider)
+    llmModel = try c.decodeIfPresent(String.self, forKey: .llmModel)
+    characterCount = try c.decodeIfPresent(UInt64.self, forKey: .characterCount)
+    isPreview = try c.decodeIfPresent(Bool.self, forKey: .isPreview)
+    cachedDate = HistoryFormatting.date(createdAt)
   }
 
   var displayText: String { finalText.isEmpty ? rawTranscript : finalText }
   var originalText: String { asrTranscript ?? rawTranscript }
-  var date: Date? { HistoryFormatting.date(createdAt) }
+  var date: Date? { cachedDate }
   var effectiveCharCount: UInt64 {
     characterCount ?? UInt64(displayText.unicodeScalars.count)
   }

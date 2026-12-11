@@ -11,9 +11,18 @@ struct HelpAboutScreen: View {
   }
 
   let section: SectionKind
-  @ObservedObject var router: AppRouter
+  let router: AppRouter
 
-  @State private var licenseFiles: [(name: String, content: String)] = []
+  @State private var licenseFiles: [(name: String, content: String)]
+  private static var cachedLicenses: [(name: String, content: String)]?
+
+  init(section: SectionKind, router: AppRouter) {
+    self.section = section
+    self.router = router
+    self._licenseFiles = State(
+      initialValue: section == .licenses ? (Self.cachedLicenses ?? []) : []
+    )
+  }
 
   var body: some View {
     ScrollView {
@@ -37,9 +46,17 @@ struct HelpAboutScreen: View {
     .navigationTitle(navigationTitle)
     .navigationBarTitleDisplayMode(.inline)
     .task {
-      if section == .licenses && licenseFiles.isEmpty {
-        licenseFiles = loadBundledLicenses()
+      guard section == .licenses, licenseFiles.isEmpty else { return }
+      if let cached = Self.cachedLicenses {
+        licenseFiles = cached
+        return
       }
+      let baseURL = Bundle.main.resourceURL?.appendingPathComponent("Licenses", isDirectory: true)
+      let loaded = await Task.detached(priority: .userInitiated) {
+        Self.loadBundledLicenses(from: baseURL)
+      }.value
+      Self.cachedLicenses = loaded
+      licenseFiles = loaded
     }
   }
 
@@ -175,8 +192,8 @@ struct HelpAboutScreen: View {
     }
   }
 
-  private func loadBundledLicenses() -> [(name: String, content: String)] {
-    guard let baseURL = Bundle.main.resourceURL?.appendingPathComponent("Licenses", isDirectory: true),
+  private nonisolated static func loadBundledLicenses(from baseURL: URL?) -> [(name: String, content: String)] {
+    guard let baseURL,
           let items = try? FileManager.default.contentsOfDirectory(at: baseURL, includingPropertiesForKeys: nil)
     else {
       return []

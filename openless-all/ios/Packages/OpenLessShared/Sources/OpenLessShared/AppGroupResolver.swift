@@ -27,6 +27,10 @@ public enum AppGroupResolver: Sendable {
       ipcDirectoryURL.appendingPathComponent("host-heartbeat.json")
     }
 
+    public var voiceSharedMemoryURL: URL {
+      ipcDirectoryURL.appendingPathComponent(SharedMemoryVoiceChannel.defaultFilename)
+    }
+
     public var clipboardDirectoryURL: URL {
       directory.appendingPathComponent("keyboard-clipboard", isDirectory: true)
     }

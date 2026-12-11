@@ -68,6 +68,7 @@ final class KeyboardInputEngine: ObservableObject {
   private var hasCommittedTextInCurrentField = false
   private var trackedDocumentID: UUID?
   private var lastVocabularyRevision: String?
+  private var lastPredictionKey: String?
 
   private static let doubleSpaceInterval: TimeInterval = 0.45
 
@@ -84,6 +85,9 @@ final class KeyboardInputEngine: ObservableObject {
 
   func handleMemoryWarning() {
     textChecker = nil
+    lastPredictionKey = nil
+    lexiconEntries.removeAll(keepingCapacity: false)
+    rebuildSupplementaryIndex()
     predictionEngine.clearMemoryCaches()
     if preedit.isEmpty {
       candidates = []
@@ -130,6 +134,7 @@ final class KeyboardInputEngine: ObservableObject {
 
   private func rebuildSupplementaryIndex() {
     // Combine vocabulary phrases first (higher priority) + system UILexicon, capped at 2048 purely in memory.
+    lastPredictionKey = nil
     predictionEngine.setSupplementaryEntries(Array((vocabularyEntries + lexiconEntries).prefix(2048)))
   }
 
@@ -138,11 +143,14 @@ final class KeyboardInputEngine: ObservableObject {
   func setLanguage(_ newLanguage: KeyboardLanguage, persist: Bool = true) {
     guard language != newLanguage else { return }
     clearComposition()
+    let pageChanged = page != .normal
     language = newLanguage
     page = .normal
     isCandidateDrawerExpanded = false
     onLanguageChanged?(newLanguage)
-    onPageChanged?(page)
+    if pageChanged {
+      onPageChanged?(page)
+    }
     onLayoutInvalidated?()
     if persist {
       preferences.language = newLanguage
@@ -207,7 +215,11 @@ final class KeyboardInputEngine: ObservableObject {
     setPage(page == .capslock ? .normal : .capslock)
   }
 
-  func handleBackspace(wordMode: Bool, proxy: UITextDocumentProxy) -> DictusKeyRepeatOutcome {
+  func handleBackspace(
+    wordMode: Bool,
+    isRepeating: Bool = false,
+    proxy: UITextDocumentProxy
+  ) -> DictusKeyRepeatOutcome {
     lastSpaceTimestamp = 0
 
     if !preedit.isEmpty, let rimeSession {
@@ -253,7 +265,17 @@ final class KeyboardInputEngine: ObservableObject {
     onDocumentMutated?()
     syncReturnKey(proxy: proxy)
     syncAutoCapitalization(proxy: proxy)
-    refreshContextPredictions(using: proxy)
+    if isRepeating {
+      // Skip expensive UITextChecker + SQLite prediction lookups during rapid backspace repeat
+      // so key repeat runs smoothly at 120Hz; predictions refresh automatically on release.
+      lastPredictionKey = nil
+      if !candidates.isEmpty {
+        candidates = []
+        hasMoreCandidates = false
+      }
+    } else {
+      refreshContextPredictions(using: proxy)
+    }
     return .deleted
   }
 
@@ -581,16 +603,19 @@ final class KeyboardInputEngine: ObservableObject {
     loadedRimeCandidateCount = 0
     hasMoreCandidates = false
     isCandidateDrawerExpanded = false
+    lastPredictionKey = nil
   }
 
   private func refreshContextPredictions(using proxy: UITextDocumentProxy?) {
     guard preedit.isEmpty else { return }
     guard let proxy else {
+      lastPredictionKey = nil
       candidates = []
       hasMoreCandidates = false
       return
     }
     if proxy.isSecureTextEntry == true {
+      lastPredictionKey = nil
       candidates = []
       hasMoreCandidates = false
       return
@@ -600,11 +625,16 @@ final class KeyboardInputEngine: ObservableObject {
       return
     }
     guard preferences.englishPredictions, searchSink == nil else {
+      lastPredictionKey = nil
       candidates = []
       hasMoreCandidates = false
       return
     }
     let context = activeBeforeContext(proxy: proxy)
+    let dedupeKey = "en|\(context.suffix(64))"
+    if dedupeKey == lastPredictionKey { return }
+    lastPredictionKey = dedupeKey
+
     let input = KeyboardPredictionEngine.EnglishInput.parse(context)
     guard !input.prefix.isEmpty || !input.previousWord.isEmpty else {
       candidates = []
@@ -623,11 +653,16 @@ final class KeyboardInputEngine: ObservableObject {
 
   private func refreshChineseContinuations(proxy: UITextDocumentProxy) {
     guard preedit.isEmpty, searchSink == nil, proxy.isSecureTextEntry != true else {
+      lastPredictionKey = nil
       candidates = []
       hasMoreCandidates = false
       return
     }
     let before = proxy.documentContextBeforeInput ?? ""
+    let dedupeKey = "zh|\(before.suffix(32))"
+    if dedupeKey == lastPredictionKey { return }
+    lastPredictionKey = dedupeKey
+
     candidates = predictionEngine.chineseCandidates(before: before, limit: 20)
     hasMoreCandidates = false
   }

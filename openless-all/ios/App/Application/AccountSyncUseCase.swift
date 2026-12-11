@@ -167,10 +167,12 @@ final class AccountSyncUseCase: ObservableObject {
       throw CoreBridgeError(code: "weak_password", message: AccountSyncErrorCatalog.message(for: "weak_password"))
     }
     try await mutateSync(action: "enableEncryptedSync", payload: ["password": password])
+    await onSyncDataChanged?()
   }
 
   func unlockEncryptedSync(password: String) async throws {
     try await mutateSync(action: "unlockEncryptedSync", payload: ["password": password])
+    await onSyncDataChanged?()
   }
 
   func lockEncryptedSync() async throws {
@@ -188,9 +190,10 @@ final class AccountSyncUseCase: ObservableObject {
   }
 
   func syncNow() async throws {
-    try await mutateSync(action: "syncNow", payload: [:])
-    NotificationCenter.default.post(name: .openlessCoreSyncStateChanged, object: nil)
-    await onSyncDataChanged?()
+    try await mutateSync(action: "syncNow", payload: [:]) {
+      NotificationCenter.default.post(name: .openlessCoreSyncStateChanged, object: nil)
+      await self.notifySyncDataChangedNonCancellable()
+    }
   }
 
   @discardableResult
@@ -228,10 +231,11 @@ final class AccountSyncUseCase: ObservableObject {
     try await mutateSync(action: "resolveSyncConflicts", payload: [
       "choices": rawChoices,
       "mode": mode.rawValue,
-    ])
-    restorePreview = nil
-    NotificationCenter.default.post(name: .openlessCoreSyncRestoreCommitted, object: nil)
-    await onSyncDataChanged?()
+    ]) {
+      self.restorePreview = nil
+      NotificationCenter.default.post(name: .openlessCoreSyncRestoreCommitted, object: nil)
+      await self.notifySyncDataChangedNonCancellable()
+    }
   }
 
   func resetLocalSyncState() async throws {
@@ -241,16 +245,32 @@ final class AccountSyncUseCase: ObservableObject {
 
   // MARK: - Private Polling & State Helpers
 
+  private func notifySyncDataChangedNonCancellable() async {
+    guard let callback = onSyncDataChanged else { return }
+    let task = Task { @MainActor in
+      await callback()
+    }
+    await task.value
+  }
+
   private func refreshLocalSyncStatusOnly() async {
-    guard !isClosed, let current = self.status else { return }
+    guard !isClosed, self.status != nil else { return }
+    let revision = stateRevision
     if let syncData = try? await core.send(action: "getSyncStatus", payload: ["refresh": false]),
+       !isClosed,
+       stateRevision == revision,
+       let latest = self.status,
        let syncStatus = try? JSONDecoder().decode(EncryptedSyncStatus.self, from: syncData)
     {
-      apply(mergeSyncStatus(syncStatus, into: current))
+      apply(mergeSyncStatus(syncStatus, into: latest))
     }
   }
 
-  private func mutateSync(action: String, payload: [String: Any]) async throws {
+  private func mutateSync(
+    action: String,
+    payload: [String: Any],
+    afterCommit: (@MainActor () async -> Void)? = nil
+  ) async throws {
     guard !busy else { throw ApplicationFailure.busy }
     busy = true
     error = nil
@@ -269,6 +289,9 @@ final class AccountSyncUseCase: ObservableObject {
         apply(mergeSyncStatus(syncStatus, into: current))
       } else {
         await load()
+      }
+      if let afterCommit {
+        await afterCommit()
       }
     } catch let coreError as CoreBridgeError {
       let message = AccountSyncErrorCatalog.message(for: coreError.code)

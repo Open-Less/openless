@@ -21,10 +21,14 @@ enum HostAppResolver {
   ]
 
   static func resolveCurrentHostBundleID(for controller: UIInputViewController) -> String? {
+    #if OPENLESS_APPSTORE
+    return nil
+    #else
     harvestArbiterStateIfAvailable()
     guard let hostPID = hostProcessIdentifier(of: controller) else { return nil }
     guard let bundleID = pidToBundleID[hostPID] else { return nil }
     return validatedBundleID(bundleID)
+    #endif
   }
 
   static func validatedBundleID(_ raw: String?) -> String? {
@@ -42,6 +46,7 @@ enum HostAppResolver {
     pidToBundleID.removeAll()
   }
 
+  #if !OPENLESS_APPSTORE
   private static func harvestArbiterStateIfAvailable() {
     guard let state = currentClientState() else { return }
     let pid = (safeValue(forKey: "processIdentifier", on: state) as? NSNumber)?.intValue
@@ -79,4 +84,5 @@ enum HostAppResolver {
     guard object.responds(to: NSSelectorFromString(key)) else { return nil }
     return object.value(forKey: key)
   }
+  #endif
 }

@@ -6,6 +6,40 @@ import Foundation
 public protocol KeyboardSpeechTranscribing: Sendable {
   func isAvailable(localeIdentifier: String) async -> Bool
   func transcribeStagedPCM(at pcmURL: URL, localeIdentifier: String) async throws -> String
+  func isAvailable(
+    localeIdentifier: String,
+    scriptPreference: ChineseScriptPreference
+  ) async -> Bool
+  func transcribeStagedPCM(
+    at pcmURL: URL,
+    localeIdentifier: String,
+    scriptPreference: ChineseScriptPreference,
+    noiseReductionEnabled: Bool
+  ) async throws -> String
+}
+
+public extension KeyboardSpeechTranscribing {
+  func isAvailable(
+    localeIdentifier: String,
+    scriptPreference: ChineseScriptPreference
+  ) async -> Bool {
+    await isAvailable(localeIdentifier: localeIdentifier)
+  }
+
+  func transcribeStagedPCM(
+    at pcmURL: URL,
+    localeIdentifier: String,
+    scriptPreference: ChineseScriptPreference,
+    noiseReductionEnabled: Bool
+  ) async throws -> String {
+    let text = try await transcribeStagedPCM(at: pcmURL, localeIdentifier: localeIdentifier)
+    return ChineseScriptConverter.apply(
+      to: text,
+      preference: scriptPreference,
+      mode: .dictation,
+      recognizedLocale: localeIdentifier
+    )
+  }
 }
 
 /// Deterministic user correction rules mirrored from `CoreHost` into the App Group Mailbox
