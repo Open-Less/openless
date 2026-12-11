@@ -303,7 +303,7 @@ mod tests {
 
         assert_eq!(
             root,
-            tmp.join(super::APP_DIRECTORY).join("models")
+            tmp.join(crate::persistence::APP_DIRECTORY).join("models")
         );
         assert!(root.is_dir());
 

@@ -3470,17 +3470,16 @@ impl CredentialsVault {
 mod tests {
 
     use super::{
-        chunk_json_payload, configuration_snapshot_with, credentials_cache,
-        load_credentials_into_cache_with, lookup_account, lookup_marketplace_github_token,
-        lookup_omni_account, migrate_channels, omni_extra_headers_json, omni_temperature_string,
-        parse_extra_headers_json, parse_llm_temperature, reset_credentials_cache_for_tests,
+        chunk_json_payload, configuration_snapshot_with, lookup_account,
+        lookup_marketplace_github_token, lookup_omni_account, migrate_channels,
+        omni_extra_headers_json, omni_temperature_string, parse_extra_headers_json,
+        parse_llm_temperature, reset_credentials_cache_for_tests,
         set_llm_extra_headers_for_provider_in_root, set_llm_temperature_for_provider_in_root,
         write_account, write_marketplace_github_token, write_omni_account, ChannelMeta,
         CredentialAccount, CredentialsVault, CredsAsrEntry, CredsLlmEntry, CredsRoot,
-        MarketplaceGithubToken, CHANNELS_SCHEMA_VERSION, KEYRING_CHUNK_MAX_UTF16_UNITS,
+        CHANNELS_SCHEMA_VERSION, KEYRING_CHUNK_MAX_UTF16_UNITS,
     };
     use anyhow::anyhow;
-    use parking_lot::Mutex;
     use std::collections::HashMap;
 
     #[test]
@@ -4608,9 +4607,7 @@ mod tests {
 #[cfg(test)]
 mod encrypted_sync_tests {
     use super::*;
-    use openless_core::credentials::{
-        ChangeOrigin, SyncNamespace, SyncSecretAccount, SyncWriteGate,
-    };
+    use openless_core::credentials::{ChangeOrigin, SyncNamespace, SyncWriteGate};
     use std::cell::{Cell, RefCell};
 
     struct Temporary(PathBuf);

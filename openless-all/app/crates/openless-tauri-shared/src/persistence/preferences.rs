@@ -66,7 +66,9 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         let platform_profile =
-            super::persistence_paths().platform_profile().with_capabilities(Default::default());
+            crate::persistence::persistence_paths()
+                .platform_profile()
+                .with_capabilities(Default::default());
         let repositories =
             openless_core::BackendRepositories::open_with_profile(&data_dir, &platform_profile)
                 .unwrap();
