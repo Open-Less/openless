@@ -1,8 +1,8 @@
 {
   "scope": "Static shared IPC and runtime adapter command coverage; excludes event subscriptions and dynamic command names.",
   "total": 210,
-  "wired": 108,
-  "missing": 102,
+  "wired": 118,
+  "missing": 92,
   "commands": [
     {
       "name": "accept_history_learning",
@@ -65,7 +65,7 @@
       "calledFrom": [
         "src/lib/ipc/vocab.ts"
       ],
-      "implementation": "unimplemented"
+      "implementation": "rust"
     },
     {
       "name": "apply_quick_note_repolish",
@@ -142,7 +142,7 @@
       "calledFrom": [
         "src/lib/ipc/expression.ts"
       ],
-      "implementation": "unimplemented"
+      "implementation": "rust"
     },
     {
       "name": "clear_history",
@@ -534,21 +534,21 @@
       "calledFrom": [
         "src/lib/ipc/dictation.ts"
       ],
-      "implementation": "unimplemented"
+      "implementation": "rust"
     },
     {
       "name": "get_dictation_translation_target",
       "calledFrom": [
         "src/lib/ipc/dictation.ts"
       ],
-      "implementation": "unimplemented"
+      "implementation": "rust"
     },
     {
       "name": "get_expression_profile",
       "calledFrom": [
         "src/lib/ipc/expression.ts"
       ],
-      "implementation": "unimplemented"
+      "implementation": "rust"
     },
     {
       "name": "get_hotkey_capability",
@@ -779,7 +779,7 @@
       "calledFrom": [
         "src/lib/ipc/vocab.ts"
       ],
-      "implementation": "unimplemented"
+      "implementation": "rust"
     },
     {
       "name": "list_vocab_presets",
@@ -1094,7 +1094,7 @@
       "calledFrom": [
         "src/lib/ipc/dictation.ts"
       ],
-      "implementation": "unimplemented"
+      "implementation": "rust"
     },
     {
       "name": "set_active_asr_provider",
@@ -1129,7 +1129,7 @@
       "calledFrom": [
         "src/lib/ipc/vocab.ts"
       ],
-      "implementation": "unimplemented"
+      "implementation": "rust"
     },
     {
       "name": "set_android_audio_monitoring",
@@ -1417,7 +1417,7 @@
       "calledFrom": [
         "src/lib/ipc/dictation.ts"
       ],
-      "implementation": "unimplemented"
+      "implementation": "rust"
     },
     {
       "name": "update_setting_fields",
@@ -1473,7 +1473,7 @@
       "calledFrom": [
         "src/lib/ipc/vocab.ts"
       ],
-      "implementation": "unimplemented"
+      "implementation": "rust"
     }
   ]
 }

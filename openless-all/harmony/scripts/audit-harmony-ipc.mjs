@@ -31,8 +31,36 @@ for (const file of staticSources) {
 }
 const rust = fs.readFileSync(path.join(root, '../harmony/rust/src/lib.rs'), 'utf8');
 const supported = new Map();
-for (const arm of rust.matchAll(/^\s*((?:"[a-z][a-z0-9_]+"\s*\|\s*)*"[a-z][a-z0-9_]+")\s*=>/gm)) {
-  for (const name of arm[1].matchAll(/"([^"]+)"/g)) supported.set(name[1], 'rust');
+const collectMatchArms = (source) => {
+  for (const arm of source.matchAll(/^\s*((?:"[a-z][a-z0-9_]+"\s*\|\s*)*"[a-z][a-z0-9_]+")\s*=>/gm)) {
+    for (const name of arm[1].matchAll(/"([^"]+)"/g)) supported.set(name[1], 'rust');
+  }
+};
+collectMatchArms(rust);
+const coreRpcPath = path.join(root, 'crates/openless-core/src/rpc.rs');
+if (fs.existsSync(coreRpcPath)) {
+  const rpcSource = fs.readFileSync(coreRpcPath, 'utf8');
+  const fnBodies = new Map();
+  const fnHeader = /^pub\s+(?:async\s+)?fn\s+(dispatch_[a-z0-9_]+)\b/gm;
+  const headers = [...rpcSource.matchAll(fnHeader)];
+  for (let i = 0; i < headers.length; i += 1) {
+    const start = headers[i].index;
+    const end = i + 1 < headers.length ? headers[i + 1].index : rpcSource.length;
+    fnBodies.set(headers[i][1], rpcSource.slice(start, end));
+  }
+  const pending = [...rust.matchAll(/openless_core::rpc::(dispatch_[a-z0-9_]+)/g)].map((m) => m[1]);
+  const visited = new Set();
+  while (pending.length > 0) {
+    const fnName = pending.pop();
+    if (!fnName || visited.has(fnName)) continue;
+    visited.add(fnName);
+    const body = fnBodies.get(fnName);
+    if (!body) continue;
+    collectMatchArms(body);
+    for (const call of body.matchAll(/\b(dispatch_[a-z0-9_]+)\s*\(/g)) {
+      if (!visited.has(call[1])) pending.push(call[1]);
+    }
+  }
 }
 const ark = fs.readFileSync(
   path.join(root, '../harmony/entry/src/main/ets/HarmonyApi.ets'),

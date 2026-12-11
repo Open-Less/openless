@@ -159,7 +159,9 @@ pub use cloud_providers::{
 };
 pub(crate) use coding_agent::CancellationToken;
 pub use config::{BackendConfig, BackendDependencies, TaskSpawner, TokioTaskSpawner};
-pub(crate) use config::{Clock, SystemClock};
+pub(crate) use config::Clock;
+#[cfg(test)]
+pub(crate) use config::SystemClock;
 pub use correction::{apply_correction_rules, CorrectionRuleStore};
 pub use credentials::{
     ChannelKind, ChannelMutation, ChannelMutationResult, ChannelSummary, ChannelTestSummary,
@@ -202,9 +204,9 @@ pub use model_store::{
     ModelStoreConfig, ModelTransport, ModelTransportRequest, ModelTransportResponse,
     ReqwestModelTransport, MODEL_READY_SENTINEL,
 };
-pub(crate) use model_store::{
-    ModelCatalog, ModelDownloadPhase, ModelDownloadProgress, ModelManifest,
-};
+pub(crate) use model_store::{ModelDownloadPhase, ModelDownloadProgress};
+#[cfg(test)]
+pub(crate) use model_store::{ModelCatalog, ModelManifest};
 pub use polish_strategy::{PolishStrategyConfig, PolishStrategyDecision, PolishStrategyInput};
 pub use ports::{
     ActiveRecording, AudioConsumer, AudioRecorder, CaptureStartRequest, CapturedTextTarget,

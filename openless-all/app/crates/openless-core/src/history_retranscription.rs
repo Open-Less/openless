@@ -90,16 +90,8 @@ pub fn read_recording_data_url(
     path: &Path,
     max_bytes: Option<u64>,
 ) -> Result<String, BackendError> {
-    let metadata = std::fs::symlink_metadata(path).map_err(|error| {
-        BackendError::new(
-            if error.kind() == std::io::ErrorKind::NotFound {
-                BackendErrorCode::NotFound
-            } else {
-                BackendErrorCode::Persistence
-            },
-            error.to_string(),
-        )
-    })?;
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|error| BackendError::new(BackendErrorCode::Persistence, error.to_string()))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(BackendError::new(
             BackendErrorCode::InvalidArgument,

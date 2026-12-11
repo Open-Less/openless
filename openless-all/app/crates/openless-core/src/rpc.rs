@@ -65,13 +65,13 @@ fn to_value<T: serde::Serialize>(value: T) -> Result<Value, String> {
 
 /// Sync: provider descriptor catalog (`list_provider_descriptors`).
 pub fn dispatch_provider_descriptors(command: &str, args: &Value) -> Option<Result<Value, String>> {
-    if command != "list_provider_descriptors" {
-        return None;
-    }
-    Some((|| {
-        let kind = parse_provider_kind(args)?;
-        to_value(crate::provider_rules::provider_descriptors(kind))
-    })())
+    Some(match command {
+        "list_provider_descriptors" => (|| {
+            let kind = parse_provider_kind(args)?;
+            to_value(crate::provider_rules::provider_descriptors(kind))
+        })(),
+        _ => return None,
+    })
 }
 
 /// Sync: core vocabulary & read-only correction rules (Android + Harmony + Linux).
@@ -217,14 +217,13 @@ pub fn dispatch_style_packs_readonly(
     b: &OpenLessBackend,
     command: &str,
 ) -> Option<Result<Value, String>> {
-    if command != "list_style_packs" {
-        return None;
-    }
-    Some(
-        b.list_style_packs(&b.get_preferences().active_style_pack_id)
+    Some(match command {
+        "list_style_packs" => b
+            .list_style_packs(&b.get_preferences().active_style_pack_id)
             .map_err(|e| e.to_string())
             .and_then(to_value),
-    )
+        _ => return None,
+    })
 }
 
 /// Sync: full style-pack CRUD, icons, zip import/export, and default prompts.
@@ -405,11 +404,6 @@ pub fn dispatch_history_and_state_full(
             let session = parse_session_id(args, "sessionId")?;
             let target = required_non_empty(args, "targetLanguage")?.into();
             b.select_dictation_translation_target(session, target)
-                .map_err(|e| e.to_string())
-                .and_then(to_value)
-        })(),
-        "cloud_sync_e2ee_cancel" => (|| {
-            b.cloud_sync_e2ee_cancel(required_non_empty(args, "taskId")?.into())
                 .map_err(|e| e.to_string())
                 .and_then(to_value)
         })(),
@@ -822,13 +816,18 @@ pub async fn dispatch_cloud_sync_v1(
     })
 }
 
-/// Async: E2EE cloud sync commands (`cloud_sync_e2ee_*`, excluding host-cached `status` and sync `cancel`).
+/// Async: E2EE cloud sync commands (`cloud_sync_e2ee_*`, excluding host-cached `status`).
 pub async fn dispatch_cloud_sync_e2ee(
     b: &OpenLessBackend,
     command: &str,
     args: &Value,
 ) -> Option<Result<Value, String>> {
     Some(match command {
+        "cloud_sync_e2ee_cancel" => (|| {
+            b.cloud_sync_e2ee_cancel(required_non_empty(args, "taskId")?.into())
+                .map_err(|e| e.to_string())
+                .and_then(to_value)
+        })(),
         "cloud_sync_e2ee_refresh_backup_metadata" => b
             .cloud_sync_e2ee_refresh_backup_metadata()
             .await
