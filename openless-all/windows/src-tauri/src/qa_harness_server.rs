@@ -5,15 +5,15 @@
 //! production release binaries.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::{
     body::Bytes,
-    extract::{Path, State},
+    extract::State,
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, options, post},
+    routing::{get, post},
     Router,
 };
 use parking_lot::Mutex;
@@ -24,14 +24,29 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+fn pending_evals() -> &'static Mutex<HashMap<String, oneshot::Sender<Value>>> {
+    static PENDING: OnceLock<Mutex<HashMap<String, oneshot::Sender<Value>>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Native Tauri IPC callback invoked by `handle_webview_eval` so eval results return
+/// directly over Tauri IPC without hitting WebView CSP/CORS restrictions.
+#[tauri::command]
+pub fn qa_harness_eval_reply(id: String, payload: String) {
+    if let Some(tx) = pending_evals().lock().remove(&id) {
+        let parsed: Value = serde_json::from_str(&payload).unwrap_or_else(|err| {
+            json!({ "ok": false, "error": format!("invalid eval callback json: {err}") })
+        });
+        let _ = tx.send(parsed);
+    }
+}
+
 #[derive(Clone)]
 struct ServerState {
     app: AppHandle,
     core: Arc<openless_core::OpenLessBackend>,
     token: String,
-    port: u16,
     platform: &'static str,
-    pending_evals: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
 }
 
 #[derive(Deserialize)]
@@ -55,7 +70,6 @@ fn json_response(status: StatusCode, value: Value) -> Response {
         [
             (header::CONTENT_TYPE, "application/json"),
             (header::CACHE_CONTROL, "no-store"),
-            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
         ],
         body,
     )
@@ -208,15 +222,19 @@ async fn handle_webview_eval(
 
     let req_id = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let (tx, rx) = oneshot::channel::<Value>();
-    state.pending_evals.lock().insert(req_id.clone(), tx);
+    pending_evals().lock().insert(req_id.clone(), tx);
 
-    let callback_url = format!("http://127.0.0.1:{}/qa/webview/callback/{req_id}", state.port);
-    let callback_url_js = serde_json::to_string(&callback_url).unwrap_or_else(|_| "\"\"".into());
-    // Wrap caller script in an async IIFE and deliver result as a CORS-simple text/plain POST.
+    let req_id_js = serde_json::to_string(&req_id).unwrap_or_else(|_| "\"\"".into());
     let wrapped = format!(
         r#"(async () => {{
-  const __url = {callback_url_js};
-  const __send = (payload) => fetch(__url, {{ method: 'POST', body: JSON.stringify(payload) }}).catch(() => {{}});
+  const __id = {req_id_js};
+  const __send = (payload) => {{
+    const api = window.__TAURI_INTERNALS__;
+    if (api && typeof api.invoke === 'function') {{
+      return api.invoke('qa_harness_eval_reply', {{ id: __id, payload: JSON.stringify(payload) }}).catch(() => {{}});
+    }}
+    return Promise.resolve();
+  }};
   try {{
     const __result = await (async () => {{
 {script}
@@ -231,7 +249,7 @@ async fn handle_webview_eval(
     );
 
     if let Err(err) = win.eval(&wrapped) {
-        state.pending_evals.lock().remove(&req_id);
+        pending_evals().lock().remove(&req_id);
         return json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "ok": false, "error": format!("webview eval failed: {err}") }),
@@ -246,40 +264,13 @@ async fn handle_webview_eval(
             json!({ "ok": false, "error": "eval channel dropped" }),
         ),
         Err(_) => {
-            state.pending_evals.lock().remove(&req_id);
+            pending_evals().lock().remove(&req_id);
             json_response(
                 StatusCode::GATEWAY_TIMEOUT,
                 json!({ "ok": false, "error": format!("webview eval timed out after {}ms", timeout.as_millis()) }),
             )
         }
     }
-}
-
-async fn handle_webview_callback_options() -> Response {
-    (
-        StatusCode::NO_CONTENT,
-        [
-            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
-            (header::ACCESS_CONTROL_ALLOW_METHODS, "POST, OPTIONS"),
-            (header::ACCESS_CONTROL_ALLOW_HEADERS, "content-type, x-openless-token"),
-        ],
-    )
-        .into_response()
-}
-
-async fn handle_webview_callback(
-    State(state): State<ServerState>,
-    Path(req_id): Path<String>,
-    body: Bytes,
-) -> Response {
-    let sender = state.pending_evals.lock().remove(&req_id);
-    let Some(tx) = sender else {
-        return json_response(StatusCode::NOT_FOUND, json!({ "ok": false, "error": "unknown eval id" }));
-    };
-    let payload: Value = serde_json::from_slice(&body)
-        .unwrap_or_else(|err| json!({ "ok": false, "error": format!("invalid callback json: {err}") }));
-    let _ = tx.send(payload);
-    json_response(StatusCode::OK, json!({ "ok": true }))
 }
 
 async fn handle_shutdown(State(state): State<ServerState>, headers: HeaderMap) -> Response {
@@ -341,9 +332,7 @@ pub(crate) fn start(
             app,
             core,
             token,
-            port,
             platform,
-            pending_evals: Arc::new(Mutex::new(HashMap::new())),
         };
         let router = Router::new()
             .route("/qa/state", get(handle_state))
@@ -352,10 +341,6 @@ pub(crate) fn start(
             .route("/qa/reset", post(handle_reset))
             .route("/qa/show_window", post(handle_show_window))
             .route("/qa/webview/eval", post(handle_webview_eval))
-            .route(
-                "/qa/webview/callback/:id",
-                options(handle_webview_callback_options).post(handle_webview_callback),
-            )
             .route("/qa/shutdown", post(handle_shutdown))
             .with_state(state);
 

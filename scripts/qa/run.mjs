@@ -207,17 +207,23 @@ class RealAppHarness {
     });
     this.proc = proc;
 
+    let readySettled = false;
     let stdoutBuffer = '';
     const readyFromStdout = new Promise((resolveReady, rejectReady) => {
+      let buf = stdoutBuffer;
       const onExit = (code, signal) => {
-        rejectReady(new Error(`app exited prematurely before ready (code=${code}, signal=${signal})`));
+        if (!readySettled) {
+          rejectReady(new Error(`app exited prematurely before ready (code=${code}, signal=${signal})`));
+        }
       };
       proc.once('exit', onExit);
       proc.stdout.on('data', (chunk) => {
         this.recordOutput('stdout', chunk);
-        stdoutBuffer += chunk.toString('utf8');
-        const m = stdoutBuffer.match(/OPENLESS_(?:QA_)?READY=(\d+)\s+([0-9a-fA-F]+)/);
+        if (readySettled) return;
+        buf += chunk.toString('utf8');
+        const m = buf.match(/OPENLESS_(?:QA_)?READY=(\d+)\s+([0-9a-fA-F]+)/);
         if (m) {
+          readySettled = true;
           proc.off('exit', onExit);
           resolveReady({ port: Number(m[1]), token: m[2] });
         }
@@ -225,36 +231,46 @@ class RealAppHarness {
       proc.stderr.on('data', (chunk) => this.recordOutput('stderr', chunk));
     });
 
-    const readyFromFile = (async () => {
-      const deadline = Date.now() + 45_000;
-      while (Date.now() < deadline) {
-        if (proc.exitCode !== null) {
-          throw new Error(`app exited before qa-ready.json appeared (code=${proc.exitCode})`);
-        }
-        if (existsSync(readyFile)) {
-          try {
-            const parsed = JSON.parse(readFileSync(readyFile, 'utf8'));
-            if (parsed.port && parsed.token) {
-              return { port: Number(parsed.port), token: String(parsed.token) };
-            }
-          } catch {
-            // write in progress
+    const readinessRace = [readyFromStdout];
+    if (this.opts.platform !== 'linux') {
+      const readyFromFile = (async () => {
+        const deadline = Date.now() + 45_000;
+        while (!readySettled && Date.now() < deadline) {
+          if (proc.exitCode !== null) {
+            throw new Error(`app exited before qa-ready.json appeared (code=${proc.exitCode})`);
           }
+          if (existsSync(readyFile)) {
+            try {
+              const parsed = JSON.parse(readFileSync(readyFile, 'utf8'));
+              if (parsed.port && parsed.token) {
+                readySettled = true;
+                return { port: Number(parsed.port), token: String(parsed.token) };
+              }
+            } catch {
+              // write in progress
+            }
+          }
+          await sleep(150);
         }
-        await sleep(150);
-      }
-      throw new Error('timed out waiting for qa-ready.json');
-    })();
+        if (readySettled) return new Promise(() => {});
+        throw new Error('timed out waiting for qa-ready.json');
+      })();
+      readyFromFile.catch(() => {});
+      readinessRace.push(readyFromFile);
+    }
 
+    let timeoutHandle = null;
     const timeoutPromise = new Promise((_, rejectTimeout) => {
-      const timer = setTimeout(() => rejectTimeout(new Error('timed out waiting for app readiness (45s)')), 45_000);
-      timer.unref();
+      timeoutHandle = setTimeout(() => rejectTimeout(new Error('timed out waiting for app readiness (45s)')), 45_000);
+      timeoutHandle.unref();
     });
 
     const ready = await Promise.race([
-      this.opts.platform === 'linux' ? readyFromStdout : Promise.any([readyFromStdout, readyFromFile]),
+      readinessRace.length === 1 ? readinessRace[0] : Promise.any(readinessRace),
       timeoutPromise,
     ]);
+    readySettled = true;
+    if (timeoutHandle) clearTimeout(timeoutHandle);
     this.port = ready.port;
     this.token = ready.token;
     this.log(`app ready on 127.0.0.1:${this.port} pid=${proc.pid}`);
@@ -286,9 +302,18 @@ class RealAppHarness {
         waitUntil: 'domcontentloaded',
         timeout: 30_000,
       });
-      await this.page.waitForFunction(() => document.body && document.body.innerText.trim().length > 0, null, {
-        timeout: 25_000,
-      });
+      // Wait past the initial splash loader ("Starting OpenLess...") until real interactive UI mounts
+      await this.page.waitForFunction(
+        () => {
+          const buttons = Array.from(document.querySelectorAll('button, [role="tab"], input')).filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 12 && r.height > 12;
+          });
+          return buttons.length > 0;
+        },
+        null,
+        { timeout: 25_000 },
+      );
       return;
     }
 
@@ -316,15 +341,20 @@ class RealAppHarness {
               window.__openlessQaPageErrors.push('UnhandledRejection: ' + String(e.reason || e));
             });
           }
+          const visibleButtons = Array.from(document.querySelectorAll('button, [role="tab"], input')).filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 12 && r.height > 12;
+          }).length;
           return {
             hasTauri: Boolean(window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke),
             textLen: document.body ? document.body.innerText.trim().length : 0,
+            visibleButtons,
             title: document.title || '',
           };
         `);
-        if (ready?.hasTauri && ready?.textLen > 0) {
+        if (ready?.hasTauri && ready?.visibleButtons > 0) {
           webviewReady = true;
-          this.log(`tauri webview ready: title=${JSON.stringify(ready.title)} textLen=${ready.textLen}`);
+          this.log(`tauri webview ready: title=${JSON.stringify(ready.title)} textLen=${ready.textLen} buttons=${ready.visibleButtons}`);
           break;
         }
       } catch (err) {

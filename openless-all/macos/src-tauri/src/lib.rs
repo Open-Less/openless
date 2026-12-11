@@ -872,7 +872,14 @@ fn run_desktop() {
         })
         .invoke_handler({
             let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = app_invoke_handler_desktop!();
+            #[cfg(feature = "qa-harness")]
+            let qa_dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool =
+                tauri::generate_handler![qa_harness_server::qa_harness_eval_reply];
             move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+                #[cfg(feature = "qa-harness")]
+                if invoke.message.command() == "qa_harness_eval_reply" {
+                    return qa_dispatch(invoke);
+                }
                 if invoke.message.webview().label() == ask_window::LABEL
                     && !openless_tauri_shared::ask_window::allowlist::restricted_command_allowed(invoke.message.command()) {
                     invoke.resolver.reject("This command is not available in Ask.");
