@@ -1,9 +1,9 @@
 use super::*;
 
 mod sherpa_engine {
-    pub use openless_sherpa_engine::{cancel, status, Status};
+    pub(super) use openless_sherpa_engine::{cancel, status, Status};
 
-    pub async fn prepare() -> anyhow::Result<()> {
+    pub(super) async fn prepare() -> anyhow::Result<()> {
         openless_sherpa_engine::prepare_in_with_client(
             openless_tauri_shared::persistence::data_dir()?,
             true,
@@ -12,7 +12,7 @@ mod sherpa_engine {
         .await
     }
 
-    pub async fn remove() -> anyhow::Result<()> {
+    pub(super) async fn remove() -> anyhow::Result<()> {
         openless_sherpa_engine::remove_in(openless_tauri_shared::persistence::data_dir()?).await
     }
 }

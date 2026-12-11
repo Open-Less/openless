@@ -268,9 +268,9 @@ impl<T: Send + 'static, B: QaPlatformBridge<T>> TauriQaRuntimeAdapter<T, B> {
     }
 
     fn remove_if_current(
-        sessions: &Arc<Mutex<HashMap<SessionId, Arc<TauriQaRuntimeSession>>>>,
+        sessions: &Arc<Mutex<HashMap<SessionId, Arc<TauriQaRuntimeSession<T>>>>>,
         session_id: SessionId,
-        expected: &Arc<TauriQaRuntimeSession>,
+        expected: &Arc<TauriQaRuntimeSession<T>>,
     ) {
         let mut sessions = sessions.lock();
         if sessions
@@ -284,7 +284,7 @@ impl<T: Send + 'static, B: QaPlatformBridge<T>> TauriQaRuntimeAdapter<T, B> {
     async fn capture_session(
         &self,
         session_id: SessionId,
-    ) -> Result<Arc<TauriQaRuntimeSession>, BackendError> {
+    ) -> Result<Arc<TauriQaRuntimeSession<T>>, BackendError> {
         let capture = self.host_context.capture_turn(&self.app);
         let session = Arc::new(TauriQaRuntimeSession {
             context: Mutex::new(None),
@@ -308,7 +308,7 @@ impl<T: Send + 'static, B: QaPlatformBridge<T>> TauriQaRuntimeAdapter<T, B> {
     async fn prepare_context(
         &self,
         session_id: SessionId,
-        session: &Arc<TauriQaRuntimeSession>,
+        session: &Arc<TauriQaRuntimeSession<T>>,
     ) -> Result<(), BackendError> {
         let result = async {
             let context = self
