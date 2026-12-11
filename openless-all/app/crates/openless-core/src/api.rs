@@ -5052,6 +5052,11 @@ impl OpenLessBackend {
         self.deps.services.less_computer.active_session()
     }
 
+    #[cfg(any(test, feature = "test-filesystem"))]
+    pub fn voice_sessions_idle_for_test(&self) -> bool {
+        self.voice_sessions.runtime_restore_idle()
+    }
+
     /// A host capture is invalid after cancellation, release, replacement or
     /// promotion to an Agent run; only its matching live capture may continue.
     pub fn less_computer_capture_cancelled(&self, session_id: SessionId) -> bool {
