@@ -27,8 +27,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use openless_core::{CapsulePayload, DictationHotkeyEdge, OpenLessBackend};
+use openless_core::{BackendError, BackendErrorCode, CapsulePayload, DictationHotkeyEdge, OpenLessBackend};
 use parking_lot::Mutex;
+use serde::Serialize;
 
 use tauri::{
     webview::PageLoadEvent, AppHandle, Emitter, EventTarget, Manager, WebviewUrl, WebviewWindow,
@@ -50,6 +51,82 @@ static OPEN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(crate) type Task<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum VoiceQaUiPhase {
+    Idle,
+    Recognizing,
+    Submitting,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct VoiceQaUiState {
+    pub(crate) phase: VoiceQaUiPhase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) recording_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) conversation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error_message: Option<String>,
+}
+
+impl VoiceQaUiState {
+    pub(crate) fn idle() -> Self {
+        Self {
+            phase: VoiceQaUiPhase::Idle,
+            recording_id: None,
+            conversation_id: None,
+            error_code: None,
+            error_message: None,
+        }
+    }
+
+    pub(crate) fn recognizing(
+        recording_id: openless_core::SessionId,
+        conversation_id: Option<uuid::Uuid>,
+    ) -> Self {
+        Self {
+            phase: VoiceQaUiPhase::Recognizing,
+            recording_id: Some(recording_id.to_string()),
+            conversation_id: conversation_id.map(|id| id.to_string()),
+            error_code: None,
+            error_message: None,
+        }
+    }
+
+    pub(crate) fn submitting(
+        recording_id: openless_core::SessionId,
+        conversation_id: uuid::Uuid,
+    ) -> Self {
+        Self {
+            phase: VoiceQaUiPhase::Submitting,
+            recording_id: Some(recording_id.to_string()),
+            conversation_id: Some(conversation_id.to_string()),
+            error_code: None,
+            error_message: None,
+        }
+    }
+
+    pub(crate) fn error(
+        recording_id: Option<openless_core::SessionId>,
+        conversation_id: Option<uuid::Uuid>,
+        error_code: impl Into<String>,
+        error_message: impl Into<String>,
+    ) -> Self {
+        Self {
+            phase: VoiceQaUiPhase::Error,
+            recording_id: recording_id.map(|id| id.to_string()),
+            conversation_id: conversation_id.map(|id| id.to_string()),
+            error_code: Some(error_code.into()),
+            error_message: Some(error_message.into()),
+        }
+    }
+}
+
 pub(crate) trait Integration: Send + Sync {
     fn prepare_open(&self, invocation: Invocation, generation: u64) -> Task<Result<(), String>>;
     fn auto_voice_on_open(&self) -> bool {
@@ -59,6 +136,25 @@ pub(crate) trait Integration: Send + Sync {
         false
     }
     fn revoke_requests(&self) {}
+    fn prepare_voice_qa_start(&self) {}
+    fn open_voice_qa_conversation(&self) -> Result<uuid::Uuid, String> {
+        Err("Voice Q&A conversation host unavailable.".into())
+    }
+    fn submit_voice_qa(
+        &self,
+        _conversation_id: uuid::Uuid,
+        _recording_id: openless_core::SessionId,
+        _question: String,
+        _epoch: u64,
+    ) -> Task<Result<uuid::Uuid, BackendError>> {
+        Box::pin(async {
+            Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "Voice Q&A submission host unavailable.",
+            ))
+        })
+    }
+    fn hide_voice_qa_capsule(&self) {}
     fn ordinary_dictation_edge(
         &self,
         edge: DictationHotkeyEdge,
@@ -76,12 +172,15 @@ pub(crate) struct Desktop {
     invocation_epoch: AtomicU64,
     pending_open: AtomicU64,
     external_target_epoch: AtomicU64,
+    voice_qa_epoch: AtomicU64,
 
     current_conversation: Mutex<Option<String>>,
     expanded: AtomicBool,
     placement: Mutex<Option<Placement>>,
     composer: Mutex<ComposerFocus>,
     voice_result: Mutex<Option<voice::Delivery>>,
+    voice_qa_ui: Mutex<Option<VoiceQaUiState>>,
+    submitted_voice_recordings: Mutex<VecDeque<openless_core::SessionId>>,
     recent_recordings: Mutex<VecDeque<openless_core::SessionId>>,
     voice: voice::Controller,
 }
@@ -173,12 +272,15 @@ impl Desktop {
             invocation_epoch: AtomicU64::new(0),
             pending_open: Default::default(),
             external_target_epoch: AtomicU64::new(0),
+            voice_qa_epoch: AtomicU64::new(0),
 
             current_conversation: Mutex::new(None),
             expanded: AtomicBool::new(false),
             placement: Mutex::new(None),
             composer: Mutex::new(ComposerFocus::default()),
             voice_result: Mutex::new(None),
+            voice_qa_ui: Mutex::new(None),
+            submitted_voice_recordings: Mutex::new(VecDeque::new()),
             recent_recordings: Mutex::new(VecDeque::new()),
             voice: voice::Controller::new(),
         });
@@ -273,8 +375,130 @@ impl Desktop {
         self.voice.capsule_action(recording_id, true)
     }
 
-    pub(crate) fn recognizes_capsule(&self, _recording_id: &str) -> bool {
-        false
+    pub(crate) fn recognizes_capsule(&self, recording_id: &str) -> bool {
+        if self.voice.recognizes_voice_qa_recording(recording_id) {
+            return true;
+        }
+        let Ok(uuid) = uuid::Uuid::parse_str(recording_id) else {
+            return false;
+        };
+        let id = openless_core::SessionId::from_uuid(uuid);
+        self.recent_recordings.lock().contains(&id)
+    }
+
+    pub(super) fn voice_qa_epoch(&self) -> u64 {
+        self.voice_qa_epoch.load(Ordering::Acquire)
+    }
+
+    pub(super) fn bump_voice_qa_epoch(&self) -> u64 {
+        self.voice_qa_epoch.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub(super) fn claim_voice_qa_submission(&self, id: openless_core::SessionId) -> bool {
+        claim_unique_recording(&mut self.submitted_voice_recordings.lock(), id)
+    }
+
+    pub(crate) fn voice_qa_ui_state(&self) -> Option<VoiceQaUiState> {
+        self.voice_qa_ui.lock().clone()
+    }
+
+    pub(super) fn set_voice_qa_ui(&self, state: Option<VoiceQaUiState>) {
+        *self.voice_qa_ui.lock() = state.clone();
+        let payload = state.unwrap_or_else(VoiceQaUiState::idle);
+        let _ = self.app.emit_to(
+            EventTarget::webview_window(LABEL),
+            "ask:window",
+            serde_json::json!({
+                "type": "voiceQaState",
+                "voiceQa": payload,
+            }),
+        );
+    }
+
+    pub(super) fn set_conversation_for_voice_qa(&self, conversation_id: Option<String>) {
+        {
+            let mut current = self.current_conversation.lock();
+            if *current == conversation_id {
+                return;
+            }
+            *current = conversation_id.clone();
+            self.composer.lock().invalidate();
+            self.voice_result.lock().take();
+        }
+        let (focus_epoch, focus_request) = self.composer_focus();
+        let _ = self.app.emit_to(
+            EventTarget::webview_window(LABEL),
+            "ask:window",
+            serde_json::json!({
+                "type": "sessionChanged",
+                "conversationId": conversation_id,
+                "focusEpoch": focus_epoch,
+                "focusRequest": focus_request,
+            }),
+        );
+    }
+
+    pub(super) fn hide_for_new_voice_qa(&self) {
+        self.invocation_epoch.fetch_add(1, Ordering::AcqRel);
+        self.pending_open.store(0, Ordering::Release);
+        self.external_target_epoch.store(0, Ordering::Release);
+        self.set_voice_qa_ui(None);
+        let app = self.app.clone();
+        let _ = self.app.run_on_main_thread(move || {
+            if let Some(window) = app.get_webview_window(LABEL) {
+                if window.is_visible().unwrap_or(false) {
+                    let _ = window.hide();
+                }
+            }
+        });
+        self.expanded.store(false, Ordering::Release);
+        self.focused.store(false, Ordering::Release);
+        self.composer.lock().invalidate();
+        self.voice_result.lock().take();
+        let _ = self.app.emit_to(
+            EventTarget::webview_window(LABEL),
+            "ask:window",
+            serde_json::json!({"type":"hidden"}),
+        );
+    }
+
+    pub(super) async fn show_voice_qa_window(self: &Arc<Self>, epoch: u64) -> Result<(), String> {
+        if !crate::build_identity::ask_anything_available() {
+            return Err(UNAVAILABLE.into());
+        }
+        let _opening = OPEN.lock().await;
+        if self.voice_qa_epoch() != epoch {
+            return Ok(());
+        }
+        self.external_target_epoch.store(0, Ordering::Release);
+        self.expanded.store(false, Ordering::Release);
+        let placement = Placement::at_cursor(&self.app);
+        let window = ensure_window(&self.app, self)?;
+        let desktop = self.clone();
+        on_ui_thread(window, move |window| {
+            if desktop.voice_qa_epoch() != epoch {
+                return Ok(());
+            }
+            *desktop.placement.lock() = Some(placement.clone());
+            placement.position(&window, false)?;
+            desktop.composer.lock().request_focus(None, false);
+            if !desktop.is_focused() {
+                focus_composer(&window)?;
+            }
+            desktop.notify_frontend("ask-window:shown");
+            if let Some(state) = desktop.voice_qa_ui_state() {
+                let _ = desktop.app.emit_to(
+                    EventTarget::webview_window(LABEL),
+                    "ask:window",
+                    serde_json::json!({
+                        "type": "voiceQaState",
+                        "voiceQa": state,
+                    }),
+                );
+            }
+            Ok(())
+        })
+        .await
     }
 
     fn remember_recording(&self, id: openless_core::SessionId) {
@@ -298,6 +522,10 @@ impl Desktop {
 
     pub(crate) fn shutdown(&self) {
         hotkey::set_suspended(true);
+        self.bump_voice_qa_epoch();
+        self.voice.voice_qa_cancel(None);
+        self.set_voice_qa_ui(None);
+        hotkey::finish_voice_qa(None);
         self.invocation_epoch.fetch_add(1, Ordering::AcqRel);
         self.pending_open.store(0, Ordering::Release);
         self.external_target_epoch.store(0, Ordering::Release);
@@ -391,6 +619,10 @@ impl Desktop {
         if window.label() != LABEL {
             return Err("Not an Ask window.".into());
         }
+        self.bump_voice_qa_epoch();
+        self.voice.voice_qa_cancel(None);
+        self.set_voice_qa_ui(None);
+        hotkey::finish_voice_qa(None);
         self.invocation_epoch.fetch_add(1, Ordering::AcqRel);
         self.pending_open.store(0, Ordering::Release);
         self.external_target_epoch.store(0, Ordering::Release);
@@ -415,12 +647,21 @@ impl Desktop {
     }
 
     pub(super) fn on_voice_qa_gesture(&self, action: hotkey::VoiceQaGestureAction) {
-        log::debug!("[ask-window] voice Q&A gesture: {action:?}");
+        match action {
+            hotkey::VoiceQaGestureAction::Start { gesture_id } => {
+                self.voice.voice_qa_start(gesture_id);
+            }
+            hotkey::VoiceQaGestureAction::StopAndSubmit { gesture_id } => {
+                self.voice.voice_qa_stop_and_submit(gesture_id);
+            }
+            hotkey::VoiceQaGestureAction::Cancel { gesture_id } => {
+                self.voice.voice_qa_cancel(Some(gesture_id));
+            }
+        }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn voice_qa_is_active(&self) -> bool {
-        hotkey::voice_qa_is_active()
+        hotkey::voice_qa_is_active() || self.voice.voice_qa_is_active()
     }
 
     fn dismiss_composer_from_escape(self: &Arc<Self>) {
@@ -788,6 +1029,20 @@ pub async fn ask_window_open(window: WebviewWindow) -> Result<(), String> {
     desktop.open().await
 }
 
+fn claim_unique_recording(
+    submitted: &mut VecDeque<openless_core::SessionId>,
+    id: openless_core::SessionId,
+) -> bool {
+    if submitted.contains(&id) {
+        return false;
+    }
+    submitted.push_back(id);
+    if submitted.len() > 32 {
+        submitted.pop_front();
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -854,5 +1109,39 @@ mod tests {
             composer.acknowledge(composer.epoch, composer.request, editor(1, true)),
             Some(false)
         );
+    }
+
+    #[test]
+    fn voice_qa_submission_guard_allows_each_recording_id_only_once() {
+        let mut submitted = VecDeque::new();
+        let first = openless_core::SessionId::new();
+        let second = openless_core::SessionId::new();
+        assert!(claim_unique_recording(&mut submitted, first));
+        assert!(!claim_unique_recording(&mut submitted, first));
+        assert!(claim_unique_recording(&mut submitted, second));
+        assert!(!claim_unique_recording(&mut submitted, second));
+    }
+
+    #[test]
+    fn voice_qa_ui_state_serializes_matching_frontend_camel_case_contract() {
+        let rec = openless_core::SessionId::new();
+        let conv = uuid::Uuid::new_v4();
+        let recognizing = serde_json::to_value(VoiceQaUiState::recognizing(rec, Some(conv)))
+            .expect("serialize recognizing");
+        assert_eq!(recognizing["phase"], "recognizing");
+        assert_eq!(recognizing["recordingId"], rec.to_string());
+        assert_eq!(recognizing["conversationId"], conv.to_string());
+        assert!(recognizing.get("errorCode").is_none());
+
+        let err = serde_json::to_value(VoiceQaUiState::error(
+            Some(rec),
+            Some(conv),
+            "empty_transcript",
+            "No speech detected.",
+        ))
+        .expect("serialize error");
+        assert_eq!(err["phase"], "error");
+        assert_eq!(err["errorCode"], "empty_transcript");
+        assert_eq!(err["errorMessage"], "No speech detected.");
     }
 }

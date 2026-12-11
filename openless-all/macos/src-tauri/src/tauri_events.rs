@@ -228,6 +228,20 @@ async fn forward_legacy_event(
             if selection_voice_blocks_dictation_capsule(app) {
                 return;
             }
+            if matches!(
+                snapshot.phase,
+                DictationPhase::Transcribing
+                    | DictationPhase::Polishing
+                    | DictationPhase::Inserting
+                    | DictationPhase::Completed
+                    | DictationPhase::Failed
+                    | DictationPhase::Cancelled
+            ) && snapshot.session_id.is_some_and(|id| {
+                app.try_state::<Arc<crate::ask_window::Desktop>>()
+                    .is_some_and(|ask| ask.recognizes_capsule(&id.to_string()))
+            }) {
+                return;
+            }
             emit_dictation_state(app, backend, snapshot)
         }
         BackendEventKind::DictationJobsChanged(jobs) => {
@@ -248,6 +262,12 @@ async fn forward_legacy_event(
         BackendEventKind::TranscriptDelta(_) => {}
         BackendEventKind::DictationCompleted(result) => {
             if selection_voice_blocks_dictation_capsule(app) {
+                return;
+            }
+            if app
+                .try_state::<Arc<crate::ask_window::Desktop>>()
+                .is_some_and(|ask| ask.recognizes_capsule(&result.session_id.to_string()))
+            {
                 return;
             }
             let Some(payload) = crate::capsule_feedback::dictation_completion_payload(

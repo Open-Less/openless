@@ -2508,3 +2508,49 @@ async fn independent_sessions_end_all_and_open_transient_isolate_model_payload()
     session2_answer.complete_raw("当前对话里还没有提到任何代号。");
     assert_eq!(terminal(&mut events, turn2).await, AskTurnStatus::Completed);
 }
+
+#[tokio::test]
+async fn direct_answer_skips_intent_routing_and_streams_into_answer_route() {
+    let search = Arc::new(Search::default());
+    let (service, mut calls, _attachments) = standalone_with_personal_assistant(search);
+    let mut events = service.subscribe();
+    let conversation_id = service.open_transient();
+    let key = prepared(
+        &service,
+        conversation_id,
+        "帮我写一段 RAG 简介",
+        AskPreparation {
+            intent_mode: AskIntentMode::DirectAnswer,
+            selection: ExternalSelection::None,
+            writer: None,
+            clipboard: None,
+            original_context: AskCompositionContext::default(),
+            selection_context: AskCompositionContext::default(),
+            recent_voice: Vec::new(),
+        },
+    )
+    .await;
+
+    // Only ONE model call is made (straight to answer generation, skipping intent classifier).
+    let answer_call = tokio::time::timeout(Duration::from_secs(3), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!answer_call.request.tools.available.resolve_intent);
+    answer_call.complete_raw("RAG 是检索增强生成。");
+
+    assert_eq!(terminal(&mut events, key).await, AskTurnStatus::Completed);
+    let snapshot = service.snapshot(conversation_id).unwrap();
+    assert_eq!(
+        snapshot.submission.as_ref().and_then(|s| s.route),
+        Some(AskRoute::Answer)
+    );
+    assert_eq!(snapshot.turns.len(), 1);
+    assert_eq!(
+        snapshot
+            .messages
+            .last()
+            .map(|m| m.text.as_str()),
+        Some("RAG 是检索增强生成。")
+    );
+}

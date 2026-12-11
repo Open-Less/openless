@@ -232,7 +232,6 @@ pub(crate) fn held_recording_key() -> Option<u16> {
 
 /// Called by `Desktop` / `voice_macos` when Voice Q&A finishes, fails, cancels, or hides,
 /// allowing the hotkey state machine to return to `Idle` if `gesture_id` matches (or `None` to reset unconditionally).
-#[allow(dead_code)] // Wired by Stage 4 host lifecycle.
 pub(crate) fn finish_voice_qa(gesture_id: Option<u64>) {
     if let Some(runtime) = RUNTIME.get() {
         runtime.native.lock().finish_voice_qa(gesture_id);

@@ -125,6 +125,125 @@ impl AskHost {
         Ok(id)
     }
 
+    pub(crate) fn prepare_voice_qa_start(&self) {
+        let _guard = self.attachment_gate.lock();
+        self.clear_session();
+    }
+
+    pub(crate) fn open_voice_qa(&self) -> Result<Uuid, BackendError> {
+        self.backend.ensure_runtime_ready()?;
+        let _guard = self.attachment_gate.lock();
+        self.clear_session();
+        let id = self.service.open_transient();
+        self.initialize_scope(id);
+        Ok(id)
+    }
+
+    pub(crate) fn voice_qa_preparation() -> ask::AskPreparation {
+        ask::AskPreparation {
+            intent_mode: ask::AskIntentMode::DirectAnswer,
+            selection: ask::ExternalSelection::None,
+            writer: None,
+            clipboard: None,
+            original_context: ask::AskCompositionContext::default(),
+            selection_context: ask::AskCompositionContext::default(),
+            recent_voice: Vec::new(),
+        }
+    }
+
+    pub(crate) async fn submit_voice_qa(
+        self: &Arc<Self>,
+        conversation_id: Uuid,
+        recording_id: openless_core::SessionId,
+        question: String,
+        desktop: Option<Arc<super::Desktop>>,
+        epoch: u64,
+    ) -> Result<Uuid, BackendError> {
+        let cancellation = {
+            let _guard = self.attachment_gate.lock();
+            self.require_current(conversation_id)?;
+            if desktop
+                .as_ref()
+                .is_some_and(|desktop| desktop.voice_qa_epoch() != epoch)
+            {
+                return Err(BackendError::new(
+                    BackendErrorCode::Cancelled,
+                    "askSessionChanged",
+                ));
+            }
+            let desktop_guard = desktop.clone();
+            self.fence.issue().requiring(move || {
+                desktop_guard
+                    .as_ref()
+                    .is_none_or(|desktop| desktop.voice_qa_epoch() == epoch)
+            })
+        };
+        let request = ask::AskSubmit {
+            conversation_id,
+            client_request_id: format!("voice-qa:{recording_id}"),
+            text: question,
+            attachment_ids: Vec::new(),
+            options: ask::AskOptions {
+                deep_thinking: false,
+            },
+        };
+        let started_at = std::time::Instant::now();
+        let mut events = self.service.subscribe();
+        let current = || {
+            self.current() == Some(conversation_id)
+                && desktop
+                    .as_ref()
+                    .is_none_or(|desktop| desktop.voice_qa_epoch() == epoch)
+        };
+        let turn_id = self
+            .service
+            .submit_prepared_guarded(
+                request,
+                || async { Ok(Self::voice_qa_preparation()) },
+                current,
+                cancellation,
+            )
+            .await?;
+        tauri::async_runtime::spawn(async move {
+            let mut first_token_ms: Option<u128> = None;
+            loop {
+                match events.recv().await {
+                    Ok(event)
+                        if event.conversation_id == conversation_id
+                            && event.turn_id == Some(turn_id) =>
+                    {
+                        match &event.kind {
+                            ask::AskEventKind::AnswerDelta { delta, .. }
+                                if !delta.is_empty() && first_token_ms.is_none() =>
+                            {
+                                first_token_ms = Some(started_at.elapsed().as_millis());
+                            }
+                            ask::AskEventKind::Terminal { status, error, .. } => {
+                                let total_ms = started_at.elapsed().as_millis();
+                                let err_code = error.as_ref().map(|e| format!("{:?}", e.code));
+                                log::info!(
+                                    "[voice-qa] turn finished conversation_id={} turn_id={} status={:?} first_token_ms={:?} total_ms={} error={:?}",
+                                    conversation_id,
+                                    turn_id,
+                                    status,
+                                    first_token_ms,
+                                    total_ms,
+                                    err_code
+                                );
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    _ => {}
+                }
+            }
+        });
+        Ok(turn_id)
+    }
+
     fn clear_session(&self) {
         self.fence.revoke();
         let current = self.service.current();
@@ -606,6 +725,9 @@ pub fn ask_current(window: WebviewWindow, host: AskState<'_>) -> IpcResult {
             let (epoch, request) = desktop.composer_focus();
             status["focusEpoch"] = json!(epoch);
             status["focusRequest"] = json!(request);
+            if let Some(voice_qa) = desktop.voice_qa_ui_state() {
+                status["voiceQa"] = json!(voice_qa);
+            }
         }
     }
     Ok(status)
@@ -929,6 +1051,56 @@ pub(crate) struct DesktopPorts {
 impl super::Integration for DesktopPorts {
     fn revoke_requests(&self) {
         self.ask.fence.revoke();
+    }
+
+    fn prepare_voice_qa_start(&self) {
+        self.ask.prepare_voice_qa_start();
+    }
+
+    fn open_voice_qa_conversation(&self) -> Result<Uuid, String> {
+        self.ask.open_voice_qa().map_err(|error| error.message)
+    }
+
+    fn submit_voice_qa(
+        &self,
+        conversation_id: Uuid,
+        recording_id: openless_core::SessionId,
+        question: String,
+        epoch: u64,
+    ) -> super::Task<Result<Uuid, BackendError>> {
+        let ask = self.ask.clone();
+        let desktop = self
+            .app
+            .try_state::<Arc<super::Desktop>>()
+            .map(|state| Arc::clone(&*state));
+        Box::pin(async move {
+            ask.submit_voice_qa(conversation_id, recording_id, question, desktop, epoch)
+                .await
+        })
+    }
+
+    fn hide_voice_qa_capsule(&self) {
+        let capsule_style = self.ask.backend.get_preferences().capsule_style;
+        self.coordinator
+            .present_core_capsule(openless_core::CapsulePayload {
+                reference_count: 0,
+                reference_notice: None,
+                session_id: None,
+                state: openless_core::CapsuleState::Idle,
+                level: 0.0,
+                elapsed_ms: 0,
+                message: None,
+                inserted_chars: None,
+                translation: false,
+                skip_auto_style: false,
+                style_pack_id: None,
+                style_pack_name: None,
+                operating: false,
+                warming: false,
+                capsule_style,
+                selection_polish: false,
+                qa: false,
+            });
     }
 
     fn private_session(&self) -> bool {
@@ -1262,4 +1434,25 @@ pub async fn ask_set_entry_settings(
         .await
         .unwrap_or_else(|error| Err(error.to_string()));
     settings_reply(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voice_qa_preparation_uses_direct_answer_and_reads_no_external_context() {
+        let prep = AskHost::voice_qa_preparation();
+        assert_eq!(prep.intent_mode, ask::AskIntentMode::DirectAnswer);
+        assert!(matches!(prep.selection, ask::ExternalSelection::None));
+        assert!(prep.writer.is_none());
+        assert!(prep.clipboard.is_none());
+        assert!(prep.original_context.source_app.is_none());
+        assert!(prep.original_context.before.is_none());
+        assert!(prep.original_context.after.is_none());
+        assert!(prep.selection_context.source_app.is_none());
+        assert!(prep.selection_context.before.is_none());
+        assert!(prep.selection_context.after.is_none());
+        assert!(prep.recent_voice.is_empty());
+    }
 }
