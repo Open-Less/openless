@@ -269,7 +269,7 @@ html[data-ol-main-content-covered]
   }
 }
 
-@container overview (max-height: 599px) or ((max-width: 955px) and (max-height: 700px)) {
+@container overview (max-height: 599px) or ((max-width: 955px) and (max-height: 740px)) {
   .ol-overview-metric {
     padding: 8px 12px !important;
   }
@@ -330,7 +330,7 @@ html[data-ol-main-content-covered]
   }
 }
 
-@container overview (min-width: 600px) and ((max-height: 599px) or ((max-width: 955px) and (max-height: 700px))) {
+@container overview (min-width: 600px) and ((max-height: 599px) or ((max-width: 955px) and (max-height: 740px))) {
   .ol-overview-period-controls > .ol-segmented {
     flex-wrap: nowrap;
   }
