@@ -13,7 +13,12 @@ classpath and does not create a feature-facing API.
 - OpenLess compile SDK: `37`
 - OpenLess minimum SDK: `26`
 - Mochi source declares Kotlin `2.3.0`, Compose BOM `2025.04.01`, compile SDK
-  `36`, and min SDK `23` at the pinned revision.
+  `36`, min SDK `23`, and JVM target `17` at the pinned revision.
+- The isolated adapter coordinates are
+  `com.github.HKLHaoBin.mochi-compose:mochi-compose:<SHA>` and
+  `com.github.HKLHaoBin.mochi-compose:mochi-icons:<SHA>` through JitPack. The
+  current Android settings do not enable JitPack, so these aliases are recorded
+  for the future adapter only and are not resolved by the application module.
 
 Compatibility conclusion: the Android API floor is compatible because OpenLess
 runs at min SDK 26, above Mochi's stated 23. The Kotlin 2.2.10 versus Mochi's
@@ -78,6 +83,7 @@ legacy fallback remain unchanged.
 ## Evidence and scope
 
 The source pin and compatibility values were checked against the local Mochi
-checkout at the exact SHA and the OpenLess Android files at the Issue base SHA.
+repository's GitHub commit/tree and build metadata at the exact SHA, and the
+OpenLess Android files at the Issue base SHA.
 This document is documentation/contract evidence only; no APK, emulator, ADB,
 device, or CI result is claimed.

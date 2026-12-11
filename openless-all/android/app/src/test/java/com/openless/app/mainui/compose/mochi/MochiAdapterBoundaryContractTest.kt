@@ -25,14 +25,18 @@ class MochiAdapterBoundaryContractTest {
 
     @Test
     fun featureSourcesDoNotImportMochiOrThirdPartyUiPackages() {
-        val featureRoot = repoRoot.resolve("src/main/java/com/openless/app/mainui/compose")
+        val featureRoot = repoRoot.resolve("app/src/main/java/com/openless/app/mainui/compose")
         assertTrue("feature source root missing: $featureRoot", Files.isDirectory(featureRoot))
+        val adapterRoot = featureRoot.resolve("designsystem")
         val forbidden = Regex(
             "(?m)^\\s*import\\s+(ui\\.feice\\.mochi|com\\.github\\.feice11|io\\.github\\.feice11|"
-                + "io\\.github\\.kyant0|com\\.nevodev|com\\.lucide)[\\w.]*"
+                + "io\\.github\\.kyant0|com\\.nevodev|com\\.nevoit|com\\.materialkolor|com\\.lucide)[\\w.*]*"
         )
         val violations = Files.walk(featureRoot).use { paths ->
-            paths.filter { it.isRegularFile() && it.toString().endsWith(".kt") }
+            paths.filter {
+                it.isRegularFile() && it.toString().endsWith(".kt") &&
+                    !it.startsWith(adapterRoot)
+            }
                 .flatMap { file ->
                     forbidden.findAll(file.readText()).map { "${file.fileName}: ${it.value.trim()}" }.asSequence()
                 }
@@ -54,5 +58,16 @@ class MochiAdapterBoundaryContractTest {
         assertTrue(text.contains("liquid.refract.im"))
         assertTrue(text.contains("GPL-3.0"))
         assertTrue(text.contains("replaceable"))
+    }
+
+    @Test
+    fun versionCatalogPinsOnlyTheIsolatedAdapterCoordinates() {
+        val catalog = repoRoot.resolve("gradle/libs.versions.toml")
+        assertTrue("missing version catalog: $catalog", catalog.isRegularFile())
+        val text = catalog.readText()
+        assertTrue(text.contains("mochiSourceSha = \"ab16d1a2b8e2c348c0196e7762ce9e39e2694ad3\""))
+        assertTrue(text.contains("group = \"com.github.HKLHaoBin.mochi-compose\", name = \"mochi-compose\""))
+        assertTrue(text.contains("group = \"com.github.HKLHaoBin.mochi-compose\", name = \"mochi-icons\""))
+        assertTrue(text.contains("Reserved for the isolated OpenLess-owned adapter"))
     }
 }

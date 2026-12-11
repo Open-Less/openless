@@ -14,11 +14,14 @@ class MochiDependencyContractTest {
         val composeRoot = androidRoot.resolve("app/src/main/java/com/openless/app/mainui/compose")
         assertTrue("Missing Compose source root: $composeRoot", Files.isDirectory(composeRoot))
 
-        val forbiddenPrefixes = listOf(
-            "import ui.feice.mochi.",
-            "import io.github.kyant0.",
-            "import com.materialkolor.",
-            "import com.nevoit.",
+        val forbiddenImports = listOf(
+            Regex("^\\s*import\\s+ui\\.feice\\.mochi[.\\w*]*\\s*$"),
+            Regex("^\\s*import\\s+(?:com|io)\\.github\\.feice11[.\\w*]*\\s*$"),
+            Regex("^\\s*import\\s+io\\.github\\.kyant0[.\\w*]*\\s*$"),
+            Regex("^\\s*import\\s+com\\.nevodev[.\\w*]*\\s*$"),
+            Regex("^\\s*import\\s+com\\.nevoit[.\\w*]*\\s*$"),
+            Regex("^\\s*import\\s+com\\.lucide[.\\w*]*\\s*$"),
+            Regex("^\\s*import\\s+com\\.materialkolor[.\\w*]*\\s*$"),
         )
         val violations = mutableListOf<String>()
         Files.walk(composeRoot).use { files ->
@@ -26,7 +29,7 @@ class MochiDependencyContractTest {
                 .filter { !it.startsWith(composeRoot.resolve("designsystem")) }
                 .forEach { file ->
                     Files.readAllLines(file).forEachIndexed { index, line ->
-                        if (forbiddenPrefixes.any(line::contains)) {
+                        if (forbiddenImports.any { it.matches(line) }) {
                             violations += "$file:${index + 1}: $line"
                         }
                     }

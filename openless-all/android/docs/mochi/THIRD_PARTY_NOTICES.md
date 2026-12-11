@@ -2,7 +2,9 @@
 
 OpenLess does not copy Mochi source, shader text, proprietary assets, secrets,
 or `mochi-ime` implementation code. This file records the upstream notices
-needed to review a future adapter dependency.
+needed to review a future adapter dependency. M1 has no hard implementation
+dependency, so these notices define the future adapter boundary rather than
+claiming that the current product bundles these materials.
 
 ## Mochi Compose
 
@@ -57,7 +59,14 @@ this SHA. The upstream build includes that module only when its directory
 exists. OpenLess therefore adds no `mochi-ime` dependency, keyboard data, or
 copied assets. Any later IME/data dependency needs separate provenance,
 license, retention, and native IME ownership review; no secrets or proprietary
-data may enter fixtures or documentation.
+data may enter fixtures or documentation. The native OpenLess IME/JNI path is
+not replaced by this compatibility record.
+
+The upstream notice for a future `mochi-ime` data boundary identifies mixed
+licenses: GPL-3.0, LGPL-3.0, CC BY 4.0, CC BY-SA 4.0, MIT, and Apache-2.0.
+Those licenses are not a permission to package the data in OpenLess; the
+applicable source notices and copyleft obligations must be reviewed before any
+future distribution.
 
 ## OpenLess obligations
 

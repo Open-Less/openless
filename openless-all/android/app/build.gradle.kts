@@ -104,10 +104,6 @@ dependencies {
     implementation("androidx.compose.runtime:runtime:1.8.3")
     implementation("androidx.compose.ui:ui:1.8.3")
     implementation("androidx.compose.foundation:foundation:1.8.3")
-    // Implementation dependencies for the replaceable OpenLess design-system
-    // adapter. Feature packages are guarded by MochiDependencyContractTest.
-    implementation(libs.mochi.compose)
-    implementation(libs.mochi.icons)
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
