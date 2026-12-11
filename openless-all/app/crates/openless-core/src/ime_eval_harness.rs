@@ -2,6 +2,9 @@
 //! These fixtures are SYNTHETIC. The report measures candidate lists supplied to a reranker,
 //! not end-to-end pinyin accuracy. No network, model, clock, randomness or sleep.
 
+mod offline;
+pub use offline::*;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};

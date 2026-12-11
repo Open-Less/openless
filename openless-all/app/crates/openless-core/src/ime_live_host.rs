@@ -544,6 +544,11 @@ fn native_actors() -> &'static LiveActors {
     ACTORS.get_or_init(LiveActors::new)
 }
 pub fn native_live_call(operation: &str, handle: &str, payload: &str) -> String {
+    // JNI nativeImeActorLiveCall / N-API imeActorLiveCall share this handle-free interface.
+    // Payload is a JSON string: "hidden", "background", "moderate", "critical", etc.
+    if operation == "memory_signal" {
+        return crate::ime_resources::memory_signal_json(payload);
+    }
     if operation.starts_with("speech_") {
         return crate::ime_sixteen::runtime::call(operation, handle, payload);
     }
@@ -566,6 +571,19 @@ mod pro_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn memory_pressure_is_callable_without_an_editor_on_both_mobile_bridges() {
+        for signal in [
+            "hidden", "background", "moderate", "critical", "extension_stopping", "visible_idle",
+        ] {
+            let reply: serde_json::Value = serde_json::from_str(&native_live_call(
+                "memory_signal", "", &serde_json::to_string(signal).unwrap(),
+            )).unwrap();
+            assert_eq!(reply["ok"], true);
+            assert!(reply["report"]["invalidated_epoch"].is_u64());
+        }
+        assert!(native_live_call("memory_signal", "", "50").contains("invalid_memory_signal"));
+    }
     #[test]
     fn real_grant_mailbox_claim_ack_and_destroy_are_one_shot() {
         let live = LiveActors::new();

@@ -1,0 +1,291 @@
+//! Offline end-to-end engine callback benchmark. Corpus must be licensed/synthetic; warmup is
+//! excluded, errors propagate, and latencies measure the callback (not physical frame presentation).
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::time::Instant;
+
+pub struct OfflineCase<'a> {
+    pub input: &'a str,
+    pub expected: &'a str,
+    /// Explicit no-typo corpus annotation, NOT inferred from engine output. Pinyin input may
+    /// differ from expected Chinese; a top-1 deviation from the reference counts as a wrong change.
+    pub clean: bool,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfflineReport {
+    pub corpus_sha256: String,
+    pub observations: usize,
+    pub top1_hits: usize,
+    pub top5_hits: usize,
+    pub character_edits: usize,
+    pub reference_characters: usize,
+    pub clean_cases: usize,
+    pub clean_errors: usize,
+    pub warm_p50_us: u64,
+    pub warm_p95_us: u64,
+}
+impl OfflineReport {
+    pub fn top1_ppm(&self) -> u64 {
+        super::ratio_ppm(self.top1_hits, self.observations)
+    }
+    pub fn top5_ppm(&self) -> u64 {
+        super::ratio_ppm(self.top5_hits, self.observations)
+    }
+    /// Corpus-weighted Unicode scalar Levenshtein CER; insertions can make CER exceed 100%.
+    pub fn cer_ppm(&self) -> u64 {
+        super::ratio_ppm(self.character_edits, self.reference_characters)
+    }
+    pub fn clean_error_ppm(&self) -> u64 {
+        super::ratio_ppm(self.clean_errors, self.clean_cases)
+    }
+    fn observe(&mut self, case: &OfflineCase<'_>, candidates: &[String]) {
+        self.observations += 1;
+        let top1 = candidates.first().map(String::as_str).unwrap_or("");
+        self.top1_hits += usize::from(top1 == case.expected);
+        self.top5_hits += usize::from(candidates.iter().take(5).any(|c| c == case.expected));
+        self.character_edits += character_distance(top1, case.expected);
+        self.reference_characters += case.expected.chars().count();
+        if case.clean {
+            self.clean_cases += 1;
+            self.clean_errors += usize::from(top1 != case.expected);
+        }
+    }
+}
+pub fn character_distance(a: &str, b: &str) -> usize {
+    let b: Vec<_> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ac) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, bc) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (above + 1)
+                .min(row[j] + 1)
+                .min(diagonal + usize::from(ac != *bc));
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+/// Nearest-rank quantile, including singleton and small samples. No interpolation/round-to-zero.
+fn percentile(sorted: &[u64], percent: usize) -> u64 {
+    sorted[(sorted.len() * percent).div_ceil(100).saturating_sub(1)]
+}
+pub fn benchmark_offline(
+    cases: &[OfflineCase<'_>],
+    warmup_rounds: usize,
+    measured_rounds: usize,
+    mut engine: impl FnMut(&str) -> Result<Vec<String>, String>,
+) -> Result<OfflineReport, String> {
+    if cases.is_empty()
+        || measured_rounds == 0
+        || warmup_rounds == 0
+        || cases.iter().any(|c| c.expected.is_empty())
+    {
+        return Err("nonempty corpus/reference, warmup and measured rounds required".into());
+    }
+    let count = cases
+        .len()
+        .checked_mul(measured_rounds)
+        .filter(|n| *n <= 1_000_000)
+        .ok_or("benchmark observation limit")?;
+    if warmup_rounds > 10_000 {
+        return Err("warmup limit".into());
+    }
+    let mut hash = Sha256::new();
+    for c in cases {
+        for text in [c.input, c.expected] {
+            hash.update((text.len() as u64).to_le_bytes());
+            hash.update(text.as_bytes());
+        }
+        hash.update([u8::from(c.clean)]);
+    }
+    let mut report = OfflineReport {
+        corpus_sha256: hex::encode(hash.finalize()),
+        ..Default::default()
+    };
+    for _ in 0..warmup_rounds {
+        for c in cases {
+            engine(c.input)?;
+        }
+    }
+    let mut latencies = Vec::with_capacity(count);
+    for _ in 0..measured_rounds {
+        for c in cases {
+            let start = Instant::now();
+            let candidates = engine(c.input)?;
+            latencies.push(u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX));
+            report.observe(c, &candidates);
+        }
+    }
+    latencies.sort_unstable();
+    report.warm_p50_us = percentile(&latencies, 50);
+    report.warm_p95_us = percentile(&latencies, 95);
+    Ok(report)
+}
+#[derive(Clone, Copy)]
+pub struct RegressionBudget {
+    pub quality_drop_ppm: u64,
+    pub error_increase_ppm: u64,
+    pub latency_increase_us: u64,
+    pub max_warm_p95_us: u64,
+}
+/// Return ALL regressions. Never silently compare different corpora or empty reports.
+pub fn assert_no_regression(
+    current: &OfflineReport,
+    baseline: &OfflineReport,
+    budget: RegressionBudget,
+) -> Result<(), Vec<&'static str>> {
+    let mut errors = vec![];
+    if current.observations == 0
+        || baseline.observations == 0
+        || current.corpus_sha256.is_empty()
+        || current.corpus_sha256 != baseline.corpus_sha256
+    {
+        errors.push("incomparable corpus");
+    }
+    if current.top1_ppm().saturating_add(budget.quality_drop_ppm) < baseline.top1_ppm() {
+        errors.push("top1");
+    }
+    if current.top5_ppm().saturating_add(budget.quality_drop_ppm) < baseline.top5_ppm() {
+        errors.push("top5");
+    }
+    if current.cer_ppm() > baseline.cer_ppm().saturating_add(budget.error_increase_ppm) {
+        errors.push("cer");
+    }
+    if current.clean_error_ppm()
+        > baseline
+            .clean_error_ppm()
+            .saturating_add(budget.error_increase_ppm)
+    {
+        errors.push("clean_error");
+    }
+    if current.warm_p50_us
+        > baseline
+            .warm_p50_us
+            .saturating_add(budget.latency_increase_us)
+    {
+        errors.push("warm_p50");
+    }
+    if current.warm_p95_us
+        > baseline
+            .warm_p95_us
+            .saturating_add(budget.latency_increase_us)
+        || current.warm_p95_us > budget.max_warm_p95_us
+    {
+        errors.push("warm_p95");
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unicode_cer_insertion_deletion_substitution_and_empty() {
+        assert_eq!(character_distance("你好🙂", "你号🙂"), 1);
+        assert_eq!(character_distance("好好", "好"), 1);
+        assert_eq!(character_distance("", "你好"), 2);
+        assert_eq!(character_distance("abc", ""), 3);
+        assert_eq!(character_distance("é", "e\u{301}"), 2); // explicitly scalar, not normalized
+    }
+    #[test]
+    fn exact_metrics_empty_output_top5_boundary_and_warmup_exclusion() {
+        let cases = [
+            OfflineCase {
+                input: "你好",
+                expected: "你好",
+                clean: true,
+            },
+            OfflineCase {
+                input: "hao",
+                expected: "好",
+                clean: false,
+            },
+        ];
+        let mut calls = 0;
+        let report = benchmark_offline(&cases, 2, 3, |input| {
+            calls += 1;
+            Ok(if input == "你好" {
+                vec!["你号".into(), "你好".into()]
+            } else {
+                vec![]
+            })
+        })
+        .unwrap();
+        assert_eq!(calls, 10);
+        assert_eq!(
+            (report.observations, report.top1_hits, report.top5_hits),
+            (6, 0, 3)
+        );
+        assert_eq!(
+            (report.character_edits, report.reference_characters),
+            (6, 9)
+        );
+        assert_eq!(report.cer_ppm(), 666_666);
+        assert_eq!(report.clean_error_ppm(), 1_000_000);
+        assert!(report.warm_p95_us >= report.warm_p50_us);
+        let mut r = OfflineReport::default();
+        r.observe(&cases[1], &["1", "2", "3", "4", "好"].map(String::from));
+        assert_eq!(r.top5_hits, 1);
+        r.observe(
+            &cases[1],
+            &["1", "2", "3", "4", "5", "好"].map(String::from),
+        );
+        assert_eq!(r.top5_hits, 1);
+    }
+    #[test]
+    fn percentile_and_all_regression_gates() {
+        assert_eq!(percentile(&[7], 95), 7);
+        assert_eq!(percentile(&(1..=20).collect::<Vec<_>>(), 95), 19);
+        assert_eq!(percentile(&[1, 2], 50), 1);
+        let base = OfflineReport {
+            corpus_sha256: "same".into(),
+            observations: 1,
+            top1_hits: 1,
+            top5_hits: 1,
+            reference_characters: 1,
+            clean_cases: 1,
+            warm_p50_us: 10,
+            warm_p95_us: 20,
+            ..Default::default()
+        };
+        let budget = RegressionBudget {
+            quality_drop_ppm: 0,
+            error_increase_ppm: 0,
+            latency_increase_us: 0,
+            max_warm_p95_us: 12_000,
+        };
+        assert_eq!(assert_no_regression(&base, &base, budget), Ok(()));
+        let bad = OfflineReport {
+            top1_hits: 0,
+            top5_hits: 0,
+            character_edits: 1,
+            clean_errors: 1,
+            warm_p50_us: 11,
+            warm_p95_us: 21,
+            ..base.clone()
+        };
+        assert_eq!(
+            assert_no_regression(&bad, &base, budget).unwrap_err(),
+            vec!["top1", "top5", "cer", "clean_error", "warm_p50", "warm_p95"]
+        );
+        assert!(assert_no_regression(&OfflineReport::default(), &base, budget).is_err());
+    }
+    #[test]
+    fn invalid_corpora_and_engine_failures_do_not_pass() {
+        let c = [OfflineCase {
+            input: "好",
+            expected: "好",
+            clean: true,
+        }];
+        assert!(benchmark_offline(&c, 1, 1, |_| Err("engine failed".into())).is_err());
+        assert!(benchmark_offline(&c, 0, 1, |_| Ok(vec![])).is_err());
+        assert!(benchmark_offline(&c, 1, 0, |_| Ok(vec![])).is_err());
+        assert!(benchmark_offline(&[], 1, 1, |_| Ok(vec![])).is_err());
+    }
+}

@@ -4678,6 +4678,7 @@ dependencies = [
  "log",
  "lopdf",
  "md-5 0.11.0",
+ "memmap2",
  "micyou-dsp",
  "num-bigint",
  "num-rational",
