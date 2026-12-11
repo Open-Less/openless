@@ -566,8 +566,11 @@ mod range_tests {
         let old = directory.join(format!("{}.wav", uuid::Uuid::new_v4()));
         let older = directory.join(format!("{}.wav", uuid::Uuid::new_v4()));
         for (path, days) in [(&old, 45), (&older, 60)] {
-            let file = crate::fs_ops::create_file(path).unwrap();
-            file.set_modified(SystemTime::now() - std::time::Duration::from_secs(days * 86_400))
+            let modified = (SystemTime::now() - std::time::Duration::from_secs(days * 86_400))
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            crate::fs_ops::write_archive_file(path, &mut std::io::empty(), 0o600, Some(modified))
                 .unwrap();
         }
         let archive = ExternalRecordingArchive::create_memory_first(
