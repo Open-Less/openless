@@ -319,8 +319,20 @@ fun applySettingsSaveOutcome(
 ): SettingsUiState = when (outcome) {
     is SettingsSaveOutcome.Success -> {
         val current = (state.load as? SettingsLoadState.Ready)?.snapshot
-        if (current == null || outcome.snapshot.revision <= current.revision) {
-            state.copy(feedback = SettingsFeedback.Failed("The save result could not be verified."))
+        val pendingEdits = current?.let { snapshot ->
+            state.draft?.let { draft -> SettingsEdits.between(snapshot, draft) }
+        }
+        val verified = current != null &&
+            pendingEdits != null &&
+            !pendingEdits.isEmpty &&
+            outcome.snapshot.revision > current.revision &&
+            outcome.snapshot.reflects(pendingEdits)
+        if (!verified) {
+            state.copy(
+                feedback = SettingsFeedback.Uncertain(
+                    "Save response did not reflect the requested settings; reload before retrying.",
+                ),
+            )
         } else {
             SettingsUiState(
                 load = SettingsLoadState.Ready(outcome.snapshot),
@@ -341,3 +353,8 @@ fun applySettingsSaveOutcome(
         },
     )
 }
+
+private fun SettingsSnapshot.reflects(edits: SettingsEdits): Boolean =
+    (edits.theme == null || theme == edits.theme) &&
+        (edits.retentionDays == null || retentionDays == edits.retentionDays) &&
+        (edits.debugAudio == null || debugAudio == edits.debugAudio)

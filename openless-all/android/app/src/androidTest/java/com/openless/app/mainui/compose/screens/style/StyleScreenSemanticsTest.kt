@@ -17,9 +17,15 @@ class StyleScreenSemanticsTest {
 
     @Test
     fun unsupportedMarketplaceIsVisibleAndDoesNotPretendToBeAList() {
+        val ready = StyleContentState.Ready(
+            StylePage.bounded(
+                total = 1,
+                items = listOf(StyleItem("one", "Forged", "", true)),
+            ),
+        )
         composeTestRule.setContent {
             OpenLessTheme {
-                StyleScreen(StyleUiState.forRoute(StyleRoute.MARKETPLACE), onIntent = {})
+                StyleScreen(StyleUiState(StyleRoute.MARKETPLACE, ready), onIntent = {})
             }
         }
 

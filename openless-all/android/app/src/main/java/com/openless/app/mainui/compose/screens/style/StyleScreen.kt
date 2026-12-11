@@ -56,7 +56,12 @@ fun StyleScreen(
             style = tokens.typography.heading,
         )
         StyleRoutePicker(state.route, onIntent)
-        StyleContent(state.content, onIntent)
+        val renderableContent = if (state.route == StyleRoute.MY_STYLES) {
+            state.content
+        } else {
+            StyleContentState.Unavailable(state.route.unavailableReason())
+        }
+        StyleContent(renderableContent, onIntent)
     }
 }
 

@@ -105,9 +105,34 @@ class SettingsModelsTest {
             SettingsSaveOutcome.Success(current),
         )
         assertEquals(
-            SettingsFeedback.Failed("The save result could not be verified."),
+            SettingsFeedback.Uncertain(
+                "Save response did not reflect the requested settings; reload before retrying.",
+            ),
             unverifiable.feedback,
         )
+    }
+
+    @Test
+    fun newerSaveRevisionWithStaleValuesDoesNotReportSavedOrDropDraft() {
+        val current = snapshot()
+        val edited = SettingsUiState.ready(current).copy(
+            draft = SettingsDraft(current.revision, SettingsThemeMode.DARK, "90", true),
+        )
+        val newerButStale = current.copy(revision = 8L)
+
+        val result = applySettingsSaveOutcome(
+            edited,
+            SettingsSaveOutcome.Success(newerButStale),
+        )
+
+        assertEquals(
+            SettingsFeedback.Uncertain(
+                "Save response did not reflect the requested settings; reload before retrying.",
+            ),
+            result.feedback,
+        )
+        assertEquals(edited.draft, result.draft)
+        assertEquals(current, result.snapshot)
     }
 
     @Test

@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import com.openless.app.mainui.components.StyleSection
 import com.openless.app.mainui.screens.NativeListPage
 import com.openless.app.mainui.screens.NativeStyle
+import java.util.Collections
 
 const val MAX_VISIBLE_STYLE_ITEMS = 100
 
@@ -31,18 +32,27 @@ data class StyleItem(
 }
 
 @Immutable
-data class StylePage(
+class StylePage(
     val total: Int,
-    val items: List<StyleItem>,
+    items: List<StyleItem>,
 ) {
+    val items: List<StyleItem> = Collections.unmodifiableList(items.toList())
+
     init {
         require(total >= 0) { "Style total must be non-negative" }
         require(items.size <= MAX_VISIBLE_STYLE_ITEMS) { "Style page is too large" }
-        require(items.size <= total) { "Style page exceeds total" }
+        require(this.items.size <= total) { "Style page exceeds total" }
     }
 
     val hasMore: Boolean
         get() = items.size < total
+
+    override fun equals(other: Any?): Boolean =
+        other is StylePage && total == other.total && items == other.items
+
+    override fun hashCode(): Int = 31 * total + items.hashCode()
+
+    override fun toString(): String = "StylePage(total=$total, items=$items)"
 
     companion object {
         fun bounded(total: Int, items: List<StyleItem>): StylePage =
@@ -74,11 +84,29 @@ sealed interface StyleContentState {
 }
 
 @Immutable
-data class StyleUiState(
+class StyleUiState(
     val route: StyleRoute = StyleRoute.MY_STYLES,
-    val content: StyleContentState = StyleContentState.Loading,
+    content: StyleContentState = StyleContentState.Loading,
 ) {
+    val content: StyleContentState = if (route == StyleRoute.MY_STYLES) {
+        content
+    } else {
+        StyleContentState.Unavailable(route.unavailableReason())
+    }
+
     fun saveRestoration(): StyleRestoration = StyleRestoration(route)
+
+    fun copy(
+        route: StyleRoute = this.route,
+        content: StyleContentState = this.content,
+    ): StyleUiState = StyleUiState(route, content)
+
+    override fun equals(other: Any?): Boolean =
+        other is StyleUiState && route == other.route && content == other.content
+
+    override fun hashCode(): Int = 31 * route.hashCode() + content.hashCode()
+
+    override fun toString(): String = "StyleUiState(route=$route, content=$content)"
 
     companion object {
         fun initial(): StyleUiState = StyleUiState()
@@ -171,7 +199,7 @@ fun applyStyleLoadOutcome(
     )
 }
 
-private fun StyleRoute.unavailableReason(): String = when (this) {
+internal fun StyleRoute.unavailableReason(): String = when (this) {
     StyleRoute.MY_STYLES -> "My styles is loading."
     StyleRoute.MARKETPLACE -> "Marketplace is not connected in this native slice."
     StyleRoute.TRANSLATION -> "Translation route is not connected in this native slice."

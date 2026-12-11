@@ -27,6 +27,24 @@ class StyleModelsTest {
     }
 
     @Test
+    fun publicStylePageConstructorCopiesAndSealsCallerList() {
+        val source = MutableList(2, ::item)
+        val page = StylePage(total = 2, items = source)
+
+        source.clear()
+
+        assertEquals(2, page.items.size)
+        assertFalse(page.hasMore)
+        try {
+            @Suppress("UNCHECKED_CAST")
+            (page.items as MutableList<StyleItem>).clear()
+            throw AssertionError("StylePage items must be immutable")
+        } catch (_: UnsupportedOperationException) {
+            // Expected: the public boundary exposes an unmodifiable snapshot.
+        }
+    }
+
+    @Test
     fun marketplaceAndTranslationAreExplicitlyUnavailable() {
         val marketplace = StyleUiState.forRoute(StyleRoute.MARKETPLACE)
         val translation = StyleUiState.forRoute(StyleRoute.TRANSLATION)
@@ -70,6 +88,18 @@ class StyleModelsTest {
         )
         assertEquals(StyleContentState.Loading, myStyles.state.content)
         assertEquals(StyleEffect.LoadMyStyles, myStyles.effect)
+    }
+
+    @Test
+    fun unsupportedRouteNormalizesReadyContentToUnavailable() {
+        val ready = StyleContentState.Ready(
+            StylePage.bounded(total = 1, items = listOf(item(0))),
+        )
+
+        val state = StyleUiState(StyleRoute.MARKETPLACE, ready)
+
+        assertTrue(state.content is StyleContentState.Unavailable)
+        assertTrue(reduceStyle(state, StyleIntent.Refresh).state.content is StyleContentState.Unavailable)
     }
 
     @Test
