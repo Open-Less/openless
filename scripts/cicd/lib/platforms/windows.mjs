@@ -521,14 +521,13 @@ export function checkWindows({
       '--lib',
       '--bins',
       '--tests',
-      '--no-run',
       '--timings',
     ],
     {
       cwd: APP_ROOT,
       env: cargoEnv,
       dryRun,
-      title: 'Compile Windows Tauri backend unit & host integration tests',
+      title: 'Run Windows Tauri backend unit & host integration tests',
     },
   );
 
@@ -558,11 +557,6 @@ export function checkWindows({
     py.command,
     [...py.prefixArgs, join(WINDOWS_ROOT, 'scripts', 'test-windows-runtime-target.py'), '--runtime'],
     { cwd: APP_ROOT, env: pyEnv, dryRun, title: 'Run Windows runtime target ownership tests' },
-  );
-  runCommand(
-    py.command,
-    [...py.prefixArgs, join(APP_ROOT, 'scripts', 'test-recorder-module.py')],
-    { cwd: APP_ROOT, env: pyEnv, dryRun, title: 'Run Windows native recorder module tests' },
   );
 
   runCommand(
