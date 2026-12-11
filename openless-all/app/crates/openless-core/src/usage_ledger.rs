@@ -1,10 +1,9 @@
 //! Local service-use metadata. Content, credentials and inferred prices are never stored.
 
 use crate::errors::BackendError;
-use crate::persistence::{atomic_write, persistence_error};
+use crate::persistence::persistence_error;
+use crate::store::{DocHandle, Scope};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -12,8 +11,8 @@ use std::sync::{
 };
 use uuid::Uuid;
 
-const MAX_RECORDS: usize = 10_000;
-const MAX_BYTES: u64 = 8 * 1024 * 1024;
+mod retention;
+use retention::{retention_key, EMPTY_DOCUMENT, MAX_RECORDS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,8 +53,6 @@ pub enum CacheInputAccounting {
     ExcludesCache,
 }
 
-/// Values are retained as the provider reported them. Cache accounting differs
-/// between protocols, so these fields must not be summed implicitly.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReportedTokens {
     pub input_accounting: Option<CacheInputAccounting>,
@@ -82,8 +79,6 @@ impl ReportedTokens {
                     .filter(|usage| usage.is_object())
             })
             .or_else(|| value.get("usageMetadata").filter(|usage| usage.is_object()))?;
-        // Canonical response fields define accounting, never the selected vendor label.
-        // Mixed field families from an unknown gateway remain unclassified.
         let additive = usage.get("cache_read_input_tokens").is_some()
             || usage.get("cache_creation_input_tokens").is_some();
         let inclusive = usage.get("prompt_tokens").is_some()
@@ -181,7 +176,6 @@ impl ReportedTokens {
     }
 }
 
-/// Quantities are optional because provider responses may not disclose them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UsageRecord {
@@ -220,14 +214,13 @@ fn identifier_valid(value: &str) -> bool {
             .all(|character| character.is_alphanumeric() || "._-/+:".contains(character))
 }
 
-/// Adapters may omit untrusted or invalid identifiers without dropping usage.
 pub fn sanitized_identifier(value: &str) -> Option<String> {
     let value = value.trim();
     identifier_valid(value).then(|| value.to_owned())
 }
 
 impl UsageRecord {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         !self.id.is_nil()
             && self.occurred_at_ms > 0
             && self.provider.as_deref().is_none_or(identifier_valid)
@@ -238,16 +231,8 @@ impl UsageRecord {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct UsageDocument {
-    version: u32,
-    records: Vec<UsageRecord>,
-}
-
-/// A single shared instance must own a given file within a process.
 pub struct UsageLedger {
-    path: PathBuf,
+    doc: DocHandle,
     records: Mutex<Option<Vec<UsageRecord>>>,
     generation: AtomicU64,
 }
@@ -258,34 +243,52 @@ enum WriterCommand {
     Clear(mpsc::Sender<Result<(), BackendError>>),
 }
 
-/// A bounded worker keeps disk writes off recognition and model response paths.
 pub struct UsageRecorder {
     ledger: Arc<UsageLedger>,
     sender: mpsc::SyncSender<WriterCommand>,
     dropped_or_failed: Arc<AtomicU64>,
+    on_change: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl UsageRecorder {
     pub fn start(ledger: Arc<UsageLedger>) -> Result<Self, BackendError> {
+        Self::start_with_change_listener(ledger, || {})
+    }
+
+    pub fn start_with_change_listener(
+        ledger: Arc<UsageLedger>,
+        on_change: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, BackendError> {
         let (sender, receiver) = mpsc::sync_channel(256);
         let worker_ledger = Arc::clone(&ledger);
         let dropped_or_failed = Arc::new(AtomicU64::new(0));
         let failures = Arc::clone(&dropped_or_failed);
+        let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(on_change);
+        let worker_on_change = Arc::clone(&on_change);
         std::thread::Builder::new()
             .name("openless-usage-ledger".into())
             .spawn(move || {
                 while let Ok(command) = receiver.recv() {
                     match command {
                         WriterCommand::Append(generation, record) => {
-                            if worker_ledger.append(generation, *record).is_err() {
-                                failures.fetch_add(1, Ordering::Relaxed);
+                            match worker_ledger.append(generation, *record) {
+                                Ok(true) => worker_on_change(),
+                                Ok(false) => {}
+                                Err(_) => {
+                                    failures.fetch_add(1, Ordering::Relaxed);
+                                    worker_on_change();
+                                }
                             }
                         }
                         WriterCommand::Flush(reply) => {
                             let _ = reply.send(());
                         }
                         WriterCommand::Clear(reply) => {
-                            let _ = reply.send(worker_ledger.clear());
+                            let result = worker_ledger.clear();
+                            if result.is_ok() {
+                                worker_on_change();
+                            }
+                            let _ = reply.send(result);
                         }
                     }
                 }
@@ -295,6 +298,7 @@ impl UsageRecorder {
             ledger,
             sender,
             dropped_or_failed,
+            on_change,
         })
     }
 
@@ -311,11 +315,11 @@ impl UsageRecorder {
             true
         } else {
             self.dropped_or_failed.fetch_add(1, Ordering::Relaxed);
+            (self.on_change)();
             false
         }
     }
 
-    /// Call from a blocking worker, never from an audio or UI thread.
     pub fn snapshot(&self) -> Result<(Vec<UsageRecord>, u64), BackendError> {
         let (send, receive) = mpsc::channel();
         self.sender
@@ -330,7 +334,6 @@ impl UsageRecorder {
         ))
     }
 
-    /// Queued records precede the clear; in-flight pre-clear requests are rejected later.
     pub fn clear(&self) -> Result<(), BackendError> {
         let (send, receive) = mpsc::channel();
         self.sender
@@ -348,43 +351,44 @@ impl UsageRecorder {
 }
 
 impl UsageLedger {
-    /// Replacing an unreadable ledger requires an explicit user reset.
+    /// Forces the ledger back to an empty document, which is the only way to
+    /// discard a payload written by a newer schema.
     pub fn reset(path: PathBuf) -> Result<Self, BackendError> {
-        atomic_write(&path, br#"{"version":1,"records":[]}"#)?;
-        Self::open(path)
+        let scope = Scope::file(path);
+        let doc = DocHandle::open(&scope, "service-usage.json");
+        if doc.is_readonly_json() {
+            return Err(persistence_error("JSON escape backend is read-only"));
+        }
+        if doc.is_legacy_fallback() {
+            crate::fs_ops::write(doc.path(), EMPTY_DOCUMENT)
+                .map_err(|_| persistence_error("reset service usage"))?;
+        } else {
+            doc.store(|tx| crate::store::usage_rows::clear(tx))?;
+        }
+        Self::at_scope(scope)
+    }
+
+    /// Ledger owned by a data directory (production entry point).
+    pub fn at_data_dir(data_dir: impl AsRef<std::path::Path>) -> Result<Self, BackendError> {
+        Self::at_scope(Scope::data_dir(data_dir.as_ref().to_path_buf()))
     }
 
     pub fn open(path: PathBuf) -> Result<Self, BackendError> {
-        let mut records = Vec::new();
-        match std::fs::File::open(&path) {
-            Ok(file) => {
-                let mut bytes = Vec::new();
-                file.take(MAX_BYTES + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| persistence_error("read service usage"))?;
-                if bytes.len() as u64 > MAX_BYTES {
-                    return Err(persistence_error("service usage too large"));
-                }
-                let document: UsageDocument = serde_json::from_slice(&bytes)
-                    .map_err(|_| persistence_error("decode service usage"))?;
-                if document.version != 1 || document.records.len() > MAX_RECORDS {
-                    return Err(persistence_error("invalid service usage"));
-                }
-                let mut ids = HashSet::new();
-                if document
-                    .records
-                    .iter()
-                    .any(|record| !record.valid() || !ids.insert(record.id))
-                {
-                    return Err(persistence_error("invalid service usage record"));
-                }
-                records = document.records;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(persistence_error("read service usage")),
+        Self::at_scope(Scope::file(path))
+    }
+
+    fn at_scope(scope: Scope) -> Result<Self, BackendError> {
+        let doc = DocHandle::open(&scope, "service-usage.json");
+        let mut records = doc.load_usage_records()?;
+        if records.len() > MAX_RECORDS {
+            return Err(persistence_error("invalid service usage"));
         }
+        if records.iter().any(|record| !record.valid()) {
+            return Err(persistence_error("invalid service usage record"));
+        }
+        records.sort_unstable_by_key(retention_key);
         Ok(Self {
-            path,
+            doc,
             records: Mutex::new(Some(records)),
             generation: AtomicU64::new(0),
         })
@@ -399,9 +403,14 @@ impl UsageLedger {
         expected_generation: u64,
         record: UsageRecord,
     ) -> Result<bool, BackendError> {
-        if !record.valid() {
-            return Err(persistence_error("invalid service usage record"));
-        }
+        self.merge_records(expected_generation, [record])
+    }
+
+    fn merge_records(
+        &self,
+        expected_generation: u64,
+        records: impl IntoIterator<Item = UsageRecord>,
+    ) -> Result<bool, BackendError> {
         let mut state = self
             .records
             .lock()
@@ -409,32 +418,33 @@ impl UsageLedger {
         if self.generation.load(Ordering::Acquire) != expected_generation {
             return Ok(false);
         }
-        let mut next = state
-            .as_ref()
-            .ok_or_else(|| persistence_error("service usage needs reload"))?
-            .clone();
-        if next.iter().any(|existing| existing.id == record.id) {
-            return Ok(false);
+        if state.is_none() {
+            return Err(persistence_error("service usage needs reload"));
         }
-        next.push(record);
-        next.sort_unstable_by_key(|record| record.occurred_at_ms);
-        if next.len() > MAX_RECORDS {
-            next.drain(..next.len() - MAX_RECORDS);
+        let records: Vec<_> = records.into_iter().collect();
+        let result = self
+            .doc
+            .store(|tx| crate::store::usage_rows::merge_retained(tx, &records));
+        if let Err(error) = &result {
+            if error.code == crate::BackendErrorCode::OutcomeUnknown {
+                *state = None;
+            }
         }
-        if let Err(error) = self.persist(&next) {
-            *state = None;
-            return Err(error);
-        }
-        *state = Some(next);
-        Ok(true)
+        result
     }
 
     pub fn list(&self) -> Result<Vec<UsageRecord>, BackendError> {
-        self.records
+        let mut state = self
+            .records
             .lock()
-            .map_err(|_| persistence_error("lock service usage"))?
-            .clone()
-            .ok_or_else(|| persistence_error("service usage needs reload"))
+            .map_err(|_| persistence_error("lock service usage"))?;
+        if state.is_none() {
+            return Err(persistence_error("service usage needs reload"));
+        }
+        let mut records = self.doc.load_usage_records()?;
+        records.sort_unstable_by_key(retention_key);
+        *state = Some(records.clone());
+        Ok(records)
     }
 
     pub fn clear(&self) -> Result<(), BackendError> {
@@ -446,26 +456,18 @@ impl UsageLedger {
         if state.is_none() {
             return Err(persistence_error("service usage needs reload"));
         }
-        if let Err(error) = self.persist(&[]) {
+        if let Err(error) = self.doc.store(|tx| crate::store::usage_rows::clear(tx)) {
             *state = None;
             return Err(error);
         }
         *state = Some(Vec::new());
         Ok(())
     }
-
-    fn persist(&self, records: &[UsageRecord]) -> Result<(), BackendError> {
-        let bytes = serde_json::to_vec(&UsageDocument {
-            version: 1,
-            records: records.to_vec(),
-        })
-        .map_err(|_| persistence_error("encode service usage"))?;
-        atomic_write(&self.path, &bytes)
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::retention::MAX_BYTES;
     use super::*;
 
     fn record() -> UsageRecord {
@@ -492,6 +494,105 @@ mod tests {
     }
 
     #[test]
+    fn subprocess_readonly_usage_object() {
+        let Some(directory) = std::env::var_os("OPENLESS_TEST_USAGE_READONLY_DIR") else {
+            return;
+        };
+        let directory = PathBuf::from(directory);
+        let file_scoped = std::env::var_os("OPENLESS_TEST_USAGE_FILE_SCOPED").is_some();
+        let name = if file_scoped {
+            "usage-alias.json"
+        } else {
+            "service-usage.json"
+        };
+        let path = directory.join(name);
+        let source = if path.exists() {
+            path.clone()
+        } else {
+            directory.join(format!("{name}.migrated.bak"))
+        };
+        let bytes = crate::fs_ops::read(&source).unwrap();
+        let expected: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let expected: Vec<UsageRecord> =
+            serde_json::from_value(expected["records"].clone()).unwrap();
+        let open = || {
+            if file_scoped {
+                UsageLedger::open(path.clone())
+            } else {
+                UsageLedger::at_data_dir(&directory)
+            }
+        };
+        let ledger = open().expect("versioned usage object must open in JSON escape mode");
+        assert_eq!(ledger.list().unwrap(), expected);
+        assert!(ledger.append(ledger.generation(), record()).is_err());
+        assert_eq!(ledger.list().unwrap(), expected);
+        assert!(UsageLedger::reset(path.clone()).is_err());
+        assert!(ledger.clear().is_err());
+        assert_eq!(open().unwrap().list().unwrap(), expected);
+        assert_eq!(crate::fs_ops::read(&source).unwrap(), bytes);
+    }
+
+    #[test]
+    fn readonly_usage_objects_support_live_and_backup_in_both_scopes() {
+        for file_scoped in [false, true] {
+            for backup in [false, true] {
+                for empty in [false, true] {
+                    let directory = std::env::temp_dir()
+                        .join(format!("usage-readonly-object-{}", Uuid::new_v4()));
+                    crate::fs_ops::create_dir_all(&directory).unwrap();
+                    let name = if file_scoped {
+                        "usage-alias.json"
+                    } else {
+                        "service-usage.json"
+                    };
+                    let source = directory.join(if backup {
+                        format!("{name}.migrated.bak")
+                    } else {
+                        name.to_string()
+                    });
+                    let records = if empty { Vec::new() } else { vec![record()] };
+                    let bytes =
+                        serde_json::to_vec(&serde_json::json!({"version":1,"records":records}))
+                            .unwrap();
+                    crate::fs_ops::write(&source, &bytes).unwrap();
+                    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+                    child
+                        .args([
+                            "--exact",
+                            "usage_ledger::tests::subprocess_readonly_usage_object",
+                            "--nocapture",
+                        ])
+                        .env("OPENLESS_STORE_BACKEND", "json")
+                        .env("OPENLESS_TEST_USAGE_READONLY_DIR", &directory);
+                    if file_scoped {
+                        child.env("OPENLESS_TEST_USAGE_FILE_SCOPED", "1");
+                    }
+                    assert!(
+                        child.status().unwrap().success(),
+                        "file_scoped={file_scoped} backup={backup} empty={empty}"
+                    );
+                    assert_eq!(crate::fs_ops::read(&source).unwrap(), bytes);
+                    let files: Vec<_> = crate::fs_ops::read_dir(&directory)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path())
+                        .collect();
+                    assert_eq!(
+                        files,
+                        vec![source],
+                        "read-only usage must not create SQLite, live JSON, or lock files"
+                    );
+                    crate::fs_ops::remove_dir_all(directory).unwrap();
+                }
+            }
+        }
+    }
+
+    /// Canonical payload snapshot, used instead of the former JSON file bytes.
+    fn snapshot(ledger: &UsageLedger) -> Vec<u8> {
+        serde_json::to_vec(&ledger.list().unwrap()).unwrap()
+    }
+
+    #[test]
     fn persists_reported_quantities_and_deduplicates_without_text() {
         let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
         let path = dir.join("usage.json");
@@ -499,7 +600,7 @@ mod tests {
         let event = record();
         assert!(ledger.append(ledger.generation(), event.clone()).unwrap());
         assert!(!ledger.append(ledger.generation(), event.clone()).unwrap());
-        let content = std::fs::read_to_string(&path).unwrap();
+        let content = String::from_utf8(snapshot(&ledger)).unwrap();
         assert!(!content.contains("transcript"));
         assert!(!content.contains("apiKey"));
         drop(ledger);
@@ -507,12 +608,129 @@ mod tests {
             UsageLedger::open(path).unwrap().list().unwrap(),
             vec![event]
         );
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn usage_record_union_is_idempotent_across_reopen_and_reversed_merges() {
+        let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
+        let a_path = dir.join("a.json");
+        let b_path = dir.join("b.json");
+        let a = UsageLedger::open(a_path.clone()).unwrap();
+        let b = UsageLedger::open(b_path.clone()).unwrap();
+        let usage = |input_tokens| UsageRecord {
+            input_tokens: Some(input_tokens),
+            ..record()
+        };
+        let merge = |target: &UsageLedger, source: &UsageLedger| {
+            target
+                .merge_records(target.generation(), source.list().unwrap())
+                .unwrap()
+        };
+        let total = |ledger: &UsageLedger| {
+            ledger
+                .list()
+                .unwrap()
+                .into_iter()
+                .map(|event| event.input_tokens.unwrap())
+                .sum::<u64>()
+        };
+        assert!(a.append(a.generation(), usage(10)).unwrap());
+        assert!(b.append(b.generation(), usage(7)).unwrap());
+        assert!(merge(&a, &b));
+        assert!(merge(&b, &a));
+        assert_eq!((total(&a), total(&b)), (17, 17));
+        let persisted = snapshot(&a);
+        drop(a);
+        let a = UsageLedger::open(a_path.clone()).unwrap();
+        assert!(!merge(&a, &b));
+        assert!(!merge(&b, &a));
+        assert_eq!(snapshot(&a), persisted);
+        assert_eq!((total(&a), total(&b)), (17, 17));
+
+        assert!(a.append(a.generation(), usage(4)).unwrap());
+        assert!(b.append(b.generation(), usage(2)).unwrap());
+        assert!(merge(&b, &a));
+        assert!(!merge(&b, &a));
+        assert!(merge(&a, &b));
+        assert!(!merge(&a, &b));
+        assert_eq!((total(&a), total(&b)), (23, 23));
+        assert_eq!(snapshot(&a), snapshot(&b));
+        crate::fs_ops::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn conflicting_usage_record_rejects_the_whole_batch() {
+        let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
+        let path = dir.join("usage.json");
+        let ledger = UsageLedger::open(path.clone()).unwrap();
+        let original = record();
+        assert!(ledger
+            .append(ledger.generation(), original.clone())
+            .unwrap());
+        let before = snapshot(&ledger);
+        let conflict = UsageRecord {
+            input_tokens: Some(1),
+            ..original.clone()
+        };
+        assert!(ledger
+            .merge_records(ledger.generation(), [record(), conflict])
+            .is_err());
+        assert_eq!(ledger.list().unwrap(), vec![original]);
+        assert_eq!(snapshot(&ledger), before);
+        crate::fs_ops::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn byte_retention_is_reopenable_deterministic_and_ignores_evicted_replays() {
+        let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
+        let a_path = dir.join("a.json");
+        let b_path = dir.join("b.json");
+        let a = UsageLedger::open(a_path.clone()).unwrap();
+        let b = UsageLedger::open(b_path.clone()).unwrap();
+        let label = Some("x".repeat(160));
+        let template = UsageRecord {
+            provider: label.clone(),
+            service: label.clone(),
+            protocol: label.clone(),
+            channel: label.clone(),
+            model: label,
+            ..record()
+        };
+        let records: Vec<_> = (1..=MAX_RECORDS)
+            .map(|i| UsageRecord {
+                id: Uuid::from_u128(i as u128),
+                ..template.clone()
+            })
+            .collect();
+        assert!(a.merge_records(a.generation(), records.clone()).unwrap());
+        assert!(b
+            .merge_records(b.generation(), records.into_iter().rev())
+            .unwrap());
+        let bytes = snapshot(&a);
+        assert!(bytes.len() <= MAX_BYTES);
+        assert_eq!(snapshot(&b), bytes);
+        drop(a);
+        let a = UsageLedger::open(a_path).unwrap();
+        let saved = a.list().unwrap();
+        assert!(saved.len() < MAX_RECORDS);
+        assert_eq!(
+            saved.last().unwrap().id,
+            Uuid::from_u128(MAX_RECORDS as u128)
+        );
+        let evicted = UsageRecord {
+            id: Uuid::from_u128(1),
+            ..template
+        };
+        assert!(!a.append(a.generation(), evicted).unwrap());
+        assert_eq!(a.list().unwrap(), saved);
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn clear_invalidates_old_writers_and_unknown_files_are_preserved() {
         let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
+        crate::fs_ops::create_dir_all(&dir).unwrap();
         let path = dir.join("usage.json");
         let ledger = UsageLedger::open(path.clone()).unwrap();
         let generation = ledger.generation();
@@ -521,18 +739,24 @@ mod tests {
         assert!(!ledger.append(generation, record()).unwrap());
         assert!(ledger.list().unwrap().is_empty());
         drop(ledger);
+        crate::fs_ops::remove_dir_all(&dir).unwrap();
+
+        // A document written by a newer schema is never migrated silently.
+        let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        let path = dir.join("usage.json");
         let unknown = br#"{"version":2,"records":[],"newField":true}"#;
-        std::fs::write(&path, unknown).unwrap();
+        crate::fs_ops::write(&path, unknown).unwrap();
         assert!(UsageLedger::open(path.clone()).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), unknown);
+        assert_eq!(crate::fs_ops::read(&path).unwrap(), unknown);
         assert!(UsageLedger::reset(path).unwrap().list().unwrap().is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn older_records_without_optional_fields_remain_readable() {
         let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        crate::fs_ops::create_dir_all(&dir).unwrap();
         let path = dir.join("usage.json");
         let mut value = serde_json::to_value(record()).unwrap();
         value.as_object_mut().unwrap().remove("channel");
@@ -544,7 +768,7 @@ mod tests {
             .unwrap()
             .remove("cacheWriteInputTokens");
         value.as_object_mut().unwrap().remove("reasoningTokens");
-        std::fs::write(
+        crate::fs_ops::write(
             &path,
             serde_json::to_vec(&serde_json::json!({"version":1,"records":[value]})).unwrap(),
         )
@@ -556,26 +780,39 @@ mod tests {
         assert_eq!(saved[0].input_accounting, None);
         assert_eq!(saved[0].cache_write_input_tokens, None);
         assert_eq!(saved[0].reasoning_tokens, None);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn recorder_flushes_and_rejects_inflight_records_after_clear() {
         let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
         let ledger = Arc::new(UsageLedger::open(dir.join("usage.json")).unwrap());
-        let recorder = UsageRecorder::start(ledger).unwrap();
+        let observed_ledger = Arc::clone(&ledger);
+        let (changed, changes) = mpsc::channel();
+        let recorder = UsageRecorder::start_with_change_listener(ledger, move || {
+            changed.send(observed_ledger.list().unwrap().len()).unwrap();
+        })
+        .unwrap();
         let generation = recorder.generation();
-        assert!(recorder.submit(generation, record()));
+        let original = record();
+        assert!(recorder.submit(generation, original.clone()));
         assert_eq!(recorder.snapshot().unwrap().0.len(), 1);
+        assert_eq!(changes.try_recv().unwrap(), 1);
+        assert!(recorder.submit(generation, original));
+        assert_eq!(recorder.snapshot().unwrap().0.len(), 1);
+        assert!(changes.try_recv().is_err());
         recorder.clear().unwrap();
+        assert_eq!(changes.try_recv().unwrap(), 0);
         assert!(recorder.submit(generation, record()));
         assert!(recorder.snapshot().unwrap().0.is_empty());
+        assert!(changes.try_recv().is_err());
         let mut invalid = record();
         invalid.model = Some("sk-secret".into());
         assert!(recorder.submit(recorder.generation(), invalid));
         assert_eq!(recorder.snapshot().unwrap().1, 1);
+        assert_eq!(changes.try_recv().unwrap(), 0);
         drop(recorder);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]

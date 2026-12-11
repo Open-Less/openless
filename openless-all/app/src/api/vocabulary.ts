@@ -1,0 +1,17 @@
+export {
+  listVocab,
+  addVocab,
+  removeVocab,
+  setVocabEnabled,
+  updateVocab,
+  listVocabPresets,
+  saveVocabPresets,
+  listVocabGroups,
+  setActiveVocabGroup,
+  writeVocabGroup,
+  deleteVocabGroup,
+  appendVocabPhrases,
+  addLearnedVocab,
+  acceptPendingCorrection,
+  rejectPendingCorrection,
+} from '../lib/ipc/vocab';

@@ -1,8 +1,4 @@
 //! Pure policy and matching primitives for voice-activated dictation.
-//!
-//! The host owns the microphone and local recognizer.  This module deliberately
-//! only consumes revised recognition text and produces command decisions, so a
-//! standby listener can never accidentally publish normal transcript events.
 
 use std::time::Duration;
 
@@ -46,12 +42,7 @@ impl std::fmt::Display for PhraseValidationError {
 
 impl std::error::Error for PhraseValidationError {}
 
-/// Normalize ASR output and user phrases before suffix matching.
-///
-/// NFKC handles full-width punctuation and compatibility forms.  Whitespace
-/// and punctuation are intentionally removed because streaming ASR may insert
-/// them between Chinese command characters while English recognition may emit
-/// multiple spaces or hyphens.
+/// Normalizes text with NFKC and strips whitespace and punctuation for command matching.
 pub fn normalize_phrase(text: &str) -> String {
     text.nfkc()
         .filter(|character| !character.is_whitespace() && !is_terminal_punctuation(*character))
@@ -59,8 +50,6 @@ pub fn normalize_phrase(text: &str) -> String {
         .collect()
 }
 
-/// Remove a recognized command from the end of a transcript while preserving
-/// the spacing and punctuation in the spoken body.
 pub fn strip_phrase_suffix(text: &str, phrase: &str) -> Option<String> {
     let normalized_phrase = validate_phrase(phrase).ok()?;
     let phrase_chars = normalized_phrase.chars().rev();
@@ -85,8 +74,6 @@ pub fn strip_phrase_suffix(text: &str, phrase: &str) -> Option<String> {
     Some(text[..cut_at].trim_end().to_string())
 }
 
-/// Remove a recognized command from the beginning of a transcript while preserving
-/// the spoken body. Only a true prefix match is accepted.
 pub fn strip_phrase_prefix(text: &str, phrase: &str) -> Option<String> {
     let normalized_phrase = validate_phrase(phrase).ok()?;
     let mut cursor = 0;
@@ -167,9 +154,7 @@ pub struct VoiceActivationConfig {
     pub finish_phrase: String,
     pub timeout_enabled: bool,
     pub timeout_seconds: u32,
-    /// Runtime-only selected input; never serialized as a user preference field.
     pub microphone_device_name: Option<String>,
-    /// Runtime-owned generation; this is not persisted in preferences.
     pub activation_generation: u64,
 }
 
@@ -226,8 +211,6 @@ pub struct VoiceCommandMatch {
     pub text_without_command: String,
 }
 
-/// Matches only the end of the revised ASR text.  A phrase in the middle of a
-/// sentence must never trigger activation or stop an active dictation session.
 #[derive(Debug, Clone)]
 pub struct VoicePhraseMatcher {
     normalized_phrase: String,
@@ -261,8 +244,6 @@ impl VoicePhraseMatcher {
     }
 }
 
-/// Handles ASR revisions.  A revised result may replace a previous result,
-/// therefore a command is reported at most once for each observed text value.
 #[derive(Debug, Clone)]
 pub struct VoiceCommandRecognizer {
     wake: VoicePhraseMatcher,
@@ -344,6 +325,8 @@ pub enum VoiceActivationSignal {
 #[serde(rename_all = "snake_case")]
 pub enum VoiceActivationPhase {
     Disabled,
+    Paused,
+    Pausing,
     Starting,
     ListeningForWake,
     WakeDetected,
@@ -386,7 +369,6 @@ impl VoiceActivationGeneration {
     }
 }
 
-/// Commands frozen for a voice-started session; ordinary dictation has no policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceActivationTextPolicy {
     pub wake_phrase: String,

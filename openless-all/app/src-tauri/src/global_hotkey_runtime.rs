@@ -1,9 +1,4 @@
-//! Shared `global-hotkey` runtime.
-//!
-//! `global-hotkey` installs a process-level Carbon event handler on macOS and
-//! exposes one process-level event receiver. OpenLess has two logical users of
-//! that crate (QA and custom dictation combos), so they must share one manager
-//! and one dispatcher instead of racing on `GlobalHotKeyEvent::receiver()`.
+//! Shared `global-hotkey` manager and event dispatcher for QA and combo hotkeys.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,15 +15,10 @@ static RUNTIME: OnceCell<Arc<GlobalHotkeyRuntime>> = OnceCell::new();
 pub struct GlobalHotkeyRuntime {
     manager: GlobalHotKeyManager,
     routes: Mutex<HashMap<u32, Sender<GlobalHotKeyEvent>>>,
-    /// Shutdown signal for the dispatcher loop. The process-singleton is never dropped in
-    /// production, but integration tests / a future RunEvent::Exit hook can call
-    /// `request_shutdown` to end the dispatcher. Audit 3.4.4.
+    /// Shutdown signal for the dispatcher loop.
     shutdown: AtomicBool,
 }
 
-// global-hotkey 0.6 does not mark its manager Send/Sync on all platforms even
-// though it wraps OS-level handles. Coordinator stores monitors across threads,
-// matching the existing qa/combo monitor safety model.
 unsafe impl Send for GlobalHotkeyRuntime {}
 unsafe impl Sync for GlobalHotkeyRuntime {}
 
@@ -53,10 +43,7 @@ impl GlobalHotkeyRuntime {
             .cloned()
     }
 
-    /// Signal the dispatcher loop to exit before it handles the next hotkey
-    /// event. Idempotent. Currently called only from tests; production app
-    /// shutdown lets the OS reap the (detached, blocked-on-recv) thread.
-    /// Audit 3.4.4.
+    /// Signals the dispatcher loop to exit before the next event.
     #[allow(dead_code)]
     pub fn request_shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
@@ -114,12 +101,9 @@ fn start_dispatcher(runtime: Arc<GlobalHotkeyRuntime>) {
                 if runtime.shutdown.load(Ordering::SeqCst) {
                     return;
                 }
-                // Block until a hotkey actually fires rather than waking 4×/sec to
-                // re-check a flag that only flips in tests. The shutdown check above
-                // still runs after every delivered event.
                 match receiver.recv() {
                     Ok(event) => runtime.dispatch(event),
-                    Err(_) => return, // all senders dropped — nothing left to dispatch
+                    Err(_) => return,
                 }
             }
         })

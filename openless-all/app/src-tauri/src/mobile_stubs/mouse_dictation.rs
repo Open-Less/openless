@@ -1,5 +1,3 @@
-//! Mobile stub — global mouse dictation triggers are unavailable on Android/iOS.
-
 use std::sync::mpsc::Sender;
 
 use crate::combo_hotkey::{ComboHotkeyError, ComboHotkeyEvent};

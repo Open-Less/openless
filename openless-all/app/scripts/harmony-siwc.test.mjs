@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 const source = readFileSync(
-  new URL('../harmony/entry/src/main/ets/HarmonyApi.ets', import.meta.url),
+  new URL('../../harmony/entry/src/main/ets/HarmonyApi.ets', import.meta.url),
   'utf8',
 )
   .replace(/\r\n/g, '\n')
@@ -90,7 +90,6 @@ console.log(
   'Harmony SIWC: native-only launch, URL redaction, background expiry and cancellation passed',
 );
 
-// Authorization control must not queue behind unrelated settings I/O.
 const pendingSettings = api.invokeAsync('slow_settings', '{}');
 for (let i = 0; i < 20 && !finishSlow; i++) await new Promise((resolve) => setImmediate(resolve));
 assert(finishSlow);

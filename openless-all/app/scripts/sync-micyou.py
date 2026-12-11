@@ -20,8 +20,6 @@ PATCHABLE = {
     "crates/micyou-infer/src/lib.rs",
     "crates/micyou-infer/src/ops.rs",
 }
-# Deliberately fixed destinations: never let upstream metadata choose files to
-# overwrite, run downloaded scripts, or introduce workflow/config changes.
 IMPORTS = {
     "crates/micyou-dsp/src/lib.rs": "tauri-app/crates/micyou-audio/src/dsp.rs",
     "crates/micyou-infer/src/lib.rs": "tauri-app/crates/micyou-infer/src/lib.rs",
@@ -34,25 +32,19 @@ IMPORTS = {
     "crates/micyou-dsp/LICENSE-AEC7.txt": "tauri-app/src-tauri/resources/LICENSE-AEC7.txt",
 }
 
-
 def canonical(data, path):
     return data if path.endswith(".mcy") else data.replace(b"\r\n", b"\n")
 
-
 def digest(data):
     return hashlib.sha256(data).hexdigest()
-
 
 def revision(value):
     if not re.fullmatch(r"[0-9a-f]{40}", value):
         raise ValueError("an immutable, lowercase 40-character commit SHA is required")
     return value
 
-
 def download(url):
     headers = {"User-Agent": "OpenLess-MicYou-Sync"}
-    # Authenticate API lookups to avoid the shared runner IP's anonymous limit.
-    # Never send the token to raw.githubusercontent.com or another download host.
     token = os.environ.get("GH_TOKEN")
     if token and url.startswith("https://api.github.com/"):
         headers["Authorization"] = f"Bearer {token}"
@@ -63,7 +55,6 @@ def download(url):
         raise ValueError("upstream file exceeds import size limit")
     return data
 
-
 def fetch_sources(sha):
     cache = {}
     result = {}
@@ -73,14 +64,12 @@ def fetch_sources(sha):
         result[local] = canonical(cache[remote], local)
     return result
 
-
 def load_manifest(root):
     manifest = json.loads((root / MANIFEST).read_text())
     revision(manifest["revision"])
     if manifest.get("repository") != REPOSITORY or set(manifest["files"]) != set(IMPORTS):
         raise ValueError("unexpected import repository or file list")
     return manifest
-
 
 def verify_local(root, manifest):
     if digest((root / PATCH).read_bytes()) != manifest["patchSha256"]:
@@ -89,10 +78,7 @@ def verify_local(root, manifest):
         if digest(canonical((root / local).read_bytes(), local)) != hashes["localSha256"]:
             raise ValueError(f"local imported file changed: {local}; run --refresh-patch to record reviewed adaptations")
 
-
 def apply_patch(sources, patch):
-    # Reject file additions, deletions, renames and arbitrary destinations even
-    # if somebody accidentally edits the adapter patch incorrectly.
     text = patch.decode("utf-8")
     old_paths = re.findall(r"^--- a/(.+)$", text, re.MULTILINE)
     new_paths = re.findall(r"^\+\+\+ b/(.+)$", text, re.MULTILINE)
@@ -114,7 +100,6 @@ def apply_patch(sources, patch):
                 raise ValueError("MicYou adapter no longer applies cleanly; review upstream changes and refresh the patch:\n" + result.stderr)
         return {local: (stage / local).read_bytes() for local in IMPORTS}
 
-
 def write_import(root, sources, manifest):
     previous = {local: (root / local).read_bytes() for local in sources}
     manifest_path = root / MANIFEST
@@ -129,7 +114,6 @@ def write_import(root, sources, manifest):
         if old_manifest is not None:
             manifest_path.write_bytes(old_manifest)
         raise
-
 
 def refresh_patch(root, manifest):
     sources = fetch_sources(manifest["revision"])
@@ -150,7 +134,6 @@ def refresh_patch(root, manifest):
     (root / PATCH).write_bytes(patch_bytes)
     (root / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n")
 
-
 def sync(root, manifest, sha, write):
     verify_local(root, manifest)
     upstream = fetch_sources(sha)
@@ -169,7 +152,6 @@ def sync(root, manifest, sha, write):
         updated["files"] = {local: {"upstreamSha256": digest(upstream[local]), "localSha256": digest(data)} for local, data in patched.items()}
         write_import(root, patched, updated)
     return True
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -195,7 +177,6 @@ def main():
     if args.github_output:
         with args.github_output.open("a") as output:
             output.write(f"changed={str(changed).lower()}\nrevision={sha}\n")
-
 
 if __name__ == "__main__":
     main()

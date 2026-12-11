@@ -1,5 +1,3 @@
-//! Event-driven, bounded helper supervision. No child or pipe operations occur
-//! on the microphone callback or the native UI thread.
 use crate::{Action, Frame, HostMessage, UiMessage, MAX_LINE_BYTES, PROTOCOL_VERSION};
 use std::{io, sync::Arc, time::Duration};
 use tokio::{
@@ -38,7 +36,6 @@ impl CapsuleSupervisor {
     pub fn last_error(&self) -> Option<String> {
         self.error.borrow().clone()
     }
-    /// Coalesce volume/transcript frames; never allocate an unbounded queue.
     pub fn present(&self, frame: Frame) {
         self.frames.send_replace(frame.visible().then_some(frame));
     }
@@ -49,7 +46,6 @@ impl CapsuleSupervisor {
 
 type HealthCallback = Arc<dyn Fn(Option<String>) + Send + Sync>;
 
-// Keep partial input across select cancellation by newer volume frames.
 async fn read_ui(
     reader: &mut (impl AsyncBufRead + Unpin),
     bytes: &mut Vec<u8>,
@@ -96,7 +92,6 @@ async fn send(writer: &mut tokio::process::ChildStdin, message: HostMessage) -> 
         ));
     }
     bytes.push(b'\n');
-    // A crashed/hung renderer cannot keep a pipe write alive indefinitely.
     tokio::time::timeout(Duration::from_secs(1), writer.write_all(&bytes)).await??;
     Ok(())
 }
@@ -130,7 +125,7 @@ async fn run_instance_with_handshake_timeout(
         .stderr(std::process::Stdio::inherit())
         .kill_on_drop(true);
     #[cfg(windows)]
-    command.creation_flags(0x08000000); // CREATE_NO_WINDOW: no console flash.
+    command.creation_flags(0x08000000);
     let mut child = command.spawn()?;
     let mut input = child
         .stdin
@@ -178,8 +173,6 @@ async fn run_instance_with_handshake_timeout(
             }
         }
     }.await;
-    // Always reap before starting the next instance; a late old helper cannot
-    // overlap a new helper or retain its graphics resources.
     let _ = send(
         &mut input,
         HostMessage::Shutdown {
@@ -215,7 +208,6 @@ async fn supervise(
             .as_ref()
             .map(|frame| frame.session_id.clone());
         let mut failed = true;
-        // A continuous stream of volume updates must not cause a crash loop.
         for attempt in 0..2 {
             match run_instance(
                 &mut Command::new(&executable),
@@ -251,9 +243,6 @@ async fn supervise(
                 }
             }
         }
-        // Inspect the current value directly. A new session may have arrived
-        // while we were reaping the previous child; waiting for another change
-        // here would lose that session's first (and sometimes only) frame.
     }
 }
 
@@ -271,6 +260,9 @@ mod tests {
             },
             transcript: String::new(),
             transcript_font_size: 15.0,
+            processing_count: 0,
+            processing_translation: false,
+            processing_session_id: None,
             labels: Default::default(),
             show_transcript: false,
             theme: Default::default(),
@@ -283,6 +275,7 @@ mod tests {
     #[tokio::test]
     async fn helper_replays_the_latest_frame_and_rejects_another_sessions_action() {
         use std::os::unix::fs::PermissionsExt;
+        for phase in ["recording", "transcribing", "polishing"] {
         let script = std::env::temp_dir().join(format!(
             "openless-capsule-test-{}-{}.sh",
             std::process::id(),
@@ -299,13 +292,19 @@ while IFS= read -r frame; do
     *'"frame"'*)
       printf '%s\n' '{"type":"action","version":2,"session_id":"old","sequence":7,"action":"cancel"}'
       printf '%s\n' '{"type":"action","version":2,"session_id":"current","sequence":7,"action":"confirm"}'
+      printf '%s\n' '{"type":"action","version":2,"session_id":"background","sequence":7,"action":"confirm"}'
+      printf '%s\n' '{"type":"action","version":2,"session_id":"background","sequence":7,"action":"cancel"}'
+      printf '%s\n' '{"type":"action","version":2,"session_id":"current","sequence":7,"action":"cancel"}'
       ;;
   esac
 done
 "#).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
         let (tx, mut rx) = watch::channel(Some(recording("old", 1)));
-        tx.send_replace(Some(recording("current", 7)));
+        let mut current = recording("current", 7);
+        current.state.phase = phase.into();
+        current.processing_session_id = Some("background".into());
+        tx.send_replace(Some(current));
         let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
         let callback: Arc<dyn Fn(String, Action) + Send + Sync> =
             Arc::new(move |session, action| {
@@ -321,11 +320,17 @@ done
             )
             .await
         });
+        if phase == "recording" {
         let received = tokio::time::timeout(Duration::from_secs(2), action_rx.recv())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(received, ("current".into(), Action::Confirm));
+        }
+        for expected in ["background", "current"] {
+            let received = tokio::time::timeout(Duration::from_secs(2), action_rx.recv()).await.unwrap().unwrap();
+            assert_eq!(received, (expected.into(), Action::Cancel));
+        }
         assert!(
             action_rx.try_recv().is_err(),
             "old-session cancel must be rejected"
@@ -337,6 +342,7 @@ done
             .unwrap()
             .is_ok());
         std::fs::remove_file(script).unwrap();
+        }
     }
 
     #[tokio::test]
@@ -350,6 +356,9 @@ done
             },
             transcript: String::new(),
             transcript_font_size: 15.0,
+            processing_count: 0,
+            processing_translation: false,
+            processing_session_id: None,
             labels: Default::default(),
             show_transcript: false,
             theme: Default::default(),
@@ -392,6 +401,9 @@ mod health_tests {
             },
             transcript: String::new(),
             transcript_font_size: 14.0,
+            processing_count: 0,
+            processing_translation: false,
+            processing_session_id: None,
             labels: Default::default(),
             show_transcript: false,
             theme: Default::default(),
@@ -435,8 +447,6 @@ mod health_tests {
             } else {
                 "more >nul"
             };
-            // The fixture drains stdin until the supervisor closes it. Avoid
-            // PowerShell cold-start costs in this protocol/lifecycle test.
             command.args(["/D", "/Q", "/C"]).raw_arg(script);
             command
         }
@@ -463,7 +473,6 @@ mod health_tests {
         let action: Arc<dyn Fn(String, Action) + Send + Sync> =
             Arc::new(|_, _| panic!("unexpected action"));
         let mut task = tokio::spawn(async move {
-            // Keep fixture scheduling separate from the production 5 s budget.
             run_instance_with_handshake_timeout(
                 &mut helper(true),
                 &mut receiver,

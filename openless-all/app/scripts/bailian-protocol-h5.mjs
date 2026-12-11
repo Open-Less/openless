@@ -18,8 +18,8 @@ writeFileSync(
   import React from 'react';
   import {createRoot} from 'react-dom/client';
   import {flushSync} from 'react-dom';
-  import {BailianProtocolField} from '/src/pages/settings/BailianProtocolField.tsx';
-  import {ProviderFormContext,useProviderForm} from '/src/pages/settings/ProviderForm.tsx';
+  import {BailianProtocolField} from '/src/features/providers/BailianProtocolField.tsx';
+  import {ProviderFormContext,useProviderForm} from '/src/features/providers/ProviderForm.tsx';
   import {readCredential,setCredential} from '/src/lib/ipc';
   import i18n from '/src/i18n/index.ts';
   await i18n.changeLanguage('zh-CN');
@@ -128,7 +128,6 @@ try {
   await evaluate('window.choose("auto")');
   await until('!document.querySelector("select").disabled && !window.blocked');
   assert.equal(JSON.parse(await evaluate('window.read("a")')).bailianProtocol, undefined);
-  // A malformed configuration must not be overwritten or silently accepted on close.
   await evaluate('window.write("bad","invalid").then(()=>window.show("bad"))');
   await until('Boolean(document.querySelector("[role=alert]"))');
   assert.equal(await evaluate('window.finish()'), false);

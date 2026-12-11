@@ -36,8 +36,6 @@ pub(crate) async fn resolve_session_provider(
         None
     };
     let (provider_id, provider_type) = if let Some(channel) = selected_channel {
-        // Resolve both fields from one channel snapshot, rather than trusting a
-        // separately persisted active value that may be stale after a restart.
         (channel.id, channel.provider_type)
     } else {
         let legacy_id = match credential_store.active_provider(slot).await {
@@ -84,10 +82,6 @@ pub(crate) async fn resolve_session_provider(
     })
 }
 
-/// Text dependency for selection polish and selection voice.
-///
-/// Multimodal mode uses the Omni channel. Traditional mode uses the LLM slot.
-/// The two configurations stay independent: a missing LLM must not block Omni.
 pub(crate) async fn resolve_selection_text_provider(
     credential_store: &Arc<dyn CredentialStore>,
     preferences: &UserPreferences,
@@ -97,6 +91,7 @@ pub(crate) async fn resolve_selection_text_provider(
         preferences.pipeline_mode,
     );
     match mode {
+        PipelineMode::Deepseek => Ok(crate::deepseek_suite::invocation(false)),
         PipelineMode::Multimodal => {
             let mut invocation = resolve_session_provider(
                 credential_store,
@@ -104,8 +99,6 @@ pub(crate) async fn resolve_selection_text_provider(
                 &preferences.active_omni_provider,
             )
             .await?;
-            // Current vaults store `omni.model` on the active provider. The
-            // shared resolver still reads the legacy unscoped key.
             if invocation
                 .model
                 .as_deref()

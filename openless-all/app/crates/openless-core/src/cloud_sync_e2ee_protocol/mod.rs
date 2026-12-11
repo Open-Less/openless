@@ -1,6 +1,4 @@
-//! Native-only encrypted sync wire protocol. Never expose these secret-bearing
-//! types through UI status/events. Scheduling, persistence and restore belong to
-//! the caller; this module never retries a write or applies a downloaded document.
+//! Native-only encrypted sync v1 wire protocol.
 
 pub(crate) mod crypto;
 pub(crate) mod transport;
@@ -8,8 +6,6 @@ pub mod types;
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
-/// Only fixed diagnostic text and validated protocol codes may cross this boundary.
-/// In particular, no reqwest/serde error, server message, token or payload is kept.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
     #[error("invalid encrypted sync endpoint")]

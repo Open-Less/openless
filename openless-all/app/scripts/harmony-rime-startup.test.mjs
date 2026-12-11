@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 
 const source = readFileSync(
-  new URL('../harmony/entry/src/main/ets/inputmethod/RimeClient.ets', import.meta.url),
+  new URL('../../harmony/entry/src/main/ets/inputmethod/RimeClient.ets', import.meta.url),
   'utf8',
 );
 const stripImports = (text) => text.replace(/\r\n/g, '\n').replace(/^import .*;\n/gm, '');
@@ -22,7 +22,6 @@ function host({ selected = '', rejectSnapshot = false } = {}) {
     calls = 0,
     fail = false;
   const expected = new TextEncoder().encode('dictionary-中文-contents');
-  // Resource APIs may return a view into a larger buffer.
   const backing = new Uint8Array(expected.length + 8).fill(255);
   backing.set(expected, 4);
   const view = backing.subarray(4, 4 + expected.length);

@@ -487,35 +487,24 @@ pub fn notify_capsule_state(payload: &CapsulePayload) {
     {
         let state = capsule_state_name(payload.state);
         let message = payload.message.as_deref();
-        // #region agent log
-        let has_ctx = crate::android::jni::android::has_active_activity();
-        log::warn!(
-            "[OpenLessDbg58c22b] {{\"sessionId\":\"58c22b\",\"hypothesisId\":\"A\",\"location\":\"native_bridge::notify_capsule_state\",\"message\":\"notify attempt\",\"data\":{{\"state\":\"{state}\",\"hasCtx\":{has_ctx}}},\"timestamp\":{}}}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(0)
-        );
-        // #endregion
         if let Err(error) = crate::android::jni::android::with_android_env(|env, context| {
-            crate::android::jni::android::notify_overlay_bridge(
+            crate::android::jni::android::notify_overlay_bridge_with_session(
                 env,
                 context,
                 state,
                 message,
                 payload.level,
+                payload.session_id.as_deref(),
             )
         }) {
-            log::warn!("[android-native] notify overlay bridge failed: {error}");
-            // #region agent log
-            log::warn!(
-                "[OpenLessDbg58c22b] {{\"sessionId\":\"58c22b\",\"hypothesisId\":\"A\",\"location\":\"native_bridge::notify_capsule_state\",\"message\":\"notify failed\",\"data\":{{\"error\":\"{error}\",\"state\":\"{state}\"}},\"timestamp\":{}}}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0)
-            );
-            // #endregion
+            use std::sync::{LazyLock, Mutex};
+            static FAILURES: LazyLock<Mutex<super::notify_log::FailureWindow>> =
+                LazyLock::new(Mutex::default);
+            let report = FAILURES.lock().unwrap_or_else(|e| e.into_inner())
+                .record(&error, std::time::Instant::now());
+            if let Some(suppressed) = report {
+                log::warn!("[android-native] notify overlay bridge failed: {error} ({suppressed} other failures suppressed)");
+            }
         }
     }
     let _ = payload;
@@ -1129,19 +1118,6 @@ fn spawn_switch_style_pack() {
     coordinator.switch_to_previous_style_pack();
 }
 
-fn spawn_finalize_qa_from_overlay() {
-    let Some(coordinator) = COORDINATOR.get().cloned() else {
-        log::warn!("[android-native] coordinator unavailable");
-        return;
-    };
-    log::info!("[android-native] finalize_qa_from_overlay requested");
-    tauri::async_runtime::spawn(async move {
-        if let Err(error) = coordinator.finalize_qa_from_overlay().await {
-            log::warn!("[android-native] finalize_qa_from_overlay failed: {error}");
-        }
-    });
-}
-
 fn spawn_finalize_voice_edit_from_overlay() {
     let Some(coordinator) = COORDINATOR.get().cloned() else {
         return;
@@ -1588,14 +1564,6 @@ mod jni_exports {
     }
 
     #[no_mangle]
-    pub unsafe extern "system" fn Java_com_openless_app_OpenLessNative_nativeFinalizeQaFromOverlay(
-        _env: *mut JNIEnv,
-        _class: JClass,
-    ) {
-        spawn_finalize_qa_from_overlay();
-    }
-
-    #[no_mangle]
     pub unsafe extern "system" fn Java_com_openless_app_OpenLessNative_nativeFinalizeVoiceEditFromOverlay(
         _env: jni::JNIEnv,
         _class: jni::objects::JClass,
@@ -1898,7 +1866,9 @@ mod tests {
         let backend = OpenLessBackend::new(
             BackendConfig {
                 data_dir: data_dir.clone(),
-                ..BackendConfig::default()
+                ..BackendConfig::for_profile(
+                    crate::build_identity::platform_profile().with_capabilities(Default::default()),
+                )
             },
             BackendDependencies {
                 host_actions: Arc::new(RecordingHostActions::default()),

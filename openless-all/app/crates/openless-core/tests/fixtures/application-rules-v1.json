@@ -1,0 +1,248 @@
+[
+  {
+    "aliases": [
+      "Cursor Editor"
+    ],
+    "browser": null,
+    "category": "codingAgent",
+    "id": "cursor",
+    "macosBundleIds": [
+      "com.todesktop.230313mzl4w4u92"
+    ],
+    "matchingWords": [
+      "代码",
+      "Agent",
+      "编程"
+    ],
+    "name": "Cursor",
+    "outputPolicy": "codingAgentInstruction",
+    "purpose": "编辑代码并向编程 Agent 描述开发任务",
+    "windowsExecutableStems": [
+      "cursor"
+    ]
+  },
+  {
+    "aliases": [
+      "Orca IDE"
+    ],
+    "browser": null,
+    "category": "codingAgent",
+    "id": "orca",
+    "macosBundleIds": [
+      "com.stablyai.orca"
+    ],
+    "matchingWords": [
+      "代码",
+      "Agent",
+      "工作区"
+    ],
+    "name": "Orca",
+    "outputPolicy": "codingAgentInstruction",
+    "purpose": "向编程 Agent 描述、协作和验收开发任务",
+    "windowsExecutableStems": [
+      "orca"
+    ]
+  },
+  {
+    "aliases": [
+      "VS Code",
+      "VSCode"
+    ],
+    "browser": null,
+    "category": "codeEditor",
+    "id": "vscode",
+    "macosBundleIds": [
+      "com.microsoft.VSCode"
+    ],
+    "matchingWords": [
+      "代码",
+      "编辑器"
+    ],
+    "name": "Visual Studio Code",
+    "outputPolicy": "selectedStyle",
+    "purpose": "编辑代码和技术文本",
+    "windowsExecutableStems": [
+      "code"
+    ]
+  },
+  {
+    "aliases": [],
+    "browser": "safari",
+    "category": "browser",
+    "id": "safari",
+    "macosBundleIds": [
+      "com.apple.Safari"
+    ],
+    "matchingWords": [
+      "网页",
+      "浏览器"
+    ],
+    "name": "Safari",
+    "outputPolicy": "selectedStyle",
+    "purpose": "在浏览器网页或浏览器控件内输入",
+    "windowsExecutableStems": []
+  },
+  {
+    "aliases": [
+      "Chrome",
+      "Chromium"
+    ],
+    "browser": "chromium",
+    "category": "browser",
+    "id": "chrome",
+    "macosBundleIds": [
+      "com.google.Chrome",
+      "com.google.Chrome.canary",
+      "org.chromium.Chromium"
+    ],
+    "matchingWords": [
+      "网页",
+      "浏览器"
+    ],
+    "name": "Google Chrome",
+    "outputPolicy": "selectedStyle",
+    "purpose": "在浏览器网页或浏览器控件内输入",
+    "windowsExecutableStems": [
+      "chrome",
+      "chromium"
+    ]
+  },
+  {
+    "aliases": [
+      "Edge"
+    ],
+    "browser": "chromium",
+    "category": "browser",
+    "id": "edge",
+    "macosBundleIds": [
+      "com.microsoft.edgemac"
+    ],
+    "matchingWords": [
+      "网页",
+      "浏览器"
+    ],
+    "name": "Microsoft Edge",
+    "outputPolicy": "selectedStyle",
+    "purpose": "在浏览器网页或浏览器控件内输入",
+    "windowsExecutableStems": [
+      "msedge"
+    ]
+  },
+  {
+    "aliases": [
+      "ego",
+      "ego-lite"
+    ],
+    "browser": "ego",
+    "category": "browser",
+    "id": "ego-lite",
+    "macosBundleIds": [
+      "com.citrolabs.ego.lite"
+    ],
+    "matchingWords": [
+      "网页",
+      "浏览器"
+    ],
+    "name": "ego lite",
+    "outputPolicy": "selectedStyle",
+    "purpose": "在浏览器网页或浏览器控件内输入",
+    "windowsExecutableStems": []
+  },
+  {
+    "aliases": [
+      "Dia Browser"
+    ],
+    "browser": "dia",
+    "category": "browser",
+    "id": "dia",
+    "macosBundleIds": [
+      "company.thebrowser.dia"
+    ],
+    "matchingWords": [
+      "网页",
+      "浏览器"
+    ],
+    "name": "Dia",
+    "outputPolicy": "selectedStyle",
+    "purpose": "在浏览器网页或浏览器控件内输入",
+    "windowsExecutableStems": []
+  },
+  {
+    "aliases": [
+      "Chat GPT"
+    ],
+    "browser": "chatGptEmbedded",
+    "category": "chat",
+    "id": "chatgpt",
+    "macosBundleIds": [
+      "com.openai.chat"
+    ],
+    "matchingWords": [
+      "对话"
+    ],
+    "name": "ChatGPT",
+    "outputPolicy": "selectedStyle",
+    "purpose": "对话；仅在公开控件结构证实后提供内嵌网页场景",
+    "windowsExecutableStems": []
+  },
+  {
+    "aliases": [
+      "微信",
+      "Weixin"
+    ],
+    "browser": null,
+    "category": "chat",
+    "id": "wechat",
+    "macosBundleIds": [
+      "com.tencent.xinWeChat"
+    ],
+    "matchingWords": [
+      "消息"
+    ],
+    "name": "WeChat",
+    "outputPolicy": "selectedStyle",
+    "purpose": "聊天和消息输入",
+    "windowsExecutableStems": [
+      "wechat",
+      "weixin"
+    ]
+  },
+  {
+    "aliases": [
+      "Apple Mail",
+      "邮件"
+    ],
+    "browser": null,
+    "category": "email",
+    "id": "mail",
+    "macosBundleIds": [
+      "com.apple.mail"
+    ],
+    "matchingWords": [
+      "邮件"
+    ],
+    "name": "Mail",
+    "outputPolicy": "selectedStyle",
+    "purpose": "撰写邮件",
+    "windowsExecutableStems": []
+  },
+  {
+    "aliases": [
+      "Apple Notes",
+      "备忘录"
+    ],
+    "browser": null,
+    "category": "writing",
+    "id": "notes",
+    "macosBundleIds": [
+      "com.apple.Notes"
+    ],
+    "matchingWords": [
+      "笔记"
+    ],
+    "name": "Notes",
+    "outputPolicy": "selectedStyle",
+    "purpose": "记录笔记和撰写文本",
+    "windowsExecutableStems": []
+  }
+]

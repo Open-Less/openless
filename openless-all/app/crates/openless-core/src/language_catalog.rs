@@ -1,7 +1,4 @@
 //! Shared display names and provider language identifiers.
-//!
-//! A locale identifier is a routing hint, not a promise that the current provider, model or OS
-//! supports recognition in that language. Provider availability is still checked at runtime.
 
 use once_cell::sync::Lazy;
 use serde::Deserialize;

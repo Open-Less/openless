@@ -123,8 +123,7 @@ pub enum CodingAgentStreamEvent {
     rename_all_fields = "camelCase"
 )]
 pub enum LessComputerEventKind {
-    /// Core voice presentation snapshot. Session ownership prevents a late
-    /// meter or terminal update from replacing a newer recording.
+    /// Core voice presentation snapshot scoped by `session_id`.
     VoiceState {
         session_id: SessionId,
         phase: LessComputerVoicePhase,
@@ -224,13 +223,12 @@ pub enum QaStateKind {
     Error,
 }
 
-/// Typed superset of the legacy QA state payload.
-///
-/// Optional fields preserve the existing per-kind wire shape while ensuring
-/// producers cannot publish arbitrary JSON through the shared event stream.
+/// Typed superset of the legacy QA state event payload.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QaStateEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_open: Option<bool>,
     pub kind: QaStateKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<crate::domains::QaActivity>,
@@ -257,6 +255,7 @@ pub struct QaStateEvent {
 impl QaStateEvent {
     pub fn simple(kind: QaStateKind) -> Self {
         Self {
+            panel_open: None,
             kind,
             activity: None,
             session_id: None,
@@ -271,9 +270,7 @@ impl QaStateEvent {
         }
     }
 
-    /// Convert the current QA source-of-truth snapshot into the same typed
-    /// payload used by live events. Hosts use this after an event-stream lag so
-    /// they do not need a second phase or optional-field mapping.
+    /// Convert a `QaSnapshot` into the typed QA event payload.
     pub fn from_snapshot(snapshot: &QaSnapshot) -> Self {
         let kind = match snapshot.phase {
             QaPhase::Idle => QaStateKind::Idle,
@@ -333,6 +330,7 @@ impl QaStateEvent {
                     || snapshot.edit_apply_available
                     || snapshot.edit_revert_available));
         Self {
+            panel_open: Some(snapshot.panel_open),
             kind,
             activity: snapshot.activity.clone(),
             session_id: snapshot.session_id.map(|session_id| session_id.to_string()),
@@ -413,6 +411,8 @@ pub enum BackendEventKind {
     BackendStarted,
     BackendStopping,
     DictationStateChanged(DictationStateSnapshot),
+    /// Dictation jobs snapshot emitted after capture release or job settlement.
+    DictationJobsChanged(Vec<DictationStateSnapshot>),
     VoiceActivationStateChanged(crate::voice_activation::VoiceActivationStateSnapshot),
     TranscriptDelta(TranscriptDelta),
     PolishDelta(PolishDelta),
@@ -447,8 +447,7 @@ pub enum BackendEventKind {
     VocabularySuggestionsChanged(Vec<PendingCorrection>),
 }
 
-/// Bounded, instance-local replay result used when a host mounts after events
-/// were already published or needs to recover after subscription lag.
+/// Bounded instance-local event replay result.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventReplay {
@@ -465,11 +464,7 @@ pub struct EventBus {
     sequence: AtomicU64,
     sender: broadcast::Sender<BackendEvent>,
     backlog: Mutex<VecDeque<BackendEvent>>,
-    // Retain the latest activation state independently of the bounded replay so a host can
-    // recover the microphone listener after a subscription lag.
     latest_voice_activation: Mutex<Option<VoiceActivationStateSnapshot>>,
-    // Retain one presentation snapshot independently of the bounded replay so
-    // a reopened host can recover a long-running transcription.
     latest_less_voice: Mutex<Option<LessComputerEvent>>,
 }
 
@@ -486,11 +481,6 @@ impl EventBus {
     }
 
     pub fn publish(&self, session_id: Option<SessionId>, mut kind: BackendEventKind) {
-        // One existing lock linearizes sequence allocation, projection, replay
-        // and live delivery. Native audio and Agent threads publish concurrently:
-        // assigning a number before locking (or sending after unlocking) lets a
-        // higher sequence overtake an earlier event, which UI watermarks discard.
-        // No asynchronous work or Host callback belongs in this critical section.
         let mut backlog = self.backlog.lock().expect("event backlog lock poisoned");
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
         if let BackendEventKind::LessComputerEvent(event) = &mut kind {
@@ -562,8 +552,6 @@ impl EventBus {
     pub fn replay_after(&self, sequence: u64) -> EventReplay {
         let backlog = self.backlog.lock().expect("event backlog lock poisoned");
         let oldest_sequence = backlog.front().map(|event| event.sequence);
-        // Publish holds this same lock through send, so this watermark never
-        // advances past an event which has not yet entered the replay buffer.
         let latest_sequence = self.sequence.load(Ordering::Acquire);
         let truncated = oldest_sequence.is_some_and(|oldest| sequence.saturating_add(1) < oldest);
         let events = backlog
@@ -594,12 +582,7 @@ impl EventBus {
     }
 }
 
-/// Cloneable typed event sink for platform and transport Adapters.
-///
-/// Adapters publish semantic core events through this Interface instead of
-/// creating a host-only event stream. The publisher shares the backend's
-/// sequence counter and subscriptions, so lag detection and snapshot resync
-/// work identically for core- and Adapter-originated events.
+/// Cloneable typed event sink sharing the backend's sequence counter and subscriptions.
 #[derive(Clone)]
 pub struct BackendEventPublisher {
     bus: Arc<EventBus>,
@@ -636,12 +619,7 @@ impl EventSubscription {
         self.receiver.recv().await.map_err(EventRecvError::from)
     }
 
-    /// Drain one event without ever waiting on the UI thread.
-    ///
-    /// A frame should call this repeatedly until [`EventRecvError::Empty`],
-    /// then request a repaint when at least one event was received.  A lagged
-    /// receiver is deliberately surfaced so the caller can resynchronise from
-    /// [`OpenLessBackend::snapshot`](crate::OpenLessBackend::snapshot).
+    /// Non-blocking poll for one backend event.
     pub fn try_recv(&mut self) -> Result<BackendEvent, EventRecvError> {
         self.receiver.try_recv().map_err(EventRecvError::from)
     }
@@ -742,9 +720,6 @@ mod tests {
         let bus = EventBus::new(THREADS * PER_THREAD);
         let mut subscription = bus.subscribe();
         let barrier = std::sync::Barrier::new(THREADS);
-        // Native audio, Agent output and Core transitions are independent OS
-        // threads. Capacity covers every message, so a failure here is order
-        // corruption, not the documented bounded-subscription lag behavior.
         std::thread::scope(|scope| {
             for _ in 0..THREADS {
                 scope.spawn(|| {
@@ -909,6 +884,7 @@ mod tests {
     #[test]
     fn migration_events_are_typed_and_keep_legacy_payload_fields() {
         let qa = QaStateEvent {
+            panel_open: None,
             activity: None,
             kind: QaStateKind::AnswerDelta,
             session_id: Some("qa-session".into()),

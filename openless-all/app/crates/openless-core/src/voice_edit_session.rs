@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::edit_plan::{apply_edit_plan, EditApplyError, EditPlan};
+use crate::edit_plan::{apply_selection_edit_plan, EditApplyError, EditPlan};
 use crate::types::SessionId;
 
 const MAX_TURNS: usize = 64;
@@ -50,6 +50,8 @@ pub enum VoiceEditPhase {
     Applying,
     Preview,
     Committing,
+    /// A native mutation may have landed; the captured target must not be reused.
+    OutcomeUnknown,
     Completed,
     Cancelled,
 }
@@ -277,7 +279,7 @@ impl VoiceEditSession {
         if preview_before.trim().is_empty() {
             return Err(VoiceEditError::EmptyDraft);
         }
-        let preview_after = apply_edit_plan(&preview_before, &edit_plan)?;
+        let preview_after = apply_selection_edit_plan(&preview_before, &edit_plan)?;
         let context = self
             .context
             .as_mut()
@@ -328,6 +330,12 @@ impl VoiceEditSession {
     }
 
     /// Keep the preview retryable when the host could not write to the target.
+    pub fn mark_commit_outcome_unknown(&mut self) -> Result<(), VoiceEditError> {
+        self.require_phase(VoiceEditPhase::Committing)?;
+        self.phase = VoiceEditPhase::OutcomeUnknown;
+        Ok(())
+    }
+
     pub fn recover_commit(&mut self) -> Result<(), VoiceEditError> {
         self.require_phase(VoiceEditPhase::Committing)?;
         self.restore_ready_phase()
@@ -336,7 +344,7 @@ impl VoiceEditSession {
     pub fn cancel(&mut self) -> Result<(), VoiceEditError> {
         if matches!(
             self.phase,
-            VoiceEditPhase::Committing | VoiceEditPhase::Completed | VoiceEditPhase::Cancelled
+            VoiceEditPhase::Committing | VoiceEditPhase::OutcomeUnknown | VoiceEditPhase::Completed | VoiceEditPhase::Cancelled
         ) {
             return Err(VoiceEditError::InvalidPhase { phase: self.phase });
         }

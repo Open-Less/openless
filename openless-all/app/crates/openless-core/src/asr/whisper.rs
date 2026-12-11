@@ -1,26 +1,23 @@
-//! Batch Whisper ASR client — collects PCM in a buffer, then POSTs a WAV file
-//! to any OpenAI-compatible `/audio/transcriptions` endpoint on session end.
+//! Batch Whisper ASR client for OpenAI-compatible /audio/transcriptions endpoints.
 
 use anyhow::{Context, Result};
 use base64::Engine;
 use parking_lot::Mutex;
 
-use crate::asr::wav::encode_wav_16k_mono;
+use crate::asr::wav::encode_wav_16k_mono_pcm_bytes;
 use crate::asr::RawTranscript;
 
 const PCM_SAMPLE_RATE_HZ: u64 = 16_000;
 const PCM_BYTES_PER_SAMPLE: usize = 2;
 
-/// Safe char-count upper bound for Whisper's `prompt` parameter.
-///
-/// The OpenAI / Groq Audio Transcriptions APIs accept `prompt` up to 244
-/// tokens. The BPE tokenizer's chars-per-token varies by language: English
-/// ~4 chars/token, Japanese and Chinese ~1 char/token at worst. Cap at 240
-/// chars so CJK users fit safely.
+/// Safe char-count upper bound for Whisper's prompt parameter (244-token BPE limit).
 pub const PROMPT_CHAR_BUDGET: usize = 240;
 
-/// Separator (ASCII). Stable in Whisper's tokenizer for every language.
 const PROMPT_SEPARATOR: &str = ", ";
+
+/// Conservative cap on `gpt-transcribe` `keywords[]` entries (the API documents no
+/// count limit; keywords are hints, so a long dictionary adds little).
+const MAX_TRANSCRIBE_KEYWORDS: usize = 100;
 
 /// Default endpoint and model for the ZenMux aggregator (issue #837). Matches
 /// the frontend `ASR_PRESETS` `zenmux` entry; `read_whisper_credentials`
@@ -28,38 +25,28 @@ const PROMPT_SEPARATOR: &str = ", ";
 pub const ZENMUX_DEFAULT_ENDPOINT: &str = "https://zenmux.ai/api/v1";
 pub const ZENMUX_DEFAULT_MODEL: &str = "qwen/qwen3-asr-flash";
 
-/// `/audio/transcriptions` request-body encoding is decided by the shared Core; Tauri only implements transport.
 pub use crate::provider_rules::AsrRequestFormat;
 
 pub struct WhisperBatchASR {
     api_key: String,
     base_url: String,
     model: String,
-    /// Optional prompt (vocabulary hints etc.). Never send empty or
-    /// whitespace-only prompts. `None` = no prompt (existing behavior).
     prompt: Option<String>,
-    /// For providers that cap file length despite OpenAI compatibility. None sends in one shot as before.
     max_chunk_duration_ms: Option<u64>,
-    /// Request `response_format=verbose_json` so per-segment metadata
-    /// (no_speech_prob / avg_logprob / compression_ratio) can filter
-    /// hallucinations. OpenAI / Groq Whisper support it. SenseVoice /
-    /// TeleSpeech etc. (SiliconFlow) have no response_format parameter, so
-    /// keep false and send plain `json` to avoid breaking them.
+    /// Requests verbose_json segment metadata for hallucination filtering.
     verbose_json: bool,
-    /// Request-body encoding. Defaults to `Multipart`; OpenRouter uses `OpenRouterJson`.
     request_format: AsrRequestFormat,
-    /// ZenMux `language` field (ISO 639-1, e.g. `zh`). None = omit so the
-    /// server auto-detects. Only applies to `ZenMuxJson` encoding.
+    /// ZenMux ISO 639-1 language field (ZenMuxJson only; None auto-detects).
     language: Option<String>,
-    /// ZenMux `enable_itn` field (number/unit normalization). Defaults to
-    /// true, matching ZenMux docs and Chinese ASR expectations; only applies
-    /// to `ZenMuxJson` encoding.
+    /// ZenMux enable_itn (number/unit normalization) flag (ZenMuxJson only).
     enable_itn: bool,
-    /// First-class `hotwords` parameter (JSON-array string). StepFun and
-    /// similar providers ignore `prompt` silently but expose a dedicated
-    /// hotwords field — the dictionary only takes effect through it.
-    /// Empty = omit.
+    /// First-class hotwords list serialized as a JSON array string when non-empty.
     hotwords: Vec<String>,
+    /// OpenAI `gpt-transcribe` `keywords[]` hints (one form field per entry). Empty = omit.
+    keywords: Vec<String>,
+    /// OpenAI `gpt-transcribe` `languages[]` hints (expected input languages). Empty = omit.
+    /// A request rejected because of these hints is retried once without them.
+    languages: Vec<String>,
     /// Custom endpoint path (default `/audio/transcriptions`; MiniMax etc. use `/speech_to_text`).
     endpoint_path: Option<String>,
     buffer: Mutex<Vec<u8>>,
@@ -85,29 +72,54 @@ impl WhisperBatchASR {
             language: None,
             enable_itn: true,
             hotwords: Vec::new(),
+            keywords: Vec::new(),
+            languages: Vec::new(),
             endpoint_path: None,
             buffer: Mutex::new(Vec::new()),
         }
     }
 
-    /// Sets a custom endpoint path (e.g. `"/speech_to_text"`).
     pub fn with_endpoint_path(mut self, path: impl Into<String>) -> Self {
         self.endpoint_path = Some(path.into());
         self
     }
 
-    /// Sets the request-body encoding (default `Multipart`). OpenRouter needs
-    /// `OpenRouterJson`. A builder avoids changing the existing `new()` call-site signatures.
     pub fn with_request_format(mut self, request_format: AsrRequestFormat) -> Self {
         self.request_format = request_format;
         self
     }
 
-    /// Sets the first-class hotwords list (default empty = omit). Only applies
-    /// to Multipart encoding; the `prompt` vs hotwords choice is made by wiring
-    /// (see coordinator's `whisper_uses_hotwords`).
     pub fn with_hotwords(mut self, hotwords: Vec<String>) -> Self {
         self.hotwords = hotwords;
+        self
+    }
+
+    /// Sets OpenAI `gpt-transcribe` keyword hints. Entries the API rejects (`<`, `>`,
+    /// CR, LF — any of them fails the whole request) are dropped, as are blanks and
+    /// duplicates; the list is capped to keep the request small.
+    pub fn with_keywords(mut self, keywords: Vec<String>) -> Self {
+        let mut cleaned: Vec<String> = Vec::new();
+        for keyword in keywords {
+            let keyword = keyword.trim();
+            if keyword.is_empty()
+                || keyword.contains(['<', '>', '\r', '\n'])
+                || cleaned.iter().any(|existing| existing == keyword)
+            {
+                continue;
+            }
+            cleaned.push(keyword.to_string());
+            if cleaned.len() == MAX_TRANSCRIBE_KEYWORDS {
+                break;
+            }
+        }
+        self.keywords = cleaned;
+        self
+    }
+
+    /// Sets OpenAI `gpt-transcribe` expected input languages (ISO 639-1 codes, already
+    /// validated by the caller). Empty = omit and let the model detect the language.
+    pub fn with_languages(mut self, languages: Vec<String>) -> Self {
+        self.languages = languages;
         self
     }
 
@@ -118,30 +130,17 @@ impl WhisperBatchASR {
         self
     }
 
-    /// Sets the ZenMux `enable_itn` (number normalization) switch, default
-    /// true. Only applies to `ZenMuxJson` encoding.
     pub fn with_enable_itn(mut self, enable_itn: bool) -> Self {
         self.enable_itn = enable_itn;
         self
     }
 
-    /// Stop collecting audio, encode the buffer as WAV, and POST to the
-    /// Whisper transcriptions endpoint.
-    ///
-    /// On failure **keep** the PCM buffer so the caller can retry or at least
-    /// record a failure in history; current buffered audio duration in ms.
-    /// The coordinator reads this before transcribe() to compute the
-    /// Whisper / OpenRouter dynamic timeout. Does not consume the buffer.
     pub fn buffer_duration_ms(&self) -> u64 {
         pcm_duration_ms(&self.buffer.lock())
     }
 
-    /// The buffer must survive a failed transcribe: draining it up front
-    /// would lose the recording on credential or network errors.
     pub async fn transcribe(&self) -> Result<RawTranscript> {
-        // Clone instead of take: ~30s of 16 kHz 16-bit audio is ~960 KB,
-        // called once per session — acceptable.
-        let pcm = self.buffer.lock().clone();
+        let pcm = std::mem::take(&mut *self.buffer.lock());
         if pcm.is_empty() {
             return Ok(RawTranscript {
                 text: String::new(),
@@ -150,10 +149,16 @@ impl WhisperBatchASR {
         }
 
         let result = self.transcribe_inner(&pcm).await;
-        // Clear the buffer only on success. On failure the PCM stays: the
-        // coordinator gets Err, but a re-triggered stop can send again.
-        if result.is_ok() {
-            self.buffer.lock().clear();
+        if result.is_err() {
+            let mut guard = self.buffer.lock();
+            if guard.is_empty() {
+                *guard = pcm;
+            } else {
+                let trailing = std::mem::take(&mut *guard);
+                let mut combined = pcm;
+                combined.extend_from_slice(&trailing);
+                *guard = combined;
+            }
         }
         result
     }
@@ -174,118 +179,161 @@ impl WhisperBatchASR {
     }
 
     async fn transcribe_chunk(&self, pcm: &[u8]) -> Result<String> {
-        let samples: Vec<i16> = pcm
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
-            .collect();
-        let wav = encode_wav_16k_mono(&samples);
         let url = transcription_url(&self.base_url, self.endpoint_path.as_deref())?;
         let client = crate::net::http();
 
-        let request = match self.request_format {
-            AsrRequestFormat::Multipart => {
-                let wav_part = reqwest::multipart::Part::bytes(wav)
-                    .file_name("audio.wav")
-                    .mime_str("audio/wav")
-                    .context("set MIME type")?;
-                let mut form = reqwest::multipart::Form::new()
-                    .part("file", wav_part)
-                    .text("model", self.model.clone());
-
-                // Only verbose_json-capable providers (OpenAI / Groq) get a
-                // request for segment metadata, with temperature pinned to 0.
-                // Don't send it to providers without support (SiliconFlow
-                // SenseVoice / TeleSpeech etc.) to avoid 4xx on unknown params.
-                if self.verbose_json {
-                    form = form
-                        .text("response_format", "verbose_json")
-                        .text("temperature", "0");
+        let mut include_languages = !self.languages.is_empty();
+        let resp = loop {
+            // Each HTTP body owns its WAV. Rebuild it only if the provider rejects the
+            // optional language hint; normal uploads never keep a second copy.
+            let wav = encode_wav_16k_mono_pcm_bytes(pcm);
+            let request = match self.request_format {
+                AsrRequestFormat::DeepSeek => {
+                    anyhow::ensure!(
+                        pcm_duration_ms(pcm) <= 120_000 && wav.len() <= 8 * 1024 * 1024,
+                        "DeepSeek ASR accepts at most 120 seconds and 8 MiB per upload"
+                    );
+                    let file = reqwest::multipart::Part::bytes(wav)
+                        .file_name("audio.wav")
+                        .mime_str("audio/wav")?;
+                    client
+                        .post(&url)
+                        .bearer_auth(&self.api_key)
+                        .multipart(reqwest::multipart::Form::new().part("file", file))
                 }
+                AsrRequestFormat::Multipart => {
+                    let wav_part = reqwest::multipart::Part::bytes(wav)
+                        .file_name("audio.wav")
+                        .mime_str("audio/wav")
+                        .context("set MIME type")?;
+                    let mut form = reqwest::multipart::Form::new()
+                        .part("file", wav_part)
+                        .text("model", self.model.clone());
 
-                // Never send an empty `prompt`: some OpenAI-compatible
-                // implementations error on it (Groq tolerates it, skip
-                // defensively). `trim()` also excludes whitespace-only values.
-                if let Some(prompt) = self.prompt.as_ref() {
-                    let trimmed = prompt.trim();
-                    if !trimmed.is_empty() {
-                        form = form.text("prompt", trimmed.to_string());
+                    // Only verbose_json-capable providers (OpenAI / Groq) get a
+                    // request for segment metadata, with temperature pinned to 0.
+                    // Don't send it to providers without support (SiliconFlow
+                    // SenseVoice / TeleSpeech etc.) to avoid 4xx on unknown params.
+                    if self.verbose_json {
+                        form = form
+                            .text("response_format", "verbose_json")
+                            .text("temperature", "0");
                     }
-                }
 
-                // First-class hotwords (StepFun shape: a parseable JSON array
-                // string like `["hotword1","hotword2"]`). Filter out blank
-                // entries before encoding; if all are blank, omit the field.
-                let hotwords: Vec<&str> = self
-                    .hotwords
-                    .iter()
-                    .map(|w| w.trim())
-                    .filter(|w| !w.is_empty())
-                    .collect();
-                if !hotwords.is_empty() {
-                    if let Ok(encoded) = serde_json::to_string(&hotwords) {
-                        form = form.text("hotwords", encoded);
+                    // Never send an empty `prompt`: some OpenAI-compatible
+                    // implementations error on it (Groq tolerates it, skip
+                    // defensively). `trim()` also excludes whitespace-only values.
+                    if let Some(prompt) = self.prompt.as_ref() {
+                        let trimmed = prompt.trim();
+                        if !trimmed.is_empty() {
+                            form = form.text("prompt", trimmed.to_string());
+                        }
                     }
-                }
 
-                // `openai-compatible` allows an empty API key (LAN endpoints
-                // without auth): omit the Authorization header so an empty
-                // Bearer doesn't get rejected with 401.
-                let mut request = client.post(&url);
-                if !self.api_key.trim().is_empty() {
-                    request = request.header("Authorization", format!("Bearer {}", self.api_key));
-                }
-                request.multipart(form)
-            }
-            AsrRequestFormat::OpenRouterJson => {
-                // OpenRouter /audio/transcriptions: application/json with
-                // standard base64 (padded) audio. Omit the multipart-only
-                // prompt/response_format fields to avoid 4xx on unknown
-                // fields; verbose_json stays off for this protocol.
-                let body = serde_json::json!({
-                    "model": self.model,
-                    "input_audio": {
-                        "data": base64::engine::general_purpose::STANDARD.encode(&wav),
-                        "format": "wav",
-                    },
-                });
-                let mut request = client.post(&url);
-                if !self.api_key.trim().is_empty() {
-                    request = request.header("Authorization", format!("Bearer {}", self.api_key));
-                }
-                request.json(&body)
-            }
-            AsrRequestFormat::ZenMuxJson => {
-                // ZenMux /audio/transcriptions (issue #837): application/json
-                // with standard base64 audio. Language follows the OpenLess
-                // working-language mapping; enable_itn comes from the settings
-                // toggle and is always sent explicitly. No multipart-only fields.
-                let mut body = serde_json::json!({
-                    "model": self.model,
-                    "input_audio": {
-                        "data": base64::engine::general_purpose::STANDARD.encode(&wav),
-                        "format": "wav",
-                    },
-                    "enable_itn": self.enable_itn,
-                });
-                if let Some(language) = self.language.as_ref() {
-                    if !language.trim().is_empty() {
-                        body["language"] = serde_json::Value::String(language.trim().to_string());
+                    // First-class hotwords (StepFun shape: a parseable JSON array
+                    // string like `["hotword1","hotword2"]`). Filter out blank
+                    // entries before encoding; if all are blank, omit the field.
+                    let hotwords: Vec<&str> = self
+                        .hotwords
+                        .iter()
+                        .map(|w| w.trim())
+                        .filter(|w| !w.is_empty())
+                        .collect();
+                    if !hotwords.is_empty() {
+                        if let Ok(encoded) = serde_json::to_string(&hotwords) {
+                            form = form.text("hotwords", encoded);
+                        }
                     }
+
+                    for keyword in &self.keywords {
+                        form = form.text("keywords[]", keyword.clone());
+                    }
+
+                    if include_languages {
+                        for language in &self.languages {
+                            form = form.text("languages[]", language.clone());
+                        }
+                    }
+
+                    // `openai-compatible` allows an empty API key (LAN endpoints
+                    // without auth): omit the Authorization header so an empty
+                    // Bearer doesn't get rejected with 401.
+                    let mut request = client.post(&url);
+                    if !self.api_key.trim().is_empty() {
+                        request =
+                            request.header("Authorization", format!("Bearer {}", self.api_key));
+                    }
+                    request.multipart(form)
                 }
-                let mut request = client.post(&url);
-                if !self.api_key.trim().is_empty() {
-                    request = request.header("Authorization", format!("Bearer {}", self.api_key));
+                AsrRequestFormat::OpenRouterJson => {
+                    // OpenRouter /audio/transcriptions: application/json with
+                    // standard base64 (padded) audio. Omit the multipart-only
+                    // prompt/response_format fields to avoid 4xx on unknown
+                    // fields; verbose_json stays off for this protocol.
+                    let body = serde_json::json!({
+                        "model": self.model,
+                        "input_audio": {
+                            "data": base64::engine::general_purpose::STANDARD.encode(&wav),
+                            "format": "wav",
+                        },
+                    });
+                    let mut request = client.post(&url);
+                    if !self.api_key.trim().is_empty() {
+                        request =
+                            request.header("Authorization", format!("Bearer {}", self.api_key));
+                    }
+                    request.json(&body)
                 }
-                request.json(&body)
+                AsrRequestFormat::ZenMuxJson => {
+                    // ZenMux /audio/transcriptions (issue #837): application/json
+                    // with standard base64 audio. Language follows the OpenLess
+                    // working-language mapping; enable_itn comes from the settings
+                    // toggle and is always sent explicitly. No multipart-only fields.
+                    let mut body = serde_json::json!({
+                        "model": self.model,
+                        "input_audio": {
+                            "data": base64::engine::general_purpose::STANDARD.encode(&wav),
+                            "format": "wav",
+                        },
+                        "enable_itn": self.enable_itn,
+                    });
+                    if let Some(language) = self.language.as_ref() {
+                        if !language.trim().is_empty() {
+                            body["language"] =
+                                serde_json::Value::String(language.trim().to_string());
+                        }
+                    }
+                    let mut request = client.post(&url);
+                    if !self.api_key.trim().is_empty() {
+                        request =
+                            request.header("Authorization", format!("Bearer {}", self.api_key));
+                    }
+                    request.json(&body)
+                }
+            };
+
+            let resp = request
+                .send()
+                .await
+                .context("Whisper HTTP request failed")?;
+
+            // The API rejects the whole request for an unsupported language code and
+            // publishes no complete list, so a rejected hint must not cost the dictation.
+            if include_languages && resp.status() == reqwest::StatusCode::BAD_REQUEST {
+                let body = resp.text().await.unwrap_or_default();
+                if body.to_ascii_lowercase().contains("language") {
+                    log::warn!("[asr] transcription languages hint rejected; retrying without it");
+                    include_languages = false;
+                    continue;
+                }
+                anyhow::bail!(
+                    "Whisper API error {}: {}",
+                    reqwest::StatusCode::BAD_REQUEST,
+                    body
+                );
             }
+            break resp;
         };
-
-        let resp = request
-            .send()
-            .await
-            .context("Whisper HTTP request failed")?;
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -308,14 +356,8 @@ impl WhisperBatchASR {
             }
         }
         if self.verbose_json {
-            // verbose_json: assemble the body from segment metadata, dropping
-            // hallucinations. Falls back to plain text when segments are absent.
             Ok(extract_confident_text(&json))
         } else {
-            // GLM-ASR etc. occasionally return placeholder text consisting
-            // only of `#` (or `##`...) for silent/weak audio (issue #787).
-            // Normalize to an empty transcript so the existing empty-transcript
-            // guard keeps placeholders out of user input.
             let text = json["text"].as_str().unwrap_or("").trim();
             if is_placeholder_heading(text) {
                 Ok(String::new())
@@ -336,26 +378,7 @@ impl super::AudioConsumer for WhisperBatchASR {
     }
 }
 
-/// Assemble verbose_json output, dropping hallucinated segments.
-///
-/// Whisper generates plausible-but-unsaid text on silent / quiet / noisy
-/// audio (known hallucination defect): lead-in silence or mic noise becomes
-/// stray words. Each verbose_json segment carries `no_speech_prob` /
-/// `avg_logprob` / `compression_ratio`; use them to drop segments that are
-/// clearly not real speech.
-///
-/// Drop when any of:
-/// - `no_speech_prob > 0.6` and `avg_logprob < -0.5`: high silence
-///   probability with low confidence, silence turned into words.
-/// - `compression_ratio > 2.4`: the same phrase repeated (Whisper's standard
-///   threshold).
-/// - `avg_logprob < -1.0`: very low confidence, noise turned into words.
-///
-/// Thresholds are conservative because dropping real speech is the worst
-/// outcome. Without a `segments` field (e.g. the provider ignored
-/// verbose_json) fall back to `text` as before. Missing metadata fields
-/// count as "keep" (unwrap_or defaults), so providers without these metrics
-/// pass through unchanged.
+/// Assembles verbose_json segments while filtering silence/repetition hallucinations.
 fn extract_confident_text(json: &serde_json::Value) -> String {
     let Some(segments) = json.get("segments").and_then(|s| s.as_array()) else {
         let text = json["text"].as_str().unwrap_or("").trim();
@@ -401,22 +424,12 @@ fn extract_confident_text(json: &serde_json::Value) -> String {
 
     let kept = kept.trim().to_string();
     if kept.is_empty() {
-        // Every segment was judged a hallucination (the clip is almost all
-        // silence). Falling back to the raw text would reintroduce it, so
-        // return an empty string; callers treat that as "nothing said".
         return String::new();
     }
     kept
 }
 
-/// Detect transcripts that are pure `#` placeholder text.
-///
-/// GLM-ASR (zhipu) occasionally transcribes an entire silent / quiet clip as
-/// a single `#` (or `##`, `###`...) — degenerate placeholder output, not a
-/// real transcript (issue #787). Only match text made up entirely of one or
-/// more `#`: real content containing other characters (`C#`, `# hello`) is
-/// unaffected. Input is `trim()`ed first; surrounding whitespace doesn't
-/// affect the check.
+/// Returns true when the trimmed transcript consists solely of '#' characters.
 fn is_placeholder_heading(text: &str) -> bool {
     let trimmed = text.trim();
     !trimmed.is_empty() && trimmed.chars().all(|c| c == '#')
@@ -453,13 +466,10 @@ pub fn split_pcm_by_duration(pcm: &[u8], max_chunk_duration_ms: Option<u64>) -> 
     chunks
 }
 
-/// Picks where to end a chunk: the quietest moment shortly before the limit,
-/// so a split lands in a pause instead of cutting a word in two. Ties resolve
-/// to the point closest to the limit.
+/// Picks the quietest PCM offset shortly before the chunk duration limit.
 fn quiet_cut_offset(pcm: &[u8], max_chunk_duration_ms: u64) -> usize {
     const BYTES_PER_MS: usize = 32;
     const STEP_BYTES: usize = 20 * BYTES_PER_MS;
-    // Wide enough that a stop consonant's brief closure doesn't pass for a pause.
     const HALF_WINDOW_BYTES: usize = 100 * BYTES_PER_MS;
     const MAX_SEARCH_MS: u64 = 15_000;
 
@@ -642,33 +652,6 @@ fn is_cjk(ch: char) -> bool {
     )
 }
 
-/// Build the Whisper `prompt` parameter from the enabled user-dictionary phrases.
-///
-/// Whisper accepts vocabulary hints / style context via `prompt`: it curbs
-/// spelling drift for proper nouns and jargon and biases the ASR stage
-/// toward correct spellings (including kanji choice). The dictionary
-/// previously only reached Volcengine ASR and the polish LLM, not
-/// Whisper-compatible providers (whisper / siliconflow / zhipu / groq); this
-/// function delivers the same entries to Whisper.
-///
-/// # Contract
-///
-/// - Whitespace-only phrases are skipped
-/// - Entries are joined with `, `
-/// - A trailing `.` marks "end of sentence" so the model doesn't treat the
-///   prompt as a continuation and mix it into the transcript head
-/// - Entries exceeding `PROMPT_CHAR_BUDGET` are **skipped** and iteration
-///   continues (no mid-way break), so one long leading entry cannot discard
-///   every later one; entry order is preserved and fit is maximized
-/// - Returns `None` for empty input or zero valid phrases, so callers need
-///   not distinguish "no prompt" from an empty prompt
-///
-/// Entries that don't fit the budget are dropped **silently**: the user sees
-/// them in the vocabulary and assumes they work, but they never reach the
-/// ASR. Log one line when that happens so it's diagnosable.
-///
-/// This runs on every dictation, so log only when the dropped set **changed**;
-/// `app` is pinned to Info level (`lib.rs`), so debug would be invisible.
 fn log_dropped_phrases_when_changed(included: &[&str], dropped: &[&str]) {
     static LAST_DROPPED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -708,7 +691,6 @@ pub fn build_prompt_from_phrases(phrases: &[String]) -> Option<String> {
         } else {
             PROMPT_SEPARATOR.chars().count() + phrase_chars
         };
-        // Reserve one char for the trailing ".".
         if total_chars + added + 1 > PROMPT_CHAR_BUDGET {
             dropped.push(trimmed);
             continue;
@@ -794,8 +776,6 @@ mod tests {
 
     #[test]
     fn build_prompt_truncates_overflow_but_keeps_short_entries_after_long_one() {
-        // A 250-char leading phrase exceeds the budget alone and is skipped;
-        // the following short entries are kept. Verifies the no-mid-break contract.
         let long = "あ".repeat(250);
         let phrases = vec![long.clone(), "梁山泊".to_string(), "TRC".to_string()];
         let prompt = build_prompt_from_phrases(&phrases).expect("non-empty");
@@ -807,7 +787,6 @@ mod tests {
 
     #[test]
     fn build_prompt_respects_char_budget() {
-        // 6 chars x 50 entries = 300 chars (more with separators) -> overflow entries are dropped.
         let phrases: Vec<String> = (0..50).map(|i| format!("word{:02}", i)).collect();
         let prompt = build_prompt_from_phrases(&phrases).expect("non-empty");
         assert!(
@@ -821,12 +800,10 @@ mod tests {
 
     #[test]
     fn build_prompt_includes_first_entries_when_truncating_in_order() {
-        // Order guarantee: earliest entries fill first; later ones drop.
         let phrases: Vec<String> = (0..100).map(|i| format!("entry{:03}", i)).collect();
         let prompt = build_prompt_from_phrases(&phrases).expect("non-empty");
         assert!(prompt.contains("entry000"));
         assert!(prompt.contains("entry001"));
-        // 100 entries x 8+ chars surely exceeds the budget -> the tail is dropped
         assert!(!prompt.contains("entry099"));
     }
 
@@ -849,7 +826,6 @@ mod tests {
 
     #[test]
     fn split_pcm_by_duration_cuts_in_a_pause_and_loses_nothing() {
-        // Sample 8000: speech.
         let mut pcm: Vec<u8> = std::iter::repeat_n([0x40u8, 0x1f], 16_000 * 65)
             .flatten()
             .collect();
@@ -865,7 +841,6 @@ mod tests {
 
     #[test]
     fn long_groq_recording_chunks_fit_the_25_mb_upload_limit() {
-        // 17 min: the recording that came back 413 when sent as one WAV.
         let pcm = vec![0u8; 32_000 * 1023];
         let limit = crate::provider_rules::batch_asr_chunk_limit_ms(
             "groq",
@@ -910,7 +885,6 @@ mod tests {
             .unwrap(),
             "https://open.bigmodel.cn/api/paas/v4/audio/transcriptions?api-version=2026-01-01"
         );
-        // MiniMax & speech_to_text tests
         assert_eq!(
             transcription_url("https://api.minimaxi.com/v1", None).unwrap(),
             "https://api.minimaxi.com/v1/speech_to_text"
@@ -1045,7 +1019,6 @@ mod tests {
 
     #[test]
     fn extract_confident_text_missing_metrics_keeps_segment() {
-        // When the provider returns no metrics, "keep" = leave the segment as-is (harmless no-op).
         let json = serde_json::json!({
             "text": "x",
             "segments": [ {"text": "保留される"} ]
@@ -1055,23 +1028,19 @@ mod tests {
 
     #[test]
     fn placeholder_heading_detects_pure_hash_runs_only() {
-        // issue #787: GLM-ASR occasionally returns placeholder text of only `#`.
         assert!(is_placeholder_heading("#"));
         assert!(is_placeholder_heading("##"));
         assert!(is_placeholder_heading("###"));
         assert!(is_placeholder_heading("  ##  "));
-        // Real content with other characters is unaffected.
         assert!(!is_placeholder_heading("C#"));
         assert!(!is_placeholder_heading("# 你好"));
         assert!(!is_placeholder_heading("#hash"));
-        // Empty / whitespace input doesn't match.
         assert!(!is_placeholder_heading(""));
         assert!(!is_placeholder_heading("   "));
     }
 
     #[tokio::test]
     async fn single_placeholder_chunk_transcribes_to_empty() {
-        // A single-chunk response of `#` normalizes to an empty transcript.
         for text in ["#", "##", "###"] {
             let (base_url, server) = start_whisper_test_server(vec![text]);
             let asr = WhisperBatchASR::new(
@@ -1093,7 +1062,6 @@ mod tests {
 
     #[tokio::test]
     async fn placeholder_chunk_is_dropped_when_joining() {
-        // A placeholder chunk among real chunks is dropped; real chunks are kept.
         let (base_url, server) = start_whisper_test_server(vec!["你好", "#", "世界"]);
         let asr = WhisperBatchASR::new(
             "key".to_string(),
@@ -1113,8 +1081,6 @@ mod tests {
 
     #[tokio::test]
     async fn all_placeholder_chunks_transcribe_to_empty() {
-        // All chunks are `#` -> the whole transcript is empty (exercises the
-        // coordinator's empty-transcript guard).
         let (base_url, server) = start_whisper_test_server(vec!["#", "##", "###"]);
         let asr = WhisperBatchASR::new(
             "key".to_string(),
@@ -1176,9 +1142,6 @@ mod tests {
 
     #[tokio::test]
     async fn openrouter_format_posts_json_with_base64_audio() {
-        // issue #582: OpenRouterJson posts application/json with
-        // input_audio.data (base64) instead of multipart; the response is
-        // still parsed as {text}.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1207,7 +1170,6 @@ mod tests {
             assert!(request_text.starts_with("POST /audio/transcriptions HTTP/1.1"));
             assert!(lower.contains("content-type: application/json"));
             assert!(lower.contains("authorization: bearer key"));
-            // Body is JSON: contains input_audio.data + format:"wav", not multipart.
             assert!(request_text.contains("input_audio"));
             assert!(request_text.contains(r#""format":"wav""#));
             assert!(!lower.contains("multipart/form-data"));
@@ -1233,10 +1195,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deepseek_sends_only_wav_file_to_tools_asr() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_http_request(&mut stream);
+            let text = String::from_utf8_lossy(&request);
+            assert!(text.starts_with("POST /v1/tools/asr HTTP/1.1"));
+            assert!(text
+                .to_ascii_lowercase()
+                .contains("authorization: bearer test-key"));
+            assert!(text.contains("name=\"file\""));
+            for field in ["model", "prompt", "language", "response_format"] {
+                assert!(!text.contains(&format!("name=\"{field}\"")));
+            }
+            assert!(text.contains("RIFF"));
+            write_json_response(
+                &mut stream,
+                r#"{"text":"Shanghai weather","duration_ms":1000}"#,
+            );
+        });
+        let asr = WhisperBatchASR::new(
+            "test-key".into(),
+            format!("http://{addr}/v1"),
+            "deepseek-asr".into(),
+            Some("private hotwords".into()),
+            Some(120_000),
+            true,
+        )
+        .with_request_format(AsrRequestFormat::DeepSeek)
+        .with_endpoint_path("/tools/asr");
+        asr.consume_pcm_chunk(&vec![0; 32_000]);
+        assert_eq!(asr.transcribe().await.unwrap().text, "Shanghai weather");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn zenmux_format_posts_json_with_language_and_itn() {
-        // issue #837: ZenMuxJson posts application/json with
-        // input_audio.data (base64); language is sent when mapped and
-        // enable_itn is always sent explicitly; the response is parsed as {text}.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1295,7 +1291,6 @@ mod tests {
 
     #[tokio::test]
     async fn zenmux_format_omits_language_when_unset_and_sends_false_itn() {
-        // With no language mapping (None), the field is omitted; enable_itn=false is sent explicitly.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1347,8 +1342,6 @@ mod tests {
 
     #[tokio::test]
     async fn empty_api_key_omits_authorization_header() {
-        // openai-compatible allows an empty API key (LAN no-auth endpoints):
-        // the request must not carry an empty Bearer header, which servers 401.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1397,9 +1390,6 @@ mod tests {
 
     #[tokio::test]
     async fn hotwords_sent_as_json_array_field_without_prompt() {
-        // StepFun shape: the dictionary goes through the first-class `hotwords`
-        // (JSON array string) instead of `prompt`; blank entries are filtered
-        // before encoding.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1450,6 +1440,133 @@ mod tests {
 
         let transcript = asr.transcribe().await.unwrap();
         assert_eq!(transcript.text, "hotwords ok");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn gpt_transcribe_sends_keywords_as_repeated_fields_without_verbose_json() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            Instant::now() < deadline,
+                            "timed out waiting for ASR test request"
+                        );
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(err) => panic!("accept ASR test request failed: {err}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let request = read_http_request(&mut stream);
+            let request_text = String::from_utf8_lossy(&request);
+            assert_eq!(request_text.matches(r#"name="keywords[]""#).count(), 2);
+            assert!(request_text.contains("OpenLess"));
+            assert!(request_text.contains("Access Token"));
+            assert!(!request_text.contains("<bad>"));
+            assert!(!request_text.contains("verbose_json"));
+            assert!(!request_text.contains(r#"name="hotwords""#));
+            assert!(!request_text.contains(r#"name="prompt""#));
+            write_json_response(
+                &mut stream,
+                r#"{"text":"先获取 Access Token","languages":[{"code":"zh"}]}"#,
+            );
+        });
+        let base_url = format!("http://{}", addr);
+
+        let asr = WhisperBatchASR::new(
+            "key".to_string(),
+            base_url,
+            "gpt-transcribe".to_string(),
+            None,
+            None,
+            false,
+        )
+        .with_keywords(vec![
+            "OpenLess".to_string(),
+            " ".to_string(),
+            "<bad>".to_string(),
+            "OpenLess".to_string(),
+            "Access Token".to_string(),
+        ]);
+        let pcm = vec![0u8; 32_000 * 2];
+        asr.consume_pcm_chunk(&pcm);
+
+        let transcript = asr.transcribe().await.unwrap();
+        assert_eq!(transcript.text, "先获取 Access Token");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn gpt_transcribe_retries_without_rejected_languages_hint() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            for attempt in 0..2 {
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(
+                                Instant::now() < deadline,
+                                "timed out waiting for ASR test request"
+                            );
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(err) => panic!("accept ASR test request failed: {err}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let request = read_http_request(&mut stream);
+                let request_text = String::from_utf8_lossy(&request);
+                let language_fields = request_text.matches(r#"name="languages[]""#).count();
+                if attempt == 0 {
+                    assert_eq!(language_fields, 2);
+                    let body =
+                        r#"{"error":{"message":"Unsupported language code","param":"languages"}}"#;
+                    write!(
+                        stream,
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                    .unwrap();
+                } else {
+                    assert_eq!(language_fields, 0);
+                    write_json_response(&mut stream, r#"{"text":"retry ok"}"#);
+                }
+            }
+        });
+        let base_url = format!("http://{}", addr);
+
+        let asr = WhisperBatchASR::new(
+            "key".to_string(),
+            base_url,
+            "gpt-transcribe".to_string(),
+            None,
+            None,
+            false,
+        )
+        .with_languages(vec!["zh".to_string(), "en".to_string()]);
+        let pcm = vec![0u8; 32_000 * 2];
+        asr.consume_pcm_chunk(&pcm);
+
+        let transcript = asr.transcribe().await.unwrap();
+        assert_eq!(transcript.text, "retry ok");
         server.join().unwrap();
     }
 

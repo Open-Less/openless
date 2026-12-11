@@ -1,21 +1,4 @@
 //! Apple system speech recognition (macOS).
-//!
-//! Wraps the OS `SFSpeechRecognizer`, independently of downloaded/experimental
-//! model runtimes. Apple manages language resources and may use its service
-//! when on-device recognition is unavailable. No model catalog or API key is used.
-//! The batch bridge and pause-safe accumulator are retained from issue #574.
-//!
-//! Batch processing: buffered 16k/mono/16-bit PCM is written to a temp wav via
-//! `encode_wav_16k_mono` and fed to `SFSpeechURLRecognitionRequest`, avoiding
-//! the objc2 bridging of `AVAudioPCMBuffer` / `AVAudioFormat`. Real-time
-//! partial streaming is future work.
-//!
-//! Authorization uses `SFSpeechRecognizer.requestAuthorization:` (completion
-//! handler block), mirroring `requestAccessForMediaType:` in `permissions.rs`.
-//! `transcribe()` returns a clear error when unauthorized.
-//!
-//! This module is not compiled on non-macOS platforms (see the cfg gate in
-//! `mod.rs`).
 
 #![cfg(target_os = "macos")]
 
@@ -45,82 +28,26 @@ const SF_AUTH_DENIED: i64 = 1;
 const SF_AUTH_RESTRICTED: i64 = 2;
 const SF_AUTH_AUTHORIZED: i64 = 3;
 
-/// Lower bound for the recognition callback wait. Recognition also has a
-/// coordinator-side dynamic timeout; this only guards against the block never
-/// firing and the thread blocking forever. Scaled with audio length; see
-/// `recognition_wait_budget`.
 const RECOGNITION_WAIT: Duration = Duration::from_secs(60);
-/// Polling interval for the recognition wait. Each round checks `cancel_flag`
-/// and task state, so after cancel/timeout the blocked thread exits within one
-/// interval (~100ms) instead of waiting out the full budget.
 const RECOGNITION_POLL: Duration = Duration::from_millis(100);
-/// `completed` value of `SFSpeechRecognitionTaskState` (NS_ENUM(NSInteger)).
-/// Entered once the task finishes (success, failure, or cancel) — the
-/// authoritative "no more callbacks" signal.
 const SF_TASK_STATE_COMPLETED: i64 = 4;
-/// Grace period after observing task completion, so an in-flight final
-/// resultHandler callback still lands in the accumulator instead of the
-/// "state flips first, callback arrives later" race dropping the last segment.
 const COMPLETION_GRACE: Duration = Duration::from_millis(250);
-/// Fallback finish condition: recognition ends after isFinal plus this much
-/// callback silence. Only guards against `state` polling never observing
-/// completed; the normal path settles via completed + COMPLETION_GRACE. With
-/// multiple segments isFinal can appear per utterance, and inter-utterance
-/// callback gaps (long pauses in the audio) must stay far below this
-/// threshold, or late text would be cut off.
+/// Fallback silence window after isFinal to end recognition.
 const FINAL_QUIESCENCE: Duration = Duration::from_secs(5);
 const AUTHORIZATION_WAIT: Duration = Duration::from_secs(30);
-/// Poll wait for engine availability (isAvailable): a freshly initialized
-/// recognizer is often briefly unavailable while language resources load
-/// asynchronously, then becomes ready. Error only after the full wait elapses.
 const AVAILABILITY_WAIT: Duration = Duration::from_secs(3);
 const AVAILABILITY_POLL: Duration = Duration::from_millis(100);
 
-/// Raw-pointer wrapper for `SFSpeechRecognitionTask`, used only to store the
-/// task handle from the spawn_blocking thread into
-/// `AppleSpeechAsr::active_task` so any thread (including one being cancelled
-/// on the tokio runtime) can call `-[SFSpeechRecognitionTask cancel]` to stop
-/// recognition.
-///
-/// SAFETY: `SFSpeechRecognitionTask` is a standard objc/ARC object whose
-/// `cancel` is documented by Speech.framework as safe to call from any thread
-/// (it dispatches to its own queue internally). The pointer is only stored in
-/// `active_task` or passed to `cancel` — never dereferenced or mutated. It is
-/// held only while the recognition request is alive: `recognize_file` resets
-/// `active_task` to `None` before returning, while recognizer / request still
-/// strongly reference the task from the same stack frame, so it is not freed
-/// early. Passing the raw pointer across threads and calling `cancel` is
-/// therefore memory- and thread-safe. `Sync` is not implemented — the wrapper
-/// is only used after being taken out under a `Mutex`, with no concurrent
-/// shared references.
+/// Raw-pointer wrapper for `SFSpeechRecognitionTask` used for cross-thread cancellation.
 struct SendableTask(*mut AnyObject);
 
-// SAFETY: see the `SendableTask` doc comment — the underlying
-// SFSpeechRecognitionTask is thread-safe, `cancel` can be called
-// cross-thread, and the wrapper only carries the pointer for storing and
-// cancelling.
 unsafe impl Send for SendableTask {}
 
 pub struct AppleSpeechAsr {
-    /// Buffer of 16-bit LE PCM bytes (stores whatever the recorder pushes).
     buffer: Mutex<Vec<u8>>,
-    /// Recognition locale (Apple identifier, e.g. "zh-CN"); None = system
-    /// default. Mapped from the user's working language — one
-    /// SFSpeechRecognizer instance handles a single language, and without an
-    /// explicit locale it falls back to the system preferred language (often
-    /// English), which mis-recognizes other languages (root cause of a
-    /// user-reported bug).
+    /// Recognition locale (Apple identifier, e.g. "zh-CN"); None uses system default.
     locale: Option<String>,
-    /// Cancel flag. Set by `cancel()`; the wait loop in `recognize_file`
-    /// checks it each round and, when set, gives up waiting and cancels the
-    /// underlying recognition task — so spawn_blocking threads abandoned by
-    /// the outer dynamic timeout or by `cancel()` exit within ~100ms instead
-    /// of waiting out `RECOGNITION_WAIT`.
     cancel_flag: Arc<AtomicBool>,
-    /// Handle of the in-flight recognition task. `recognize_file` stores it as
-    /// soon as the task exists and clears it before returning; `cancel()`
-    /// takes it and calls `-[SFSpeechRecognitionTask cancel]` to stop
-    /// recognition.
     active_task: Arc<Mutex<Option<SendableTask>>>,
 }
 
@@ -134,20 +61,12 @@ impl AppleSpeechAsr {
         }
     }
 
-    /// Duration (ms) of buffered audio, without consuming the recording.
     pub fn buffer_duration_ms(&self) -> u64 {
         (self.buffer.lock().len() as u64 / 2) * 1000 / 16_000
     }
 
-    /// Called on stop: encode the buffer into a temp wav, feed it to
-    /// `SFSpeechURLRecognitionRequest`, and return the synchronized result.
-    ///
-    /// On failure the buffer is kept (consistent with WhisperBatchASR /
-    /// LocalQwenAsr): denied permission or recognition failure must not
-    /// discard the user's recording. Only the success path clears the buffer.
+    /// Encode buffered PCM to a temp WAV and run synchronous `SFSpeechURLRecognitionRequest`.
     pub async fn transcribe(&self) -> Result<RawTranscript> {
-        // clone instead of take: called once per session, a few MB is
-        // acceptable, and the buffer survives failures.
         let pcm = self.buffer.lock().clone();
         if pcm.is_empty() {
             return Ok(RawTranscript {
@@ -158,17 +77,12 @@ impl AppleSpeechAsr {
         let duration_ms = (pcm.len() as u64 / 2) * 1000 / 16_000;
         let locale = self.locale.clone();
 
-        // Each Core session owns a fresh recognizer. Never reset cancellation:
-        // cancel may race with the first poll of this future.
         if self.cancel_flag.load(Ordering::SeqCst) {
             bail!("语音识别已取消");
         }
         let cancel_flag = Arc::clone(&self.cancel_flag);
         let active_task = Arc::clone(&self.active_task);
 
-        // SFSpeechRecognizer bridges synchronously over the objc runloop and
-        // blocks; run it in spawn_blocking to keep the tokio runtime free,
-        // via the same Tauri-owned runtime handle as LocalQwenAsr.
         let result = tauri::async_runtime::spawn_blocking(move || {
             autoreleasepool(|_| {
                 transcribe_pcm_blocking(
@@ -190,18 +104,8 @@ impl AppleSpeechAsr {
     }
 
     pub fn cancel(&self) {
-        // Set the cancel flag first: the wait loop sees it on its next round
-        // (~100ms) and gives up waiting, releasing the blocked thread.
         self.cancel_flag.store(true, Ordering::SeqCst);
-        // Then actually terminate the in-flight recognition task, if any,
-        // calling cancel immediately after taking the handle.
         if let Some(task) = self.active_task.lock().take() {
-            // SAFETY: `task.0` is the SFSpeechRecognitionTask pointer returned
-            // by `recognitionTaskWithRequest:`. `-[SFSpeechRecognitionTask
-            // cancel]` takes no arguments, returns nothing, and is documented
-            // by Speech.framework as callable from any thread. Only cancel is
-            // invoked, the pointer is not dereferenced, and the handle is not
-            // used again (already taken out of the Option).
             let _: () = unsafe { msg_send![task.0, cancel] };
             log::info!("[apple-speech] recognition task cancelled");
         }
@@ -221,9 +125,6 @@ impl crate::recorder::AudioConsumer for AppleSpeechAsr {
     }
 }
 
-/// Write the PCM to a temp wav, ensure authorization, run batch recognition,
-/// delete the temp file, and return the result. Runs synchronously on a
-/// spawn_blocking thread.
 fn transcribe_pcm_blocking(
     pcm: &[u8],
     duration_ms: u64,
@@ -239,8 +140,6 @@ fn transcribe_pcm_blocking(
         .collect();
     let wav = encode_wav_16k_mono(&samples);
 
-    // Temp wav: unique filename avoids concurrent-session collisions; deleted
-    // when done (RAII guard).
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let path = std::env::temp_dir().join(format!(
@@ -265,15 +164,9 @@ fn transcribe_pcm_blocking(
     Ok(RawTranscript { text, duration_ms })
 }
 
-/// If authorization is not yet determined, show the system prompt and wait;
-/// any final non-authorized status returns a clear error.
 fn ensure_authorized() -> Result<()> {
     let cls = speech_recognizer_class()?;
 
-    // SFSpeechRecognizer.authorizationStatus (class method).
-    // SAFETY: `cls` is the resolved `SFSpeechRecognizer` class object;
-    // `authorizationStatus` is a no-argument class method returning NSInteger
-    // (i64).
     let status: i64 = unsafe { msg_send![cls, authorizationStatus] };
     if status == SF_AUTH_AUTHORIZED {
         return Ok(());
@@ -288,20 +181,11 @@ fn ensure_authorized() -> Result<()> {
         bail!("语音识别授权状态未知: {status}");
     }
 
-    // NotDetermined: show the system authorization prompt and wait
-    // synchronously for the callback, using the same block pattern as
-    // permissions.rs.
     let (tx, rx) = mpsc::channel();
     let block = RcBlock::new(move |granted_status: i64| {
         let _ = tx.send(granted_status);
     });
     log::info!("[apple-speech] requesting SFSpeechRecognizer authorization");
-    // SAFETY: `requestAuthorization:` takes a
-    // `void(^)(SFSpeechRecognizerAuthorizationStatus)` block whose callback
-    // argument is NSInteger (i64). `&*block` is a stable block2 pointer and
-    // the block is owned by `block` until end of scope — the callback fires
-    // after the user answers the system prompt, before `rx.recv_timeout`
-    // returns, so the block outlives the callback.
     let _: () = unsafe { msg_send![cls, requestAuthorization: &*block] };
 
     let granted = match rx.recv_timeout(AUTHORIZATION_WAIT) {
@@ -318,22 +202,7 @@ fn ensure_authorized() -> Result<()> {
     }
 }
 
-/// Run one batch recognition of the given wav file via
-/// `SFSpeechURLRecognitionRequest`, synchronizing the async
-/// `recognitionTaskWithRequest:resultHandler:` callbacks.
-///
-/// Multi-utterance accumulation: on-device recognition splits audio at pauses
-/// into utterances, each reported separately with its text reset (see the
-/// `SegmentAccumulator` docs). So the loop cannot stop at the first isFinal —
-/// the resultHandler only feeds each callback into `SegmentAccumulator`, and
-/// the wait loop decides real completion via `task.state == completed` (plus
-/// an isFinal-then-silence fallback) before joining all segments.
-///
-/// Waiting polls every `RECOGNITION_POLL`: each round checks `cancel_flag`,
-/// and on set cancels the underlying task and returns a "cancelled" error so
-/// threads abandoned by the outer dynamic timeout or by `cancel()` exit
-/// within ~100ms. `active_task` is cleared on every exit path (an RAII guard
-/// covers `?` early returns).
+/// Run batch recognition on `wav_path` via `SFSpeechURLRecognitionRequest` and accumulate utterances.
 fn recognize_file(
     wav_path: &str,
     locale: Option<&str>,
@@ -344,35 +213,18 @@ fn recognize_file(
     let recognizer_owner = create_recognizer(locale)?;
     let recognizer = Retained::as_ptr(&recognizer_owner) as *mut AnyObject;
 
-    // Engine availability wait (isAvailable race): a just-initialized
-    // SFSpeechRecognizer often reports isAvailable == false briefly while
-    // language resources load asynchronously. Previously any false bailed out
-    // — the main cause of intermittent failures. Now poll for a few seconds
-    // before deciding.
     wait_until_available(recognizer)?;
 
     let url = file_url(wav_path)?;
     let request_owner = create_url_request(url)?;
     let request = Retained::as_ptr(&request_owner) as *mut AnyObject;
 
-    // Prefer on-device: force on-device recognition when the device supports
-    // it for the current language (audio stays local for privacy, works
-    // offline, immune to network issues). Unsupported languages fall back to
-    // the system default (possibly networked) so recognition still works.
     configure_on_device(recognizer, request);
 
-    // Enable partial results explicitly: utterance boundary signals (results
-    // with non-null speechRecognitionMetadata) arrive in non-final callbacks;
-    // without partials there are no boundaries to accumulate on.
-    // SAFETY: `request` is an SFSpeechURLRecognitionRequest (the BOOL setter
-    // comes from the parent class).
     let _: () = unsafe { msg_send![request, setShouldReportPartialResults: Bool::new(true)] };
 
     let shared = Arc::new(Mutex::new(RecognitionShared::default()));
     let shared_cb = Arc::clone(&shared);
-    // resultHandler: void(^)(SFSpeechRecognitionResult *result, NSError *error).
-    // The callback only unwraps and feeds the accumulator; completion is
-    // decided entirely by the wait loop below.
     let block = RcBlock::new(move |result: *mut AnyObject, error: *mut AnyObject| {
         let (recognized, callback_error) = extract_callback(result, error);
         let mut s = shared_cb.lock();
@@ -380,13 +232,6 @@ fn recognize_file(
     });
 
     log::info!("[apple-speech] starting recognitionTaskWithRequest");
-    // SAFETY: `recognizer` is valid; `request` is a valid
-    // `SFSpeechURLRecognitionRequest`; `&*block` is a stable block pointer and
-    // the block is owned by `block` until end of scope. The returned
-    // `SFSpeechRecognitionTask` is strongly referenced by the recognizer until
-    // completion; we additionally store the handle in `active_task` so
-    // `cancel()` can terminate it from another thread (see the SendableTask
-    // docs).
     let task: *mut AnyObject = unsafe {
         msg_send![
             recognizer,
@@ -401,15 +246,9 @@ fn recognize_file(
         unsafe { Retained::retain(task) }.ok_or_else(|| anyhow!("无法创建 Apple 语音识别任务"))?;
     let _task_owner = RecognitionTaskGuard(task_owner);
 
-    // Store the handle for cancel(); the guard clears it back to None on every
-    // exit path to avoid a dangling handle.
     *active_task.lock() = Some(SendableTask(task));
     let _task_guard = ActiveTaskGuard(active_task);
 
-    // Polling wait: each round checks cancel_flag first, then error /
-    // termination conditions; times out past the budget scaled to audio
-    // length (the outer coordinator's dynamic timeout usually fires first —
-    // this only guards against lost callbacks).
     let deadline = Instant::now() + recognition_wait_budget(duration_ms);
     loop {
         let now = Instant::now();
@@ -423,14 +262,7 @@ fn recognize_file(
         match decision {
             RecognitionDecision::Cancel => {
                 drop(s);
-                // If cancel() has not taken the handle yet (e.g. a timeout
-                // path only set the flag), send cancel here so the underlying
-                // task is actually terminated instead of running to
-                // completion.
                 if let Some(t) = active_task.lock().take() {
-                    // SAFETY: see the SendableTask docs — `cancel` takes no
-                    // arguments, is callable cross-thread, and is only invoked,
-                    // never dereferenced.
                     let _: () = unsafe { msg_send![t.0, cancel] };
                 }
                 bail!("语音识别已取消");
@@ -439,9 +271,6 @@ fn recognize_file(
                 let Some(err) = s.error.take() else {
                     bail!("语音识别失败：终止状态缺少错误详情");
                 };
-                // When result and error arrive together, record_callback
-                // already folded the result; salvaging here settles it exactly
-                // once and never replays a committed final.
                 let salvaged = s.acc.salvage();
                 if salvaged.is_empty() {
                     bail!("语音识别失败: {err}");
@@ -466,11 +295,6 @@ fn recognize_file(
         }
 
         std::thread::sleep(RECOGNITION_POLL);
-        // SAFETY: `task` stays alive, strongly referenced by the recognizer
-        // within this stack frame (see above); `state` is a no-argument
-        // read-only property returning NSInteger (i64). Reading an integer
-        // property across threads at worst yields a momentarily stale value,
-        // caught up on the next round (~100ms), without affecting correctness.
         let state: i64 = unsafe { msg_send![task, state] };
         if state == SF_TASK_STATE_COMPLETED {
             shared.lock().lifecycle.record_completed(Instant::now());
@@ -478,21 +302,12 @@ fn recognize_file(
     }
 }
 
-/// Recognition wait budget: audio duration + 30s, at least `RECOGNITION_WAIT`.
-/// Batch recognition is usually far faster than real time, but long recordings
-/// (multiple segments, results per segment) must not be cut off by the fixed
-/// 60s cap. The outer coordinator's dynamic timeout still fires first.
 fn recognition_wait_budget(duration_ms: u64) -> Duration {
     RECOGNITION_WAIT.max(Duration::from_millis(duration_ms).saturating_add(Duration::from_secs(30)))
 }
 
-/// Ensures `active_task` is reset to `None` on every exit path of
-/// `recognize_file` (including `?` early returns, normal return, cancel and
-/// timeout) so a dangling task handle cannot be misused by a later `cancel()`.
 struct ActiveTaskGuard<'a>(&'a Mutex<Option<SendableTask>>);
 
-/// Stop work on all exits, including timeout/error/partial-result salvage.
-/// Declared before ActiveTaskGuard so the cross-thread slot clears first.
 struct RecognitionTaskGuard(Retained<AnyObject>);
 
 impl Drop for RecognitionTaskGuard {
@@ -508,9 +323,6 @@ impl Drop for ActiveTaskGuard<'_> {
     }
 }
 
-/// Poll until the recognition engine is available. isAvailable can be briefly
-/// false right after init (resources loading asynchronously); error with
-/// guidance only after AVAILABILITY_WAIT elapses with no availability.
 fn wait_until_available(recognizer: *mut AnyObject) -> Result<()> {
     let deadline = std::time::Instant::now() + AVAILABILITY_WAIT;
     loop {
@@ -529,19 +341,9 @@ fn wait_until_available(recognizer: *mut AnyObject) -> Result<()> {
     }
 }
 
-/// Force on-device recognition for languages that support it (audio stays
-/// local, works offline); leave others unset so they fall back to the system
-/// default (possibly networked) and still work.
 fn configure_on_device(recognizer: *mut AnyObject, request: *mut AnyObject) {
-    // SFSpeechRecognizer.supportsOnDeviceRecognition (macOS 10.15+, BOOL
-    // property).
-    // SAFETY: `recognizer` is valid; no-argument call returning BOOL.
     let supports: Bool = unsafe { msg_send![recognizer, supportsOnDeviceRecognition] };
     if supports.as_bool() {
-        // SFSpeechRecognitionRequest.requiresOnDeviceRecognition = YES.
-        // SAFETY: `request` is an SFSpeechURLRecognitionRequest (the setter is
-        // provided by the parent class SFSpeechRecognitionRequest); BOOL
-        // argument.
         let _: () = unsafe { msg_send![request, setRequiresOnDeviceRecognition: Bool::new(true)] };
         log::info!("[apple-speech] on-device recognition enabled");
     } else {
@@ -551,13 +353,10 @@ fn configure_on_device(recognizer: *mut AnyObject, request: *mut AnyObject) {
     }
 }
 
-/// State shared between the resultHandler callback and the wait loop (written
-/// by the block side, read by the polling side).
 #[derive(Default)]
 struct RecognitionShared {
     acc: SegmentAccumulator,
     lifecycle: RecognitionLifecycle,
-    /// First recognition error (the first is kept, later ones ignored).
     error: Option<String>,
 }
 
@@ -656,9 +455,6 @@ impl RecognitionLifecycle {
     }
 }
 
-/// Unwrap both the recognition result and the error from `(result, error)`.
-/// Apple allows both in one callback; callers must fold the result before
-/// recording the error so error salvage includes this final text exactly once.
 fn extract_callback(
     result: *mut AnyObject,
     error: *mut AnyObject,
@@ -676,11 +472,6 @@ fn extract_callback(
     // SAFETY: `result` is non-null and an `SFSpeechRecognitionResult`;
     // `isFinal` is a no-argument call returning BOOL.
     let is_final: Bool = unsafe { msg_send![result, isFinal] };
-    // Non-null speechRecognitionMetadata = an utterance ends (macOS 11.3+).
-    // Older systems lack the selector; probe with respondsToSelector first to
-    // avoid crashing on an unknown selector.
-    // SAFETY: `respondsToSelector:` is an NSObject protocol method taking a Sel
-    // and returning BOOL.
     let has_metadata_sel: Bool =
         unsafe { msg_send![result, respondsToSelector: sel!(speechRecognitionMetadata)] };
     let utterance_ended = if has_metadata_sel.as_bool() {
@@ -691,9 +482,6 @@ fn extract_callback(
     } else {
         false
     };
-    // result.bestTranscription.formattedString → NSString → Rust String.
-    // SAFETY: `result` is non-null; `bestTranscription` returns SFTranscription
-    // (possibly nil), `formattedString` returns NSString.
     let transcription: *mut AnyObject = unsafe { msg_send![result, bestTranscription] };
     let text = if transcription.is_null() {
         String::new()
@@ -709,50 +497,18 @@ fn extract_callback(
     (Some(recognized), callback_error)
 }
 
-/// Accumulates recognized text across utterances (fixes loss of pre-pause
-/// text; issue: Apple Speech truncation at pauses).
-///
-/// Apple on-device recognition (`requiresOnDeviceRecognition`) splits audio at
-/// pauses into utterances: each utterance end reports one result carrying
-/// `speechRecognitionMetadata` whose text covers only that utterance, then
-/// partial text restarts from empty; `isFinal` usually appears only on the
-/// last utterance (some system versions emit isFinal per utterance). Keeping
-/// only the first isFinal's text discards every earlier utterance — the root
-/// cause of "pausing mid-speech loses everything said before". Each utterance
-/// is stored here and the segments are joined with CJK rules when recognition
-/// ends.
-///
-/// Server-side recognition has no utterance resets: partials accumulate
-/// throughout and the final is the full text, so `segments` receives a single
-/// final full-text entry (or one merged via prefix replacement) — the same
-/// behavior as before.
+/// Accumulates recognized utterances across pauses and joins segments.
 #[derive(Default)]
 struct SegmentAccumulator {
-    /// Texts of finished utterances, in order.
     segments: Vec<String>,
-    /// Latest partial text of the current utterance.
     current: String,
-    /// Whether a new-generation partial was seen since the last explicit
-    /// boundary commit. Distinguishes "next utterance" from the same task
-    /// replaying final full text at the end, without guessing identity from
-    /// cross-utterance text prefixes.
     current_generation_active: bool,
-    /// Cumulative full text the task may replay at completion; only an
-    /// explicit boundary may create this candidate. Identical-text isFinal-only
-    /// sequences must still count as distinct utterances.
     cumulative_replay_candidate: Option<String>,
 }
 
 impl SegmentAccumulator {
-    /// Feed one recognition callback. Text with `utterance_ended` / `is_final`
-    /// is treated as the utterance's complete text and committed; a plain
-    /// partial only updates `current` unless a silent reset is detected.
     fn fold(&mut self, text: &str, utterance_ended: bool, is_final: bool) {
         if utterance_ended {
-            // metadata is Apple's explicit utterance evidence; adjacent texts
-            // that are equal or prefixes of each other must still be committed
-            // separately, so normal repetition/self-correction is not swallowed
-            // as a cumulative replay.
             let segment = if text.trim().is_empty() {
                 std::mem::take(&mut self.current)
             } else {
@@ -768,10 +524,6 @@ impl SegmentAccumulator {
             } else {
                 text.to_string()
             };
-            // Only a snapshot created by a metadata boundary proves this is
-            // the same task replaying cumulative full text; deduplicating on
-            // "final text == joined" alone would drop consecutive identical
-            // final-only utterances.
             let normalized_segment = normalized(&segment);
             let is_cumulative_replay = !self.current_generation_active
                 && self.cumulative_replay_candidate.as_deref() == Some(normalized_segment.as_str());
@@ -782,10 +534,6 @@ impl SegmentAccumulator {
             self.current.clear();
             self.current_generation_active = false;
         } else if self.reset_detected(text) {
-            // Defensive path: no metadata boundary callback but the partial
-            // shrank sharply — on-device recognition silently started a new
-            // utterance. Commit the longest partial seen for the previous
-            // utterance, then accumulate from the new text.
             let previous = std::mem::take(&mut self.current);
             self.push_segment(&previous);
             self.current = text.to_string();
@@ -798,19 +546,12 @@ impl SegmentAccumulator {
         }
     }
 
-    /// Treats a sharp partial shrink as an utterance reset. Conservative
-    /// threshold (previous text >= 12 chars and new text below 1/3 of it):
-    /// normal hypothesis revisions only make small edits.
     fn reset_detected(&self, text: &str) -> bool {
         let current_chars = self.current.chars().count();
         let new_chars = text.chars().count();
         current_chars >= 12 && new_chars.saturating_mul(3) < current_chars
     }
 
-    /// Commits an explicit utterance. The caller first determines commit
-    /// identity from metadata / generation / final state; no cross-utterance
-    /// text heuristics here, so normal repetition and prefix-style
-    /// self-correction are not swallowed.
     fn push_segment(&mut self, text: &str) {
         let trimmed = text.trim();
         if trimmed.is_empty() {
@@ -819,8 +560,6 @@ impl SegmentAccumulator {
         self.segments.push(trimmed.to_string());
     }
 
-    /// Final settlement: commit any residual partial, then return the joined
-    /// text of all utterances.
     fn salvage(&mut self) -> String {
         if self.current_generation_active {
             let current = std::mem::take(&mut self.current);
@@ -834,9 +573,7 @@ impl SegmentAccumulator {
         self.segments.len()
     }
 
-    /// Utterance joining: Han, hiragana, katakana and CJK punctuation connect
-    /// without spaces; other scripts (Korean, Cyrillic, Arabic, ...) get word
-    /// spaces. The LLM still normalizes in polish mode.
+    /// Joins utterances without spaces for CJK scripts and with spaces for others.
     fn joined(&self) -> String {
         let mut out = String::new();
         for segment in &self.segments {
@@ -940,9 +677,6 @@ fn is_closing_punctuation(c: char) -> bool {
     )
 }
 
-/// Whitespace-insensitive comparison: strips all whitespace. Utterance joins
-/// and engine full-text replays may use different separators, so compare
-/// content only.
 fn normalized(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
@@ -953,8 +687,6 @@ fn speech_recognizer_class() -> Result<&'static AnyClass> {
     })
 }
 
-/// When a working language is given, its locale must be used; return an error
-/// on failure instead of silently recognizing with the system default language.
 fn create_recognizer(locale: Option<&str>) -> Result<Retained<AnyObject>> {
     let cls = speech_recognizer_class()?;
     let requested_locale = locale
@@ -968,10 +700,6 @@ fn create_recognizer(locale: Option<&str>) -> Result<Retained<AnyObject>> {
                 "[apple-speech] recognizer locale = {}",
                 locale.unwrap_or("")
             );
-            // SAFETY: `cls` is the SFSpeechRecognizer class; `alloc` yields an
-            // uninitialized instance, `initWithLocale:` initializes it with a
-            // valid NSLocale, and the returned instance is handed to the
-            // caller (ARC-managed).
             unsafe {
                 let alloc: *mut AnyObject = msg_send![cls, alloc];
                 msg_send![alloc, initWithLocale: ns_loc]
@@ -990,14 +718,9 @@ fn create_recognizer(locale: Option<&str>) -> Result<Retained<AnyObject>> {
         .ok_or_else(|| anyhow!("无法创建 SFSpeechRecognizer（当前语言可能不支持语音识别）"))
 }
 
-/// `[NSLocale localeWithLocaleIdentifier:<id>]`. Returns None on failure so
-/// the caller reports the selected language as unavailable.
 fn ns_locale(identifier: &str) -> Option<*mut AnyObject> {
     let ns_id = ns_string_from_str(identifier).ok()?;
     let cls = AnyClass::get("NSLocale")?;
-    // SAFETY: `cls` is NSLocale; `localeWithLocaleIdentifier:` takes an
-    // NSString (`ns_id` is valid) and returns an autoreleased NSLocale (alive
-    // in the spawn_blocking thread's autorelease pool).
     let loc: *mut AnyObject = unsafe { msg_send![cls, localeWithLocaleIdentifier: ns_id] };
     if loc.is_null() {
         None
@@ -1006,21 +729,13 @@ fn ns_locale(identifier: &str) -> Option<*mut AnyObject> {
     }
 }
 
-/// Maps the preferred working language to an Apple locale; the caller must
-/// still check system availability. Unlisted languages return None so the
-/// caller reports them as unsupported instead of switching to the system
-/// default.
 pub fn native_name_to_apple_locale(native_name: &str) -> Option<String> {
     openless_core::language_catalog::apple_speech_locale(native_name)
 }
 
-/// `[NSURL fileURLWithPath:<path>]`.
 fn file_url(path: &str) -> Result<*mut AnyObject> {
     let ns_path = ns_string_from_str(path)?;
     let cls = AnyClass::get("NSURL").ok_or_else(|| anyhow!("NSURL 类不可用"))?;
-    // SAFETY: `cls` is NSURL; `fileURLWithPath:` takes an NSString (`ns_path`
-    // is valid) and returns an autoreleased NSURL (alive in the spawn_blocking
-    // thread's implicit autorelease pool).
     let url: *mut AnyObject = unsafe { msg_send![cls, fileURLWithPath: ns_path] };
     if url.is_null() {
         bail!("构造文件 URL 失败: {path}");
@@ -1028,7 +743,6 @@ fn file_url(path: &str) -> Result<*mut AnyObject> {
     Ok(url)
 }
 
-/// `[[SFSpeechURLRecognitionRequest alloc] initWithURL:<url>]`.
 fn create_url_request(url: *mut AnyObject) -> Result<Retained<AnyObject>> {
     let cls = AnyClass::get("SFSpeechURLRecognitionRequest")
         .ok_or_else(|| anyhow!("SFSpeechURLRecognitionRequest 类不可用"))?;
@@ -1043,14 +757,9 @@ fn create_url_request(url: *mut AnyObject) -> Result<Retained<AnyObject>> {
         .ok_or_else(|| anyhow!("构造 SFSpeechURLRecognitionRequest 失败"))
 }
 
-/// `[NSString stringWithUTF8String:<bytes>]`. `s` must not contain an interior
-/// NUL.
 fn ns_string_from_str(s: &str) -> Result<*mut AnyObject> {
     let c = std::ffi::CString::new(s).context("字符串含 NUL，无法构造 NSString")?;
     let cls = AnyClass::get("NSString").ok_or_else(|| anyhow!("NSString 类不可用"))?;
-    // SAFETY: `cls` is NSString; `stringWithUTF8String:` takes a
-    // NUL-terminated C string (`c.as_ptr()` is valid while `c` lives, the call
-    // completes synchronously, and NSString copies the contents).
     let ns: *mut AnyObject = unsafe { msg_send![cls, stringWithUTF8String: c.as_ptr()] };
     if ns.is_null() {
         bail!("stringWithUTF8String 返回 nil");
@@ -1058,14 +767,10 @@ fn ns_string_from_str(s: &str) -> Result<*mut AnyObject> {
     Ok(ns)
 }
 
-/// NSString → Rust String (via `UTF8String`). Returns an empty string for nil.
 fn ns_string_to_rust(ns: *mut AnyObject) -> String {
     if ns.is_null() {
         return String::new();
     }
-    // SAFETY: `ns` is non-null and an NSString; `UTF8String` returns a pointer
-    // into the NSString's internal NUL-terminated UTF-8 buffer, valid while
-    // the autorelease pool lives. Copied into an owned String immediately.
     let ptr: *const std::os::raw::c_char = unsafe { msg_send![ns, UTF8String] };
     if ptr.is_null() {
         return String::new();
@@ -1077,7 +782,6 @@ fn ns_string_to_rust(ns: *mut AnyObject) -> String {
         .into_owned()
 }
 
-/// NSError → human-readable string (`localizedDescription`).
 fn ns_error_description(error: *mut AnyObject) -> String {
     if error.is_null() {
         return "未知错误".to_string();
@@ -1093,16 +797,12 @@ fn ns_error_description(error: *mut AnyObject) -> String {
     }
 }
 
-/// Process-local monotonic suffix, avoiding concurrent temp wav filename
-/// collisions within the process.
 fn unique_suffix() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
-/// RAII temp-file cleanup: deletes the wav when transcribe returns (success
-/// or failure).
 struct TempFileGuard<'a>(&'a std::path::Path);
 
 impl Drop for TempFileGuard<'_> {
@@ -1118,7 +818,6 @@ impl Drop for TempFileGuard<'_> {
 
 pub(crate) const PROVIDER_ID: &str = "apple-speech";
 
-/// System-service adapter; deliberately has no model store/runtime dependency.
 pub(crate) struct AppleSpeechTranscriptionEngine;
 
 struct AppleSpeechSession {
@@ -1148,7 +847,6 @@ impl TranscriptionEngine for AppleSpeechTranscriptionEngine {
                     })
                 })
                 .transpose()?;
-            // Request OS authorization at startup, not after the user has recorded.
             tauri::async_runtime::spawn_blocking(|| autoreleasepool(|_| ensure_authorized()))
                 .await
                 .map_err(speech_error)?
@@ -1219,7 +917,6 @@ mod tests {
     fn buffer_duration_tracks_consumed_pcm() {
         let asr = AppleSpeechAsr::new(None);
         assert_eq!(asr.buffer_duration_ms(), 0);
-        // 16k * 2 bytes/sample * 1s = 32000 bytes.
         asr.consume_pcm_chunk(&vec![0u8; 32_000]);
         assert_eq!(asr.buffer_duration_ms(), 1_000);
         asr.consume_pcm_chunk(&vec![0u8; 16_000]);
@@ -1231,7 +928,6 @@ mod tests {
         let asr = AppleSpeechAsr::new(None);
         asr.consume_pcm_chunk(&vec![0u8; 32_000]);
         asr.cancel_flag.store(true, Ordering::SeqCst);
-        // Must return before authorization/native recognition; never opens a prompt.
         assert!(asr
             .transcribe()
             .await
@@ -1316,10 +1012,6 @@ mod tests {
 
     #[test]
     fn active_task_guard_clears_handle_on_drop() {
-        // After active_task holds a handle, ActiveTaskGuard dropping out of
-        // scope must reset it to None. The dangling pointer is a placeholder
-        // only: the guard's Drop just takes and sets None, never touching the
-        // pointer's contents.
         let slot: Mutex<Option<SendableTask>> = Mutex::new(None);
         *slot.lock() = Some(SendableTask(std::ptr::null_mut()));
         assert!(slot.lock().is_some());
@@ -1334,21 +1026,15 @@ mod tests {
 
     #[test]
     fn cancel_on_empty_active_task_is_noop_and_sets_flag() {
-        // With active_task None, cancel() must issue no objc calls, only set
-        // the flag and clear the buffer.
         let asr = AppleSpeechAsr::new(None);
         assert!(asr.active_task.lock().is_none());
-        asr.cancel(); // must not panic
+        asr.cancel();
         assert!(asr.cancel_flag.load(Ordering::SeqCst));
         assert!(asr.active_task.lock().is_none());
     }
 
     #[tokio::test]
     async fn transcribe_empty_buffer_short_circuits_before_flag_reset() {
-        // An empty buffer early-returns before the cancel flag is reset, so
-        // recognition logic is not entered and the flag keeps its value. Pins
-        // the short-circuit order: reset happens only when recognition
-        // actually runs (non-empty buffer).
         let asr = AppleSpeechAsr::new(None);
         asr.cancel_flag.store(true, Ordering::SeqCst);
         let out = asr.transcribe().await.unwrap();
@@ -1358,19 +1044,13 @@ mod tests {
 
     #[test]
     fn sendable_task_is_send() {
-        // Compile-time assertion: SendableTask must be Send so spawn_blocking
-        // can capture it across threads.
         fn assert_send<T: Send>() {}
         assert_send::<SendableTask>();
         assert_send::<Arc<Mutex<Option<SendableTask>>>>();
     }
 
-    // ---- SegmentAccumulator: multi-utterance accumulation across pauses ----
-
     #[test]
     fn server_style_growing_partials_keep_full_final() {
-        // Server-side recognition: partials accumulate throughout, final is
-        // full text — behavior must match the old implementation.
         let mut acc = SegmentAccumulator::default();
         acc.fold("hello", false, false);
         acc.fold("hello there", false, false);
@@ -1380,20 +1060,16 @@ mod tests {
 
     #[test]
     fn on_device_pause_segments_are_all_kept() {
-        // User bug reproduction: a pause creates an utterance boundary
-        // (metadata); the old implementation kept only the last segment.
         let mut acc = SegmentAccumulator::default();
         acc.fold("今天天气", false, false);
-        acc.fold("今天天气很好", true, false); // pause -> utterance 1 ends
-        acc.fold("我们", false, false); // partials restart from empty
-        acc.fold("我们去公园", false, true); // last utterance ends with isFinal
+        acc.fold("今天天气很好", true, false);
+        acc.fold("我们", false, false);
+        acc.fold("我们去公园", false, true);
         assert_eq!(acc.salvage(), "今天天气很好我们去公园");
     }
 
     #[test]
     fn per_segment_finals_are_all_kept() {
-        // Some systems emit isFinal per utterance: every final must be
-        // stored, not just the first.
         let mut acc = SegmentAccumulator::default();
         acc.fold("第一段内容", false, true);
         acc.fold("第二段内容", false, true);
@@ -1402,8 +1078,6 @@ mod tests {
 
     #[test]
     fn repeated_per_segment_finals_are_distinct_utterances() {
-        // Two adjacent utterances can have identical content; the second
-        // final must not be swallowed as a task-level full-text replay.
         let mut acc = SegmentAccumulator::default();
         acc.fold("hello", false, true);
         acc.fold("hello", false, true);
@@ -1412,23 +1086,19 @@ mod tests {
 
     #[test]
     fn silent_reset_without_metadata_is_salvaged() {
-        // Defensive path: no metadata boundary and a sharp partial shrink ->
 
-        // commit the previous utterance first.
         let mut acc = SegmentAccumulator::default();
-        acc.fold("这是停顿之前说的很长一段话啊", false, false); // 14 chars
-        acc.fold("后", false, false); // sharp shrink -> reset detected
+        acc.fold("这是停顿之前说的很长一段话啊", false, false);
+        acc.fold("后", false, false);
         acc.fold("后半段", false, true);
         assert_eq!(acc.salvage(), "这是停顿之前说的很长一段话啊后半段");
     }
 
     #[test]
     fn small_revision_is_not_treated_as_reset() {
-        // Normal hypothesis revision (small shrink) must not trigger a reset,
-        // otherwise duplicates are manufactured.
         let mut acc = SegmentAccumulator::default();
         acc.fold("hello there my friend", false, false);
-        acc.fold("hello there my frien", false, false); // shrinks by only 1 char
+        acc.fold("hello there my frien", false, false);
         acc.fold("hello there my friends", false, true);
         assert_eq!(acc.salvage(), "hello there my friends");
     }
@@ -1459,10 +1129,6 @@ mod tests {
 
     #[test]
     fn full_text_replay_at_final_is_not_duplicated() {
-        // Defensive: after committing utterances one by one, a final
-        // replaying the cumulative full text (possibly with different
-        // separators) must be ignored via whitespace-insensitive dedup, not
-        // appended a second time.
         let mut acc = SegmentAccumulator::default();
         acc.fold("今天天气很好", true, false);
         acc.fold("我们去公园", true, false);
@@ -1472,8 +1138,6 @@ mod tests {
 
     #[test]
     fn empty_boundary_text_falls_back_to_partial() {
-        // Boundary results occasionally arrive empty: fall back to the longest
-        // partial seen for the current utterance so no content is lost.
         let mut acc = SegmentAccumulator::default();
         acc.fold("前半句", false, false);
         acc.fold("", true, false);
@@ -1483,8 +1147,6 @@ mod tests {
 
     #[test]
     fn salvage_includes_residual_partial() {
-        // Error fallback: even without a final, salvage the partials seen so
-        // far.
         let mut acc = SegmentAccumulator::default();
         acc.fold("说到一半", false, false);
         assert_eq!(acc.salvage(), "说到一半");
@@ -1532,14 +1194,9 @@ mod tests {
 
     #[test]
     fn recognition_wait_budget_scales_with_audio_length() {
-        // Short audio keeps the 60s floor; long audio scales to duration +
-        // 30s, no longer cut off by a fixed cap.
         assert_eq!(recognition_wait_budget(5_000), RECOGNITION_WAIT);
         assert_eq!(recognition_wait_budget(300_000), Duration::from_secs(330));
     }
-
-    // ---- RecognitionLifecycle: completion / late callbacks / quiescence and
-    // termination priority ----
 
     #[test]
     fn completed_task_waits_for_the_full_grace_period() {

@@ -32,9 +32,6 @@ const PIN_MAX_TOTAL_FAILS: u32 = 100;
 const RECOVERY_SESSION_CAP: usize = 64;
 const RECOVERY_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
-/// After an unexpected disconnect the host keeps polling the original stop, so the
-/// recognition and history close-out are not discarded. Deliberate cancellation and
-/// un-pairing still call disconnect directly, not through this path.
 pub async fn finish_remote_input_connection(
     remote: &dyn RemoteInputApi,
     connection_id: SessionId,
@@ -56,7 +53,6 @@ pub fn validate_pairing_pin(pin: &str) -> bool {
     pin.len() == REMOTE_INPUT_PAIRING_PIN_LEN && pin.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// Constant-time comparison for PINs and other short authentication tokens.
 pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     let mut diff = u8::from(left.len() != right.len());
     let max = left.len().max(right.len());
@@ -149,8 +145,6 @@ struct RemoteInputState {
     locale: String,
     pairing_pin: Option<SecretValue>,
     connections: HashMap<SessionId, RemoteConnectionState>,
-    // Credential recovery is separate from sessions; session IDs in the public state
-    // must not grant access to text.
     recoverable_sessions: VecDeque<(SessionId, SecretValue, std::time::Instant)>,
     pin_fails: HashMap<String, (u32, Option<std::time::Instant>)>,
     global_pin_fails: (u32, std::time::Instant),
@@ -166,8 +160,6 @@ struct RemoteConnectionState {
 struct RemoteStreamState {
     session_id: SessionId,
     sequence: RemoteStreamSequence,
-    // Finalization may await a slow provider. Keep the owner available so
-    // disconnect/cancel can still revoke it while rejecting further audio.
     finishing: bool,
 }
 
@@ -397,9 +389,6 @@ impl RemoteInputService {
         candidate: SecretValue,
     ) -> Result<RemoteAuthResult, BackendError> {
         let _lifecycle = self.lifecycle.lock().await;
-        // PIN rotation holds this same gate through persistence and server
-        // restart. Read the secret only after acquiring it: otherwise an auth
-        // queued during rotation can accept the old PIN on the new server.
         let expected = self.ensure_pairing_pin().await?;
         let mut state = self.state.lock().expect("remote input state lock poisoned");
         if !state.running {
@@ -618,9 +607,6 @@ impl RemoteInputService {
                 stream.finishing = true;
             }
         }
-        // Never hold the global lifecycle gate across ASR/LLM finalization.
-        // The socket can send cancel, disappear, or rotate its PIN meanwhile;
-        // all of those must be able to reach the still-owned audio session.
         let result = if cancel {
             self.runtime.cancel_audio_session(session_id).await
         } else {
@@ -639,8 +625,6 @@ impl RemoteInputService {
                     connection.stream = None;
                 }
                 _ => {
-                    // Cancellation already removed this generation. In
-                    // particular, a late finish must not clear a newer stream.
                     return Err(BackendError::new(
                         BackendErrorCode::Cancelled,
                         "remote audio stream was cancelled during finalization",
@@ -777,8 +761,6 @@ impl RemoteInputApi for RemoteInputService {
                 .state
                 .lock()
                 .expect("remote input state lock poisoned");
-            // Cancellation, service shutdown, or a PIN reset during the query must
-            // revoke recovery access immediately.
             if !allowed(&state) {
                 return Ok(RemoteInputRecovery::Unavailable);
             }

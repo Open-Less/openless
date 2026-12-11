@@ -39,19 +39,16 @@ const SMART: &str = "Meet on Wednesday.";
 type ServerSocket = WebSocketStream<TcpStream>;
 type ProgressReceiver = mpsc::UnboundedReceiver<(SessionId, EngineProgress)>;
 
-/// Bound asynchronous checks so a broken engine fails rather than hanging the suite.
 async fn within<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(5), future)
         .await
         .expect("Gemini Live engine test stalled")
 }
 
-/// A complete 100 ms frame ensures the engine sends PCM before recording stops.
 fn pcm() -> Vec<u8> {
     vec![42; 3_200]
 }
 
-/// Use channel-scoped credentials for Traditional and the independent Omni namespace.
 async fn credentials(endpoint: &str, smart: bool) -> Arc<InMemoryCredentialStore> {
     let store = Arc::new(InMemoryCredentialStore::default());
     let (namespace, provider, accounts) = if smart {
@@ -83,7 +80,6 @@ async fn credentials(endpoint: &str, smart: bool) -> Arc<InMemoryCredentialStore
     store
 }
 
-/// Include structured hints and a style prompt that dedicated transcription must ignore.
 fn context(smart: bool) -> Arc<DictationContext> {
     let mut context = DictationContext::default();
     context.audio_source = DictationAudioSource::External;
@@ -99,14 +95,12 @@ fn context(smart: bool) -> Arc<DictationContext> {
     Arc::new(context)
 }
 
-/// Bind a local endpoint; tests never require credentials or an external service.
 async fn endpoint() -> (TcpListener, String) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/v1beta", listener.local_addr().unwrap());
     (listener, endpoint)
 }
 
-/// Validate credentials using the handshake callback's fixed response signature.
 struct CheckCredentials;
 
 impl Callback for CheckCredentials {
@@ -117,7 +111,6 @@ impl Callback for CheckCredentials {
     }
 }
 
-/// Check the engine-selected mode and credentials before granting setup completion.
 async fn accept_setup(listener: &TcpListener, mode: &str) -> ServerSocket {
     let (stream, _) = within(listener.accept()).await.unwrap();
     let mut socket = within(tokio_tungstenite::accept_hdr_async(
@@ -136,7 +129,6 @@ async fn accept_setup(listener: &TcpListener, mode: &str) -> ServerSocket {
     socket
 }
 
-/// The real service uses binary JSON for setup acknowledgement.
 async fn activate(socket: &mut ServerSocket) {
     socket
         .send(Message::binary(
@@ -150,7 +142,6 @@ async fn activate(socket: &mut ServerSocket) {
     );
 }
 
-/// Read a client protocol frame while preserving a bounded failure time.
 async fn receive(socket: &mut ServerSocket) -> Value {
     let message = within(socket.next()).await.unwrap().unwrap();
     match message {
@@ -160,7 +151,6 @@ async fn receive(socket: &mut ServerSocket) -> Value {
     }
 }
 
-/// Assert the engine delivers canonical PCM, then revise a draft before stop is requested.
 async fn preview(socket: &mut ServerSocket) {
     let audio = receive(socket).await;
     assert_eq!(
@@ -183,7 +173,6 @@ async fn preview(socket: &mut ServerSocket) {
     }
 }
 
-/// Authoritative output is withheld until the engine sends its stop boundary.
 async fn finalize(socket: &mut ServerSocket, text: &str) {
     assert_eq!(
         receive(socket).await,
@@ -200,7 +189,6 @@ async fn finalize(socket: &mut ServerSocket, text: &str) {
         .unwrap();
 }
 
-/// Completion and cancellation must release the connection without another request.
 async fn assert_closed(socket: &mut ServerSocket, listener: &TcpListener) {
     match within(socket.next()).await {
         None | Some(Err(_)) | Some(Ok(Message::Close(_))) => {}
@@ -214,7 +202,6 @@ async fn assert_closed(socket: &mut ServerSocket, listener: &TcpListener) {
     );
 }
 
-/// Observe Traditional previews through the public transcription port.
 struct TextEvents(mpsc::UnboundedSender<TextStreamChunk>);
 
 impl TextStreamSink for TextEvents {
@@ -224,7 +211,6 @@ impl TextStreamSink for TextEvents {
     }
 }
 
-/// Observe Multimodal progress through the same port consumed by host UIs.
 struct ProgressEvents(mpsc::UnboundedSender<(SessionId, EngineProgress)>);
 
 impl EngineProgressSink for ProgressEvents {
@@ -234,7 +220,6 @@ impl EngineProgressSink for ProgressEvents {
     }
 }
 
-/// Simulate a host disappearing at the transition from recording to finalization.
 struct RejectFinalization(ProgressEvents);
 
 impl EngineProgressSink for RejectFinalization {
@@ -249,7 +234,6 @@ impl EngineProgressSink for RejectFinalization {
     }
 }
 
-/// Feed microphone PCM immediately, then hold stop before Live finalization can begin.
 struct BlockingStopRecorder {
     stop_entered: Arc<Notify>,
 }
@@ -270,7 +254,6 @@ impl AudioRecorder for BlockingStopRecorder {
     }
 }
 
-/// The test drops this pending stop future while the outer Omni session still owns Live.
 struct BlockingStopRecording {
     stop_entered: Arc<Notify>,
 }
@@ -284,7 +267,6 @@ impl ActiveRecording for BlockingStopRecording {
     }
 }
 
-/// Recording levels may accompany previews, but polished output must wait for stop.
 async fn next_preview(events: &mut ProgressReceiver, session: SessionId) -> TranscriptDelta {
     within(async {
         loop {
@@ -384,7 +366,6 @@ async fn multimodal_live_previews_before_stop_and_uses_smart_final_without_a_sec
     within(server).await.unwrap();
 }
 
-/// Exercise the production phase checks, insertion, and history through both audio entrypoints.
 async fn backend_finalizes_live_segments(
     segments: &'static [&'static str],
     completion_first: bool,
@@ -399,7 +380,6 @@ async fn backend_finalizes_live_segments(
                 receive(&mut socket).await,
                 json!({"realtimeInput": {"activityEnd": {}}})
             );
-            // A late hypothesis and changed final must remain valid while stop drains Live.
             if segments.len() > 1 {
                 socket
                     .send(Message::text(

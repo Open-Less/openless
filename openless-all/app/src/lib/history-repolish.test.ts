@@ -46,44 +46,37 @@ const modeLabel: Record<PolishMode, string> = {
   formal: 'Formal',
 };
 
-// Original pack exists (enabled) → returns that id.
 assert(
   resolveRepolishRetryPackId({ stylePackId: 'custom-alive' }, allPacks) === 'custom-alive',
   'retry should use the original pack id when the pack still exists',
 );
 
-// Original pack is disabled → still returns that id (history may come from a since-disabled pack; retry works while the pack exists).
 assert(
   resolveRepolishRetryPackId({ stylePackId: 'custom-disabled' }, allPacks) === 'custom-disabled',
   'retry should use the original pack id even when the pack is disabled',
 );
 
-// Builtin packs retry by their original id too.
 assert(
   resolveRepolishRetryPackId({ stylePackId: 'builtin.structured' }, allPacks) ===
     'builtin.structured',
   'retry should use the builtin pack id as-is',
 );
 
-// Pack was deleted → fall back (undefined; caller uses the currently active pack).
 assert(
   resolveRepolishRetryPackId({ stylePackId: 'deleted-pack' }, allPacks) === undefined,
   'retry should fall back when the original pack was deleted',
 );
 
-// Older history has no stylePackId → fall back.
 assert(
   resolveRepolishRetryPackId({ stylePackId: null }, allPacks) === undefined,
   'retry should fall back when the record has no stylePackId',
 );
 
-// Pack list not yet loaded (null) → fall back.
 assert(
   resolveRepolishRetryPackId({ stylePackId: 'custom-alive' }, null) === undefined,
   'retry should fall back while style packs are still loading',
 );
 
-// Builtin pack display name uses the i18n mode label; custom packs keep their own name.
 assert(
   packDisplayName(
     { ...pack('builtin.light', true, 'builtin', 'light'), name: '轻度润色' },
@@ -101,7 +94,6 @@ assert(
   'custom packs should display their own name',
 );
 
-// Dropdown default: prefer the active pack, then the first pack, empty list yields ''.
 assert(
   defaultPackId([pack('a', true), { ...pack('b', true), active: true }, pack('c', true)]) === 'b',
   'default should prefer the active pack',
@@ -112,8 +104,6 @@ assert(
 );
 assert(defaultPackId([]) === '', 'default should be empty for an empty list');
 
-// Retry fallback: when the original pack was deleted / not loaded, explicitly fall to the currently active
-// pack (then the first one); pass nothing only when the whole list is unusable.
 const enabledPacks: StylePack[] = [
   { ...pack('active-pack', true), active: true },
   pack('idle-pack', true),

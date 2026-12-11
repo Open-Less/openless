@@ -1,4 +1,5 @@
-# Repository-specific runner label used by the iOS checks.
+# Repository-specific runner labels used by OpenLess CI/CD.
 self-hosted-runner:
   labels:
     - xcode-27
+    - harmony

@@ -160,7 +160,11 @@ impl CoreSyncStore {
             .preferences
             .sync_snapshot(permit)
             .map_err(|_| DocumentError::CaptureFailed)?;
-        let prefs: crate::shared_types::UserPreferences = typed(&value)?;
+        let prefs = crate::UserPreferences::decode_value_with_profile(
+            value,
+            self.inner.repositories.preferences.platform_profile(),
+        )
+        .map_err(|_| DocumentError::Unsupported)?;
         let history = self
             .inner
             .repositories
@@ -262,23 +266,29 @@ impl CoreSyncStore {
         scope: &SyncScope,
         desired: &ValidatedSyncDocuments,
         permit: &ExclusivePermit,
+        allow_salvage: bool,
     ) -> DocumentResult<NativeRestore> {
         let mut state = ScopeState::decode(
             scope,
             self.inner.extensions.read_scope(scope.clone()).await?,
         )?;
-        let current = self
-            .inner
-            .repositories
-            .preferences
-            .sync_snapshot(permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
+        let store = &self.inner.repositories.preferences;
+        let current = if allow_salvage {
+            store.sync_snapshot_for_recovery(permit)
+        } else {
+            store.sync_snapshot(permit)
+        }
+        .map_err(|_| DocumentError::CaptureFailed)?;
         let mut preferences = current.clone();
         let map = preferences
             .as_object_mut()
             .ok_or(DocumentError::InvalidDocument)?;
-        // Unknown preferences have an encrypted home; never spread future keys into native files.
-        map.retain(|key, _| preference_field(key).is_some());
+        // Materialization carries forward optional fields omitted by a peer. Rebuild
+        // them from this complete image so a tombstone or an absent rollback value clears them.
+        let profile = store.platform_profile();
+        map.retain(|key, _| {
+            preference_field(key).is_some() && !is_optional_portable_preference(key)
+        });
         let mut retained = Vec::new();
         let mut ui = serde_json::Map::new();
         let mut channels = Vec::new();
@@ -292,6 +302,12 @@ impl CoreSyncStore {
             match doc.kind {
                 DocumentKind::Preferences => match preference_field(&doc.id) {
                     Some(field) if field.class == PreferenceClass::Portable => {
+                        map.insert(doc.id.clone(), doc.value.clone());
+                    }
+                    None if profile
+                        .preference_extension(&doc.id)
+                        .is_some_and(|spec| spec.permits_sync()) =>
+                    {
                         map.insert(doc.id.clone(), doc.value.clone());
                     }
                     None => retained.push(doc.clone()),
@@ -331,14 +347,28 @@ impl CoreSyncStore {
                 }
                 DocumentKind::DeviceProfile => retained.push(doc.clone()),
                 DocumentKind::StylePacks => {
-                    let record: StylePackRecord = typed(&doc.value)?;
-                    let pack: crate::style_packs::StylePack = typed(record.pack.expose())?;
+                    let mut record: StylePackRecord = typed(&doc.value)?;
+                    let mut pack: crate::style_packs::StylePack = typed(record.pack.expose())?;
+                    let was_imported = pack.kind == crate::style_packs::StylePackKind::Imported;
+                    crate::style_packs::normalize_synced_builtin_pack(&mut pack);
+                    let recognized_projection = was_imported
+                        && pack.kind == crate::style_packs::StylePackKind::Builtin;
                     let known_builtin = crate::style_packs::builtin_style_packs()
                         .iter()
                         .any(|builtin| builtin.id == pack.id);
-                    if known_builtin != (pack.kind == crate::style_packs::StylePackKind::Builtin) {
+                    let legacy = legacy_builtin_style_id(&pack.id);
+                    if legacy && pack.kind != crate::style_packs::StylePackKind::Builtin
+                        || !legacy
+                            && pack.kind == crate::style_packs::StylePackKind::Builtin
+                            && !known_builtin
+                            && !recognized_projection
+                            && !crate::style_packs::is_shipped_dictation_style(&pack)
+                    {
                         return Err(DocumentError::Unsupported);
                     }
+                    // Keep an edited projection imported, even at the official ID.
+                    // Only the style module can prove an unedited release/alias.
+                    record.pack = SecretJson::from_serializable(&pack)?;
                     if let Some(icon) = &record.icon {
                         validate_icon(icon)?;
                     }
@@ -349,7 +379,16 @@ impl CoreSyncStore {
                     u32::try_from(record.count).map_err(|_| DocumentError::Unsupported)?;
                     activity.push(record);
                 }
-                DocumentKind::VocabularyPresets => preset_records.push(typed(&doc.value)?),
+                DocumentKind::VocabularyPresets => {
+                    let record: VocabularyPresetRecord = typed(&doc.value)?;
+                    if record.origin == PresetOrigin::BuiltinState && record.id == "ai-research" {
+                        // This preset was merged into programmer. Keep the old state for clients
+                        // that still expose it, without changing the receiver's programmer setting.
+                        retained.push(doc.clone());
+                    } else {
+                        preset_records.push(record);
+                    }
+                }
                 DocumentKind::Dictionary | DocumentKind::Corrections | DocumentKind::History => {}
             }
         }
@@ -399,7 +438,8 @@ impl CoreSyncStore {
                 .unwrap_or_default();
             map.insert(key.into(), Value::String(active));
         }
-        let _: crate::shared_types::UserPreferences = typed(&preferences)?;
+        crate::UserPreferences::decode_value_with_profile(preferences.clone(), profile)
+            .map_err(|_| DocumentError::Unsupported)?;
         if !ui.contains_key("locale") || !ui.contains_key("fontScale") {
             return Err(DocumentError::Unsupported);
         }
@@ -482,7 +522,7 @@ impl CoreSyncStore {
         desired: &ValidatedSyncDocuments,
         permit: &ExclusivePermit,
     ) -> DocumentResult<()> {
-        self.preflight_native(scope, desired, permit)
+        self.preflight_native(scope, desired, permit, false)
             .await
             .map(|_| ())
     }
@@ -492,8 +532,11 @@ impl CoreSyncStore {
         scope: &SyncScope,
         desired: &ValidatedSyncDocuments,
         permit: &ExclusivePermit,
+        allow_salvage: bool,
     ) -> DocumentResult<()> {
-        let prepared = self.preflight_native(scope, desired, permit).await?;
+        let prepared = self
+            .preflight_native(scope, desired, permit, allow_salvage)
+            .await?;
         let repositories = &self.inner.repositories;
         // The durable before/after journal and recovery marker already exist here.
         repositories

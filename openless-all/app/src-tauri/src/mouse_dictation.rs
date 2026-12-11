@@ -1,9 +1,4 @@
-//! Global Mouse4 / Mouse5 dictation triggers via a dedicated mouse hook.
-//!
-//! Keyboard combos use `global-hotkey` / `RegisterHotKey`, which cannot register
-//! mouse buttons. This module mirrors the MacDictationKey / side-aware pattern:
-//! install a native listener and emit [`ComboHotkeyEvent`] into the shared
-//! combo bridge so Hold / Toggle edge semantics stay identical.
+//! Global Mouse4 / Mouse5 dictation triggers via a native mouse hook.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -31,7 +26,6 @@ impl MouseMonitorState {
                 send_edge(self, ComboHotkeyEvent::Pressed { at: Instant::now() });
             }
         } else {
-            // Release belongs to the accepted press even if modifiers changed.
             release_held(self);
         }
     }
@@ -43,7 +37,6 @@ pub struct MouseDictationMonitor {
 }
 
 impl MouseDictationMonitor {
-    /// A bridge failure drops the installed hook before returning to the transaction.
     pub fn start_with_bridge(
         binding: ShortcutBinding,
         bridge: impl FnOnce(std::sync::mpsc::Receiver<ComboHotkeyEvent>) -> Result<(), String>,
@@ -202,7 +195,6 @@ fn modifiers_match(required: &[String]) -> bool {
     #[cfg(all(target_os = "windows", not(test)))]
     {
         use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-        // Match hotkey.rs: use raw VK codes rather than VIRTUAL_KEY helpers.
         const VK_SHIFT: i32 = 0x10;
         const VK_CONTROL: i32 = 0x11;
         const VK_MENU: i32 = 0x12;
@@ -217,22 +209,18 @@ fn modifiers_match(required: &[String]) -> bool {
     }
     #[cfg(any(not(target_os = "windows"), test))]
     {
-        // Tests synthesize edges without real modifier state; require empty modifiers.
         match_modifier_states(required, [false; 4])
     }
 }
 
 fn match_modifier_states(required: &[String], down: [bool; 4]) -> bool {
-    // Exact matching also rejects unexpected modifiers for bare mouse bindings.
     ["ctrl", "alt", "shift", "super"]
         .into_iter()
         .zip(down)
         .all(|(tag, pressed)| pressed == required.iter().any(|required| required == tag))
 }
 
-/// Dispatch a Mouse4 / Mouse5 edge into the active monitor (if any).
 pub fn handle_button(primary: &str, pressed: bool) {
-    crate::recording_companion::event(primary, pressed);
     let Some(normalized) = normalize_mouse_primary(primary) else {
         return;
     };
@@ -282,7 +270,6 @@ pub mod platform {
                 .name("openless-mouse-hook".into())
                 .spawn(move || unsafe {
                     let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
-                    // Create the queue before publishing its thread id to Drop.
                     let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
                     let hook = match install() {
                         Ok(hook) => hook,
@@ -304,7 +291,6 @@ pub mod platform {
                     let _ = UnhookWindowsHookEx(hook);
                 })
                 .map_err(|e| format!("spawn mouse hook thread: {e}"))?;
-            // A timeout drops the rendezvous receiver; the worker then unhooks itself.
             let thread_id = ready_rx
                 .recv_timeout(std::time::Duration::from_secs(3))
                 .map_err(|error| format!("mouse hook startup failed: {error}"))??;
@@ -328,7 +314,6 @@ pub mod platform {
                     return;
                 }
             }
-            // MouseDictationMonitor released the callback's state lock before this join.
             if thread.join().is_err() {
                 log::error!("[mouse-dictation] hook thread panicked");
             }

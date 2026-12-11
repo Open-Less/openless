@@ -1,0 +1,238 @@
+// Fallback card displaying full uninserted text with copy/dismiss actions.
+
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { dismissInsertFallbackCard, reportInsertFallbackCardHeight } from '../../api/dictation';
+import { copyTextToClipboard } from '../../api/files';
+import {
+  nextFallbackCardHeightReport,
+  type FallbackCardHeightReport,
+} from '../../lib/insertFallbackLayout';
+import { useReducedMotion } from '../../lib/motion';
+import type { InsertFallbackCardPayload } from '../../api/contracts';
+import { isTauriHost } from '../../runtime/environment';
+import { waitForViewportGeometry } from '../../runtime/windows/viewportGeometry';
+import { useAppViewport } from '../../ui/layout/AppViewport';
+import { Button } from '../../ui/controls/Button';
+
+/// Auto-dismiss delay.
+const TTL_MS = 20_000;
+const COPIED_FEEDBACK_MS = 1_600;
+const MAX_LINES = 8;
+const LINE_HEIGHT = 18;
+
+interface InsertFallbackCardProps {
+  payload: InsertFallbackCardPayload;
+}
+
+export function InsertFallbackCard({ payload }: InsertFallbackCardProps) {
+  const { t } = useTranslation();
+  const { boundary } = useAppViewport();
+  const native = isTauriHost();
+  const reduced = useReducedMotion();
+  const [layout, setLayout] = useState<'waiting' | 'ready' | 'bounded'>(
+    native ? 'waiting' : 'ready',
+  );
+  const waiting = layout === 'waiting';
+  const copyTimer = useRef<number>();
+  const copyEpoch = useRef(0);
+  const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  const cardRootRef = useRef<HTMLDivElement | null>(null);
+  const lastHeightReportRef = useRef<FallbackCardHeightReport | null>(null);
+
+  useLayoutEffect(() => {
+    const element = cardRootRef.current;
+    if (!native || !element) return;
+    const viewport = boundary ?? document.documentElement;
+    let disposed = false;
+    let bounded = false;
+    let request: AbortController | undefined;
+    lastHeightReportRef.current = null;
+
+    const reportHeight = () => {
+      if (bounded) return;
+      const report = nextFallbackCardHeightReport(
+        lastHeightReportRef.current,
+        payload.presentationId,
+        element.getBoundingClientRect().height,
+      );
+      if (!report) return;
+      lastHeightReportRef.current = report;
+      request?.abort();
+      const current = new AbortController();
+      request = current;
+      void reportInsertFallbackCardHeight(report.presentationId, report.height)
+        .then(() =>
+          waitForViewportGeometry(
+            viewport,
+            ({ height }) => height + 1 >= report.height,
+            current.signal,
+          ),
+        )
+        .then(
+          () => {
+            if (!disposed && !current.signal.aborted) setLayout('ready');
+          },
+          () => {
+            if (!disposed && !current.signal.aborted) {
+              bounded = true;
+              setLayout('bounded');
+            }
+          },
+        );
+    };
+
+    reportHeight();
+    const observer =
+      typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(reportHeight);
+    observer?.observe(element);
+    return () => {
+      disposed = true;
+      request?.abort();
+      observer?.disconnect();
+    };
+  }, [boundary, native, payload.presentationId]);
+
+  useEffect(
+    () => () => {
+      copyEpoch.current += 1;
+      window.clearTimeout(copyTimer.current);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (paused || waiting) return;
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      void dismissInsertFallbackCard();
+    }, TTL_MS);
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, [waiting, paused, payload.presentationId]);
+
+  const copy = async () => {
+    const epoch = ++copyEpoch.current;
+    window.clearTimeout(copyTimer.current);
+    try {
+      await copyTextToClipboard(payload.text);
+      if (epoch !== copyEpoch.current) return;
+      setCopied(true);
+      setCopyFailed(false);
+      copyTimer.current = window.setTimeout(() => setCopied(false), COPIED_FEEDBACK_MS);
+    } catch {
+      if (epoch === copyEpoch.current) setCopyFailed(true);
+    }
+  };
+
+  return (
+    <div
+      ref={cardRootRef}
+      data-layout={layout}
+      aria-hidden={waiting || undefined}
+      style={{
+        width: '100%',
+        alignSelf: 'flex-end',
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'flex-end',
+        padding: 12,
+        pointerEvents: waiting ? 'none' : 'auto',
+        visibility: waiting ? 'hidden' : 'visible',
+        maxHeight: layout === 'bounded' ? '100%' : undefined,
+        minHeight: 0,
+        boxSizing: 'border-box',
+      }}
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+    >
+      <div
+        style={{
+          borderRadius: 'var(--ol-r-xl)',
+          padding: 12,
+          background: 'var(--ol-capsule-pill-bg)',
+          backdropFilter: 'blur(20px)',
+          WebkitBackdropFilter: 'blur(20px)',
+          border: '1px solid var(--ol-capsule-pill-border)',
+          boxShadow: 'var(--ol-capsule-pill-shadow), var(--ol-capsule-pill-inset)',
+          color: 'var(--ol-capsule-btn-ink)',
+          fontFamily: 'var(--ol-font-sans)',
+          overflow: 'hidden',
+          display: 'flex',
+          flexDirection: 'column',
+          minHeight: 0,
+          animation: waiting ? 'none' : reduced ? 'ol-opacity-in var(--duration-reduced) var(--ease-out) both' : 'capsule-in var(--duration-md) var(--ease-out) both',
+        }}
+      >
+        <div
+          style={{
+            fontSize: 13,
+            lineHeight: `${LINE_HEIGHT}px`,
+            minHeight: 0,
+            maxHeight: LINE_HEIGHT * MAX_LINES,
+            overflowY: 'auto',
+            userSelect: 'text',
+            cursor: 'text',
+            whiteSpace: 'pre-wrap',
+            overflowWrap: 'anywhere',
+            marginBottom: 10,
+          }}
+        >
+          {payload.text}
+        </div>
+
+        <div style={{ display: 'flex', flexShrink: 0, alignItems: 'center', gap: 8 }}>
+          <TextButton
+            primary
+            disabled={waiting}
+            label={
+              copyFailed
+                ? t('insertFallbackCard.copyFailed')
+                : copied
+                  ? t('insertFallbackCard.copied')
+                  : t('insertFallbackCard.copy')
+            }
+            onClick={() => void copy()}
+          />
+          <TextButton
+            disabled={waiting}
+            label={t('insertFallbackCard.dismiss')}
+            onClick={() => void dismissInsertFallbackCard()}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TextButton({
+  label,
+  primary,
+  disabled,
+  onClick,
+}: {
+  label: string;
+  primary?: boolean;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Button
+      variant={primary ? 'primary' : 'secondary'}
+      size="sm"
+      disabled={disabled}
+      onClick={onClick}
+      onMouseDown={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      style={{ flex: primary ? 1 : undefined }}
+    >
+      {label}
+    </Button>
+  );
+}

@@ -17,6 +17,8 @@ use crate::types::{
 };
 use crate::{Clock, HistoryStore, PreferencesStore};
 
+pub mod standalone;
+
 #[derive(Default)]
 struct QaState {
     snapshot: QaSnapshot,
@@ -42,10 +44,8 @@ pub struct QaService {
     host_actions: Arc<dyn HostActions>,
     events: Arc<Mutex<Option<BackendEventPublisher>>>,
     state: Arc<Mutex<QaState>>,
-    // Serialize synchronous open/close transitions across native/UI threads.
-    // Hosts may inspect snapshot() during a window action, so this is distinct
-    // from the state mutex and is always released before native async cleanup.
     presentation: Arc<Mutex<()>>,
+    recording_start: Arc<tokio::sync::Mutex<()>>,
     persistence: Option<Arc<QaPersistence>>,
     selection_voice: Option<Arc<dyn SelectionVoiceApi>>,
     voice_sessions: Arc<crate::voice_session::VoiceSessionGate>,
@@ -53,6 +53,7 @@ pub struct QaService {
 }
 
 pub(crate) struct QaPersistence {
+    config: Arc<crate::BackendConfig>,
     preferences: Arc<PreferencesStore>,
     history: Arc<HistoryStore>,
     history_revision: Arc<AtomicU64>,
@@ -68,12 +69,14 @@ struct CancelContext {
 
 impl QaPersistence {
     pub(crate) fn new(
+        config: Arc<crate::BackendConfig>,
         preferences: Arc<PreferencesStore>,
         history: Arc<HistoryStore>,
         history_revision: Arc<AtomicU64>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
+            config,
             preferences,
             history,
             history_revision,
@@ -83,6 +86,26 @@ impl QaPersistence {
 }
 
 impl QaService {
+    fn ensure_mode_available(&self, edit_instruction_mode: bool) -> Result<(), BackendError> {
+        if edit_instruction_mode {
+            Ok(())
+        } else {
+            self.ensure_questions_available()
+        }
+    }
+
+    pub fn standalone_history_sink(&self) -> Arc<standalone::AskHistorySink> {
+        let service = self.clone();
+        Arc::new(move |question, answer| {
+            service.persist_history(
+                question.to_owned(),
+                answer,
+                crate::domains::QaRuntimeCompletion::default(),
+                HistorySource::Qa,
+            );
+        })
+    }
+
     pub fn new(runtime: Arc<dyn QaRuntimeAdapter>, host_actions: Arc<dyn HostActions>) -> Self {
         Self {
             runtime,
@@ -91,6 +114,7 @@ impl QaService {
             state: Arc::new(Mutex::new(QaState::default())),
             runtime_work: Arc::new(crate::voice_session::RuntimeActivityGate::default()),
             presentation: Arc::new(Mutex::new(())),
+            recording_start: Arc::new(tokio::sync::Mutex::new(())),
             persistence: None,
             selection_voice: None,
             voice_sessions: Arc::new(crate::voice_session::VoiceSessionGate::default()),
@@ -111,6 +135,7 @@ impl QaService {
             state: Arc::new(Mutex::new(QaState::default())),
             runtime_work: Arc::new(crate::voice_session::RuntimeActivityGate::default()),
             presentation: Arc::new(Mutex::new(())),
+            recording_start: Arc::new(tokio::sync::Mutex::new(())),
             persistence: Some(Arc::new(persistence)),
             selection_voice: Some(selection_voice),
             voice_sessions,
@@ -153,13 +178,14 @@ impl QaService {
                 return;
             }
         }
-        // Keep the owner check and event publication together. Reading B after
-        // an old A transition must not label B's snapshot with A's event kind.
-        // Unscoped show/dismiss calls hold the presentation guard instead.
         publish_qa_snapshot(&self.event_publisher(), &state.snapshot, kind, None, None);
     }
 
     fn fail_if_current(&self, session_id: SessionId, error: &BackendError) {
+        let _presentation = self
+            .presentation
+            .lock()
+            .expect("QA presentation lock poisoned");
         let message = public_qa_error(error);
         {
             let mut state = self.state.lock().expect("QA state lock poisoned");
@@ -175,7 +201,6 @@ impl QaService {
             state.snapshot.activity = None;
             state.snapshot.pending_approval_token = None;
             state.snapshot.last_error = Some(message.clone());
-            state.snapshot.conversation_id = None;
             if state
                 .snapshot
                 .messages
@@ -184,6 +209,11 @@ impl QaService {
             {
                 state.snapshot.messages.pop();
             }
+            drop(state);
+            if let Err(error) = self.host_actions.request(HostAction::ShowQa) {
+                log::warn!("failed to show QA error: {error}");
+            }
+            let state = self.state.lock().expect("QA state lock poisoned");
             publish_qa_snapshot(
                 &self.event_publisher(),
                 &state.snapshot,
@@ -194,7 +224,8 @@ impl QaService {
         }
     }
 
-    async fn begin_recording(&self, fresh: bool) -> Result<(), BackendError> {
+    async fn begin_recording(&self) -> Result<(), BackendError> {
+        let _startup = self.recording_start.lock().await;
         let _runtime = self.begin_runtime_work()?;
         let session_id = SessionId::new();
         {
@@ -204,11 +235,12 @@ impl QaService {
                 .expect("QA presentation lock poisoned");
             let previous = {
                 let mut state = self.state.lock().expect("QA state lock poisoned");
+                self.ensure_mode_available(state.snapshot.edit_instruction_mode)?;
                 ensure_qa_idle(&state.snapshot)?;
                 self.voice_sessions
                     .acquire(session_id, crate::voice_session::VoiceSessionKind::Qa)?;
                 let previous = state.snapshot.clone();
-                if fresh { state.snapshot = QaSnapshot::default(); }
+                state.snapshot.panel_open = true;
                 let conversation_id = state.snapshot.conversation_id.unwrap_or(session_id);
                 state.snapshot.phase = QaPhase::Recording;
                 state.snapshot.activity = None;
@@ -222,12 +254,7 @@ impl QaService {
                 previous
             };
             if let Err(error) = self.host_actions.request(HostAction::ShowQa) {
-                let mut state = self.state.lock().expect("QA state lock poisoned");
-                if state.snapshot.session_id == Some(session_id)
-                    && state.snapshot.phase == QaPhase::Recording
-                {
-                    state.snapshot = previous;
-                }
+                self.state.lock().expect("QA state lock poisoned").snapshot = previous;
                 self.voice_sessions.release(session_id);
                 return Err(error);
             }
@@ -250,16 +277,15 @@ impl QaService {
     }
 
     async fn finish_recording(&self, session_id: SessionId) -> Result<(), BackendError> {
+        let startup = self.recording_start.lock().await;
         let _runtime = {
             let mut state = self.state.lock().expect("QA state lock poisoned");
-            // Validate the callback's generation and claim the finish under
-            // one lock. A delayed silence event cannot toggle a completed turn
-            // back on, stop its successor, or compete with a manual stop.
             ensure_current_phase(&state.snapshot, session_id, QaPhase::Recording)?;
             state.snapshot.phase = QaPhase::Thinking;
             state.snapshot.activity = Some(crate::domains::QaActivity { kind: crate::domains::QaActivityKind::Thinking, tool_name: None });
             self.runtime_work.existing_work()
         };
+        drop(startup);
         self.publish_snapshot(QaStateKind::Loading, Some((session_id, QaPhase::Thinking)));
 
         let input = match self.runtime.finish_recording(session_id).await {
@@ -295,6 +321,9 @@ impl QaService {
     }
 
     async fn submit_inner(&self, submission: QaSubmission) -> Result<(), BackendError> {
+        if matches!(&submission, QaSubmission::Captured(_)) {
+            self.ensure_questions_available()?;
+        }
         let _runtime = self.begin_runtime_work()?;
         let expected_session = match &submission {
             QaSubmission::ScopedText {
@@ -321,6 +350,7 @@ impl QaService {
                 .expect("QA presentation lock poisoned");
             let previous = {
                 let mut state = self.state.lock().expect("QA state lock poisoned");
+                self.ensure_mode_available(state.snapshot.edit_instruction_mode)?;
                 ensure_qa_idle(&state.snapshot)?;
                 if expected_session.is_some_and(|expected| expected != state.snapshot.session_id) {
                     return Err(BackendError::new(
@@ -330,6 +360,7 @@ impl QaService {
                 }
                 let previous = state.snapshot.clone();
                 let conversation_id = state.snapshot.conversation_id.unwrap_or(session_id);
+                state.snapshot.panel_open = true;
                 state.snapshot.phase = QaPhase::Thinking;
             state.snapshot.activity = Some(crate::domains::QaActivity { kind: crate::domains::QaActivityKind::Thinking, tool_name: None });
                 state.snapshot.session_id = Some(session_id);
@@ -387,9 +418,6 @@ impl QaService {
         session_id: SessionId,
         mut input: QaInput,
     ) -> Result<(), BackendError> {
-        // A platform context/capture may finish preparing after cancellation.
-        // Reject the stale generation and explicitly sweep the runtime again;
-        // adapters make release idempotent, including a late resource install.
         let current = {
             let state = self.state.lock().expect("QA state lock poisoned");
             ensure_current_phase(&state.snapshot, session_id, QaPhase::Thinking)
@@ -509,6 +537,10 @@ impl QaService {
         };
 
         {
+            let _presentation = self
+                .presentation
+                .lock()
+                .expect("QA presentation lock poisoned");
             let mut state = self.state.lock().expect("QA state lock poisoned");
             if state.snapshot.session_id != Some(session_id)
                 || !matches!(
@@ -534,15 +566,13 @@ impl QaService {
             state.snapshot.last_error = None;
             state.snapshot.edit_apply_available = edit_apply_available;
             state.snapshot.edit_revert_available = edit_revert_available;
-            publish_qa_snapshot(
-                &self.event_publisher(),
-                &state.snapshot,
-                QaStateKind::Answer,
-                None,
-                None,
-            );
+            drop(state);
+            if let Err(error) = self.host_actions.request(HostAction::ShowQa) {
+                log::warn!("failed to show QA answer: {error}");
+            }
+            self.publish_snapshot(QaStateKind::Answer, Some((session_id, QaPhase::Completed)));
         }
-        self.persist_history(history_input.text, &answer, completion);
+        self.persist_history(history_input.text, &answer, completion, HistorySource::Voice);
         Ok(())
     }
 
@@ -551,6 +581,7 @@ impl QaService {
         question: String,
         answer: &str,
         completion: crate::domains::QaRuntimeCompletion,
+        source: HistorySource,
     ) {
         let Some(persistence) = &self.persistence else {
             return;
@@ -559,14 +590,14 @@ impl QaService {
         if !preferences.qa_save_history {
             return;
         }
-        let front = crate::shared_types::split_front_app_opt(completion.front_app.as_deref());
+        let front = crate::shared_types::split_front_app_opt_with_profile(
+            completion.front_app.as_deref(),
+            &persistence.config.platform_profile,
+        );
         let session = DictationSession {
-            // One panel conversation can contain several history entries; each
-            // entry therefore needs its own identifier even though the edit
-            // preview owner remains stable across successful turns.
             id: SessionId::new().to_string(),
             created_at: persistence.clock.now_utc().to_rfc3339(),
-            source: HistorySource::Voice,
+            source,
             raw_transcript: completion.raw_transcript_override.unwrap_or(question),
             asr_transcript: None,
             final_text: answer.to_string(),
@@ -588,6 +619,7 @@ impl QaService {
             pipeline_mode: None,
             asr_ms: None,
             polish_ms: None,
+            references: Vec::new(),
         };
         match persistence.history.append_with_retention(
             session,
@@ -671,7 +703,11 @@ impl QaService {
             }
             state.snapshot.pending_approval_token = None;
             state.snapshot.last_error = None;
-            let conversation_id = state.snapshot.conversation_id.take();
+            let conversation_id = if clear {
+                state.snapshot.conversation_id.take()
+            } else {
+                None
+            };
             (runtime_session_id, conversation_id, publish_cancelled)
         };
         if let Some(session_id) = requested_session_id.or(runtime_session_id) {
@@ -680,10 +716,6 @@ impl QaService {
         if publish_cancelled {
             self.publish_snapshot(QaStateKind::Cancelled, None);
         }
-        // Closing state, events and Hide form one synchronous presentation
-        // transition. "Before await" alone is insufficient: another OS thread
-        // could otherwise open B between these locks and have A erase/hide it.
-        // Host actions remain outside the state lock so hosts can inspect QA.
         let host_result = if clear {
             {
                 let mut state = self.state.lock().expect("QA state lock poisoned");
@@ -709,7 +741,6 @@ impl QaService {
             Ok(())
         };
         if context.clear {
-            // Only the captured conversation owner may lose its preview.
             self.clear_edit_preview_best_effort(context.conversation_id)
                 .await;
         }
@@ -750,6 +781,21 @@ impl QaService {
 }
 
 impl QaApi for QaService {
+    fn ensure_questions_available(&self) -> Result<(), BackendError> {
+        if self.runtime.questions_available() {
+            Ok(())
+        } else {
+            Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "Ask is unavailable in this build.",
+            ))
+        }
+    }
+
+    fn ask_history_sink(&self) -> Option<Arc<standalone::AskHistorySink>> {
+        Some(self.standalone_history_sink())
+    }
+
     fn bind_runtime_restore_guard(
         &self,
         guard: crate::domains::RuntimeRestoreGuard,
@@ -781,8 +827,20 @@ impl QaApi for QaService {
                 .presentation
                 .lock()
                 .expect("QA presentation lock poisoned");
+            let edit = service
+                .state
+                .lock()
+                .expect("QA state lock poisoned")
+                .snapshot
+                .edit_instruction_mode;
+            service.ensure_mode_available(edit)?;
             service.host_actions.request(HostAction::ShowQa)?;
-            service.publish_snapshot(QaStateKind::Idle, None);
+            let mut state = service.state.lock().expect("QA state lock poisoned");
+            state.snapshot.panel_open = true;
+            service.event_publisher().publish(
+                state.snapshot.session_id,
+                BackendEventKind::QaState(QaStateEvent::from_snapshot(&state.snapshot)),
+            );
             Ok(())
         })
     }
@@ -800,7 +858,10 @@ impl QaApi for QaService {
 
     fn start_question(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         let service = self.clone();
-        Box::pin(async move { service.begin_recording(true).await })
+        Box::pin(async move {
+            service.ensure_questions_available()?;
+            service.begin_recording().await
+        })
     }
 
     fn toggle_recording(&self) -> BoxFuture<'static, Result<(), BackendError>> {
@@ -817,7 +878,7 @@ impl QaApi for QaService {
                     service.finish_recording(session_id).await
                 }
                 (QaPhase::Idle | QaPhase::Completed | QaPhase::Cancelled | QaPhase::Failed, _) => {
-                    service.begin_recording(false).await
+                    service.begin_recording().await
                 }
                 _ => Err(BackendError::new(
                     BackendErrorCode::Busy,
@@ -898,6 +959,7 @@ impl QaApi for QaService {
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let service = self.clone();
         Box::pin(async move {
+            service.ensure_mode_available(enabled)?;
             let _presentation = service
                 .presentation
                 .lock()
@@ -913,9 +975,6 @@ impl QaApi for QaService {
                 ));
             }
             state.snapshot.edit_instruction_mode = enabled;
-            // An edit-apply/revert completion can replace the last answer from
-            // another thread. Do not emit a previously cloned messages array
-            // after that newer answer event.
             publish_qa_snapshot_impl(
                 &service.event_publisher(),
                 &state.snapshot,
@@ -936,9 +995,6 @@ impl QaApi for QaService {
         Box::pin(async move {
             {
                 let mut state = service.state.lock().expect("QA state lock poisoned");
-                // Lock order is QA state -> Selection Voice state. Selection
-                // routing releases its own state before calling QA; the local
-                // revert below performs no await or native callback.
                 ensure_current_phase(&state.snapshot, session_id, QaPhase::Completed)?;
                 let owner = state.snapshot.conversation_id.ok_or_else(|| {
                     BackendError::new(
@@ -1040,8 +1096,6 @@ struct QaServiceProgress {
 
 impl QaProgressSink for QaServiceProgress {
     fn publish(&self, session_id: SessionId, progress: QaProgress) -> Result<(), BackendError> {
-        // Linearize native progress with state changes, but do not take the
-        // presentation mutex: a Host window action must not block audio levels.
         match progress {
             QaProgress::Activity(activity) => {
                 let mut state = self.state.lock().expect("QA state lock poisoned");

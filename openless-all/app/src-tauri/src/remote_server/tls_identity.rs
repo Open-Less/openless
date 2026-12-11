@@ -1,6 +1,4 @@
-//! A persistent, per-installation CA and a separate short-lived TLS leaf.
-//! Phones trust the CA once; changes to LAN or virtual-adapter IPs only reissue
-//! the leaf. Never silently replace an unreadable CA: that revokes phone trust.
+//! Persistent per-installation CA and short-lived LAN TLS leaf certificate.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -26,7 +24,6 @@ struct StoredIdentity {
 }
 
 pub(super) struct TlsIdentity {
-    /// Only this public CA certificate is offered for phone installation.
     pub trust_cert: Vec<u8>,
     pub ca_fingerprint_sha256: String,
     pub server_config: Arc<rustls::ServerConfig>,
@@ -85,8 +82,6 @@ fn save_identity(
 ) -> Result<(), String> {
     let directory = path.parent().ok_or("remote TLS directory is unavailable")?;
     let bytes = serde_json::to_vec(identity).map_err(|error| error.to_string())?;
-    // tempfile creates private files (0600 on Unix). Windows inherits the user's
-    // application-data ACL. Keep the key and certificates in one atomic bundle.
     let mut file = tempfile::NamedTempFile::new_in(directory)
         .map_err(|error| format!("cannot create remote TLS identity: {error}"))?;
     file.write_all(&bytes)
@@ -141,8 +136,6 @@ fn valid_leaf(identity: &StoredIdentity, sans: &[String], now: OffsetDateTime) -
     {
         return false;
     }
-    // Validate the cached leaf against the stored trust anchor, not a sidecar
-    // list of SANs. A stale or mismatched leaf must never reach the listener.
     use rustls::client::danger::ServerCertVerifier;
     let mut roots = rustls::RootCertStore::empty();
     if roots
@@ -261,16 +254,13 @@ fn load_at(directory: &Path, sans: &[String], now: OffsetDateTime) -> Result<Tls
     })
 }
 
-/// Fingerprint the actual DER certificate, not hashed names or profile metadata.
-/// The computer displays the full value via local IPC so the user can verify it through an
-/// independent channel.
+/// Computes the SHA-256 fingerprint of a DER-encoded certificate.
 pub(super) fn fingerprint_sha256(cert: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(cert))
 }
 
-/// The profile contains a public CA only. IDs include its fingerprint so two
-/// computers can be trusted without replacing each other's iOS profiles.
+/// Builds an iOS `.mobileconfig` profile containing the public CA certificate.
 pub(super) fn mobileconfig(cert: &[u8]) -> String {
     use base64::Engine;
     let fingerprint = fingerprint_sha256(cert);
@@ -331,7 +321,6 @@ mod tests {
         let original = load_or_create(original_dir.path(), &names()).unwrap();
         let replacement = load_or_create(replacement_dir.path(), &names()).unwrap();
 
-        // The two certificates share identical names, so the profile's name and identifier can be copied verbatim.
         assert_eq!(
             parse_cert(&original.trust_cert).unwrap().distinguished_name,
             parse_cert(&replacement.trust_cert)
@@ -355,8 +344,6 @@ mod tests {
             .decode(certificate_data)
             .unwrap();
 
-        // Inspecting the actual certificate independently reveals a different fingerprint, and the
-        // original CA's TLS verification rejects the substituted certificate.
         assert_ne!(
             fingerprint_sha256(&actual_certificate),
             original.ca_fingerprint_sha256
@@ -464,7 +451,6 @@ mod tests {
         assert_eq!(first.ca_fingerprint_sha256, second.ca_fingerprint_sha256);
         assert_ne!(before.leaf_cert, after.leaf_cert);
         assert!(verify_server(&second, &first.trust_cert, "192.168.2.3"));
-        // Removing an adapter does not require another leaf or CA.
         load_or_create(dir.path(), &names()).unwrap();
         assert_eq!(after.leaf_cert, stored(dir.path()).leaf_cert);
     }

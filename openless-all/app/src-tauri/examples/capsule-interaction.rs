@@ -1,5 +1,3 @@
-//! Isolated GUI acceptance for the production capsule and native input ownership.
-//! The backend represents only a fixture session and never records or inserts text.
 #![allow(dead_code, unexpected_cfgs)]
 #[cfg(target_os = "macos")]
 #[path = "../src/macos_capsule_input.rs"]
@@ -88,7 +86,6 @@ mod fixture {
             .run_on_main_thread(move || unsafe {
                 let native = owner.ns_window().unwrap() as *mut AnyObject;
                 let mut frame: NSRect = msg_send![native, frame];
-                // The production host reserves headroom while keeping the pill's bottom fixed.
                 frame.size.height = if open { 492. } else { 172. };
                 let _: () = msg_send![native,setFrame:frame display:Bool::YES];
                 let _ = send.send(());
