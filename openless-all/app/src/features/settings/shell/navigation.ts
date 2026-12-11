@@ -4,7 +4,6 @@ import { ASK_ANYTHING_AVAILABLE } from '../../../lib/appVersion';
 
 export type SettingsSectionId =
   | 'general'
-  | 'inputMethod'
   | 'shortcuts'
   | 'appearance'
   | 'services'
@@ -164,7 +163,6 @@ export interface SettingsNavigationItem {
 
 export const SETTINGS_SECTIONS: SettingsNavigationItem[] = [
   { id: 'general', icon: 'mic' },
-  { id: 'inputMethod', icon: 'keyboard' },
   { id: 'shortcuts', icon: 'bolt' },
   { id: 'services', icon: 'sparkle' },
   { id: 'cloudServices', icon: 'cloud' },
@@ -176,11 +174,10 @@ export const SETTINGS_SECTIONS: SettingsNavigationItem[] = [
 
 export function visibleSettingsSections(
   supportsDesktopHotkey: boolean,
-  platform?: PlatformKind,
+  _platform?: PlatformKind,
 ): SettingsNavigationItem[] {
   return SETTINGS_SECTIONS.filter((item) => {
     if (item.id === 'shortcuts') return supportsDesktopHotkey;
-    if (item.id === 'inputMethod') return platform === 'android';
     return true;
   });
 }

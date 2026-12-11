@@ -61,3 +61,6 @@ time = "0.3"
 tempfile = "3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+
+[dev-dependencies]
+openless-core = { path = "../../app/crates/openless-core", features = ["test-support"] }

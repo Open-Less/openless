@@ -31,11 +31,6 @@ use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySe
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 
-use crate::issue1266_debug::{
-    Event as DebugEvent, Facts as DebugFacts, Kind as DebugKind, Operation as DebugOperation,
-    Outcome as DebugOutcome, Probe as DebugProbe,
-};
-
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
 use parking_lot::Mutex;
@@ -67,24 +62,6 @@ const ACTIVATION_VAD_PRE_ROLL_BYTES: usize = TARGET_SAMPLE_RATE as usize * 2 / 5
 /// Keep sending a few quiet chunks after speech so phrase tails reach the recognizer.
 const ACTIVATION_VAD_HANGOVER_CHUNKS: usize = 8;
 const VOICE_CAPTURE_KEY_PREFIX: u64 = 1 << 63;
-
-// [DEBUG-VOICE-1003] Temporary P1-P6 diagnostics; remove only after user confirmation.
-// Audio/model work never waits for disk I/O. Only the dedicated NDJSON writer opens a file.
-pub(crate) fn voice_diagnostic(
-    probe_id: &'static str,
-    hypothesis_ids: &'static [&'static str],
-    event: &'static str,
-    outcome: &'static str,
-    safe: serde_json::Value,
-) {
-    #[cfg(feature = "issue-1266-diagnostics")]
-    {
-        crate::issue1266_debug::legacy(event, outcome);
-        let _ = (probe_id, hypothesis_ids, safe);
-    }
-    #[cfg(not(feature = "issue-1266-diagnostics"))]
-    let _ = (probe_id, hypothesis_ids, event, outcome, safe);
-}
 
 pub(crate) fn warm_capture_enabled(low_latency: bool, voice_activation: bool) -> bool {
     voice_activation || low_latency
@@ -420,46 +397,14 @@ impl WavArchiveWriter {
     }
 
     fn finish(&self) {
-        self.finish_observed(None);
-    }
-
-    fn finish_observed(&self, parent: Option<DebugOperation>) {
-        let operation = DebugOperation::child(DebugProbe::P5, parent);
-        let _scope = operation.scope();
-        operation.record(
-            DebugEvent::ArchiveSend,
-            DebugOutcome::Observed,
-            DebugFacts {
-                kind: DebugKind::Archive,
-                ..DebugFacts::default()
-            },
-        );
         let _ = self.sender.send(WavArchiveMessage::Finish);
-        operation.mark(DebugEvent::ArchiveSent);
-        operation.mark(DebugEvent::JoinLock);
         if let Some(handle) = self.join_handle.lock().take() {
-            operation.mark(DebugEvent::JoinEntered);
-            let result = handle.join();
-            operation.record(
-                DebugEvent::JoinReturned,
-                if result.is_ok() {
-                    DebugOutcome::Ok
-                } else {
-                    DebugOutcome::Error
-                },
-                DebugFacts::default(),
-            );
-            if let Err(error) = result {
+            if let Err(error) = handle.join() {
                 self.status
                     .record_error(format!("wav archive writer join failed: {error:?}"));
                 log::warn!("[recorder] wav archive writer join failed: {error:?}");
             }
         }
-        operation.record(
-            DebugEvent::ArchiveReturned,
-            DebugOutcome::Returned,
-            DebugFacts::default(),
-        );
     }
 }
 
@@ -847,28 +792,7 @@ impl WarmCaptureSink {
     }
 
     fn deliver_activation(&self, consumer: &Arc<dyn AudioConsumer>, pcm: &[u8]) {
-        let (gated, was_active, active, hangover) = {
-            let mut vad = self.activation_vad.lock();
-            let was_active = vad.speech_active;
-            let gated = vad.gate(pcm);
-            (gated, was_active, vad.speech_active, vad.hangover_chunks)
-        };
-        // [DEBUG-VOICE-1003] P1 / H1: transitions plus bounded coverage of sustained noise/silence.
-        static BLOCKS: AtomicU64 = AtomicU64::new(0);
-        let blocks = BLOCKS.fetch_add(1, Ordering::Relaxed);
-        if was_active != active || gated.end_of_speech || blocks % 64 == 0 {
-            voice_diagnostic(
-                "P1",
-                &["H1"],
-                "vad_gate",
-                "observed",
-                serde_json::json!({
-                    "bytes": pcm.len(), "active": active, "hangover": hangover,
-                    "forwarded": gated.pcm.is_some(), "boundary": gated.end_of_speech,
-                    "count": blocks,
-                }),
-            );
-        }
+        let gated = self.activation_vad.lock().gate(pcm);
         if let Some(pcm) = gated.pcm {
             consumer.consume_pcm_chunk(&pcm);
         }
@@ -2151,82 +2075,37 @@ impl Recorder {
     /// Takes `self` (consuming), matching the Swift API semantics — a one-shot resource.
     /// Dropping `Recorder` without calling `stop` also runs the teardown path via `Drop`.
     pub fn stop(mut self) {
-        self.stop_inner(true);
+        self.stop_inner();
     }
 
-    fn stop_inner(&mut self, observe: bool) {
+    fn stop_inner(&mut self) {
         if self.join_handle.lock().is_none()
             && self.archive_writer.is_none()
             && self.raw_archive_writer.is_none()
         {
             return;
         }
-        let operation = observe.then(|| DebugOperation::new(DebugProbe::P5));
-        let _scope = operation.map(|op| op.scope());
-        if let Some(operation) = operation {
-            operation.record(
-                DebugEvent::Entered,
-                DebugOutcome::Observed,
-                DebugFacts {
-                    kind: DebugKind::Recorder,
-                    ..DebugFacts::default()
-                },
-            );
-            operation.mark(DebugEvent::ProcessorLock);
-        }
         *self.state.processor_sender.lock() = None;
-        if let Some(operation) = operation {
-            operation.mark(DebugEvent::ProcessorReleased);
-        }
         self.stop_flag.store(true, Ordering::SeqCst);
-        if let Some(operation) = operation {
-            operation.mark(DebugEvent::StopSignalled);
-            operation.mark(DebugEvent::JoinLock);
-        }
         if let Some(handle) = self.join_handle.lock().take() {
-            if let Some(operation) = operation {
-                operation.mark(DebugEvent::JoinEntered);
-            }
             if thread::current().id() != handle.thread().id() {
-                let result = handle.join();
-                if let Some(operation) = operation {
-                    operation.record(
-                        DebugEvent::JoinReturned,
-                        if result.is_ok() {
-                            DebugOutcome::Ok
-                        } else {
-                            DebugOutcome::Error
-                        },
-                        DebugFacts::default(),
-                    );
-                }
-                if let Err(err) = result {
+                if let Err(err) = handle.join() {
                     log::warn!("recorder 线程 join 失败: {:?}", err);
                 }
             }
         }
         if let Some(archive) = self.archive_writer.take() {
-            if let Some(operation) = operation {
-                operation.mark(DebugEvent::ArchiveFinish);
-            }
-            archive.finish_observed(operation);
+            archive.finish();
         }
         if let Some(raw_archive) = self.raw_archive_writer.take() {
             raw_archive.finish();
-        }
-        if let Some(operation) = operation {
-            operation.record(
-                DebugEvent::Returned,
-                DebugOutcome::Returned,
-                DebugFacts::default(),
-            );
         }
     }
 }
 
 impl Drop for Recorder {
     fn drop(&mut self) {
-        self.stop_inner(false);
+        self.stop_inner();
     }
 }
 

@@ -2,7 +2,6 @@ import { TextField } from '../../../ui/controls/TextField';
 
 import { useTranslation } from 'react-i18next';
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
-import { AndroidPermissionsPanel } from '@android/components/AndroidPermissionsPanel';
 import { Icon } from '../../../components/Icon';
 import { HeadingText } from '../../../ui/layout/HeadingText';
 import { isRetiredMacAsrProvider } from '../../../lib/experimentalAsr';
@@ -183,30 +182,6 @@ function SettingsCategoryEntry({
       </span>
       <Icon name="chevRight" size={17} />
     </button>
-  );
-}
-
-export function InputMethodTab() {
-  const { t } = useTranslation();
-  return (
-    <>
-      <Card>
-        <AndroidPermissionsPanel mode="overlayConfig" />
-      </Card>
-      <Card>
-        <div style={{ display: 'grid', gap: 8 }}>
-          <strong style={{ fontSize: 13, color: 'var(--ol-ink)' }}>
-            {t('settings.inputMethod.guidanceTitle')}
-          </strong>
-          <p style={{ margin: 0, fontSize: 12, color: 'var(--ol-ink-3)', lineHeight: 1.6 }}>
-            {t('settings.inputMethod.enableSystemIme')}
-          </p>
-          <p style={{ margin: 0, fontSize: 12, color: 'var(--ol-ink-3)', lineHeight: 1.6 }}>
-            {t('settings.inputMethod.longPressLogo')}
-          </p>
-        </div>
-      </Card>
-    </>
   );
 }
 

@@ -15,7 +15,6 @@ import type { OS } from '../../../runtime/environment';
 import {
   AboutTab,
   GeneralTab,
-  InputMethodTab,
   ServicesTab,
   CloudServicesTab,
   PrivacyTab,
@@ -616,7 +615,6 @@ export function SettingsModal({
                                 onPageChange={onGeneralPageChange}
                               />
                             )}
-                            {section === 'inputMethod' && <InputMethodTab />}
                             {section === 'shortcuts' && <ShortcutsTab />}
                             {section === 'appearance' && <AppearanceTab />}
                             {section === 'services' && (

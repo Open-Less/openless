@@ -85,7 +85,7 @@ assert.equal(tauriSharedChange.android, false);
 assert.equal(Object.hasOwn(tauriSharedChange, 'ios'), false);
 assert.equal(tauriSharedChange.linux, false);
 
-const androidShellOnly = computeImpact({ changedFiles: ['openless-all/app/src-tauri/Cargo.toml'] });
+const androidShellOnly = computeImpact({ changedFiles: ['openless-all/android/rust/Cargo.toml'] });
 assert.equal(androidShellOnly.android, true);
 assert.equal(androidShellOnly.macos, false);
 assert.equal(androidShellOnly.windows, false);

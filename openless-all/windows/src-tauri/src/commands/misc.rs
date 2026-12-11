@@ -119,16 +119,6 @@ pub fn get_windows_ime_status() -> WindowsImeStatus {
 }
 
 #[tauri::command]
-pub fn get_macos_microphone_mode() -> crate::macos_mic_mode::MacosMicrophoneModeSnapshot {
-    crate::macos_mic_mode::snapshot()
-}
-
-#[tauri::command]
-pub fn open_macos_microphone_mode_picker() -> Result<(), String> {
-    crate::macos_mic_mode::open_picker()
-}
-
-#[tauri::command]
 pub async fn list_microphone_devices(
     core: CoreState<'_>,
 ) -> Result<Vec<crate::recorder::MicrophoneDevice>, String> {

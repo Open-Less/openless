@@ -163,6 +163,53 @@ async fn submitted_segments_release_capture_and_isolate_success_failure_and_canc
             Box::pin(async { Ok(session as Arc<dyn TranscriptionSession>) })
         }
     }
+    struct LocalHttpPolisher {
+        endpoint: String,
+    }
+    impl crate::ports::TextPolisher for LocalHttpPolisher {
+        fn polish(
+            &self,
+            _session_id: SessionId,
+            context: Arc<DictationContext>,
+            raw_text: String,
+            _partials: Arc<dyn TextStreamSink>,
+        ) -> BoxFuture<'static, Result<crate::ports::PolishOutput, BackendError>> {
+            let endpoint = self.endpoint.clone();
+            Box::pin(async move {
+                let (captured_prompt, user_prompt) = context.effective_polish_prompts(&raw_text);
+                let system_prompt = if captured_prompt.trim().is_empty() {
+                    "fixture-system".to_string()
+                } else {
+                    captured_prompt
+                };
+                let payload = serde_json::json!({
+                    "model": context.llm.model.clone().unwrap_or_else(|| "fixture-model".to_string()),
+                    "messages": [
+                        { "role": "system", "content": system_prompt },
+                        { "role": "user", "content": user_prompt },
+                    ],
+                });
+                let response = reqwest::Client::new()
+                    .post(&endpoint)
+                    .json(&payload)
+                    .send()
+                    .await
+                    .map_err(|err| BackendError::new(BackendErrorCode::Provider, err.to_string()))?;
+                let body: serde_json::Value = response
+                    .json()
+                    .await
+                    .map_err(|err| BackendError::new(BackendErrorCode::Provider, err.to_string()))?;
+                let text = body["choices"][0]["message"]["content"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                Ok(crate::ports::PolishOutput::text(text))
+            })
+        }
+        fn cancel(&self, _session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
     for (stable, outcome) in [
         (false, "success"),
         (false, "failure"),
@@ -238,17 +285,9 @@ async fn submitted_segments_release_capture_and_isolate_success_failure_and_canc
                         fail: outcome == "failure",
                         native_gate: Arc::new(tokio::sync::Semaphore::new(1)),
                     }),
-                    Arc::new(
-                        crate::providers::OpenAiChatPolisher::new(
-                            crate::providers::OpenAiChatPolisherConfig::new(
-                                endpoint.parse().unwrap(),
-                                "fixture-model",
-                                None,
-                                "fixture-system",
-                            ),
-                        )
-                        .unwrap(),
-                    ),
+                    Arc::new(LocalHttpPolisher {
+                        endpoint: endpoint.clone(),
+                    }),
                 )
                 .with_local_startup_spawner(Arc::new(TokioTaskSpawner)),
             )));

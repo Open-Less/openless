@@ -6,7 +6,7 @@ OpenLess 采用 **界面层（UI）→ 平台宿主层（Host）→ 共享核心
 flowchart LR
   UI["React / ArkWeb 界面"] --> API["分域 API / 宿主传输"]
   API --> DesktopHost["macOS / Windows Tauri 宿主\n(macos/src-tauri · windows/src-tauri)"]
-  API --> MobileHost["Android（待回炉重造） / HarmonyOS 宿主\n(android · app/src-tauri · harmony)"]
+  API --> MobileHost["Android（原生 JNI/Kotlin） / HarmonyOS 宿主\n(android · harmony)"]
   API --> LinuxHost["Linux Qt6 WebEngine / GTK / CLI 宿主\n(linux/host · linux/qt · linux/web)"]
   IOSUI["iOS 原生 SwiftUI / UIKit（重写中）"] --> Core
   DesktopHost & MobileHost & LinuxHost --> Core["openless-core (OpenLessBackend)"]

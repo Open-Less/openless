@@ -31,3 +31,6 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 x509-parser = { version = "0.16", features = ["verify"] }
+
+[dev-dependencies]
+openless-core = { path = "../openless-core", features = ["test-support"] }

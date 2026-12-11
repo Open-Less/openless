@@ -71,21 +71,6 @@ assert.equal(
   true,
   'desktop retains shortcuts',
 );
-assert.equal(
-  visibleSettingsSections(false, 'android').some((item) => item.id === 'inputMethod'),
-  true,
-  'Android exposes input method settings',
-);
-assert.equal(
-  visibleSettingsSections(true, 'desktop').some((item) => item.id === 'inputMethod'),
-  false,
-  'desktop hides Android input method settings',
-);
-assert.equal(
-  visibleSettingsSections(false, 'harmony').some((item) => item.id === 'inputMethod'),
-  false,
-  'Harmony does not add Android input-method navigation',
-);
 
 assert.equal(showsCursorContextControl('mobile', 'mac'), false, 'generic mobile has no cursor reader');
 assert.equal(showsCursorContextControl('desktop', 'mac'), true, 'macOS keeps cursor context');

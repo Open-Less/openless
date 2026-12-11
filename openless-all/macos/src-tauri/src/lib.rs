@@ -61,7 +61,6 @@ pub mod hotkey;
 
 mod dictation_references;
 mod insertion;
-mod issue1266_debug;
 mod llm_gemini;
 
 mod macos_capsule_input;
@@ -206,7 +205,6 @@ pub fn run() {
     if let Some(code) = ask_window::attachment_files::run_pdf_worker_if_requested() {
         std::process::exit(code);
     }
-    issue1266_debug::initialize();
     tls_crypto::install_tls_crypto_provider();
     // Explicit acceptance in a debug bundle bypasses UI, microphone and the
     // system credential vault, but exercises the actual shared/native engines.

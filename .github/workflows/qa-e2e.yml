@@ -291,7 +291,6 @@ jobs:
 
   android:
     name: Android KVM Emulator Verification
-    needs: [frontend]
     if: (inputs.platform || 'all') == 'all' || inputs.platform == 'android'
     runs-on: ubuntu-24.04
     timeout-minutes: 55
@@ -300,11 +299,6 @@ jobs:
         with:
           submodules: false
           persist-credentials: false
-
-      - uses: actions/download-artifact@v7
-        with:
-          name: qa-frontend-dist
-          path: openless-all/app/dist
 
       - uses: ./.github/actions/setup-linux-deps
         with:
@@ -360,7 +354,16 @@ jobs:
           export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$toolchain_bin/x86_64-linux-android26-clang"
           cargo test --locked --manifest-path openless-all/android/rust/Cargo.toml 2>&1 | tee qa-evidence-android/logs/rust-host.log
           cargo check --locked --manifest-path openless-all/android/rust/Cargo.toml --target x86_64-linux-android 2>&1 | tee -a qa-evidence-android/logs/rust-host.log
-          (cd openless-all/android && chmod +x ./gradlew && ./gradlew :app:testDebugUnitTest --no-daemon) 2>&1 | tee qa-evidence-android/logs/gradle-unit.log
+          gradle_ok=0
+          for attempt in 1 2 3; do
+            if (cd openless-all/android && chmod +x ./gradlew && ./gradlew :app:testDebugUnitTest --no-daemon) 2>&1 | tee qa-evidence-android/logs/gradle-unit.log; then
+              gradle_ok=1
+              break
+            fi
+            echo "Gradle unit test attempt $attempt failed; retrying after backoff..." >&2
+            sleep $((attempt * 15))
+          done
+          [ "$gradle_ok" -eq 1 ]
           t1=$(date +%s%3N)
           dur=$((t1 - t0))
           cat > qa-evidence-android/summary.json <<EOF

@@ -102,8 +102,10 @@ micyou-infer = { path = "../../app/crates/micyou-infer" }
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
-issue-1266-diagnostics = []
 qa-harness = ["openless-core/qa-harness"]
+
+[dev-dependencies]
+openless-core = { path = "../../app/crates/openless-core", features = ["test-support"] }
 
 [profile.release]
 opt-level = 3

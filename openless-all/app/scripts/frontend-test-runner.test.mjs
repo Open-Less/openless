@@ -8,7 +8,6 @@ import { discoverTestFiles, runTestFiles } from './frontend-test-runner.mjs';
 
 const discovered = discoverTestFiles();
 for (const expected of [
-  'scripts/check-android-updater-pubkey.mjs',
   'scripts/macos-audio-usage-description-contract.test.mjs',
   'scripts/build-version-sync.test.mjs',
   'src/lib/hotkeySideModifiers.test.ts',

@@ -122,15 +122,6 @@ fn unsupported() -> BackendError {
 fn native_error(error: anyhow::Error) -> BackendError {
     BackendError::new(BackendErrorCode::Provider, format!("{error:#}"))
 }
-fn diagnostic(
-    probe: &str,
-    hypotheses: &[&str],
-    component: &str,
-    stage: &str,
-    metadata: serde_json::Value,
-) {
-    log::debug!("[native-sherpa] {probe} {hypotheses:?} {component} {stage} {metadata}");
-}
 
 struct NativeEngine {
     runtime: Arc<sherpa_runtime::SherpaOnnxRuntime>,

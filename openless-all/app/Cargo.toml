@@ -13,5 +13,4 @@ exclude = [
     "crates/openless-tauri-shared",
     "vendor/cpal",
     "vendor/tauri-runtime-wry",
-    "src-tauri",
 ]

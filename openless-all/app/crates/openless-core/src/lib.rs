@@ -84,7 +84,6 @@ pub mod web_search;
 pub mod deepseek_tts;
 mod provider_service;
 pub mod provider_transport;
-pub mod providers;
 #[cfg(feature = "qa-harness")]
 pub mod qa_harness;
 mod qa_service;
@@ -102,6 +101,7 @@ pub mod streaming_insert;
 mod style_pack_archive;
 pub mod style_pack_store;
 pub mod style_packs;
+#[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod types;
 pub mod usage_ledger;
@@ -199,6 +199,7 @@ pub mod contract {
         WindowsSendInputNewlineMode,
     };
     pub use crate::style_packs::{CustomStylePrompts, StyleSystemPrompts};
+    #[cfg(any(test, feature = "test-support"))]
     pub use crate::testing::{
         FakeProviderTransport, FakeProviderTransportOutcome, FixedClock, FixtureAudioRecorder,
         FixtureDictationEngine, FixtureEngineAction, FixtureInsertionAction,
@@ -353,10 +354,6 @@ pub use provider_service::ProviderService;
 pub use provider_transport::{
     ProviderCancellation, ProviderTransport, ProviderTransportError, ProviderTransportRequest,
     ProviderTransportResponse, ReqwestProviderTransport,
-};
-pub use providers::{
-    OpenAiBatchTranscriptionEngine, OpenAiChatPolisher, OpenAiChatPolisherConfig,
-    OpenAiTranscriptionConfig,
 };
 pub use qa_service::QaService;
 pub use qa_service::standalone as ask;

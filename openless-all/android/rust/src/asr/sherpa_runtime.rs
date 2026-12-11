@@ -47,8 +47,6 @@ struct LoadedOfflineModel {
 #[derive(Clone)]
 struct LoadedOnlineModel {
     execution: Arc<Mutex<()>>,
-    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
-    diagnostic_active: Arc<std::sync::atomic::AtomicUsize>,
     alias: String,
     #[cfg(all(target_os = "android", target_arch = "aarch64"))]
     recognizer: Arc<OnlineRecognizer>,
@@ -321,17 +319,6 @@ impl SherpaOnnxRuntime {
         let _lifecycle = self.lifecycle.lock().await;
         let mut state = self.state.lock();
         state.offline_loaded = None;
-        if let Some(loaded) = state.online_loaded.as_ref() {
-            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
-            super::diagnostic(
-                "P5",
-                &["H4"],
-                "cache_owner",
-                "releasing",
-                serde_json::json!({"count": Arc::strong_count(&loaded.recognizer),
-                    "active": loaded.diagnostic_active.load(Ordering::Relaxed)}),
-            );
-        }
         state.online_loaded = None;
         Ok(())
     }
@@ -347,17 +334,6 @@ impl SherpaOnnxRuntime {
         }
         let mut state = self.state.lock();
         state.offline_loaded = None;
-        if let Some(loaded) = state.online_loaded.as_ref() {
-            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
-            super::diagnostic(
-                "P5",
-                &["H4"],
-                "cache_owner",
-                "releasing",
-                serde_json::json!({"count": Arc::strong_count(&loaded.recognizer),
-                    "active": loaded.diagnostic_active.load(Ordering::Relaxed)}),
-            );
-        }
         state.online_loaded = None;
         Ok(true)
     }
@@ -489,7 +465,6 @@ async fn load_model(alias: &str, dir: &Path) -> Result<LoadedModel> {
                 let recognizer = create_online_recognizer(&alias, &dir)?;
                 Ok(LoadedModel::Online(LoadedOnlineModel {
                     execution: Arc::new(Mutex::new(())),
-                    diagnostic_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                     alias,
                     recognizer: Arc::new(recognizer),
                 }))
@@ -733,8 +708,6 @@ async fn transcribe_loaded_model(
 
 pub struct SherpaOnlineSession {
     execution: Arc<Mutex<()>>,
-    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
-    diagnostic_active: Arc<std::sync::atomic::AtomicUsize>,
     alias: String,
     #[cfg(all(target_os = "android", target_arch = "aarch64"))]
     recognizer: Arc<OnlineRecognizer>,
@@ -747,53 +720,10 @@ pub struct SherpaOnlineSession {
 }
 
 #[cfg(all(target_os = "android", target_arch = "aarch64"))]
-struct VoiceNativeProbe<'a> {
-    active: &'a std::sync::atomic::AtomicUsize,
-    stage: &'static str,
-}
-
-#[cfg(all(target_os = "android", target_arch = "aarch64"))]
-impl<'a> VoiceNativeProbe<'a> {
-    fn enter(active: &'a std::sync::atomic::AtomicUsize, stage: &'static str) -> Self {
-        let count = active.fetch_add(1, Ordering::Relaxed) + 1;
-        super::diagnostic(
-            "P3",
-            &["H2", "H4", "H6"],
-            "native",
-            "entered",
-            serde_json::json!({"stage": stage, "count": count}),
-        );
-        Self { active, stage }
-    }
-}
-
-#[cfg(all(target_os = "android", target_arch = "aarch64"))]
-impl Drop for VoiceNativeProbe<'_> {
-    fn drop(&mut self) {
-        let count = self.active.fetch_sub(1, Ordering::Relaxed) - 1;
-        super::diagnostic(
-            "P3",
-            &["H2", "H4", "H6"],
-            "native",
-            "returned",
-            serde_json::json!({"stage": self.stage, "count": count}),
-        );
-    }
-}
-
-#[cfg(all(target_os = "android", target_arch = "aarch64"))]
 impl Drop for SherpaOnlineSession {
     fn drop(&mut self) {
         let _execution = self.execution.lock();
         self.stream.take();
-        super::diagnostic(
-            "P5",
-            &["H4"],
-            "session_owner",
-            "dropping",
-            serde_json::json!({"count": Arc::strong_count(&self.recognizer),
-                "active": self.diagnostic_active.load(Ordering::Relaxed)}),
-        );
     }
 }
 
@@ -846,10 +776,7 @@ impl SherpaOnlineSession {
     where
         F: Fn(&SherpaTokenEmission),
     {
-        {
-            let _probe = VoiceNativeProbe::enter(&self.diagnostic_active, "accept");
-            self.stream().accept_waveform(16_000, samples);
-        }
+        self.stream().accept_waveform(16_000, samples);
         self.drain_ready(on_token);
         Ok(())
     }
@@ -868,14 +795,8 @@ impl SherpaOnlineSession {
         F: Fn(&SherpaTokenEmission),
     {
         finish_online_segment_input(
-            |tail| {
-                let _probe = VoiceNativeProbe::enter(&self.diagnostic_active, "tail_padding");
-                self.stream().accept_waveform(16_000, tail);
-            },
-            || {
-                let _probe = VoiceNativeProbe::enter(&self.diagnostic_active, "input_finished");
-                self.stream().input_finished();
-            },
+            |tail| self.stream().accept_waveform(16_000, tail),
+            || self.stream().input_finished(),
         );
         self.drain_ready(on_token);
         self.capture_result(on_token, false);
@@ -896,14 +817,8 @@ impl SherpaOnlineSession {
         F: Fn(&SherpaTokenEmission),
     {
         finish_online_segment_input(
-            |tail| {
-                let _probe = VoiceNativeProbe::enter(&self.diagnostic_active, "tail_padding");
-                self.stream().accept_waveform(16_000, tail);
-            },
-            || {
-                let _probe = VoiceNativeProbe::enter(&self.diagnostic_active, "input_finished");
-                self.stream().input_finished();
-            },
+            |tail| self.stream().accept_waveform(16_000, tail),
+            || self.stream().input_finished(),
         );
         self.drain_ready_without_endpoint_reset(on_token);
         self.capture_result(on_token, false);
@@ -913,10 +828,7 @@ impl SherpaOnlineSession {
         self.last_partial_text.clear();
         self.last_emitted_text.clear();
         self.pending_new_segment = true;
-        {
-            let _probe = VoiceNativeProbe::enter(&self.diagnostic_active, "new_stream");
-            self.stream = Some(self.recognizer.create_stream());
-        }
+        self.stream = Some(self.recognizer.create_stream());
         Ok(())
     }
 
@@ -934,10 +846,7 @@ impl SherpaOnlineSession {
         F: Fn(&SherpaTokenEmission),
     {
         while self.recognizer.is_ready(self.stream()) {
-            {
-                let _probe = VoiceNativeProbe::enter(&self.diagnostic_active, "decode");
-                self.recognizer.decode(self.stream());
-            }
+            self.recognizer.decode(self.stream());
             self.capture_result(on_token, true);
         }
     }
@@ -948,10 +857,7 @@ impl SherpaOnlineSession {
         F: Fn(&SherpaTokenEmission),
     {
         while self.recognizer.is_ready(self.stream()) {
-            {
-                let _probe = VoiceNativeProbe::enter(&self.diagnostic_active, "decode");
-                self.recognizer.decode(self.stream());
-            }
+            self.recognizer.decode(self.stream());
             self.capture_result(on_token, false);
         }
     }
@@ -961,20 +867,7 @@ impl SherpaOnlineSession {
     where
         F: Fn(&SherpaTokenEmission),
     {
-        let result = {
-            let _probe = VoiceNativeProbe::enter(&self.diagnostic_active, "result");
-            self.recognizer.get_result(self.stream())
-        };
-        super::diagnostic(
-            "P3",
-            &["H2", "H4", "H6"],
-            "native_result",
-            "observed",
-            serde_json::json!({"present": result.is_some(),
-                "count": result.as_ref().map(|result| result.text.chars().count()).unwrap_or(0),
-                "stage": if allow_endpoint_reset { "streaming" } else { "flush" }}),
-        );
-        let Some(result) = result else {
+        let Some(result) = self.recognizer.get_result(self.stream()) else {
             return;
         };
         let text = result.text.trim().to_string();
@@ -988,10 +881,7 @@ impl SherpaOnlineSession {
             self.last_partial_text.clear();
             self.last_emitted_text.clear();
             self.pending_new_segment = true;
-            {
-                let _probe = VoiceNativeProbe::enter(&self.diagnostic_active, "reset");
-                self.recognizer.reset(self.stream());
-            }
+            self.recognizer.reset(self.stream());
         }
     }
 
@@ -1053,16 +943,8 @@ fn append_segment(text: &mut String, segment: &str) {
 fn create_online_session_from_loaded(loaded: LoadedOnlineModel) -> Result<SherpaOnlineSession> {
     let _execution = loaded.execution.lock();
     let stream = loaded.recognizer.create_stream();
-    super::diagnostic(
-        "P5",
-        &["H4"],
-        "session_owner",
-        "created",
-        serde_json::json!({"count": Arc::strong_count(&loaded.recognizer)}),
-    );
     Ok(SherpaOnlineSession {
         execution: Arc::clone(&loaded.execution),
-        diagnostic_active: loaded.diagnostic_active,
         alias: loaded.alias,
         recognizer: loaded.recognizer,
         stream: Some(stream),

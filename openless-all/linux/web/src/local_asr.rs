@@ -194,9 +194,9 @@ mod tests {
     #[test]
     fn all_tauri_model_commands_are_exposed_to_both_transports() {
         for source in [
-            include_str!("../../../app/src-tauri/src/commands/local_asr.rs"),
-            include_str!("../../../app/src-tauri/src/commands/sherpa_asr.rs"),
-            include_str!("../../../app/src-tauri/src/commands/foundry_asr.rs"),
+            include_str!("../../../macos/src-tauri/src/commands/local_asr.rs"),
+            include_str!("../../../macos/src-tauri/src/commands/sherpa_asr.rs"),
+            include_str!("../../../macos/src-tauri/src/commands/foundry_asr.rs"),
         ] {
             for line in source
                 .lines()

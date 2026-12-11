@@ -5,7 +5,6 @@ pub(crate) mod recorder {
         fn consume_pcm_chunk(&self, pcm: &[u8]);
         fn finish_segment(&self) {}
     }
-    pub fn voice_diagnostic(_: &str, _: &[&str], _: &str, _: &str, _: serde_json::Value) {}
 }
 
 pub mod pcm {

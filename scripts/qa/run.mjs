@@ -1102,8 +1102,20 @@ async function main() {
         const endRss = app.sampleRss();
         const finalState = await app.qaGet('/qa/state');
         writeFileSync(join(dirs.dumps, 'final-state.json'), JSON.stringify(finalState, null, 2));
-        // Navigate to History so 07-final-state.png visibly verifies rendered dictated entries
+        // Dismiss any update/promo dialog or copy-fallback toast, then navigate to History
+        // so 07-final-state.png visibly verifies rendered dictated entries without overlays.
         await app.webviewEval(`
+          for (let attempt = 0; attempt < 4; attempt++) {
+            const dialog = document.querySelector('[role="dialog"], [role="alertdialog"]');
+            if (!dialog) break;
+            const btns = Array.from(dialog.querySelectorAll('button'));
+            const dismiss = btns.find((b) => /not now|later|skip|dismiss|close|稍后|暂不|关闭/i.test((b.innerText || b.getAttribute('aria-label') || '').trim())) || btns[0];
+            if (dismiss) dismiss.click();
+            else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          }
+          const dismissToast = Array.from(document.querySelectorAll('button'))
+            .filter((b) => /^(dismiss|close|关闭)$/i.test((b.innerText || b.getAttribute('aria-label') || '').trim()));
+          for (const b of dismissToast) b.click();
           const hist = Array.from(document.querySelectorAll('nav button, aside button'))
             .find((b) => /history|历史/i.test(b.innerText || b.getAttribute('aria-label') || ''));
           if (hist) hist.click();

@@ -31,9 +31,7 @@ mod host_document;
 mod hotkey;
 mod insertion;
 mod dictation_references;
-mod issue1266_debug;
 mod llm_gemini;
-mod macos_mic_mode;
 mod mouse_dictation;
 mod net;
 mod omni;
@@ -143,7 +141,6 @@ pub fn run() {
     if let Some(code) = ask_window::attachment_files::run_pdf_worker_if_requested() {
         std::process::exit(code);
     }
-    issue1266_debug::initialize();
     tls_crypto::install_tls_crypto_provider();
     // Explicit acceptance in a debug bundle bypasses UI, microphone and the
     // system credential vault, but exercises the actual shared/native engines.
@@ -195,8 +192,6 @@ macro_rules! app_invoke_handler_desktop {
             commands::get_hotkey_capability,
             commands::set_shortcut_recording_active,
             commands::get_windows_ime_status,
-            commands::get_macos_microphone_mode,
-            commands::open_macos_microphone_mode_picker,
             commands::get_platform_capabilities,
             commands::get_dictation_references_status,
             commands::open_external_url,
@@ -459,17 +454,9 @@ macro_rules! app_invoke_handler_desktop {
             restart_app,
             reset_accessibility_permission_and_restart_app,
             log_client_error,
-            #[cfg(feature = "issue-1266-diagnostics")]
-            issue1266_health,
             set_windows_caption_theme,
         ]
     };
-}
-
-#[cfg(feature = "issue-1266-diagnostics")]
-#[tauri::command]
-fn issue1266_health() -> issue1266_debug::Health {
-    issue1266_debug::health()
 }
 
 fn single_instance_callback<R: Runtime>(app: &AppHandle<R>, argv: Vec<String>, _cwd: String) {
@@ -773,8 +760,6 @@ fn run_desktop() {
         .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
-            #[cfg(feature = "issue-1266-diagnostics")]
-            observe_issue1266_lifecycle(&event);
             match event {
             RunEvent::Ready => {
                 let coordinator = app.state::<Arc<coordinator::Coordinator>>();
@@ -832,39 +817,6 @@ fn run_desktop() {
             _ => {}
             }
         });
-}
-
-#[cfg(feature = "issue-1266-diagnostics")]
-fn observe_issue1266_lifecycle(event: &RunEvent) {
-    use issue1266_debug::{Event, Facts, Kind, Operation, Outcome, Probe};
-    let (event, kind) = match event {
-        RunEvent::Ready => (Event::Ready, Kind::None),
-        RunEvent::ExitRequested { .. } => (Event::ExitRequested, Kind::None),
-        RunEvent::Exit => (Event::Exit, Kind::None),
-        RunEvent::WindowEvent { label, event, .. } => {
-            let event = match event {
-                tauri::WindowEvent::CloseRequested { .. } => Event::CloseRequested,
-                tauri::WindowEvent::Destroyed => Event::Destroyed,
-                _ => return,
-            };
-            let kind = match label.as_str() {
-                "main" => Kind::MainWindow,
-                "capsule" => Kind::CapsuleWindow,
-                "less-computer" => Kind::LessWindow,
-                _ => Kind::OtherWindow,
-            };
-            (event, kind)
-        }
-        _ => return,
-    };
-    Operation::new(Probe::P6).record(
-        event,
-        Outcome::Observed,
-        Facts {
-            kind,
-            ..Facts::default()
-        },
-    );
 }
 
 struct MicrophoneTrayMenu {

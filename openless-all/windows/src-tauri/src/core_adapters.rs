@@ -1816,16 +1816,6 @@ impl VoiceActivationEmitter {
             }
             let text = state.text.clone();
             let matched = state.recognizer.observe(&text, self.command);
-            // [DEBUG-VOICE-1003] P4 / H2,H3: no transcript content or phrases.
-            crate::recorder::voice_diagnostic(
-                "P4",
-                &["H2", "H3"],
-                "command_match",
-                "observed",
-                serde_json::json!({"matched": matched.is_some(), "bound": bound_session_id.is_some(),
-                    "mode": if self.command == VoiceActivationCommand::Wake { "wake" } else { "finish" },
-                    "count": text.chars().count(), "new_segment": is_new_segment, "delta": is_delta}),
-            );
             if self.command == VoiceActivationCommand::Finish && bound_session_id.is_none() {
                 state.pending_finish = true;
                 state.pending_finish_match |= matched.is_some();
@@ -1854,24 +1844,7 @@ impl VoiceActivationEmitter {
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
         {
-            // [DEBUG-VOICE-1003] P6 / H3: dispatch guard facts, without identifiers.
-            crate::recorder::voice_diagnostic(
-                "P6",
-                &["H3"],
-                "command_dispatch",
-                "entered",
-                serde_json::json!({"current": backend.voice_activation_generation_is_current(self.generation),
-                    "present": backend.snapshot().dictation.session_id.is_some(),
-                    "mode": if self.command == VoiceActivationCommand::Wake { "wake" } else { "finish" }}),
-            );
             backend.handle_voice_activation_signal(signal);
-            crate::recorder::voice_diagnostic(
-                "P6",
-                &["H3"],
-                "command_dispatch",
-                "returned",
-                serde_json::json!({}),
-            );
         }
     }
 
@@ -1910,24 +1883,7 @@ impl VoiceActivationEmitter {
                 .as_ref()
                 .and_then(std::sync::Weak::upgrade)
             {
-                // [DEBUG-VOICE-1003] P6 / H3: dispatch guard facts, without identifiers.
-                crate::recorder::voice_diagnostic(
-                    "P6",
-                    &["H3"],
-                    "command_dispatch",
-                    "entered",
-                    serde_json::json!({"current": backend.voice_activation_generation_is_current(self.generation),
-                        "present": backend.snapshot().dictation.session_id.is_some(),
-                        "mode": if self.command == VoiceActivationCommand::Wake { "wake" } else { "finish" }}),
-                );
                 backend.handle_voice_activation_signal(signal);
-                crate::recorder::voice_diagnostic(
-                    "P6",
-                    &["H3"],
-                    "command_dispatch",
-                    "returned",
-                    serde_json::json!({}),
-                );
             }
         } else if !text.is_empty() {
             self.observe(text, false, false);
@@ -3659,17 +3615,6 @@ impl ActiveRecording for TauriActiveRecording {
     fn stop(mut self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
         Box::pin(async move {
             let references = self.reference_lease.take().and_then(|lease| lease.stop());
-            use crate::issue1266_debug::{Event, Facts, Kind, Operation, Outcome, Probe};
-            let operation = Operation::new(Probe::P5);
-            let _scope = operation.scope();
-            operation.record(
-                Event::Requested,
-                Outcome::Observed,
-                Facts {
-                    kind: Kind::ActiveRecording,
-                    ..Facts::default()
-                },
-            );
             let recorder = self.recorder.take();
             let warm_capture = self.warm_capture.take();
             let archive = self.archive.clone();
@@ -3684,7 +3629,6 @@ impl ActiveRecording for TauriActiveRecording {
                 ));
             }
             let stop_result = tauri::async_runtime::spawn_blocking(move || {
-                operation.mark(Event::Entered);
                 if let Some(recorder) = recorder {
                     recorder.stop();
                 }
@@ -3704,7 +3648,6 @@ impl ActiveRecording for TauriActiveRecording {
                     }
                 }
                 if let Some(references) = references { references.finish(); }
-                operation.record(Event::Returned, Outcome::Returned, Facts::default());
                 Ok(())
             })
             .await
@@ -3714,7 +3657,6 @@ impl ActiveRecording for TauriActiveRecording {
                     format!("join Tauri recorder stop task: {error}"),
                 )
             })?;
-            operation.mark(Event::AckReceived);
             if reconfigure_voice_activation {
                 let backend = {
                     let slot = backend.lock();

@@ -167,7 +167,55 @@ pub fn styles(owner: &Host) -> Result<Value, String> {
 }
 
 pub fn voice(owner: &Host) -> Result<Value, String> {
-    use openless_core::{credentials::*, testing::*, SessionId};
+    use openless_core::{credentials::*, BackendError, SessionId};
+    struct SelfTestTranscriber;
+    struct SelfTestSession;
+    impl openless_core::AudioConsumer for SelfTestSession {
+        fn consume_pcm_chunk(&self, _pcm: &[u8]) {}
+    }
+    impl openless_core::TranscriptionSession for SelfTestSession {
+        fn finish(
+            &self,
+        ) -> futures_util::future::BoxFuture<'static, Result<openless_core::TranscriptOutput, BackendError>> {
+            Box::pin(async {
+                Ok(openless_core::TranscriptOutput {
+                    text: "语音管线原文".to_string(),
+                    duration_ms: 1000,
+                })
+            })
+        }
+        fn cancel(&self) -> futures_util::future::BoxFuture<'static, Result<(), BackendError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    impl openless_core::TranscriptionEngine for SelfTestTranscriber {
+        fn start(
+            &self,
+            _session_id: SessionId,
+            _context: Arc<openless_core::DictationContext>,
+            _partials: Arc<dyn openless_core::TextStreamSink>,
+        ) -> futures_util::future::BoxFuture<
+            'static,
+            Result<Arc<dyn openless_core::TranscriptionSession>, BackendError>,
+        > {
+            Box::pin(async { Ok(Arc::new(SelfTestSession) as Arc<dyn openless_core::TranscriptionSession>) })
+        }
+    }
+    struct SelfTestPolisher;
+    impl openless_core::TextPolisher for SelfTestPolisher {
+        fn polish(
+            &self,
+            _session_id: SessionId,
+            _context: Arc<openless_core::DictationContext>,
+            _raw_text: String,
+            _partials: Arc<dyn openless_core::TextStreamSink>,
+        ) -> futures_util::future::BoxFuture<'static, Result<openless_core::PolishOutput, BackendError>> {
+            Box::pin(async { Ok(openless_core::PolishOutput::text("语音管线结果")) })
+        }
+        fn cancel(&self, _session_id: SessionId) -> futures_util::future::BoxFuture<'static, Result<(), BackendError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
     let root = owner.backend.config().cache_dir.join(format!(
         "voice-selftest-{}",
         SystemTime::now()
@@ -177,8 +225,8 @@ pub fn voice(owner: &Host) -> Result<Value, String> {
     ));
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let result = (|| {
-        let transcription = Arc::new(FixtureTranscriptionEngine::successful("语音管线原文", 1000));
-        let polisher = Arc::new(FixtureTextPolisher::successful("语音管线结果"));
+        let transcription = Arc::new(SelfTestTranscriber);
+        let polisher = Arc::new(SelfTestPolisher);
         let mut dependencies = BackendDependencies::unsupported();
         let fixture_credentials = Arc::new(InMemoryCredentialStore::default());
         let runtime = Arc::new(tokio::runtime::Runtime::new().map_err(|e| e.to_string())?);

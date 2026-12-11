@@ -82,13 +82,12 @@ for (const platform of ['macos', 'windows']) {
 
 const retired = ['app', 'native-capsule'].join('/');
 const androidShell = ['app', 'src-tauri'].join('/');
-for (const directory of [retired, `${androidShell}/backend-tests`]) {
+for (const directory of [retired, `${androidShell}/src`, `${androidShell}/Cargo.toml`, `${androidShell}/backend-tests`]) {
   assert.ok(!existsSync(join(all, directory)), `${directory} must stay retired`);
 }
 for (const name of ['ci', 'build', 'release', 'distribute']) {
   const workflow = load(read(join(root, '.github/workflows', `${name}.yml`)));
   for (const [id, job] of Object.entries(workflow.jobs)) {
-    if ((name === 'ci' || name === 'build') && id === 'android') continue;
     const steps = job.steps ?? [];
     for (const step of steps) {
       const definition = JSON.stringify(step).replaceAll('\\\\', '/');

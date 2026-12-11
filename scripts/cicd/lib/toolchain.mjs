@@ -2,9 +2,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import {
+  ANDROID_ROOT,
   MACOS_ROOT,
+  PINNED_ANDROID_MIN_SDK,
   PINNED_ANDROID_NDK,
-  TAURI_ROOT,
   isCi,
 } from './context.mjs';
 
@@ -152,11 +153,10 @@ export function resolveAndroidNdkEnv(baseEnv = process.env) {
   };
 
   if (existsSync(prebuiltBin)) {
-    const baseConfig = JSON.parse(readFileSync(join(TAURI_ROOT, 'tauri.conf.json'), 'utf8'));
-    const androidConfig = JSON.parse(readFileSync(join(TAURI_ROOT, 'tauri.android.conf.json'), 'utf8'));
-    // Tauri's initial build chooses this SDK for its linker. Gradle's Tauri
-    // subprocess restores the linker from the calling environment.
-    const minSdk = androidConfig.bundle?.android?.minSdkVersion ?? baseConfig.bundle.android.minSdkVersion;
+    const gradleBuildPath = join(ANDROID_ROOT, 'app', 'build.gradle.kts');
+    const gradleBuild = existsSync(gradleBuildPath) ? readFileSync(gradleBuildPath, 'utf8') : '';
+    const minSdkMatch = /^\s*minSdk\s*=\s*(\d+)/m.exec(gradleBuild);
+    const minSdk = minSdkMatch ? Number(minSdkMatch[1]) : PINNED_ANDROID_MIN_SDK;
     const targetClangMap = [
       ['aarch64_linux_android', 'aarch64-linux-android'],
       ['armv7_linux_androideabi', 'armv7a-linux-androideabi'],

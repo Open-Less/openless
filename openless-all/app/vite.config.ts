@@ -31,15 +31,13 @@ function micyouNotices(): Plugin {
 
 const host = process.env.TAURI_DEV_HOST;
 const isHarmony = process.env.VITE_OPENLESS_PLATFORM === 'harmony';
-const isMobileDev =
-  process.env.TAURI_ENV_PLATFORM === 'android' || process.env.TAURI_ENV_PLATFORM === 'ios';
+const isMobileDev = process.env.TAURI_ENV_PLATFORM === 'ios';
 
 export default defineConfig(async () => ({
   plugins: [react(), tailwindcss(), micyouNotices()],
   resolve: {
     dedupe: ['react', 'react-dom', 'react-i18next', 'i18next'],
     alias: {
-      '@android': path.resolve(appRoot, '../android/frontend'),
       '@': path.resolve(appRoot, 'third_party/rare-ui'),
     },
   },
@@ -48,7 +46,7 @@ export default defineConfig(async () => ({
     ? { optimizeDeps: { entries: ['index.html', 'ask-window/index.html'] } }
     : {}),
   server: {
-    fs: { allow: [appRoot, path.resolve(appRoot, '../android/frontend')] },
+    fs: { allow: [appRoot] },
     port: 1420,
     strictPort: true,
     host: isMobileDev ? '0.0.0.0' : host || false,
