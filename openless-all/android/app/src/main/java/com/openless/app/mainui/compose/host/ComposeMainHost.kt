@@ -58,12 +58,11 @@ class ComposeMainHost(
             stateHolder.value = stateHolder.value.afterSuccessfulStart()
         } catch (error: Throwable) {
             val stopFailure = runCatching { adapter.onStop() }.exceptionOrNull()
-            val closeFailure = if (stopFailure != null) {
-                runCatching { adapter.close() }.exceptionOrNull()
-            } else {
-                null
-            }
+            val closeFailure = if (stopFailure != null) closeAdapterWithFallback() else null
             started = false
+            if (stopFailure != null) {
+                restorationLedger.capture(restorationLedger.current.copy(uncertainMutation = true))
+            }
             if (!canRetryAfterStartFailure(stopFailure)) closed = true
             stateHolder.value = stateHolder.value.copy(
                 hostError = diagnostic(error, closeFailure ?: stopFailure),

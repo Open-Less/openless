@@ -64,6 +64,12 @@ class HostModeTest {
         assertEquals(true, shouldAttemptSecondClose(IllegalStateException("close")))
     }
 
+    @Test fun startFailureWithStopAndCloseFailuresRemainsTerminal() {
+        assertEquals(false, canRetryAfterStartFailure(IllegalStateException("stop")))
+        assertEquals(true, shouldAttemptSecondClose(IllegalStateException("close")))
+        assertEquals(true, shouldRetainTrustedRestoration(null, IllegalStateException("cleanup")))
+    }
+
     @Test fun closedHostKeepsOnlyViewsFallbackEscapeHatch() {
         assertEquals(true, allowsClosedHostIntent(ComposeHostIntent.ReturnToViews))
         assertEquals(false, allowsClosedHostIntent(ComposeHostIntent.Retry))
