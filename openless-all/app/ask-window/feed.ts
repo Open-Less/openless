@@ -300,3 +300,38 @@ export function connectAskFeed(
     },
   };
 }
+
+export type AutoExpandOptions = {
+  expanded: boolean;
+  connected: boolean;
+  snapshot?: AskSnapshot | null;
+  receipt?: { conversationId: string; turnId: string } | null;
+  expandingTurnId?: string;
+};
+
+export function resolveAutoExpandTurn({
+  expanded,
+  connected,
+  snapshot,
+  expandingTurnId,
+}: AutoExpandOptions): string | null {
+  if (expanded || !connected || !snapshot) return null;
+  const submission = snapshot.submission;
+  const route = submission?.route;
+  const isChatRoute = route === 'answer' || route === 'selectionAnswer';
+  const isNonChatRoute = route === 'write' || route === 'edit' || route === 'clarify';
+  if (isNonChatRoute) return null;
+
+  let targetTurnId: string | undefined;
+  if (submission && isChatRoute) {
+    targetTurnId = submission.currentTurnId;
+  } else if (snapshot.turns.length > 0) {
+    targetTurnId = snapshot.turns[snapshot.turns.length - 1].turnId;
+  }
+  if (!targetTurnId || expandingTurnId === targetTurnId) return null;
+  return targetTurnId;
+}
+
+export function shouldAutoExpandChat(options: AutoExpandOptions): boolean {
+  return resolveAutoExpandTurn(options) !== null;
+}

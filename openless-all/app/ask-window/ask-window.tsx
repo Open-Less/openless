@@ -1,16 +1,30 @@
 import { AppViewport } from '../src/ui/layout/AppViewport';
 import { motionDuration, motionEasing } from '../src/lib/motionTiming';
 import { InteractionProvider } from '../src/ui/overlays/InteractionProvider';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { AiStatus } from '@/components/ui/ai-status';
 import { PromptBox } from '@/components/ui/prompt-box';
-import { askErrorLabel, askLocale, isAskReferenceUnavailable, type AskClient, type AskFocus, type AskSnapshot } from './client';
+import {
+  askErrorLabel,
+  askLocale,
+  isAskReferenceUnavailable,
+  newRequestId,
+  voiceQaErrorLabel,
+  voiceQaStatusLabel,
+  type AskClient,
+  type AskFocus,
+  type AskSnapshot,
+  type VoiceQaState,
+} from './client';
 import { askReferenceLabels } from '../src/i18n/askTurnReference';
 import { useComposer } from './composer';
 import { ConversationLayout, Sources, SubmissionResult } from './conversation';
-import { connectAskFeed } from './feed';
+import { connectAskFeed, resolveAutoExpandTurn } from './feed';
 import { AskNoticePopup, AskNoticeProvider, useAskNotice, useClearAskNotice, useCurrentAskNotice } from './notices';
 import { watchTheme } from './theme';
 import './window.css';
+
+export { resolveAutoExpandTurn, shouldAutoExpandChat } from './feed';
 
 type SessionProps = {
   client: AskClient;
@@ -27,16 +41,97 @@ type SessionProps = {
   seedDraft?: string;
   setReference: (text: string, draft: string) => void;
   removeReference: () => void;
+  voiceQaBanner?: ReactNode;
 };
 
 type Expansion = { width: number; height: number; bottom: number };
 
+function voiceQaCloseLabel(locale: string): string {
+  if (/^zh-(TW|HK|MO|Hant)\b/i.test(locale)) return '關閉';
+  if (/^zh\b/i.test(locale)) return '关闭';
+  return 'Close';
+}
+
+function voiceQaErrorHeading(locale: string): string {
+  if (/^zh-(TW|HK|MO|Hant)\b/i.test(locale)) return '語音提問失敗';
+  if (/^zh\b/i.test(locale)) return '语音提问失败';
+  return 'Voice Q&A failed';
+}
+
+function VoiceQaBanner({
+  voiceQa,
+  locale,
+  compact,
+  onClose,
+}: {
+  voiceQa: VoiceQaState;
+  locale: string;
+  compact: boolean;
+  onClose: () => void;
+}) {
+  const closeLabel = voiceQaCloseLabel(locale);
+  const isError = voiceQa.phase === 'error';
+  return (
+    <div
+      className="voice-qa-banner"
+      data-phase={voiceQa.phase}
+      data-compact={compact || undefined}
+      data-tauri-drag-region={compact ? '' : undefined}
+    >
+      <div className="voice-qa-banner-body">
+        {isError ? (
+          <>
+            <AiStatus state="error" label={voiceQaErrorHeading(locale)} timer={false} />
+            <p className="voice-qa-error-message" role="alert">
+              {voiceQaErrorLabel(voiceQa, locale)}
+            </p>
+          </>
+        ) : (
+          <AiStatus
+            state="thinking"
+            label={voiceQaStatusLabel(
+              voiceQa.phase === 'submitting' ? 'submitting' : 'recognizing',
+              locale,
+            )}
+          />
+        )}
+      </div>
+      <button
+        type="button"
+        id={compact ? 'close-window' : undefined}
+        className="voice-qa-close"
+        aria-label={closeLabel}
+        title={closeLabel}
+        onClick={onClose}
+      >
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path
+            d="m4 4 8 8m0-8-8 8"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+        </svg>
+      </button>
+    </div>
+  );
+}
+
 function ComposerSession(props: SessionProps) {
-  const { client, snapshot } = props;
+  const { client, snapshot, connected, captureSubmitReceipt, check } = props;
   const submission = snapshot.submission;
   const current = submission?.currentTurnId === snapshot.activeTurnId;
   const chatRoute = submission?.route === 'answer' || submission?.route === 'selectionAnswer';
   const [sourcesTurn, setSourcesTurn] = useState<string>();
+  const [retrying, setRetrying] = useState(false);
+  const retryingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const sourceTurns = [
     ...(props.expanded ? snapshot.turns : []),
     ...(submission && !chatRoute
@@ -66,6 +161,35 @@ function ComposerSession(props: SessionProps) {
       report(error, 'error');
     }
   }, [errorTurn, failure, searchFailure, tools, report]);
+  const handleRetry = useCallback(
+    (questionText: string) => {
+      const trimmed = questionText.trim();
+      if (!trimmed || !connected || snapshot.activeTurnId || retryingRef.current) return;
+      retryingRef.current = true;
+      setRetrying(true);
+      const reportAccepted = captureSubmitReceipt();
+      void client
+        .submit({
+          conversationId: snapshot.conversationId,
+          clientRequestId: newRequestId(),
+          text: trimmed,
+          attachmentIds: [],
+          options: { deepThinking: false },
+        })
+        .then(({ turnId }) => {
+          if (mountedRef.current) reportAccepted(turnId);
+        })
+        .catch((cause) => {
+          if (mountedRef.current) report(cause, 'error', 'ask-send');
+        })
+        .finally(() => {
+          retryingRef.current = false;
+          if (mountedRef.current) setRetrying(false);
+          check();
+        });
+    },
+    [captureSubmitReceipt, check, client, connected, report, snapshot.activeTurnId, snapshot.conversationId],
+  );
   const result = submission && (!current || props.expanded) && (!chatRoute || submission.resultText) ? (
     <SubmissionResult submission={submission} active={current} />
   ) : null;
@@ -77,7 +201,10 @@ function ComposerSession(props: SessionProps) {
         turns={snapshot.turns}
         showSources={setSourcesTurn}
         latestQuestion={snapshot.turns.at(-1)?.turnId}
+        onRetry={handleRetry}
+        retryDisabled={!connected || Boolean(snapshot.activeTurnId) || retrying}
       >
+        {props.voiceQaBanner}
         {box}
       </ConversationLayout>
       {props.expanded && <Sources
@@ -117,18 +244,33 @@ function AskScreen({ client }: { client: AskClient }) {
   const referencedConversation = useRef<string>();
   const discardedReference = useRef<string>();
   const referenceOperation = useRef(false);
+  const voiceQaEventSeq = useRef(0);
   const [referenceBusy, setReferenceBusy] = useState(false);
   const [referenceRecovery, setReferenceRecovery] = useState(false);
   const [manualReference, setManualReference] = useState<{ conversationId: string; text: string; draft: string }>();
   const [receipt, setReceipt] = useState<{ conversationId: string; turnId: string }>();
   const [expansion, setExpansion] = useState<Expansion>();
   const [snapshot, setSnapshot] = useState<AskSnapshot | null>();
+  const [voiceQa, setVoiceQa] = useState<VoiceQaState | null>(null);
+  const [locale, setLocale] = useState(askLocale);
   const [connected, setConnected] = useState(false);
   const [windowFocused, setWindowFocused] = useState(() => document.hasFocus());
   const [focus, setFocus] = useState<AskFocus>();
   const [activation, setActivation] = useState(0);
   const [platform, setPlatform] = useState<string>();
   const onWindows = platform ? platform === 'windows' : /Windows/i.test(navigator.userAgent);
+
+  useEffect(() => {
+    const updateLocale = () => setLocale(askLocale());
+    window.addEventListener('storage', updateLocale);
+    window.addEventListener('languagechange', updateLocale);
+    window.addEventListener('focus', updateLocale);
+    return () => {
+      window.removeEventListener('storage', updateLocale);
+      window.removeEventListener('languagechange', updateLocale);
+      window.removeEventListener('focus', updateLocale);
+    };
+  }, []);
 
   const suspend = useCallback(() => {
     shown.current = false;
@@ -156,7 +298,11 @@ function AskScreen({ client }: { client: AskClient }) {
     suspend();
     void client
       .hide()
-      .then(clearPresentation)
+      .then(() => {
+        voiceQaEventSeq.current++;
+        setVoiceQa(null);
+        clearPresentation();
+      })
       .catch((cause) => {
         shown.current = true;
         notice(cause, 'error', 'ask-hide');
@@ -212,12 +358,18 @@ function AskScreen({ client }: { client: AskClient }) {
         {
           ...client,
           async current() {
+            const seq = voiceQaEventSeq.current;
             const current = await client.current();
             if (!destroyed && shown.current && attempt === connection) {
               sessionId.current = current.conversationId;
               if (current.themeMode) theme.setTheme(current.themeMode);
               if (current.platform) setPlatform(current.platform);
               if (current.notice) notice(current.notice, 'warning', 'ask-window-notice');
+              if (current.voiceQa !== undefined && voiceQaEventSeq.current === seq) {
+                setVoiceQa(
+                  current.voiceQa && current.voiceQa.phase !== 'idle' ? current.voiceQa : null,
+                );
+              }
               updateFocus(current);
             }
             return current;
@@ -298,8 +450,28 @@ function AskScreen({ client }: { client: AskClient }) {
       .onWindowEvent((event) => {
         if (destroyed) return;
         if (event.type === 'hidden') {
+          voiceQaEventSeq.current++;
+          setVoiceQa(null);
           clearPresentation();
           suspend();
+        }
+        if (event.type === 'voiceQaState') {
+          voiceQaEventSeq.current++;
+          const nextVoiceQa = event.voiceQa.phase === 'idle' ? null : event.voiceQa;
+          setVoiceQa(nextVoiceQa);
+          if (nextVoiceQa && document.visibilityState !== 'hidden') {
+            shown.current = true;
+            hiding.current = false;
+          }
+          if (
+            nextVoiceQa?.conversationId &&
+            nextVoiceQa.conversationId !== sessionId.current &&
+            shown.current
+          ) {
+            connect();
+          } else if (nextVoiceQa?.phase === 'submitting' && shown.current && feed.current) {
+            feed.current.check();
+          }
         }
         if (event.type === 'referenceInvalidated') invalidateReference(event.conversationId);
         if (event.type === 'activated' || event.type === 'sessionChanged') {
@@ -311,6 +483,11 @@ function AskScreen({ client }: { client: AskClient }) {
             referencedConversation.current = undefined;
             setManualReference((current) =>
               current?.conversationId === event.conversationId ? current : undefined,
+            );
+            setVoiceQa((current) =>
+              current?.conversationId && current.conversationId !== event.conversationId
+                ? null
+                : current,
             );
             setSnapshot(null);
           }
@@ -425,31 +602,36 @@ function AskScreen({ client }: { client: AskClient }) {
     });
   }
 
-  const route = snapshot?.submission?.route;
-  const routedTurn = snapshot?.submission?.currentTurnId;
-  const conversationId = snapshot?.conversationId;
   useEffect(() => {
     if (
-      expansion ||
-      !connected ||
-      !shown.current ||
-      !conversationId ||
-      !receipt ||
-      receipt.conversationId !== conversationId ||
-      receipt.turnId !== routedTurn ||
-      (route !== 'answer' && route !== 'selectionAnswer') ||
-      expanding.current === routedTurn
-    )
-      return;
+      (voiceQa?.phase === 'recognizing' || voiceQa?.phase === 'submitting') &&
+      snapshot &&
+      (snapshot.turns.length > 0 || snapshot.activeTurnId !== null)
+    ) {
+      setVoiceQa(null);
+    }
+  }, [snapshot, voiceQa?.phase]);
+
+  const conversationId = snapshot?.conversationId;
+  useEffect(() => {
+    const targetTurnId = resolveAutoExpandTurn({
+      expanded: Boolean(expansion),
+      connected,
+      snapshot,
+      receipt,
+      expandingTurnId: expanding.current,
+    });
+    if (!targetTurnId || !shown.current || !conversationId) return;
     const frame = presentation.current;
-    const box = frame?.querySelector<HTMLElement>('[data-slot="prompt-box"]');
-    if (!frame || !box) return;
+    if (!frame) return;
+    const box =
+      frame.querySelector<HTMLElement>('[data-slot="prompt-box"], .voice-qa-banner') ?? frame;
     const start = box.getBoundingClientRect();
     const bounds = frame.getBoundingClientRect();
     const from = { width: start.width, height: start.height, bottom: bounds.bottom - start.bottom };
     const generation = visibilityGeneration.current;
-    expanding.current = receipt.turnId;
-    void (client.expandChat?.(conversationId, receipt.turnId) ?? Promise.resolve())
+    expanding.current = targetTurnId;
+    void (client.expandChat?.(conversationId, targetTurnId) ?? Promise.resolve())
       .then(() => {
         if (shown.current && visibilityGeneration.current === generation) setExpansion(from);
       })
@@ -458,7 +640,7 @@ function AskScreen({ client }: { client: AskClient }) {
           notice(cause, 'error', 'ask-expand');
         }
       });
-  }, [client, connected, conversationId, expansion, notice, receipt, route, routedTurn]);
+  }, [client, connected, conversationId, expansion, notice, receipt, snapshot]);
 
   function captureSubmitReceipt() {
     const generation = visibilityGeneration.current;
@@ -499,6 +681,26 @@ function AskScreen({ client }: { client: AskClient }) {
     };
   }, [expansion]);
   const manual = manualReference?.conversationId === snapshot?.conversationId ? manualReference : undefined;
+  const hasActiveOrCompletedTurn = Boolean(
+    snapshot && (snapshot.turns.length > 0 || snapshot.activeTurnId !== null),
+  );
+  const activeVoiceQa =
+    voiceQa &&
+    (voiceQa.phase === 'error' ||
+      ((voiceQa.phase === 'recognizing' || voiceQa.phase === 'submitting') &&
+        !hasActiveOrCompletedTurn))
+      ? voiceQa
+      : null;
+  const showCompactVoiceQa = Boolean(activeVoiceQa && !expansion);
+  const expandedVoiceQaBanner =
+    expansion && activeVoiceQa?.phase === 'error' ? (
+      <VoiceQaBanner
+        voiceQa={activeVoiceQa}
+        locale={locale}
+        compact={false}
+        onClose={() => setVoiceQa(null)}
+      />
+    ) : undefined;
   return (
     <div
       className="ask-presentation"
@@ -526,7 +728,20 @@ function AskScreen({ client }: { client: AskClient }) {
           </button>
         </div>
       )}
-      {snapshot ? (
+      {showCompactVoiceQa && activeVoiceQa ? (
+        <div className="composer-surface">
+          <div className="ask-layout-column">
+            <div className="composer-content">
+              <VoiceQaBanner
+                voiceQa={activeVoiceQa}
+                locale={locale}
+                compact
+                onClose={dismiss}
+              />
+            </div>
+          </div>
+        </div>
+      ) : snapshot ? (
         <ComposerSession
           key={snapshot.conversationId}
           client={client}
@@ -541,6 +756,7 @@ function AskScreen({ client }: { client: AskClient }) {
           seedDraft={manual?.draft}
           setReference={(text, draft) => setReference(snapshot.conversationId, text, draft)}
           removeReference={() => startFresh(snapshot.conversationId)}
+          voiceQaBanner={expandedVoiceQaBanner}
           canDeliverVoice={() =>
             shown.current &&
             windowFocused &&
@@ -555,13 +771,13 @@ function AskScreen({ client }: { client: AskClient }) {
             {referenceRecovery && (
               <button type="button" className="ask-reference-chip" disabled={referenceBusy}
                 onClick={() => startFresh(sessionId.current ?? undefined)}>
-                {askReferenceLabels(askLocale()).fresh}
+                {askReferenceLabels(locale).fresh}
               </button>
             )}
             {referenceRecovery && currentNotice && <span role="alert" className="sr-only">{currentNotice.message}</span>}
             <PromptBox
               className="w-full"
-              placeholder={currentNotice ? askErrorLabel(currentNotice.code) : snapshot === null ? 'No active conversation.' : 'Connecting…'}
+              placeholder={currentNotice ? askErrorLabel(currentNotice.code, locale) : snapshot === null ? 'No active conversation.' : 'Connecting…'}
               submitDisabled
               inputProps={{ readOnly: true }}
             />
