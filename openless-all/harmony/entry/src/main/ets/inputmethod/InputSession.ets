@@ -589,7 +589,9 @@ class InputSession {
     this.keyboard = keyboard;
     this.client = client;
     this.cloudSettings = undefined;
-    this.clipboard = undefined;
+    // Create once before publishing settings; a concurrent lazy read owns this
+    // instance and must not be overwritten when cold-start preferences finish.
+    this.clipboard = new ClipboardHistory();
     this.clipboardLoaded = false;
     this.clipboardLoading = undefined;
     let clipboardAutoRead = false;
@@ -633,14 +635,8 @@ class InputSession {
       await this.clipboardSaving;
       // Personal history is intentionally absent from cold-start settings I/O.
       // Load it only when an allowed clipboard panel/paste actually needs it.
-      const clipboard = '[]';
       if (generation === this.generation) {
-        if (typeof clipboard === 'string') {
-          this.clipboard = new ClipboardHistory();
-          this.clipboard.load(clipboard);
-          imeStorage.setOrCreate('clipboardItems', this.clipboard.list());
-          this.refreshClipboard();
-        }
+        this.refreshClipboard();
         if ([20, 22, 24, 26].includes(font)) imeStorage.setOrCreate('keyFontSize', font);
         imeStorage.setOrCreate('swipeSymbols', swipe !== false);
         imeStorage.setOrCreate('keySound', sound === true);
@@ -1270,10 +1266,11 @@ class InputSession {
     if (!this.client || imeStorage.get<boolean>('pendingCommit')) return;
     const grant = this.restrictedGrant();
     if (!grant) return;
+    const lease = this.candidateLease;
     pasteboard.getSystemPasteboard().getData().then((data: pasteboard.PasteData) => {
       // The read itself is part of the restricted action: no queueing across a
-      // mode change, field change or queue reset may revive it later.
-      if (!this.grantValid(grant)) return;
+      // mode change, field change, queue reset or frontend hide may revive it.
+      if (lease !== this.candidateLease || !this.grantValid(grant)) return;
       if (typeof data.getTag === 'function' && /sensitive|private|secret|password|credential/i.test(data.getTag())) {
         this.clearClipboardSuggestions();
         imeStorage.setOrCreate('clipboardStatus', '敏感剪贴板内容不读取、不保存'); return;
@@ -1287,14 +1284,14 @@ class InputSession {
         }
         if (imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password') && !containsOtp(text)) {
           this.loadClipboardHistory().then(() => {
-            if (this.grantValid(grant)) { this.clipboard?.add(text); this.saveClipboard(); }
+            if (lease === this.candidateLease && this.grantValid(grant)) { this.clipboard?.add(text); this.saveClipboard(); }
           }).catch(() => {});
         }
         this.insertRestrictedClipboard(text, grant);
       } else imeStorage.setOrCreate('status', '剪贴板中没有文字');
     }).catch(() => {
       // A late rejection must not rewrite status after revocation either.
-      if (this.grantValid(grant)) imeStorage.setOrCreate('clipboardStatus', '无法读取剪贴板，请检查剪贴板授权后重试');
+      if (lease === this.candidateLease && this.grantValid(grant)) imeStorage.setOrCreate('clipboardStatus', '无法读取剪贴板，请检查剪贴板授权后重试');
     });
   }
 

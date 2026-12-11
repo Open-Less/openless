@@ -220,6 +220,75 @@ test('personal history read is gated again after queued persistence; revoke neve
   const probe=new exports.Probe();const done=probe.loadClipboardHistory();probe.allowed=false;release();await done;
   assert.equal(reads,0);assert.equal(probe.clipboardLoaded,false);
 });
+test('cold-start settings completion cannot replace concurrently lazy-loaded clipboard history', async () => {
+  const exports = {}; const state = new Map(); const writes = [];
+  const old = JSON.stringify([{id:'old',text:'retained prose',usedAt:1,pinned:false}]);
+  let releaseSettings; let started;
+  const paused = new Promise(resolve => { releaseSettings = resolve; });
+  const ready = new Promise(resolve => { started = resolve; });
+  const settings = {
+    get: async (key, fallback) => {
+      if (key === 'enabled') { started(); await paused; }
+      return key === 'clipboard_history' ? old : fallback;
+    },
+    put: async (key, value) => { writes.push([key, value]); }, flush: async () => {},
+  };
+  const historyClass = loadHistory().constructor;
+  const code = `export class Probe {
+    generation=0; clipboardSaving=Promise.resolve(); clipboardRead=0;
+    fullAccess(){return true;} restrictedGrant(){return {};} grantValid(){return true;}
+    resetObservation(){} resetCandidates(){} refreshClipboard(){} maybeStartLive(){}
+    toolbarActionAllowed(){return true;} readAttributes(){return new Promise(()=>{});}
+    ${member(session, 'attach', '')}
+    ${member(session, 'loadClipboardHistory')}
+    ${member(session, 'saveClipboard')}
+  }`;
+  vm.runInNewContext(ts.transpileModule(code, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
+    {exports, ClipboardHistory:historyClass, preferences:{removePreferencesFromCache:async()=>{},getPreferences:async()=>settings},
+      ImeSecurityPolicy:{normalize:value=>value,status:()=>''}, IME_SECURITY_UNKNOWN:0,
+      inputMethodEngine:{ENTER_KEY_TYPE_UNSPECIFIED:0},
+      imeStorage:{get:key=>state.get(key),setOrCreate:(key,value)=>state.set(key,value)}});
+  const probe = new exports.Probe();
+  probe.attach({resourceManager:{getBooleanByName:()=>false}}, {}, {});
+  await ready; state.set('editorVerified',true); state.set('password',false);
+  await probe.loadClipboardHistory();
+  assert.equal(probe.clipboardLoaded,true);
+  assert.equal(probe.clipboard.list()[0].text,'retained prose');
+  const loaded = probe.clipboard;
+  releaseSettings(); for(let i=0;i<100;i++) await Promise.resolve();
+  assert.equal(probe.clipboard,loaded,'startup must not swap out the loaded history');
+  probe.clipboard.add('new prose'); probe.saveClipboard(); await probe.clipboardSaving;
+  assert.deepEqual(JSON.parse(writes.at(-1)[1]).map(row=>row.text).sort(),['new prose','retained prose']);
+});
+test('pending clipboard read and rejection cannot recreate suggestions or status after frontend hide', async () => {
+  for (const rejected of [false,true]) {
+    const exports={}; const state=new Map([['editorVerified',true],['password',false]]);
+    const timers=[]; const writes=[]; let resolveRead; let rejectRead; let extracted=0;
+    const pending=new Promise((resolve,reject)=>{resolveRead=resolve;rejectRead=reject;});
+    const code=`export class Probe {
+      client={};candidateLease=0;clipboardSuggestions=[];suggestionSequence=0;suggestionTimer=-1;
+      cloudEpoch=0;presentation={cancel(){}};actorPresentation={cancel(){}};
+      requireFullAccess(){return true;}restrictedGrant(){return {};}grantValid(){return true;}
+      insertRestrictedClipboard(text){writes.push(text);}
+      ${member(session,'pasteClipboard','')}
+      ${member(session,'cancelFrontend','')}
+      ${member(session,'clearClipboardSuggestions')}
+      ${member(session,'offerClipboardSuggestions')}
+    }`;
+    vm.runInNewContext(ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
+      {exports,...p,writes,pasteboard:{getSystemPasteboard:()=>({getData:()=>pending})},
+        setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout:()=>{},
+        imeStorage:{get:key=>state.get(key),setOrCreate:(key,value)=>state.set(key,value)}});
+    const probe=new exports.Probe(); probe.pasteClipboard(true); probe.cancelFrontend();
+    state.set('clipboardStatus','hidden');
+    if(rejected) rejectRead(Error('late rejection'));
+    else resolveRead({getPrimaryText:()=>{extracted++;return '验证码 001234';}});
+    for(let i=0;i<8;i++) await Promise.resolve();
+    assert.equal(extracted,0,'revoked read must not even extract private text');
+    assert.equal(probe.clipboardSuggestions.length,0);assert.equal(probe.suggestionGrant,undefined);
+    assert.equal(timers.length,0);assert.deepEqual(writes,[]);assert.equal(state.get('clipboardStatus'),'hidden');
+  }
+});
 test('structured actor paste stays with the sole actor writer and never enters the decoder', () => {
   const exports={};const writes=[];const state=new Map([['chinese',true]]);
   vm.runInNewContext(ts.transpileModule(`export class Probe {
