@@ -547,13 +547,21 @@ struct VoiceSettingsScreen: View {
           Picker(
             "采集方式",
             selection: Binding(
-              get: { voice.preferences.captureStrategy },
+              get: {
+                let strategy = voice.preferences.captureStrategy
+                #if OPENLESS_APPSTORE
+                if strategy == .pipHostOnly { return .webViewOnly }
+                #endif
+                return strategy
+              },
               set: { next in voice.updatePreferences { $0.captureStrategy = next } }
             )
           ) {
             Text("自动").tag(VoiceCaptureStrategy.automatic)
             Text("仅键盘").tag(VoiceCaptureStrategy.webViewOnly)
+            #if !OPENLESS_APPSTORE
             Text("仅画中画").tag(VoiceCaptureStrategy.pipHostOnly)
+            #endif
           }
           .pickerStyle(.menu)
           .fixedSize(horizontal: true, vertical: false)

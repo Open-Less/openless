@@ -595,11 +595,11 @@ final class ApplicationServices {
     }
     let task = Task { @MainActor [weak self] in
       guard let self, !self.isClosed else { return }
-      try? self.mailbox?.recoverUncertainInsertions()
-      self.voice.publishIdleStatusIfNotBusy()
       if self.voice.preferences.pipAutoKeepAlive && self.pipController.isSupported {
         self.voice.activatePiPKeepAlive()
       }
+      try? self.mailbox?.recoverUncertainInsertions()
+      self.voice.publishIdleStatusIfNotBusy()
       self.voice.publishLiveness()
       // Load styles, translation targets, and noise-reduction in parallel BEFORE providers.refresh()
       // so the very first Mailbox projection already carries the true active style & translation catalog.

@@ -14,6 +14,9 @@ struct MailboxTransactionTests {
   func stateAndCommandTransactions() throws {
     let (mailbox, dir) = try makeTempMailbox()
     defer { try? FileManager.default.removeItem(at: dir) }
+    #expect(try mailbox.preferences().captureStrategy == .pipHostOnly)
+    let olderPreferences = try JSONDecoder().decode(KeyboardPreferences.self, from: Data("{}".utf8))
+    #expect(olderPreferences.captureStrategy == .pipHostOnly)
 
     let target = InputTarget(documentIdentifier: "doc-1", beforeHash: "aa", afterHash: "bb")
     let intent = KeyboardVoiceIntent(mode: .translation, stylePackID: nil, targetLanguage: "English", inputTarget: target)
@@ -46,6 +49,7 @@ struct MailboxTransactionTests {
     prefs.heightScale = .tall
     prefs.voiceButtonPlacement = .bottomRow
     prefs.preferredLocalEngine = .appleSpeechAnalyzer
+    prefs.captureStrategy = .automatic
     try mailbox.writePreferences(prefs)
     #expect(try mailbox.preferences() == prefs)
   }

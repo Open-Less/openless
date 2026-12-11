@@ -8,9 +8,11 @@ public enum VoiceCaptureStrategy: String, Codable, CaseIterable, Sendable {
   case webViewOnly
   case pipHostOnly
 
+  public static let defaultStrategy: Self = .pipHostOnly
+
   public init(from decoder: Decoder) throws {
-    let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? Self.automatic.rawValue
-    self = VoiceCaptureStrategy(rawValue: raw) ?? .automatic
+    let raw = try? decoder.singleValueContainer().decode(String.self)
+    self = raw.flatMap(Self.init(rawValue:)) ?? Self.defaultStrategy
   }
 }
 
@@ -311,7 +313,7 @@ public struct KeyboardPreferences: Codable, Equatable, Sendable {
     smartPunctuation: Bool = true,
     englishPredictions: Bool = true,
     fuzzyPinyin: Bool = false,
-    captureStrategy: VoiceCaptureStrategy = .automatic,
+    captureStrategy: VoiceCaptureStrategy = .defaultStrategy,
     preferredLocalEngine: LocalSpeechEngineKind = .appleSpeechAnalyzer,
     preferredSpeechLocale: String = "auto",
     chineseScriptPreference: ChineseScriptPreference = .simplified,
@@ -363,7 +365,7 @@ public struct KeyboardPreferences: Codable, Equatable, Sendable {
     smartPunctuation = try c.decodeIfPresent(Bool.self, forKey: .smartPunctuation) ?? true
     englishPredictions = try c.decodeIfPresent(Bool.self, forKey: .englishPredictions) ?? true
     fuzzyPinyin = try c.decodeIfPresent(Bool.self, forKey: .fuzzyPinyin) ?? false
-    captureStrategy = try c.decodeIfPresent(VoiceCaptureStrategy.self, forKey: .captureStrategy) ?? .automatic
+    captureStrategy = try c.decodeIfPresent(VoiceCaptureStrategy.self, forKey: .captureStrategy) ?? .defaultStrategy
     preferredLocalEngine = try c.decodeIfPresent(LocalSpeechEngineKind.self, forKey: .preferredLocalEngine) ?? .appleSpeechAnalyzer
     preferredSpeechLocale = try c.decodeIfPresent(String.self, forKey: .preferredSpeechLocale) ?? "auto"
     chineseScriptPreference = try c.decodeIfPresent(ChineseScriptPreference.self, forKey: .chineseScriptPreference) ?? .simplified

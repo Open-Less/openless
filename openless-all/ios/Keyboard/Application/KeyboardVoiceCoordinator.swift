@@ -160,6 +160,13 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     phase == .recording
   }
 
+  private var captureStrategy: VoiceCaptureStrategy {
+    #if OPENLESS_APPSTORE
+    if preferences.captureStrategy == .pipHostOnly { return .webViewOnly }
+    #endif
+    return preferences.captureStrategy
+  }
+
   var effectiveStyleID: String {
     KeyboardStyleSelection.effectiveStyleID(state: styleState, capabilities: capabilities)
   }
@@ -446,7 +453,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     statusBanner = nil
     phase = .preparing
 
-    let strategy = preferences.captureStrategy
+    let strategy = captureStrategy
     let hostState: HostLivenessState = strategy == .webViewOnly ? .inactive(nil) : await probeHost(forCapture: true)
     guard isPreparing(intent) else { return }
     let hostHot = hostState.isReadyForInstantCapture
@@ -556,7 +563,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         && requestedStyleID != "builtin.raw"
       let prefersHostPipeline =
         (!capabilities.isLocalProvider || needsTranslation || needsStylePolish)
-        && preferences.captureStrategy != .webViewOnly
+        && captureStrategy != .webViewOnly
         && canAutoReturnToHost
 
       if prefersHostPipeline {
@@ -587,7 +594,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
 
       // Only wake the cold host if local in-keyboard recognition failed AND we have a verified
       // auto-return URL scheme back to the caller app (preventing stranding in OpenLess).
-      if preferences.captureStrategy != .webViewOnly && canAutoReturnToHost {
+      if captureStrategy != .webViewOnly && canAutoReturnToHost {
         await handoffStagedAudioToColdHost(
           stagedURL: stagedURL,
           intent: intent,
@@ -1014,10 +1021,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     scheduleHotHostFallback(intent: intent)
   }
 
-  /// If a supposedly hot PiP host fails to acknowledge the start command
-  /// (for example iOS suspended it mid-handoff),
-  /// automatically cancel the stalled IPC command and fall back to zero-jump WebView capture
-  /// instead of remaining stuck on "准备中…".
+  /// Cancels a stalled start. Automatic capture can then try WebView capture.
   private func scheduleHotHostFallback(intent: KeyboardVoiceIntent) {
     hotHostFallbackTask?.cancel()
     hotHostFallbackTask = Task { @MainActor [weak self] in
@@ -1047,6 +1051,10 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         self.resetVoiceState(to: .idle)
         return
       }
+      if self.captureStrategy == .pipHostOnly {
+        self.failVoice("主应用录音连接中断，请重试")
+        return
+      }
 
       // A delayed callback or cancellation from the hot host belongs to the
       // previous capture and must never affect the replacement.
@@ -1057,9 +1065,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         inputTarget: intent.inputTarget
       )
       self.activeIntent = fallbackIntent
-      if self.preferences.captureStrategy != .pipHostOnly,
-         let capturePort = self.capturePort
-      {
+      if let capturePort = self.capturePort {
         let available = await capturePort.isAvailable
         guard self.isPreparing(fallbackIntent), self.activeChannel == .none else { return }
         if available {
@@ -1120,7 +1126,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         return false
       }
       activeChannel = .none
-      if preferences.captureStrategy == .webViewOnly {
+      if captureStrategy == .webViewOnly {
         failVoice(error.localizedDescription)
       }
       return false

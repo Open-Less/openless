@@ -278,6 +278,8 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
 
     // Alternate hot PiP and cold WebView capture. With no local transcriber, the cold
     // capture hands off staged audio to CoreHost and returns to the same keyboard.
+    try mailbox.writePreferences(KeyboardPreferences(captureStrategy: .automatic))
+    coordinator.preloadSharedStateSynchronously()
     for cycle in 0..<12 {
       let useHotPiP = (cycle % 2 == 0)
       liveness.isHot = useHotPiP
@@ -357,6 +359,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
 
     let mailbox = try Mailbox(url: tempDir.appendingPathComponent("mailbox.sqlite3"))
     defer { mailbox.close(checkpoint: false) }
+    try mailbox.writePreferences(KeyboardPreferences(captureStrategy: .automatic))
 
     try mailbox.writeCorrectionRules(
       CorrectionRuleSnapshot(rules: [
@@ -390,6 +393,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     coordinator.contextProvider = context
     coordinator.urlOpener = opener
 
+    coordinator.preloadSharedStateSynchronously()
     await coordinator.startVoice(mode: .dictation, targetLanguage: nil)
     XCTAssertEqual(coordinator.activeChannel, .webView)
     XCTAssertEqual(coordinator.phase, .recording)
@@ -434,6 +438,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
 
     let mailbox = try Mailbox(url: tempDir.appendingPathComponent("mailbox.sqlite3"))
     defer { mailbox.close(checkpoint: false) }
+    try mailbox.writePreferences(KeyboardPreferences(captureStrategy: .automatic))
 
     let capabilities = KeyboardVoiceCapabilities(
       activeProviderID: "ios-sensevoice",
@@ -497,6 +502,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
 
     let mailbox = try Mailbox(url: tempDir.appendingPathComponent("mailbox.sqlite3"))
     defer { mailbox.close(checkpoint: false) }
+    try mailbox.writePreferences(KeyboardPreferences(captureStrategy: .automatic))
 
     let capabilities = KeyboardVoiceCapabilities(
       activeProviderID: "ios-sensevoice",
@@ -770,6 +776,8 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     coordinator.contextProvider = context
     coordinator.urlOpener = opener
 
+    try mailbox.writePreferences(KeyboardPreferences(captureStrategy: .automatic))
+    coordinator.preloadSharedStateSynchronously()
     await coordinator.startVoice()
     XCTAssertEqual(coordinator.activeChannel, .webView)
     XCTAssertEqual(coordinator.phase, .recording)
@@ -857,6 +865,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     defer { mailbox.close(checkpoint: false) }
 
     let liveness = ToggleableMockLiveness()
+    let capture = CountingMockAudioCapturePort(stagedDir: tempDir)
     liveness.isHot = true
     let context = RecordingMockKeyboardContext(hostBundleHint: "com.tencent.xin", trackContext: true)
     let opener = RecordingMockURLOpener()
@@ -869,7 +878,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     let coordinator = KeyboardVoiceCoordinator(
       mailboxProvider: { mailbox },
       livenessProvider: { liveness },
-      capturePort: nil,
+      capturePort: capture,
       localTranscriber: nil,
       appGroupIdentifierProvider: { "group.openless.test" },
       defaults: defaults
@@ -882,14 +891,23 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     XCTAssertEqual(liveness.lastProbeTimeout ?? 0, 0.045, accuracy: 0.001)
     XCTAssertEqual(coordinator.activeChannel, .pipHost)
     XCTAssertTrue(opener.openedURLs.isEmpty)
-    await coordinator.cancelVoice()
+    let hotStart = try XCTUnwrap(mailbox.consumeCommand())
+    XCTAssertEqual(hotStart.action, .startPiP)
+    for _ in 0..<60 where coordinator.phase == .preparing {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    XCTAssertEqual(coordinator.phase, .failed("主应用录音连接中断，请重试"))
+    XCTAssertTrue(opener.openedURLs.isEmpty, "A stalled hot PiP handoff must not switch apps")
+    XCTAssertEqual(try mailbox.consumeCommand()?.action, .cancel)
 
-    // A cold heartbeat with no local capture skips the probe and opens the Host.
+    // Default PiP-only capture bypasses WebKit even when it is available.
     liveness.isHot = false
     liveness.lastProbeTimeout = nil
     await coordinator.startVoice(mode: .dictation, targetLanguage: nil)
     XCTAssertNil(liveness.lastProbeTimeout)
     XCTAssertEqual(coordinator.activeChannel, .coldHostLaunch)
+    let webViewStarts = await capture.startCount
+    XCTAssertEqual(webViewStarts, 0)
     XCTAssertEqual(opener.openedURLs.count, 1)
     let url = try XCTUnwrap(opener.openedURLs.first)
     let deepLink = try XCTUnwrap(VoiceStartDeepLink.parse(url))
@@ -961,6 +979,8 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     )
     coordinator.contextProvider = context
     coordinator.urlOpener = opener
+    try mailbox.writePreferences(KeyboardPreferences(captureStrategy: .webViewOnly))
+    coordinator.preloadSharedStateSynchronously()
     await capture.setBeforeStart { [weak coordinator] in
       await coordinator?.cancelVoice()
     }
