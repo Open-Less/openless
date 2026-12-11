@@ -1,0 +1,16 @@
+[versions]
+kotlin = "2.2.10"
+compose = "1.8.3"
+compileSdk = "37"
+minSdk = "26"
+# Verified HKLHaoBin/mochi-compose source revision.
+mochiSource = "ab16d1a2b8e2c348c0196e7762ce9e39e2694ad3"
+
+[libraries]
+# Reserved for the future isolated OpenLess-owned adapter; feature code must not use it.
+mochi-compose = { group = "com.github.HKLHaoBin", name = "mochi-compose", version.ref = "mochiSource" }
+
+[plugins]
+android-application = { id = "com.android.application", version = "9.3.1" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
