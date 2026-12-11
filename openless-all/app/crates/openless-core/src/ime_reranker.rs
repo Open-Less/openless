@@ -2,6 +2,9 @@
 //! No network, runtime, model loading, document writes or content logging. Personal signals are
 //! never read for Password/Unknown fields or when the user has not allowed personalization.
 
+pub mod personal;
+pub mod rank32;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -135,6 +138,9 @@ pub enum Feature {
     Frequency,
     Rejection,
     ExternalModel,
+    Rank32Base,
+    Rank32Personal,
+    Rank32Rejection,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeatureContribution {
@@ -486,6 +492,105 @@ impl WeightedReranker {
             raw_preserved: true,
         })
     }
+}
+
+/// Native opt-in pipeline. Keeps original candidate IDs/commit tokens; no external recall.
+/// Only the first twenty collected candidates are movable; the tail is copied unchanged.
+pub fn rerank32(
+    request: &RerankRequest<'_>,
+    model: Option<&rank32::Model>,
+    store: &personal::Store,
+    schema: u64,
+    age_days: f64,
+) -> Result<RerankOutput, Error> {
+    validate(request)?;
+    if request.input.is_empty() || request.input.len() > 4096 {
+        return Err(Error::InputTooLong);
+    }
+    let allowed = request.signals.policy.permits(DataUse::Learning);
+    let n = request.candidates.len().min(20);
+    let mut rows = [rank32::Row::default(); 20];
+    let mut guards = [rank32::Guard::default(); 20];
+    let mut rank = 0;
+    for (i, c) in request.candidates[..n].iter().enumerate() {
+        let rime_rank = if c.origin == Origin::Local {
+            let r = rank;
+            rank += 1;
+            Some(r)
+        } else {
+            None
+        };
+        rows[i] = rank32::Row::candidate(&c.text, rime_rank);
+        guards[i] = rank32::Guard {
+            repair: c.origin == Origin::Touch,
+            literal: c.raw_fidelity,
+            ..Default::default()
+        };
+        if allowed && c.origin != Origin::Raw {
+            if let Some(key) = personal::Key::new(
+                personal::Namespace::Learned,
+                schema,
+                0,
+                request.input,
+                &c.text,
+                None,
+            ) {
+                store.apply_features(request.signals.policy, &key, age_days, &mut rows[i]);
+            }
+        }
+    }
+    let order = rank32::permutation(&rows[..n], &guards[..n], model, allowed)
+        .unwrap_or_else(|| std::array::from_fn(|i| i));
+    let mut ranked = Vec::with_capacity(request.candidates.len());
+    for i in order[..n]
+        .iter()
+        .copied()
+        .chain(n..request.candidates.len())
+    {
+        let c = &request.candidates[i];
+        let s = if i < n {
+            rank32::score(model, &rows[i], allowed)
+        } else {
+            None
+        };
+        let mut features = Vec::new();
+        if let Some(s) = s {
+            for (feature, value) in [
+                (Feature::Rank32Base, s.base),
+                (Feature::Rank32Personal, s.personal),
+                (Feature::Rank32Rejection, -s.rejection),
+            ] {
+                features.push(FeatureContribution {
+                    feature,
+                    value: 1,
+                    weight: 1,
+                    contribution: (value as f64 * 1_000_000.)
+                        .clamp(i64::MIN as f64, i64::MAX as f64)
+                        as i64,
+                });
+            }
+        }
+        let total = features
+            .iter()
+            .fold(0i64, |s, f| s.saturating_add(f.contribution));
+        ranked.push(RankedCandidate {
+            id: c.id,
+            text: c.text.clone(),
+            origin: c.origin,
+            original_index: i,
+            score: total,
+            explanation: Explanation {
+                features,
+                total,
+                rejected: s.is_some_and(|s| s.rejection > 0.),
+            },
+        });
+    }
+    Ok(RerankOutput {
+        ranked,
+        external: ExternalStatus::NotConfigured,
+        raw_preserved: true,
+    })
 }
 
 fn validate(request: &RerankRequest<'_>) -> Result<(), Error> {

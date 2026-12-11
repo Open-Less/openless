@@ -34,6 +34,7 @@ pub mod ime_live_host;
 pub mod ime_mixed;
 pub mod ime_pro;
 pub mod ime_reranker;
+pub mod ime_correction;
 pub mod ime_sixteen;
 pub mod ime_spatial;
 pub mod ime_touch_tolerance;

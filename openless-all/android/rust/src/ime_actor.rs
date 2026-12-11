@@ -100,6 +100,59 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeImeActorLiveCa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch1_rank32_and_correction_shadow_protocol_keeps_native_input_readonly() {
+        let created: serde_json::Value =
+            serde_json::from_str(&ime_actor_create(r#"{"dataset":"401","replica":"402"}"#))
+                .unwrap();
+        let h = created["handle"].as_str().unwrap();
+        let commands = vec![
+            serde_json::json!({"command":"enter_editor","editor":"1","field":"normal","allow_learning":true,"target":"uncertain"}),
+            serde_json::json!({"command":"refresh_context","document_revision":"1","selection":{"start":0,"end":0},"composition":"nihao","before":"","after":""}),
+            serde_json::json!({"command":"configure_rank32","enabled":true}),
+            serde_json::json!({"command":"configure_correction","layout_gen":"1","schema_gen":"1","syllables":["ni","hao"],"keys":[{"letter":97,"center":[0.0,0.0],"min":[-0.5,-0.5],"max":[0.5,0.5],"cluster":0}],"clusters":[{"min":[-0.5,-0.5],"max":[0.5,0.5]}]}),
+            serde_json::json!({"command":"correction_shadow","scope":{"session":h,"generation":"1","revision":"1"},"layout_gen":"1","schema_gen":"1","model_gen":"0","observations":[]}),
+            serde_json::json!({"command":"rank32_learning_stats"}),
+            serde_json::json!({"command":"reject_rank32","reading":"nihao","word":"你好"}),
+            serde_json::json!({"command":"clear_rank32_learning"}),
+            serde_json::json!({"command":"rank32_learning_stats"}),
+        ];
+        for (i, command) in commands.into_iter().enumerate() {
+            let frame =
+                serde_json::json!({"version":1,"request":(i+1).to_string(),"command":command});
+            let outer: serde_json::Value =
+                serde_json::from_str(&ime_actor_dispatch_json(h, &frame.to_string())).unwrap();
+            let response = outer["response"].as_str().unwrap();
+            assert!(!response.contains("rejected"), "{response}");
+            assert!(!response.contains("write_dispatched"), "{response}");
+            if i == 4 {
+                assert!(response.contains("correction_shadow_ready"));
+            }
+            if i == 5 || i == 8 {
+                assert!(response.contains("\"events\":0"), "{response}");
+            }
+        }
+        assert_eq!(ime_actor_destroy(h), "{\"ok\":true}");
+    }
+
+    #[test]
+    fn batch1_sensitive_native_fields_deny_personal_reads_and_rejection_writes() {
+        let created: serde_json::Value =
+            serde_json::from_str(&ime_actor_create(r#"{"dataset":"403","replica":"404"}"#))
+                .unwrap();
+        let h = created["handle"].as_str().unwrap();
+        for (i,command) in [
+            serde_json::json!({"command":"enter_editor","editor":"1","field":"password","allow_learning":true,"target":"uncertain"}),
+            serde_json::json!({"command":"rank32_learning_stats"}),
+            serde_json::json!({"command":"reject_rank32","reading":"nihao","word":"你好"}),
+        ].into_iter().enumerate() {
+            let frame=serde_json::json!({"version":1,"request":(i+1).to_string(),"command":command});
+            let response=ime_actor_dispatch_json(h,&frame.to_string());
+            if i>0 {assert!(response.contains("privacy_denied"),"{response}");}
+        }
+        assert_eq!(ime_actor_destroy(h), "{\"ok\":true}");
+    }
     #[test]
     fn native_concurrent_instances_keep_distinct_sessions_and_reject_bad_configs() {
         let workers: Vec<_> = (1..=4)

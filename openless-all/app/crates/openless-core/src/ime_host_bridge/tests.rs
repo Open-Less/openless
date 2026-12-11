@@ -1,6 +1,9 @@
 use super::*;
 use std::collections::{BTreeSet, VecDeque};
 
+#[path = "batch1_tests.rs"]
+mod batch1;
+
 #[derive(Clone, Copy)]
 enum Platform {
     Android,

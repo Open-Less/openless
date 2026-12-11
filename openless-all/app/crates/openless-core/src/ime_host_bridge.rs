@@ -169,6 +169,37 @@ pub struct RankedWire {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CorrectionRectWire {
+    pub min: [f32; 2],
+    pub max: [f32; 2],
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectionKeyWire {
+    pub letter: u8,
+    pub center: [f32; 2],
+    pub min: [f32; 2],
+    pub max: [f32; 2],
+    pub cluster: u8,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectionTouchWire {
+    pub raw_offset: u8,
+    pub layout_gen: Id,
+    pub point: [f32; 2],
+    pub quality: f32,
+}
+#[derive(Serialize, Deserialize)]
+pub struct CorrectionReadingWire {
+    pub spelling: String,
+    pub boundaries: Vec<u8>,
+    pub edits: u8,
+    pub cost: f32,
+    pub complete: bool,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Envelope {
     pub version: u32,
     pub request: Id,
@@ -356,6 +387,37 @@ pub enum Command {
         ticket: Id,
         #[serde(default)]
         scores: Option<Vec<i32>>,
+    },
+    /// Cold, explicit opt-in. Missing model uses deterministic OL-RANK-32 fallback.
+    ConfigureRank32 {
+        enabled: bool,
+        #[serde(default)]
+        model: Option<Vec<u8>>,
+    },
+    RollbackRank32Model,
+    ClearRank32Learning,
+    Rank32LearningStats,
+    UndoRank32Learning {
+        operation: Id,
+    },
+    RejectRank32 {
+        reading: String,
+        word: String,
+    },
+    ConfigureCorrection {
+        layout_gen: Id,
+        schema_gen: Id,
+        syllables: Vec<String>,
+        keys: Vec<CorrectionKeyWire>,
+        clusters: Vec<CorrectionRectWire>,
+    },
+    /// Only computes shadow readings. Never replays keys or queries/commits through Rime.
+    CorrectionShadow {
+        scope: Scope,
+        layout_gen: Id,
+        schema_gen: Id,
+        model_gen: Id,
+        observations: Vec<CorrectionTouchWire>,
     },
     /// Capture only when the displayed preferred candidate is a non-raw correction and the
     /// user explicitly chose raw (ID 0). It is committed automatically after the raw Applied ack.
@@ -672,6 +734,25 @@ pub enum Event {
         external: rerank::ExternalStatus,
         raw_preserved: bool,
     },
+    Rank32Configured {
+        enabled: bool,
+        model_gen: Id,
+    },
+    Rank32LearningChanged {
+        operation: Id,
+    },
+    Rank32LearningStats {
+        events: u32,
+    },
+    CorrectionShadowReady {
+        scope: Scope,
+        raw_valid: bool,
+        repairs: Vec<CorrectionReadingWire>,
+        fallback: Option<String>,
+        states: u64,
+        arcs: u64,
+        elapsed_ns: u64,
+    },
     RejectionCaptured,
     RejectionRecorded {
         count: u32,
@@ -813,9 +894,10 @@ struct Controller {
     document_revision: Id,
     composition: String,
     tickets: BTreeMap<Id, tx::CandidateRequest>,
-    presses: BTreeMap<Id, tx::PressLock>,
+    presses: BTreeMap<Id, (tx::PressLock, bool)>,
     speech: Option<Speech>,
     pending_learning: Option<learning::Semantics>,
+    pending_explicit: bool,
     active_write: Option<(tx::Scope, tx::CandidateId, tx::WriteKind)>,
     calibration: spatial::TouchCalibration,
     rejection: rerank::RejectionMemory,
@@ -828,6 +910,14 @@ struct Controller {
     twenty: twenty::TwentyState,
     rerank_tickets: BTreeMap<Id, RerankTicket>,
     rerank_weights: rerank::Weights,
+    rank32_enabled: bool,
+    rank32_models: rerank::rank32::Models,
+    rank32_stats: rerank::personal::Store,
+    rank32_learning_ids: BTreeMap<learning::EventId, u64>,
+    rank32_started: std::time::Instant,
+    correction_schema: Option<(u64, crate::ime_correction::Syllables)>,
+    correction_geometry: Option<crate::ime_correction::Geometry>,
+    correction_work: Option<crate::ime_correction::Workspace>,
     next_handle: u64,
     last_request: u64,
 }
@@ -906,6 +996,7 @@ impl Controller {
             presses: BTreeMap::new(),
             speech: None,
             pending_learning: None,
+            pending_explicit: false,
             active_write: None,
             calibration: spatial::TouchCalibration::default(),
             rejection: rerank::RejectionMemory::new(dataset).map_err(|_| Error::InvalidInput)?,
@@ -918,6 +1009,14 @@ impl Controller {
             twenty: twenty::TwentyState::default(),
             rerank_tickets: BTreeMap::new(),
             rerank_weights: rerank::Weights::default(),
+            rank32_enabled: false,
+            rank32_models: rerank::rank32::Models::default(),
+            rank32_stats: rerank::personal::Store::default(),
+            rank32_learning_ids: BTreeMap::new(),
+            rank32_started: std::time::Instant::now(),
+            correction_schema: None,
+            correction_geometry: None,
+            correction_work: None,
             next_handle: 0,
             last_request: 0,
         })
@@ -1014,7 +1113,9 @@ impl Controller {
         self.composition.clear();
         // Event payload cannot be trusted: revoke local authorization, preserving write barriers.
         // Deliberately invalid bounds make refresh revoke without authorizing a new context.
-        let _ = self.transaction.refresh(std::ops::Range { start: 1, end: 0 }, "", "", "");
+        let _ = self
+            .transaction
+            .refresh(std::ops::Range { start: 1, end: 0 }, "", "", "");
     }
     fn apply(
         &mut self,
@@ -1193,7 +1294,9 @@ impl Controller {
                 self.expire(host);
                 self.composition.clear();
                 if let Err(error) = self.transaction.cancel() {
-                    let _ = self.transaction.refresh(std::ops::Range { start: 1, end: 0 }, "", "", "");
+                    let _ =
+                        self.transaction
+                            .refresh(std::ops::Range { start: 1, end: 0 }, "", "", "");
                     return Err(error.into());
                 }
             }
@@ -1462,8 +1565,18 @@ impl Controller {
                     candidates: &ticket_data.candidates,
                     signals: &signals,
                 };
-                let output = rerank::WeightedReranker::new(self.rerank_weights)?
-                    .rerank_with_scores(&request, scores.as_deref())?;
+                let output = if self.rank32_enabled && scores.is_none() {
+                    rerank::rerank32(
+                        &request,
+                        self.rank32_models.active(),
+                        &self.rank32_stats,
+                        self.correction_schema.as_ref().map_or(1, |(g, _)| *g),
+                        self.rank32_started.elapsed().as_secs_f64() / 86400.,
+                    )?
+                } else {
+                    rerank::WeightedReranker::new(self.rerank_weights)?
+                        .rerank_with_scores(&request, scores.as_deref())?
+                };
                 let ranked = output
                     .ranked
                     .into_iter()
@@ -1481,6 +1594,211 @@ impl Controller {
                     ranked,
                     external: output.external,
                     raw_preserved: output.raw_preserved,
+                });
+            }
+            Command::ConfigureRank32 { enabled, model } => {
+                if let Some(bytes) = model {
+                    self.rank32_models
+                        .install(&bytes)
+                        .map_err(|_| Error::InvalidInput)?;
+                }
+                self.rank32_enabled = enabled;
+                self.rerank_tickets.clear();
+                events.push(Event::Rank32Configured {
+                    enabled,
+                    model_gen: Id(self.rank32_models.generation),
+                });
+            }
+            Command::RollbackRank32Model => {
+                if !self.rank32_models.rollback() {
+                    return Err(Error::InvalidState);
+                }
+                self.rerank_tickets.clear();
+                events.push(Event::Rank32Configured {
+                    enabled: self.rank32_enabled,
+                    model_gen: Id(self.rank32_models.generation),
+                });
+            }
+            Command::ClearRank32Learning => {
+                self.rank32_stats.clear();
+                self.rank32_learning_ids.clear();
+            }
+            Command::Rank32LearningStats => {
+                let count = self
+                    .rank32_stats
+                    .len(self.transaction.policy())
+                    .map_err(|_| Error::PrivacyDenied)?;
+                events.push(Event::Rank32LearningStats {
+                    events: count as u32,
+                });
+            }
+            Command::UndoRank32Learning { operation } => {
+                self.rank32_stats
+                    .undo(self.transaction.policy(), operation.0)
+                    .map_err(|_| Error::PrivacyDenied)?;
+            }
+            Command::RejectRank32 { reading, word } => {
+                if !self.transaction.policy().permits(tx::DataUse::Learning) {
+                    return Err(Error::PrivacyDenied);
+                }
+                let key = rerank::personal::Key::new(
+                    rerank::personal::Namespace::Learned,
+                    self.correction_schema.as_ref().map_or(1, |(g, _)| *g),
+                    0,
+                    &reading,
+                    &word,
+                    None,
+                )
+                .ok_or(Error::InvalidInput)?;
+                let id = self
+                    .rank32_stats
+                    .reject(
+                        self.transaction.policy(),
+                        key,
+                        self.rank32_started.elapsed().as_secs_f64() / 86400.,
+                        false,
+                    )
+                    .map_err(|_| Error::Limit)?;
+                events.push(Event::Rank32LearningChanged { operation: Id(id) });
+            }
+            Command::ConfigureCorrection {
+                layout_gen,
+                schema_gen,
+                syllables,
+                keys,
+                clusters,
+            } => {
+                use crate::ime_correction as c;
+                if self
+                    .correction_schema
+                    .as_ref()
+                    .is_some_and(|(g, _)| schema_gen.0 <= *g)
+                    || self
+                        .correction_geometry
+                        .as_ref()
+                        .is_some_and(|g| layout_gen.0 <= g.generation)
+                {
+                    return Err(Error::StaleScope);
+                }
+                if syllables.len() > 512 || keys.len() > 26 || clusters.len() > 4 {
+                    return Err(Error::Limit);
+                }
+                let syllables: Vec<_> = syllables.iter().map(String::as_str).collect();
+                let trie = c::Syllables::new(&syllables).ok_or(Error::InvalidInput)?;
+                let geometry = c::Geometry::new(
+                    keys.into_iter()
+                        .map(|k| c::KeyGeometry {
+                            letter: k.letter,
+                            center: k.center,
+                            hit: c::Rect {
+                                min: k.min,
+                                max: k.max,
+                            },
+                            cluster: k.cluster,
+                        })
+                        .collect(),
+                    clusters
+                        .into_iter()
+                        .map(|r| c::Rect {
+                            min: r.min,
+                            max: r.max,
+                        })
+                        .collect(),
+                    layout_gen.0,
+                )
+                .ok_or(Error::InvalidInput)?;
+                self.correction_schema = Some((schema_gen.0, trie));
+                self.correction_geometry = Some(geometry);
+                self.correction_work = Some(c::Workspace::default());
+                self.rerank_tickets.clear();
+            }
+            Command::CorrectionShadow {
+                scope,
+                layout_gen,
+                schema_gen,
+                model_gen,
+                observations,
+            } => {
+                use crate::ime_correction as c;
+                if !self
+                    .transaction
+                    .policy()
+                    .permits(tx::DataUse::LocalCandidates)
+                {
+                    return Err(Error::PrivacyDenied);
+                }
+                if scope != self.transaction.scope().into() {
+                    return Err(Error::StaleScope);
+                }
+                let (sg, trie) = self.correction_schema.as_ref().ok_or(Error::InvalidState)?;
+                let geometry = self
+                    .correction_geometry
+                    .as_ref()
+                    .ok_or(Error::InvalidState)?;
+                if *sg != schema_gen.0
+                    || geometry.generation != layout_gen.0
+                    || self.rank32_models.generation != model_gen.0
+                {
+                    return Err(Error::StaleScope);
+                }
+                if observations.len() > 64 {
+                    return Err(Error::Limit);
+                }
+                let mut touches = [None; 64];
+                for t in observations {
+                    let i = t.raw_offset as usize;
+                    if i >= self.composition.len().min(64)
+                        || touches[i].is_some()
+                        || t.layout_gen != layout_gen
+                        || !t.quality.is_finite()
+                        || !(0. ..=1.).contains(&t.quality)
+                        || t.point.iter().any(|v| !v.is_finite())
+                    {
+                        continue;
+                    }
+                    touches[i] = Some(c::Observation {
+                        layout_gen: t.layout_gen.0,
+                        point: t.point,
+                        quality: t.quality,
+                    });
+                }
+                let stamp = c::Stamp {
+                    editor_epoch: scope.generation.0,
+                    composition_id: scope.session.0,
+                    input_rev: scope.revision.0,
+                    layout_gen: layout_gen.0,
+                    schema_gen: schema_gen.0,
+                    model_gen: model_gen.0,
+                };
+                let work = self.correction_work.as_mut().ok_or(Error::InvalidState)?;
+                let r = work.search(
+                    &self.composition,
+                    stamp,
+                    stamp,
+                    trie,
+                    Some(geometry),
+                    &touches,
+                    true,
+                    std::time::Duration::from_millis(1),
+                );
+                events.push(Event::CorrectionShadowReady {
+                    scope,
+                    raw_valid: !r.exact.is_empty(),
+                    repairs: r
+                        .repairs
+                        .into_iter()
+                        .map(|r| CorrectionReadingWire {
+                            spelling: r.spelling,
+                            boundaries: r.boundaries,
+                            edits: r.edits,
+                            cost: r.cost,
+                            complete: r.complete,
+                        })
+                        .collect(),
+                    fallback: r.fallback.map(|e| format!("{e:?}")),
+                    states: work.stats.states,
+                    arcs: work.stats.arcs,
+                    elapsed_ns: work.stats.elapsed_ns,
                 });
             }
             Command::CaptureRejection { revision, chosen } => {
@@ -1965,12 +2283,12 @@ impl Controller {
                 }
                 let lock = self.press(revision, candidate)?;
                 let id = self.handle_id()?;
-                self.presses.insert(id, lock);
+                self.presses.insert(id, (lock, candidate.is_some()));
                 events.push(Event::PressLocked { press: id });
             }
             Command::CommitPress { press, learning } => {
-                let lock = self.presses.remove(&press).ok_or(Error::StaleHandle)?;
-                self.commit(lock, learning, host, events)?;
+                let (lock, explicit) = self.presses.remove(&press).ok_or(Error::StaleHandle)?;
+                self.commit_explicit(lock, learning, explicit, host, events)?;
             }
             Command::LockAndCommit {
                 revision,
@@ -1978,7 +2296,7 @@ impl Controller {
                 learning,
             } => {
                 let lock = self.daily_spacing_press(revision, candidate)?;
-                self.commit(lock, learning, host, events)?;
+                self.commit_explicit(lock, learning, candidate.is_some(), host, events)?;
             }
             Command::AckHostWrite { token, outcome } => {
                 self.ack(token.into(), outcome, host, events)?
@@ -2166,9 +2484,11 @@ impl Controller {
             Command::CancelAsr => self.cancel_speech(host),
             Command::PauseLearning { class, paused } => self.learning.pause(class, paused),
             Command::UndoLearning { id } => {
-                self.learning
-                    .undo(id.parse()?)
-                    .map_err(|_| Error::Learning)?;
+                let id = id.parse()?;
+                self.learning.undo(id).map_err(|_| Error::Learning)?;
+                if let Some(sidecar) = self.rank32_learning_ids.remove(&id) {
+                    let _ = self.rank32_stats.undo(self.transaction.policy(), sidecar);
+                }
             }
             Command::DeleteLearning {
                 class,
@@ -2180,9 +2500,12 @@ impl Controller {
                 self.learning
                     .delete_key(&key)
                     .map_err(|_| Error::Learning)?;
+                self.rank32_stats.forget_word(key.word());
             }
             Command::DeleteAllLearning => {
                 self.learning.delete_all();
+                self.rank32_stats.clear();
+                self.rank32_learning_ids.clear();
                 self.rejection.clear_all();
                 self.daily = daily::DailyState::default();
             }
@@ -2256,6 +2579,16 @@ impl Controller {
         host: &mut impl HostExecutor,
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
+        self.commit_explicit(lock, intent, false, host, events)
+    }
+    fn commit_explicit(
+        &mut self,
+        lock: tx::PressLock,
+        intent: Option<LearningIntent>,
+        explicit: bool,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
         let intent = intent.map(LearningIntent::convert).transpose()?;
         self.cancel_speech(host);
         self.transaction.pending_commit(lock)?;
@@ -2286,6 +2619,7 @@ impl Controller {
             }),
             tx::Dispatch::Write(write) => {
                 self.pending_learning = intent;
+                self.pending_explicit = explicit;
                 let token = write.token;
                 self.active_write = Some((write.scope, write.candidate_id, write.kind));
                 events.push(Event::WriteDispatched {
@@ -2313,6 +2647,10 @@ impl Controller {
         let was_raw = active.is_some_and(|(_, candidate, kind)| {
             candidate == tx::CandidateId(0) && kind == tx::WriteKind::Commit
         });
+        let rank32_reading = (self.rank32_enabled
+            && self.pending_explicit
+            && self.transaction.policy().permits(tx::DataUse::Learning))
+        .then(|| self.composition.clone());
         let consumed = match self.transaction.ack(token, outcome) {
             Ok(consumed) => consumed,
             Err(error) => {
@@ -2331,6 +2669,40 @@ impl Controller {
         }
         if let Some(sample) = self.transaction.take_learning() {
             if let Some(intent) = self.pending_learning.take() {
+                let class = match &intent {
+                    learning::Semantics::FrequentWord => learning::Class::FrequentWord,
+                    learning::Semantics::PersonalCorrection { .. } => {
+                        learning::Class::PersonalCorrection
+                    }
+                    learning::Semantics::Association { .. } => learning::Class::Association,
+                };
+                let mut sidecar_id = None;
+                if let Some(key) = rank32_reading
+                    .as_deref()
+                    .filter(|_| sample.candidate_id().0 != 0 && !self.learning.is_paused(class))
+                    .and_then(|reading| {
+                        rerank::personal::Key::new(
+                            rerank::personal::Namespace::Learned,
+                            self.correction_schema.as_ref().map_or(1, |(g, _)| *g),
+                            0,
+                            reading,
+                            sample.text(),
+                            None,
+                        )
+                    })
+                {
+                    // Exact path is unknown in this bridge; never infer it from text/comment.
+                    if let Ok(Some(id)) = self.rank32_stats.record(
+                        &sample,
+                        &self.transaction,
+                        key,
+                        self.rank32_started.elapsed().as_secs_f64() / 86400.,
+                        self.pending_explicit,
+                        false,
+                    ) {
+                        sidecar_id = Some(id);
+                    }
+                }
                 let original = if active
                     .is_some_and(|(_, id, kind)| id.0 != 0 && kind == tx::WriteKind::Commit)
                 {
@@ -2342,8 +2714,21 @@ impl Controller {
                     .learning
                     .record_word(sample, &self.transaction, intent, original)
                 {
-                    Ok(id) => events.push(Event::Learned { id: id.into() }),
-                    Err(_) => events.push(Event::LearningRejected),
+                    Ok(id) => {
+                        if let Some(sidecar) = sidecar_id {
+                            self.rank32_learning_ids.insert(id, sidecar);
+                            events.push(Event::Rank32LearningChanged {
+                                operation: Id(sidecar),
+                            });
+                        }
+                        events.push(Event::Learned { id: id.into() });
+                    }
+                    Err(_) => {
+                        if let Some(sidecar) = sidecar_id {
+                            let _ = self.rank32_stats.undo(self.transaction.policy(), sidecar);
+                        }
+                        events.push(Event::LearningRejected);
+                    }
                 }
             }
         }
