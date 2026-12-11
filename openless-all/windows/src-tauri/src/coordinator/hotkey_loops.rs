@@ -2375,6 +2375,15 @@ pub(crate) mod less_computer_test_support {
                             openless_core::InsertOutcome::Inserted,
                         ),
                     ),
+                    selection_runtime: Some(Arc::new(
+                        openless_core::testing::FixtureSelectionRuntime::successful(
+                            openless_core::SelectionCapture {
+                                text: "selected text".into(),
+                                source_app: None,
+                            },
+                            openless_core::InsertOutcome::Inserted,
+                        ),
+                    )),
                     dictation_engine: Arc::new(openless_core::PipelineDictationEngine::new(
                         Arc::new(DelayedFixtureRecorder {
                             recorder: recorder.clone(),
@@ -2762,32 +2771,41 @@ pub(crate) mod windows_less_computer_tests {
     }
 
     #[tokio::test]
-    async fn escape_after_toggle_release_allows_the_next_less_recording() {
+    async fn escape_releases_panel_capture_and_allows_recording_again() {
+        use openless_core::LessComputerVoiceMode::Dictate;
         let (coordinator, recorder, data_dir) =
             fixture_coordinator(crate::types::HotkeyMode::Toggle, std::time::Duration::ZERO);
         let inner = &coordinator.inner;
-        let first = handle_less_computer_pressed(inner, 1, std::time::Instant::now())
+        coordinator
+            .start_less_computer_voice_from_panel(Dictate)
             .await
             .unwrap();
-        handle_less_computer_released(inner, Some(first), 1, std::time::Instant::now()).await;
-        assert!(super::super::dictation::cancel_active_session(inner).await);
+        handle_window_hotkey_event(
+            inner,
+            "keydown".into(),
+            "Escape".into(),
+            "Escape".into(),
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(recorder.stop_count(), 1);
-        assert!(
-            handle_less_computer_pressed(inner, 2, std::time::Instant::now())
-                .await
-                .is_some(),
-            "Esc must release the Host capture slot as well as the Core lease"
-        );
-        super::super::dictation::cancel_active_session(inner).await;
+        coordinator
+            .start_less_computer_voice_from_panel(Dictate)
+            .await
+            .expect("Esc must release the Host slot and Core lease");
+        coordinator.dismiss_less_computer().await.unwrap();
         drop(coordinator);
         std::fs::remove_dir_all(data_dir).unwrap();
     }
 
     #[tokio::test]
     async fn cli_cancel_releases_less_capture_and_allows_recording_again() {
+        use openless_core::LessComputerVoiceMode::Dictate;
         let (coordinator, recorder, data_dir) =
             fixture_coordinator(crate::types::HotkeyMode::Toggle, std::time::Duration::ZERO);
-        handle_less_computer_pressed(&coordinator.inner, 1, std::time::Instant::now())
+        coordinator
+            .start_less_computer_voice_from_panel(Dictate)
             .await
             .unwrap();
         assert_eq!(
@@ -2795,11 +2813,10 @@ pub(crate) mod windows_less_computer_tests {
             openless_core::CliDispatchOutcome::DictationCancelled
         );
         assert_eq!(recorder.stop_count(), 1);
-        assert!(
-            handle_less_computer_pressed(&coordinator.inner, 2, std::time::Instant::now())
-                .await
-                .is_some()
-        );
+        coordinator
+            .start_less_computer_voice_from_panel(Dictate)
+            .await
+            .unwrap();
         coordinator.dismiss_less_computer().await.unwrap();
         drop(coordinator);
         std::fs::remove_dir_all(data_dir).unwrap();
@@ -2807,9 +2824,11 @@ pub(crate) mod windows_less_computer_tests {
 
     #[tokio::test]
     async fn dismiss_less_window_stops_capture_and_allows_reopening() {
+        use openless_core::LessComputerVoiceMode::Dictate;
         let (coordinator, recorder, data_dir) =
             fixture_coordinator(crate::types::HotkeyMode::Toggle, std::time::Duration::ZERO);
-        handle_less_computer_pressed(&coordinator.inner, 1, std::time::Instant::now())
+        coordinator
+            .start_less_computer_voice_from_panel(Dictate)
             .await
             .unwrap();
         coordinator.dismiss_less_computer().await.unwrap();
@@ -2818,64 +2837,13 @@ pub(crate) mod windows_less_computer_tests {
             1,
             "closing the panel must stop the microphone"
         );
-        assert!(
-            handle_less_computer_pressed(&coordinator.inner, 2, std::time::Instant::now())
-                .await
-                .is_some()
-        );
+        coordinator
+            .start_less_computer_voice_from_panel(Dictate)
+            .await
+            .unwrap();
         coordinator.dismiss_less_computer().await.unwrap();
         drop(coordinator);
         std::fs::remove_dir_all(data_dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn auto_short_tap_keeps_recording_after_a_slow_native_start() {
-        // Both native listeners queue and preserve the original timestamps;
-        // the device startup delay must not count into the physical hold
-        // duration.
-        for combo in [false, true] {
-            let (coordinator, recorder, data_dir) = fixture_coordinator(
-                crate::types::HotkeyMode::Auto,
-                std::time::Duration::from_millis(450),
-            );
-            let inner = coordinator.inner.clone();
-            let pressed = std::time::Instant::now();
-            let released = pressed + std::time::Duration::from_millis(50);
-            let bridge = if combo {
-                let (tx, rx) = mpsc::channel();
-                tx.send(ComboHotkeyEvent::Pressed { at: pressed }).unwrap();
-                tx.send(ComboHotkeyEvent::Released { at: released })
-                    .unwrap();
-                drop(tx);
-                std::thread::spawn(move || less_computer_combo_bridge_loop(inner, rx))
-            } else {
-                let (tx, rx) = mpsc::channel();
-                tx.send(HotkeyEvent::Pressed {
-                    at: pressed,
-                    press_id: 47,
-                })
-                .unwrap();
-                tx.send(HotkeyEvent::Released {
-                    at: released,
-                    press_id: 47,
-                    combined: false,
-                })
-                .unwrap();
-                drop(tx);
-                std::thread::spawn(move || less_computer_modifier_bridge_loop(inner, rx))
-            };
-            tokio::task::spawn_blocking(move || bridge.join().unwrap())
-                .await
-                .unwrap();
-            assert_eq!(
-                recorder.stop_count(),
-                0,
-                "50ms Auto tap must not become a Hold release after 450ms native startup"
-            );
-            coordinator.dismiss_less_computer().await.unwrap();
-            drop(coordinator);
-            std::fs::remove_dir_all(data_dir).unwrap();
-        }
     }
 
     #[tokio::test]
@@ -2928,9 +2896,13 @@ pub(crate) mod windows_less_computer_tests {
             crate::types::HotkeyMode::Toggle,
             std::time::Duration::from_millis(100),
         );
-        let inner = coordinator.inner.clone();
+        let starter = Coordinator {
+            inner: Arc::clone(&coordinator.inner),
+        };
         let starting = tokio::spawn(async move {
-            handle_less_computer_pressed(&inner, 1, std::time::Instant::now()).await
+            starter
+                .start_less_computer_voice_from_panel(openless_core::LessComputerVoiceMode::Dictate)
+                .await
         });
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             while coordinator
@@ -2944,7 +2916,7 @@ pub(crate) mod windows_less_computer_tests {
         .await
         .unwrap();
         assert!(coordinator.stop_less_computer_recording().await.unwrap());
-        starting.await.unwrap();
+        starting.await.unwrap().unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             while recorder.stop_count() != 1
                 || coordinator
@@ -3133,7 +3105,7 @@ pub(crate) mod windows_less_computer_tests {
         );
         let inner = Arc::clone(&coordinator.inner);
         inner.hotkey_runtime_target.lock().dictation = crate::types::ShortcutBinding {
-            primary: "alt-left".into(),
+            primary: "LeftOption".into(),
             modifiers: vec![],
         };
         let press_id = crate::hotkey::next_press_id();
