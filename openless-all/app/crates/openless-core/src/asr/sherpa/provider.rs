@@ -1,23 +1,22 @@
-#![allow(dead_code, unused_imports, unused_variables)]
-//! sherpa-onnx local ASR provider (offline batch and online streaming).
+//! Shared Sherpa-ONNX local ASR provider (offline batch and online streaming).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use parking_lot::Mutex;
 
-use openless_core::TranscriptOutput as RawTranscript;
+use crate::asr::RawTranscript;
 
-use super::sherpa_runtime::{SherpaOnlineSession, SherpaOnnxRuntime, SherpaTokenEmission};
+use super::runtime::{SherpaOnlineSession, SherpaOnnxRuntime, SherpaTokenEmission};
+use super::{SherpaNativeBackend, SherpaOnlineRecognizer};
 
-pub struct SherpaOnnxAsr {
-    runtime: Arc<SherpaOnnxRuntime>,
+pub struct SherpaOnnxAsr<B: SherpaNativeBackend> {
+    runtime: Arc<SherpaOnnxRuntime<B>>,
     model_alias: String,
     model_dir: PathBuf,
     language_hint: Option<String>,
@@ -45,12 +44,11 @@ enum OnlineWorkerMessage {
     Cancel,
 }
 
-pub type SherpaTokenHandler =
-    Arc<dyn Fn(super::sherpa_runtime::SherpaTokenEmission) + Send + Sync + 'static>;
+pub type SherpaTokenHandler = Arc<dyn Fn(SherpaTokenEmission) + Send + Sync + 'static>;
 
-impl SherpaOnnxAsr {
+impl<B: SherpaNativeBackend> SherpaOnnxAsr<B> {
     pub fn new(
-        runtime: Arc<SherpaOnnxRuntime>,
+        runtime: Arc<SherpaOnnxRuntime<B>>,
         model_alias: String,
         model_dir: PathBuf,
         language_hint: Option<String>,
@@ -68,18 +66,16 @@ impl SherpaOnnxAsr {
     }
 
     pub async fn new_for_model(
-        runtime: Arc<SherpaOnnxRuntime>,
+        runtime: Arc<SherpaOnnxRuntime<B>>,
         model_alias: String,
         model_dir: PathBuf,
         language_hint: Option<String>,
         token_handler: Option<SherpaTokenHandler>,
     ) -> Result<Self> {
-        let target = openless_core::LocalAsrTarget::parse(
-            openless_core::LocalAsrRuntime::SherpaOnnx,
-            model_alias.clone(),
-        )
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        if target.sherpa_execution_mode() == Some(openless_core::LocalAsrExecutionMode::Online) {
+        let target =
+            crate::LocalAsrTarget::parse(crate::LocalAsrRuntime::SherpaOnnx, model_alias.clone())
+                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        if target.sherpa_execution_mode() == Some(crate::LocalAsrExecutionMode::Online) {
             let session = runtime
                 .create_online_session(&model_alias, &model_dir)
                 .await?;
@@ -98,16 +94,16 @@ impl SherpaOnnxAsr {
         }
     }
 
-    #[allow(dead_code)]
     pub fn model_alias(&self) -> &str {
         &self.model_alias
     }
 
-    #[allow(dead_code)]
     pub fn language_hint(&self) -> Option<&str> {
         self.language_hint.as_deref()
     }
 
+    /// Duration of currently buffered audio (ms). Offline reads the PCM buffer; Online
+    /// reads the PCM bytes the worker has received. Does not consume the buffer.
     pub fn buffer_duration_ms(&self) -> u64 {
         match &self.mode {
             SherpaProviderMode::Offline { buffer } => pcm_duration_ms(&buffer.lock()),
@@ -217,6 +213,8 @@ impl SherpaOnnxAsr {
 
     pub fn cancel(&self) {
         self.cancel_generation.fetch_add(1, Ordering::SeqCst);
+        // This provider already owns its prepared session. Cancelling it must
+        // not interrupt another segment loading the shared runtime.
         match &self.mode {
             SherpaProviderMode::Offline { buffer } => buffer.lock().clear(),
             SherpaProviderMode::Online { worker } => {
@@ -228,7 +226,7 @@ impl SherpaOnnxAsr {
     }
 }
 
-impl openless_core::AudioConsumer for SherpaOnnxAsr {
+impl<B: SherpaNativeBackend> crate::ports::AudioConsumer for SherpaOnnxAsr<B> {
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
         match &self.mode {
             SherpaProviderMode::Offline { buffer } => buffer.lock().extend_from_slice(pcm),
@@ -239,10 +237,8 @@ impl openless_core::AudioConsumer for SherpaOnnxAsr {
             }
         }
     }
-}
 
-impl SherpaOnnxAsr {
-    pub fn finish_segment(&self) {
+    fn finish_segment(&self) {
         if let SherpaProviderMode::Online { worker } = &self.mode {
             if let Some(worker) = worker.lock().as_ref() {
                 worker.flush_segment();
@@ -252,11 +248,11 @@ impl SherpaOnnxAsr {
 }
 
 fn pcm_duration_ms(pcm: &[u8]) -> u64 {
-    openless_core::asr::pcm::pcm_duration_ms(pcm)
+    crate::asr::pcm::pcm_duration_ms(pcm)
 }
 
 fn pcm_duration_ms_from_bytes(bytes: u64) -> u64 {
-    openless_core::asr::pcm::pcm_duration_ms_from_bytes(bytes)
+    crate::asr::pcm::pcm_duration_ms_from_bytes(bytes)
 }
 
 fn trim_transcript_text(text: &str) -> String {
@@ -269,7 +265,10 @@ fn normalize_language_hint(raw: Option<String>) -> Option<String> {
 }
 
 impl OnlineWorker {
-    fn spawn(mut session: SherpaOnlineSession, token_handler: Option<SherpaTokenHandler>) -> Self {
+    fn spawn<O: SherpaOnlineRecognizer>(
+        mut session: SherpaOnlineSession<O>,
+        token_handler: Option<SherpaTokenHandler>,
+    ) -> Self {
         let alias = session.alias().to_string();
         let (tx, rx) = mpsc::channel::<OnlineWorkerMessage>();
         let (result_tx, result_rx) = mpsc::channel::<Result<String>>();
@@ -399,12 +398,13 @@ impl OnlineWorker {
 
 #[cfg(test)]
 mod tests {
+    use super::super::runtime::test_backend::FakeSherpaBackend;
     use super::*;
-    use openless_core::AudioConsumer;
+    use crate::ports::AudioConsumer;
 
-    fn make_provider() -> SherpaOnnxAsr {
+    fn make_provider() -> SherpaOnnxAsr<FakeSherpaBackend> {
         SherpaOnnxAsr::new(
-            Arc::new(SherpaOnnxRuntime::new()),
+            Arc::new(SherpaOnnxRuntime::with_backend(FakeSherpaBackend::available())),
             "sense-voice-small-zh".into(),
             PathBuf::from("unused"),
             Some("  ZH  ".into()),
@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn empty_language_hint_normalizes_to_none() {
         let provider = SherpaOnnxAsr::new(
-            Arc::new(SherpaOnnxRuntime::new()),
+            Arc::new(SherpaOnnxRuntime::with_backend(FakeSherpaBackend::available())),
             "paraformer-zh".into(),
             PathBuf::from("unused"),
             Some("   ".into()),
@@ -462,7 +462,7 @@ mod tests {
     #[tokio::test]
     async fn transcribe_clears_buffer_on_runtime_error() {
         let provider = SherpaOnnxAsr::new(
-            Arc::new(SherpaOnnxRuntime::new()),
+            Arc::new(SherpaOnnxRuntime::with_backend(FakeSherpaBackend::available())),
             "unknown-sherpa-model".into(),
             PathBuf::from("unused"),
             None,
@@ -478,7 +478,7 @@ mod tests {
 
     #[test]
     fn cancel_clears_buffer_and_bumps_generation() {
-        let runtime = Arc::new(SherpaOnnxRuntime::new());
+        let runtime = Arc::new(SherpaOnnxRuntime::with_backend(FakeSherpaBackend::available()));
         let provider = SherpaOnnxAsr::new(
             Arc::clone(&runtime),
             "sense-voice-small-zh".into(),
@@ -490,7 +490,7 @@ mod tests {
         provider.cancel();
         let after = provider.cancel_generation.load(Ordering::SeqCst);
         assert!(after > before);
-        assert!(!runtime.cancel_prepare_requested_for_tests());
+        assert!(!runtime.cancel_prepare_requested());
         match &provider.mode {
             SherpaProviderMode::Offline { buffer } => assert!(buffer.lock().is_empty()),
             SherpaProviderMode::Online { .. } => panic!("expected offline provider"),

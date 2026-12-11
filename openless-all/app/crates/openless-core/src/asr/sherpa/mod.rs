@@ -1,16 +1,85 @@
-//! Native runtime modes and event payloads for sherpa-onnx local ASR.
+//! Platform-neutral Sherpa-ONNX local ASR runtime, session state, and provider facade.
+//!
+//! Host platforms supply only the native recognizer construction and C-API bindings via
+//! [`SherpaNativeBackend`], keeping lifecycle locking, diagnostics, chunk splitting,
+//! serialized blocking decode, streaming delta emission, and worker orchestration in one place.
 
+pub mod blocking_decode;
+pub mod provider;
+pub mod runtime;
+
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use anyhow::Result;
 use serde::Serialize;
 
+pub use blocking_decode::run_serialized_decode;
+pub use provider::{SherpaOnnxAsr, SherpaTokenHandler};
+pub use runtime::{SherpaOnlineSession, SherpaOnnxRuntime, SherpaTokenEmission};
+
 pub const PROVIDER_ID: &str = "sherpa-onnx-local";
-#[cfg(test)]
 pub const DEFAULT_MODEL_ALIAS: &str = "sense-voice-small-zh";
-#[cfg(test)]
 pub const DEFAULT_ONLINE_MODEL_ALIAS: &str = "zipformer-bilingual-zh-en-streaming";
+
+pub type PrepareEngineFuture = Pin<Box<dyn Future<Output = Result<()>> + Send + 'static>>;
+
+pub trait SherpaOfflineRecognizer: Send + Sync + 'static {
+    fn decode_samples(&self, samples: &[f32], language_hint: Option<&str>) -> Result<String>;
+}
+
+pub trait SherpaOnlineStream: Send + 'static {
+    fn accept_waveform(&self, sample_rate: i32, samples: &[f32]);
+    fn input_finished(&self);
+    fn has_option(&self, key: &str) -> bool {
+        let _ = key;
+        false
+    }
+    fn set_option(&self, key: &str, value: &str) {
+        let _ = (key, value);
+    }
+}
+
+pub trait SherpaOnlineRecognizer: Send + Sync + 'static {
+    type Stream: SherpaOnlineStream;
+
+    fn create_stream(self: &Arc<Self>) -> Result<Self::Stream>;
+    fn is_ready(&self, stream: &Self::Stream) -> bool;
+    fn decode(&self, stream: &Self::Stream);
+    fn get_result_text(&self, stream: &Self::Stream) -> Option<String>;
+    fn is_endpoint(&self, stream: &Self::Stream) -> bool;
+    fn reset(&self, stream: &Self::Stream);
+}
+
+pub trait SherpaNativeBackend: Send + Sync + 'static {
+    type Offline: SherpaOfflineRecognizer;
+    type Online: SherpaOnlineRecognizer;
+
+    fn is_available(&self) -> bool;
+
+    fn prepare_engine(&self) -> PrepareEngineFuture {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn create_offline(
+        &self,
+        alias: &str,
+        family: crate::SherpaModelFamily,
+        dir: &Path,
+    ) -> Result<Self::Offline>;
+
+    fn create_online(
+        &self,
+        alias: &str,
+        family: crate::SherpaModelFamily,
+        dir: &Path,
+    ) -> Result<Self::Online>;
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub enum SherpaPreparePhase {
     Runtime,
     Model,
@@ -21,7 +90,6 @@ pub enum SherpaPreparePhase {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct SherpaPrepareProgressPayload {
     pub phase: SherpaPreparePhase,
     pub model_alias: String,
@@ -31,7 +99,6 @@ pub struct SherpaPrepareProgressPayload {
 }
 
 impl SherpaPrepareProgressPayload {
-    #[allow(dead_code)]
     pub fn new(
         phase: SherpaPreparePhase,
         model_alias: impl Into<String>,
@@ -48,7 +115,6 @@ impl SherpaPrepareProgressPayload {
         }
     }
 
-    #[allow(dead_code)]
     pub fn failed(
         model_alias: impl Into<String>,
         label: impl Into<String>,
@@ -66,10 +132,8 @@ impl SherpaPrepareProgressPayload {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct SherpaRuntimeStatus {
     pub provider_id: String,
-    /// Whether the current target has sherpa-onnx inference capability.
     pub available: bool,
     pub runtime_ready: bool,
     pub active_model: String,
@@ -82,7 +146,6 @@ pub struct SherpaRuntimeStatus {
 }
 
 impl SherpaRuntimeStatus {
-    #[allow(dead_code)]
     pub fn unavailable(active_model: String, error: impl Into<String>) -> Self {
         let error = error.into();
         Self {

@@ -4,7 +4,9 @@ use std::sync::{
     Arc,
 };
 
-pub(super) async fn run_serialized_decode<T: Send + 'static>(
+/// A timed-out native call cannot be forcibly stopped. Its worker owns the
+/// permit and model until it actually exits; later calls wait asynchronously.
+pub async fn run_serialized_decode<T: Send + 'static>(
     gate: Arc<tokio::sync::Semaphore>,
     timeout: std::time::Duration,
     decode: impl FnOnce(Arc<AtomicBool>) -> Result<T> + Send + 'static,
@@ -39,6 +41,7 @@ pub(super) async fn run_serialized_decode<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[tokio::test]
     async fn timed_out_or_dropped_decode_keeps_exclusive_model_ownership_until_worker_exits() {
         use std::time::Duration;

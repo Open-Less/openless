@@ -9,6 +9,7 @@ pub mod gemini_live;
 pub mod mimo;
 pub mod pcm;
 pub mod qwen_realtime;
+pub mod sherpa;
 pub mod stepfun_realtime;
 pub mod tencent_cloud;
 pub mod volcengine;

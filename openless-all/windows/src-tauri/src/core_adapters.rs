@@ -2564,6 +2564,17 @@ impl CoreAudioConsumer for TauriNativeTranscriptionSession {
             }
         }
     }
+
+    fn finish_segment(&self) {
+        match &self.kind {
+            TauriNativeTranscriptionSessionKind::Foundry { provider, .. } => {
+                LegacyAudioConsumer::finish_segment(provider.as_ref());
+            }
+            TauriNativeTranscriptionSessionKind::Sherpa { provider, .. } => {
+                LegacyAudioConsumer::finish_segment(provider.as_ref());
+            }
+        }
+    }
 }
 
 impl TranscriptionSession for TauriNativeTranscriptionSession {
@@ -2817,6 +2828,10 @@ struct AudioConsumerBridge {
 impl LegacyAudioConsumer for AudioConsumerBridge {
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
         self.inner.consume_pcm_chunk(pcm);
+    }
+
+    fn finish_segment(&self) {
+        self.inner.finish_segment();
     }
 }
 

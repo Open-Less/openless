@@ -1,4 +1,5 @@
 mod assets;
+pub mod backend;
 pub mod native;
 
 use anyhow::{ensure, Context, Result};

@@ -291,6 +291,10 @@ where
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
         openless_core::AudioConsumer::consume_pcm_chunk(self, pcm);
     }
+
+    fn finish_segment(&self) {
+        openless_core::AudioConsumer::finish_segment(self);
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

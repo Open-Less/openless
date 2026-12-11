@@ -1259,6 +1259,10 @@ impl LegacyAudioConsumer for AudioConsumerBridge {
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
         self.inner.consume_pcm_chunk(pcm);
     }
+
+    fn finish_segment(&self) {
+        self.inner.finish_segment();
+    }
 }
 
 enum TauriStagedCapture {
