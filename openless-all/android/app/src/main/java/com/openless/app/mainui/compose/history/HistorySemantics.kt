@@ -6,6 +6,8 @@ object HistorySemantics {
     const val RETRY = "$ROOT.retry"
     const val LOAD_MORE = "$ROOT.load_more"
     const val DETAIL = "$ROOT.detail"
+    const val DETAIL_SHEET = "$DETAIL.sheet"
+    const val DETAIL_SCRIM = "$DETAIL.scrim"
     const val DETAIL_RESULT = "$DETAIL.result"
     const val DETAIL_ORIGINAL = "$DETAIL.original"
     const val DETAIL_COPY = "$DETAIL.copy"

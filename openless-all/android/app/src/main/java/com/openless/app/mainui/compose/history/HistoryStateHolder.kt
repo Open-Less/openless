@@ -27,6 +27,8 @@ class HistoryStateHolder(
     private var activePage: PageRequest? = null
     private var activeDetail: DetailRequest? = null
     private var pendingRestoredDetailId: String? = null
+    private var retainedPageCount = 0
+    private var retainedBytes = 0L
 
     fun dispatch(intent: HistoryIntent) {
         if (disposed && intent !is HistoryIntent.Stop) return
@@ -69,6 +71,7 @@ class HistoryStateHolder(
         active = true
         pageGeneration++
         cancelRequests()
+        resetRetainedBudget()
         publish(blankPageState(HistoryListPhase.InitialLoading))
         requestPage(offset = 0, phase = HistoryListPhase.InitialLoading)
     }
@@ -97,6 +100,7 @@ class HistoryStateHolder(
         pageGeneration++
         pendingRestoredDetailId = null
         cancelRequests()
+        resetRetainedBudget()
         publish(HistoryUiState(
             routeKey = intent.routeKey,
             routeInstance = intent.routeInstance,
@@ -109,6 +113,7 @@ class HistoryStateHolder(
         pageGeneration++
         pendingRestoredDetailId = null
         cancelRequests()
+        resetRetainedBudget()
         publish(blankPageState(HistoryListPhase.InitialLoading))
         requestPage(offset = 0, phase = HistoryListPhase.InitialLoading)
     }
@@ -200,6 +205,7 @@ class HistoryStateHolder(
         pageGeneration++
         pendingRestoredDetailId = value.selectedDetailId?.takeIf { it.isNotBlank() }
         cancelRequests()
+        resetRetainedBudget()
         publish(HistoryUiState(
             routeKey = value.routeKey,
             routeInstance = value.routeInstance,
@@ -241,13 +247,16 @@ class HistoryStateHolder(
         activePage = null
         result.fold(
             onSuccess = { page ->
-                val appended = runCatching { validatePage(request, page) }
+                val admission = runCatching { validatePage(request, page) }
                     .getOrElse { error ->
                         publishPageError(request.offset, errorMessage(error))
                         return
                     }
+                val appended = admission.records
                 val merged = state.items + appended
                 val nextOffset = request.offset + appended.size
+                retainedPageCount = admission.pageCount
+                retainedBytes = admission.bytes
                 publish(state.copy(
                     listPhase = if (merged.isEmpty()) {
                         HistoryListPhase.Empty
@@ -276,7 +285,7 @@ class HistoryStateHolder(
     private fun validatePage(
         request: PageRequest,
         page: NativeListPage<NativeHistoryRecord>,
-    ): List<HistoryRecordUi> {
+    ): PageAdmission {
         require(page.total >= 0) { "Invalid history total" }
         require(request.offset == state.nextOffset) { "History page offset does not match state" }
         require(request.offset <= page.total) { "History page offset exceeds total" }
@@ -292,13 +301,30 @@ class HistoryStateHolder(
         require(appended.none { candidate -> state.items.any { it.id == candidate.id } }) {
             "History page repeats an accumulated record identity"
         }
-        require(state.items.size + appended.size <= page.total) {
+        val candidateRecordCount = if (request.offset == 0) {
+            appended.size
+        } else {
+            state.items.size + appended.size
+        }
+        require(candidateRecordCount <= page.total) {
             "History page total is smaller than accumulated rows"
+        }
+        val pageBytes = appended.sumOf(HistoryRecordUi::retainedByteSize)
+        val candidatePageCount = if (request.offset == 0) 1 else retainedPageCount + 1
+        val candidateBytes = if (request.offset == 0) pageBytes else retainedBytes + pageBytes
+        require(candidateRecordCount <= HISTORY_MAX_RETAINED_RECORDS) {
+            HISTORY_RETAINED_RECORD_BOUND_ERROR
+        }
+        require(candidatePageCount <= HISTORY_MAX_RETAINED_PAGES) {
+            HISTORY_RETAINED_PAGE_BOUND_ERROR
+        }
+        require(candidateBytes <= HISTORY_MAX_RETAINED_BYTES) {
+            HISTORY_RETAINED_BYTE_BOUND_ERROR
         }
         require(appended.isNotEmpty() || request.offset >= page.total) {
             "Empty history page cannot advance before total"
         }
-        return appended
+        return PageAdmission(appended, candidatePageCount, candidateBytes)
     }
 
     private fun completeDetail(request: DetailRequest, result: Result<NativeHistoryRecord>) {
@@ -367,6 +393,11 @@ class HistoryStateHolder(
         detail = HistoryDetailPhase.Closed,
     )
 
+    private fun resetRetainedBudget() {
+        retainedPageCount = 0
+        retainedBytes = 0L
+    }
+
     private fun currentRequestToken(): Long? = activePage?.token ?: activeDetail?.token
 
     private fun hasMoreFor(total: Int, nextOffset: Int): Boolean = nextOffset < total
@@ -408,6 +439,12 @@ class HistoryStateHolder(
         val offset: Int,
         val token: Long,
         var handle: HistoryRequestHandle? = null,
+    )
+
+    private data class PageAdmission(
+        val records: List<HistoryRecordUi>,
+        val pageCount: Int,
+        val bytes: Long,
     )
 
     private class DetailRequest(

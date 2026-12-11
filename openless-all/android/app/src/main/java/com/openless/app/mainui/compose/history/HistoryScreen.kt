@@ -5,14 +5,17 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.matchParentSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -29,6 +33,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.openless.app.mainui.compose.foundation.OpenLessComponentState
 import com.openless.app.mainui.compose.foundation.OpenLessSemanticAction
 import com.openless.app.mainui.compose.foundation.OpenLessTheme
@@ -68,28 +73,33 @@ fun HistoryScreen(
     labels: HistoryLabels = HistoryLabels(),
 ) {
     val tokens = OpenLessTheme.tokens
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(tokens.colors.canvas)
-            .padding(tokens.spacing.page)
             .testTag(HistorySemantics.ROOT),
-        verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
     ) {
-        BasicText(
-            text = labels.title,
-            modifier = Modifier.semantics { heading() },
-            style = tokens.typography.heading,
-        )
-        if (state.total > 0 || state.items.isNotEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(tokens.spacing.page),
+            verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+        ) {
             BasicText(
-                text = "${state.loaded} / ${state.total}",
-                style = tokens.typography.secondary,
+                text = labels.title,
+                modifier = Modifier.semantics { heading() },
+                style = tokens.typography.heading,
             )
+            if (state.total > 0 || state.items.isNotEmpty()) {
+                BasicText(
+                    text = "${state.loaded} / ${state.total}",
+                    style = tokens.typography.secondary,
+                )
+            }
+            HistoryList(state, onIntent, labels)
         }
-        when (state.detail) {
-            HistoryDetailPhase.Closed -> HistoryList(state, onIntent, labels)
-            else -> HistoryDetail(state, onIntent, labels)
+        if (state.detail != HistoryDetailPhase.Closed) {
+            HistoryDetailSheet(state, onIntent, labels)
         }
     }
 }
@@ -189,41 +199,66 @@ private fun HistoryRecordRow(
     }
 }
 
+/** OpenLess-owned modal boundary; the History list remains mounted beneath it. */
 @Composable
-private fun ColumnScope.HistoryDetail(
+private fun BoxScope.HistoryDetailSheet(
     state: HistoryUiState,
     onIntent: (HistoryIntent) -> Unit,
     labels: HistoryLabels,
 ) {
     val tokens = OpenLessTheme.tokens
-    Column(
+    Box(
         modifier = Modifier
-            .weight(1f)
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .testTag(HistorySemantics.DETAIL),
-        verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+            .matchParentSize()
+            .testTag(HistorySemantics.DETAIL_SHEET),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control)) {
-            HistoryAction(
-                label = labels.back,
-                tag = HistorySemantics.DETAIL_BACK,
-                onClick = { onIntent(HistoryIntent.Back) },
-            )
-            HistoryAction(
-                label = labels.close,
-                tag = HistorySemantics.DETAIL_CLOSE,
-                onClick = { onIntent(HistoryIntent.CloseDetail) },
-            )
-        }
-        when (val detail = state.detail) {
-            HistoryDetailPhase.Closed -> Unit
-            is HistoryDetailPhase.Loading -> BasicText(labels.detailLoading, style = tokens.typography.body)
-            is HistoryDetailPhase.Error -> BasicText(
-                text = if (detail.message.isBlank()) labels.detailError else "${labels.detailError}: ${detail.message}",
-                style = tokens.typography.secondary.copy(color = tokens.colors.danger),
-            )
-            is HistoryDetailPhase.Ready -> HistoryDetailContent(detail.value, onIntent, labels)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    tokens.colors.text.copy(
+                        alpha = if (tokens.motion.reducedTransparency) 0.76f else 0.45f,
+                    ),
+                )
+                .clickable(role = Role.Button) { onIntent(HistoryIntent.CloseDetail) }
+                .semantics { contentDescription = labels.close }
+                .testTag(HistorySemantics.DETAIL_SCRIM),
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .zIndex(1f)
+                .fillMaxWidth()
+                .fillMaxHeight(0.82f)
+                .background(tokens.colors.surface, tokens.shapes.card)
+                .border(1.dp, tokens.colors.outline, tokens.shapes.card)
+                .verticalScroll(rememberScrollState())
+                .testTag(HistorySemantics.DETAIL)
+                .semantics { contentDescription = labels.title }
+                .padding(tokens.spacing.page),
+            verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control)) {
+                HistoryAction(
+                    label = labels.back,
+                    tag = HistorySemantics.DETAIL_BACK,
+                    onClick = { onIntent(HistoryIntent.Back) },
+                )
+                HistoryAction(
+                    label = labels.close,
+                    tag = HistorySemantics.DETAIL_CLOSE,
+                    onClick = { onIntent(HistoryIntent.CloseDetail) },
+                )
+            }
+            when (val detail = state.detail) {
+                HistoryDetailPhase.Closed -> Unit
+                is HistoryDetailPhase.Loading -> BasicText(labels.detailLoading, style = tokens.typography.body)
+                is HistoryDetailPhase.Error -> BasicText(
+                    text = if (detail.message.isBlank()) labels.detailError else "${labels.detailError}: ${detail.message}",
+                    style = tokens.typography.secondary.copy(color = tokens.colors.danger),
+                )
+                is HistoryDetailPhase.Ready -> HistoryDetailContent(detail.value, onIntent, labels)
+            }
         }
     }
 }

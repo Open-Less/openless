@@ -105,6 +105,34 @@ class HistorySemanticsTest {
     }
 
     @Test
+    fun detailSheetKeepsTheListMountedAndScrimDismissesIt() {
+        val intents = mutableListOf<HistoryIntent>()
+        composeTestRule.setContent {
+            OpenLessTheme {
+                HistoryScreen(
+                    state = HistoryUiState(
+                        listPhase = HistoryListPhase.Ready,
+                        items = listOf(record),
+                        total = 1,
+                        loaded = 1,
+                        nextOffset = 1,
+                        selectedDetailId = record.id,
+                        detail = HistoryDetailPhase.Loading(record.id),
+                    ),
+                    onIntent = intents::add,
+                )
+            }
+        }
+
+        onNodeWithTag(HistorySemantics.DETAIL_SHEET).assertExists()
+        onNodeWithTag(HistorySemantics.record(record.id)).assertExists()
+        onNodeWithTag(HistorySemantics.DETAIL_SCRIM)
+            .assertHasClickAction()
+            .performClick()
+        assertEquals(listOf(HistoryIntent.CloseDetail), intents)
+    }
+
+    @Test
     fun emptyResultKeepsCopyTagButDisablesItAndErrorsExposeRetryTag() {
         val empty = HistoryRecordUi("empty", "now", "", "", false)
         composeTestRule.setContent {

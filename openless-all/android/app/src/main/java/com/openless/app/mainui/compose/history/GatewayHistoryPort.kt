@@ -79,6 +79,8 @@ internal class HistoryDetailCache {
     private var requestSequence = 0L
     private var activeRequestToken: Long? = null
     private var nextOffset = 0
+    private var retainedPageCount = 0
+    private var retainedBytes = 0L
 
     fun beginPage(offset: Int): Long = synchronized(lock) {
         require(offset >= 0) { "History offset must be non-negative" }
@@ -121,15 +123,31 @@ internal class HistoryDetailCache {
             require(ids.none(candidate::containsKey)) {
                 "History page repeats an accumulated record identity"
             }
-            require(candidate.size + page.items.size <= page.total) {
+            val candidateRecordCount = candidate.size + page.items.size
+            require(candidateRecordCount <= page.total) {
                 "History page total is smaller than accumulated rows"
+            }
+            val pageBytes = page.items.sumOf(NativeHistoryRecord::retainedByteSize)
+            val candidatePageCount = if (offset == 0) 1 else retainedPageCount + 1
+            val candidateBytes = if (offset == 0) pageBytes else retainedBytes + pageBytes
+            require(candidateRecordCount <= HISTORY_MAX_RETAINED_RECORDS) {
+                HISTORY_RETAINED_RECORD_BOUND_ERROR
+            }
+            require(candidatePageCount <= HISTORY_MAX_RETAINED_PAGES) {
+                HISTORY_RETAINED_PAGE_BOUND_ERROR
+            }
+            require(candidateBytes <= HISTORY_MAX_RETAINED_BYTES) {
+                HISTORY_RETAINED_BYTE_BOUND_ERROR
             }
             require(page.items.isNotEmpty() || offset >= page.total) {
                 "Empty history page cannot advance before total"
             }
 
-            if (offset == 0) records.clear()
-            page.items.forEach { records[it.id] = it }
+            page.items.forEach { candidate[it.id] = it }
+            records.clear()
+            records.putAll(candidate)
+            retainedPageCount = candidatePageCount
+            retainedBytes = candidateBytes
             nextOffset = offset + page.items.size
         } finally {
             if (activeRequestToken == requestToken) activeRequestToken = null

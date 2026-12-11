@@ -81,6 +81,9 @@ class HistoryStateHolderTest {
     private fun page(total: Int, vararg records: NativeHistoryRecord) =
         NativeListPage(total, records.toList())
 
+    private fun records(start: Int, count: Int) =
+        List(count) { index -> record("row-${start + index}") }
+
     @Test
     fun initialEmptyPageIsDistinctFromInitialLoading() {
         val port = ControlledPort()
@@ -181,6 +184,33 @@ class HistoryStateHolderTest {
         port.pages.last().callback(Result.success(NativeListPage(tooLarge.size, tooLarge)))
         assertEquals(HistoryListPhase.Error(0, "History page exceeds hard bound"), holder.state.listPhase)
         assertTrue(holder.state.items.isEmpty())
+    }
+
+    @Test
+    fun aggregateStateBoundFailsClosedWithoutGrowingRows() {
+        val port = ControlledPort()
+        val holder = HistoryStateHolder(port)
+        val total = HISTORY_MAX_RETAINED_RECORDS + 1
+        val pageSize = HISTORY_HARD_PAGE_BOUND
+        var offset = 0
+
+        holder.dispatch(HistoryIntent.Start)
+        repeat(HISTORY_MAX_RETAINED_RECORDS / pageSize) { pageIndex ->
+            if (pageIndex > 0) holder.dispatch(HistoryIntent.LoadMore)
+            port.replyPage(pageIndex, page(total, *records(offset, pageSize).toTypedArray()))
+            offset += pageSize
+        }
+
+        val before = holder.state.items
+        holder.dispatch(HistoryIntent.LoadMore)
+        port.replyPage(HISTORY_MAX_RETAINED_RECORDS / pageSize, page(total, record("row-$offset")))
+
+        assertEquals(before, holder.state.items)
+        assertEquals(offset, holder.state.nextOffset)
+        assertEquals(
+            HistoryListPhase.Error(offset, HISTORY_RETAINED_RECORD_BOUND_ERROR),
+            holder.state.listPhase,
+        )
     }
 
     @Test

@@ -8,7 +8,13 @@ import java.util.Collections
 
 const val HISTORY_PAGE_REQUEST_LIMIT = 50
 const val HISTORY_HARD_PAGE_BOUND = 100
+const val HISTORY_MAX_RETAINED_RECORDS = 500
+const val HISTORY_MAX_RETAINED_PAGES = 10
+const val HISTORY_MAX_RETAINED_BYTES = 1_048_576L
 const val HISTORY_PREVIEW_CODE_POINT_LIMIT = 200
+const val HISTORY_RETAINED_RECORD_BOUND_ERROR = "History retained record bound exceeded"
+const val HISTORY_RETAINED_PAGE_BOUND_ERROR = "History retained page bound exceeded"
+const val HISTORY_RETAINED_BYTE_BOUND_ERROR = "History retained byte bound exceeded"
 
 /**
  * The existing Android history wire contract is page-based. The UI deliberately
@@ -230,3 +236,20 @@ fun interface HistoryEffectSink {
 
 internal fun NativeListPage<NativeHistoryRecord>.toHistoryRecords(): List<HistoryRecordUi> =
     items.map(HistoryRecordUi::fromNative)
+
+private fun retainedByteSize(
+    id: String,
+    createdAt: String,
+    raw: String,
+    finalText: String,
+): Long = id.toByteArray(Charsets.UTF_8).size.toLong() +
+    createdAt.toByteArray(Charsets.UTF_8).size.toLong() +
+    raw.toByteArray(Charsets.UTF_8).size.toLong() +
+    finalText.toByteArray(Charsets.UTF_8).size.toLong() +
+    1L
+
+internal fun NativeHistoryRecord.retainedByteSize(): Long =
+    retainedByteSize(id, createdAt, raw, finalText)
+
+internal fun HistoryRecordUi.retainedByteSize(): Long =
+    retainedByteSize(id, createdAt, raw, finalText)
