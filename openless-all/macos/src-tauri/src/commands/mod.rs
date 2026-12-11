@@ -7,9 +7,6 @@
 
 use std::sync::Arc;
 
-use parking_lot::Mutex;
-
-use tauri::Manager;
 use tauri::State;
 
 // Submodules access the shared Host state, DTOs, and dependency types via use super::*.
@@ -42,66 +39,46 @@ pub(crate) use crate::types::{
     UserPreferences, VocabPresetStore,
 };
 
-mod channels;
-mod cloud_sync;
-mod cloud_sync_e2ee;
 mod credentials;
 mod dictation;
-
 mod dictation_references;
 mod dictionary;
-
-mod experimental_asr;
-
-mod foundry_asr;
-mod github_oauth;
 mod history;
 mod hotkeys;
-
-mod local_asr;
-mod marketplace;
 mod misc;
 mod permissions_cmds;
-mod providers;
 mod qa;
-
-mod remote_input;
-#[cfg(debug_assertions)]
-mod selection_polish;
-
 mod settings;
-
-mod sherpa_asr;
-mod siwc;
 mod style_packs;
-mod voice_edit;
 
-pub use channels::*;
-pub use cloud_sync::*;
-pub use cloud_sync_e2ee::*;
+pub use openless_desktop_tauri::commands::{
+    channels, cloud_sync, cloud_sync_e2ee, experimental_asr, foundry_asr, github_oauth, local_asr,
+    marketplace, providers, remote_input, sherpa_asr, siwc, voice_edit,
+};
+#[cfg(debug_assertions)]
+pub use openless_desktop_tauri::commands::selection_polish;
+
+pub use openless_desktop_tauri::commands::channels::*;
+pub use openless_desktop_tauri::commands::cloud_sync::*;
+pub use openless_desktop_tauri::commands::cloud_sync_e2ee::*;
 pub use credentials::*;
 pub use dictation::*;
-
 pub use dictation_references::*;
 pub use dictionary::*;
-
-pub use experimental_asr::*;
-
-pub use foundry_asr::*;
-pub use github_oauth::*;
+pub use openless_desktop_tauri::commands::experimental_asr::*;
+pub use openless_desktop_tauri::commands::foundry_asr::*;
+pub use openless_desktop_tauri::commands::github_oauth::*;
 pub use history::*;
 pub use hotkeys::*;
-
-pub use local_asr::*;
-pub use marketplace::*;
+pub use openless_desktop_tauri::commands::local_asr::*;
+pub use openless_desktop_tauri::commands::marketplace::*;
 pub use misc::*;
 pub use permissions_cmds::*;
-pub use providers::*;
+pub use openless_desktop_tauri::commands::providers::*;
 pub use qa::*;
-
-pub use remote_input::*;
+pub use openless_desktop_tauri::commands::remote_input::*;
 #[cfg(debug_assertions)]
-pub use selection_polish::*;
+pub use openless_desktop_tauri::commands::selection_polish::*;
 
 pub(crate) use settings::sync_low_latency_capture_preferences;
 pub use settings::*;
@@ -109,84 +86,18 @@ pub use settings::*;
 // Sherpa commands are registered on Windows and arm64 Android; other desktop
 // targets keep an empty re-export.
 #[allow(unused_imports)]
-pub use sherpa_asr::*;
-pub use siwc::*;
+pub use openless_desktop_tauri::commands::sherpa_asr::*;
+pub use openless_desktop_tauri::commands::siwc::*;
 pub use style_packs::*;
-pub use voice_edit::*;
+pub use openless_desktop_tauri::commands::voice_edit::*;
 
 pub(crate) type CoordinatorState<'a> = State<'a, Arc<Coordinator>>;
 pub(crate) type CoreState<'a> = State<'a, Arc<openless_core::OpenLessBackend>>;
 
-pub struct MicrophoneMonitorState {
-    pub(crate) operation: Mutex<()>,
-    pub(crate) recorder: Mutex<Option<Recorder>>,
-}
-
-impl MicrophoneMonitorState {
-    pub(crate) fn new(recorder: Option<Recorder>) -> Self {
-        Self {
-            operation: Mutex::new(()),
-            recorder: Mutex::new(recorder),
-        }
-    }
-}
-
-pub type TrayMicrophoneMenuState = Mutex<Vec<TrayMicrophoneMenuItem>>;
-
-pub struct TrayMicrophoneMenuItem {
-    pub id: String,
-    pub device_name: String,
-    pub item: tauri::menu::CheckMenuItem<tauri::Wry>,
-}
-
-pub fn sync_tray_microphone_selection(items: &[TrayMicrophoneMenuItem], device_name: &str) {
-    for item in items {
-        let _ = item.item.set_checked(item.device_name == device_name);
-    }
-}
-
-pub(crate) struct LevelProbeConsumer;
-
-impl AudioConsumer for LevelProbeConsumer {
-    fn consume_pcm_chunk(&self, _pcm: &[u8]) {}
-}
-
-// ─────────────────────────── shared cross-domain validation helpers ───────────────────────────
-
-/// UUID-v4 literal validation: 36 chars + 4 `-` separators (8-4-4-4-12) +
-/// ASCII hex only.
-/// Used by install/detail/like — pack_id comes from the remote server and must
-/// be a UUID it issued.
-pub(crate) fn is_valid_session_id(s: &str) -> bool {
-    if s.len() != 36 {
-        return false;
-    }
-    let bytes = s.as_bytes();
-    for (i, b) in bytes.iter().enumerate() {
-        let is_dash_position = matches!(i, 8 | 13 | 18 | 23);
-        if is_dash_position {
-            if *b != b'-' {
-                return false;
-            }
-        } else if !b.is_ascii_hexdigit() {
-            return false;
-        }
-    }
-    true
-}
-
-/// Local style pack id whitelist: `[A-Za-z0-9._-]`, length 1..=128.
-/// Uploads use local ids (`builtin.light` / a user-chosen slug / a UUID are
-/// all fine), not remote UUIDs.
-/// Still blocks `..` / `/` / `\` / control characters to keep path traversal
-/// out of temp zip file names.
-pub(crate) fn is_valid_local_pack_id(s: &str) -> bool {
-    if s.is_empty() || s.len() > 128 {
-        return false;
-    }
-    s.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
-}
+pub use openless_desktop_tauri::commands::{
+    is_valid_local_pack_id, is_valid_session_id, sync_tray_microphone_selection,
+    LevelProbeConsumer, MicrophoneMonitorState, TrayMicrophoneMenuItem, TrayMicrophoneMenuState,
+};
 
 // ─── Open a path in the system file manager (shared by the three ASR modules, cfg per platform) ───
 

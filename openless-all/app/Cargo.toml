@@ -11,6 +11,7 @@ members = [
     "../linux/web",
 ]
 exclude = [
+    "crates/openless-desktop-tauri",
     "crates/openless-native-capsule",
     "crates/openless-tauri-shared",
     "vendor/cpal",

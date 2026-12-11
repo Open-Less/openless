@@ -95,6 +95,7 @@ tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2"
 libc = "0.2"
 libloading = "0.8.9"
 window-vibrancy = "0.7"
+openless-desktop-tauri = { path = "../../app/crates/openless-desktop-tauri" }
 openless-tauri-shared = { path = "../../app/crates/openless-tauri-shared" }
 openless-sherpa-engine = { path = "../../app/crates/openless-sherpa-engine" }
 micyou-dsp = { path = "../../app/crates/micyou-dsp" }
@@ -103,7 +104,11 @@ micyou-infer = { path = "../../app/crates/micyou-infer" }
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
-qa-harness = ["openless-core/qa-harness"]
+qa-harness = [
+    "openless-core/qa-harness",
+    "openless-tauri-shared/qa-harness",
+    "openless-desktop-tauri/qa-harness",
+]
 
 [dev-dependencies]
 openless-core = { path = "../../app/crates/openless-core", features = ["test-support"] }

@@ -1608,6 +1608,121 @@ fn schedule_capsule_idle(inner: &Arc<Inner>, delay_ms: u64) {
     });
 }
 
+impl openless_desktop_tauri::hooks::DesktopCoordinatorOps for Coordinator {
+    fn record_backend_event(&self, event: &openless_core::BackendEvent) {
+        self.tauri_host().record_backend_event(event);
+    }
+
+    fn present_core_capsule(&self, payload: CapsulePayload) {
+        Coordinator::present_core_capsule(self, payload);
+    }
+
+    fn present_core_capsule_if_current(
+        &self,
+        payload: CapsulePayload,
+        expected_epoch: Option<u64>,
+    ) -> Option<u64> {
+        Coordinator::present_core_capsule_if_current(self, payload, expected_epoch)
+    }
+
+    fn present_voice_activation_feedback(&self, state: &openless_core::VoiceActivationStateSnapshot) {
+        Coordinator::present_voice_activation_feedback(self, state);
+    }
+
+    fn reset_voice_activation_feedback(&self) {
+        Coordinator::reset_voice_activation_feedback(self);
+    }
+
+    fn refresh_vocab_suggestion_presentation(&self, has_pending: bool) {
+        Coordinator::refresh_vocab_suggestion_presentation(self, has_pending);
+    }
+
+    fn show_core_insert_fallback(&self, text: String, reason: &str) {
+        Coordinator::show_core_insert_fallback(self, text, reason);
+    }
+
+    fn selection_voice_accepts_level(&self, session_id: &str) -> bool {
+        Coordinator::selection_voice_accepts_level(self, session_id)
+    }
+
+    fn selection_voice_owns_capsule(&self) -> bool {
+        Coordinator::selection_voice_owns_capsule(self)
+    }
+
+    fn sync_capsule_style_from_preferences(&self) {
+        Coordinator::sync_capsule_style_from_preferences(self);
+    }
+
+    fn refresh_native_capsule_theme(&self) {
+        self.tauri_host().refresh_native_capsule_theme();
+    }
+
+    fn set_qa_voice_active(&self, active: bool) {
+        self.tauri_host().set_qa_voice_active(active);
+    }
+
+    fn show_voice_edit(&self) -> Result<(), String> {
+        self.tauri_host().show_voice_edit()
+    }
+
+    fn hide_voice_edit(&self) {
+        self.tauri_host().hide_voice_edit();
+    }
+
+    fn voice_edit_session_can_close(
+        &self,
+        id: Option<openless_core::SessionId>,
+    ) -> Result<(), String> {
+        Coordinator::voice_edit_session_can_close(self, id)
+    }
+
+    fn voice_edit_session_snapshot(&self) -> Option<openless_core::VoiceEditSnapshot> {
+        Coordinator::voice_edit_session_snapshot(self)
+    }
+
+    fn start_voice_edit_session(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<openless_core::VoiceEditSnapshot, String>> {
+        Box::pin(Coordinator::start_voice_edit_session(self))
+    }
+
+    fn finish_voice_edit_dictation(
+        &self,
+        id: openless_core::SessionId,
+    ) -> futures_util::future::BoxFuture<'_, Result<openless_core::VoiceEditSnapshot, String>> {
+        Box::pin(Coordinator::finish_voice_edit_dictation(self, id))
+    }
+
+    fn start_voice_edit_instruction(
+        &self,
+        id: openless_core::SessionId,
+    ) -> futures_util::future::BoxFuture<'_, Result<openless_core::VoiceEditSnapshot, String>> {
+        Box::pin(Coordinator::start_voice_edit_instruction(self, id))
+    }
+
+    fn finish_voice_edit_instruction(
+        &self,
+        id: openless_core::SessionId,
+    ) -> futures_util::future::BoxFuture<'_, Result<openless_core::VoiceEditSnapshot, String>> {
+        Box::pin(Coordinator::finish_voice_edit_instruction(self, id))
+    }
+
+    fn commit_voice_edit_session(
+        &self,
+        id: openless_core::SessionId,
+    ) -> futures_util::future::BoxFuture<'_, Result<openless_core::VoiceEditSnapshot, String>> {
+        Box::pin(Coordinator::commit_voice_edit_session(self, id))
+    }
+
+    fn cancel_voice_edit_session(
+        &self,
+        id: Option<openless_core::SessionId>,
+    ) -> futures_util::future::BoxFuture<'_, Result<Option<openless_core::VoiceEditSnapshot>, String>>
+    {
+        Box::pin(Coordinator::cancel_voice_edit_session(self, id))
+    }
+}
+
 #[cfg(test)]
 mod core_capsule_tests {
     use super::*;

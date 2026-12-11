@@ -38,7 +38,7 @@ use openless_tauri_shared::native_audio_cue;
 mod native_capsule;
 mod qa_adapter;
 #[cfg(feature = "qa-harness")]
-mod qa_harness_server;
+use openless_desktop_tauri::qa_harness_server;
 mod tauri_coordinator_host;
 // 托盘麦克风设备变更监听：macOS CoreAudio / Windows MMDevice 原生通知（空闲零唤醒），
 // 仅桌面端。详见 issue #470。
@@ -85,7 +85,7 @@ mod shortcut_binding;
 
 mod side_aware_combo;
 
-mod tauri_events;
+use openless_desktop_tauri::tauri_events;
 use openless_tauri_shared::remote_server::tls_crypto;
 mod types;
 
@@ -201,12 +201,46 @@ pub(crate) fn set_backend_preferences_for_test(
         .expect("test preferences must satisfy the public settings contract");
 }
 
+struct MacosDesktopHostHooks;
+
+impl openless_desktop_tauri::hooks::DesktopHostHooks for MacosDesktopHostHooks {
+    fn app_version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    fn open_path_in_file_manager(&self, path: &std::path::Path) -> Result<(), String> {
+        commands::open_path_in_file_manager(path)
+    }
+
+    fn refresh_tray_microphone_menu(&self, app: &AppHandle) -> Result<(), String> {
+        refresh_tray_microphone_menu(app)
+    }
+
+    fn retire_dictation_references(&self, session_id: openless_core::SessionId) {
+        dictation_references::retire(session_id);
+    }
+
+    fn hide_less_computer_surface(&self, app: &AppHandle) {
+        hide_less_computer_window(app);
+        hide_less_computer_glow(app);
+    }
+
+    fn show_main_window(&self, app: &AppHandle) {
+        show_main_window(app);
+    }
+}
+
 pub fn run() {
     if let Some(code) = ask_window::attachment_files::run_pdf_worker_if_requested() {
         std::process::exit(code);
     }
     tls_crypto::install_tls_crypto_provider();
+    persistence::init_platform_hooks();
     recorder::init_platform_hooks();
+    openless_desktop_tauri::hooks::install_desktop_hooks(
+        Arc::new(MacosDesktopHostHooks),
+        Arc::new(remote_server::PlatformPinPersistence),
+    );
     // Explicit acceptance in a debug bundle bypasses UI, microphone and the
     // system credential vault, but exercises the actual shared/native engines.
     // This entry point does not exist in production release builds.
@@ -622,6 +656,10 @@ fn run_desktop() {
         .manage(desktop_resources::MainWindowLifecycle::default())
         .manage(core_adapters::VocabPlacementState::default())
         .manage(coordinator.clone())
+        .manage(
+            Arc::clone(&coordinator)
+                as Arc<dyn openless_desktop_tauri::hooks::DesktopCoordinatorOps>,
+        )
         .manage(core_backend.clone())
         .manage(foundry_local_runtime.clone())
         .manage(sherpa_onnx_runtime.clone())

@@ -1,7 +1,7 @@
 //! Shared parsing/validation for user-configurable shortcut bindings.
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
-use openless_core::types::ShortcutBinding;
+use openless_core::shared_types::ShortcutBinding;
 
 pub use openless_core::{
     binding_requires_mouse_hook, binding_requires_side_aware_hook, bindings_overlap,
@@ -209,7 +209,7 @@ fn char_to_code(ch: char) -> Option<Code> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openless_core::types::HotkeyTrigger;
+    use openless_core::shared_types::HotkeyTrigger;
 
     const MAC: ShortcutPlatformPolicy = ShortcutPlatformPolicy::macos("MacosDictation");
     const WIN: ShortcutPlatformPolicy = ShortcutPlatformPolicy::windows();

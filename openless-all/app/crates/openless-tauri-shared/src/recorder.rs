@@ -414,7 +414,7 @@ impl WavArchiveWriter {
         // Reserve bounded queue budget atomically so slow disk writes never block audio callbacks.
         let reserved =
             self.queued_bytes
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                     current
                         .checked_add(pcm_bytes.len())
                         .filter(|&next| next <= self.max_queue_bytes)

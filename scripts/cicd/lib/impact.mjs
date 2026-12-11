@@ -5,6 +5,7 @@ import { REPO_ROOT, runCommand } from './context.mjs';
 const WORKSPACE_MANIFESTS = [
   'openless-all/app/Cargo.toml',
   'openless-all/android/rust/Cargo.toml',
+  'openless-all/app/crates/openless-desktop-tauri/Cargo.toml',
   'openless-all/app/crates/openless-native-capsule/Cargo.toml',
   'openless-all/app/crates/openless-tauri-shared/Cargo.toml',
   'openless-all/app/vendor/cpal/Cargo.toml',

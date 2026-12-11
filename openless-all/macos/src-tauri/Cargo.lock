@@ -4446,6 +4446,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "openless-desktop-tauri"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "hyper",
+ "hyper-util",
+ "local-ip-address",
+ "log",
+ "once_cell",
+ "openless-capsule",
+ "openless-core",
+ "openless-sherpa-engine",
+ "openless-tauri-shared",
+ "parking_lot",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-macros",
+ "tauri-plugin-dialog",
+ "tauri-plugin-shell",
+ "tauri-plugin-updater",
+ "tauri-runtime",
+ "tauri-runtime-wry",
+ "tauri-utils",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "openless-macos"
 version = "2.0.4-Beta.1"
 dependencies = [
@@ -4487,6 +4526,7 @@ dependencies = [
  "once_cell",
  "openless-capsule",
  "openless-core",
+ "openless-desktop-tauri",
  "openless-sherpa-engine",
  "openless-tauri-shared",
  "parking_lot",
@@ -4580,6 +4620,7 @@ dependencies = [
  "url",
  "uuid",
  "x509-parser",
+ "zeroize",
 ]
 
 [[package]]

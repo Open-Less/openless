@@ -6,7 +6,7 @@
 pub mod artifact_fallback;
 pub mod signature_index;
 
-use openless_core::types::UpdateChannel;
+use openless_core::shared_types::UpdateChannel;
 pub use artifact_fallback::{
     github_fallback_for_cdn_artifact, resolve_artifact_download_url,
 };

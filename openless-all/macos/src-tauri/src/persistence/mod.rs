@@ -1,114 +1,251 @@
-//! Local persistence: history JSON, user preferences JSON, vocab JSON, and
-//! platform-backed credentials vault.
-//!
-//! Storage roots:
-//! - macOS:   `~/Library/Application Support/OpenLess`
-//! - Windows: `%APPDATA%\OpenLess`
-//! - Android: `{Context.getFilesDir()}/OpenLess` (never `/data/local/tmp`)
-//!
-//! Credential storage policy: provider credentials are stored in the OS
-//! credential vault (macOS Keychain, Windows Credential Manager).
-//! A legacy plaintext JSON file is read once as a migration source and removed
-//! after a successful vault write; new writes never persist plaintext secrets.
-//!
-//! This module is split into focused submodules; everything that was previously
-//! reachable as `crate::persistence::*` stays reachable via the glob re-exports
-//! below. The shared filesystem helpers and the two cross-cutting constants live
-//! here so every submodule can reach them through `super::`.
+//! macOS persistence wiring over `openless_tauri_shared::persistence`.
+#![allow(unused_imports)]
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
-use anyhow::{bail, Context, Result};
-use serde::Deserialize;
-use uuid::Uuid;
+use anyhow::{anyhow, Context, Result};
+use openless_core::{credentials::SyncSecretAccount, PlatformProfile, SecretValue};
+use parking_lot::Mutex;
 
-mod activity;
-mod correction;
-mod credentials;
-mod desktop_onboarding;
-mod dictionary;
-mod history;
-mod paths;
-mod preferences;
+pub use openless_tauri_shared::persistence::*;
+
+#[path = "credentials/macos_keychain.rs"]
+mod macos_keychain;
+#[path = "credentials/macos_vault.rs"]
+mod macos_vault;
 pub(crate) mod siwc;
-mod style_pack;
 
-pub use activity::*;
-pub use correction::*;
-pub use credentials::*;
-pub use desktop_onboarding::*;
-pub use dictionary::*;
-pub use history::*;
-pub(crate) use openless_core::{
-    validate_style_pack_archive_bytes, STYLE_PACK_ARCHIVE_MAX_COMPRESSED_BYTES,
-};
-pub use paths::*;
-pub use preferences::*;
-pub use style_pack::*;
+const LEGACY_CREDS_DIR: &str = ".openless";
+const LEGACY_CREDS_FILE: &str = "credentials.json";
 
-const HISTORY_CAP: usize = 200;
-const PREFERENCES_FILE: &str = "preferences.json";
+static MACOS_SINGLE_ITEM_VAULT: OnceLock<Mutex<macos_vault::SingleItemVault>> = OnceLock::new();
 
-pub(crate) fn data_dir() -> Result<PathBuf> {
-    #[cfg(feature = "qa-harness")]
-    if let Some(dir) = openless_core::qa_harness::data_dir_override() {
-        return Ok(dir);
-    }
-    {
+fn macos_single_item_vault() -> &'static Mutex<macos_vault::SingleItemVault> {
+    MACOS_SINGLE_ITEM_VAULT.get_or_init(|| Mutex::new(Default::default()))
+}
+
+fn keyring_entry_for(account: &str) -> Result<keyring::Entry> {
+    keyring::Entry::new(CredentialsVault::SERVICE_NAME, account)
+        .context("open system credential vault")
+}
+
+struct MacosPersistencePaths;
+
+impl PersistencePaths for MacosPersistencePaths {
+    fn default_data_dir(&self) -> Result<PathBuf> {
         let home = std::env::var("HOME").context("HOME not set")?;
         Ok(PathBuf::from(home)
             .join("Library")
             .join("Application Support")
             .join(crate::build_identity::DIRECTORY))
     }
+
+    fn legacy_credentials_path(&self) -> Result<PathBuf> {
+        let home = std::env::var("HOME").context("HOME not set")?;
+        Ok(PathBuf::from(home)
+            .join(LEGACY_CREDS_DIR)
+            .join(LEGACY_CREDS_FILE))
+    }
+
+    fn platform_profile(&self) -> PlatformProfile {
+        crate::build_identity::platform_profile()
+    }
 }
 
-/// Fallback store path when `data_dir()` is unavailable.
-/// Android: empty path → memory-only (writes refused); never `/data/local/tmp`.
-fn fallback_store_path(file_name: &str) -> PathBuf {
-    {
-        std::env::temp_dir().join(file_name)
+struct MacosCredentialVaultBackend;
+
+impl CredentialVaultBackend for MacosCredentialVaultBackend {
+    fn read_native(&self, account: &str) -> Result<Option<String>> {
+        log::info!(
+            "[vault-access] macOS native read kind={}",
+            if account == KEYRING_SINGLE_CREDENTIALS_ACCOUNT {
+                "credentials"
+            } else if account.starts_with("cloud-sync.e2ee.local.") {
+                "legacy-local-sync-key"
+            } else if account.starts_with("cloud-sync.e2ee.key.") {
+                "legacy-remembered-sync-key"
+            } else {
+                "legacy-credentials"
+            }
+        );
+        if account == KEYRING_SINGLE_CREDENTIALS_ACCOUNT {
+            return macos_keychain::read_primary();
+        }
+        match keyring_entry_for(account)?.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => {
+                Err(anyhow!(e)).with_context(|| format!("read system credential vault {account}"))
+            }
+        }
+    }
+
+    fn write_native(&self, account: &str, value: &str) -> Result<()> {
+        if account == KEYRING_SINGLE_CREDENTIALS_ACCOUNT {
+            return macos_keychain::write_primary(value);
+        }
+        keyring_entry_for(account)?
+            .set_password(value)
+            .with_context(|| format!("write system credential vault {account}"))
+    }
+
+    fn delete_native(&self, account: &str) -> Result<()> {
+        match keyring_entry_for(account)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(anyhow!(e))
+                .with_context(|| format!("delete system credential vault {account}")),
+        }
+    }
+
+    fn consolidate_single_item(&self) -> bool {
+        true
+    }
+
+    fn read_account(
+        &self,
+        account: &str,
+        read_raw: &mut dyn FnMut(&str) -> Result<Option<String>>,
+    ) -> Result<Option<String>> {
+        if account == KEYRING_SINGLE_CREDENTIALS_ACCOUNT {
+            return macos_single_item_vault()
+                .lock()
+                .read_credentials(read_raw);
+        }
+        read_raw(account)
+    }
+
+    fn write_account(
+        &self,
+        account: &str,
+        value: &str,
+        read_raw: &mut dyn FnMut(&str) -> Result<Option<String>>,
+        write_raw: &mut dyn FnMut(&str, &str) -> Result<()>,
+    ) -> Result<()> {
+        if account == KEYRING_SINGLE_CREDENTIALS_ACCOUNT {
+            return macos_single_item_vault()
+                .lock()
+                .write_credentials(value, read_raw, write_raw);
+        }
+        write_raw(account, value)
+    }
+
+    fn use_single_item_credential_write(&self) -> bool {
+        true
+    }
+
+    fn read_sync_secret(
+        &self,
+        account: &SyncSecretAccount,
+        read_raw: &mut dyn FnMut(&str) -> Result<Option<String>>,
+        write_raw: &mut dyn FnMut(&str, &str) -> Result<()>,
+    ) -> Result<Option<SecretValue>> {
+        macos_single_item_vault()
+            .lock()
+            .read_sync_secret(account, read_raw, write_raw)
+    }
+
+    fn write_sync_secret(
+        &self,
+        account: &SyncSecretAccount,
+        value: &SecretValue,
+        bootstrap_credentials: &mut dyn FnMut() -> Result<String>,
+        read_raw: &mut dyn FnMut(&str) -> Result<Option<String>>,
+        write_raw: &mut dyn FnMut(&str, &str) -> Result<()>,
+    ) -> Result<()> {
+        macos_single_item_vault().lock().write_sync_secret(
+            account,
+            value,
+            || bootstrap_credentials(),
+            read_raw,
+            write_raw,
+        )
+    }
+
+    fn remove_sync_secret(
+        &self,
+        account: &SyncSecretAccount,
+        read_raw: &mut dyn FnMut(&str) -> Result<Option<String>>,
+        write_raw: &mut dyn FnMut(&str, &str) -> Result<()>,
+        delete_raw: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        macos_single_item_vault().lock().remove_sync_secret(
+            account,
+            read_raw,
+            write_raw,
+            |_| delete_raw(account.as_str()),
+        )
+    }
+
+    fn default_asr_provider(&self) -> &'static str {
+        "volcengine"
+    }
+
+    fn retire_macos_metadata_view(&self) -> bool {
+        true
+    }
+
+    fn classify_storage_error(
+        &self,
+        cause: &(dyn std::error::Error + 'static),
+    ) -> Option<&'static str> {
+        let error = cause.downcast_ref::<keyring::Error>()?;
+        Some(match error {
+            keyring::Error::NoStorageAccess(_) => "keyring_access_denied",
+            keyring::Error::NoEntry => "keyring_no_entry",
+            keyring::Error::BadEncoding(_) => "keyring_bad_encoding",
+            keyring::Error::TooLong(_, _) => "keyring_attribute_too_long",
+            keyring::Error::Invalid(_, _) => "keyring_invalid_attribute",
+            keyring::Error::Ambiguous(_) => "keyring_ambiguous",
+            keyring::Error::PlatformFailure(_) => "keyring_platform_failure",
+            _ => "keyring_other",
+        })
     }
 }
 
-fn ensure_dir(dir: &Path) -> Result<()> {
-    fs::create_dir_all(dir).with_context(|| format!("create dir failed: {}", dir.display()))?;
-    Ok(())
+pub(crate) fn init_platform_hooks() {
+    install_persistence_hooks(
+        Arc::new(MacosPersistencePaths),
+        Arc::new(MacosCredentialVaultBackend),
+    );
 }
 
-/// Atomic write: write to a unique `*.tmp-<uuid>` first, then rename onto the
-/// target path. The unique suffix lets concurrent writers each own their own
-/// tmp file, so a parallel rename never finds its source already taken.
-pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
-    if path.as_os_str().is_empty() {
-        bail!("atomic write refused: empty path (memory-only store)");
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn keyring_causes_are_classified_without_formatting_secret_material() {
+        super::init_platform_hooks();
+        let private = "fixture-private-value-never-log";
+        let cases: Vec<(keyring::Error, &str)> = vec![
+            (
+                keyring::Error::NoStorageAccess(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    private,
+                ))),
+                "keyring_access_denied",
+            ),
+            (
+                keyring::Error::PlatformFailure(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    private,
+                ))),
+                "io_timed_out",
+            ),
+            (
+                keyring::Error::BadEncoding(private.as_bytes().to_vec()),
+                "keyring_bad_encoding",
+            ),
+            (
+                keyring::Error::Invalid(private.into(), private.into()),
+                "keyring_invalid_attribute",
+            ),
+            (keyring::Error::NoEntry, "keyring_no_entry"),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(
+                super::sync_capture_read_error_code(&anyhow::Error::new(error).context(private)),
+                expected
+            );
+        }
     }
-    if let Some(parent) = path.parent() {
-        ensure_dir(parent)?;
-    }
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp_path = path.with_file_name(format!("{file_name}.tmp-{}", Uuid::new_v4().simple()));
-    fs::write(&tmp_path, contents)
-        .with_context(|| format!("write tmp failed: {}", tmp_path.display()))?;
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err).with_context(|| format!("rename failed: {}", path.display()));
-    }
-    Ok(())
-}
-
-fn read_or_default<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> Result<T> {
-    if !path.exists() {
-        return Ok(T::default());
-    }
-    let bytes = fs::read(path).with_context(|| format!("read failed: {}", path.display()))?;
-    if bytes.is_empty() {
-        return Ok(T::default());
-    }
-    serde_json::from_slice::<T>(&bytes)
-        .with_context(|| format!("decode failed: {}", path.display()))
 }

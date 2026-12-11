@@ -35,9 +35,11 @@ for (const file of rustFiles(core)) {
     assert.doesNotMatch(selector, /\b(target_os|mobile)\b/, file);
   }
 }
-for (const file of rustFiles(join(all, 'app/crates/openless-tauri-shared/src'))) {
-  for (const selector of selectors(read(file))) {
-    assert.doesNotMatch(selector, /\b(target_os|mobile|desktop|unix|windows)\b/, file);
+for (const sharedCrate of ['openless-tauri-shared', 'openless-desktop-tauri']) {
+  for (const file of rustFiles(join(all, 'app/crates', sharedCrate, 'src'))) {
+    for (const selector of selectors(read(file))) {
+      assert.doesNotMatch(selector, /\b(target_os|mobile|desktop|unix|windows)\b/, file);
+    }
   }
 }
 

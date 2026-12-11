@@ -10,6 +10,7 @@ pub mod external_url;
 pub mod global_hotkey_runtime;
 pub mod insertion;
 pub mod native_audio_cue;
+pub mod persistence;
 pub mod recorder;
 pub mod remote_server;
 pub mod selection;
