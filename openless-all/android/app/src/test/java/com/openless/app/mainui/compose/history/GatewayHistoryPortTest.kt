@@ -1,13 +1,60 @@
 package com.openless.app.mainui.compose.history
 
+import android.content.Context
+import com.openless.app.mainui.core.NativeCommandQueue
+import com.openless.app.mainui.core.NativeUiGateway
 import com.openless.app.mainui.screens.NativeHistoryRecord
 import com.openless.app.mainui.screens.NativeListPage
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 
 class GatewayHistoryPortTest {
+    private class RejectingDeliveryGateway : NativeUiGateway {
+        private val queue = NativeCommandQueue(
+            worker = Executor { it.run() },
+            delivery = Executor { throw RejectedExecutionException("fixture delivery rejection") },
+        ) { _, _ ->
+            JSONObject()
+                .put("ok", true)
+                .put("value", JSONObject().put("total", 0).put("items", JSONArray()))
+                .toString()
+        }
+
+        override fun openScope(): NativeCommandQueue.Scope = queue.openScope()
+
+        override fun initialize(
+            context: Context,
+            scope: NativeCommandQueue.Scope,
+            onResult: (Result<JSONObject>) -> Unit,
+        ): NativeCommandQueue.Call = queue.submitDecoded(
+            scope,
+            "initialize",
+            "{}",
+            { JSONObject(it).getJSONObject("value") },
+            onResult,
+        )
+
+        override fun <T> invoke(
+            scope: NativeCommandQueue.Scope,
+            command: String,
+            args: JSONObject,
+            decode: (Any) -> T,
+            onResult: (Result<T>) -> Unit,
+        ): NativeCommandQueue.Call = queue.submitDecoded(
+            scope,
+            command,
+            args.toString(),
+            { decode(JSONObject(it).get("value")) },
+            onResult,
+        )
+    }
+
     private fun record(id: String, finalText: String) = NativeHistoryRecord(
         id = id,
         createdAt = "2026-12-11T00:00:00Z",
@@ -27,6 +74,27 @@ class GatewayHistoryPortTest {
         val generation = cache.beginPage(0)
         cache.admit(generation, 0, page(2, record("record-id", "old-detail")))
         return cache
+    }
+
+    @Test
+    fun rejectedDeliveryCompletesThePortWithOneTerminalFailure() {
+        var callbackCount = 0
+        var failure: Throwable? = null
+
+        GatewayHistoryPort(RejectingDeliveryGateway()).loadPage(0, HISTORY_PAGE_REQUEST_LIMIT) { result ->
+            callbackCount++
+            failure = result.exceptionOrNull()
+        }
+
+        assertEquals(1, callbackCount)
+        assertEquals(HISTORY_REQUEST_TERMINATED_ERROR, failure?.message)
+
+        val holder = HistoryStateHolder(GatewayHistoryPort(RejectingDeliveryGateway()))
+        holder.dispatch(HistoryIntent.Start)
+        assertEquals(
+            HistoryListPhase.Error(0, HISTORY_REQUEST_TERMINATED_ERROR),
+            holder.state.listPhase,
+        )
     }
 
     @Test

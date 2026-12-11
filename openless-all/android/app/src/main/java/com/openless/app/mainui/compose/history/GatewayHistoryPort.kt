@@ -5,6 +5,9 @@ import com.openless.app.mainui.screens.NativeHistoryRecord
 import com.openless.app.mainui.screens.NativeListPage
 import com.openless.app.mainui.screens.NativeScreenData
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal const val HISTORY_REQUEST_TERMINATED_ERROR = "History request terminated before result delivery"
 
 /**
  * Existing native gateway adapter for the isolated History slice. The only wire
@@ -25,6 +28,28 @@ class GatewayHistoryPort(
         require(limit in 1..HISTORY_HARD_PAGE_BOUND) { "History limit must be between 1 and 100" }
         val requestCacheToken = cache.beginPage(offset)
         val scope = gateway.openScope()
+        val cleanupDone = AtomicBoolean(false)
+        val callbackLock = Any()
+        var callbackSettled = false
+        var cancellationRequested = false
+        fun cleanup() {
+            if (cleanupDone.compareAndSet(false, true)) {
+                cache.cancel(requestCacheToken)
+                scope.close()
+            }
+        }
+        fun deliver(result: Result<NativeListPage<NativeHistoryRecord>>) {
+            val shouldDeliver = synchronized(callbackLock) {
+                if (callbackSettled || cancellationRequested) false
+                else { callbackSettled = true; true }
+            }
+            if (shouldDeliver) {
+                cleanup()
+                onResult(result)
+            } else {
+                cleanup()
+            }
+        }
         val call = try {
             gateway.invoke(
                 scope = scope,
@@ -32,25 +57,32 @@ class GatewayHistoryPort(
                 args = JSONObject().put("offset", offset).put("limit", limit),
                 decode = NativeScreenData::historyPage,
             ) { result ->
-                try {
-                    val admitted = result.mapCatching { page ->
-                        cache.admit(requestCacheToken, offset, page)
-                        page
-                    }
-                    onResult(admitted)
-                } finally {
-                    scope.close()
+                val admitted = result.mapCatching { page ->
+                    cache.admit(requestCacheToken, offset, page)
+                    page
                 }
+                deliver(admitted)
             }
         } catch (error: Throwable) {
-            cache.cancel(requestCacheToken)
-            scope.close()
+            cleanup()
             throw error
         }
+        call.addTerminalListener {
+            val shouldDeliver = synchronized(callbackLock) {
+                if (callbackSettled || cancellationRequested) false
+                else { callbackSettled = true; true }
+            }
+            if (shouldDeliver) {
+                cleanup()
+                onResult(Result.failure(IllegalStateException(HISTORY_REQUEST_TERMINATED_ERROR)))
+            } else {
+                cleanup()
+            }
+        }
         return HistoryRequestHandle {
-            cache.cancel(requestCacheToken)
+            synchronized(callbackLock) { cancellationRequested = true }
+            cleanup()
             call.cancel()
-            scope.close()
         }
     }
 
