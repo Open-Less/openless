@@ -991,19 +991,25 @@ async function main() {
     // 4. Real UI navigation, layout integrity & visual screenshots
     if (opts.suite !== 'smoke') {
       await runJourney('04-ui-navigation-and-layout', async () => {
-        // Dismiss any first-run / encrypted-sync promo modal so nav views are unobstructed
-        await app.webviewEval(`
-          for (let attempt = 0; attempt < 3; attempt++) {
-            const dialog = document.querySelector('[role="dialog"], [role="alertdialog"]');
-            if (!dialog) break;
-            const btns = Array.from(dialog.querySelectorAll('button'));
-            const dismiss = btns.find((b) => /not now|later|skip|dismiss|稍后|暂不/i.test(b.innerText || '')) || btns[0];
-            if (dismiss) dismiss.click();
-            else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        const dismissNavigationPrompts = () => app.webviewEval(`
+          const visibleDialogs = () => Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"]'))
+            .filter((dialog) => dialog.getClientRects().length > 0);
+          for (let attempt = 0; attempt < 5; attempt++) {
+            const dialogs = visibleDialogs();
+            if (dialogs.length === 0) return [];
+            const dismiss = dialogs.flatMap((dialog) => Array.from(dialog.querySelectorAll('button')))
+              .find((button) => /not now|later|skip|dismiss|稍后|暂不/i.test(button.textContent || ''));
+            if (!dismiss) break;
+            dismiss.click();
+            await new Promise((resolve) => setTimeout(resolve, 250));
           }
-          return true;
+          return visibleDialogs().map((dialog) => dialog.getAttribute('aria-labelledby') || dialog.textContent.slice(0, 80));
         `);
-        await sleep(250);
+        const assertUnobstructed = async () => {
+          const dialogs = await dismissNavigationPrompts();
+          assert.deepEqual(dialogs, [], 'navigation must be visible without a modal covering it');
+        };
+        await assertUnobstructed();
 
         const navResults = [];
         const navSelectors = await app.webviewEval(`
@@ -1026,6 +1032,7 @@ async function main() {
             if (items[${item.index}]) items[${item.index}].click();
           `);
           await sleep(300);
+          await assertUnobstructed();
           const layout = await app.checkLayout(`nav-${item.index}`);
           await app.screenshot(`04-nav-${item.index}`);
           navResults.push({ ...item, overflowX: layout.overflowX, textLength: layout.textLength });
