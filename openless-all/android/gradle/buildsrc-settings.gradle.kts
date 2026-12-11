@@ -6,6 +6,12 @@ pluginManagement {
         maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
         mavenCentral()
         google()
-        gradlePluginPortal()
+        // Kotlin DSL markers/implementation exist only on the plugin portal.
+        // A Central 429 is fatal (not a miss), so do not probe Central first
+        // for these groups. Keep their transitive Central dependencies above.
+        exclusiveContent {
+            forRepository { gradlePluginPortal() }
+            filter { includeGroupByRegex("org\\.gradle\\.kotlin(\\..*)?") }
+        }
     }
 }

@@ -150,6 +150,14 @@ try {
   assert.match(repositories, /maven-central\.storage-download\.googleapis\.com\/maven2\//);
   assert.ok(repositories.indexOf('maven-central.') < repositories.indexOf('mavenCentral()'));
   assert.ok(repositories.indexOf('mavenCentral()') < repositories.indexOf('gradlePluginPortal()'));
+  assert.match(repositories, /exclusiveContent\s*\{\s*forRepository\s*\{\s*gradlePluginPortal\(\)\s*\}/);
+  const groupFilter = /includeGroupByRegex\(("[^"]+")\)/.exec(repositories);
+  assert.ok(groupFilter, 'portal-only Kotlin DSL groups must bypass Central, including on 429');
+  const portalOnlyGroup = new RegExp(`^(?:${JSON.parse(groupFilter[1])})$`);
+  assert.ok(portalOnlyGroup.test('org.gradle.kotlin.kotlin-dsl'), 'route plugin marker to portal');
+  assert.ok(portalOnlyGroup.test('org.gradle.kotlin'), 'route plugin implementation to portal');
+  assert.equal(portalOnlyGroup.test('org.jetbrains.kotlin'), false, 'resolve Kotlin dependencies via Central');
+  assert.equal(portalOnlyGroup.test('com.android.tools.build'), false, 'leave Android dependencies on Google');
   // Repair a stale generated project as well as a clean Tauri init.
   writeFileSync(buildSrcSettings, '// stale settings\n');
   const firstGradle = readFileSync(gradlePath, 'utf8');
