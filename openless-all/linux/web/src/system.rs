@@ -411,6 +411,7 @@ mod tests {
             mic_monitor: Arc::new(Mutex::new(None)),
             host_actions: None,
             action_wake_rx: Mutex::new(None),
+            settings_write_gate: Default::default(),
         };
         let config = crate::ctl::handle_request(&host, &json!({"cmd": "config_get"}));
         assert_eq!(config["ok"], true);

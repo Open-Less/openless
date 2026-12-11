@@ -259,7 +259,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager "ndk;26.1.10909125" "platforms;android-37" "build-tools;37.0.0"
+          sdkmanager "ndk;26.1.10909125" "platforms;android-36" "build-tools;36.0.0"
+          sdkmanager --channel=3 "platforms;android-37" "build-tools;37.0.0" || true
           ndk_dir="$ANDROID_HOME/ndk/26.1.10909125"
           echo "ANDROID_NDK_HOME=$ndk_dir" >> "$GITHUB_ENV"
           echo "NDK_HOME=$ndk_dir" >> "$GITHUB_ENV"

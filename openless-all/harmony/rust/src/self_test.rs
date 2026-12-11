@@ -168,10 +168,32 @@ pub fn styles(owner: &Host) -> Result<Value, String> {
 
 pub fn voice(owner: &Host) -> Result<Value, String> {
     use openless_core::{credentials::*, BackendError, SessionId};
-    struct SelfTestTranscriber;
-    struct SelfTestSession;
+    struct SelfTestTranscriber {
+        pcm: Arc<std::sync::Mutex<Vec<u8>>>,
+        cancels: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl SelfTestTranscriber {
+        fn new() -> Self {
+            Self {
+                pcm: Arc::new(std::sync::Mutex::new(Vec::new())),
+                cancels: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            }
+        }
+        fn pcm(&self) -> Vec<u8> {
+            self.pcm.lock().unwrap().clone()
+        }
+        fn cancel_count(&self) -> usize {
+            self.cancels.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+    struct SelfTestSession {
+        pcm: Arc<std::sync::Mutex<Vec<u8>>>,
+        cancels: Arc<std::sync::atomic::AtomicUsize>,
+    }
     impl openless_core::AudioConsumer for SelfTestSession {
-        fn consume_pcm_chunk(&self, _pcm: &[u8]) {}
+        fn consume_pcm_chunk(&self, pcm: &[u8]) {
+            self.pcm.lock().unwrap().extend_from_slice(pcm);
+        }
     }
     impl openless_core::TranscriptionSession for SelfTestSession {
         fn finish(
@@ -185,6 +207,7 @@ pub fn voice(owner: &Host) -> Result<Value, String> {
             })
         }
         fn cancel(&self) -> futures_util::future::BoxFuture<'static, Result<(), BackendError>> {
+            self.cancels.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(async { Ok(()) })
         }
     }
@@ -198,7 +221,11 @@ pub fn voice(owner: &Host) -> Result<Value, String> {
             'static,
             Result<Arc<dyn openless_core::TranscriptionSession>, BackendError>,
         > {
-            Box::pin(async { Ok(Arc::new(SelfTestSession) as Arc<dyn openless_core::TranscriptionSession>) })
+            let session = SelfTestSession {
+                pcm: self.pcm.clone(),
+                cancels: self.cancels.clone(),
+            };
+            Box::pin(async move { Ok(Arc::new(session) as Arc<dyn openless_core::TranscriptionSession>) })
         }
     }
     struct SelfTestPolisher;
@@ -225,7 +252,7 @@ pub fn voice(owner: &Host) -> Result<Value, String> {
     ));
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let result = (|| {
-        let transcription = Arc::new(SelfTestTranscriber);
+        let transcription = Arc::new(SelfTestTranscriber::new());
         let polisher = Arc::new(SelfTestPolisher);
         let mut dependencies = BackendDependencies::unsupported();
         let fixture_credentials = Arc::new(InMemoryCredentialStore::default());
