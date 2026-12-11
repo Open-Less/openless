@@ -104,6 +104,7 @@ function LlmThinkingToggle({
 
 export { LLM_LABELS } from './labels';
 const ASR_DEFAULT_RESOURCE_ID = 'volc.seedasr.sauc.duration';
+const ASR_ADVANCED_CONFIG_ACCOUNT = 'asr.advanced_config';
 
 /** Credential fields for a single channel card, scoped by channelId. */
 export function ChannelCredentialFields({
@@ -399,6 +400,7 @@ export function ChannelCredentialFields({
 
   const defaultEndpoint = descriptor?.defaultEndpoint;
   const defaultModel = descriptor?.defaultModel;
+  const advancedConfigSaving = Boolean(providerForm?.blocked[ASR_ADVANCED_CONFIG_ACCOUNT]);
 
   if (descriptor?.authRequirement === 'volcengine') {
     const agentPlan = volcengineService === 'agent_plan';
@@ -556,9 +558,14 @@ export function ChannelCredentialFields({
                 })
               : t('settings.providers.volcengineMappingNote')}
         </div>
+        <AsrAdvancedOptions
+          provider={channelId}
+          providerType={providerType}
+          onUserMutation={onAsrMutation}
+        />
         <ProviderTools
           key={configRevision}
-          disabled={blocked}
+          disabled={blocked || advancedConfigSaving}
           kind="asr"
           modelAccount="asr.model"
           provider={channelId}
@@ -829,12 +836,16 @@ export function ChannelCredentialFields({
         </div>
       )}
       {(providerType === 'openai-compatible' || providerType === 'zenmux') && (
-        <AsrAdvancedOptions provider={channelId} onUserMutation={onUserMutation} />
+        <AsrAdvancedOptions
+          provider={channelId}
+          providerType={providerType}
+          onUserMutation={onUserMutation}
+        />
       )}
       {/* Unified Bailian "fetch models" writes only model, never overwriting the user-chosen region or workspace endpoint. */}
       <ProviderTools
         kind="asr"
-        disabled={Object.values(blockedFields).some(Boolean)}
+        disabled={advancedConfigSaving || Object.values(blockedFields).some(Boolean)}
         modelAccount="asr.model"
         provider={channelId}
         onModelSelected={() => setAsrModelRevision((v) => v + 1)}
@@ -847,30 +858,68 @@ export function ChannelCredentialFields({
 
 function AsrAdvancedOptions({
   provider,
+  providerType,
   onUserMutation,
 }: {
   provider: string;
+  providerType: string;
   onUserMutation?: () => void;
 }) {
   const { t } = useTranslation();
+  const providerForm = useContext(ProviderFormContext);
+  const register = providerForm?.register;
   const [verboseJson, setVerboseJson] = useState(false);
   const [chunkDraft, setChunkDraft] = useState('');
   const [enableItn, setEnableItn] = useState(true);
+  const [enableDdc, setEnableDdc] = useState(false);
+  const [enableNonstream, setEnableNonstream] = useState(false);
+  const [hydrated, setHydrated] = useState(false);
   const [status, setStatus] = useState<'idle' | 'saving' | 'error'>('idle');
   const [error, setError] = useState('');
+  const hydratedRef = useRef(false);
+  const providerRef = useRef(provider);
+  const lastPersistedConfigRef = useRef<AdvancedAsrConfig>(parseAdvancedAsrConfig(null));
+  const latestConfigRef = useRef<AdvancedAsrConfig>(parseAdvancedAsrConfig(null));
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingSavesRef = useRef(0);
+
+  useEffect(() => {
+    return register?.(ASR_ADVANCED_CONFIG_ACCOUNT, () =>
+      saveQueueRef.current.then(
+        () => true,
+        () => false,
+      ),
+    );
+  }, [register]);
+
+  const applyConfigToUi = useCallback((config: AdvancedAsrConfig) => {
+    setVerboseJson(config.verboseJson);
+    setChunkDraft(config.chunkDurationMs ? String(config.chunkDurationMs) : '');
+    setEnableItn(config.enableItn);
+    setEnableDdc(config.enableDdc);
+    setEnableNonstream(config.enableNonstream);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
+    providerRef.current = provider;
+    hydratedRef.current = false;
+    setHydrated(false);
     setStatus('idle');
     setError('');
+    const defaults = parseAdvancedAsrConfig(null);
+    lastPersistedConfigRef.current = defaults;
+    latestConfigRef.current = defaults;
     void (async () => {
       try {
-        const raw = await readCredential('asr.advanced_config', provider);
+        const raw = await readCredential(ASR_ADVANCED_CONFIG_ACCOUNT, provider);
         if (cancelled) return;
         const config = parseAdvancedAsrConfig(raw);
-        setVerboseJson(config.verboseJson);
-        setChunkDraft(config.chunkDurationMs ? String(config.chunkDurationMs) : '');
-        setEnableItn(config.enableItn);
+        lastPersistedConfigRef.current = config;
+        latestConfigRef.current = config;
+        hydratedRef.current = true;
+        setHydrated(true);
+        applyConfigToUi(config);
       } catch (err) {
         if (!cancelled) {
           setStatus('error');
@@ -881,7 +930,7 @@ function AsrAdvancedOptions({
     return () => {
       cancelled = true;
     };
-  }, [provider]);
+  }, [applyConfigToUi, provider]);
 
   const parseChunkDraft = (draft: string): number | null => {
     const value = Number(draft);
@@ -893,57 +942,136 @@ function AsrAdvancedOptions({
     verboseJson?: boolean;
     chunkDurationMs?: number | null;
     enableItn?: boolean;
+    enableDdc?: boolean;
+    enableNonstream?: boolean;
   }) => {
+    if (!hydratedRef.current || providerForm?.leaving || providerForm?.isBusy()) return;
+    const targetProvider = provider;
     onUserMutation?.();
     setStatus('saving');
     setError('');
+    const prev = latestConfigRef.current;
     const next: AdvancedAsrConfig = {
-      verboseJson: partial.verboseJson ?? verboseJson,
+      verboseJson: partial.verboseJson ?? prev.verboseJson,
       chunkDurationMs:
         partial.chunkDurationMs !== undefined
           ? partial.chunkDurationMs
           : parseChunkDraft(chunkDraft),
-      enableItn: partial.enableItn ?? enableItn,
+      enableItn: partial.enableItn ?? prev.enableItn,
+      enableDdc: partial.enableDdc ?? prev.enableDdc,
+      enableNonstream: partial.enableNonstream ?? prev.enableNonstream,
     };
+    latestConfigRef.current = next;
+    applyConfigToUi(next);
+
+    pendingSavesRef.current += 1;
+    providerForm?.track(ASR_ADVANCED_CONFIG_ACCOUNT, true);
+    const queued = saveQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        const previousRaw = await readCredential(ASR_ADVANCED_CONFIG_ACCOUNT, targetProvider);
+        await setCredential(
+          ASR_ADVANCED_CONFIG_ACCOUNT,
+          serializeAdvancedAsrConfig(next, previousRaw),
+          targetProvider,
+        );
+        if (providerRef.current === targetProvider) {
+          lastPersistedConfigRef.current = next;
+        }
+      });
+    saveQueueRef.current = queued;
+
     try {
-      await setCredential('asr.advanced_config', serializeAdvancedAsrConfig(next), provider);
-      setVerboseJson(next.verboseJson);
-      setChunkDraft(next.chunkDurationMs ? String(next.chunkDurationMs) : '');
-      setEnableItn(next.enableItn);
-      setStatus('idle');
+      await queued;
+      pendingSavesRef.current -= 1;
+      if (pendingSavesRef.current === 0) {
+        providerForm?.track(ASR_ADVANCED_CONFIG_ACCOUNT, false);
+        if (providerRef.current === targetProvider) {
+          setStatus('idle');
+        }
+      }
     } catch (err) {
-      setStatus('error');
-      setError(err instanceof Error ? err.message : String(err));
+      pendingSavesRef.current -= 1;
+      if (saveQueueRef.current === queued) {
+        saveQueueRef.current = Promise.resolve();
+      }
+      if (pendingSavesRef.current === 0) {
+        providerForm?.track(ASR_ADVANCED_CONFIG_ACCOUNT, false);
+      }
+      if (providerRef.current === targetProvider) {
+        if (pendingSavesRef.current === 0) {
+          const snapshot = lastPersistedConfigRef.current;
+          latestConfigRef.current = snapshot;
+          applyConfigToUi(snapshot);
+        }
+        setStatus('error');
+        setError(err instanceof Error ? err.message : String(err));
+      }
     }
   };
 
+  const controlsDisabled = !hydrated || Boolean(providerForm?.leaving);
+
   return (
     <>
-      <div
-        role="note"
-        style={{
-          fontSize: 11.5,
-          color: 'var(--ol-ink-4)',
-          lineHeight: 1.6,
-          margin: '2px 0 8px',
-        }}
-      >
-        {t('settings.providers.asrAdvancedNote')}
-      </div>
-      {provider === 'zenmux' ? (
+      {providerType !== 'volcengine' && (
+        <div
+          role="note"
+          style={{
+            fontSize: 11.5,
+            color: 'var(--ol-ink-4)',
+            lineHeight: 1.6,
+            margin: '2px 0 8px',
+          }}
+        >
+          {t('settings.providers.asrAdvancedNote')}
+        </div>
+      )}
+      {providerType === 'zenmux' ? (
         <SettingRow
           label={t('settings.providers.asrAdvancedEnableItnLabel')}
           desc={t('settings.providers.asrAdvancedEnableItnHint')}
         >
-          <Toggle on={enableItn} onToggle={(next) => void save({ enableItn: next })} />
+          <Toggle
+            on={enableItn}
+            disabled={controlsDisabled}
+            onToggle={(next) => void save({ enableItn: next })}
+          />
         </SettingRow>
+      ) : providerType === 'volcengine' ? (
+        <>
+          <SettingRow
+            label={t('settings.providers.asrAdvancedEnableDdcLabel')}
+            desc={t('settings.providers.asrAdvancedEnableDdcHint')}
+          >
+            <Toggle
+              on={enableDdc}
+              disabled={controlsDisabled}
+              onToggle={(next) => void save({ enableDdc: next })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t('settings.providers.asrAdvancedEnableNonstreamLabel')}
+            desc={t('settings.providers.asrAdvancedEnableNonstreamHint')}
+          >
+            <Toggle
+              on={enableNonstream}
+              disabled={controlsDisabled}
+              onToggle={(next) => void save({ enableNonstream: next })}
+            />
+          </SettingRow>
+        </>
       ) : (
         <>
           <SettingRow
             label={t('settings.providers.asrAdvancedVerboseJsonLabel')}
             desc={t('settings.providers.asrAdvancedVerboseJsonHint')}
           >
-            <Toggle on={verboseJson} onToggle={(next) => void save({ verboseJson: next })} />
+            <Toggle
+              on={verboseJson}
+              disabled={controlsDisabled}
+              onToggle={(next) => void save({ verboseJson: next })}
+            />
           </SettingRow>
           <SettingRow
             label={t('settings.providers.asrAdvancedChunkLabel')}
@@ -955,7 +1083,7 @@ function AsrAdvancedOptions({
               step={1000}
               value={chunkDraft}
               placeholder="0"
-              disabled={status === 'saving'}
+              disabled={controlsDisabled || status === 'saving'}
               onChange={(e) => setChunkDraft(e.target.value)}
               onBlur={() => void save({ chunkDurationMs: parseChunkDraft(chunkDraft) })}
               onKeyDown={(e) => {
