@@ -209,7 +209,9 @@ impl openless_desktop_tauri::hooks::DesktopHostHooks for MacosDesktopHostHooks {
     }
 
     fn shortcut_policy(&self) -> openless_tauri_shared::shortcut_binding::ShortcutPlatformPolicy {
-        openless_tauri_shared::shortcut_binding::ShortcutPlatformPolicy::Macos
+        openless_tauri_shared::shortcut_binding::ShortcutPlatformPolicy::macos(
+            macos_dictation_key::PRIMARY,
+        )
     }
 
     fn open_path_in_file_manager(&self, path: &std::path::Path) -> Result<(), String> {

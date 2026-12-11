@@ -286,7 +286,7 @@ pub async fn export_audio_recording(
 }
 
 fn export_recording_to_destination(
-    app: &tauri::AppHandle,
+    _app: &tauri::AppHandle,
     file_path: FilePath,
     source: &std::path::Path,
 ) -> Result<String, String> {

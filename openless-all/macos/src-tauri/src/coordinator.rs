@@ -1607,8 +1607,8 @@ impl openless_desktop_tauri::hooks::DesktopCoordinatorOps for Coordinator {
         Coordinator::backend(self)
     }
 
-    fn lock_settings_host(&self) -> Box<dyn std::any::Any + '_> {
-        Box::new(Coordinator::lock_settings_host(self))
+    fn lock_settings_host(&self) -> parking_lot::MutexGuard<'_, ()> {
+        Coordinator::lock_settings_host(self)
     }
 
     fn apply_hotkey_runtime_change(

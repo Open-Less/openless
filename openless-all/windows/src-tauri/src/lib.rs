@@ -145,7 +145,7 @@ impl openless_desktop_tauri::hooks::DesktopHostHooks for WindowsDesktopHostHooks
     }
 
     fn shortcut_policy(&self) -> openless_tauri_shared::shortcut_binding::ShortcutPlatformPolicy {
-        openless_tauri_shared::shortcut_binding::ShortcutPlatformPolicy::Windows
+        openless_tauri_shared::shortcut_binding::ShortcutPlatformPolicy::windows()
     }
 
     fn open_path_in_file_manager(&self, path: &std::path::Path) -> Result<(), String> {

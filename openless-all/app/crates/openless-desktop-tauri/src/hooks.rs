@@ -69,7 +69,7 @@ pub trait PinPersistence: Send + Sync + 'static {
 /// implement this trait and register `Arc<dyn DesktopCoordinatorOps>` in Tauri state.
 pub trait DesktopCoordinatorOps: Send + Sync + 'static {
     fn backend(&self) -> Arc<OpenLessBackend>;
-    fn lock_settings_host(&self) -> Box<dyn std::any::Any + '_>;
+    fn lock_settings_host(&self) -> parking_lot::MutexGuard<'_, ()>;
     fn apply_hotkey_runtime_change(
         &self,
         change: &openless_core::SettingsValueChange<openless_core::HotkeyRuntimeTarget>,
@@ -282,7 +282,7 @@ impl DesktopHostHooks for DefaultDesktopHostHooks {
     }
 
     fn shortcut_policy(&self) -> ShortcutPlatformPolicy {
-        ShortcutPlatformPolicy::Macos
+        ShortcutPlatformPolicy::macos("MacosDictation")
     }
 
     fn open_path_in_file_manager(&self, _path: &Path) -> Result<(), String> {

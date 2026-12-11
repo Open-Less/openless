@@ -516,7 +516,7 @@ type PendingRemoteStop =
 async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) {
     // 1) Handshake: wait for the first hello + PIN frame.
     let connection_id = openless_core::SessionId::new();
-    let mut wants_partials = false;
+    let wants_partials;
     let authed = match tokio::time::timeout(Duration::from_secs(15), socket.recv()).await {
         Ok(Some(Ok(Message::Text(txt)))) => {
             let candidate = parse_hello_pin(&txt);
