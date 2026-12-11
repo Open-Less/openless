@@ -128,7 +128,7 @@ fun OverviewRecordingCard(
         if (result != null) {
             OpenLessSemanticAction(
                 label = "Copy result",
-                state = OpenLessComponentState(enabled = !busy),
+                state = OpenLessComponentState(enabled = !busy && !live),
                 modifier = Modifier.testTag("overview.recording.copy"),
                 onClick = { onIntent(OverviewIntent.CopyResult(result)) },
             )

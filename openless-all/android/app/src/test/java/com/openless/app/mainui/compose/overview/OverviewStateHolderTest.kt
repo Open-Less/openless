@@ -59,14 +59,16 @@ class OverviewStateHolderTest {
         holder.dispatch(OverviewIntent.StopRecording)
         holder.dispatch(OverviewIntent.CopyResult(""))
         holder.dispatch(OverviewIntent.CopyResult("result"))
-        holder.dispatch(OverviewIntent.CopyResult("x".repeat(10_000)))
-        holder.dispatch(OverviewIntent.CopyResult(" ".repeat(10_000)))
+        holder.dispatch(OverviewIntent.CopyResult("x".repeat(MAX_OVERVIEW_CLIPBOARD_CODE_POINTS + 10_000)))
+        holder.dispatch(OverviewIntent.CopyResult(" \n\t".repeat(10_000)))
+        holder.dispatch(OverviewIntent.CopyResult("x".repeat(1_000)))
         assertEquals(
             listOf(
                 "start",
                 "stop",
                 "copy:result",
-                "copy:${"x".repeat(MAX_OVERVIEW_DISPLAY_CODE_POINTS)}",
+                "copy:${"x".repeat(MAX_OVERVIEW_CLIPBOARD_CODE_POINTS)}",
+                "copy:${"x".repeat(1_000)}",
             ),
             port.intents,
         )

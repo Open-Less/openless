@@ -99,8 +99,11 @@ internal const val MAX_ACTIVITY_COUNT = 1_000_000_000L
 internal const val MAX_ACTIVITY_CHARS = 1_000_000_000L
 internal const val MAX_ACTIVITY_DURATION_MS = 86_400_000L
 internal const val MAX_HISTORY_COUNT = 1_000_000_000L
-internal const val MAX_ACTIVITY_DAYS = 366
+/** Defensive presentation window. The native store retains 731 daily rows; restore/migration paths can retain a few more, so a legitimate snapshot must never be reported as permanently unavailable. */
+internal const val MAX_ACTIVITY_DAYS = 1_024
 internal const val MAX_OVERVIEW_DISPLAY_CODE_POINTS = 200
+/** Clipboard payload bound. Display previews stay at 200 code points; copying keeps the full result up to this defensive payload cap. */
+internal const val MAX_OVERVIEW_CLIPBOARD_CODE_POINTS = 65_536
 internal const val MAX_OVERVIEW_DATE_CODE_POINTS = 64
 
 /** Bounded Unicode code-point preview; it preserves surrogate pairs but is not grapheme-safe. */
@@ -131,12 +134,19 @@ internal fun overviewDateBoundary(text: String): String? {
     return text.substring(0, offset).takeIf { it.isNotBlank() }
 }
 
-/** Bounded transcript normalization used for both display and copy intents. */
+/** Bounded transcript normalization for display only. */
 internal fun overviewTranscriptPreview(text: String): String? =
     overviewDisplayPreview(text).takeIf { it.isNotBlank() }
 
+/**
+ * Clipboard payload. Display is deliberately shortened, but a copy must carry the
+ * whole recognition result; only the defensive payload cap may shorten it.
+ */
+internal fun overviewClipboardText(text: String): String? =
+    overviewCodePointPrefix(text, MAX_OVERVIEW_CLIPBOARD_CODE_POINTS).takeIf { it.isNotBlank() }
+
 internal fun overviewCopyResult(rawText: String, finalText: String): String? =
-    overviewTranscriptPreview(finalText) ?: overviewTranscriptPreview(rawText)
+    overviewClipboardText(finalText) ?: overviewClipboardText(rawText)
 
 /** Bounded, control-character-sanitized text for native error/status presentation. */
 internal fun overviewErrorDisplay(text: String, fallback: String): String {
@@ -158,7 +168,7 @@ private fun OverviewLoadState<List<NativeActivityDay>>.boundedActivity(): Overvi
     is OverviewLoadState.Error -> OverviewLoadState.Error(message, canRetry)
     is OverviewLoadState.Loaded -> {
         // The bridge does not promise newest-first ordering. Keep the work bounded,
-        // but do not silently discard a target day beyond the retained prefix.
+        // but do not silently discard a target day beyond a legitimate retained store.
         val boundedInput = value.asSequence().take(MAX_ACTIVITY_DAYS + 1).toList()
         if (boundedInput.size > MAX_ACTIVITY_DAYS) {
             OverviewLoadState.Error("Activity data is unavailable.", canRetry = false)

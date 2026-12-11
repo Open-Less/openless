@@ -55,7 +55,7 @@ class OverviewStateHolder(
             OverviewIntent.StartRecording -> port.startRecording()
             OverviewIntent.StopRecording -> port.stopRecording()
             OverviewIntent.CancelRecording -> port.cancelRecording()
-            is OverviewIntent.CopyResult -> overviewTranscriptPreview(intent.text)?.let(port::copyResult)
+            is OverviewIntent.CopyResult -> overviewClipboardText(intent.text)?.let(port::copyResult)
             OverviewIntent.OpenHistory -> port.openHistory()
             OverviewIntent.OpenSettings -> port.openSettings()
         }

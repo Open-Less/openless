@@ -99,6 +99,22 @@ class OverviewStateMapperTest {
         )
     }
 
+    @Test fun activityAtTheNativeRetentionBoundStillFindsToday() {
+        val source = ArrayList<NativeActivityDay>()
+        repeat(731) { index ->
+            source += NativeActivityDay("2025-01-${(index % 28) + 1}", 1, 1, 1_000)
+        }
+        source += NativeActivityDay("2026-12-10", 2, 30, 4_000)
+        val state = OverviewStateMapper.map(
+            OverviewNativeSnapshot(activity = OverviewLoadState.Loaded(source)),
+            "2026-12-10",
+        )
+        assertEquals(
+            OverviewActivityState.Loaded(OverviewActivityMetrics.from(2, 30, 4_000)!!),
+            state.activity,
+        )
+    }
+
     @Test fun dateBoundaryRejectsOversizedValuesWithoutUnboundedComparison() {
         val oversized = "2026-12-10" + "x".repeat(10_000)
         assertEquals("2026-12-10", overviewDateBoundary("2026-12-10"))
@@ -225,10 +241,17 @@ class OverviewStateMapperTest {
     }
 
     @Test fun transcriptBoundaryBoundsCopyAndRejectsWhitespaceOnlyInput() {
-        val huge = "x".repeat(10_000)
+        val huge = "x".repeat(MAX_OVERVIEW_CLIPBOARD_CODE_POINTS + 10_000)
         val copy = overviewCopyResult("raw", huge)
-        assertEquals(MAX_OVERVIEW_DISPLAY_CODE_POINTS, copy!!.codePointCount(0, copy.length))
+        assertEquals(MAX_OVERVIEW_CLIPBOARD_CODE_POINTS, copy!!.codePointCount(0, copy.length))
         assertNull(overviewTranscriptPreview(" \t\n".repeat(10_000)))
         assertNull(overviewCopyResult(" ".repeat(10_000), "\t".repeat(10_000)))
+    }
+
+    @Test fun copyKeepsTheWholeResultThatDisplayShortens() {
+        val full = "a".repeat(MAX_OVERVIEW_DISPLAY_CODE_POINTS) + "tail of the same dictation"
+        assertEquals(MAX_OVERVIEW_DISPLAY_CODE_POINTS, overviewDisplayPreview(full).codePointCount(0, overviewDisplayPreview(full).length))
+        assertEquals(full, overviewCopyResult("", full))
+        assertEquals("raw fallback", overviewCopyResult("raw fallback", ""))
     }
 }
