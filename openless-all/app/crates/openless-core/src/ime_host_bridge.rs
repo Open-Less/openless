@@ -1163,22 +1163,8 @@ impl Controller {
         ) {
             self.load_personal(&mut events);
         }
-        // Cold recovery never performs disk I/O on the actor. Keep request IDs retryable
-        // until recovery completes, so no accepted learning can overwrite the old ledger.
-        if !matches!(
-            &envelope.command,
-            Command::EnterEditor { .. } | Command::ConfigureScene { .. } | Command::Cancel
-        ) && self.transaction.policy().permits(tx::DataUse::Learning)
-            && self.rank32_journal.as_ref().is_some_and(|j| !j.is_loaded())
-        {
-            events.push(Event::Rejected { code: Error::Busy });
-            events.push(self.state());
-            return Response {
-                version: Self::VERSION,
-                request: envelope.request,
-                events,
-            };
-        }
+        // Optional personal recovery must never stall editor startup or ordinary writes.
+        // Only personal mutations wait, preventing a cold image from replacing the ledger.
         self.last_request = envelope.request.0;
         self.synchronize_correction_touches();
         if let Err(code) = self.apply(envelope.command, host, &mut events) {
@@ -1312,12 +1298,24 @@ impl Controller {
         host: &mut impl HostExecutor,
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
+        if matches!(
+            &command,
+            Command::ClearRank32Learning | Command::DeleteAllLearning
+        ) {
+            if let Some(journal) = self.rank32_journal.as_mut() {
+                journal
+                    .erase_cold(&mut self.rank32_stats)
+                    .map_err(|_| Error::InvalidState)?;
+            }
+        }
         if self.rank32_journal.as_ref().is_some_and(|j| !j.is_loaded())
             && matches!(
                 &command,
                 Command::ClearRank32Learning
                     | Command::DeleteAllLearning
                     | Command::DeleteLearning { .. }
+                    | Command::UndoRank32Learning { .. }
+                    | Command::RejectRank32 { .. }
             )
         {
             return Err(Error::Busy);
@@ -3031,7 +3029,9 @@ impl Controller {
         });
         // Use the immutable dispatch-time semantic key, never current configuration or a
         // refreshed candidate list. Unknown attribution has no learning fallback.
-        let rank32_key = if self.transaction.policy().permits(tx::DataUse::Learning) {
+        let rank32_key = if self.transaction.policy().permits(tx::DataUse::Learning)
+            && self.rank32_journal.as_ref().is_none_or(|j| j.is_loaded())
+        {
             self.pending_rank32_attribution
                 .as_ref()
                 .filter(|(t, _)| *t == token)

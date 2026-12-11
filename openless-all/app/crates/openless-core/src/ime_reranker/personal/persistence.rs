@@ -129,6 +129,46 @@ impl Journal {
         fs::rename(tmp, self.dir.join(name))?;
         File::open(&self.dir)?.sync_all()
     }
+    fn acquire(&mut self) -> io::Result<()> {
+        fs::create_dir_all(&self.dir)?;
+        crate::fs_ops::set_private_directory_permissions(&self.dir)?;
+        if self.lease.is_none() {
+            let lease = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(self.dir.join("owner.lock"))?;
+            lease.try_lock().map_err(io::Error::other)?;
+            self.lease = Some(lease);
+        }
+        Ok(())
+    }
+    /// Explicit erasure reads only the epoch barrier, never personal record contents.
+    fn erase(&mut self, store: &mut Store) -> io::Result<()> {
+        self.acquire()?;
+        let tomb = read_bounded(&self.dir.join("epoch"), 16)?;
+        let epoch = if tomb.len() == 16 {
+            u64::from_le_bytes(tomb[..8].try_into().unwrap())
+        } else if tomb.is_empty() {
+            0
+        } else {
+            return Err(io::Error::other("invalid tombstone"));
+        };
+        store.clear();
+        store.epoch = epoch
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("epoch exhausted"))?;
+        let mut barrier = store.epoch.to_le_bytes().to_vec();
+        barrier.extend_from_slice(&store.next.to_le_bytes());
+        // Commit the anti-resurrection barrier before removing either old image.
+        self.atomic("epoch", &barrier)?;
+        self.atomic("snapshot", &[])?;
+        self.atomic("wal", &[])?;
+        self.previous = serde_json::to_vec(&Image::of(store, 0))?;
+        self.loaded = true;
+        Ok(())
+    }
     pub fn load(&mut self, policy: PrivacyPolicy, store: &mut Store) -> io::Result<()> {
         if !policy.permits(DataUse::Learning) || self.loaded {
             return Ok(());
@@ -275,9 +315,36 @@ impl AsyncJournal {
     pub fn is_loaded(&self) -> bool {
         self.loaded
     }
-    /// Nonblocking cold admission. Until loaded, the bridge returns Busy for personal
-    /// commands rather than overwriting recovered data or accepting unpersistable learning.
+    /// Nonblocking cold admission; only personal mutations need to wait for recovery.
     pub fn load(&mut self, policy: PrivacyPolicy, store: &mut Store) -> io::Result<()> {
+        self.load_inner(policy, store, false)
+    }
+    /// Explicit deletion is permitted even with learning disabled. Work remains off-actor.
+    pub fn erase_cold(&mut self, store: &mut Store) -> io::Result<()> {
+        if self.loaded {
+            return Ok(());
+        }
+        if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+            self.initial = None;
+        }
+        self.load_inner(
+            PrivacyPolicy {
+                field: crate::ime_transaction::FieldKind::Normal,
+                allow_personalization: true,
+            },
+            store,
+            true,
+        )
+    }
+    fn load_inner(
+        &mut self,
+        policy: PrivacyPolicy,
+        store: &mut Store,
+        erase: bool,
+    ) -> io::Result<()> {
         if !policy.permits(DataUse::Learning) || self.loaded {
             return Ok(());
         }
@@ -292,7 +359,12 @@ impl AsyncJournal {
                     .spawn(move || {
                         let mut journal = Journal::new(dir);
                         let mut recovered = Store::default();
-                        if let Err(e) = journal.load(policy, &mut recovered) {
+                        let recovery = if erase {
+                            journal.erase(&mut recovered)
+                        } else {
+                            journal.load(policy, &mut recovered)
+                        };
+                        if let Err(e) = recovery {
                             let _ = tx.send(Err(e));
                             return;
                         }
