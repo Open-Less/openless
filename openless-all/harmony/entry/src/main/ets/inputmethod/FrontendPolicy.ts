@@ -27,22 +27,30 @@ export function sameStrings(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((value: string, index: number) => value === right[index]);
 }
 
-/** One pending presentation per microtask batch, never input/editor commands. */
+/** Capacity-one presentation mailbox. The attached native panel supplies the frame scheduler. */
 export class PresentationBatch {
   private pending?: () => void;
   private scheduled: boolean = false;
+  private epoch: number = 0;
+  private schedule: (apply: () => void) => void = (apply: () => void): void => { Promise.resolve().then(apply); };
+  setScheduler(schedule: (apply: () => void) => void): void {
+    this.cancel();
+    this.schedule = schedule;
+  }
   offer(apply: () => void): void {
     this.pending = apply;
     if (this.scheduled) return;
     this.scheduled = true;
-    Promise.resolve().then(() => {
+    const epoch = this.epoch;
+    this.schedule(() => {
+      if (epoch !== this.epoch) return;
       this.scheduled = false;
       const next = this.pending;
       this.pending = undefined;
       if (next) next();
     });
   }
-  cancel(): void { this.pending = undefined; }
+  cancel(): void { this.epoch++; this.pending = undefined; this.scheduled = false; }
 }
 
 /** Preserve sub-step movement, including reversals. Reset at every ownership boundary. */

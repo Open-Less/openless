@@ -157,15 +157,18 @@ class InputSession {
           if(!contactsLease.valid()){this.liveQuarantined=true;this.stopLive();imeStorage.setOrCreate('status','联系人来源或授权已变更，请重新聚焦');return;}
           this.liveQuarantined=this.liveQuarantined||controller.blocked;
           imeStorage.setOrCreate('draftCursor',controller.draftCursor);
-          const stable = this.liveRaw === raw && rows.length > 0 && this.exposedLiveRows.length > 0 && rows[0].revision === this.exposedLiveRows[0].revision;
-          const exposed: LiveRow[] = stable ? this.exposedLiveRows.slice() : [];
-          for (const row of rows) if (!exposed.some((old: LiveRow) => old.id === row.id)) exposed.push(row);
-          // Missing/changed handles leave inert slots until the next input/page
-          // lease. They have no commit authority and cannot shift a neighbour.
-          this.liveRows=exposed.filter((old: LiveRow) => rows.some((next: LiveRow) => next.id === old.id && next.text === old.text && next.revision === old.revision));
-          this.exposedLiveRows=exposed;this.liveRaw=raw;
+          // Revoke old click authority immediately; build presentation only once
+          // for the latest payload at the next native frame.
+          this.liveRows=[];
           this.actorPresentation.offer(() => {
             if (this.live !== controller || generation !== this.generation || this.actorSuspended) return;
+            const stable = this.liveRaw === raw && rows.length > 0 && this.exposedLiveRows.length > 0 && rows[0].revision === this.exposedLiveRows[0].revision;
+            const exposed: LiveRow[] = stable ? this.exposedLiveRows.slice() : [];
+            for (const row of rows) if (!exposed.some((old: LiveRow) => old.id === row.id)) exposed.push(row);
+            // Missing/changed handles leave inert slots until the next input/page
+            // lease. They have no commit authority and cannot shift a neighbour.
+            this.liveRows=exposed.filter((old: LiveRow) => rows.some((next: LiveRow) => next.id === old.id && next.text === old.text && next.revision === old.revision));
+            this.exposedLiveRows=exposed;this.liveRaw=raw;
             imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);
             const visible = imeStorage.get<LiveRow[]>('actorRows') || [];
             if (visible.length !== exposed.length || visible.some((row: LiveRow, index: number) => row !== exposed[index])) imeStorage.setOrCreate('actorRows',exposed);
@@ -320,6 +323,30 @@ class InputSession {
   private liveRows: LiveRow[] = [];
   private exposedLiveRows: LiveRow[] = [];
   private liveRaw: string = '';
+  bindPresentationFrame(schedule: (apply: () => void) => void): void {
+    this.presentation.setScheduler(schedule);
+    this.actorPresentation.setScheduler(schedule);
+    if (!this.live && !this.actorSuspended) this.presentCandidates(this.localCandidates.concat(this.cloudChoices));
+  }
+  unbindPresentationFrame(): void {
+    this.cancelFrontend();
+    // Drop the UIContext closure as well as pending frame payloads.
+    const schedule = (apply: () => void): void => { Promise.resolve().then(apply); };
+    this.presentation.setScheduler(schedule);
+    this.actorPresentation.setScheduler(schedule);
+  }
+  trimFrontendMemory(): void {
+    // Current exposure order/commit identities are semantic state, not an
+    // evictable cache. Do not shift visible slots or retire the editor on trim.
+    // Retain the single pending actor snapshot: it owns the next valid handles.
+    this.presentation.cancel();
+    this.cloudChoices = [];
+    this.cloudEpoch++;
+    clearTimeout(this.cloudTimer);
+    clearTimeout(this.candidateTimer);
+    imeStorage.setOrCreate('touchEpoch', (imeStorage.get<number>('touchEpoch') || 0) + 1);
+    if (!this.live && !this.actorSuspended) this.presentCandidates(this.localCandidates);
+  }
   cancelFrontend(): void {
     this.candidateLease++;
     this.presentation.cancel();
@@ -334,10 +361,10 @@ class InputSession {
     imeStorage.setOrCreate('touchEpoch', (imeStorage.get<number>('touchEpoch') || 0) + 1);
   }
   private presentCandidates(rows: string[]): void {
-    this.exposedCandidates = appendExposed(this.exposedCandidates, rows);
     const lease = this.candidateLease;
     this.presentation.offer(() => {
       if (lease !== this.candidateLease) return;
+      this.exposedCandidates = appendExposed(this.exposedCandidates, rows);
       const values = this.exposedCandidates.slice();
       const handles: CandidateHandle[] = values.map((text: string, slot: number): CandidateHandle => {
         let occurrence = 0;
@@ -1258,6 +1285,7 @@ class InputSession {
       if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
       if (expectedCandidate && (expectedCandidate.lease !== this.candidateLease ||
         expectedCandidate.session !== this.rimeSession || expectedCandidate.revision !== this.candidateRevision || this.actorSuspended ||
+        (expectedCandidate.external && !this.cloudChoices.includes(expectedCandidate.text)) ||
         (!expectedCandidate.external && this.localCandidates[Number(expectedCandidate.token) - this.candidateBase] !== expectedCandidate.text))) return;
       // Explicit preedit actions only affect the encoding the user saw. Earlier
       // queued keys/commits may already have replaced it; do not clear/replay them.

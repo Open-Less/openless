@@ -1,4 +1,5 @@
 import { inputMethod } from '@kit.IMEKit';
+import { FrameCallback } from '@kit.ArkUI';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { imeStorage, inputSession } from '../inputmethod/InputSession';
 import { panelLayout } from '../inputmethod/PanelLayout';
@@ -12,6 +13,12 @@ import { LetterGestureMode } from '../inputmethod/LetterGestureMode';
 import { ImeTheme } from '../inputmethod/ImeTheme';
 import { CandidateHandle, FractionalDrag, GestureFeedback } from '../inputmethod/FrontendPolicy';
 import { ClipboardEntry } from '../inputmethod/ClipboardHistory';
+
+class ImePresentationFrame extends FrameCallback {
+  private apply: () => void;
+  constructor(apply: () => void) { super(); this.apply = apply; }
+  onFrame(_time: number): void { this.apply(); }
+}
 
 interface InkDisplay { x:number; y:number; time:number; tick:number; width:number; }
 
@@ -246,7 +253,13 @@ struct InputMethodPanel {
   private inkFadeTimer:number=-1;
   private inkVisible:boolean=true;
   private inkHardwarePressure:boolean=false;
-  aboutToAppear():void{this.inkVisible=true;}
+  aboutToAppear(): void {
+    this.inkVisible = true;
+    const context = this.getUIContext();
+    inputSession.bindPresentationFrame((apply: () => void): void => {
+      context.postFrameCallback(new ImePresentationFrame(apply));
+    });
+  }
   @LocalStorageLink('inkWidth') inkThickness:number=3;
   @LocalStorageLink('inkColor') inkColor:number=0;
   @LocalStorageLink('inkFade') inkFade:boolean=true;
@@ -271,7 +284,8 @@ struct InputMethodPanel {
   }
   private actorCursorSteps: number = 0;
   private actorCandidateActions(current:LiveRow):void{
-    const row = this.actorCandidatePress || current;
+    const row = this.actorCandidatePress;
+    if (!row) return;
     const epoch = this.frontendEpoch;
     if(this.actorCandidateCancelled||!/^[1-9][0-9]*$/.test(row.id)||this.actorBlocked)return;
     this.actorCandidateCancelled = true;
@@ -295,19 +309,23 @@ struct InputMethodPanel {
   private candidatePress?: CandidateHandle;
   private actorCandidatePress?: LiveRow;
   private actorCandidateCancelled: boolean = false;
+  private actorCandidateOwner: number = -1;
   private actorCandidateTouch(row: LiveRow, event: TouchEvent): void {
     if (event.type === TouchType.Down && event.touches.length === 1) {
+      this.actorCandidateOwner = event.touches[0].id;
       this.actorCandidatePress = row; this.actorCandidateCancelled = false;
       this.candidateX = event.touches[0].x; this.candidateY = event.touches[0].y;
     } else if (event.type === TouchType.Cancel || event.touches.length > 1 ||
+      ((event.type === TouchType.Move || event.type === TouchType.Up) &&
+        !(event.type === TouchType.Up ? event.changedTouches : event.touches).some((touch: TouchObject) => touch.id === this.actorCandidateOwner)) ||
       (event.type === TouchType.Move && event.touches.length === 1 &&
         Math.abs(event.touches[0].x - this.candidateX) + Math.abs(event.touches[0].y - this.candidateY) > 10)) {
       this.actorCandidatePress = undefined; this.actorCandidateCancelled = true;
     }
   }
   private chooseActorCandidate(row: LiveRow): void {
-    if (this.actorCandidateCancelled) return;
-    inputSession.selectActorCandidate(this.actorCandidatePress || row);
+    if (this.actorCandidateCancelled || !this.actorCandidatePress) return;
+    inputSession.selectActorCandidate(this.actorCandidatePress);
     this.actorCandidatePress = undefined; this.actorCandidateCancelled = true;
     this.expanded = false; this.utility = 0;
   }
@@ -346,11 +364,15 @@ struct InputMethodPanel {
     this.popupId = '';
     this.popupText = '';
   }
+  private candidateOwner: number = -1;
   private candidateTouch(handle: CandidateHandle, event: TouchEvent): void {
-    if (event.touches.length > 1 || event.type === TouchType.Cancel) {
+    if (event.touches.length > 1 || event.type === TouchType.Cancel ||
+      ((event.type === TouchType.Move || event.type === TouchType.Up) &&
+        !(event.type === TouchType.Up ? event.changedTouches : event.touches).some((touch: TouchObject) => touch.id === this.candidateOwner))) {
       this.candidatePress = undefined; this.candidateCancelled = true; return;
     }
     if (event.type === TouchType.Down && event.touches.length === 1) {
+      this.candidateOwner = event.touches[0].id;
       this.candidatePress = handle; this.candidateCancelled = false;
       this.candidateX = event.touches[0].x; this.candidateY = event.touches[0].y;
     }
@@ -360,8 +382,8 @@ struct InputMethodPanel {
     }
   }
   private chooseCandidate(handle: CandidateHandle): void {
-    if (this.candidateCancelled) return;
-    const captured = this.candidatePress || handle;
+    if (this.candidateCancelled || !this.candidatePress) return;
+    const captured = this.candidatePress;
     this.candidatePress = undefined;
     this.candidateCancelled = true;
     inputSession.selectCandidateHandle(captured);
@@ -462,6 +484,7 @@ struct InputMethodPanel {
   @LocalStorageLink('secondaryPreview') secondaryPreview:boolean=true;
   @LocalStorageLink('holdDelay') holdDelay:number=350;
   @LocalStorageLink('swipeDistance') swipeTravel:number=26;
+  private deleteOwner: number = -1;
   private deleteX: number = 0;
   private deleteY: number = 0;
   private deleteSliding: boolean = false;
@@ -471,19 +494,17 @@ struct InputMethodPanel {
   private deleteClearing:boolean=false;
   private deleteCancelled: boolean = false;
   private deleteTouch(event: TouchEvent): void {
-    if(!this.actorEnabled)return;
     if (event.type === TouchType.Cancel || event.touches.length > 1) { this.deleteCancelled = true; this.deleteSliding = false; return; }
     if (event.type === TouchType.Down) this.deleteCancelled = false;
     if (this.deleteCancelled) return;
-    if(event.type===TouchType.Down&&event.touches.length===1){this.deleteX=event.touches[0].x;this.deleteY=event.touches[0].y;this.deleteSliding=false;this.deleteRepeated=false;this.deleteSteps=-1;this.deleteRecall=false;this.deleteClearing=false;}
-    if(event.type===TouchType.Move&&event.touches.length===1&&!this.deleteRepeated){
-      const dx=event.touches[0].x-this.deleteX;const dy=event.touches[0].y-this.deleteY;
-      if(!this.deleteSliding&&-dy>48&&Math.abs(dy)>Math.abs(dx)*1.3)this.deleteClearing=true;
-      if(!this.deleteClearing&&!this.deleteSliding&&-dx>38&&Math.abs(dx)>Math.abs(dy)*1.3)this.deleteSliding=true;
-      if(this.deleteSliding){const steps=dy>48?0:Math.max(0,Math.min(128,Math.trunc((-dx-24)/20)));this.deleteRecall=dy>48;if(steps!==this.deleteSteps){this.deleteSteps=steps;inputSession.actorDeleteGesture(steps,false,this.deleteRecall);}}
+    if(event.type===TouchType.Down&&event.touches.length===1){this.deleteOwner=event.touches[0].id;this.deleteX=event.touches[0].x;this.deleteY=event.touches[0].y;this.deleteSliding=false;this.deleteRepeated=false;this.deleteSteps=-1;this.deleteRecall=false;this.deleteClearing=false;}
+    if(event.type===TouchType.Move||event.type===TouchType.Up){
+      const points=event.type===TouchType.Up?event.changedTouches:event.touches;
+      const point=points.find((touch:TouchObject)=>touch.id===this.deleteOwner);
+      // API 23 cannot prove a host range CAS/semantic lease. Consume dangerous
+      // drag/clear intent (also after repeat); never fall back to a tap.
+      if(!point||Math.abs(point.x-this.deleteX)+Math.abs(point.y-this.deleteY)>38){this.deleteCancelled=true;this.deleteSliding=false;}
     }
-    if(event.type===TouchType.Up&&!this.deleteSliding&&!this.deleteRepeated){const point=event.changedTouches[0]||event.touches[0];if(point&&this.deleteY-point.y>48&&this.deleteY-point.y>Math.abs(point.x-this.deleteX)*1.3){this.deleteClearing=true;inputSession.actorClearField();}}
-    if(event.type===TouchType.Up&&this.deleteSliding)inputSession.actorDeleteGesture(Math.max(0,this.deleteSteps),true,this.deleteRecall);
   }
   private deleteClick(repeat: boolean = false): void {
     if (this.deleteCancelled) return;
@@ -2497,6 +2518,7 @@ struct InputMethodPanel {
 
   aboutToDisappear(): void {
     this.invalidateKeyHold();
+    inputSession.unbindPresentationFrame();
     this.cancelFrontendTouch();
     this.stopInk();
   }

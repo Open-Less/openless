@@ -1,5 +1,6 @@
 import { InputMethodExtensionAbility, inputMethodEngine } from '@kit.IMEKit';
 import { display } from '@kit.ArkUI';
+import { AbilityConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { panelLayout } from './PanelLayout';
 import { imeStorage, inputSession } from './InputSession';
@@ -213,6 +214,10 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
       await this.retireCreation(creation);
       if (owned) throw new Error('panel content failed');
     }
+  }
+
+  onMemoryLevel(_level: AbilityConstant.MemoryLevel): void {
+    if (this.active && currentInputAbility === this) inputSession.trimFrontendMemory();
   }
 
   onDestroy(): void {

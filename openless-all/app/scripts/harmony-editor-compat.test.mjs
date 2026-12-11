@@ -1202,6 +1202,20 @@ identity.session.selectCandidateHandle(captured);
 await identity.drain();
 assert.equal(identity.inserted.length, 0, 'late callbacks cannot write across editor sessions');
 
+const trimmedCandidate = host(async () => ({ inputPattern: 0, enterKeyType: 0, bundleName: 'native.test' }), {}, async () => [], [['A', 'B']]);
+await trimmedCandidate.drain();
+trimmedCandidate.session.cloudChoices = ['late cloud'];
+trimmedCandidate.session.presentCandidates(['A', 'B', 'late cloud']);
+await trimmedCandidate.pump();
+const cloudHandle = trimmedCandidate.state.get('candidateHandles').find(row => row.external);
+assert.ok(cloudHandle);
+trimmedCandidate.session.selectCandidateHandle(cloudHandle);
+trimmedCandidate.session.trimFrontendMemory();
+await trimmedCandidate.drain();
+assert.equal(trimmedCandidate.operations.some(([op]) => op === 'external'), false, 'queue revalidates cloud authority revoked by memory trim');
+assert.deepEqual(Array.from(trimmedCandidate.state.get('candidates')), ['A', 'B', 'late cloud'], 'trim leaves exposed geometry stable, but cloud slot is inert');
+assert.equal(trimmedCandidate.inserted.length, 0);
+
 const emptyVoice = voiceEditor();
 await emptyVoice.drain();
 emptyVoice.voiceStopWith(Promise.resolve({ rawText: '', polishedText: '' }));
