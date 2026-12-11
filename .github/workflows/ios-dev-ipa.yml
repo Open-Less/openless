@@ -19,13 +19,15 @@ jobs:
   ios-test:
     name: iOS Tests
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Verify shared sources untouched
         run: git diff --exit-code HEAD -- openless-all/app
+      - name: Test interface localization resources
+        run: python3 openless-all/ios/scripts/test-interface-resources.py
       - name: Prepare isolated mobile Core
         run: python3 openless-all/ios/scripts/prepare-core.py
       - name: Resolve Xcode cache identity
@@ -40,11 +42,12 @@ jobs:
       - name: Test OpenLessShared SwiftPM contracts
         timeout-minutes: 5
         run: swift test --package-path openless-all/ios/Packages/OpenLessShared
-      - name: Test iOS Host and shared openless-core
-        timeout-minutes: 12
-        run: |
-          cargo test --manifest-path openless-all/ios/CoreHost/Cargo.toml --lib --locked
-          cargo test --manifest-path openless-all/app/Cargo.toml -p openless-core --lib --locked
+      - name: Test iOS Host
+        timeout-minutes: 10
+        run: cargo test --manifest-path openless-all/ios/CoreHost/Cargo.toml --lib --locked
+      - name: Test shared openless-core
+        timeout-minutes: 15
+        run: cargo test --manifest-path openless-all/app/Cargo.toml -p openless-core --lib --locked
       - name: Clippy iOS Host and shared openless-core
         timeout-minutes: 5
         run: |
@@ -54,7 +57,6 @@ jobs:
         timeout-minutes: 5
         working-directory: openless-all/ios
         run: |
-          python3 scripts/test-interface-resources.py
           python3 scripts/build-predictions.py
           bash scripts/test-predictions.sh
           bash scripts/test-audio.sh

@@ -2456,5 +2456,6 @@
 "此版本不支持画中画保活" = "Picture in Picture keep-alive is unavailable in this version";
 "无法读取语音服务配置" = "Couldn’t read the speech service settings.";
 "录音启动超时，请重试。" = "Recording took too long to start. Please try again.";
+"上一段语音仍在处理，请重试。" = "Still processing the previous recording. Try again.";
 "录音已达到时长上限。" = "Recording reached the time limit.";
 "松手取消" = "Release to cancel";

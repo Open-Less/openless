@@ -15763,6 +15763,10 @@
       "callsites": ["App/Application/VoiceSessionUseCase.swift:732"],
       "translationSource": "Native iOS voice service errors"
     },
+    "上一段语音仍在处理，请重试。": {
+      "callsites": ["App/Application/VoiceSessionUseCase.swift:864"],
+      "translationSource": "Native iOS voice service errors"
+    },
     "录音已达到时长上限。": {
       "callsites": ["App/Application/VoiceSessionUseCase.swift:732"],
       "translationSource": "Native iOS voice service errors"
