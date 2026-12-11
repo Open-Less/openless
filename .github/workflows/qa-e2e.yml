@@ -142,7 +142,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           cargo build --locked --manifest-path openless-all/windows/src-tauri/Cargo.toml --bin openless --features qa-harness
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked --manifest-path openless-all/windows/native-capsule/Cargo.toml --bin openless-native-capsule
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Windows real-app E2E journeys
         shell: pwsh

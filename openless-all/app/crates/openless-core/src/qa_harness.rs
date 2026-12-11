@@ -676,7 +676,7 @@ impl TextInsertionSession for QaHarnessInsertionSession {
                     timestamp_ms: now_unix_ms(),
                 });
                 return Err(BackendError::new(
-                    BackendErrorCode::ExternalService,
+                    BackendErrorCode::Platform,
                     "qa-harness injected text insertion failure",
                 ));
             }
