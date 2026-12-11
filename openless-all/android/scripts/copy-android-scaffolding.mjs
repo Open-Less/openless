@@ -580,6 +580,16 @@ function main() {
     );
   }
 
+  // Tauri regenerates buildSrc without settings; root plugin repositories do
+  // not cover this independent build's Kotlin DSL plugin classpath.
+  const buildSrcSettings = join(androidAppRoot, '../buildSrc/settings.gradle.kts');
+  if (dryRun) {
+    console.log(`[dry-run] Would write ${buildSrcSettings}`);
+  } else {
+    mkdirSync(dirname(buildSrcSettings), { recursive: true });
+    copyFileSync(join(appRoot, '../android/gradle/buildsrc-settings.gradle.kts'), buildSrcSettings);
+  }
+
   ensureDir(kotlinDest, dryRun);
   ensureDir(kotlinTestDest, dryRun);
   ensureDir(kotlinAndroidTestDest, dryRun);
