@@ -2591,7 +2591,10 @@ mod http_resource_tests {
                 "createdAt":"2026-01-01T00:00:00Z","rawTranscript":"before","finalText":"before","mode":"raw",
                 "insertStatus":"notRequested","errorCode":error,"hasAudioRecording":true})).unwrap();
             backend.append_history(entry.clone(), 0, None).unwrap();
-            for wav in recording_files(&dir, &id).unwrap() {
+            for wav in
+                openless_core::history_retranscription::recording_file_candidates(&dir, &id)
+                    .unwrap()
+            {
                 std::fs::create_dir_all(wav.parent().unwrap()).unwrap();
                 std::fs::write(wav.with_extension("raw.wav"), b"raw").unwrap();
                 std::fs::write(

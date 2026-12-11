@@ -234,7 +234,7 @@ mod tests {
 
         release_sherpa_runtime_if_inactive(&runtime, true).await;
 
-        assert!(runtime.cancel_prepare_requested_for_tests());
+        assert!(runtime.cancel_prepare_requested());
         let status = runtime.status_snapshot("sense-voice-small-zh").await;
         assert!(!status.runtime_ready);
     }
