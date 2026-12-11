@@ -40,7 +40,7 @@ class StylePage(
 
     init {
         require(total >= 0) { "Style total must be non-negative" }
-        require(items.size <= MAX_VISIBLE_STYLE_ITEMS) { "Style page is too large" }
+        require(this.items.size <= MAX_VISIBLE_STYLE_ITEMS) { "Style page is too large" }
         require(this.items.size <= total) { "Style page exceeds total" }
     }
 
