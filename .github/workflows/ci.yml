@@ -136,7 +136,7 @@ jobs:
           profile: check
           workspaces: |
             openless-all/macos/src-tauri -> target
-            openless-all/macos/native-capsule -> target
+            openless-all/app/crates/openless-native-capsule -> target
 
       - name: Run macOS Rust unit, core & backend delivery tests
         run: node scripts/cicd/cli.mjs check macos --prebuilt-dist openless-all/app/dist
@@ -221,7 +221,7 @@ jobs:
           profile: check
           workspaces: |
             openless-all/app -> target
-            openless-all/${{ matrix.os == 'windows-latest' && 'windows' || 'macos' }}/native-capsule -> target
+            openless-all/app/crates/openless-native-capsule -> target
 
       - name: Check & test native capsule crates
         run: node scripts/cicd/cli.mjs check capsule

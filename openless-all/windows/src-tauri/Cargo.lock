@@ -4487,6 +4487,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "openless-sherpa-engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bzip2 0.6.1",
+ "libloading 0.8.9",
+ "openless-core",
+ "parking_lot",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tar",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "openless-tauri-shared"
 version = "0.1.0"
 dependencies = [
@@ -4497,6 +4515,8 @@ dependencies = [
  "futures-util",
  "global-hotkey",
  "log",
+ "micyou-dsp",
+ "micyou-infer",
  "once_cell",
  "openless-capsule",
  "openless-core",
@@ -4504,10 +4524,12 @@ dependencies = [
  "rcgen",
  "reqwest 0.12.28",
  "rustls",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "thiserror 1.0.69",
  "time",
  "tokio",
  "url",
@@ -4549,6 +4571,7 @@ dependencies = [
  "once_cell",
  "openless-capsule",
  "openless-core",
+ "openless-sherpa-engine",
  "openless-tauri-shared",
  "parking_lot",
  "raw-window-handle",

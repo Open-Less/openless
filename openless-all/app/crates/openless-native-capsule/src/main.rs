@@ -1,5 +1,6 @@
 //! Disposable rendering process. It has no credentials, microphone, models,
 //! hotkey listener, or business state. Closing the parent pipe closes this UI.
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use eframe::egui;
 use openless_capsule::pill::{self, DefaultCapsule};
@@ -10,6 +11,7 @@ use openless_capsule::{
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+
 mod frost;
 mod platform;
 
@@ -101,7 +103,6 @@ impl eframe::App for CapsuleApp {
             ui.ctx().pixels_per_point(),
         );
         // The process exits at idle; while visible this also detects entry from a click-through area.
-
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(16));
         let action_session = if action == CapsuleAction::CancelProcessing {
@@ -162,51 +163,6 @@ fn siri_transcript(ui: &egui::Ui, frame: &Frame) {
     );
 }
 
-/// One fallback slot: the candidate (file, face) for the regular, medium and
-/// semibold families, as CSS weight matching picks static faces.
-type Slot = [Vec<(PathBuf, u32)>; 3];
-
-fn same(path: impl Into<PathBuf>, faces: [u32; 3]) -> Slot {
-    let path = path.into();
-    faces.map(|face| vec![(path.clone(), face)])
-}
-
-/// `--ol-font-sans` (system-ui, -apple-system, 'PingFang SC', 'Microsoft
-/// YaHei') followed by the system fallbacks for Hangul and symbols.
-fn font_slots() -> Vec<Slot> {
-    // PingFang SC ships as an on-demand font asset; the UI copy
-    // (PingFangUI.ttc) uses an outline format egui cannot draw.
-    let pingfang = std::fs::read_dir("/System/Library/AssetsV2")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|kind| {
-            kind.file_name()
-                .to_string_lossy()
-                .starts_with("com_apple_MobileAsset_Font")
-        })
-        .flat_map(|kind| {
-            std::fs::read_dir(kind.path())
-                .into_iter()
-                .flatten()
-                .flatten()
-        })
-        .map(|asset| asset.path().join("AssetData/PingFang.ttc"))
-        .find(|path| path.is_file());
-    let mut slots = vec![same("/System/Library/Fonts/SFNS.ttf", [0; 3])];
-    slots.extend(pingfang.map(|path| same(path, [3, 7, 11])));
-    slots.push(same(
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        [0, 0, 2],
-    ));
-    slots.push(same(
-        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-        [0, 2, 4],
-    ));
-    slots.push(same("/System/Library/Fonts/Apple Symbols.ttf", [0; 3]));
-    slots
-}
-
 /// Installs the regular family plus the medium and semibold families the
 /// pill asks for. Files are memory-mapped, so only pages holding drawn glyphs
 /// become resident instead of reading ~60 MB of collections per helper.
@@ -220,7 +176,7 @@ fn install_fonts(ctx: &egui::Context) {
     let mut maps: HashMap<PathBuf, Option<Arc<memmap2::Mmap>>> = HashMap::new();
     let mut primary_baseline = None;
     let mut chains: [Vec<String>; 3] = Default::default();
-    for slot in font_slots() {
+    for slot in platform::font_slots() {
         for (chain, candidates) in chains.iter_mut().zip(slot) {
             let found = candidates.into_iter().find_map(|(path, face)| {
                 let map = maps
@@ -255,10 +211,7 @@ fn install_fonts(ctx: &egui::Context) {
     for (family, chain) in [
         (egui::FontFamily::Proportional, regular),
         (egui::FontFamily::Name(pill::MEDIUM_FAMILY.into()), medium),
-        (
-            egui::FontFamily::Name(pill::SEMIBOLD_FAMILY.into()),
-            semibold,
-        ),
+        (egui::FontFamily::Name(pill::SEMIBOLD_FAMILY.into()), semibold),
     ] {
         // egui's bundled faces stay behind the system ones as a last resort.
         let names = chain.into_iter().chain(bundled.iter().cloned()).collect();
@@ -271,9 +224,7 @@ fn install_fonts(ctx: &egui::Context) {
 /// of ascent + descent − line gap (descent is negative). Faces without
 /// supported outlines are rejected before entering the fallback chain.
 fn baseline(bytes: &[u8], face: u32) -> Option<f32> {
-    use skrifa::{
-        instance::LocationRef, instance::Size, raw::TableProvider, MetadataProvider, Tag,
-    };
+    use skrifa::{instance::LocationRef, instance::Size, raw::TableProvider, MetadataProvider, Tag};
     let font = skrifa::FontRef::from_index(bytes, face).ok()?;
     [*b"glyf", *b"CFF ", *b"CFF2"]
         .into_iter()
@@ -301,9 +252,7 @@ fn main() -> eframe::Result<()> {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 match message {
-                    Some(HostMessage::Frame { version, frame })
-                        if version == PROTOCOL_VERSION =>
-                    {
+                    Some(HostMessage::Frame { version, frame }) if version == PROTOCOL_VERSION => {
                         if !frame.visible() {
                             slot.closed = true;
                             true

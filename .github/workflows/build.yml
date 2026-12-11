@@ -296,7 +296,7 @@ jobs:
           desktop-package: 'true'
           workspaces: |
             openless-all/macos/src-tauri -> target
-            openless-all/macos/native-capsule -> target
+            openless-all/app/crates/openless-native-capsule -> target
 
       - name: Build, ad-hoc sign, strip quarantine & verify macOS DMG
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true'
@@ -377,7 +377,7 @@ jobs:
           desktop-package: 'true'
           workspaces: |
             openless-all/windows/src-tauri -> target
-            openless-all/windows/native-capsule -> target
+            openless-all/app/crates/openless-native-capsule -> target
 
       - name: Build Windows TSF IME, NSIS & MSI installers + provenance
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true'

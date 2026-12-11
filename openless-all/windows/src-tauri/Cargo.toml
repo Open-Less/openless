@@ -91,6 +91,7 @@ winreg = "0.52"
 libloading = "0.8.9"
 window-vibrancy = "0.7"
 openless-tauri-shared = { path = "../../app/crates/openless-tauri-shared" }
+openless-sherpa-engine = { path = "../../app/crates/openless-sherpa-engine" }
 
 [features]
 default = ["custom-protocol"]

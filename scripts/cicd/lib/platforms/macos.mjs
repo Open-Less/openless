@@ -350,8 +350,9 @@ export function checkCapsule({ dryRun = false, env = process.env } = {}) {
     mode: 'test',
   });
   const nativeManifest = join(
-    isWindows ? WINDOWS_ROOT : MACOS_ROOT,
-    'native-capsule',
+    APP_ROOT,
+    'crates',
+    'openless-native-capsule',
     'Cargo.toml',
   );
   runCommand('cargo', ['build', '--locked', '--manifest-path', nativeManifest], {

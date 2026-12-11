@@ -96,6 +96,7 @@ libc = "0.2"
 libloading = "0.8.9"
 window-vibrancy = "0.7"
 openless-tauri-shared = { path = "../../app/crates/openless-tauri-shared" }
+openless-sherpa-engine = { path = "../../app/crates/openless-sherpa-engine" }
 micyou-dsp = { path = "../../app/crates/micyou-dsp" }
 micyou-infer = { path = "../../app/crates/micyou-infer" }
 

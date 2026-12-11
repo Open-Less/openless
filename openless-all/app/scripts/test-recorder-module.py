@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 app = Path(__file__).resolve().parents[1]
-recorder = app.parent / "windows/src-tauri/src/recorder.rs"
+recorder = app / "crates/openless-tauri-shared/src/recorder.rs"
 cargo_args = sys.argv[1:]
 check_only = "--check" in cargo_args
 if check_only:

@@ -135,7 +135,7 @@ jobs:
           profile: check
           workspaces: |
             openless-all/windows/src-tauri -> target
-            openless-all/windows/native-capsule -> target
+            openless-all/app/crates/openless-native-capsule -> target
 
       - name: Build Windows Tauri app & native capsule with qa-harness
         shell: pwsh
@@ -143,7 +143,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           cargo build --locked --manifest-path openless-all/windows/src-tauri/Cargo.toml --bin openless --features qa-harness
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --locked --manifest-path openless-all/windows/native-capsule/Cargo.toml --bin openless-native-capsule
+          cargo build --locked --manifest-path openless-all/app/crates/openless-native-capsule/Cargo.toml --bin openless-native-capsule
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Windows real-app E2E journeys
@@ -157,7 +157,7 @@ jobs:
             --platform windows `
             --suite "$env:QA_SUITE" `
             --bin openless-all/windows/src-tauri/target/debug/openless.exe `
-            --capsule-bin openless-all/windows/native-capsule/target/debug/openless-native-capsule.exe `
+            --capsule-bin openless-all/app/crates/openless-native-capsule/target/debug/openless-native-capsule.exe `
             --out qa-evidence-windows
 
       - name: Upload Windows QA evidence
@@ -196,16 +196,16 @@ jobs:
           profile: check
           workspaces: |
             openless-all/macos/src-tauri -> target
-            openless-all/macos/native-capsule -> target
+            openless-all/app/crates/openless-native-capsule -> target
 
       - name: Build macOS native capsule & Tauri app with qa-harness
         run: |
           set -euo pipefail
-          cargo build --locked --manifest-path openless-all/macos/native-capsule/Cargo.toml --bin openless-native-capsule
+          cargo build --locked --manifest-path openless-all/app/crates/openless-native-capsule/Cargo.toml --bin openless-native-capsule
           host_triple=$(rustc -vV | awk '/^host:/ { print $2 }')
-          mkdir -p openless-all/macos/native-capsule/target/bundle
-          cp openless-all/macos/native-capsule/target/debug/openless-native-capsule \
-            "openless-all/macos/native-capsule/target/bundle/openless-native-capsule-${host_triple}"
+          mkdir -p openless-all/app/crates/openless-native-capsule/target/bundle
+          cp openless-all/app/crates/openless-native-capsule/target/debug/openless-native-capsule \
+            "openless-all/app/crates/openless-native-capsule/target/bundle/openless-native-capsule-${host_triple}"
           cargo build --locked --manifest-path openless-all/macos/src-tauri/Cargo.toml --bin openless --features qa-harness
 
       - name: Run macOS real-app E2E journeys
@@ -218,7 +218,7 @@ jobs:
             --platform macos \
             --suite "$QA_SUITE" \
             --bin openless-all/macos/src-tauri/target/debug/openless \
-            --capsule-bin openless-all/macos/native-capsule/target/debug/openless-native-capsule \
+            --capsule-bin openless-all/app/crates/openless-native-capsule/target/debug/openless-native-capsule \
             --out qa-evidence-macos
 
       - name: Upload macOS QA evidence

@@ -1,12 +1,10 @@
-//! Native window behavior, kept out of the shared capsule painter.
+//! Windows native window & font integration for the disposable capsule helper.
+use super::{same, Slot};
 use eframe::egui;
+use std::path::PathBuf;
 
 pub fn configure_early() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
-}
-
-pub fn configure_window(viewport: egui::ViewportBuilder) -> egui::ViewportBuilder {
-    viewport
 }
 
 pub fn configure_event_loop(builder: &mut winit::event_loop::EventLoopBuilder<eframe::UserEvent>) {
@@ -16,29 +14,26 @@ pub fn configure_event_loop(builder: &mut winit::event_loop::EventLoopBuilder<ef
 pub fn configure_native(
     cc: &eframe::CreationContext<'_>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows::Win32::{
-            Foundation::HWND,
-            UI::Shell::SetWindowSubclass,
-            UI::WindowsAndMessaging::{
-                GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE,
-                WS_EX_TOOLWINDOW,
-            },
-        };
-        if let RawWindowHandle::Win32(handle) = cc.window_handle()?.as_raw() {
-            let window = HWND(handle.hwnd.get() as *mut _);
-            unsafe {
-                if !SetWindowSubclass(window, Some(keep_overlay_style), 1, 0).as_bool() {
-                    return Err("cannot protect native capsule window styles".into());
-                }
-                let style = GetWindowLongPtrW(window, GWL_EXSTYLE);
-                SetWindowLongPtrW(
-                    window,
-                    GWL_EXSTYLE,
-                    style | WS_EX_NOACTIVATE.0 as isize | WS_EX_TOOLWINDOW.0 as isize,
-                );
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::Shell::SetWindowSubclass,
+        UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        },
+    };
+    if let RawWindowHandle::Win32(handle) = cc.window_handle()?.as_raw() {
+        let window = HWND(handle.hwnd.get() as *mut _);
+        unsafe {
+            if !SetWindowSubclass(window, Some(keep_overlay_style), 1, 0).as_bool() {
+                return Err("cannot protect native capsule window styles".into());
             }
+            let style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+            SetWindowLongPtrW(
+                window,
+                GWL_EXSTYLE,
+                style | WS_EX_NOACTIVATE.0 as isize | WS_EX_TOOLWINDOW.0 as isize,
+            );
         }
     }
     Ok(())
@@ -75,13 +70,8 @@ unsafe extern "system" fn keep_overlay_style(
     DefSubclassProc(window, message, wparam, lparam)
 }
 
-/// The system "reduce motion" setting, as WebView's `prefers-reduced-motion`.
-pub fn reduce_motion() -> bool {
-    windows_reduce_motion()
-}
-
 /// Chromium maps `prefers-reduced-motion` to "Show animations in Windows".
-fn windows_reduce_motion() -> bool {
+pub fn reduce_motion() -> bool {
     use windows::Win32::{
         Foundation::BOOL,
         UI::WindowsAndMessaging::{
@@ -101,15 +91,34 @@ fn windows_reduce_motion() -> bool {
         && !animate.as_bool()
 }
 
-pub fn place(window: &winit::window::Window, bounds: [i32; 4]) {
-    window.set_outer_position(winit::dpi::PhysicalPosition::new(bounds[0], bounds[1]));
-    let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(
-        bounds[2].max(1) as u32,
-        bounds[3].max(1) as u32,
-    ));
+pub fn update_input_regions(
+    window: &winit::window::Window,
+    regions: &[egui::Rect],
+    pixels_per_point: f32,
+) {
+    let _ = (window, regions, pixels_per_point);
 }
 
-/// Re-evaluate native screen coordinates even when the window currently ignores the mouse.
-pub fn update_input_regions(window: &winit::window::Window, regions: &[egui::Rect], pixels_per_point: f32) {
-    let _ = (window, regions, pixels_per_point);
+pub fn font_slots() -> Vec<Slot> {
+    let fonts = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
+        .join("Fonts");
+    let face = |file: &str| (fonts.join(file), 0);
+    vec![
+        [
+            vec![face("SegUIVar.ttf"), face("segoeui.ttf")],
+            vec![face("SegUIVar.ttf"), face("segoeui.ttf")],
+            vec![face("SegUIVar.ttf"), face("seguisb.ttf")],
+        ],
+        [
+            vec![face("msyh.ttc")],
+            vec![face("msyh.ttc")],
+            vec![face("msyhbd.ttc")],
+        ],
+        [
+            vec![face("malgun.ttf")],
+            vec![face("malgun.ttf")],
+            vec![face("malgunbd.ttf")],
+        ],
+        same(fonts.join("seguisym.ttf"), [0; 3]),
+    ]
 }

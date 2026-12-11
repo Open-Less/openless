@@ -61,12 +61,8 @@ fn read_identity(path: &Path) -> Result<Option<StoredIdentity>, String> {
     if !metadata.is_file() || metadata.len() > MAX_IDENTITY_BYTES {
         return Err("remote TLS identity must be a regular file under 64 KiB".into());
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("cannot protect remote TLS identity: {error}"))?;
-    }
+    openless_core::fs_ops::set_private_file_permissions(path)
+        .map_err(|error| format!("cannot protect remote TLS identity: {error}"))?;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|file| file.take(MAX_IDENTITY_BYTES + 1).read_to_end(&mut bytes))

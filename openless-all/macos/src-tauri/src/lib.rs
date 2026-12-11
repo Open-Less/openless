@@ -206,6 +206,7 @@ pub fn run() {
         std::process::exit(code);
     }
     tls_crypto::install_tls_crypto_provider();
+    recorder::init_platform_hooks();
     // Explicit acceptance in a debug bundle bypasses UI, microphone and the
     // system credential vault, but exercises the actual shared/native engines.
     // This entry point does not exist in production release builds.

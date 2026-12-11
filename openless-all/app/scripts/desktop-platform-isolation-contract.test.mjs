@@ -42,7 +42,7 @@ for (const file of rustFiles(join(all, 'app/crates/openless-tauri-shared/src')))
 }
 
 for (const platform of ['macos', 'windows']) {
-  for (const crate of ['src-tauri', 'native-capsule']) {
+  for (const crate of ['src-tauri']) {
     const src = join(all, platform, crate, 'src');
     for (const file of rustFiles(src)) {
       let source = read(file);
@@ -82,8 +82,24 @@ for (const platform of ['macos', 'windows']) {
 
 const retired = ['app', 'native-capsule'].join('/');
 const androidShell = ['app', 'src-tauri'].join('/');
-for (const directory of [retired, `${androidShell}/src`, `${androidShell}/Cargo.toml`, `${androidShell}/backend-tests`]) {
+for (const directory of [
+  retired,
+  'macos/native-capsule',
+  'windows/native-capsule',
+  `${androidShell}/src`,
+  `${androidShell}/Cargo.toml`,
+  `${androidShell}/backend-tests`,
+]) {
   assert.ok(!existsSync(join(all, directory)), `${directory} must stay retired`);
+}
+for (const [os, forbidden] of [
+  ['macos', /\bwindows(?:_sys|_core)?\s*::/],
+  ['windows', /\bobjc2(?:_app_kit|_foundation)?\s*::/],
+]) {
+  for (const sub of ['platform', 'frost']) {
+    const file = join(all, 'app/crates/openless-native-capsule/src', sub, `${os}.rs`);
+    assert.doesNotMatch(read(file).replace(/^\s*\/\/.*$/gm, ''), forbidden, file);
+  }
 }
 for (const name of ['ci', 'build', 'release', 'distribute']) {
   const workflow = load(read(join(root, '.github/workflows', `${name}.yml`)));

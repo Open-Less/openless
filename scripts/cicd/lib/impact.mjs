@@ -5,19 +5,17 @@ import { REPO_ROOT, runCommand } from './context.mjs';
 const WORKSPACE_MANIFESTS = [
   'openless-all/app/Cargo.toml',
   'openless-all/android/rust/Cargo.toml',
+  'openless-all/app/crates/openless-native-capsule/Cargo.toml',
   'openless-all/app/crates/openless-tauri-shared/Cargo.toml',
   'openless-all/app/vendor/cpal/Cargo.toml',
   'openless-all/macos/src-tauri/Cargo.toml',
-  'openless-all/macos/native-capsule/Cargo.toml',
   'openless-all/windows/src-tauri/Cargo.toml',
-  'openless-all/windows/native-capsule/Cargo.toml',
 ];
 
-// Root crate directories per platform (using directory keys avoids collisions
-// when split crates share a package name such as openless-native-capsule).
+// Root crate directories per platform.
 const PLATFORM_ROOT_DIRS = {
-  macos: ['openless-all/macos/src-tauri', 'openless-all/macos/native-capsule'],
-  windows: ['openless-all/windows/src-tauri', 'openless-all/windows/native-capsule'],
+  macos: ['openless-all/macos/src-tauri', 'openless-all/app/crates/openless-native-capsule'],
+  windows: ['openless-all/windows/src-tauri', 'openless-all/app/crates/openless-native-capsule'],
   android: ['openless-all/android/rust'],
   linux: ['openless-all/linux/host', 'openless-all/linux/web'],
   harmony: ['openless-all/harmony/rust'],
@@ -315,18 +313,18 @@ function classifyWithLazyGraph(rawFile, getGraph) {
     return new Set(['linux']);
   }
   if (file.startsWith('openless-all/macos/')) {
-    const out = new Set(['frontend', 'macos']);
-    if (file.startsWith('openless-all/macos/native-capsule/')) {
-      out.add('capsule');
-    }
-    return out;
+    return new Set(['frontend', 'macos']);
   }
   if (file.startsWith('openless-all/windows/')) {
-    const out = new Set(['frontend', 'windows']);
-    if (file.startsWith('openless-all/windows/native-capsule/')) {
-      out.add('capsule');
+    return new Set(['frontend', 'windows']);
+  }
+  if (file.startsWith('openless-all/app/crates/openless-native-capsule/src/')) {
+    if (file.endsWith('/macos.rs')) {
+      return new Set(['capsule', 'macos']);
     }
-    return out;
+    if (file.endsWith('/windows.rs')) {
+      return new Set(['capsule', 'windows']);
+    }
   }
   if (file.startsWith('openless-all/harmony/')) {
     return new Set(['frontend', 'harmony']);

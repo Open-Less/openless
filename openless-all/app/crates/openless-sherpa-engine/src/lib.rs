@@ -1,5 +1,5 @@
 mod assets;
-pub(crate) mod native;
+pub mod native;
 
 use anyhow::{ensure, Context, Result};
 use assets::{Asset, REPOSITORY, VERSION};
@@ -13,9 +13,15 @@ use std::{
 };
 use tokio::{io::AsyncWriteExt, sync::watch};
 
-#[derive(Clone, Copy, PartialEq, Serialize)]
+pub type HttpClientBuilderFn = fn(&str, u64) -> reqwest::ClientBuilder;
+
+fn default_http_client_builder(_url: &str, timeout_secs: u64) -> reqwest::ClientBuilder {
+    reqwest::Client::builder().timeout(std::time::Duration::from_secs(timeout_secs))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum Phase {
+pub enum Phase {
     Idle,
     Checking,
     Downloading,
@@ -30,7 +36,7 @@ pub(crate) enum Phase {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Status {
+pub struct Status {
     revision: u64,
     phase: Phase,
     downloaded_bytes: u64,
@@ -65,10 +71,12 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
 });
 type Listener = Box<dyn Fn(&Status) + Send + Sync>;
 static LISTENER: OnceLock<Listener> = OnceLock::new();
-pub(crate) fn listen(listener: impl Fn(&Status) + Send + Sync + 'static) {
+
+pub fn listen(listener: impl Fn(&Status) + Send + Sync + 'static) {
     let _ = LISTENER.set(Box::new(listener));
 }
-pub(crate) fn status() -> Status {
+
+pub fn status() -> Status {
     STATE.lock().status.clone()
 }
 
@@ -99,7 +107,7 @@ fn update_status(phase: Phase, bytes: u64, error: Option<String>) {
     emit_status(&snapshot);
 }
 
-pub(crate) fn cancel() {
+pub fn cancel() {
     let state = STATE.lock();
     // Loading commits verified files and opens the libraries as one non-cancellable step.
     if state.status.phase != Phase::Loading {
@@ -109,17 +117,20 @@ pub(crate) fn cancel() {
     }
 }
 
-pub(crate) async fn remove() -> Result<()> {
+pub async fn remove_in(data_dir: PathBuf) -> Result<()> {
     cancel();
     let active_done = STATE.lock().job.as_ref().map(|job| job.done.clone());
     if let Some(mut done) = active_done {
         let _ = done.wait_for(Option::is_some).await;
     }
-    let root = crate::persistence::data_dir()?.join("runtimes/sherpa-onnx");
+    let root = data_dir.join("runtimes/sherpa-onnx");
     tokio::task::spawn_blocking(move || -> Result<()> {
         if root.try_exists()? {
             fs::remove_dir_all(&root).with_context(|| {
-                format!("Failed to delete Sherpa support library at {}", root.display())
+                format!(
+                    "Failed to delete Sherpa support library at {}",
+                    root.display()
+                )
             })?;
         }
         Ok(())
@@ -131,11 +142,15 @@ pub(crate) async fn remove() -> Result<()> {
 
 /// All UI windows and backend model requests await the same job and terminal result.
 /// Dropping an IPC future does not cancel the installation for another consumer.
-pub(crate) async fn prepare() -> Result<()> {
-    prepare_in(crate::persistence::data_dir()?, true).await
+pub async fn prepare_in(data_dir: PathBuf, allow_download: bool) -> Result<()> {
+    prepare_in_with_client(data_dir, allow_download, default_http_client_builder).await
 }
 
-pub(super) async fn prepare_in(data_dir: PathBuf, allow_download: bool) -> Result<()> {
+pub async fn prepare_in_with_client(
+    data_dir: PathBuf,
+    allow_download: bool,
+    build_client: HttpClientBuilderFn,
+) -> Result<()> {
     let (mut done, initial_status) = {
         let mut state = STATE.lock();
         if state.status.phase == Phase::Ready {
@@ -152,7 +167,7 @@ pub(super) async fn prepare_in(data_dir: PathBuf, allow_download: bool) -> Resul
             });
             let snapshot = state.update(Phase::Checking, 0, None);
             tokio::spawn(async move {
-                let result = tokio::spawn(install(data_dir, allow_download, cancel_rx))
+                let result = tokio::spawn(install(data_dir, allow_download, build_client, cancel_rx))
                     .await
                     .context("Sherpa installer stopped")
                     .and_then(|r| r);
@@ -194,6 +209,7 @@ fn check_cancel(cancel: &watch::Receiver<bool>) -> Result<()> {
     ensure!(!*cancel.borrow(), "Sherpa installation cancelled");
     Ok(())
 }
+
 fn begin_load(cancel: &watch::Receiver<bool>, bytes: u64) -> Result<()> {
     let snapshot = {
         let mut state = STATE.lock();
@@ -206,9 +222,23 @@ fn begin_load(cancel: &watch::Receiver<bool>, bytes: u64) -> Result<()> {
 
 fn digest(path: &Path) -> Result<String> {
     let mut hash = Sha256::new();
-    io::copy(&mut fs::File::open(path)?, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
+    use io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    Ok(hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
+
 fn verify_libraries(dir: &Path, asset: &Asset) -> Result<()> {
     ensure!(
         fs::symlink_metadata(dir)?.is_dir(),
@@ -231,6 +261,7 @@ fn verify_libraries(dir: &Path, asset: &Asset) -> Result<()> {
 async fn install(
     data_dir: PathBuf,
     allow_download: bool,
+    build_client: HttpClientBuilderFn,
     mut cancel: watch::Receiver<bool>,
 ) -> Result<()> {
     let asset = assets::current()?;
@@ -278,12 +309,8 @@ async fn install(
     let download = async {
         update_status(Phase::Downloading, 0, None);
         let url = asset.url();
-        let mut response = crate::polish::http_client_builder(&url, 300)
-            .build()?
-            .get(url)
-            .send()
-            .await?
-            .error_for_status()?;
+        let builder = build_client(&url, 300);
+        let mut response = builder.build()?.get(url).send().await?.error_for_status()?;
         let mut file = tokio::fs::File::create(&part).await?;
         let mut bytes = 0;
         let mut last_event = std::time::Instant::now();

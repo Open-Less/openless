@@ -70,7 +70,7 @@ impl NativeCapsule {
             .ok_or("executable has no directory")?
             .join(helper_name);
         let dev = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../native-capsule/target/debug")
+            .join("../../app/crates/openless-native-capsule/target/debug")
             .join(helper_name);
         let path = if packaged.is_file() { packaged } else { dev };
         if !path.is_file() {

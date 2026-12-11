@@ -16,7 +16,7 @@ import { ensureFrontendDist, ensureNodeModules, runFrontendChecks } from './fron
 
 const PROTOCOL_REVISION = '0x4F4C0009';
 const WINDOWS_CAPSULE_RESOURCE = {
-  '../native-capsule/target/release/openless-native-capsule.exe': 'openless-native-capsule.exe',
+  '../../app/crates/openless-native-capsule/target/release/openless-native-capsule.exe': 'openless-native-capsule.exe',
 };
 
 function escapeXml(value) {
@@ -158,12 +158,12 @@ function buildWindowsNativeCapsule({ dryRun = false, env = process.env } = {}) {
       '--locked',
       '--release',
       '--manifest-path',
-      'native-capsule/Cargo.toml',
+      'crates/openless-native-capsule/Cargo.toml',
       '--target-dir',
-      'native-capsule/target',
+      'crates/openless-native-capsule/target',
     ],
     {
-      cwd: WINDOWS_ROOT,
+      cwd: APP_ROOT,
       env,
       dryRun,
       title: 'Build Windows native capsule helper',

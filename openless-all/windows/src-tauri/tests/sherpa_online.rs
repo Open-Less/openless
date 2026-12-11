@@ -26,7 +26,7 @@ pub(crate) mod persistence {
 pub(crate) mod polish;
 
 #[allow(dead_code)]
-#[path = "../src/asr/local/sherpa_engine/mod.rs"]
+#[path = "../src/asr/local/sherpa_engine.rs"]
 pub(crate) mod sherpa_engine;
 
 pub use openless_tauri_shared::asr_local::blocking_decode;
