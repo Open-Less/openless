@@ -214,7 +214,9 @@ test('font, polish, phrases and shortcut configuration retain their real actions
   assert.ok(polish.includes('当前模式以语音配置为准'));
   assert.ok(!/selectedPolish|polishMode.*=/.test(source), 'do not fabricate persisted selection');
   assert.ok(member('polishOption').includes('inputSession.setPolishMode(mode); this.utility = 0'));
-  assert.ok(member('phrasePanel').includes('inputSession.insert(phrase); this.utility = 0'));
+  assert.ok(member('phrasePanel').includes('inputSession.insert(phrase);'));
+  assert.ok(member('phrasePanel').includes('this.utility = 0;'));
+  assert.ok(member('phrasePanel').includes('this.phraseRecent = [phrase]'));
   const phraseGuard = expressions(member('phrasePanel'))[0];
   assert.equal(evaluate(phraseGuard, { ...ready, fullAccess: false }), true);
   assert.equal(evaluate(phraseGuard, { ...ready, pendingCommit: true }), false);
@@ -261,7 +263,9 @@ test('clipboard keeps the native secure PasteButton, all privacy gates, empty an
   assert.ok((panel.match(/\.panelCard\(\)/g) || []).length >= 3);
   assert.ok(panel.includes('.enabled(this.fullAccess && this.connected && !this.pendingCommit && !this.commitNeedsConfirmation && !this.writeInFlight)'));
   assert.ok(panel.includes("'复制记录', () => { inputSession.copyClipboardItem(item.id); }, false, this.fullAccess)"));
-  for (const action of ['pinClipboardItem(item.id)', 'deleteClipboardItem(item.id)', 'clearClipboardHistory()', 'refreshClipboard()', 'authorizeClipboard()']) {
+  assert.ok(panel.includes('this.confirmClipboardRemoval(item.id)'));
+  assert.ok(panel.includes('this.confirmClipboardRemoval()'));
+  for (const action of ['pinClipboardItem(item.id)', 'refreshClipboard()', 'authorizeClipboard()']) {
     assert.ok(panel.includes(`inputSession.${action}`));
   }
   assert.ok(member('clipboardAction').includes('.enabled(available)'));
@@ -343,9 +347,10 @@ test('expanded candidate cards preserve selection/loading/voice safety and pagin
   assert.ok(expanded.includes('Grid(this.expandedScroller)'));
   assert.ok(expanded.includes('this.chooseCandidate(handle)'));
   assert.ok(source.includes('inputSession.selectCandidateHandle(captured)'));
-  assert.ok(expanded.includes('.onReachEnd(() => { inputSession.loadMoreCandidates(); })'));
-  assert.ok(expanded.includes('this.expandedScroller.isAtEnd()'));
-  const gates = expressions(expanded);
+  assert.ok(expanded.includes("Button('加载更多')"));
+  assert.ok(expanded.includes('this.visibleHandles(true)'));
+  assert.ok(!expanded.includes('.onReachEnd('), 'bounded pages must not fetch endlessly');
+  const gates = expressions(expanded).slice(0, 2);
   assert.equal(gates.length, 2, 'actor and legacy candidates both have dispatch guards');
   const actorGate = gates[0];
   assert.equal(evaluate(actorGate, { ...ready, actorBlocked: false }), true);
@@ -363,9 +368,9 @@ test('expanded candidate cards preserve selection/loading/voice safety and pagin
 
 test('first expanded candidate uses INK on selected surface with WCAG AA contrast in both themes', t => {
   const expanded = member('expandedCandidates');
-  assert.ok(expanded.includes('Text(handle.text).fontSize(this.candidateFont()).fontColor(INK)'));
+  assert.ok(expanded.includes("Text(handle.text).fontSize(this.candidateFont()).fontColor(this.highContrast ? '#000000' : INK)"));
   assert.ok(expanded.includes('.fontWeight(index === 0 ? FontWeight.Medium : FontWeight.Regular)'));
-  assert.ok(expanded.includes('.backgroundColor(index === 0 ? PANEL_SELECTED : PANEL_ELEVATED)'));
+  assert.ok(expanded.includes(".backgroundColor(this.highContrast ? '#FFFFFF' : index === 0 ? PANEL_SELECTED : PANEL_ELEVATED)"));
   const resourceName = symbol => {
     const alias = source.match(new RegExp(`const ${symbol}: Resource = ImeTheme\\.([a-zA-Z]+);`));
     assert.ok(alias, `${symbol} must use a semantic token`);
@@ -470,7 +475,7 @@ test('Blank is reserved for Row spacers, not Stack thumbs or fixed-size decorati
 });
 
 test('Android stepped keycaps and centered symbol hints preserve neutral function keys and cherry actions', () => {
-  assert.ok(member('keySurface').includes('.border({ width: 1, color: KEY_STROKE, radius: 6 })'));
+  assert.ok(member('keySurface').includes(".border({ width: this.highContrast ? 2 : 1, color: this.highContrast ? '#000000' : KEY_STROKE, radius: 6 })"));
   assert.ok(member('keySurface').includes('offsetY: 2'));
   const character = member('characterKey');
   const hint = character.slice(character.indexOf('Text(liveSymbolHint'), character.indexOf('.hitTestBehavior(HitTestMode.None)'));

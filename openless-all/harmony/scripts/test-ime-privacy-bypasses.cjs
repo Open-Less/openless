@@ -17,6 +17,7 @@ function fixture(){
  };
  function load(file){const exports={};const source=fs.readFileSync(path.join(root,file),'utf8');const wire=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
  vm.runInNewContext(wire,{exports,require:id=>mocks[id]||{},LocalStorage:Storage,console:{info(){},warn(){},error(){}},setTimeout:cb=>{timer=cb;return 1;},clearTimeout(){},Array,Promise,JSON,Error});return exports;}
+ mocks['./FrontendPolicy']=load('inputmethod/FrontendPolicy.ts');
  mocks['./ImeSecurityPolicy']=load('inputmethod/ImeSecurityPolicy.ets');
  mocks['../imeactor/ImeWriterOwner']=load('imeactor/ImeWriterOwner.ts');
  const {inputSession:s,imeStorage:store}=load('inputmethod/InputSession.ets');

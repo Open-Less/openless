@@ -24,6 +24,7 @@ function probe() {
   const source = `export class Probe {
     spaceOwner=-1; spaceSliding=false; spaceX=0; spaceY=0; frontendEpoch=0;
     spaceDrag=new FractionalDrag(); feedback=new GestureFeedback();
+    candidateScroller={fling:(_speed)=>{}};
     candidateCancelled=false; candidatePress; candidateX=0; candidateY=0;
     actorCandidateCancelled=false; actorCandidatePress; actorBlocked=false;
     actorActive=false; actorEnabled=true; voiceHolding=false; deleteCancelled=false;

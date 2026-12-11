@@ -12,7 +12,12 @@ export interface LiveProConfig { ai_panel?:boolean; clipboard_auto?:boolean; tra
 export interface LiveHistory { text:string; age_ms:number; pinned:boolean; }
 export interface LiveStudio { aiSource?:string; aiPreview?:string; aiStatus?:string; aiSelection?:boolean; aiBusy?:boolean; raw:string; source:string; target:string; preview:string; status:string; ink:LivePoint[][]; }
 interface TranslationReply { ok:boolean; text?:string; value?:string; }
-export interface LiveRow { id: string; text: string; revision: string; }
+export interface LiveRow {
+  id: string; text: string; revision: string;
+  // UI identity is not commit authority; actor id/revision still authorize.
+  source?: string; contentKey?: string; presentationId?: string;
+  consumeStart?: number; consumeEnd?: number;
+}
 export interface LivePort {
   capture(): Promise<LiveSnapshot | undefined>;
   execute(grant: LiveGrant, claim: (snapshot: LiveSnapshot) => Promise<boolean>): Promise<LiveReceipt>;
@@ -54,6 +59,9 @@ export class ImeLiveController {
     });
   }
   private lastSpaceAt: number = 0;
+  // Platform adapter injects code-point cluster stepping. Resolve it inside
+  // the serial queue so rapid arrows never reuse an obsolete UI cursor.
+  draftCursorStep?: (text:string,cursor:number,delta:number)=>number;
   setDraftCursor(position:number):void {
     if(this.blocked)return;this.lastSpaceAt=0;const sequence=++this.sequence;
     this.enqueue(async()=>{this.lastSpaceAt=0;const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];this.draftCursor=-1;await this.refresh(snapshot);}else this.draftCursor=Math.max(0,Math.min(Array.from(this.raw).length,position));this.render(this.raw,this.rows,'草稿光标已移动');await this.query(sequence,false);});
@@ -168,7 +176,7 @@ export class ImeLiveController {
       this.lastSpaceAt=0;const snapshot=await this.capture();
       if(this.raw){
         if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.draftCursor=-1;this.samples=[];await this.refresh(snapshot);}
-        else{const length=Array.from(this.raw).length;this.draftCursor=Math.max(0,Math.min(length,(this.draftCursor<0?length:this.draftCursor)+Math.max(-16,Math.min(16,Math.trunc(delta)))));}
+        else{const length=Array.from(this.raw).length;const steps=Math.max(-16,Math.min(16,Math.trunc(delta)));this.draftCursor=this.draftCursorStep?this.draftCursorStep(this.raw,this.draftCursor,steps):Math.max(0,Math.min(length,(this.draftCursor<0?length:this.draftCursor)+steps));}
         this.render(this.raw,this.rows,'草稿光标已移动');await this.query(sequence,false);return;
       }
       await this.refresh(snapshot);await this.command({command:'move_cursor',delta:Math.max(-16,Math.min(16,Math.trunc(delta)))});await this.drain(this.focus);

@@ -1,3 +1,5 @@
+import { containsOtp } from './FrontendPolicy';
+
 export class ClipboardEntry {
   id: string = '';
   text: string = '';
@@ -15,7 +17,7 @@ export class ClipboardHistory {
       if (!Array.isArray(saved)) return;
       for (const item of saved) {
         if (!item || typeof item.id !== 'string' || !item.id || typeof item.text !== 'string' ||
-          !item.text || item.text.length > 16384 || !Number.isFinite(item.usedAt) ||
+          !item.text || item.text.length > 16384 || containsOtp(item.text) || !Number.isFinite(item.usedAt) ||
           this.rows.some((row: ClipboardEntry) => row.id === item.id || row.text === item.text)) continue;
         const row = new ClipboardEntry();
         row.id = item.id; row.text = item.text; row.pinned = item.pinned === true; row.usedAt = item.usedAt;
@@ -27,7 +29,7 @@ export class ClipboardHistory {
   }
 
   add(text: string): void {
-    if (!text || text.length > 16384) return;
+    if (!text || text.length > 16384 || containsOtp(text)) return;
     let row = this.rows.find((item: ClipboardEntry) => item.text === text);
     if (!row) {
       if (this.rows.length === 30 && this.rows.every((item: ClipboardEntry) => item.pinned)) return;

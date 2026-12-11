@@ -45,7 +45,7 @@ vm.runInNewContext(
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
     },
   ).outputText,
-  { exports: clipboardExports },
+  { exports: clipboardExports, require: name => { assert.equal(name, './FrontendPolicy'); return frontendPolicy; } },
 );
 
 function host(
@@ -332,8 +332,8 @@ for (const [attribute, expectedRecords] of [
   );
   assert.deepEqual(
     pasted.inserted,
-    ['本地剪贴板测试'],
-    'explicit system paste remains available in private fields',
+    pasted.state.get('password') ? [] : ['本地剪贴板测试'],
+    'password fields must not read system clipboard even through a late authorized callback',
   );
 }
 

@@ -7,6 +7,120 @@ export interface CandidateHandle {
   token: string;
   text: string;
   external: boolean;
+  source: string;
+  contentKey: string;
+  presentationId: string;
+  // Native C API does not expose a trustworthy consumption span. Unknown
+  // remains -1/-1; never infer it from the length of the displayed Hanzi.
+  consumeStart: number;
+  consumeEnd: number;
+}
+
+// Glide/prediction rows are literal-adoption intents, not native candidate IDs.
+// Their text is part of the intent; other duplicate actor IDs fail closed.
+export function actorSlotKey(id: string, text: string): string {
+  return JSON.stringify(id === 'glide' || id === 'prediction' ? [id, text] : [id]);
+}
+
+export function candidateContentKey(source: string, token: string, text: string, start: number, end: number): string {
+  return JSON.stringify([source, token, text, start, end]);
+}
+
+export function candidateAuthorized(handle: CandidateHandle, current: CandidateHandle[]): boolean {
+  if (handle.consumeStart !== -1 || handle.consumeEnd !== -1) return false;
+  return current.some((row: CandidateHandle) => row.session === handle.session &&
+    row.generation === handle.generation && row.lease === handle.lease && row.revision === handle.revision &&
+    row.token === handle.token && row.text === handle.text && row.external === handle.external &&
+    row.source === handle.source && row.contentKey === handle.contentKey && row.presentationId === handle.presentationId &&
+    row.consumeStart === handle.consumeStart && row.consumeEnd === handle.consumeEnd);
+}
+
+/** Explicit bounded pages: no total-count-dependent ArkUI subtree construction. */
+export function viewportPage(page: number, count: number, size: number = 24): number {
+  const limit = Math.max(1, Math.trunc(size));
+  return Math.max(0, Math.min(Number.isFinite(page) ? Math.trunc(page) : 0, Math.ceil(count / limit) - 1));
+}
+
+export interface ClipboardSuggestion {
+  id: string;
+  kind: string;
+  label: string;
+  value: string;
+  expiresAt: number;
+}
+
+export function containsOtp(text: string): boolean {
+  return text.length <= 16384 && (/^[0-9]{4,8}$/.test(text.trim()) ||
+    /(?:验证码|校验码|动态码|verification\s*code|one.time\s*(?:code|password)|\bOTP\b)/i.test(text));
+}
+
+export function redactClipboard(text: string): string {
+  return text.slice(0, 16384)
+    .replace(/\b[0-9]{4,18}\b/g, '••••')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '•••@•••')
+    .replace(/([?&#][^=\s]+)=([^&#\s]*)/g, '$1=•••');
+}
+
+/** Only called after an explicit native PasteButton grant. No network or history. */
+export function structuredClipboard(text: string, now: number): ClipboardSuggestion[] {
+  if (!text || text.length > 16384 || !Number.isFinite(now)) return [];
+  const rows: ClipboardSuggestion[] = [];
+  if (containsOtp(text)) {
+    const contextual = text.match(/(?:验证码|校验码|动态码|verification\s*code|one.time\s*(?:code|password)|OTP)[\s\S]{0,24}?\b([0-9]{4,8})\b/i);
+    const code = contextual || text.trim().match(/^([0-9]{4,8})$/);
+    if (code) rows.push({ id: 'otp', kind: 'otp', label: contextual ? '验证码（仅本次，120秒）' : '数字短码（请核对，仅本次120秒）', value: code[1], expiresAt: now + 120000 });
+    else return []; // Unsupported code format stays out of both history and previews.
+  } else {
+    // Exact HTTP(S) literal only: do not strip query, decode escapes, open links
+    // or accept credentials/control characters/ambiguous trailing punctuation.
+    const literal = text.trim();
+    if (/^https?:\/\/[^\s/@:]+(?::[0-9]{1,5})?(?:[/?#][^\s]*)?$/i.test(literal) && !/[\u0000-\u0020\u007f]/.test(literal)) {
+      rows.push({ id: 'url', kind: 'url', label: '完整链接（保留参数，不联网）', value: literal, expiresAt: now + 120000 });
+    }
+    const parcel = text.match(/(?:快递单号|运单号|物流单号)\s*[:：]?\s*([A-Z0-9]{10,22})(?![A-Z0-9])/i);
+    if (parcel && /[0-9]/.test(parcel[1])) rows.push({ id: 'parcel', kind: 'parcel', label: '快递单号（未联网核验）', value: parcel[1], expiresAt: now + 120000 });
+  }
+  const redacted = redactClipboard(text);
+  if (redacted !== text) rows.push({ id: 'redacted', kind: 'redacted', label: '脱敏后粘贴（请先预览）', value: redacted, expiresAt: now + 120000 });
+  return rows.slice(0, 3);
+}
+
+export function feedbackDuration(intent: string, reduced: boolean): number {
+  if (reduced) return 0;
+  if (intent === 'selection') return 18;
+  if (intent === 'lock') return 24;
+  if (intent === 'error') return 28;
+  if (intent === 'function') return 12;
+  return 7;
+}
+
+export interface DraftRun { text: string; start: number; end: number; }
+
+/** Code-point offsets match actor protocol; common composed emoji/marks stay together. */
+export function draftRuns(text: string): DraftRun[] {
+  const points = Array.from(text);
+  const rows: DraftRun[] = [];
+  let regional = 0;
+  for (let index = 0; index < points.length; index++) {
+    const cp = points[index].codePointAt(0) || 0;
+    const previous = index > 0 ? points[index - 1].codePointAt(0) : 0;
+    const mark = (cp >= 0x300 && cp <= 0x36f) || (cp >= 0xfe00 && cp <= 0xfe0f) ||
+      (cp >= 0x1f3fb && cp <= 0x1f3ff) || (cp >= 0xe0100 && cp <= 0xe01ef) || cp === 0x20e3;
+    const flag = cp >= 0x1f1e6 && cp <= 0x1f1ff;
+    const join = rows.length > 0 && (mark || cp === 0x200d || previous === 0x200d || (flag && regional % 2 === 1));
+    if (join) { rows[rows.length - 1].text += points[index]; rows[rows.length - 1].end = index + 1; }
+    else rows.push({ text: points[index], start: index, end: index + 1 });
+    regional = flag ? regional + 1 : 0;
+  }
+  return rows;
+}
+
+export function draftStep(text: string, cursor: number, delta: number): number {
+  const bounds = [0].concat(draftRuns(text).map((row: DraftRun) => row.end));
+  const position = cursor < 0 ? Array.from(text).length : cursor;
+  let index = bounds.findIndex((bound: number) => bound >= position);
+  if (index < 0) index = bounds.length - 1;
+  return bounds[Math.max(0, Math.min(bounds.length - 1, index + Math.trunc(Number.isFinite(delta) ? delta : 0)))];
 }
 
 /** Preserve exposed slots; late providers may only append. */
@@ -32,12 +146,21 @@ export class PresentationBatch {
   private pending?: () => void;
   private scheduled: boolean = false;
   private epoch: number = 0;
+  // Anonymous local counters. Callback completion is NOT proof of pixels
+  // presented; no raw/preedit/candidate/clipboard payload enters diagnostics.
+  private offered: number = 0;
+  private applied: number = 0;
+  private coalesced: number = 0;
+  private cancelled: number = 0;
+  diagnostics(): number[] { return [this.offered, this.applied, this.coalesced, this.cancelled]; }
   private schedule: (apply: () => void) => void = (apply: () => void): void => { Promise.resolve().then(apply); };
   setScheduler(schedule: (apply: () => void) => void): void {
     this.cancel();
     this.schedule = schedule;
   }
   offer(apply: () => void): void {
+    this.offered = Math.min(2147483647, this.offered + 1);
+    if (this.pending) this.coalesced = Math.min(2147483647, this.coalesced + 1);
     this.pending = apply;
     if (this.scheduled) return;
     this.scheduled = true;
@@ -47,10 +170,13 @@ export class PresentationBatch {
       this.scheduled = false;
       const next = this.pending;
       this.pending = undefined;
-      if (next) next();
+      if (next) { this.applied = Math.min(2147483647, this.applied + 1); next(); }
     });
   }
-  cancel(): void { this.epoch++; this.pending = undefined; this.scheduled = false; }
+  cancel(): void {
+    if (this.pending) this.cancelled = Math.min(2147483647, this.cancelled + 1);
+    this.epoch++; this.pending = undefined; this.scheduled = false;
+  }
 }
 
 /** Preserve sub-step movement, including reversals. Reset at every ownership boundary. */

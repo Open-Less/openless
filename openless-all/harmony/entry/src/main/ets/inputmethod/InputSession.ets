@@ -1,6 +1,7 @@
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { CandidateHandle, appendExposed, sameStrings, PresentationBatch } from './FrontendPolicy';
+import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, candidateAuthorized, actorSlotKey, ClipboardSuggestion, containsOtp, structuredClipboard, feedbackDuration, draftStep } from './FrontendPolicy';
+import { vibrator } from '@kit.SensorServiceKit';
 import { initializeRime, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo } from './RimeClient';
 import { preferences } from '@kit.ArkData';
 import { VoiceClient } from './VoiceClient';
@@ -59,6 +60,10 @@ class InputPanelState {
   kaomojiRecent: string[] = [];
   clipboardItems: ClipboardEntry[] = [];
   clipboardStatus: string = '';
+  clipboardSuggestions: ClipboardSuggestion[] = [];
+  imeReducedMotion: boolean = false;
+  imeHighContrast: boolean = false;
+  imeHaptic: boolean = false;
   clipboardAutoRead: boolean = false;
   rimeReady: boolean = false;
   page: number = 0;
@@ -164,10 +169,29 @@ class InputSession {
             if (this.live !== controller || generation !== this.generation || this.actorSuspended) return;
             const stable = this.liveRaw === raw && rows.length > 0 && this.exposedLiveRows.length > 0 && rows[0].revision === this.exposedLiveRows[0].revision;
             const exposed: LiveRow[] = stable ? this.exposedLiveRows.slice() : [];
-            for (const row of rows) if (!exposed.some((old: LiveRow) => old.id === row.id)) exposed.push(row);
+            const exposedIds = new Set<string>(exposed.map((old: LiveRow) => actorSlotKey(old.id, old.text)));
+            const current = new Map<string, LiveRow>();
+            const duplicates = new Set<string>();
+            for (const row of rows) {
+              const identity = actorSlotKey(row.id, row.text);
+              if (current.has(identity)) duplicates.add(identity);
+              current.set(identity, row);
+              if (exposedIds.has(identity)) continue;
+              exposedIds.add(identity);
+              // Namespace is explicit, but native consumption evidence is not
+              // available in this protocol. Never derive it from display text.
+              const source = 'actor:' + (row.id.includes(':') ? row.id.split(':')[0] : 'candidate');
+              const contentKey = candidateContentKey(source, row.id, row.text, -1, -1);
+              exposed.push({ id: row.id, text: row.text, revision: row.revision, source, contentKey,
+                presentationId: generation + ':' + row.revision + ':' + contentKey, consumeStart: -1, consumeEnd: -1 });
+            }
             // Missing/changed handles leave inert slots until the next input/page
             // lease. They have no commit authority and cannot shift a neighbour.
-            this.liveRows=exposed.filter((old: LiveRow) => rows.some((next: LiveRow) => next.id === old.id && next.text === old.text && next.revision === old.revision));
+            this.liveRows=exposed.filter((old: LiveRow) => {
+              const identity = actorSlotKey(old.id, old.text);
+              const next = current.get(identity);
+              return !duplicates.has(identity) && next !== undefined && next.text === old.text && next.revision === old.revision;
+            });
             this.exposedLiveRows=exposed;this.liveRaw=raw;
             imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);
             const visible = imeStorage.get<LiveRow[]>('actorRows') || [];
@@ -177,6 +201,7 @@ class InputSession {
             if (imeStorage.get<string>('status') !== hint) imeStorage.setOrCreate('status',hint);
           });
         },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true&&HarmonyContactNames.names(context).length===0,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig(),(state:LiveStudio)=>{if(this.live===controller)imeStorage.setOrCreate('actorStudio',state);},(handle:string,frame:string):Promise<string>=>{const context=this.context;if(!context)return Promise.reject(new Error('IME context unavailable'));return nativeHost.invokeAsync('ime_translate',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'}));},(before:string):Promise<string[]>=>decoder.predict(before),(handle:string,frame:string):Promise<string>=>nativeHost.invokeAsync('ime_ai',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'})),():LiveHistory[]=>{const now=Date.now();return (this.clipboard?.list()||[]).filter((r:ClipboardEntry)=>r.usedAt>0&&r.usedAt<=now).slice(0,20).map((r:ClipboardEntry):LiveHistory=>({text:r.text,age_ms:now-r.usedAt,pinned:r.pinned}));},()=>{this.writerOwner.quarantine();imeStorage.setOrCreate('actorBlocked',true);});
+      controller.draftCursorStep = draftStep;
       this.live=controller;this.livePort=port;this.liveDecoder=decoder;imeStorage.setOrCreate('actorActive',true);
       controller.doubleSpaceEnabled=imeStorage.get<boolean>('doubleSpace')===true;
       controller.autoSpaceLetters=imeStorage.get<boolean>('autoSpaceLetters')===true;
@@ -184,7 +209,9 @@ class InputSession {
       controller.start(JSON.stringify({dataset:'11',replica:'auto',asset_dir:assetDir}));
     }).catch(()=>{});
   }
-  selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live||!this.liveRows.includes(row))return;if(row.id==='clear_recall'){this.live.clearField(true);return;}if(row.id==='delete_recall'){this.live.deleteGesture(0,true,true);return;}if(row.id.startsWith('t9:')){this.live.selectT9(row);return;}if(row.id.startsWith('clip')){this.live.clipboardAction(row);return;}if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.exposedLiveRows=[];this.liveRows=[];this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
+  selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live||!this.liveRows.includes(row)||
+    row.consumeStart!==-1||row.consumeEnd!==-1||!row.source||
+    row.contentKey!==candidateContentKey(row.source,row.id,row.text,-1,-1))return;this.playKeySound('selection');if(row.id==='clear_recall'){this.live.clearField(true);return;}if(row.id==='delete_recall'){this.live.deleteGesture(0,true,true);return;}if(row.id.startsWith('t9:')){this.live.selectT9(row);return;}if(row.id.startsWith('clip')){this.live.clipboardAction(row);return;}if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.exposedLiveRows=[];this.liveRows=[];this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
   actorTranslationLanguage(source:boolean):void{this.live?.cycleTranslationLanguage(source);}
   actorTranslationSource():void{this.live?.adoptTranslationSource();}
   actorTranslationCancel():void{this.live?.cancelTranslation();}
@@ -198,7 +225,9 @@ class InputSession {
     pasteboard.getSystemPasteboard().getData().then((data:pasteboard.PasteData)=>{
       if(this.live!==actor||generation!==this.generation||actor.blocked||!this.livePort?.readNow())return;
       if(this.privacyRestricted()||/sensitive|private|secret|password|credential/i.test(data.getTag()))return;
-      const text=data.getPrimaryText();if(text)actor.showClipboard(text,false);
+      const text=data.getPrimaryText();
+      if(containsOtp(text)){imeStorage.setOrCreate('status','验证码请使用安全识别入口，仅本次内存保留');return;}
+      if(text)actor.showClipboard(text,false);
     }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
   }
   actorCandidateAction(row:LiveRow,action:string):void{if(this.liveRows.includes(row))this.live?.candidateAction(row,action);}
@@ -229,7 +258,9 @@ class InputSession {
     pasteboard.getSystemPasteboard().getData().then((data:pasteboard.PasteData)=>{
       if(this.live!==actor||generation!==this.generation||actor.blocked||!this.livePort?.readNow())return;
       if(this.privacyRestricted()||/sensitive|private|secret|password|credential/i.test(data.getTag()))return;
-      const text=data.getPrimaryText();if(text)actor.offerSuggestions(text);
+      const text=data.getPrimaryText();
+      if(containsOtp(text)){imeStorage.setOrCreate('status','验证码请使用安全识别入口，仅本次内存保留');return;}
+      if(text)actor.offerSuggestions(text);
     }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
   }
   setMainInputMode(mode:string):void{if(!['text','voice'].includes(mode))return;this.cancelVoice();imeStorage.setOrCreate('mainInputMode',mode);this.cloudSettings?.put('mainInputMode',mode).then(()=>this.cloudSettings?.flush()).catch(()=>{});}
@@ -319,6 +350,7 @@ class InputSession {
   private presentation: PresentationBatch = new PresentationBatch();
   private actorPresentation: PresentationBatch = new PresentationBatch();
   private exposedCandidates: string[] = [];
+  private exposedHandles: CandidateHandle[] = [];
   private candidateLease: number = 0;
   private liveRows: LiveRow[] = [];
   private exposedLiveRows: LiveRow[] = [];
@@ -348,6 +380,7 @@ class InputSession {
     if (!this.live && !this.actorSuspended) this.presentCandidates(this.localCandidates);
   }
   cancelFrontend(): void {
+    this.clearClipboardSuggestions();
     this.candidateLease++;
     this.presentation.cancel();
     this.actorPresentation.cancel();
@@ -364,18 +397,28 @@ class InputSession {
     const lease = this.candidateLease;
     this.presentation.offer(() => {
       if (lease !== this.candidateLease) return;
-      this.exposedCandidates = appendExposed(this.exposedCandidates, rows);
-      const values = this.exposedCandidates.slice();
-      const handles: CandidateHandle[] = values.map((text: string, slot: number): CandidateHandle => {
-        let occurrence = 0;
-        for (let before = 0; before < slot; before++) if (values[before] === text) occurrence++;
-        let index = -1;
-        for (let local = 0; local < this.localCandidates.length; local++) {
-          if (this.localCandidates[local] === text && occurrence-- === 0) { index = local; break; }
-        }
+      if (!this.exposedCandidates.length) this.exposedHandles = [];
+      const incoming: CandidateHandle[] = rows.map((text: string, index: number): CandidateHandle => {
+        const external = index >= this.localCandidates.length;
+        const source = external ? 'cloud' : 'rime';
+        const token = external ? text : String(this.candidateBase + index);
+        const contentKey = candidateContentKey(source, token, text, -1, -1);
         return { session: this.rimeSession, generation: this.generation, lease, revision: this.candidateRevision,
-          token: String(this.candidateBase + index), text, external: index < 0 };
+          token, text, external, source, contentKey,
+          presentationId: this.generation + ':' + lease + ':' + contentKey, consumeStart: -1, consumeEnd: -1 };
       });
+      // Never rebind an exposed cloud slot to a later same-text local token.
+      // A withdrawn slot remains visible but the authority gate below revokes it.
+      const exposedTokens = new Set<string>(this.exposedHandles.map((old: CandidateHandle) => JSON.stringify([old.source, old.token])));
+      for (const handle of incoming) {
+        const identity = JSON.stringify([handle.source, handle.token]);
+        if (exposedTokens.has(identity)) continue;
+        exposedTokens.add(identity);
+        this.exposedHandles.push(handle);
+      }
+      const handles = this.exposedHandles.slice();
+      const values = handles.map((handle: CandidateHandle) => handle.text);
+      this.exposedCandidates = values;
       if (!sameStrings(imeStorage.get<string[]>('candidates') || [], values)) imeStorage.setOrCreate('candidates', values);
       const previous = imeStorage.get<CandidateHandle[]>('candidateHandles') || [];
       if (previous.length !== handles.length || handles.some((next: CandidateHandle, index: number) => {
@@ -387,13 +430,14 @@ class InputSession {
   }
   selectCandidateHandle(handle: CandidateHandle): void {
     if (handle.lease !== this.candidateLease || handle.session !== this.rimeSession || handle.generation !== this.generation ||
-      handle.revision !== this.candidateRevision || this.actorSuspended || !this.client) return;
+      handle.revision !== this.candidateRevision || this.actorSuspended || !this.client ||
+      !candidateAuthorized(handle, imeStorage.get<CandidateHandle[]>('candidateHandles') || [])) return;
     if (imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('candidatesLoading') ||
       imeStorage.get<boolean>('writeInFlight') || imeStorage.get<boolean>('commitNeedsConfirmation') ||
       imeStorage.get<string>('voicePhase') !== 'idle') return;
     if (handle.external && !this.cloudChoices.includes(handle.text)) return;
     if (!handle.external && this.localCandidates[Number(handle.token) - this.candidateBase] !== handle.text) return;
-    this.playKeySound();
+    this.playKeySound('selection');
     this.rimeOperation(handle.external ? 'external' : 'select_absolute',
       handle.external ? String(handle.revision) + '@' + handle.text : handle.token + '@' + String(handle.revision), false, undefined, undefined, handle);
   }
@@ -421,6 +465,34 @@ class InputSession {
   private cloudSettings?: preferences.Preferences;
   private sound?: KeySound;
   private clipboard?: ClipboardHistory;
+  private clipboardLoaded: boolean = false;
+  private clipboardLoading?: Promise<void>;
+  prepareClipboardHistory(): void { this.loadClipboardHistory().catch(() => {}); }
+  private loadClipboardHistory(): Promise<void> {
+    if (this.clipboardLoaded || !this.fullAccess() || !this.client || !imeStorage.get<boolean>('editorVerified') ||
+      imeStorage.get<boolean>('password') || !this.cloudSettings) return Promise.resolve();
+    if (this.clipboardLoading) return this.clipboardLoading;
+    const settings = this.cloudSettings;
+    const grant = this.restrictedGrant();
+    if (!grant) return Promise.resolve();
+    const read = this.clipboardRead;
+    const loading: Promise<void> = this.clipboardSaving.then(() => {
+      if (!this.grantValid(grant) || read !== this.clipboardRead || imeStorage.get<boolean>('password') ||
+        !imeStorage.get<boolean>('editorVerified')) return '[]';
+      return settings.get('clipboard_history', '[]');
+    }).then((wire: preferences.ValueType) => {
+      if (!this.grantValid(grant) || read !== this.clipboardRead || imeStorage.get<boolean>('password') ||
+        !imeStorage.get<boolean>('editorVerified')) return;
+      if (!this.clipboard) this.clipboard = new ClipboardHistory();
+      if (typeof wire === 'string') this.clipboard.load(wire);
+      this.clipboardLoaded = true;
+      imeStorage.setOrCreate('clipboardItems', this.clipboard.list());
+      // Drop legacy persisted OTP/short-code rows, not just their UI preview.
+      if (typeof wire === 'string' && wire !== this.clipboard.serialize()) this.saveClipboard();
+    }).finally(() => { if (this.clipboardLoading === loading) this.clipboardLoading = undefined; });
+    this.clipboardLoading = loading;
+    return loading;
+  }
   private clipboardSaving: Promise<void> = Promise.resolve();
   private clipboardBoard?: pasteboard.SystemPasteboard;
   private clipboardChanged: () => void = () => { this.refreshClipboard(); };
@@ -482,6 +554,7 @@ class InputSession {
   }
 
   private stopClipboardWatch(): void {
+    this.clearClipboardSuggestions();
     this.clipboardRead++;
     try { this.clipboardBoard?.off('update', this.clipboardChanged); } catch (_) {}
     this.clipboardBoard = undefined;
@@ -517,6 +590,8 @@ class InputSession {
     this.client = client;
     this.cloudSettings = undefined;
     this.clipboard = undefined;
+    this.clipboardLoaded = false;
+    this.clipboardLoading = undefined;
     let clipboardAutoRead = false;
     try { clipboardAutoRead = context.resourceManager.getBooleanByName('ime_clipboard_auto_read'); } catch (_) {}
     imeStorage.setOrCreate('clipboardAutoRead', clipboardAutoRead);
@@ -556,7 +631,9 @@ class InputSession {
       const actorCalibration = await settings.get('actorCalibration', false);
       const actorGlide = await settings.get('actorGlide', false);
       await this.clipboardSaving;
-      const clipboard = await settings.get('clipboard_history', '[]');
+      // Personal history is intentionally absent from cold-start settings I/O.
+      // Load it only when an allowed clipboard panel/paste actually needs it.
+      const clipboard = '[]';
       if (generation === this.generation) {
         if (typeof clipboard === 'string') {
           this.clipboard = new ClipboardHistory();
@@ -890,6 +967,14 @@ class InputSession {
    */
   private insertRestrictedClipboard(text: string, grant: RestrictedEditGrant): void {
     if (!text || !this.grantValid(grant)) return;
+    if (this.live) {
+      if (this.liveQuarantined || this.live.hasDraft()) { imeStorage.setOrCreate('status', '请先确认或取消当前草稿，再粘贴'); return; }
+      // The active actor remains the sole writer; explicit literal insertion
+      // neither feeds the decoder nor falls back to the legacy host writer.
+      this.playKeySound('selection');
+      this.live.insertLiteral(text);
+      return;
+    }
     this.playKeySound();
     if (imeStorage.get<boolean>('chinese')) {
       // Preserve the normal Chinese order: confirm the current typed
@@ -918,6 +1003,16 @@ class InputSession {
   }
 
   bindingVersion(): number { return this.generation; }
+  frontendAvailability(): string {
+    const path = this.live ? '本地事务实验路径' : imeStorage.get<boolean>('rimeReady') ? '基础 Rime' : '引擎准备中';
+    const restricted = !this.fullAccess() || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password');
+    return '当前路径：' + path + (restricted ? '；当前字段禁用智能剪贴板/个人历史' : '；智能剪贴板需系统粘贴授权') +
+      '。未知消费范围保持未知；未协商的新引擎能力不自动启用。';
+  }
+  frontendDiagnostics(): string {
+    return '匿名本机会话计数（请求/回调应用/合并/取消）：基础 ' + this.presentation.diagnostics().join('/') +
+      '；实验 ' + this.actorPresentation.diagnostics().join('/') + '。回调应用不代表实际像素呈现；真机延迟尚未测量。';
+  }
 
   private symbolMessage(message: string): void {
     clearTimeout(this.feedbackTimer);
@@ -944,7 +1039,7 @@ class InputSession {
   }
 
   backspace(): void {
-    this.playKeySound();
+    this.playKeySound('function');
     if(this.liveQuarantined)return;
     if(this.live){this.live.backspace();return;}
     this.rimeOperation('backspace', '');
@@ -1106,15 +1201,72 @@ class InputSession {
     if (option === 'keySound' && enabled && this.fullAccess()) this.playKeySound();
   }
 
-  private playKeySound(): void {
-    if (!this.fullAccess()) return;
+  private lastFeedbackAt: number = 0;
+  feedback(intent: string): void { this.playKeySound(intent); }
+  private playKeySound(intent: string = 'tap'): void {
+    if (!this.fullAccess() || !this.client) return;
+    const now = Date.now();
+    const duration = feedbackDuration(intent, imeStorage.get<boolean>('imeReducedMotion') === true);
+    if (imeStorage.get<boolean>('imeHaptic') && duration > 0 && now - this.lastFeedbackAt >= 45) {
+      this.lastFeedbackAt = now;
+      // API 9 time-mode vibration. Unsupported hardware/permission is visual-only.
+      try { vibrator.startVibration({ type: 'time', duration }, { usage: 'touch' }).catch(() => {}); } catch (_) {}
+    }
     if (!imeStorage.get<boolean>('keySound') || !this.context) return;
     if (!this.sound) this.sound = new KeySound();
-    this.sound.play(this.context, () => this.fullAccess());
+    const generation = this.generation;
+    this.sound.play(this.context, () => this.fullAccess() && this.generation === generation &&
+      imeStorage.get<boolean>('keySound') === true && this.client !== undefined);
   }
 
-  pasteClipboard(): void {
-    if (!this.requireFullAccess('剪贴板')) return;
+  private clipboardSuggestions: ClipboardSuggestion[] = [];
+  private suggestionTimer: number = -1;
+  private suggestionSequence: number = 0;
+  private suggestionGrant?: RestrictedEditGrant;
+  private clearClipboardSuggestions(): void {
+    clearTimeout(this.suggestionTimer);
+    this.clipboardSuggestions = [];
+    this.suggestionGrant = undefined;
+    imeStorage.setOrCreate('clipboardSuggestions', [] as ClipboardSuggestion[]);
+  }
+  private offerClipboardSuggestions(text: string): void {
+    this.clearClipboardSuggestions();
+    this.suggestionGrant = this.restrictedGrant() || undefined;
+    const sequence = ++this.suggestionSequence;
+    this.clipboardSuggestions = structuredClipboard(text, Date.now()).map((row: ClipboardSuggestion): ClipboardSuggestion => ({
+      id: sequence + ':' + row.id, kind: row.kind, label: row.label, value: row.value, expiresAt: row.expiresAt
+    }));
+    imeStorage.setOrCreate('clipboardSuggestions', this.clipboardSuggestions.slice());
+    this.suggestionTimer = setTimeout(() => { this.clearClipboardSuggestions(); }, 120000);
+  }
+  useClipboardSuggestion(id: string): void {
+    if (!this.requireFullAccess('剪贴板建议')) return;
+    const grant = this.suggestionGrant;
+    if (!grant || !this.grantValid(grant) || imeStorage.get<boolean>('password') || !imeStorage.get<boolean>('editorVerified')) {
+      this.clearClipboardSuggestions(); return;
+    }
+    const row = this.clipboardSuggestions.find((item: ClipboardSuggestion) => item.id === id);
+    if (!row) return;
+    if (row.expiresAt <= Date.now()) { this.clearClipboardSuggestions(); return; }
+    if (this.live && (this.liveQuarantined || this.live.hasDraft())) {
+      imeStorage.setOrCreate('status', '请先确认或取消当前草稿，建议保留至到期'); return;
+    }
+    const text = row.value;
+    this.clearClipboardSuggestions();
+    this.insertRestrictedClipboard(text, grant);
+  }
+
+  toggleAccessibility(option: string): void {
+    if (!['imeReducedMotion', 'imeHighContrast', 'imeHaptic'].includes(option)) return;
+    if (option === 'imeHaptic' && !this.requireFullAccess('触觉反馈')) return;
+    const enabled = imeStorage.get<boolean>(option) !== true;
+    // These are session recipes, not an unconfirmed persistent preference.
+    imeStorage.setOrCreate(option, enabled);
+  }
+
+  pasteClipboard(previewOnly: boolean = false): void {
+    if (!this.requireFullAccess('剪贴板') || imeStorage.get<boolean>('password') ||
+      (previewOnly && !imeStorage.get<boolean>('editorVerified'))) return;
     if (!this.client || imeStorage.get<boolean>('pendingCommit')) return;
     const grant = this.restrictedGrant();
     if (!grant) return;
@@ -1122,11 +1274,21 @@ class InputSession {
       // The read itself is part of the restricted action: no queueing across a
       // mode change, field change or queue reset may revive it later.
       if (!this.grantValid(grant)) return;
+      if (typeof data.getTag === 'function' && /sensitive|private|secret|password|credential/i.test(data.getTag())) {
+        this.clearClipboardSuggestions();
+        imeStorage.setOrCreate('clipboardStatus', '敏感剪贴板内容不读取、不保存'); return;
+      }
       const text = data.getPrimaryText();
       if (text) {
-        if (imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password')) {
-          this.clipboard?.add(text);
-          this.saveClipboard();
+        if (previewOnly) {
+          this.offerClipboardSuggestions(text);
+          imeStorage.setOrCreate('clipboardStatus', '本次建议仅内存保留120秒；验证码不保存。链接/单号未联网核验。');
+          return;
+        }
+        if (imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password') && !containsOtp(text)) {
+          this.loadClipboardHistory().then(() => {
+            if (this.grantValid(grant)) { this.clipboard?.add(text); this.saveClipboard(); }
+          }).catch(() => {});
         }
         this.insertRestrictedClipboard(text, grant);
       } else imeStorage.setOrCreate('status', '剪贴板中没有文字');
@@ -1152,12 +1314,19 @@ class InputSession {
     if (!this.fullAccess()) return;
     if (!imeStorage.get<boolean>('clipboardAutoRead') || !this.client || !this.clipboard || !imeStorage.get<boolean>('editorVerified') ||
       imeStorage.get<boolean>('password')) return;
+    if (!this.clipboardLoaded) {
+      this.loadClipboardHistory().then(() => { if (this.clipboardLoaded) this.refreshClipboard(); }).catch(() => {});
+      return;
+    }
     const generation = this.generation;
     const modeEpoch = this.modeEpoch;
     const read = ++this.clipboardRead;
     pasteboard.getSystemPasteboard().getData().then((data: pasteboard.PasteData) => {
       if (!this.fullAccess() || modeEpoch !== this.modeEpoch || generation !== this.generation ||
         read !== this.clipboardRead) return;
+      if (typeof data.getTag === 'function' && /sensitive|private|secret|password|credential/i.test(data.getTag())) {
+        imeStorage.setOrCreate('clipboardStatus', '敏感剪贴板内容不读取、不保存'); return;
+      }
       const text = data.getPrimaryText();
       if (text) { this.clipboard?.add(text); this.saveClipboard(); }
       imeStorage.setOrCreate('clipboardStatus', text ? '已读取系统剪贴板，复制新文字后自动更新' : '系统剪贴板中没有文字');
@@ -1192,7 +1361,7 @@ class InputSession {
   }
 
   pasteClipboardItem(id: string): void {
-    if (!this.requireFullAccess('剪贴板')) return;
+    if (!this.requireFullAccess('剪贴板') || imeStorage.get<boolean>('password') || !imeStorage.get<boolean>('editorVerified')) return;
     const text = this.clipboard?.get(id);
     if (!text || !this.client || imeStorage.get<boolean>('pendingCommit')) return;
     const grant = this.restrictedGrant();
@@ -1202,7 +1371,7 @@ class InputSession {
   }
 
   copyClipboardItem(id: string): void {
-    if (!this.requireFullAccess('剪贴板')) return;
+    if (!this.requireFullAccess('剪贴板') || imeStorage.get<boolean>('password') || !imeStorage.get<boolean>('editorVerified')) return;
     const text = this.clipboard?.get(id);
     if (!text) return;
     const grant = this.restrictedGrant();
@@ -1214,9 +1383,14 @@ class InputSession {
     });
   }
 
-  pinClipboardItem(id: string): void { this.clipboard?.pin(id); this.saveClipboard(); }
+  pinClipboardItem(id: string): void { if (!this.restrictedGrant()) return; this.clipboard?.pin(id); this.saveClipboard(); }
   deleteClipboardItem(id: string): void { this.clipboardRead++; this.clipboard?.remove(id); this.saveClipboard(); }
-  clearClipboardHistory(): void { this.clipboardRead++; this.clipboard?.clear(); this.saveClipboard(); }
+  clearClipboardHistory(expectedIds?: string[]): void {
+    this.clipboardRead++;
+    if (expectedIds) { for (const id of expectedIds) this.clipboard?.remove(id); }
+    else this.clipboard?.clear();
+    this.saveClipboard();
+  }
 
   setPolishMode(mode: string): void {
     if (!this.context || !['raw', 'light', 'structured', 'formal'].includes(mode)) return;
@@ -1285,6 +1459,7 @@ class InputSession {
       if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
       if (expectedCandidate && (expectedCandidate.lease !== this.candidateLease ||
         expectedCandidate.session !== this.rimeSession || expectedCandidate.revision !== this.candidateRevision || this.actorSuspended ||
+        !candidateAuthorized(expectedCandidate, imeStorage.get<CandidateHandle[]>('candidateHandles') || []) ||
         (expectedCandidate.external && !this.cloudChoices.includes(expectedCandidate.text)) ||
         (!expectedCandidate.external && this.localCandidates[Number(expectedCandidate.token) - this.candidateBase] !== expectedCandidate.text))) return;
       // Explicit preedit actions only affect the encoding the user saw. Earlier
@@ -1413,7 +1588,7 @@ class InputSession {
   }
 
   enter(): void {
-    this.playKeySound();
+    this.playKeySound('function');
     if(this.liveQuarantined)return;
     if(this.live){const controller=this.live;if(!controller.canHandoff()){if(controller.hasDraft())controller.confirm();else imeStorage.setOrCreate('status','事务输入准备中，请稍后');return;}controller.handoff().then((ok:boolean)=>{if(ok&&this.live===controller){this.stopLive();this.enter();}}).catch(()=>{});return;}
     const action = this.action;

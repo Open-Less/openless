@@ -159,7 +159,7 @@ test('7 and 19 bars: bounded finite heights, symmetric profile, zero amplitude o
   assert.ok(waves.includes('holding ? this.voiceLevel : this.voiceHistory[index]'));
   assert.ok(waves.includes('voiceBarHeight('));
   assert.ok(waves.includes('index < 10 ? VOICE_TEAL : VOICE_BLUE'));
-  assert.ok(waves.includes('duration: holding ? 90 : 80'));
+  assert.ok(waves.includes('duration: this.reducedMotion ? 0 : holding ? 90 : 80'));
   assert.ok(!/Math\.random|setInterval|setTimeout/.test(marked('harmony-voice-ui') + waves));
 });
 
@@ -184,7 +184,7 @@ test('mode thumb geometry uses the actual toolbar policy for every width 160–1
   assert.equal((toolbar.match(/\.translate\(/g) || []).length, 1);
   assert.ok(toolbar.includes('modeThumbWidth(modeControlWidth(this.keyboardWidth))'));
   assert.ok(toolbar.includes('modeThumbOffset(modeControlWidth(this.keyboardWidth)'));
-  assert.ok(toolbar.includes('.animation({ duration: 200, curve: Curve.EaseOut })'));
+  assert.ok(toolbar.includes('.animation({ duration: this.reducedMotion ? 0 : 200, curve: Curve.EaseOut })'));
   assert.ok(toolbar.includes('.accessibilitySelected(this.typingModeSelected(mode))'));
   assert.ok(!toolbar.includes('.gesture('));
   assert.ok(!toolbar.includes('this.typingModeSelected(mode) ? FUNCTION_KEY'));
