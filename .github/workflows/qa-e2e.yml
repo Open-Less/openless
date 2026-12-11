@@ -231,7 +231,7 @@ jobs:
           retention-days: 7
 
   harmony:
-    name: HarmonyOS Runtime & HAP Verification
+    name: HarmonyOS Host Runtime & IPC Verification
     needs: [frontend]
     if: (inputs.platform || 'all') == 'all' || inputs.platform == 'harmony'
     runs-on: ubuntu-latest
@@ -290,7 +290,7 @@ jobs:
           retention-days: 7
 
   android:
-    name: Android KVM Emulator Verification
+    name: Android Native Host & JVM Verification
     if: (inputs.platform || 'all') == 'all' || inputs.platform == 'android'
     runs-on: ubuntu-24.04
     timeout-minutes: 55

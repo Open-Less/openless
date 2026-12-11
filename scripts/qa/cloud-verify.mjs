@@ -7,9 +7,17 @@
  * prints a structured pass/fail + metric table, and exits non-zero if any platform/journey failed.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+
+const platformJobs = {
+  linux: /^Linux Real-App E2E$/,
+  windows: /^Windows Real-App E2E$/,
+  macos: /^macOS Real-App E2E$/,
+  android: /^Android /,
+  harmony: /^HarmonyOS /,
+};
 
 function parseArgs(argv) {
   const args = {
@@ -35,11 +43,10 @@ function parseArgs(argv) {
   return args;
 }
 
-function gh(args, { allowFail = false } = {}) {
+function gh(args) {
   try {
     return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   } catch (err) {
-    if (allowFail) return '';
     const stderr = err.stderr ? err.stderr.toString('utf8') : err.message;
     throw new Error(`gh ${args.join(' ')} failed: ${stderr}`);
   }
@@ -54,75 +61,68 @@ async function main() {
   let runId = opts.runId;
 
   if (!runId) {
-    // Prefer an existing run for HEAD (e.g., auto-triggered by push on a feature branch before merge to default branch).
-    const existing = JSON.parse(
-      gh(['run', 'list', '--workflow', 'qa-e2e.yml', '--branch', ref, '--limit', '10', '--json', 'databaseId,headSha,status']) || '[]',
-    );
-    const matching = existing.find((r) => r.headSha === headSha && r.status !== 'completed');
-    if (matching) {
-      runId = String(matching.databaseId);
-      console.log(`[cloud-verify] attached to active qa-e2e.yml run ${runId} for ${headSha.slice(0, 9)}`);
-    } else {
-      console.log(`[cloud-verify] dispatching qa-e2e.yml on ref=${ref} (${headSha.slice(0, 9)}) platform=${opts.platform} suite=${opts.suite}`);
-      const beforeIds = new Set(existing.map((r) => String(r.databaseId)));
-      gh([
-        'workflow', 'run', 'qa-e2e.yml',
-        '--ref', ref,
-        '-f', `platform=${opts.platform}`,
-        '-f', `suite=${opts.suite}`,
-        '-f', `macos_runner=${opts.macosRunner}`,
-      ]);
-
-      for (let attempt = 0; attempt < 30; attempt += 1) {
-        await sleep(2_000);
-        const runs = JSON.parse(
-          gh(['run', 'list', '--workflow', 'qa-e2e.yml', '--branch', ref, '--limit', '10', '--json', 'databaseId,headSha,status']) || '[]',
-        );
-        const created = runs.find((r) => !beforeIds.has(String(r.databaseId)));
-        if (created) {
-          runId = String(created.databaseId);
-          break;
-        }
-      }
-      if (!runId) throw new Error('could not locate dispatched qa-e2e.yml run ID');
-    }
+    console.log(`[cloud-verify] dispatching qa-e2e.yml on ref=${ref} platform=${opts.platform} suite=${opts.suite}`);
+    const dispatch = gh([
+      'workflow', 'run', 'qa-e2e.yml',
+      '--ref', ref,
+      '-f', `platform=${opts.platform}`,
+      '-f', `suite=${opts.suite}`,
+      '-f', `macos_runner=${opts.macosRunner}`,
+    ]);
+    runId = dispatch.match(/\/actions\/runs\/(\d+)/)?.[1];
+    if (!runId) throw new Error('GitHub CLI did not return a run URL; select the dispatched run with --run-id');
   }
 
   console.log(`[cloud-verify] watching run ${runId} ...`);
   while (true) {
-    const view = JSON.parse(gh(['run', 'view', runId, '--json', 'status,conclusion,url,jobs']));
+    const view = JSON.parse(gh(['run', 'view', runId, '--json', 'status,conclusion,url,jobs,headSha']));
+    if (!opts.runId && !opts.ref && view.headSha !== headSha) {
+      throw new Error(`Dispatched run ${view.url} targets ${view.headSha}, not local HEAD ${headSha}`);
+    }
     const jobSummary = (view.jobs || []).map((j) => `${j.name}:${j.conclusion || j.status}`).join(' | ');
     console.log(`[cloud-verify] status=${view.status} conclusion=${view.conclusion || '-'} :: ${jobSummary}`);
     if (view.status === 'completed') {
-      const outDir = opts.download || join(tmpdir(), `openless-qa-cloud-${runId}`);
-      mkdirSync(outDir, { recursive: true });
-      gh(['run', 'download', runId, '--dir', outDir], { allowFail: true });
-      console.log(`\n=== Downloaded Cloud QA Evidence (${outDir}) ===`);
-      let allSummariesOk = view.conclusion === 'success';
-      for (const entry of readdirSync(outDir).sort()) {
-        const sumPath = join(outDir, entry, 'summary.json');
-        if (!existsSync(sumPath)) continue;
-        const summary = JSON.parse(readFileSync(sumPath, 'utf8'));
-        if (!summary.passed) allSummariesOk = false;
-        const rss = summary.metrics?.peakRssKiB ? `${(summary.metrics.peakRssKiB / 1024).toFixed(1)}MiB` : 'n/a';
-        const passed = (summary.journeys || []).filter((j) => j.passed).length;
-        const total = (summary.journeys || []).length;
-        console.log(`  ${entry}: ${summary.passed ? 'PASS' : 'FAIL'} (${passed}/${total} journeys, peakRSS=${rss}, consoleErr=${summary.errors?.consoleErrors?.length ?? 0}, pageErr=${summary.errors?.pageErrors?.length ?? 0}, panics=${summary.errors?.rustPanics?.length ?? 0})`);
-        for (const j of summary.journeys || []) {
-          if (!j.passed) {
-            console.log(`    FAIL ${j.name}: ${(j.error || '').split('\n')[0]}`);
+      const platforms = opts.runId
+        ? Object.keys(platformJobs).filter((platform) => view.jobs.some(
+            (job) => platformJobs[platform].test(job.name) && job.conclusion !== 'skipped',
+          ))
+        : opts.platform === 'all' ? Object.keys(platformJobs) : [opts.platform];
+      const outDir = opts.download || mkdtempSync(join(tmpdir(), `openless-qa-cloud-${runId}-`));
+      try {
+        if (opts.download) {
+          mkdirSync(outDir, { recursive: true });
+          if (readdirSync(outDir).length) throw new Error(`QA evidence directory must be empty: ${outDir}`);
+        }
+        gh(['run', 'download', runId, '--pattern', 'qa-evidence-*', '--dir', outDir]);
+        console.log(`\n=== Downloaded Cloud QA Evidence (${outDir}) ===`);
+        let allSummariesOk = view.conclusion === 'success' && platforms.length > 0;
+        for (const platform of platforms) {
+          const entry = `qa-evidence-${platform}`;
+          const sumPath = join(outDir, entry, 'summary.json');
+          if (!existsSync(sumPath)) {
+            console.error(`  ${entry}: missing summary.json`);
+            allSummariesOk = false;
+            continue;
+          }
+          const summary = JSON.parse(readFileSync(sumPath, 'utf8'));
+          const journeys = summary.journeys ?? [];
+          const passed = journeys.filter((j) => j.passed === true).length;
+          const desktopSuite = !opts.runId && ['linux', 'windows', 'macos'].includes(platform);
+          const ok = summary.platform === platform && summary.passed === true &&
+            journeys.length > 0 && passed === journeys.length && (!desktopSuite || summary.suite === opts.suite);
+          if (!ok) allSummariesOk = false;
+          const rss = summary.metrics?.peakRssKiB ? `${(summary.metrics.peakRssKiB / 1024).toFixed(1)}MiB` : 'n/a';
+          console.log(`  ${entry}: ${ok ? 'PASS' : 'FAIL'} (${summary.suite}, ${passed}/${journeys.length} journeys, peakRSS=${rss}, consoleErr=${summary.errors?.consoleErrors?.length ?? 0}, pageErr=${summary.errors?.pageErrors?.length ?? 0}, panics=${summary.errors?.rustPanics?.length ?? 0})`);
+          for (const j of journeys) {
+            if (!j.passed) console.log(`    FAIL ${j.name}: ${(j.error || '').split('\n')[0]}`);
           }
         }
+        if (!allSummariesOk) throw new Error(`run ${runId} failed verification: ${view.url}`);
+        console.log(`[cloud-verify] run ${runId} PASSED: ${view.url}`);
+        return;
+      } finally {
+        if (!opts.download && !opts.keepDir) rmSync(outDir, { recursive: true, force: true });
       }
-      if (!opts.download && !opts.keepDir) {
-        rmSync(outDir, { recursive: true, force: true });
-      }
-      if (!allSummariesOk || view.conclusion !== 'success') {
-        console.error(`[cloud-verify] run ${runId} failed: ${view.url}`);
-        process.exit(1);
-      }
-      console.log(`[cloud-verify] run ${runId} PASSED: ${view.url}`);
-      return;
     }
     await sleep(15_000);
   }
