@@ -14,6 +14,176 @@ const SEARCH_DEADLINE: Duration = Duration::from_secs(15);
 const MAX_PAGE_READS: usize = 3;
 const MAX_SOURCE_URL_BYTES: usize = 4096;
 
+/// Deterministic guard deciding whether an `auto` web-search turn must perform
+/// real live search (explicit search instructions or clearly realtime/time-sensitive
+/// queries), rather than allowing an unverified model-only answer.
+pub fn requires_live_search(query: &str) -> bool {
+    let normalized = query.trim().to_lowercase().replace('’', "'");
+    if normalized.is_empty() {
+        return false;
+    }
+
+    const EXPLICIT_CUES: &[&str] = &[
+        // Chinese explicit search instructions
+        "联网",
+        "上网查",
+        "上网搜",
+        "网上查",
+        "网上搜",
+        "搜索一下",
+        "查一下最新",
+        "帮我搜",
+        "在线搜索",
+        "网页搜索",
+        "全网搜索",
+        // English explicit search instructions
+        "search online",
+        "web search",
+        "search the web",
+        "look up online",
+        "search google",
+    ];
+    if EXPLICIT_CUES.iter().any(|cue| normalized.contains(cue)) {
+        return true;
+    }
+    if normalized.starts_with("google ")
+        || normalized.contains("please google ")
+        || normalized.contains("can you google ")
+        || normalized.contains("could you google ")
+        || normalized.contains("help me google ")
+    {
+        return true;
+    }
+
+    const REALTIME_CUES: &[&str] = &[
+        // Chinese realtime / time-sensitive queries
+        "今天的新闻",
+        "今日新闻",
+        "今天新闻",
+        "今天天气",
+        "今天的天气",
+        "今日天气",
+        "最新新闻",
+        "最新消息",
+        "热点新闻",
+        "实时新闻",
+        "实时汇率",
+        "今天汇率",
+        "今日汇率",
+        "最新汇率",
+        "最新股价",
+        "实时股价",
+        "今天股价",
+        "今日股价",
+        "实时比分",
+        "最新比分",
+        // English realtime / time-sensitive queries
+        "today's news",
+        "todays news",
+        "news today",
+        "latest news",
+        "breaking news",
+        "current news",
+        "current weather",
+        "weather today",
+        "today's weather",
+        "todays weather",
+        "live score",
+        "live scores",
+        "exchange rate today",
+        "current exchange rate",
+        "live exchange rate",
+        "stock price today",
+        "current stock price",
+        "latest stock price",
+    ];
+    REALTIME_CUES.iter().any(|cue| normalized.contains(cue))
+}
+
+/// Clean a user question into a safe, bounded public search query for proactive
+/// live search when the model skipped calling `web_search`.
+pub fn clean_search_query(query: &str) -> String {
+    let collapsed = query
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let mut stripped = trimmed;
+    const PREFIXES: &[&str] = &[
+        "请帮我联网搜索一下",
+        "请帮我联网查一下",
+        "请帮我联网查",
+        "请联网搜索一下",
+        "请联网查一下",
+        "请联网搜索",
+        "请联网查",
+        "帮我联网搜索一下",
+        "帮我联网查一下",
+        "帮我联网查",
+        "联网搜索一下",
+        "联网查一下",
+        "联网搜索",
+        "联网查",
+        "请上网查一下",
+        "请上网查",
+        "上网查一下",
+        "上网查",
+        "上网搜一下",
+        "上网搜",
+        "网上查一下",
+        "网上查",
+        "网上搜一下",
+        "网上搜",
+        "帮我搜一下",
+        "帮我搜",
+        "搜索一下",
+    ];
+    for prefix in PREFIXES {
+        if let Some(rest) = stripped.strip_prefix(prefix) {
+            let rest = rest.trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '：' | ':' | '，' | ',')
+            });
+            if !rest.is_empty() {
+                stripped = rest;
+                break;
+            }
+        }
+    }
+
+    let lower = stripped.to_lowercase();
+    const EN_PREFIXES: &[&str] = &[
+        "please search online for ",
+        "please search the web for ",
+        "please look up online ",
+        "please google ",
+        "search online for ",
+        "search the web for ",
+        "web search for ",
+        "look up online ",
+        "search online ",
+        "web search ",
+        "google ",
+    ];
+    for prefix in EN_PREFIXES {
+        if lower.starts_with(prefix) && stripped.len() > prefix.len() {
+            let candidate = stripped[prefix.len()..].trim();
+            if !candidate.is_empty() {
+                stripped = candidate;
+                break;
+            }
+        }
+    }
+
+    stripped.chars().take(MAX_PUBLIC_QUERY_CHARS).collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PublicQueryError {
     #[error("The public search query is empty")]
@@ -752,5 +922,78 @@ mod tests {
                 SearchUpdate::Status(SearchStatus::Cancelled),
             ]
         ));
+    }
+
+    #[test]
+    fn requires_live_search_matches_explicit_and_realtime_queries_only() {
+        for must_search in [
+            "请联网查今天的新闻",
+            "联网搜索 Rust 最新版本",
+            "上网查一下北京交通",
+            "网上查最近的展会",
+            "网上搜一下这个错误",
+            "搜索一下今天的科技资讯",
+            "查一下最新的 macOS 版本",
+            "帮我搜一下机票信息",
+            "今天的新闻有哪些",
+            "今日新闻速览",
+            "今天天气怎么样",
+            "今日天气预报",
+            "最新新闻",
+            "实时汇率美元兑人民币",
+            "最新股价 AAPL",
+            "Please search online for Rust releases",
+            "Can you do a web search for AI news?",
+            "Search the web for Tokyo flights",
+            "Look up online the release date",
+            "google Rust 1.85 release notes",
+            "What is today's news?",
+            "What is today’s news?",
+            "Give me the latest news",
+            "What is the current weather in Tokyo?",
+            "weather today in Shanghai",
+            "Check the live score",
+            "USD to CNY exchange rate today",
+        ] {
+            assert!(
+                requires_live_search(must_search),
+                "expected requires_live_search=true for: {must_search}"
+            );
+        }
+
+        for stable_knowledge in [
+            "",
+            "   ",
+            "什么是 RAG？",
+            "Rust 的所有权机制是什么",
+            "记住代号蓝鲸",
+            "我刚才的代号是什么？",
+            "Explain TCP handshake",
+            "Write a haiku",
+            "What is Google Cloud?",
+            "Search Rust documentation",
+            "查一下并计算",
+            "现在几点？再精确算一下0.1+0.2。",
+        ] {
+            assert!(
+                !requires_live_search(stable_knowledge),
+                "expected requires_live_search=false for: {stable_knowledge}"
+            );
+        }
+    }
+
+    #[test]
+    fn clean_search_query_strips_command_prefixes_and_control_chars() {
+        assert_eq!(clean_search_query("请联网查今天的新闻"), "今天的新闻");
+        assert_eq!(clean_search_query("帮我搜一下今天天气"), "今天天气");
+        assert_eq!(
+            clean_search_query("Please search online for latest Rust news"),
+            "latest Rust news"
+        );
+        assert_eq!(clean_search_query("google Rust 1.85"), "Rust 1.85");
+        assert_eq!(clean_search_query("联网查"), "联网查");
+        assert_eq!(clean_search_query("今天\n的\t新闻"), "今天 的 新闻");
+        let long = "a".repeat(500);
+        assert_eq!(clean_search_query(&long).chars().count(), MAX_PUBLIC_QUERY_CHARS);
     }
 }

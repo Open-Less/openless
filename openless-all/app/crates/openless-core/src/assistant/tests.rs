@@ -167,8 +167,15 @@ impl AssistantContextProvider for Context {
 #[derive(Default)]
 struct Search {
     calls: AtomicUsize,
+    disabled: AtomicBool,
+    queries: Mutex<Vec<String>>,
+    outcome: Mutex<Option<Result<AskSearchResult, BackendError>>>,
 }
 impl crate::ask::SearchTool for Search {
+    fn enabled(&self) -> BoxFuture<'_, Result<bool, BackendError>> {
+        Box::pin(async { Ok(!self.disabled.load(Ordering::SeqCst)) })
+    }
+
     fn search(
         &self,
         request: AskSearchRequest,
@@ -176,15 +183,24 @@ impl crate::ask::SearchTool for Search {
         progress: AskToolSink,
     ) -> BoxFuture<'_, Result<AskSearchResult, BackendError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.queries.lock().push(request.public_query.clone());
+        let scripted = self.outcome.lock().take();
         Box::pin(async move {
-            let source = AskSource {
+            progress(AskToolProgress::Status(AskSearchStatus::Searching));
+            if let Some(outcome) = scripted {
+                return outcome;
+            }
+            let mut source = AskSource {
                 source_id: request.key.tool_call_id.to_string(),
                 url: "https://example.com/release".into(),
                 title: "Release".into(),
                 snippet: None,
                 providers: Vec::new(),
-                read_status: AskReadStatus::Read,
+                read_status: AskReadStatus::Discovered,
             };
+            progress(AskToolProgress::Source(source.clone()));
+            progress(AskToolProgress::Status(AskSearchStatus::Reading));
+            source.read_status = AskReadStatus::Read;
             progress(AskToolProgress::Source(source.clone()));
             Ok(AskSearchResult::Done {
                 evidence: json!({"source":source,"excerpt":"Verified fixture fact"}).to_string(),
@@ -657,4 +673,158 @@ async fn p2_unknown_window_finishes_after_large_voice_evidence() {
     let output: serde_json::Value =
         serde_json::from_str(&requests[1].tools.results[0].output).unwrap();
     assert_eq!(output["truncated"], true);
+}
+
+#[tokio::test]
+async fn stable_knowledge_question_skips_web_search_and_streams_directly() {
+    assert!(!requires_live_search("什么是 RAG？"));
+    let model = Arc::new(Model::new(vec![Step::Text(
+        "RAG 是检索增强生成（Retrieval-Augmented Generation）。".into(),
+    )]));
+    let search = Arc::new(Search::default());
+    let (sink, observed) = events();
+    let response = runtime(model.clone(), Arc::new(Context::default()), search.clone())
+        .run(request("什么是 RAG？"), AskCancellation::default(), sink)
+        .await
+        .unwrap();
+    assert!(response.text.contains("检索增强生成"));
+    assert_eq!(search.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(model.requests.lock().len(), 1);
+    let events = observed.lock();
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, AssistantEvent::SearchStatus { .. })));
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, AssistantEvent::TextDelta(delta) if delta.contains("检索增强生成"))));
+}
+
+#[tokio::test]
+async fn explicit_web_search_proactively_searches_and_emits_search_status_and_sources() {
+    assert!(requires_live_search("请联网查今天的新闻"));
+    let model = Arc::new(Model::new(vec![
+        // Model first tries to answer from memory without calling web_search
+        Step::Text("UNVERIFIED_SPECULATIVE_GUESS".into()),
+        // After proactive search injects verified evidence, model produces grounded answer
+        Step::Text("今日要闻见 https://example.com/release".into()),
+    ]));
+    let search = Arc::new(Search::default());
+    let (sink, observed) = events();
+    let response = runtime(model.clone(), Arc::new(Context::default()), search.clone())
+        .run(
+            request("请联网查今天的新闻"),
+            AskCancellation::default(),
+            sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.text, "今日要闻见 https://example.com/release");
+    assert_eq!(search.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(search.queries.lock().as_slice(), ["今天的新闻"]);
+    assert_eq!(model.requests.lock().len(), 2);
+    assert!(content(&model.requests.lock()[1]).contains("https://example.com/release"));
+
+    let events = observed.lock();
+    // Speculative guess must NEVER be streamed as TextDelta
+    assert!(!events.iter().any(
+        |event| matches!(event, AssistantEvent::TextDelta(delta) if delta.contains("UNVERIFIED_SPECULATIVE_GUESS"))
+    ));
+    let statuses: Vec<AskSearchStatus> = events
+        .iter()
+        .filter_map(|event| match event {
+            AssistantEvent::SearchStatus { status, .. } => Some(status.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            AskSearchStatus::Searching,
+            AskSearchStatus::Reading,
+            AskSearchStatus::Done,
+        ]
+    );
+    assert!(events.iter().any(
+        |event| matches!(event, AssistantEvent::Source { source, .. } if source.url == "https://example.com/release")
+    ));
+}
+
+#[tokio::test]
+async fn explicit_web_search_fails_honestly_when_disabled_failed_or_unverified() {
+    // 1. Search disabled -> immediately emits Disabled and never calls model
+    {
+        let model = Arc::new(Model::new(vec![]));
+        let search = Arc::new(Search::default());
+        search.disabled.store(true, Ordering::SeqCst);
+        let (sink, observed) = events();
+        let err = runtime(model.clone(), Arc::new(Context::default()), search.clone())
+            .run(
+                request("请联网查今天的新闻"),
+                AskCancellation::default(),
+                sink,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.code, BackendErrorCode::Unsupported);
+        assert_eq!(err.message, "askSearchDisabled");
+        assert_eq!(model.requests.lock().len(), 0);
+        assert_eq!(search.calls.load(Ordering::SeqCst), 0);
+        assert!(observed.lock().iter().any(|event| matches!(
+            event,
+            AssistantEvent::SearchStatus {
+                status: AskSearchStatus::Disabled,
+                error: Some(err),
+                ..
+            } if err.message == "askSearchDisabled"
+        )));
+    }
+
+    // 2. Search returns Error / NoResults / SnippetOnly -> never passes off unverified guess
+    for (scripted, expected_status, expected_message) in [
+        (
+            Err(BackendError::new(
+                BackendErrorCode::Provider,
+                "upstream search error",
+            )),
+            AskSearchStatus::Error,
+            "askSearchFailed",
+        ),
+        (
+            Ok(AskSearchResult::NoResults),
+            AskSearchStatus::NoResults,
+            "askSearchNoResults",
+        ),
+        (
+            Ok(AskSearchResult::SnippetOnly),
+            AskSearchStatus::SnippetOnly,
+            "askSearchUnverified",
+        ),
+    ] {
+        let model = Arc::new(Model::new(vec![Step::Text(
+            "UNVERIFIED_HALLUCINATION".into(),
+        )]));
+        let search = Arc::new(Search::default());
+        *search.outcome.lock() = Some(scripted);
+        let (sink, observed) = events();
+        let err = runtime(model.clone(), Arc::new(Context::default()), search.clone())
+            .run(
+                request("请联网查今天的新闻"),
+                AskCancellation::default(),
+                sink,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.message, expected_message);
+        assert_eq!(search.calls.load(Ordering::SeqCst), 1);
+        let events = observed.lock();
+        assert!(!events.iter().any(
+            |event| matches!(event, AssistantEvent::TextDelta(delta) if delta.contains("UNVERIFIED_HALLUCINATION"))
+        ));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AssistantEvent::SearchStatus { status, .. } if *status == expected_status
+        )));
+    }
 }

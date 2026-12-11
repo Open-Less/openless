@@ -17745,6 +17745,238 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ask_composer_dictation_emits_completed_failed_empty_and_cancelled_without_inserting() {
+        use crate::testing::{FixtureDictationEngine, FixtureTextInserter};
+
+        let make_backend = |data_dir: std::path::PathBuf, engine: Arc<FixtureDictationEngine>| {
+            let inserter = Arc::new(FixtureTextInserter::with_outcome(InsertOutcome::Inserted));
+            let backend = OpenLessBackend::new(
+                BackendConfig {
+                    data_dir,
+                    ..BackendConfig::default()
+                },
+                BackendDependencies {
+                    host_actions: Arc::new(FakeHost::default()),
+                    text_inserter: inserter.clone(),
+                    dictation_engine: engine,
+                    task_spawner: Arc::new(TokioTaskSpawner),
+                    ..BackendDependencies::unsupported()
+                },
+            )
+            .unwrap();
+            (backend, inserter)
+        };
+
+        // 1. Success: insert_text=false, no inserter calls, DictationCompleted emitted with text
+        {
+            let data = TestDataDir::new("ask-composer-success");
+            let engine = Arc::new(FixtureDictationEngine::successful(
+                "原始语音转写",
+                "请帮我总结这篇文章",
+            ));
+            let (backend, inserter) = make_backend(data.path().to_owned(), engine.clone());
+            backend.start().await.unwrap();
+            let mut events = backend.subscribe();
+            let id = SessionId::new();
+            backend
+                .start_dictation_for_ask_composer(id, || true)
+                .await
+                .unwrap();
+            let result = backend.stop_dictation_session(id).await.unwrap();
+            assert_eq!(result.polished_text, "请帮我总结这篇文章");
+            assert_eq!(result.inserted, crate::types::InsertStatus::NotRequested);
+            assert!(!engine.contexts().last().unwrap().insertion.enabled);
+            assert!(inserter.actions().is_empty());
+
+            let mut completed_text = None;
+            while let Ok(event) = events.try_recv() {
+                if let BackendEventKind::DictationCompleted(done) = event.kind {
+                    if done.session_id == id {
+                        completed_text = Some(done.polished_text);
+                    }
+                }
+            }
+            assert_eq!(completed_text.as_deref(), Some("请帮我总结这篇文章"));
+            backend.shutdown().await.unwrap();
+        }
+
+        // 2. Empty transcript: emits Failed and no DictationCompleted
+        {
+            let data = TestDataDir::new("ask-composer-empty");
+            let engine = Arc::new(FixtureDictationEngine::successful("   ", ""));
+            let (backend, inserter) = make_backend(data.path().to_owned(), engine);
+            backend.start().await.unwrap();
+            let mut events = backend.subscribe();
+            let id = SessionId::new();
+            backend
+                .start_dictation_for_ask_composer(id, || true)
+                .await
+                .unwrap();
+            let err = backend.stop_dictation_session(id).await.unwrap_err();
+            assert_eq!(err.code, BackendErrorCode::Provider);
+            assert!(inserter.actions().is_empty());
+
+            let mut saw_failed = false;
+            let mut saw_completed = false;
+            while let Ok(event) = events.try_recv() {
+                match event.kind {
+                    BackendEventKind::DictationStateChanged(snapshot)
+                        if snapshot.session_id == Some(id)
+                            && snapshot.phase == DictationPhase::Failed =>
+                    {
+                        saw_failed = true;
+                    }
+                    BackendEventKind::DictationCompleted(_) => saw_completed = true,
+                    _ => {}
+                }
+            }
+            assert!(saw_failed);
+            assert!(!saw_completed);
+            backend.shutdown().await.unwrap();
+        }
+
+        // 3. ASR error: emits Failed and no DictationCompleted
+        {
+            let data = TestDataDir::new("ask-composer-asr-error");
+            let engine = Arc::new(FixtureDictationEngine::failing(BackendError::new(
+                BackendErrorCode::Provider,
+                "asr fixture failure",
+            )));
+            let (backend, inserter) = make_backend(data.path().to_owned(), engine);
+            backend.start().await.unwrap();
+            let mut events = backend.subscribe();
+            let id = SessionId::new();
+            backend
+                .start_dictation_for_ask_composer(id, || true)
+                .await
+                .unwrap();
+            let err = backend.stop_dictation_session(id).await.unwrap_err();
+            assert_eq!(err.code, BackendErrorCode::Provider);
+            assert!(inserter.actions().is_empty());
+
+            let mut saw_failed = false;
+            let mut saw_completed = false;
+            while let Ok(event) = events.try_recv() {
+                match event.kind {
+                    BackendEventKind::DictationStateChanged(snapshot)
+                        if snapshot.session_id == Some(id)
+                            && snapshot.phase == DictationPhase::Failed =>
+                    {
+                        saw_failed = true;
+                    }
+                    BackendEventKind::DictationCompleted(_) => saw_completed = true,
+                    _ => {}
+                }
+            }
+            assert!(saw_failed);
+            assert!(!saw_completed);
+            backend.shutdown().await.unwrap();
+        }
+
+        // 4. Cancel: emits Cancelled and is_current=false rejects immediately
+        {
+            let data = TestDataDir::new("ask-composer-cancel");
+            let engine = Arc::new(FixtureDictationEngine::successful("raw", "polished"));
+            let (backend, inserter) = make_backend(data.path().to_owned(), engine);
+            backend.start().await.unwrap();
+            let stale_err = backend
+                .start_dictation_for_ask_composer(SessionId::new(), || false)
+                .await
+                .unwrap_err();
+            assert_eq!(stale_err.code, BackendErrorCode::Cancelled);
+
+            let mut events = backend.subscribe();
+            let id = SessionId::new();
+            backend
+                .start_dictation_for_ask_composer(id, || true)
+                .await
+                .unwrap();
+            backend.cancel_dictation(Some(id)).await.unwrap();
+            assert!(inserter.actions().is_empty());
+
+            let mut saw_cancelled = false;
+            while let Ok(event) = events.try_recv() {
+                if let BackendEventKind::DictationStateChanged(snapshot) = event.kind {
+                    if snapshot.phase == DictationPhase::Cancelled {
+                        saw_cancelled = true;
+                    }
+                }
+            }
+            assert!(saw_cancelled);
+            backend.shutdown().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn deepseek_ask_fallback_preserves_traditional_dictation_asr_provider() {
+        use crate::ask::{AskModelFactory, ConfiguredAskModels};
+        use crate::CredentialNamespace;
+
+        let data = TestDataDir::new("deepseek-ask-keeps-asr");
+        let credentials = Arc::new(crate::InMemoryCredentialStore::default());
+        let mut deps = BackendDependencies::unsupported();
+        deps.credential_store = credentials.clone();
+        let backend = OpenLessBackend::new(
+            BackendConfig {
+                data_dir: data.path().to_owned(),
+                ..BackendConfig::default()
+            },
+            deps,
+        )
+        .unwrap();
+
+        let asr_channel = backend
+            .create_channel(ChannelKind::Asr, "volcengine".into(), "Volcengine".into())
+            .await
+            .unwrap();
+        backend
+            .set_active_provider(ProviderSlot::Asr, asr_channel.clone())
+            .await
+            .unwrap();
+        for (account, value) in [
+            ("volcengine.app_key", "app-key-fixture"),
+            ("volcengine.access_key", "access-key-fixture"),
+        ] {
+            credentials
+                .write(
+                    CredentialKey::new(CredentialNamespace::Asr, Some(asr_channel.clone()), account)
+                        .unwrap(),
+                    SecretValue::new(value),
+                )
+                .await
+                .unwrap();
+        }
+        credentials
+            .write(
+                CredentialKey::new(
+                    CredentialNamespace::Application,
+                    None,
+                    crate::deepseek_suite::CONFIG_ACCOUNT,
+                )
+                .unwrap(),
+                SecretValue::new(r#"{"apiKey":"sk-deepseek-suite-fixture","voice":"stella"}"#),
+            )
+            .await
+            .unwrap();
+
+        let mut prefs = backend.get_preferences();
+        prefs.pipeline_mode = crate::shared_types::PipelineMode::Traditional;
+        prefs.multimodal_pipeline_enabled = false;
+        prefs.active_llm_provider.clear();
+        backend.set_preferences(prefs.clone()).unwrap();
+
+        let factory = ConfiguredAskModels::new(credentials, backend.preferences.clone());
+        let ask_model = factory.prepare(false).await.unwrap();
+        assert_eq!(ask_model.label().service, "deepseek");
+        assert_eq!(ask_model.label().channel, crate::deepseek_suite::CHANNEL_ID);
+        assert_eq!(ask_model.label().model, crate::deepseek_suite::MODEL);
+
+        let asr = backend.resolve_dictation_asr_provider(&prefs).await.unwrap();
+        assert_eq!(asr.provider_id, asr_channel);
+        assert_eq!(asr.provider_type, "volcengine");
+    }
+
+    #[tokio::test]
     async fn stop_time_translation_updates_only_the_frozen_polish_choice() {
         use crate::testing::FixtureEngineAction;
 

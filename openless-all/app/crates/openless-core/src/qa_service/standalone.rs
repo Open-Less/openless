@@ -1619,6 +1619,26 @@ impl StandaloneQaService {
                         error,
                     })
                 }
+                AssistantEvent::SearchStatus {
+                    tool_call_id,
+                    status,
+                    error,
+                } => {
+                    if turn.snapshot.tool_call_id == Some(tool_call_id)
+                        && turn.snapshot.search_status == status
+                        && turn.snapshot.search_error == error
+                    {
+                        return None;
+                    }
+                    turn.snapshot.tool_call_id = Some(tool_call_id);
+                    turn.snapshot.search_status = status.clone();
+                    turn.snapshot.search_error = error.clone();
+                    Some(AskEventKind::Search {
+                        tool_call_id,
+                        status,
+                        error,
+                    })
+                }
                 AssistantEvent::Source {
                     tool_call_id,
                     mut source,
@@ -2165,6 +2185,24 @@ impl Conversation {
                         source: source.clone(),
                     });
                 }
+            }
+        }
+        if matches!(
+            turn.snapshot.search_status,
+            AskSearchStatus::Searching | AskSearchStatus::Reading
+        ) {
+            turn.snapshot.search_status = if status == AskTurnStatus::Cancelled {
+                AskSearchStatus::Cancelled
+            } else {
+                AskSearchStatus::Error
+            };
+            turn.snapshot.search_error = error.clone();
+            if let Some(tool_call_id) = turn.snapshot.tool_call_id {
+                events.push(AskEventKind::Search {
+                    tool_call_id,
+                    status: turn.snapshot.search_status.clone(),
+                    error: turn.snapshot.search_error.clone(),
+                });
             }
         }
         turn.snapshot.status = status;

@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use crate::ask::{
-    AskCancellation, AskModel, AskModelCompletion, AskModelFactory, AskToolCall,
-    AskUsagePersistence, SearchTool,
+    AskCancellation, AskModel, AskModelCompletion, AskModelFactory, AskSearchStatus, AskToolCall,
+    AskTurnKey, AskUsagePersistence, SearchTool,
 };
+pub use crate::ask_search::requires_live_search;
 use crate::assistant_api::{
     AssistantActivity, AssistantContextProvider, AssistantEvent, AssistantEventSink,
     AssistantRequest, AssistantResponse, AssistantRuntime, AssistantToolStatus,
@@ -46,6 +47,36 @@ impl PersonalAssistant {
         let events = call::EventGuard::new(events, cancellation.clone());
         check_cancelled(&cancellation)?;
         events.emit(AssistantEvent::Activity(AssistantActivity::Thinking));
+        let user_text = request.text.clone();
+        let live_search_required = requires_live_search(&user_text);
+        if live_search_required {
+            let enabled = tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => return Err(cancelled()),
+                enabled = self.deps.search.enabled() => enabled,
+            };
+            match enabled {
+                Ok(true) => {}
+                Ok(false) => {
+                    let err = error(BackendErrorCode::Unsupported, "askSearchDisabled");
+                    events.emit(AssistantEvent::SearchStatus {
+                        tool_call_id: uuid::Uuid::new_v4(),
+                        status: AskSearchStatus::Disabled,
+                        error: Some(err.clone()),
+                    });
+                    return Err(err);
+                }
+                Err(err) => {
+                    let search_err = error(err.code, "askSearchFailed").retryable(err.retryable);
+                    events.emit(AssistantEvent::SearchStatus {
+                        tool_call_id: uuid::Uuid::new_v4(),
+                        status: AskSearchStatus::Error,
+                        error: Some(search_err.clone()),
+                    });
+                    return Err(search_err);
+                }
+            }
+        }
         let model = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err(cancelled()),
@@ -65,10 +96,12 @@ impl PersonalAssistant {
         }
         let mut plan = budget::Plan::new(request, model.capabilities(), model.supports_tools())?;
         let mut answer = String::new();
+        let mut search_attempted = false;
         for _ in 0..24 {
             self.compact(&mut plan, model.as_ref(), &cancellation, &events)
                 .await?;
             events.emit(AssistantEvent::Activity(AssistantActivity::Thinking));
+            let suppress_text = live_search_required && !search_attempted;
             let (completion, text) = call::run(
                 model.as_ref(),
                 plan.request()?,
@@ -76,73 +109,125 @@ impl PersonalAssistant {
                 &events,
                 self.deps.usage.as_ref(),
                 false,
+                suppress_text,
             )
             .await?;
             check_cancelled(&cancellation)?;
-            answer.push_str(&text);
             match completion {
                 AskModelCompletion::Complete => {
+                    if live_search_required && !search_attempted {
+                        search_attempted = true;
+                        let public_query = crate::ask_search::clean_search_query(&user_text);
+                        let search_tool = AskToolCall::WebSearch {
+                            public_query: public_query.clone(),
+                        };
+                        let outcome = self
+                            .run_tool(key, &search_tool, &cancellation, &events)
+                            .await?;
+                        enforce_live_search_outcome(&outcome)?;
+                        plan.push_search_evidence(&public_query, outcome.into_output())?;
+                        continue;
+                    }
+                    answer.push_str(&text);
                     if text.trim().is_empty() {
                         return Err(error(BackendErrorCode::Provider, "askEmptyAnswer"));
                     }
                     return Ok(AssistantResponse { text: answer });
                 }
                 AskModelCompletion::ToolCall(call) => {
+                    if !suppress_text {
+                        answer.push_str(&text);
+                    }
                     if matches!(call.tool, AskToolCall::ResolveIntent { .. })
                         || !model.supports_tools()
                     {
                         return Err(error(BackendErrorCode::Provider, "askUnexpectedToolCall"));
                     }
-                    let id = uuid::Uuid::new_v4();
-                    let name = tools::name(&call.tool).to_owned();
-                    events.emit(AssistantEvent::Tool {
-                        tool_call_id: id,
-                        name: name.clone(),
-                        status: AssistantToolStatus::Running,
-                        error: None,
-                    });
-                    let result = tokio::select! {
-                        biased;
-                        _ = cancellation.cancelled() => Err(cancelled()),
-                        result = tokio::time::timeout(
-                            std::time::Duration::from_secs(25),
-                            tools::execute(&self.deps, key, id, &call.tool, &cancellation, &events),
-                        ) => result.unwrap_or_else(|_| Err(error(BackendErrorCode::Provider, "askToolTimeout").retryable(true))),
-                    };
-                    if cancellation.is_cancelled()
-                        || result
-                            .as_ref()
-                            .is_err_and(|e| e.code == BackendErrorCode::Cancelled)
-                    {
-                        events.cancelled_tool(id, name);
-                        return Err(cancelled());
+                    let is_search = matches!(call.tool, AskToolCall::WebSearch { .. });
+                    if is_search {
+                        search_attempted = true;
                     }
-                    let output = match result {
-                        Ok(result) => {
-                            events.emit(AssistantEvent::Tool {
-                                tool_call_id: id,
-                                name,
-                                status: result.status,
-                                error: result.error,
-                            });
-                            result.output
-                        }
-                        Err(err) => {
-                            let public = error(err.code, "askToolFailed").retryable(err.retryable);
-                            events.emit(AssistantEvent::Tool {
-                                tool_call_id: id,
-                                name,
-                                status: AssistantToolStatus::Failed,
-                                error: Some(public.clone()),
-                            });
-                            serde_json::json!({"status":"failed", "code":public.code, "reason":public.message}).to_string()
-                        }
-                    };
-                    plan.push_result(call, output)?;
+                    let outcome = self
+                        .run_tool(key, &call.tool, &cancellation, &events)
+                        .await?;
+                    if live_search_required && is_search {
+                        enforce_live_search_outcome(&outcome)?;
+                    }
+                    plan.push_result(call, outcome.into_output())?;
                 }
             }
         }
         Err(error(BackendErrorCode::Provider, "askToolLimit"))
+    }
+
+    async fn run_tool(
+        &self,
+        key: AskTurnKey,
+        tool: &AskToolCall,
+        cancellation: &AskCancellation,
+        events: &call::EventGuard,
+    ) -> Result<ToolRunOutcome, BackendError> {
+        let id = uuid::Uuid::new_v4();
+        let name = tools::name(tool).to_owned();
+        let is_search = matches!(tool, AskToolCall::WebSearch { .. });
+        events.emit(AssistantEvent::Tool {
+            tool_call_id: id,
+            name: name.clone(),
+            status: AssistantToolStatus::Running,
+            error: None,
+        });
+        let result = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => Err(cancelled()),
+            result = tokio::time::timeout(
+                std::time::Duration::from_secs(25),
+                tools::execute(&self.deps, key, id, tool, cancellation, events),
+            ) => result.unwrap_or_else(|_| Err(error(BackendErrorCode::Provider, "askToolTimeout").retryable(true))),
+        };
+        if cancellation.is_cancelled()
+            || result
+                .as_ref()
+                .is_err_and(|e| e.code == BackendErrorCode::Cancelled)
+        {
+            events.cancelled_tool(id, name);
+            return Err(cancelled());
+        }
+        match result {
+            Ok(result) => {
+                events.emit(AssistantEvent::Tool {
+                    tool_call_id: id,
+                    name,
+                    status: result.status,
+                    error: result.error.clone(),
+                });
+                Ok(ToolRunOutcome::Completed(result))
+            }
+            Err(err) => {
+                let public = error(err.code, "askToolFailed").retryable(err.retryable);
+                let search_error = if err.message == "askToolTimeout" {
+                    err.clone()
+                } else {
+                    error(err.code, "askSearchFailed").retryable(err.retryable)
+                };
+                if is_search {
+                    events.emit(AssistantEvent::SearchStatus {
+                        tool_call_id: id,
+                        status: AskSearchStatus::Error,
+                        error: Some(search_error.clone()),
+                    });
+                }
+                events.emit(AssistantEvent::Tool {
+                    tool_call_id: id,
+                    name,
+                    status: AssistantToolStatus::Failed,
+                    error: Some(public.clone()),
+                });
+                Ok(ToolRunOutcome::Failed {
+                    output: serde_json::json!({"status":"failed", "code":public.code, "reason":public.message}).to_string(),
+                    error: if is_search { search_error } else { public },
+                })
+            }
+        }
     }
 
     async fn compact(
@@ -160,6 +245,7 @@ impl PersonalAssistant {
                 cancellation.clone(),
                 events,
                 self.deps.usage.as_ref(),
+                true,
                 true,
             )
             .await?;
@@ -181,6 +267,38 @@ impl AssistantRuntime for PersonalAssistant {
         events: AssistantEventSink,
     ) -> BoxFuture<'_, Result<AssistantResponse, BackendError>> {
         Box::pin(self.execute(request, cancellation, events))
+    }
+}
+
+enum ToolRunOutcome {
+    Completed(tools::ResultData),
+    Failed { output: String, error: BackendError },
+}
+
+impl ToolRunOutcome {
+    fn into_output(self) -> String {
+        match self {
+            Self::Completed(result) => result.output,
+            Self::Failed { output, .. } => output,
+        }
+    }
+}
+
+fn enforce_live_search_outcome(outcome: &ToolRunOutcome) -> Result<(), BackendError> {
+    match outcome {
+        ToolRunOutcome::Completed(result) => match result.search_outcome {
+            Some(tools::SearchOutcomeKind::Done) | None => Ok(()),
+            Some(tools::SearchOutcomeKind::Disabled) => {
+                Err(error(BackendErrorCode::Unsupported, "askSearchDisabled"))
+            }
+            Some(tools::SearchOutcomeKind::NoResults) => {
+                Err(error(BackendErrorCode::Provider, "askSearchNoResults"))
+            }
+            Some(tools::SearchOutcomeKind::SnippetOnly) => {
+                Err(error(BackendErrorCode::Provider, "askSearchUnverified"))
+            }
+        },
+        ToolRunOutcome::Failed { error: err, .. } => Err(err.clone()),
     }
 }
 

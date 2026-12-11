@@ -2212,3 +2212,299 @@ async fn host_factory_free_live() {
 async fn host_factory_hybrid_missing_key_live() {
     host_factory_selected_search(crate::web_search::SearchProvider::Hybrid, true).await;
 }
+
+fn standalone_with_personal_assistant(
+    search: Arc<Search>,
+) -> (
+    StandaloneQaService,
+    mpsc::UnboundedReceiver<Call>,
+    Arc<Attachments>,
+) {
+    use crate::assistant::{AssistantDependencies, PersonalAssistant};
+    use crate::assistant_api::*;
+
+    struct NoAmbientContext;
+    impl AssistantContextProvider for NoAmbientContext {
+        fn read(
+            &self,
+            _: AskTurnKey,
+            _: AssistantContextQuery,
+            _: AskCancellation,
+        ) -> BoxFuture<'_, Result<AssistantContextResult, BackendError>> {
+            Box::pin(async { panic!("unexpected ambient context read") })
+        }
+    }
+
+    let (sender, calls) = mpsc::unbounded_channel();
+    let attachments = Arc::new(Attachments::default());
+    let models = Arc::new(Factory(Arc::new(TestModel {
+        label: AskModelLabel {
+            service: "fixture".into(),
+            channel: "fixture".into(),
+            model: "fixture".into(),
+            protocol: "fixture".into(),
+        },
+        caps: AskModelCapabilities {
+            context_window: Some(128_000),
+            output_tokens: 256,
+            image_input: false,
+            image_token_reserve: 0,
+            deep_thinking: false,
+        },
+        calls: sender,
+        intent_tool: true,
+    })));
+    let service = StandaloneQaService::new(StandaloneQaDependencies {
+        assistant: Arc::new(PersonalAssistant::new(AssistantDependencies {
+            models: models.clone(),
+            context: Arc::new(NoAmbientContext),
+            search: search.clone(),
+            usage: None,
+        })),
+        models,
+        context: Arc::new(Context::default()),
+        search,
+        attachments: attachments.clone(),
+        spawner: Arc::new(crate::TokioTaskSpawner),
+        history: None,
+        usage: None,
+    });
+    (service, calls, attachments)
+}
+
+#[tokio::test]
+async fn standalone_ask_search_routing_emits_search_status_and_handles_failures() {
+    // 1. A05: Stable knowledge ("什么是 RAG？") does NOT call search and streams directly
+    {
+        let search = Arc::new(Search::default());
+        search
+            .1
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let (service, mut calls, _) = standalone_with_personal_assistant(search.clone());
+        let id = service.open_transient();
+        let mut events = service.subscribe();
+        let turn_id = service
+            .submit(request(id, "stable-rag", "什么是 RAG？"))
+            .await
+            .unwrap();
+        let key = AskTurnKey {
+            conversation_id: id,
+            turn_id,
+        };
+        tokio::time::timeout(Duration::from_secs(3), calls.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .complete_raw(r#"{"route":"answer"}"#);
+        tokio::time::timeout(Duration::from_secs(3), calls.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .complete_raw("RAG 是检索增强生成技术。");
+        assert_eq!(terminal(&mut events, key).await, AskTurnStatus::Completed);
+        assert!(search.0.lock().is_empty());
+        let snap = service.snapshot(id).unwrap();
+        assert_eq!(snap.turns[0].search_status, AskSearchStatus::Idle);
+        assert_eq!(snap.messages[1].text, "RAG 是检索增强生成技术。");
+    }
+
+    // 2. A15: Explicit web search ("请联网查今天的新闻") proactively searches and emits AskEventKind::Search + Source
+    {
+        let search = Arc::new(Search::default());
+        search
+            .1
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let (service, mut calls, _) = standalone_with_personal_assistant(search.clone());
+        let id = service.open_transient();
+        let mut events = service.subscribe();
+        let turn_id = service
+            .submit(request(id, "live-news", "请联网查今天的新闻"))
+            .await
+            .unwrap();
+        let key = AskTurnKey {
+            conversation_id: id,
+            turn_id,
+        };
+        tokio::time::timeout(Duration::from_secs(3), calls.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .complete_raw(r#"{"route":"answer"}"#);
+        // Model skips calling web_search and tries to reply directly
+        tokio::time::timeout(Duration::from_secs(3), calls.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .complete_raw("SPECULATIVE_UNVERIFIED_ANSWER");
+        // Proactive search runs and triggers a second grounded model call
+        let grounded = tokio::time::timeout(Duration::from_secs(3), calls.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(model_text(&grounded.request).contains("private-to-model source body"));
+        grounded.complete_raw("今天的新闻已核实：https://example.com/result");
+
+        assert_eq!(terminal(&mut events, key).await, AskTurnStatus::Completed);
+        assert_eq!(search.0.lock().as_slice(), ["今天的新闻"]);
+
+        let replay = service.events(id, 0).unwrap();
+        let search_statuses: Vec<AskSearchStatus> = replay
+            .events
+            .iter()
+            .filter_map(|event| match &event.kind {
+                AskEventKind::Search { status, .. } => Some(status.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            search_statuses,
+            vec![
+                AskSearchStatus::Searching,
+                AskSearchStatus::Reading,
+                AskSearchStatus::Done,
+            ]
+        );
+        assert!(replay.events.iter().any(|event| matches!(
+            &event.kind,
+            AskEventKind::Source { source, .. } if source.url == "https://example.com/result"
+        )));
+        assert!(!replay.events.iter().any(|event| matches!(
+            &event.kind,
+            AskEventKind::AnswerDelta { delta, .. } if delta.contains("SPECULATIVE_UNVERIFIED_ANSWER")
+        )));
+
+        let snap = service.snapshot(id).unwrap();
+        assert_eq!(snap.turns[0].search_status, AskSearchStatus::Done);
+        assert_eq!(
+            snap.submission.as_ref().unwrap().search_status,
+            AskSearchStatus::Done
+        );
+        assert!(snap.turns[0].tool_call_id.is_some());
+        assert_eq!(
+            snap.messages[1].text,
+            "今天的新闻已核实：https://example.com/result"
+        );
+    }
+
+    // 3. Explicit web search with search disabled -> emits AskSearchStatus::Disabled and fails honestly
+    {
+        let search = Arc::new(Search::default());
+        search
+            .1
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let (service, mut calls, _) = standalone_with_personal_assistant(search.clone());
+        let id = service.open_transient();
+        let mut events = service.subscribe();
+        let turn_id = service
+            .submit(request(id, "live-disabled", "请联网查今天的新闻"))
+            .await
+            .unwrap();
+        let key = AskTurnKey {
+            conversation_id: id,
+            turn_id,
+        };
+        tokio::time::timeout(Duration::from_secs(3), calls.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .complete_raw(r#"{"route":"answer"}"#);
+        assert_eq!(terminal(&mut events, key).await, AskTurnStatus::Failed);
+        assert!(search.0.lock().is_empty());
+        let snap = service.snapshot(id).unwrap();
+        assert_eq!(snap.turns[0].search_status, AskSearchStatus::Disabled);
+        assert_eq!(
+            snap.turns[0].search_error.as_ref().unwrap().message,
+            "askSearchDisabled"
+        );
+        assert_eq!(
+            snap.turns[0].error.as_ref().unwrap().message,
+            "askSearchDisabled"
+        );
+        assert!(snap.messages[1].text.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn independent_sessions_end_all_and_open_transient_isolate_model_payload() {
+    let search = Arc::new(Search::default());
+    let (service, mut calls, attachments) = standalone_with_personal_assistant(search);
+
+    // Session 1: send text + attachment containing secret codename
+    let session1 = service.open_transient();
+    let mut events = service.subscribe();
+    let attachment_id = Uuid::new_v4();
+    attachments.1.lock().insert(
+        attachment_id,
+        (session1, Arc::from("附件机密代号：虎鲸")),
+    );
+    let mut first_req = request(session1, "session-1-turn-1", "记住代号蓝鲸");
+    first_req.attachment_ids.push(attachment_id);
+    let turn1_id = service.submit(first_req).await.unwrap();
+    let turn1 = AskTurnKey {
+        conversation_id: session1,
+        turn_id: turn1_id,
+    };
+    tokio::time::timeout(Duration::from_secs(3), calls.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .complete_raw(r#"{"route":"answer"}"#);
+    let session1_call = tokio::time::timeout(Duration::from_secs(3), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let session1_payload = model_text(&session1_call.request);
+    assert!(session1_payload.contains("蓝鲸"));
+    assert!(session1_payload.contains("虎鲸"));
+    session1_call.complete_raw("好的，我已记住代号蓝鲸。");
+    assert_eq!(terminal(&mut events, turn1).await, AskTurnStatus::Completed);
+
+    // End all sessions and start a fresh transient Session 2 (A13)
+    service.end_all();
+    assert!(service.snapshot(session1).is_err());
+    assert!(attachments.1.lock().is_empty());
+
+    let session2 = service.open_transient();
+    assert_ne!(session1, session2);
+    let turn2_id = service
+        .submit(request(session2, "session-2-turn-1", "我刚才的代号是什么？"))
+        .await
+        .unwrap();
+    let turn2 = AskTurnKey {
+        conversation_id: session2,
+        turn_id: turn2_id,
+    };
+
+    // Inspect routing call in Session 2: zero leakage from Session 1
+    let session2_route = tokio::time::timeout(Duration::from_secs(3), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let route_payload = model_text(&session2_route.request);
+    assert!(!route_payload.contains("蓝鲸"), "route leaked session 1: {route_payload}");
+    assert!(!route_payload.contains("虎鲸"), "route leaked session 1 attachment: {route_payload}");
+    assert!(!route_payload.contains("记住代号"));
+    session2_route.complete_raw(r#"{"route":"answer"}"#);
+
+    // Inspect assistant call in Session 2: strictly 1 message and ZERO Session 1 text/attachments
+    let session2_answer = tokio::time::timeout(Duration::from_secs(3), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(session2_answer.request.messages.len(), 1);
+    let answer_payload = model_text(&session2_answer.request);
+    assert!(answer_payload.contains("我刚才的代号是什么？"));
+    assert!(
+        !answer_payload.contains("蓝鲸"),
+        "session 2 leaked session 1 text: {answer_payload}"
+    );
+    assert!(
+        !answer_payload.contains("虎鲸"),
+        "session 2 leaked session 1 attachment: {answer_payload}"
+    );
+    assert!(!answer_payload.contains("记住代号"));
+    assert!(session2_answer.request.tools.results.is_empty());
+
+    session2_answer.complete_raw("当前对话里还没有提到任何代号。");
+    assert_eq!(terminal(&mut events, turn2).await, AskTurnStatus::Completed);
+}

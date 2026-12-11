@@ -31,6 +31,56 @@ impl ConfiguredAskModels {
             preferences,
         }
     }
+
+    async fn prepare_route(
+        &self,
+        route: &crate::dictation_context::ProviderInvocation,
+        suite: bool,
+    ) -> Result<Arc<dyn AskModel>, BackendError> {
+        if !suite
+            && matches!(
+                route.provider_type.as_str(),
+                crate::polish::CODEX_OAUTH_PROVIDER_ID | crate::siwc::PROVIDER_ID
+            )
+        {
+            return Err(ask_error(
+                BackendErrorCode::Unsupported,
+                "askModelProtocolUnsupported",
+            ));
+        }
+        let provider =
+            build_cloud_channel_provider(self.credentials.as_ref(), route, suite, false, None)
+                .await
+                .map_err(|error| {
+                    if error.code == BackendErrorCode::Provider {
+                        ask_error(BackendErrorCode::Provider, "askModelNotConfigured")
+                    } else {
+                        error
+                    }
+                })?;
+        let provider = match provider {
+            CloudPolisherProvider::OpenAi(ActiveLLMProvider::OpenAI(provider)) => {
+                let config = provider.ask_config();
+                config.protocol.validate_headers(&config.extra_headers)?;
+                Wire::Compatible(provider)
+            }
+            CloudPolisherProvider::Gemini(provider) => Wire::Gemini(provider),
+            CloudPolisherProvider::OpenAi(ActiveLLMProvider::Codex(_)) => {
+                return Err(ask_error(
+                    BackendErrorCode::Unsupported,
+                    "askModelProtocolUnsupported",
+                ));
+            }
+        };
+        Ok(Arc::new(PreparedModel::new(route.provider_id.clone(), provider)) as Arc<dyn AskModel>)
+    }
+}
+
+fn should_fallback_to_deepseek_suite(error: &BackendError) -> bool {
+    matches!(
+        error.message.as_str(),
+        "askModelNotConfigured" | "askModelProtocolUnsupported"
+    )
 }
 
 impl AskModelFactory for ConfiguredAskModels {
@@ -44,57 +94,43 @@ impl AskModelFactory for ConfiguredAskModels {
                 preferences.multimodal_pipeline_enabled,
                 preferences.pipeline_mode,
             ) == crate::shared_types::PipelineMode::Deepseek;
-            let route = if suite {
-                crate::deepseek_suite::invocation(false)
-            } else {
-                crate::provider_resolution::resolve_session_provider(
-                    &self.credentials,
-                    ProviderSlot::Llm,
-                    &preferences.active_llm_provider,
-                )
-                .await
-                .map_err(|error| {
-                    if error.code == BackendErrorCode::InvalidState {
+            if suite {
+                let route = crate::deepseek_suite::invocation(false);
+                return self.prepare_route(&route, true).await;
+            }
+            let primary = match crate::provider_resolution::resolve_session_provider(
+                &self.credentials,
+                ProviderSlot::Llm,
+                &preferences.active_llm_provider,
+            )
+            .await
+            {
+                Ok(route) => self.prepare_route(&route, false).await,
+                Err(error) => Err(
+                    if error.code == BackendErrorCode::InvalidState
+                        || (error.code == BackendErrorCode::InvalidArgument
+                            && preferences.active_llm_provider.trim().is_empty())
+                    {
                         ask_error(BackendErrorCode::Provider, "askModelNotConfigured")
                     } else {
                         error
+                    },
+                ),
+            };
+            match primary {
+                Ok(model) => Ok(model),
+                Err(primary_error) if should_fallback_to_deepseek_suite(&primary_error) => {
+                    if crate::deepseek_suite::DeepSeekSuiteConfig::load(self.credentials.as_ref())
+                        .await
+                        .is_ok_and(|config| config.configured())
+                    {
+                        let route = crate::deepseek_suite::invocation(false);
+                        return self.prepare_route(&route, true).await;
                     }
-                })?
-            };
-            if matches!(
-                route.provider_type.as_str(),
-                crate::polish::CODEX_OAUTH_PROVIDER_ID | crate::siwc::PROVIDER_ID
-            ) {
-                return Err(ask_error(
-                    BackendErrorCode::Unsupported,
-                    "askModelProtocolUnsupported",
-                ));
+                    Err(primary_error)
+                }
+                Err(primary_error) => Err(primary_error),
             }
-            let provider =
-                build_cloud_channel_provider(self.credentials.as_ref(), &route, suite, false, None)
-                    .await
-                    .map_err(|error| {
-                        if error.code == BackendErrorCode::Provider {
-                            ask_error(BackendErrorCode::Provider, "askModelNotConfigured")
-                        } else {
-                            error
-                        }
-                    })?;
-            let provider = match provider {
-                CloudPolisherProvider::OpenAi(ActiveLLMProvider::OpenAI(provider)) => {
-                    let config = provider.ask_config();
-                    config.protocol.validate_headers(&config.extra_headers)?;
-                    Wire::Compatible(provider)
-                }
-                CloudPolisherProvider::Gemini(provider) => Wire::Gemini(provider),
-                CloudPolisherProvider::OpenAi(ActiveLLMProvider::Codex(_)) => {
-                    return Err(ask_error(
-                        BackendErrorCode::Unsupported,
-                        "askModelProtocolUnsupported",
-                    ));
-                }
-            };
-            Ok(Arc::new(PreparedModel::new(route.provider_id, provider)) as Arc<dyn AskModel>)
         })
     }
 }
