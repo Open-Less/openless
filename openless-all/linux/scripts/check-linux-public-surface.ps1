@@ -7,7 +7,7 @@ $surfaceFile = Join-Path $appRoot "../linux/host/src/lib.rs"
 $source = Get-Content -Raw -LiteralPath $surfaceFile
 $linuxManifest = Get-Content -Raw -LiteralPath (Join-Path $appRoot "../linux/host/Cargo.toml")
 $coreManifest = Get-Content -Raw -LiteralPath (Join-Path $appRoot "crates/openless-core/Cargo.toml")
-$coreApi = Get-Content -Raw -LiteralPath (Join-Path $appRoot "crates/openless-core/src/api.rs")
+$coreApi = (Get-ChildItem -LiteralPath (Join-Path $appRoot "crates/openless-core/src/api") -Filter "*.rs" | Sort-Object Name | ForEach-Object { Get-Content -Raw -LiteralPath $_.FullName }) -join "`n"
 # Linux 宿主已经拆成两半：`linux-host` 是纯后端库，`linux-web` 才是可执行入口
 # （Qt 宿主通过 HTTP 命令桥驱动它）。窗口装配的检查跟着入口走。
 $mainSource = Get-Content -Raw -LiteralPath (Join-Path $appRoot "../linux/web/src/main.rs")

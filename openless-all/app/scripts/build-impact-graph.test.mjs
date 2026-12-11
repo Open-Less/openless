@@ -91,7 +91,7 @@ assert.equal(androidShellOnly.macos, false);
 assert.equal(androidShellOnly.windows, false);
 assert.equal(Object.hasOwn(androidShellOnly, 'ios'), false);
 
-const coreChange = computeImpact({ changedFiles: ['openless-all/app/crates/openless-core/src/api.rs'] });
+const coreChange = computeImpact({ changedFiles: ['openless-all/app/crates/openless-core/src/api/mod.rs'] });
 assert.equal(coreChange.macos, true);
 assert.equal(coreChange.windows, true);
 assert.equal(coreChange.android, true);
