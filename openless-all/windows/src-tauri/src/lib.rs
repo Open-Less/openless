@@ -149,7 +149,7 @@ impl openless_desktop_tauri::hooks::DesktopHostHooks for WindowsDesktopHostHooks
     }
 
     fn refresh_tray_microphone_menu(&self, app: &AppHandle) -> Result<(), String> {
-        refresh_tray_microphone_menu(app)
+        refresh_tray_microphone_menu(app).map_err(|e| e.to_string())
     }
 
     fn retire_dictation_references(&self, session_id: openless_core::SessionId) {

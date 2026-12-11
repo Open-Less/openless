@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use tauri::Manager;
 use tauri::State;
 
 // Submodules access the shared Host state, DTOs, and dependency types via use super::*.
