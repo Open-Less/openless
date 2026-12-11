@@ -1995,6 +1995,12 @@ export const es: typeof zhCN = {
       asrAdvancedEnableItnLabel: 'Normalización numérica (enable_itn)',
       asrAdvancedEnableItnHint:
         'Convierte números y unidades hablados en cifras (p. ej., «dos mil veintiséis» → «2026»). Desactívalo para conservar el texto original.',
+      asrAdvancedEnableDdcLabel: 'Eliminación de muletillas (enable_ddc)',
+      asrAdvancedEnableDdcHint:
+        'Filtra muletillas, dudas y tartamudeos durante el reconocimiento ASR de Volcengine.',
+      asrAdvancedEnableNonstreamLabel: 'Reconocimiento en dos pasadas (enable_nonstream)',
+      asrAdvancedEnableNonstreamHint:
+        'Ejecuta una segunda pasada no continua en las pausas para mayor precisión, con un ligero retraso al final del enunciado.',
       volcengineAppKeyLabel: 'APP ID',
       volcengineAccessKeyLabel: 'Access Token',
       volcengineApiKeyLabel: 'Clave API',

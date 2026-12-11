@@ -1039,11 +1039,15 @@ async fn build_cloud_transcription_session(
                 .collect();
             let label =
                 crate::provider_rules::volc_resource_history_label(&credentials.resource_id);
-            let provider = Arc::new(VolcengineStreamingASR::with_task_spawner(
-                credentials,
-                hotwords,
-                Arc::clone(&task_spawner),
-            ));
+            let provider = Arc::new(
+                VolcengineStreamingASR::with_task_spawner(
+                    credentials,
+                    hotwords,
+                    Arc::clone(&task_spawner),
+                )
+                .with_enable_ddc(preparation.advanced_config.enable_ddc)
+                .with_enable_nonstream(preparation.advanced_config.enable_nonstream),
+            );
             provider.set_partial_sink(Arc::clone(&partials));
             provider.open_session().await.map_err(map_asr_error)?;
             (CloudTranscriptionSessionKind::Volcengine(provider), label)
@@ -1435,23 +1439,8 @@ async fn run_cloud_polish(
                 .unwrap_or_default(),
         },
     };
-    let prior_turns: Vec<(String, String)> = context
-        .polish
-        .prior_turns
-        .iter()
-        .rev()
-        .map(|turn| (turn.raw_text.clone(), turn.polished_text.clone()))
-        .collect();
-    let style_system_prompt = if context.polish.translation_active {
-        crate::build_polish_translate_system_prompt(
-            &context.polish.style_system_prompt,
-            &context.polish.translation_target_language,
-        )
-    } else {
-        context.polish.style_system_prompt.clone()
-    };
-    let style_system_prompt = context.with_input_scene_prefix(style_system_prompt);
-    let cursor_context = context.request_cursor_context();
+    let (system, user) = context.effective_polish_prompts(&raw_text);
+    let input_chars = raw_text.chars().count();
     let stream = PolishStreamPublisher::new(
         Arc::clone(&partials),
         Arc::clone(&cancellation),
@@ -1463,100 +1452,49 @@ async fn run_cloud_polish(
     let on_delta = |delta: &str| stream.publish(delta);
     let should_cancel = || stream.should_cancel();
     let result = crate::host_document::permission::dispatch(document_permit, async {
-        if context.polish.selection_input {
-            let (system, user) = context.effective_polish_prompts(&raw_text);
-            match &provider {
-                CloudPolisherProvider::OpenAi(provider) => {
-                    provider
-                        .selection_streaming(system, user, on_delta, should_cancel)
-                        .await
-                }
-                CloudPolisherProvider::Gemini(provider) => {
-                    provider
-                        .selection_streaming(system, user, on_delta, should_cancel)
-                        .await
-                }
+    if context.polish.selection_input {
+        match &provider {
+            CloudPolisherProvider::OpenAi(provider) => {
+                provider
+                    .selection_streaming(system, user, on_delta, should_cancel)
+                    .await
             }
-        } else {
-            match &provider {
-                CloudPolisherProvider::OpenAi(
-                    provider @ crate::polish::ActiveLLMProvider::Codex(_),
-                ) if !context.polish.translation_active => {
-                    provider
-                        .polish(
-                            &raw_text,
-                            context.polish.mode,
-                            &context.polish.hotwords,
-                            &style_system_prompt,
-                            &context.polish.working_languages,
-                            context.polish.chinese_script_preference,
-                            context.polish.output_language_preference,
-                            context.polish.front_app.as_deref(),
-                            cursor_context.as_deref(),
-                            &prior_turns,
-                            context.polish.edit_plan_input,
-                        )
-                        .await
-                }
-                CloudPolisherProvider::OpenAi(provider) => {
-                    provider
-                        .polish_streaming(
-                            &raw_text,
-                            context.polish.mode,
-                            &context.polish.hotwords,
-                            &style_system_prompt,
-                            &context.polish.working_languages,
-                            context.polish.chinese_script_preference,
-                            context.polish.output_language_preference,
-                            context.polish.front_app.as_deref(),
-                            cursor_context.as_deref(),
-                            &prior_turns,
-                            context.polish.edit_plan_input,
-                            on_delta,
-                            should_cancel,
-                        )
-                        .await
-                }
-                CloudPolisherProvider::Gemini(provider) if !context.polish.translation_active => {
-                    provider
-                        .polish(
-                            &raw_text,
-                            context.polish.mode,
-                            &context.polish.hotwords,
-                            &style_system_prompt,
-                            &context.polish.working_languages,
-                            context.polish.chinese_script_preference,
-                            context.polish.output_language_preference,
-                            context.polish.front_app.as_deref(),
-                            cursor_context.as_deref(),
-                            &prior_turns,
-                            context.polish.edit_plan_input,
-                        )
-                        .await
-                }
-                CloudPolisherProvider::Gemini(provider) => {
-                    provider
-                        .polish_streaming(
-                            &raw_text,
-                            context.polish.mode,
-                            &context.polish.hotwords,
-                            &style_system_prompt,
-                            &context.polish.working_languages,
-                            context.polish.chinese_script_preference,
-                            context.polish.output_language_preference,
-                            context.polish.front_app.as_deref(),
-                            cursor_context.as_deref(),
-                            &prior_turns,
-                            context.polish.edit_plan_input,
-                            on_delta,
-                            should_cancel,
-                        )
-                        .await
-                }
+            CloudPolisherProvider::Gemini(provider) => {
+                provider
+                    .selection_streaming(system, user, on_delta, should_cancel)
+                    .await
             }
         }
-    })
-    .await?;
+    } else {
+        match &provider {
+            CloudPolisherProvider::OpenAi(
+                provider @ crate::polish::ActiveLLMProvider::Codex(_),
+            ) if !context.polish.translation_active => {
+                provider.complete_compiled(system, user, input_chars).await
+            }
+            CloudPolisherProvider::OpenAi(provider) => {
+                provider
+                    .complete_compiled_streaming(
+                        system,
+                        user,
+                        input_chars,
+                        false,
+                        on_delta,
+                        should_cancel,
+                    )
+                    .await
+            }
+            CloudPolisherProvider::Gemini(provider) if !context.polish.translation_active => {
+                provider.complete_compiled(system, user).await
+            }
+            CloudPolisherProvider::Gemini(provider) => {
+                provider
+                    .selection_streaming(system, user, on_delta, should_cancel)
+                    .await
+            }
+        }
+    }
+    }).await?;
     if let Some(error) = stream.take_error() {
         return Err(error);
     }
@@ -3221,15 +3159,13 @@ impl DictationEngine for SharedOmniDictationEngine {
             let model_accepts_materials =
                 !transcription_only && (!is_live || !session.provider.is_realtime());
             let sends_materials = model_accepts_materials && !request_materials.is_empty();
-
-            let (mut system_prompt, omni_user_prompt) = if transcription_only {
+            let (system_prompt, omni_user_prompt) = if transcription_only {
                 Default::default()
+            } else if session.provider.is_realtime() {
+                (build_realtime_omni_prompt(&context), String::new())
             } else {
-                build_omni_prompts(&context)
+                context.effective_omni_prompts(sends_materials)
             };
-            if sends_materials {
-                system_prompt.push_str(crate::dictation_references::MATERIAL_POLISH_INSTRUCTIONS);
-            }
             let user_text = if sends_materials {
                 if omni_user_prompt.is_empty() {
                     request_materials.model_input.clone()
@@ -3567,40 +3503,12 @@ const OMNI_REPLY_MARKERS: [&str; 4] = [
 ];
 
 /// Build the system prompt and user text part for multimodal dictation.
+#[cfg(test)]
 fn build_omni_prompts(context: &DictationContext) -> (String, String) {
     if crate::provider_rules::is_realtime_omni_provider(&context.omni.provider_type) {
         return (build_realtime_omni_prompt(context), String::new());
     }
-    let mut snapshot = context.clone();
-    snapshot.polish.prior_turns.clear();
-    if snapshot.polish.translation_active {
-        snapshot.polish.output_language_preference =
-            crate::shared_types::OutputLanguagePreference::Auto;
-    }
-    let composed = snapshot.effective_polish_system_prompt();
-    let defense = crate::prompts::polish_injection_defense();
-    let audio_defense = crate::prompts::omni_audio_injection_defense();
-    let mut system_prompt = if composed.contains(defense) {
-        composed.replacen(defense, audio_defense, 1)
-    } else {
-        log::warn!(
-            "[omni] polish prompt lacks the transcript safety clause; appending the audio one"
-        );
-        format!("{composed}\n\n{audio_defense}")
-    };
-    let target = context
-        .polish
-        .translation_active
-        .then_some(context.polish.translation_target_language.as_str());
-    system_prompt.push_str("\n\n");
-    system_prompt.push_str(&match target {
-        Some(language) => crate::prompts::omni_translation_output_format(language),
-        None => crate::prompts::omni_text_output_format(),
-    });
-    (
-        system_prompt,
-        crate::prompts::omni_audio_user_prompt(target),
-    )
+    context.effective_omni_prompts(false)
 }
 
 fn build_realtime_omni_prompt(context: &DictationContext) -> String {
@@ -3616,6 +3524,18 @@ fn build_realtime_omni_prompt(context: &DictationContext) -> String {
             crate::shared_types::OutputLanguagePreference::Auto;
     }
     let mut prompt = snapshot.effective_polish_system_prompt();
+    if let Some(raw_cursor) = snapshot.request_cursor_context() {
+        if let Some(parsed) = crate::prompts::parse_cursor_context(&raw_cursor) {
+            if !parsed.is_empty() {
+                let body = crate::prompts::cursor_context_input(&parsed.before, &parsed.after);
+                let escaped = crate::prompts::sanitize_for_xml_envelope(&body, "cursor_context");
+                prompt.push_str(&format!(
+                    "\n\n{}\n<cursor_context>\n{escaped}\n</cursor_context>",
+                    crate::prompts::cursor_context_injection_defense()
+                ));
+            }
+        }
+    }
     if context.polish.context_window_minutes > 0 {
         let history = context
             .polish
@@ -4220,22 +4140,20 @@ mod tests {
     }
 
     #[test]
-    fn omni_scene_precedes_style_and_preserves_translation() {
+    fn omni_scene_lives_in_user_envelope_and_preserves_static_system_and_translation() {
         let mut context = crate::DictationContext::default();
-        context.polish.input_scene_prefix = Some("当前应用：Frozen target".into());
+        context.polish.input_scene_prefix = Some("应用：Frozen target".into());
         context.polish.style_system_prompt = "SELECTED-STYLE".into();
+        context.polish.translation_target_language = "English".into();
         for translation in [false, true] {
             context.polish.translation_active = translation;
-            let (prompt, _) = super::build_omni_prompts(&context);
-            assert!(prompt.starts_with("当前应用：Frozen target\n\n"));
+            let (system, user) = super::build_omni_prompts(&context);
+            assert!(!system.contains("Frozen target"), "volatile scene must stay out of static system prompt");
+            assert!(system.contains("SELECTED-STYLE"));
+            assert!(user.contains("<scene>应用：Frozen target</scene>"));
+            assert_eq!(user.matches("<scene>").count(), 1);
             assert_eq!(
-                prompt.starts_with("当前应用：Frozen target\n\nSELECTED-STYLE"),
-                !translation
-            );
-            assert!(prompt.contains("SELECTED-STYLE"));
-            assert_eq!(prompt.matches("当前应用：").count(), 1);
-            assert_eq!(
-                prompt.contains(crate::prompt_compose::POLISH_TRANSLATE_TGT_MARKER),
+                system.contains(crate::prompt_compose::POLISH_TRANSLATE_TGT_MARKER),
                 translation
             );
         }
@@ -5821,8 +5739,8 @@ mod tests {
         context.polish.output_language_preference =
             crate::shared_types::OutputLanguagePreference::ZhCn;
         let (system, user) = build_omni_prompts(&context);
-        assert!(!system.contains("raw_transcript"));
-        assert!(system.contains(crate::prompts::omni_audio_injection_defense()));
+        assert!(!system.contains("raw_transcript") && !system.contains("<speech>"));
+        assert!(system.starts_with(crate::prompts::omni_audio_kernel()));
         assert!(system.contains("最终输出语言偏好：简体中文"));
         assert!(system.ends_with(&crate::prompts::omni_text_output_format()));
         assert!(user.contains("JSON"));
@@ -5834,10 +5752,11 @@ mod tests {
             raw_text: "上一句".into(),
             polished_text: "上一句。".into(),
         }];
-        let (system, _) = build_omni_prompts(&context);
-        assert!(!system.contains("raw_transcript"));
-        assert!(system.contains(crate::prompts::omni_audio_injection_defense()));
-        assert!(!system.contains(crate::prompts::polish_context_instruction()));
+        let (system_with_ctx, user_with_ctx) = build_omni_prompts(&context);
+        assert_eq!(system_with_ctx, system, "cursor context must not mutate static omni system prompt");
+        assert!(!system_with_ctx.contains("raw_transcript"));
+        assert!(user_with_ctx.contains("<document>"));
+        assert!(!user_with_ctx.contains("<recent>"));
 
         context.polish.translation_active = true;
         context.polish.translation_target_language = "English".into();

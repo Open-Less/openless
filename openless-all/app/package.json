@@ -1,7 +1,7 @@
 {
   "name": "openless-app",
   "private": true,
-  "version": "2.0.4-Beta.1",
+  "version": "2.0.5-Beta.1",
   "type": "module",
   "scripts": {
     "pretest": "npm run build",
@@ -65,7 +65,7 @@
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.3",
-    "js-yaml": "4.3.0",
+    "js-yaml": "4.3.2",
     "prettier": "3.9.10",
     "prettier-plugin-sh": "0.20.2",
     "tsx": "4.23.15",

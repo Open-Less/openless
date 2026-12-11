@@ -23,6 +23,25 @@ impl ApplicationCategory {
             Self::Writing => "写作与笔记",
         }
     }
+
+    pub fn guidance(self) -> &'static str {
+        match self {
+            Self::CodingAgent => {
+                "面向编程 Agent：保留目标、约束、文件名、命令与验收标准，不虚构需求，不代替执行或补充方案。"
+            }
+            Self::CodeEditor => {
+                "面向代码编辑器：严格保留标识符、符号、路径、命令与缩进，不擅自翻译代码词汇。"
+            }
+            Self::Browser => {
+                "面向浏览器输入框：按当前风格简洁输出，保留网址、参数与搜索关键词，不虚构网页上下文。"
+            }
+            Self::Chat => "面向聊天消息：保持自然简明与对话语气，避免冗长书面套话。",
+            Self::Email => {
+                "面向邮件正文：保持条理清晰与得体礼貌，仅在口述含称呼或落款意图时补全。"
+            }
+            Self::Writing => "面向写作与笔记：保持结构清晰与连贯性，贴合文档语境。",
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,9 +54,7 @@ impl OutputPolicy {
         match self {
             Self::SelectedStyle => None,
             Self::CodingAgentInstruction => Some(
-                "本次输入将交给编程 Agent。保留用户表达的目标、约束、文件名、技术名词和验收要求，\
-                 整理为可直接交给 Agent 的任务描述；不代替 Agent 执行、回答或补充实现方案，\
-                 不虚构需求。是否采用列表仍遵循用户所选风格。",
+                "本次输入将交给编程 Agent：保留目标、约束、文件名与验收要求，不虚构需求，不代替执行或补充方案。",
             ),
         }
     }

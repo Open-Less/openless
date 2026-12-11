@@ -26,21 +26,27 @@ pub(crate) fn capture(
             .checked_add(length)
             .filter(|end| *end <= total)
             .ok_or("range unavailable")?;
-        let side = budget.min(super::super::MAX_BUDGET_CHARS) / 2;
+        let capped_budget = budget.min(super::super::MAX_BUDGET_CHARS);
+        let after_budget = (capped_budget / 10).min(60);
+        let before_budget = capped_budget.saturating_sub(after_budget);
         // Native units only reach AX range APIs. Rust trimming uses characters.
-        let before_start = start.saturating_sub(side.saturating_mul(2));
+        let before_start = start.saturating_sub(before_budget.saturating_mul(2));
         let before = read_exact(control, before_start, start - before_start)?;
-        let after = read_exact(control, end, (total - end).min(side.saturating_mul(2)))?;
+        let after = read_exact(
+            control,
+            end,
+            (total - end).min(after_budget.saturating_mul(2)),
+        )?;
         let selection = read_exact(control, start, length)?;
         let before: String = before
             .chars()
             .rev()
-            .take(side)
+            .take(before_budget)
             .collect::<String>()
             .chars()
             .rev()
             .collect();
-        let after: String = after.chars().take(side).collect();
+        let after: String = after.chars().take(after_budget).collect();
         if copy_selected_range(control) != Some(range)
             || copy_index_attr(control, b"AXNumberOfCharacters\0") != Some(total)
             || [&before, &after, &selection]
