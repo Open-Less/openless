@@ -165,6 +165,9 @@ impl Journal {
         self.atomic("epoch", &barrier)?;
         self.atomic("snapshot", &[])?;
         self.atomic("wal", &[])?;
+        self.revision = 0;
+        self.writes = 0;
+        self.wal_len = 0;
         self.previous = serde_json::to_vec(&Image::of(store, 0))?;
         self.loaded = true;
         Ok(())
@@ -297,7 +300,13 @@ struct Mailbox {
     submitted: u64,
     durable: u64,
     error: Option<String>,
+    erase: Option<u64>,
+    erasing: bool,
+    erased: Option<io::Result<Store>>,
+    erase_error: Option<String>,
     stop: bool,
+    #[cfg(test)]
+    recovery_paused: bool,
     #[cfg(test)]
     paused: bool,
 }
@@ -330,6 +339,19 @@ impl AsyncJournal {
             }
             self.initial = None;
         }
+        {
+            let (lock, wake) = &*self.shared;
+            let mut m = lock.lock().unwrap();
+            if m.erase.is_none() && !m.erasing && m.erased.is_none() {
+                m.submitted = m
+                    .submitted
+                    .checked_add(1)
+                    .ok_or_else(|| io::Error::other("mailbox revision exhausted"))?;
+                m.erase = Some(m.submitted);
+                m.erase_error = None;
+                wake.notify_one();
+            }
+        }
         self.load_inner(
             PrivacyPolicy {
                 field: crate::ime_transaction::FieldKind::Normal,
@@ -359,27 +381,54 @@ impl AsyncJournal {
                     .spawn(move || {
                         let mut journal = Journal::new(dir);
                         let mut recovered = Store::default();
+                        let (lock, wake) = &*shared;
+                        #[cfg(test)]
+                        {
+                            let mut m = lock.lock().unwrap();
+                            while m.recovery_paused {
+                                m = wake.wait(m).unwrap();
+                            }
+                        }
+                        // A cold explicit erase bypasses record recovery entirely. A request
+                        // arriving during ordinary recovery is retained in the same mailbox.
                         let recovery = if erase {
-                            journal.erase(&mut recovered)
+                            Ok(())
                         } else {
                             journal.load(policy, &mut recovered)
                         };
-                        if let Err(e) = recovery {
-                            let _ = tx.send(Err(e));
+                        if tx.send(recovery.map(|_| recovered)).is_err() {
                             return;
                         }
-                        if tx.send(Ok(recovered)).is_err() {
-                            return;
-                        }
-                        let (lock, wake) = &*shared;
                         loop {
                             let mut m = lock.lock().unwrap();
-                            while m.pending.is_none() && !m.stop {
+                            while m.pending.is_none() && m.erase.is_none() && !m.stop {
                                 m = wake.wait(m).unwrap();
                             }
                             #[cfg(test)]
                             while m.paused && !m.stop {
                                 m = wake.wait(m).unwrap();
+                            }
+                            if let Some(revision) = m.erase.take() {
+                                m.erasing = true;
+                                drop(m);
+                                let mut empty = Store::default();
+                                let result = journal.erase(&mut empty);
+                                let mut m = lock.lock().unwrap();
+                                m.erasing = false;
+                                match result {
+                                    Ok(()) => {
+                                        m.durable = revision;
+                                        m.error = None;
+                                        m.erased = Some(Ok(empty));
+                                    }
+                                    Err(e) => {
+                                        m.error = Some(e.to_string());
+                                        m.erase_error = Some(e.to_string());
+                                        m.erased = Some(Err(e));
+                                    }
+                                }
+                                wake.notify_all();
+                                continue;
                             }
                             let Some((revision, image)) = m.pending.take() else {
                                 break;
@@ -417,6 +466,17 @@ impl AsyncJournal {
                     })?,
             );
         }
+        {
+            let mut m = self.shared.0.lock().unwrap();
+            if let Some(result) = m.erased.take() {
+                self.initial = None; // Discard the pre-erasure recovery image/error.
+                *store = result?;
+                self.submitted_epoch = store.epoch;
+                self.loaded = true;
+            } else if m.erase.is_some() || m.erasing {
+                return Ok(());
+            }
+        }
         if let Some(rx) = &self.initial {
             match rx.try_recv() {
                 Ok(Ok(recovered)) => {
@@ -442,6 +502,9 @@ impl AsyncJournal {
     }
     /// Optional off-hot-path startup barrier. Sensitive fields never start recovery.
     pub fn prepare(&mut self, policy: PrivacyPolicy, store: &mut Store) -> io::Result<()> {
+        self.load(policy, store)?;
+        // A queued erasure wins over any pre-erasure initial image.
+        self.flush()?;
         self.load(policy, store)?;
         if let Some(rx) = self.initial.take() {
             *store = rx.recv().map_err(io::Error::other)??;
@@ -473,6 +536,9 @@ impl AsyncJournal {
         let (lock, wake) = &*self.shared;
         let mut m = lock.lock().unwrap();
         let target = m.submitted;
+        if let Some(error) = &m.erase_error {
+            return Err(io::Error::other(error.clone()));
+        }
         m.error = None;
         wake.notify_one();
         while m.durable < target {
@@ -503,6 +569,86 @@ mod tests {
         PrivacyPolicy {
             field: crate::ime_transaction::FieldKind::Normal,
             allow_personalization: true,
+        }
+    }
+    #[test]
+    fn ime_erased_journal_can_persist_new_learning() {
+        let dir = std::env::temp_dir().join(format!("ime-erase-relearn-{}", uuid::Uuid::new_v4()));
+        let mut journal = Journal::new(dir.clone());
+        let mut store = Store::default();
+        journal.load(policy(), &mut store).unwrap();
+        let k = Key::new(Namespace::Learned, 1, 0, "ni", "你", None).unwrap();
+        store.reject(policy(), k.clone(), 0., false).unwrap();
+        journal.save(policy(), &store).unwrap();
+        journal.erase(&mut store).unwrap();
+        store.reject(policy(), k, 1., false).unwrap();
+        journal.save(policy(), &store).unwrap();
+        drop(journal);
+        let mut restored = Store::default();
+        Journal::new(dir.clone())
+            .load(policy(), &mut restored)
+            .unwrap();
+        assert_eq!(restored.len(policy()).unwrap(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn ime_failed_erasure_remains_an_error_after_polling() {
+        let dir = std::env::temp_dir().join(format!("ime-erase-error-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("epoch"), b"invalid").unwrap();
+        let mut journal = AsyncJournal::new(dir.clone());
+        journal.shared.0.lock().unwrap().recovery_paused = true;
+        let mut store = Store::default();
+        journal.erase_cold(&mut store).unwrap();
+        journal.shared.0.lock().unwrap().recovery_paused = false;
+        journal.shared.1.notify_all();
+        assert!(journal.flush().is_err());
+        assert!(journal.load(policy(), &mut store).is_err());
+        assert!(journal.flush().is_err());
+        drop(journal);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn ime_single_erase_is_retained_during_successful_or_failed_recovery() {
+        for fail in [false, true] {
+            let dir = std::env::temp_dir().join(format!("ime-erase-race-{}", uuid::Uuid::new_v4()));
+            let mut seed = Journal::new(dir.clone());
+            let mut store = Store::default();
+            seed.load(policy(), &mut store).unwrap();
+            let k = Key::new(Namespace::Learned, 1, 0, "ni", "你", None).unwrap();
+            store.reject(policy(), k, 0., false).unwrap();
+            seed.save(policy(), &store).unwrap();
+            drop(seed);
+            if fail {
+                OpenOptions::new()
+                    .write(true)
+                    .open(dir.join("wal"))
+                    .unwrap()
+                    .set_len(40 * 1024 * 1024)
+                    .unwrap();
+            }
+            let mut journal = AsyncJournal::new(dir.clone());
+            journal.shared.0.lock().unwrap().recovery_paused = true;
+            let mut cold = Store::default();
+            journal.load(policy(), &mut cold).unwrap();
+            // Exactly one delete while the existing worker is latched in recovery.
+            journal.erase_cold(&mut cold).unwrap();
+            let private = PrivacyPolicy {
+                field: crate::ime_transaction::FieldKind::Normal,
+                allow_personalization: false,
+            };
+            journal.load(private, &mut cold).unwrap();
+            assert!(!journal.is_loaded());
+            journal.shared.0.lock().unwrap().recovery_paused = false;
+            journal.shared.1.notify_all();
+            journal.flush().unwrap();
+            drop(journal);
+            let mut restored = Store::default();
+            Journal::new(dir.clone())
+                .load(policy(), &mut restored)
+                .unwrap();
+            assert_eq!(restored.len(policy()).unwrap(), 0);
+            std::fs::remove_dir_all(dir).unwrap();
         }
     }
     #[test]

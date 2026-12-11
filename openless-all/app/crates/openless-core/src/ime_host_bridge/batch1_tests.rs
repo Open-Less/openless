@@ -337,20 +337,8 @@ fn cold_learning_disabled_actor_can_erase_without_reading_records() {
             allow_learning: false,
             target: tx::Target::Verified,
         }));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let response = cold.send(Command::DeleteAllLearning);
-            if !response
-                .events
-                .iter()
-                .any(|e| matches!(e, Event::Rejected { code: Error::Busy }))
-            {
-                ok(&response);
-                break;
-            }
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::yield_now();
-        }
+        // One request must enqueue deletion; production callers do not retry Busy.
+        ok(&cold.send(Command::DeleteAllLearning));
         assert!(!cold
             .bridge
             .controller

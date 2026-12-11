@@ -1311,9 +1311,7 @@ impl Controller {
         if self.rank32_journal.as_ref().is_some_and(|j| !j.is_loaded())
             && matches!(
                 &command,
-                Command::ClearRank32Learning
-                    | Command::DeleteAllLearning
-                    | Command::DeleteLearning { .. }
+                Command::DeleteLearning { .. }
                     | Command::UndoRank32Learning { .. }
                     | Command::RejectRank32 { .. }
             )
@@ -1901,9 +1899,6 @@ impl Controller {
                 });
             }
             Command::ClearRank32Learning => {
-                if self.rank32_journal.as_ref().is_some_and(|j| !j.is_loaded()) {
-                    return Err(Error::Busy);
-                }
                 self.rank32_stats.clear();
                 self.rank32_learning_ids.clear();
             }
