@@ -354,15 +354,6 @@ export const zhTW: typeof zhCN = {
       failed: '潤色失敗',
     },
   },
-  selectionPolishPreview: {
-    title: '選區潤色預覽',
-    subtitle: '可直接編輯；點選確認後才會替換原選區。',
-    cancel: '取消',
-    resultLabel: '潤色結果',
-    sourcePrefix: '原文：',
-    applyError: '未能應用：',
-    confirmReplace: '確認並替換',
-  },
   selectionVoiceIntent: {
     title: '你想做什麼？',
     subtitle: '已識別你的語音指令，請選擇處理方式。',
@@ -1176,27 +1167,6 @@ export const zhTW: typeof zhCN = {
       fallbackTitle: '安全兜底',
       fallbackDesc: '翻譯失敗時回退為插入原始轉寫，不會丟字。',
     },
-  },
-  askAnything: {
-    shortcutBehavior: {
-      title: '提問快捷鍵行為',
-      desc: '使用目前錄音快捷鍵加提問附加鍵。單獨按錄音快捷鍵仍會在游標處聽寫。',
-      record: '開啟並立即錄音',
-      open: '僅開啟，再按一次錄音',
-      draft: '開啟並聚焦文字框',
-      failed: '無法儲存提問快捷鍵行為。',
-    },
-    dictation: '口述',
-    translation: '翻譯',
-    question: '隨便問',
-    dictationHint: '說出想法，直接輸入文字',
-    translationHint: '錄音時切換目標語言',
-    questionHint: '選取文字，或直接說出問題',
-    description: '按組合鍵開始提問，再按一次送出。回答會顯示在螢幕下方。',
-    auxiliaryKey: '提問附加鍵',
-    auxiliaryHint: '與錄音鍵 {{key}} 一起按下；修改錄音鍵後會自動跟隨。',
-    selectionHint:
-      '選取文字會作為本次問題的上下文；沒有選取文字也可以提問。關閉對話視窗後開始新對話。',
   },
   selectionAsk: {
     desktopContext: {
@@ -2507,12 +2477,6 @@ export const zhTW: typeof zhCN = {
       privacyDesc: '識別結果儲存在本機；已設定的雲端服務商可能接收錄音以完成轉寫。',
       localFirst: '本地優先',
     },
-  },
-  windowChrome: {
-    restore: '還原',
-    minimize: '最小化',
-    maximize: '最大化',
-    close: '關閉',
   },
   hotkey: {
     triggers: {

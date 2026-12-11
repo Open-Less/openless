@@ -375,15 +375,6 @@ export const en: typeof zhCN = {
       failed: 'Polish failed',
     },
   },
-  selectionPolishPreview: {
-    title: 'Selection Polish Preview',
-    subtitle: 'Editable; the original selection is replaced only after you confirm.',
-    cancel: 'Cancel',
-    resultLabel: 'Polished result',
-    sourcePrefix: 'Original: ',
-    applyError: 'Could not apply: ',
-    confirmReplace: 'Confirm & replace',
-  },
   selectionVoiceIntent: {
     title: 'What would you like to do?',
     subtitle: 'Your voice instruction was recognized. Choose how to proceed.',
@@ -1221,28 +1212,6 @@ export const en: typeof zhCN = {
       fallbackTitle: 'Safety fallbacks',
       fallbackDesc: 'If translation fails, the raw transcript is inserted instead.',
     },
-  },
-  askAnything: {
-    shortcutBehavior: {
-      title: 'When the Ask shortcut is pressed',
-      desc: 'Uses your recording shortcut plus the Ask companion key. The recording shortcut alone still dictates at the cursor.',
-      record: 'Open and record immediately',
-      open: 'Open first; press again to record',
-      draft: 'Open and focus the text box',
-      failed: 'Could not save the Ask shortcut behavior.',
-    },
-    dictation: 'Dictate',
-    translation: 'Translate',
-    question: 'Ask anything',
-    dictationHint: 'Speak your thoughts into text',
-    translationHint: 'Choose a language while recording',
-    questionHint: 'Select text or simply ask a question',
-    description:
-      'Press the chord to ask, then again to submit. The answer appears at the bottom of your screen.',
-    auxiliaryKey: 'Ask companion key',
-    auxiliaryHint: 'Press with {{key}}. This follows changes to your recording key.',
-    selectionHint:
-      'Selected text becomes context. A selection is optional. Each shortcut starts a fresh question.',
   },
   selectionAsk: {
     desktopContext: {
@@ -2642,12 +2611,6 @@ export const en: typeof zhCN = {
         'Transcripts stay on this device; configured cloud providers may receive recorded audio for transcription.',
       localFirst: 'Local-first',
     },
-  },
-  windowChrome: {
-    restore: 'Restore',
-    minimize: 'Minimize',
-    maximize: 'Maximize',
-    close: 'Close',
   },
   hotkey: {
     triggers: {
