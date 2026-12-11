@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   copyFileSync,
   cpSync,
+  existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -138,7 +139,27 @@ try {
   const originalGradle = readFileSync(gradlePath, 'utf8');
   assert.equal(run(['--dry-run']), original);
   assert.equal(readFileSync(gradlePath, 'utf8'), originalGradle);
+  const buildSrcSettings = join(app, '../buildSrc/settings.gradle.kts');
+  assert.equal(existsSync(buildSrcSettings), false, 'dry-run must not create buildSrc settings');
   const first = run();
+  const expectedSettings = readFileSync(
+    new URL('../../android/gradle/buildsrc-settings.gradle.kts', import.meta.url), 'utf8',
+  );
+  assert.equal(readFileSync(buildSrcSettings, 'utf8'), expectedSettings);
+  const repositories = expectedSettings.slice(expectedSettings.indexOf('repositories {'));
+  assert.match(repositories, /maven-central\.storage-download\.googleapis\.com\/maven2\//);
+  assert.ok(repositories.indexOf('maven-central.') < repositories.indexOf('mavenCentral()'));
+  assert.ok(repositories.indexOf('mavenCentral()') < repositories.indexOf('gradlePluginPortal()'));
+  assert.match(repositories, /exclusiveContent\s*\{\s*forRepository\s*\{\s*gradlePluginPortal\(\)\s*\}/);
+  const groupFilter = /includeGroupByRegex\(("[^"]+")\)/.exec(repositories);
+  assert.ok(groupFilter, 'portal-only Kotlin DSL groups must bypass Central, including on 429');
+  const portalOnlyGroup = new RegExp(`^(?:${JSON.parse(groupFilter[1])})$`);
+  assert.ok(portalOnlyGroup.test('org.gradle.kotlin.kotlin-dsl'), 'route plugin marker to portal');
+  assert.ok(portalOnlyGroup.test('org.gradle.kotlin'), 'route plugin implementation to portal');
+  assert.equal(portalOnlyGroup.test('org.jetbrains.kotlin'), false, 'resolve Kotlin dependencies via Central');
+  assert.equal(portalOnlyGroup.test('com.android.tools.build'), false, 'leave Android dependencies on Google');
+  // Repair a stale generated project as well as a clean Tauri init.
+  writeFileSync(buildSrcSettings, '// stale settings\n');
   const firstGradle = readFileSync(gradlePath, 'utf8');
   for (const dependency of [
     'com.google.android.gms:play-services-auth-api-phone:18.2.0',
@@ -199,6 +220,9 @@ try {
   assert.match(first, /android:usesCleartextTraffic="true"/);
   assert.equal(run(), first, 'repeated scaffolding copies must preserve the debug manifest');
   assert.equal(readFileSync(gradlePath, 'utf8'), firstGradle, 'dependency injection must be idempotent');
+  assert.equal(readFileSync(buildSrcSettings, 'utf8'), expectedSettings, 'stale buildSrc settings must be repaired');
+  run();
+  assert.equal(readFileSync(buildSrcSettings, 'utf8'), expectedSettings, 'buildSrc settings must be idempotent');
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }
