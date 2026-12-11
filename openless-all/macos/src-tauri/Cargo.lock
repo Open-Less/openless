@@ -4495,7 +4495,7 @@ dependencies = [
 
 [[package]]
 name = "openless-macos"
-version = "2.0.4-Beta.1"
+version = "2.0.5-Beta.1"
 dependencies = [
  "anyhow",
  "arboard",
