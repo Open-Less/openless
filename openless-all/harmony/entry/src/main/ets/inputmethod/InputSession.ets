@@ -140,7 +140,7 @@ class InputSession {
       controller.doubleSpaceEnabled=imeStorage.get<boolean>('doubleSpace')===true;
       controller.autoSpaceLetters=imeStorage.get<boolean>('autoSpaceLetters')===true;
       controller.autoSpaceDigits=imeStorage.get<boolean>('autoSpaceDigits')===true;
-      controller.start(JSON.stringify({dataset:'11',replica:'auto',asset_dir:assetDir}));
+      controller.start(JSON.stringify({dataset:'11',replica:'auto',asset_dir:assetDir,personal_dir:context.filesDir+'/ime-personal-v1'}));
     }).catch(()=>{});
   }
   selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live)return;if(row.id==='clear_recall'){this.live.clearField(true);return;}if(row.id==='delete_recall'){this.live.deleteGesture(0,true,true);return;}if(row.id.startsWith('t9:')){this.live.selectT9(row);return;}if(row.id.startsWith('clip')){this.live.clipboardAction(row);return;}if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}

@@ -82,6 +82,20 @@ impl Controller {
         if !config.clipboard {
             self.pro.clipboard.clear();
         }
+        // Stable OL normalization-v1 semantic IDs, never resource/model generations.
+        self.rank32_schema_id = match config.scheme {
+            features::Scheme::Full => 1,
+            features::Scheme::Flypy => 2,
+            features::Scheme::Natural => 3,
+            features::Scheme::Microsoft => 4,
+            features::Scheme::Sogou => 5,
+            features::Scheme::Abc => 6,
+            features::Scheme::Pyjj => 7,
+            features::Scheme::Ziguang => 8,
+            features::Scheme::Wubi86 => 9,
+            features::Scheme::Wubi98 => 10,
+        };
+        self.rank32_mode = u8::from(config.t9);
         self.pro.config = config;
         Ok(())
     }
@@ -148,6 +162,12 @@ impl Controller {
             queries: queries.iter().map(|q| q.text.clone()).collect(),
             syllables,
         });
+        // Separate English / T9 / ordinary composition namespaces.
+        self.rank32_mode = if english {
+            2
+        } else {
+            u8::from(self.pro.config.t9)
+        };
         self.pro.pending = Some(Pending {
             id,
             scope: self.transaction.scope(),
@@ -302,7 +322,7 @@ impl Controller {
         let mut seen = std::collections::HashSet::new();
         output.retain(|s| s != &p.input && seen.insert(s.clone()));
         output.truncate(32);
-        let mut converted: Vec<tx::Candidate> = output
+        let converted: Vec<tx::Candidate> = output
             .into_iter()
             .enumerate()
             .map(|(i, text)| {
@@ -313,45 +333,86 @@ impl Controller {
                 )
             })
             .collect();
-        if self.rank32_enabled || self.rank32_shadow {
-            let start = std::time::Instant::now();
-            // Assign commit identities BEFORE ranking; only permute the first 20 objects.
-            // The raw escape stays outside the movable prefix; unknown coverage is not guessed.
-            let n = converted.len().min(20);
-            let mut metadata: Vec<_> = converted[..n].iter().map(|c|
-                rerank::RerankCandidate::new(c.id().0, c.text().to_owned(), rerank::Origin::Local)
-            ).collect();
-            metadata.push(rerank::RerankCandidate::new(0, p.input.clone(), rerank::Origin::Raw));
-            let signals = rerank::Signals::restricted(policy);
-            let result = rerank::rerank32_with_mode(&rerank::RerankRequest {
-                input: &p.input, candidates: &metadata, signals: &signals,
-            }, self.rank32_models.active(), &self.rank32_stats,
-                self.rank32_schema_id, self.rank32_mode,
-                self.rank32_base_day + self.rank32_started.elapsed().as_secs_f64() / 86400.);
-            let fallback = snippet || self.rank32_models.active().is_none() || result.is_err();
-            if self.rank32_enabled && !self.rank32_shadow && !fallback {
-                if let Ok(result) = result {
-                    let original = converted[..n].to_vec();
-                    for (slot, ranked) in converted[..n].iter_mut().zip(result.ranked.iter().filter(|r| r.id != 0)) {
-                        *slot = original.iter().find(|c| c.id().0 == ranked.id).expect("validated rank identity").clone();
-                    }
-                }
-            }
-            events.push(Event::Rank32Telemetry {
-                model_gen: Id(self.rank32_models.generation),
-                elapsed_us: start.elapsed().as_micros().min(u64::MAX as u128) as u64,
-                fallback, shadow: self.rank32_shadow || !self.rank32_enabled,
-            });
-        }
         if no_words || (prefer_raw && !snippet) {
             self.transaction
                 .publish_raw_preferred(p.reservation, converted)?
         } else {
             self.transaction.publish(p.reservation, converted)?
         }
-        // Legacy personalization must not overwrite an applied Rank32 permutation.
-        if !self.daily.preferences.is_empty() && !(self.rank32_enabled && !self.rank32_shadow) {
-            self.daily_reorder()?
+        // Apply explicit blocks/pins before ranking, never bypass them in treatment.
+        if !self.daily.preferences.is_empty() {
+            self.daily_reorder()?;
+        }
+        if self.rank32_enabled || self.rank32_shadow {
+            let snapshot = self.transaction.snapshot().ok_or(Error::StaleScope)?;
+            let raw_preferred = snapshot.preferred().id().0 == 0;
+            let mut converted = snapshot.candidates().to_vec();
+            let start = std::time::Instant::now();
+            // Assign commit identities BEFORE ranking; only permute the first 20 objects.
+            // The raw escape stays outside the movable prefix; unknown coverage is not guessed.
+            let n = converted.len().min(20);
+            let mut metadata: Vec<_> = converted[..n]
+                .iter()
+                .map(|c| {
+                    rerank::RerankCandidate::new(
+                        c.id().0,
+                        c.text().to_owned(),
+                        rerank::Origin::Local,
+                    )
+                })
+                .collect();
+            metadata.push(rerank::RerankCandidate::new(
+                0,
+                p.input.clone(),
+                rerank::Origin::Raw,
+            ));
+            let signals = rerank::Signals::restricted(policy);
+            let result = rerank::rerank32_with_mode(
+                &rerank::RerankRequest {
+                    input: &p.input,
+                    candidates: &metadata,
+                    signals: &signals,
+                },
+                self.rank32_models.active(),
+                &self.rank32_stats,
+                self.rank32_schema_id,
+                self.rank32_mode,
+                self.rank32_base_day + self.rank32_started.elapsed().as_secs_f64() / 86400.,
+            );
+            let fallback = snippet
+                || !self.daily.preferences.is_empty()
+                || self.rank32_models.active().is_none()
+                || result.is_err();
+            if self.rank32_enabled && !self.rank32_shadow && !fallback {
+                if let Ok(result) = result {
+                    let original = converted[..n].to_vec();
+                    for (slot, ranked) in converted[..n]
+                        .iter_mut()
+                        .zip(result.ranked.iter().filter(|r| r.id != 0))
+                    {
+                        *slot = original
+                            .iter()
+                            .find(|c| c.id().0 == ranked.id)
+                            .expect("validated rank identity")
+                            .clone();
+                    }
+                    let ticket = self
+                        .transaction
+                        .reserve_candidates(tx::CandidateSource::Local)?;
+                    if raw_preferred {
+                        self.transaction.publish_raw_preferred(ticket, converted)?;
+                    } else {
+                        self.transaction.publish(ticket, converted)?;
+                    }
+                }
+            }
+            events.push(Event::Rank32Telemetry {
+                feature_version: rerank::rank32::SCHEMA_ID,
+                model_gen: Id(self.rank32_models.generation),
+                elapsed_us: start.elapsed().as_micros().min(u64::MAX as u128) as u64,
+                fallback,
+                shadow: self.rank32_shadow || !self.rank32_enabled,
+            });
         }
         Ok(())
     }

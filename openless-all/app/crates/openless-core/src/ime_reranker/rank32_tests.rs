@@ -73,6 +73,53 @@ fn fixture(depth: u8) -> Vec<u8> {
     seal(&mut b);
     b
 }
+pub(crate) fn reverse_rank_fixture() -> Vec<u8> {
+    let mut bytes = fixture(1);
+    let off = 64 + 128 * 8;
+    for tree in 0..96 {
+        for leaf in [1, 2] {
+            let p = off + (tree * 3 + leaf) * 16 + 12;
+            let value = f32::from_le_bytes(bytes[p..p + 4].try_into().unwrap());
+            float(&mut bytes, p, -value);
+        }
+    }
+    seal(&mut bytes);
+    bytes
+}
+#[test]
+fn rank32_pipeline_preserves_top20_tail_and_original_ids() {
+    use crate::ime_reranker::{self as r, personal::Store};
+    let mut candidates: Vec<_> = (0..28)
+        .map(|i| r::RerankCandidate::new(i + 1, format!("候选{i}"), r::Origin::Local))
+        .collect();
+    candidates.push(r::RerankCandidate::new(0, "nihao", r::Origin::Raw));
+    let signals = r::Signals::restricted(crate::ime_transaction::PrivacyPolicy {
+        field: crate::ime_transaction::FieldKind::Normal,
+        allow_personalization: true,
+    });
+    let model = Model::load(&reverse_rank_fixture()).unwrap();
+    let output = r::rerank32(
+        &r::RerankRequest {
+            input: "nihao",
+            candidates: &candidates,
+            signals: &signals,
+        },
+        Some(&model),
+        &Store::default(),
+        1,
+        0.,
+    )
+    .unwrap();
+    assert_ne!(output.ranked[0].id, candidates[0].id);
+    for (before, after) in candidates[20..].iter().zip(&output.ranked[20..]) {
+        assert_eq!(before.id, after.id);
+        assert_eq!(before.text, after.text);
+    }
+    for after in &output.ranked {
+        let before = candidates.iter().find(|c| c.id == after.id).unwrap();
+        assert_eq!(before.text, after.text);
+    }
+}
 #[test]
 fn all_32_evidence_transforms_and_private_feature_strip() {
     let e = Evidence {

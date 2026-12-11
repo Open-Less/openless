@@ -53,6 +53,44 @@ fn ready() -> SpeechCoordinator {
     s
 }
 #[test]
+fn final_final_out_of_order_never_regresses_coverage_and_single_source_finishes() {
+    for short_first in [false, true] {
+        let mut s = session();
+        pcm(&mut s);
+        event(&mut s, 15, Event::Stop);
+        for (i, short) in [short_first, !short_first].into_iter().enumerate() {
+            let base_revision = s.revision();
+            event(
+                &mut s,
+                20 + i as u64,
+                Event::Hypothesis(Hypothesis {
+                    source: if short {
+                        Source::Offline
+                    } else {
+                        Source::Online
+                    },
+                    generation: if short { 6 } else { 5 },
+                    segment_revision: 1,
+                    base_revision,
+                    coverage: if short { 0..8000 } else { 0..16000 },
+                    text: if short { "short" } else { "complete" }.into(),
+                    final_result: true,
+                }),
+            );
+        }
+        assert_eq!(s.text(), "complete");
+        assert!(s.gaps().is_empty());
+        assert_eq!(s.states().1, Asr::Ready);
+        assert!(s.hypotheses.iter().all(Option::is_some));
+    }
+    let mut s = session().with_sources(true, false);
+    pcm(&mut s);
+    event(&mut s, 15, Event::Stop);
+    hypothesis(&mut s, 20, Source::Online, "single", true);
+    assert_eq!(s.states().1, Asr::Ready);
+    assert!(!s.deadlines().iter().any(|d| d.stage == Stage::AsrDrain));
+}
+#[test]
 fn resampling_vad_and_replay_return_to_original_capture_clock() {
     let map = SampleMap {
         capture_epoch: 2,

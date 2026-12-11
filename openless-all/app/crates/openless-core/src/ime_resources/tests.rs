@@ -115,6 +115,29 @@ fn trim_during_load_never_starts_second_loader_or_publishes_optional() {
     assert!(r.load(key("model"), Some(ticket), || panic!()).is_err());
 }
 #[test]
+fn canceled_optional_flight_can_retry_in_new_epoch_without_trim() {
+    let r = ResourceRegistry::default();
+    let f = Fixture::new();
+    let ticket = r.optional_ticket(true, 200, false, true).unwrap();
+    assert!(r
+        .load(key("model"), Some(ticket), || {
+            r.invalidate_optional();
+            // Resume admission while the old flight is still Loading; trim cannot evict it.
+            r.trim(MemorySignal::VisibleIdle);
+            f.owner(key("model"))
+        })
+        .is_err());
+    // No trim after completion: a cached Failed state would poison this fresh ticket.
+    let fresh = r.optional_ticket(true, 200, false, true).unwrap();
+    let owner = r
+        .load(key("model"), Some(fresh), || f.owner(key("model")))
+        .unwrap();
+    assert_eq!(owner.bytes(0, 4), Some(b"TEST".as_slice()));
+    assert!(r
+        .load(key("model"), Some(ticket), || panic!("old ticket"))
+        .is_err());
+}
+#[test]
 fn delayed_loading_admission_and_lifecycle_tiers() {
     let r = ResourceRegistry::default();
     let f = Fixture::new();

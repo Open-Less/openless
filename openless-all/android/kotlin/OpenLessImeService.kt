@@ -212,7 +212,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
         val lexiconDir = java.io.File(filesDir, "ime-native-assets-v1")
         model.start(org.json.JSONObject().put("dataset", "11").put("replica", "auto")
-            .put("asset_dir", lexiconDir.absolutePath).toString()) {
+            .put("asset_dir", lexiconDir.absolutePath)
+            .put("personal_dir", java.io.File(noBackupFilesDir, "ime-personal-v1").absolutePath).toString()) {
             // Runs on the actor worker, not the UI thread. No runtime network access.
             OpenLessRime.prepareNativeLexicon(this)
         }

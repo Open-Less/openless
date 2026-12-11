@@ -214,7 +214,10 @@ impl SpeechCoordinator {
         self
     }
     fn sources_done(&self) -> bool {
-        self.enabled_sources.iter().zip(self.source_final).all(|(on, done)| !on || done)
+        self.enabled_sources
+            .iter()
+            .zip(self.source_final)
+            .all(|(on, done)| !on || done)
     }
     pub fn text(&self) -> &str {
         &self.text
@@ -356,7 +359,8 @@ impl SpeechCoordinator {
                     Source::Online => (0, self.stamp.online_generation),
                     Source::Offline => (1, self.stamp.offline_generation),
                 };
-                if self.enabled_sources[i] && h.generation == generation
+                if self.enabled_sources[i]
+                    && h.generation == generation
                     && h.segment_revision > self.source_revisions[i]
                     && !self.source_final[i]
                     && h.base_revision <= self.revision
@@ -370,8 +374,9 @@ impl SpeechCoordinator {
                     self.source_final[i] = h.final_result;
                     self.source_coverage_end[i] = h.coverage.end;
                     // A lower-quality late partial must not displace an available final.
-                    if (self.text.is_empty() || (h.coverage.start <= self.coverage.start
-                        && h.coverage.end >= self.coverage.end))
+                    if (self.text.is_empty()
+                        || (h.coverage.start <= self.coverage.start
+                            && h.coverage.end >= self.coverage.end))
                         && (h.final_result || !self.selected_final)
                     {
                         self.selected_final = h.final_result;

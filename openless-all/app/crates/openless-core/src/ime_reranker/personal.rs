@@ -1,7 +1,7 @@
 //! Independent local sidecar: no Rime DB access, network or content logging.
 pub mod persistence;
 use serde::{Deserialize, Serialize};
-//! A bounded event ledger makes undo subtract the ORIGINAL decayed contribution exactly.
+// A bounded event ledger makes undo subtract the ORIGINAL decayed contribution exactly.
 use super::rank32::{Row, PERSONAL};
 use crate::ime_transaction::{
     DataUse, ImeTransaction, LearningSample, Phase, PrivacyPolicy, Scope,
@@ -467,6 +467,38 @@ mod tests {
         let other_hash = s.fingerprint(&other);
         s.index.insert(other_hash, (1..=16).collect());
         assert_eq!(s.features(p(), &other, 8.).get(22), Some(0.));
+    }
+    #[test]
+    fn full_ledger_slides_and_continues_learning_without_reusing_undo_ids() {
+        let mut s = Store::default();
+        let first = s.add(key("ni"), 0., Kind::Select { exact: false }).unwrap();
+        for day in 1..=(Store::MAX_EVENTS + 100) {
+            s.add(key("hao"), day as f64, Kind::Select { exact: true })
+                .unwrap();
+        }
+        assert_eq!(s.len(p()), Ok(Store::MAX_EVENTS));
+        assert!(!s.undo(p(), first).unwrap());
+        assert_eq!(
+            s.index.values().map(Vec::len).sum::<usize>(),
+            Store::MAX_EVENTS
+        );
+        assert!(
+            s.features(p(), &key("hao"), s.latest_day())
+                .get(18)
+                .unwrap()
+                > 0.
+        );
+        let newest = s
+            .add(key("xin"), s.latest_day(), Kind::Select { exact: false })
+            .unwrap();
+        assert!(newest > first);
+        assert!(
+            s.features(p(), &key("xin"), s.latest_day())
+                .get(18)
+                .unwrap()
+                > 0.
+        );
+        assert!(s.undo(p(), newest).unwrap());
     }
     #[test]
     fn half_life_not_time_constant() {

@@ -33,7 +33,8 @@ impl<E: HostExecutor + Send> ImeActorRegistry<E> {
         Ok(Self {
             capacity,
             state: Mutex::new(State {
-                next: 0,
+                // A restart must not reuse persisted ack scopes from a prior process.
+                next: (uuid::Uuid::new_v4().as_u128() as u64) & (u64::MAX >> 1),
                 slots: BTreeMap::new(),
                 personal_dirs: BTreeMap::new(),
             }),
@@ -54,16 +55,26 @@ impl<E: HostExecutor + Send> ImeActorRegistry<E> {
         self.create_with_storage(dataset, replica, executor, assets, None)
     }
     pub fn create_with_storage(
-        &self, dataset: u128, replica: u128, executor: E,
-        assets: Option<&std::path::Path>, personal_dir: Option<&std::path::Path>,
+        &self,
+        dataset: u128,
+        replica: u128,
+        executor: E,
+        assets: Option<&std::path::Path>,
+        personal_dir: Option<&std::path::Path>,
     ) -> Result<Id, Error> {
         let mut state = self.state.lock().map_err(|_| Error::Poisoned)?;
         // One persistent owner per directory; actors cannot race snapshot/WAL publication.
         if let Some(dir) = personal_dir {
-            if !dir.is_absolute() || dir.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            if !dir.is_absolute()
+                || dir
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
                 return Err(Error::InvalidConfig);
             }
-            if state.personal_dirs.values().any(|p| p == dir) { return Err(Error::Busy); }
+            if state.personal_dirs.values().any(|p| p == dir) {
+                return Err(Error::Busy);
+            }
         }
         if state.slots.len() == self.capacity {
             return Err(Error::Limit);
@@ -129,7 +140,11 @@ impl<E: HostExecutor + Send> ImeActorRegistry<E> {
         if let Some(mut bridge) = actor.take() {
             bridge.shutdown();
         }
-        self.state.lock().map_err(|_| Error::Poisoned)?.personal_dirs.remove(&handle.0);
+        self.state
+            .lock()
+            .map_err(|_| Error::Poisoned)?
+            .personal_dirs
+            .remove(&handle.0);
         if poisoned {
             Err(Error::Poisoned)
         } else {

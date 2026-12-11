@@ -269,6 +269,8 @@ impl LiveActors {
                 replica: String,
                 #[serde(default)]
                 asset_dir: Option<std::path::PathBuf>,
+                #[serde(default)]
+                personal_dir: Option<std::path::PathBuf>,
             }
             if payload.len() > 4096 {
                 return error("limit");
@@ -290,10 +292,13 @@ impl LiveActors {
                 return error("config");
             };
             let port = Arc::new(Mutex::new(Port::default()));
-            let Ok(id) =
-                self.registry
-                    .create_with_assets(dataset, replica, LiveExecutor { port: port.clone() }, config.asset_dir.as_deref())
-            else {
+            let Ok(id) = self.registry.create_with_storage(
+                dataset,
+                replica,
+                LiveExecutor { port: port.clone() },
+                config.asset_dir.as_deref(),
+                config.personal_dir.as_deref(),
+            ) else {
                 return error("registry");
             };
             let Ok(mut ports) = self.ports.lock() else {
@@ -574,11 +579,19 @@ mod tests {
     #[test]
     fn memory_pressure_is_callable_without_an_editor_on_both_mobile_bridges() {
         for signal in [
-            "hidden", "background", "moderate", "critical", "extension_stopping", "visible_idle",
+            "hidden",
+            "background",
+            "moderate",
+            "critical",
+            "extension_stopping",
+            "visible_idle",
         ] {
             let reply: serde_json::Value = serde_json::from_str(&native_live_call(
-                "memory_signal", "", &serde_json::to_string(signal).unwrap(),
-            )).unwrap();
+                "memory_signal",
+                "",
+                &serde_json::to_string(signal).unwrap(),
+            ))
+            .unwrap();
             assert_eq!(reply["ok"], true);
             assert!(reply["report"]["invalidated_epoch"].is_u64());
         }

@@ -679,4 +679,4 @@ pub fn permutation(
 
 #[cfg(test)]
 #[path = "rank32_tests.rs"]
-mod tests;
+pub(crate) mod tests;

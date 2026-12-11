@@ -506,8 +506,12 @@ pub fn rerank32(
     rerank32_with_mode(request, model, store, schema, 0, age_days)
 }
 pub fn rerank32_with_mode(
-    request: &RerankRequest<'_>, model: Option<&rank32::Model>, store: &personal::Store,
-    schema: u64, mode: u8, age_days: f64,
+    request: &RerankRequest<'_>,
+    model: Option<&rank32::Model>,
+    store: &personal::Store,
+    schema: u64,
+    mode: u8,
+    age_days: f64,
 ) -> Result<RerankOutput, Error> {
     validate(request)?;
     if request.input.is_empty() || request.input.len() > 4096 {

@@ -1,4 +1,218 @@
 use super::*;
+
+fn publish_real_pro(d: &mut Driver) -> Response {
+    let response = d.send(Command::PlanPro {
+        scope: d.bridge.controller.transaction.scope().into(),
+        input: "nihao".into(),
+        english: false,
+    });
+    ok(&response);
+    let (ticket, queries) = response
+        .events
+        .iter()
+        .find_map(|e| match e {
+            Event::ProPlanned {
+                ticket, queries, ..
+            } => Some((*ticket, queries.len())),
+            _ => None,
+        })
+        .unwrap();
+    d.send(Command::PublishPro {
+        ticket,
+        results: (0..queries)
+            .map(|_| (0..16).map(|i| format!("候选{i:02}")).collect())
+            .collect(),
+        clock: crate::ime_pro::Clock {
+            year: 2026,
+            month: 1,
+            day: 1,
+            hour: 12,
+            minute: 0,
+        },
+    })
+}
+#[test]
+fn production_pro_shadow_apply_fallback_keep_commit_identity() {
+    fn snapshot(d: &Driver) -> Vec<(u64, String, std::ops::Range<usize>)> {
+        d.bridge
+            .controller
+            .transaction
+            .snapshot()
+            .unwrap()
+            .candidates()
+            .iter()
+            .map(|c| (c.id().0, c.text().to_owned(), c.consume_range()))
+            .collect()
+    }
+    let mut baseline = Driver::new(Platform::Android);
+    ok(&baseline.send(Command::ConfigureRank32Shadow { enabled: false }));
+    ok(&publish_real_pro(&mut baseline));
+    let original = snapshot(&baseline);
+    let bytes = rerank::rank32::tests::reverse_rank_fixture();
+    let mut shadow = Driver::new(Platform::Android);
+    ok(&shadow.send(Command::ConfigureRank32 {
+        enabled: true,
+        model: Some(bytes.clone()),
+    }));
+    let response = publish_real_pro(&mut shadow);
+    ok(&response);
+    assert_eq!(snapshot(&shadow), original);
+    assert!(response.events.iter().any(|e| matches!(
+        e,
+        Event::Rank32Telemetry {
+            shadow: true,
+            fallback: false,
+            ..
+        }
+    )));
+    let mut applied = Driver::new(Platform::Android);
+    ok(&applied.send(Command::ConfigureRank32 {
+        enabled: true,
+        model: Some(bytes),
+    }));
+    ok(&applied.send(Command::ConfigureRank32Shadow { enabled: false }));
+    ok(&publish_real_pro(&mut applied));
+    let reordered = snapshot(&applied);
+    assert_ne!(
+        reordered, original,
+        "synthetic reverse-rank model must reach publish_pro"
+    );
+    assert!(reordered.iter().all(|c| original.contains(c)));
+    assert_eq!(reordered.len(), original.len());
+    let chosen = reordered[0].clone();
+    let revision = applied.revision();
+    ok(&applied.send(Command::LockAndCommit {
+        revision,
+        candidate: Some(Id(chosen.0)),
+        learning: None,
+    }));
+    // Commit still refers to the original candidate object, not its new display position.
+    assert!(applied
+        .bridge
+        .executor
+        .documents
+        .values()
+        .any(|text| text.contains(&chosen.1)));
+    let mut fallback = Driver::new(Platform::Android);
+    enable(&mut fallback);
+    ok(&fallback.send(Command::ConfigureRank32Shadow { enabled: false }));
+    let r = publish_real_pro(&mut fallback);
+    ok(&r);
+    assert_eq!(snapshot(&fallback), original);
+    assert!(r
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::Rank32Telemetry { fallback: true, .. })));
+}
+#[test]
+fn personal_storage_survives_actor_recreation_editor_switch_and_duplicate_ack() {
+    let dir = std::env::temp_dir().join(format!("ime-owner-{}", uuid::Uuid::new_v4()));
+    let mut first = Driver::new(Platform::Android);
+    first.bridge.configure_personal_storage(dir.clone());
+    enable(&mut first);
+    first.publish("你好");
+    let response = select(&mut first);
+    ok(&response);
+    assert_eq!(count(&mut first), 1);
+    let token = write_token(&response);
+    let _ = first.send(Command::AckHostWrite {
+        token,
+        outcome: tx::WriteResult::Applied,
+    });
+    assert_eq!(count(&mut first), 1);
+    first.bridge.executor.switch(21, tx::FieldKind::Normal);
+    first.enter();
+    assert_eq!(count(&mut first), 1);
+    first.bridge.shutdown();
+    drop(first);
+    let mut second = Driver {
+        bridge: HostBridge::new(
+            Id(u64::MAX - 1),
+            1,
+            u128::MAX,
+            FakeHost::new(Platform::Android),
+        )
+        .unwrap(),
+        request: 0,
+    };
+    second.bridge.configure_personal_storage(dir.clone());
+    second.enter();
+    second.refresh("nihao");
+    enable(&mut second);
+    assert_eq!(count(&mut second), 1);
+    let _ = second.send(Command::AckHostWrite {
+        token,
+        outcome: tx::WriteResult::Applied,
+    });
+    assert_eq!(count(&mut second), 1);
+    second.publish("你好");
+    ok(&select(&mut second));
+    assert_eq!(count(&mut second), 2);
+    ok(&second.send(Command::ClearRank32Learning));
+    assert_eq!(count(&mut second), 0);
+    drop(second);
+    let mut third = Driver::new(Platform::Harmony);
+    third.bridge.configure_personal_storage(dir.clone());
+    assert_eq!(count(&mut third), 0);
+    drop(third);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn password_focus_does_not_trigger_lazy_personal_io_from_previous_normal_policy() {
+    let dir = std::env::temp_dir().join(format!("ime-private-focus-{}", uuid::Uuid::new_v4()));
+    let mut d = Driver::new(Platform::Android);
+    d.bridge.configure_personal_storage(dir.clone());
+    d.bridge.executor.switch(22, tx::FieldKind::Password);
+    d.enter();
+    assert!(!dir.exists());
+    let _ = d.send(Command::Rank32LearningStats);
+    assert!(!dir.exists());
+}
+#[test]
+fn partial_commit_uses_consumed_reading_and_stable_semantic_identity() {
+    let mut d = Driver::new(Platform::Android);
+    enable(&mut d);
+    ok(&d.send(Command::ConfigureRank32Identity {
+        schema_id: Id(42),
+        mode: 3,
+    }));
+    configure_correction(&mut d);
+    d.refresh("ni hao");
+    let ticket = d.reserve(tx::CandidateSource::Local);
+    ok(&d.send(Command::PublishCandidates {
+        ticket,
+        candidates: vec![Candidate {
+            id: Id(1),
+            text: "你好".into(),
+            consume_end: 2,
+        }],
+        raw_preferred: false,
+    }));
+    ok(&select(&mut d));
+    let s = &d.bridge.controller.rank32_stats;
+    let policy = d.bridge.controller.transaction.policy();
+    let short = rerank::personal::Key::new(
+        rerank::personal::Namespace::Learned,
+        42,
+        3,
+        "ni",
+        "你好",
+        None,
+    )
+    .unwrap();
+    let whole = rerank::personal::Key::new(
+        rerank::personal::Namespace::Learned,
+        42,
+        3,
+        "nihao",
+        "你好",
+        None,
+    )
+    .unwrap();
+    assert!(s.features(policy, &short, s.latest_day()).get(18).unwrap() > 0.);
+    assert_eq!(s.features(policy, &whole, s.latest_day()).get(18), Some(0.));
+    assert_eq!(d.bridge.controller.rank32_schema_id, 42);
+}
 fn enable(d: &mut Driver) {
     ok(&d.send(Command::ConfigureRank32 {
         enabled: true,

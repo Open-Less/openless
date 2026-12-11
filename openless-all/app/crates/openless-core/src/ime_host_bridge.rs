@@ -394,9 +394,14 @@ pub enum Command {
         #[serde(default)]
         model: Option<Vec<u8>>,
     },
-    ConfigureRank32Shadow { enabled: bool },
+    ConfigureRank32Shadow {
+        enabled: bool,
+    },
     /// Stable semantic identity, not a resource generation.
-    ConfigureRank32Identity { schema_id: Id, mode: u8 },
+    ConfigureRank32Identity {
+        schema_id: Id,
+        mode: u8,
+    },
     RollbackRank32Model,
     ClearRank32Learning,
     Rank32LearningStats,
@@ -737,9 +742,19 @@ pub enum Event {
         external: rerank::ExternalStatus,
         raw_preserved: bool,
     },
-    Rank32Telemetry { model_gen: Id, elapsed_us: u64, fallback: bool, shadow: bool },
-    Rank32LearningFailure,
-    Rank32PersistenceFailure,
+    Rank32Telemetry {
+        feature_version: u32,
+        model_gen: Id,
+        elapsed_us: u64,
+        fallback: bool,
+        shadow: bool,
+    },
+    Rank32LearningFailure {
+        total: Id,
+    },
+    Rank32PersistenceFailure {
+        total: Id,
+    },
     Rank32Configured {
         enabled: bool,
         model_gen: Id,
@@ -922,6 +937,9 @@ struct Controller {
     rank32_mode: u8,
     rank32_journal: Option<rerank::personal::persistence::Journal>,
     rank32_base_day: f64,
+    pending_rank32_attribution: Option<(tx::WriteToken, rerank::personal::Key)>,
+    rank32_learning_failures: u64,
+    rank32_persistence_failures: u64,
     rank32_models: rerank::rank32::Models,
     rank32_stats: rerank::personal::Store,
     rank32_learning_ids: BTreeMap<learning::EventId, u64>,
@@ -1030,6 +1048,9 @@ impl Controller {
             rank32_mode: 0,
             rank32_journal: None,
             rank32_base_day: 0.,
+            pending_rank32_attribution: None,
+            rank32_learning_failures: 0,
+            rank32_persistence_failures: 0,
             rank32_models: rerank::rank32::Models::default(),
             rank32_stats: rerank::personal::Store::default(),
             rank32_learning_ids: BTreeMap::new(),
@@ -1066,25 +1087,52 @@ impl Controller {
         }
         self.last_request = envelope.request.0;
         let mut events = Vec::new();
-        if let Some(journal) = self.rank32_journal.as_mut() {
-            if journal.load(self.transaction.policy(), &mut self.rank32_stats).is_err() {
-                events.push(Event::Rank32PersistenceFailure);
-            }
-            if self.rank32_base_day == 0. { self.rank32_base_day = self.rank32_stats.latest_day(); }
+        // A focus transition must establish its NEW privacy policy before any lazy read.
+        if !matches!(&envelope.command, Command::EnterEditor { .. }) {
+            self.load_personal(&mut events);
         }
         if let Err(code) = self.apply(envelope.command, host, &mut events) {
             events.push(Event::Rejected { code });
         }
+        self.load_personal(&mut events);
         if let Some(journal) = self.rank32_journal.as_mut() {
-            if journal.load(self.transaction.policy(), &mut self.rank32_stats).is_err()
-                || journal.save(self.transaction.policy(), &self.rank32_stats).is_err()
-            { events.push(Event::Rank32PersistenceFailure); }
+            if journal
+                .save(self.transaction.policy(), &self.rank32_stats)
+                .is_err()
+            {
+                self.rank32_persistence_failures =
+                    self.rank32_persistence_failures.saturating_add(1);
+                events.push(Event::Rank32PersistenceFailure {
+                    total: Id(self.rank32_persistence_failures),
+                });
+            }
         }
         events.push(self.state());
         Response {
             version: Self::VERSION,
             request: envelope.request,
             events,
+        }
+    }
+    fn load_personal(&mut self, events: &mut Vec<Event>) {
+        if !self.transaction.policy().permits(tx::DataUse::Learning) {
+            return;
+        }
+        if let Some(journal) = self.rank32_journal.as_mut() {
+            let was_loaded = journal.is_loaded();
+            if journal
+                .load(self.transaction.policy(), &mut self.rank32_stats)
+                .is_err()
+            {
+                self.rank32_persistence_failures =
+                    self.rank32_persistence_failures.saturating_add(1);
+                events.push(Event::Rank32PersistenceFailure {
+                    total: Id(self.rank32_persistence_failures),
+                });
+            } else if !was_loaded && journal.is_loaded() {
+                self.rank32_base_day = self.rank32_stats.latest_day();
+                self.rank32_started = std::time::Instant::now();
+            }
         }
     }
     fn rejected(&self, request: Id, code: Error) -> Response {
@@ -1136,6 +1184,7 @@ impl Controller {
         self.pending_rejection = None;
         self.cancel_speech(host);
         self.pending_learning = None;
+        self.pending_rank32_attribution = None;
     }
     fn malformed(&mut self, host: &mut impl HostExecutor) {
         self.delete_journal = None;
@@ -1597,11 +1646,12 @@ impl Controller {
                     signals: &signals,
                 };
                 let output = if self.rank32_enabled && scores.is_none() {
-                    rerank::rerank32(
+                    rerank::rerank32_with_mode(
                         &request,
                         self.rank32_models.active(),
                         &self.rank32_stats,
                         self.rank32_schema_id,
+                        self.rank32_mode,
                         self.rank32_base_day + self.rank32_started.elapsed().as_secs_f64() / 86400.,
                     )?
                 } else {
@@ -1640,9 +1690,13 @@ impl Controller {
                     model_gen: Id(self.rank32_models.generation),
                 });
             }
-            Command::ConfigureRank32Shadow { enabled } => { self.rank32_shadow = enabled; }
+            Command::ConfigureRank32Shadow { enabled } => {
+                self.rank32_shadow = enabled;
+            }
             Command::ConfigureRank32Identity { schema_id, mode } => {
-                if schema_id.0 == 0 { return Err(Error::InvalidInput); }
+                if schema_id.0 == 0 {
+                    return Err(Error::InvalidInput);
+                }
                 self.rank32_schema_id = schema_id.0;
                 self.rank32_mode = mode;
                 self.rerank_tickets.clear();
@@ -2658,6 +2712,29 @@ impl Controller {
             tx::Dispatch::Write(write) => {
                 self.pending_learning = intent;
                 self.pending_explicit = explicit;
+                self.pending_rank32_attribution = if self.rank32_enabled
+                    && explicit
+                    && write.candidate_id.0 != 0
+                    && self.transaction.policy().permits(tx::DataUse::Learning)
+                    && self.rank32_journal.as_ref().is_none_or(|j| j.is_loaded())
+                {
+                    let reading: String = self
+                        .composition
+                        .chars()
+                        .take(write.consume_range.end)
+                        .collect();
+                    rerank::personal::Key::new(
+                        rerank::personal::Namespace::Learned,
+                        self.rank32_schema_id,
+                        self.rank32_mode,
+                        &reading,
+                        write.text(),
+                        None,
+                    )
+                    .map(|key| (write.token, key))
+                } else {
+                    None
+                };
                 let token = write.token;
                 self.active_write = Some((write.scope, write.candidate_id, write.kind));
                 events.push(Event::WriteDispatched {
@@ -2685,15 +2762,16 @@ impl Controller {
         let was_raw = active.is_some_and(|(_, candidate, kind)| {
             candidate == tx::CandidateId(0) && kind == tx::WriteKind::Commit
         });
-        let rank32_reading = (self.rank32_enabled
-            && self.pending_explicit
-            && self.transaction.policy().permits(tx::DataUse::Learning))
-        .then(|| {
-            let end = active.and_then(|(_, id, _)| self.transaction.snapshot()
-                .and_then(|s| s.candidates().iter().find(|c| c.id() == id))
-                .map(|c| c.consume_range().end));
-            end.map(|n| self.composition.chars().take(n).collect::<String>())
-        }).flatten();
+        // Use the immutable dispatch-time semantic key, never current configuration or a
+        // refreshed candidate list. Unknown attribution has no learning fallback.
+        let rank32_key = if self.transaction.policy().permits(tx::DataUse::Learning) {
+            self.pending_rank32_attribution
+                .as_ref()
+                .filter(|(t, _)| *t == token)
+                .map(|(_, key)| key.clone())
+        } else {
+            None
+        };
         let consumed = match self.transaction.ack(token, outcome) {
             Ok(consumed) => consumed,
             Err(error) => {
@@ -2709,6 +2787,7 @@ impl Controller {
         );
         if outcome != tx::WriteResult::OutcomeUnknown {
             self.active_write = None;
+            self.pending_rank32_attribution = None;
         }
         if let Some(sample) = self.transaction.take_learning() {
             if let Some(intent) = self.pending_learning.take() {
@@ -2720,19 +2799,8 @@ impl Controller {
                     learning::Semantics::Association { .. } => learning::Class::Association,
                 };
                 let mut sidecar_id = None;
-                if let Some(key) = rank32_reading
-                    .as_deref()
+                if let Some(key) = rank32_key
                     .filter(|_| sample.candidate_id().0 != 0 && !self.learning.is_paused(class))
-                    .and_then(|reading| {
-                        rerank::personal::Key::new(
-                            rerank::personal::Namespace::Learned,
-                            self.rank32_schema_id,
-                            self.rank32_mode,
-                            reading,
-                            sample.text(),
-                            None,
-                        )
-                    })
                 {
                     // Exact path is unknown in this bridge; never infer it from text/comment.
                     match self.rank32_stats.record(
@@ -2745,7 +2813,13 @@ impl Controller {
                     ) {
                         Ok(Some(id)) => sidecar_id = Some(id),
                         Ok(None) => (),
-                        Err(_) => events.push(Event::Rank32LearningFailure),
+                        Err(_) => {
+                            self.rank32_learning_failures =
+                                self.rank32_learning_failures.saturating_add(1);
+                            events.push(Event::Rank32LearningFailure {
+                                total: Id(self.rank32_learning_failures),
+                            });
+                        }
                     }
                 }
                 let original = if active
@@ -2761,6 +2835,10 @@ impl Controller {
                 {
                     Ok(id) => {
                         if let Some(sidecar) = sidecar_id {
+                            // Sidecar undo history slides; its cross-store identity map must too.
+                            let floor =
+                                sidecar.saturating_sub(rerank::personal::Store::MAX_EVENTS as u64);
+                            self.rank32_learning_ids.retain(|_, event| *event > floor);
                             self.rank32_learning_ids.insert(id, sidecar);
                             events.push(Event::Rank32LearningChanged {
                                 operation: Id(sidecar),
