@@ -616,9 +616,9 @@ assert.ok(
 );
 assert.ok(panelSource.includes('aboutToDisappear(): void {\n    this.invalidateKeyHold();'));
 assert.equal(
-  (panelSource.match(/onAccessibilityActionIntercept\(/g) || []).length,
+  (panelSource.match(/this\.handleKeyAccessibilityAction\(keyId, action\)|this\.handleKeyAccessibilityAction\('backspace:(?:letters|numpad)', action\)/g) || []).length,
   3,
-  '空格与两处退格都必须走显式无障碍 click 拦截',
+  '空格与两处退格仍保留显式无障碍 click 拦截；候选另有独立的凭证校验入口',
 );
 assert.ok(
   panelSource.includes("this.keyContext() + ':' + this.connected"),

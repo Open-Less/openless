@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { frontendPolicy } from './harmony-frontend-fixture.mjs';
 import { ImeWriterOwner } from './harmony-ime-writer-fixture.mjs';
 
 // Execute production InputSession. The Rime fixture mirrors existing C++
@@ -22,7 +23,7 @@ const load = (text, stubs = {}) => {
         module: ts.ModuleKind.CommonJS,
       },
     }).outputText,
-    { exports, console, ...stubs },
+    { exports, console, ...frontendPolicy, ...stubs },
   );
   return exports;
 };

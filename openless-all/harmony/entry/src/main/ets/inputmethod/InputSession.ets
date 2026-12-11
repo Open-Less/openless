@@ -1,5 +1,6 @@
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { CandidateHandle, appendExposed, sameStrings, PresentationBatch } from './FrontendPolicy';
 import { initializeRime, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo } from './RimeClient';
 import { preferences } from '@kit.ArkData';
 import { VoiceClient } from './VoiceClient';
@@ -112,6 +113,7 @@ class InputSession {
   private liveChecking: boolean = false;
   private stopLive(): void {
     const wasLive=this.live!==undefined;
+    if (wasLive) this.cancelFrontend();
     if(this.live?.blocked === true)this.writerOwner.quarantine();
     const controller=this.live;const decoder=this.liveDecoder;
     this.live=undefined;this.livePort=undefined;this.liveDecoder=undefined;
@@ -124,8 +126,8 @@ class InputSession {
     imeStorage.setOrCreate('actorActive',false);imeStorage.setOrCreate('actorRows',[] as LiveRow[]);imeStorage.setOrCreate('actorStudio',{raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]} as LiveStudio);if(wasLive){imeStorage.setOrCreate('preedit','');imeStorage.setOrCreate('candidates',[] as string[]);}
     imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);
   }
-  suspendActor():void{this.actorSuspended=true;if(this.live)this.stopLive();}
-  resumeActor():void{this.actorSuspended=false;this.maybeStartLive();}
+  suspendActor():void{this.cancelFrontend();this.actorSuspended=true;if(this.live)this.stopLive();}
+  resumeActor():void{this.actorSuspended=false;if(!this.live)this.presentCandidates(this.localCandidates.concat(this.cloudChoices));this.maybeStartLive();}
   privacyRestricted():boolean{try{return inputMethodEngine.getInputMethodAbility().getSecurityMode()!==inputMethodEngine.SecurityMode.FULL;}catch(_){return true;}}
   privacyChanged():void{imeStorage.setOrCreate('privacyRestricted',this.privacyRestricted());if(this.privacyRestricted()){this.stopLive();this.cancelVoice();}else this.maybeStartLive();}
   private voiceAllowed():boolean{return !this.privacyRestricted()&&imeStorage.get<boolean>('editorVerified')===true&&!imeStorage.get<boolean>('password')&&!this.liveQuarantined;}
@@ -155,7 +157,22 @@ class InputSession {
           if(!contactsLease.valid()){this.liveQuarantined=true;this.stopLive();imeStorage.setOrCreate('status','联系人来源或授权已变更，请重新聚焦');return;}
           this.liveQuarantined=this.liveQuarantined||controller.blocked;
           imeStorage.setOrCreate('draftCursor',controller.draftCursor);
-          imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);imeStorage.setOrCreate('actorRows',rows);imeStorage.setOrCreate('preedit',raw);imeStorage.setOrCreate('candidates',[] as string[]);imeStorage.setOrCreate('status',hint);
+          const stable = this.liveRaw === raw && rows.length > 0 && this.exposedLiveRows.length > 0 && rows[0].revision === this.exposedLiveRows[0].revision;
+          const exposed: LiveRow[] = stable ? this.exposedLiveRows.slice() : [];
+          for (const row of rows) if (!exposed.some((old: LiveRow) => old.id === row.id)) exposed.push(row);
+          // Missing/changed handles leave inert slots until the next input/page
+          // lease. They have no commit authority and cannot shift a neighbour.
+          this.liveRows=exposed.filter((old: LiveRow) => rows.some((next: LiveRow) => next.id === old.id && next.text === old.text && next.revision === old.revision));
+          this.exposedLiveRows=exposed;this.liveRaw=raw;
+          this.actorPresentation.offer(() => {
+            if (this.live !== controller || generation !== this.generation || this.actorSuspended) return;
+            imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);
+            const visible = imeStorage.get<LiveRow[]>('actorRows') || [];
+            if (visible.length !== exposed.length || visible.some((row: LiveRow, index: number) => row !== exposed[index])) imeStorage.setOrCreate('actorRows',exposed);
+            if (imeStorage.get<string>('preedit') !== raw) imeStorage.setOrCreate('preedit',raw);
+            if ((imeStorage.get<string[]>('candidates') || []).length > 0) imeStorage.setOrCreate('candidates',[] as string[]);
+            if (imeStorage.get<string>('status') !== hint) imeStorage.setOrCreate('status',hint);
+          });
         },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true&&HarmonyContactNames.names(context).length===0,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig(),(state:LiveStudio)=>{if(this.live===controller)imeStorage.setOrCreate('actorStudio',state);},(handle:string,frame:string):Promise<string>=>{const context=this.context;if(!context)return Promise.reject(new Error('IME context unavailable'));return nativeHost.invokeAsync('ime_translate',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'}));},(before:string):Promise<string[]>=>decoder.predict(before),(handle:string,frame:string):Promise<string>=>nativeHost.invokeAsync('ime_ai',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'})),():LiveHistory[]=>{const now=Date.now();return (this.clipboard?.list()||[]).filter((r:ClipboardEntry)=>r.usedAt>0&&r.usedAt<=now).slice(0,20).map((r:ClipboardEntry):LiveHistory=>({text:r.text,age_ms:now-r.usedAt,pinned:r.pinned}));},()=>{this.writerOwner.quarantine();imeStorage.setOrCreate('actorBlocked',true);});
       this.live=controller;this.livePort=port;this.liveDecoder=decoder;imeStorage.setOrCreate('actorActive',true);
       controller.doubleSpaceEnabled=imeStorage.get<boolean>('doubleSpace')===true;
@@ -164,7 +181,7 @@ class InputSession {
       controller.start(JSON.stringify({dataset:'11',replica:'auto',asset_dir:assetDir}));
     }).catch(()=>{});
   }
-  selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live)return;if(row.id==='clear_recall'){this.live.clearField(true);return;}if(row.id==='delete_recall'){this.live.deleteGesture(0,true,true);return;}if(row.id.startsWith('t9:')){this.live.selectT9(row);return;}if(row.id.startsWith('clip')){this.live.clipboardAction(row);return;}if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
+  selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live||!this.liveRows.includes(row))return;if(row.id==='clear_recall'){this.live.clearField(true);return;}if(row.id==='delete_recall'){this.live.deleteGesture(0,true,true);return;}if(row.id.startsWith('t9:')){this.live.selectT9(row);return;}if(row.id.startsWith('clip')){this.live.clipboardAction(row);return;}if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.exposedLiveRows=[];this.liveRows=[];this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
   actorTranslationLanguage(source:boolean):void{this.live?.cycleTranslationLanguage(source);}
   actorTranslationSource():void{this.live?.adoptTranslationSource();}
   actorTranslationCancel():void{this.live?.cancelTranslation();}
@@ -181,7 +198,7 @@ class InputSession {
       const text=data.getPrimaryText();if(text)actor.showClipboard(text,false);
     }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
   }
-  actorCandidateAction(row:LiveRow,action:string):void{this.live?.candidateAction(row,action);}
+  actorCandidateAction(row:LiveRow,action:string):void{if(this.liveRows.includes(row))this.live?.candidateAction(row,action);}
   actorDraftCursor(position:number):void{if(!this.liveQuarantined)this.live?.setDraftCursor(position);}
   insertKaomoji(value:string):void {
     if(!this.live||this.liveQuarantined||this.live.hasDraft()){imeStorage.setOrCreate('status','请先启用事务输入并确认草稿');return;}
@@ -296,6 +313,63 @@ class InputSession {
   private rimeSession: string = '';
   private encoding: string = '';
   private candidateRevision: number = 0;
+  private presentation: PresentationBatch = new PresentationBatch();
+  private actorPresentation: PresentationBatch = new PresentationBatch();
+  private exposedCandidates: string[] = [];
+  private candidateLease: number = 0;
+  private liveRows: LiveRow[] = [];
+  private exposedLiveRows: LiveRow[] = [];
+  private liveRaw: string = '';
+  cancelFrontend(): void {
+    this.candidateLease++;
+    this.presentation.cancel();
+    this.actorPresentation.cancel();
+    this.liveRows = [];
+    this.exposedLiveRows = [];
+    this.exposedCandidates = [];
+    this.cloudChoices = [];
+    this.cloudEpoch++;
+    clearTimeout(this.cloudTimer);
+    clearTimeout(this.candidateTimer);
+    imeStorage.setOrCreate('touchEpoch', (imeStorage.get<number>('touchEpoch') || 0) + 1);
+  }
+  private presentCandidates(rows: string[]): void {
+    this.exposedCandidates = appendExposed(this.exposedCandidates, rows);
+    const lease = this.candidateLease;
+    this.presentation.offer(() => {
+      if (lease !== this.candidateLease) return;
+      const values = this.exposedCandidates.slice();
+      const handles: CandidateHandle[] = values.map((text: string, slot: number): CandidateHandle => {
+        let occurrence = 0;
+        for (let before = 0; before < slot; before++) if (values[before] === text) occurrence++;
+        let index = -1;
+        for (let local = 0; local < this.localCandidates.length; local++) {
+          if (this.localCandidates[local] === text && occurrence-- === 0) { index = local; break; }
+        }
+        return { session: this.rimeSession, generation: this.generation, lease, revision: this.candidateRevision,
+          token: String(this.candidateBase + index), text, external: index < 0 };
+      });
+      if (!sameStrings(imeStorage.get<string[]>('candidates') || [], values)) imeStorage.setOrCreate('candidates', values);
+      const previous = imeStorage.get<CandidateHandle[]>('candidateHandles') || [];
+      if (previous.length !== handles.length || handles.some((next: CandidateHandle, index: number) => {
+        const old = previous[index];
+        return old.session !== next.session || old.generation !== next.generation || old.lease !== next.lease ||
+          old.revision !== next.revision || old.token !== next.token || old.text !== next.text || old.external !== next.external;
+      })) imeStorage.setOrCreate('candidateHandles', handles);
+    });
+  }
+  selectCandidateHandle(handle: CandidateHandle): void {
+    if (handle.lease !== this.candidateLease || handle.session !== this.rimeSession || handle.generation !== this.generation ||
+      handle.revision !== this.candidateRevision || this.actorSuspended || !this.client) return;
+    if (imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('candidatesLoading') ||
+      imeStorage.get<boolean>('writeInFlight') || imeStorage.get<boolean>('commitNeedsConfirmation') ||
+      imeStorage.get<string>('voicePhase') !== 'idle') return;
+    if (handle.external && !this.cloudChoices.includes(handle.text)) return;
+    if (!handle.external && this.localCandidates[Number(handle.token) - this.candidateBase] !== handle.text) return;
+    this.playKeySound();
+    this.rimeOperation(handle.external ? 'external' : 'select_absolute',
+      handle.external ? String(handle.revision) + '@' + handle.text : handle.token + '@' + String(handle.revision), false, undefined, undefined, handle);
+  }
   private voice: VoiceClient = new VoiceClient(true);
   private voiceGeneration: number = 0;
   private voiceReleaseRequested: boolean = false;
@@ -850,6 +924,9 @@ class InputSession {
   }
 
   private resetCandidates(): void {
+    this.cancelFrontend();
+    this.exposedCandidates = [];
+    imeStorage.setOrCreate('candidateHandles', [] as CandidateHandle[]);
     clearTimeout(this.candidateTimer);
     this.cloudEpoch++;
     clearTimeout(this.cloudTimer);
@@ -874,12 +951,17 @@ class InputSession {
     this.cloudChoices = [];
     this.localCandidates = state.candidates;
     if (state.page === 0 && state.candidates.length > 0) this.candidatePageSize = state.candidates.length;
+    const previousBase = this.candidateBase;
     this.candidateBase = state.candidateOffset ?? state.page * this.candidatePageSize;
     this.candidatesAppended = false;
+    if (this.candidateRevision !== state.revision || this.encoding !== state.input || previousBase !== this.candidateBase) {
+      this.candidateLease++;
+      this.exposedCandidates = [];
+    }
     this.candidateRevision = state.revision;
     this.encoding = state.input;
     imeStorage.setOrCreate('preedit', state.preedit || state.input);
-    imeStorage.setOrCreate('candidates', state.candidates);
+    this.presentCandidates(state.candidates);
     imeStorage.setOrCreate('page', state.page);
     imeStorage.setOrCreate('hasNext', state.hasNext);
     imeStorage.setOrCreate('pendingCommit', !!state.commit);
@@ -908,7 +990,7 @@ class InputSession {
           console.info('[OpenLess IME] cloud response candidates=' + rows.length);
           if (!this.fullAccess() || epoch !== this.cloudEpoch || generation !== this.generation || !imeStorage.get<boolean>('cloudEnabled')) return;
           this.cloudChoices = rows.filter((text: string) => !this.localCandidates.includes(text));
-          imeStorage.setOrCreate('candidates', this.localCandidates.slice(0, 1).concat(this.cloudChoices).concat(this.localCandidates.slice(1)));
+          this.presentCandidates(this.localCandidates.concat(this.cloudChoices));
         }).catch(() => {}).finally(() => {
           this.cloudInFlight = false;
           if (epoch !== this.cloudEpoch && this.fullAccess()) this.scheduleCloud();
@@ -925,7 +1007,9 @@ class InputSession {
     this.cloudEpoch++;
     clearTimeout(this.cloudTimer);
     this.cloudChoices = [];
-    imeStorage.setOrCreate('candidates', this.localCandidates);
+    this.candidateLease++;
+    this.exposedCandidates = [];
+    this.presentCandidates(this.localCandidates);
     if (this.cloudSettings) {
       this.cloudSettings.put('enabled', enabled).then(() => this.cloudSettings?.flush()).catch(() => {});
     }
@@ -1163,7 +1247,7 @@ class InputSession {
   }
 
   private rimeOperation(operation: string, argument: string, feedback: boolean = false,
-    grant?: RestrictedEditGrant, expectedRevision?: number): void {
+    grant?: RestrictedEditGrant, expectedRevision?: number, expectedCandidate?: CandidateHandle): void {
     if(this.live||this.liveQuarantined)return;
     const generation = this.generation;
     const epoch = this.queueEpoch;
@@ -1172,6 +1256,9 @@ class InputSession {
     if (grant && !this.grantValid(grant)) return;
     this.queue = this.queue.then(async (): Promise<void> => {
       if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
+      if (expectedCandidate && (expectedCandidate.lease !== this.candidateLease ||
+        expectedCandidate.session !== this.rimeSession || expectedCandidate.revision !== this.candidateRevision || this.actorSuspended ||
+        (!expectedCandidate.external && this.localCandidates[Number(expectedCandidate.token) - this.candidateBase] !== expectedCandidate.text))) return;
       // Explicit preedit actions only affect the encoding the user saw. Earlier
       // queued keys/commits may already have replaced it; do not clear/replay them.
       if (expectedRevision !== undefined &&
@@ -1248,11 +1335,8 @@ class InputSession {
     const displayed = imeStorage.get<string[]>('candidates') || [];
     const text = expectedText || displayed[index];
     if (text === undefined || !displayed.includes(text)) return;
-    this.playKeySound();
-    const local = this.localCandidates.indexOf(text);
-    if (local >= 0) this.rimeOperation(this.candidatesAppended ? 'select_absolute' : 'select',
-      (this.candidatesAppended ? this.candidateBase + local : local).toString() + '@' + this.candidateRevision.toString());
-    else if (this.cloudChoices.includes(text)) this.rimeOperation('external', this.candidateRevision.toString() + '@' + text);
+    const handle = (imeStorage.get<CandidateHandle[]>('candidateHandles') || [])[index];
+    if (handle && handle.text === text) this.selectCandidateHandle(handle);
   }
 
   loadMoreCandidates(): void {
@@ -1278,7 +1362,7 @@ class InputSession {
       this.localCandidates = this.localCandidates.concat(state.candidates);
       this.candidatesAppended = true;
       this.cloudChoices = this.cloudChoices.filter((text: string) => !this.localCandidates.includes(text));
-      imeStorage.setOrCreate('candidates', this.localCandidates.slice(0, 1).concat(this.cloudChoices).concat(this.localCandidates.slice(1)));
+      this.presentCandidates(this.localCandidates.concat(this.cloudChoices));
       imeStorage.setOrCreate('hasNext', state.candidateHasNext === true && state.candidates.length > 0);
     }).catch(() => {
       if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('status', '候选加载失败，可再次滑动重试');
@@ -1526,6 +1610,7 @@ class InputSession {
   }
 
   hide(): void {
+    this.cancelFrontend();
     this.cancelVoice();
     this.keyboard?.hide().catch(() => {});
   }

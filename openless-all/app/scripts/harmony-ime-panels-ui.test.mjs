@@ -341,7 +341,8 @@ test('expanded candidate cards preserve selection/loading/voice safety and pagin
   const expanded = member('expandedCandidates');
   assert.ok(expanded.includes('index === 0 ? PANEL_SELECTED : PANEL_ELEVATED'));
   assert.ok(expanded.includes('Grid(this.expandedScroller)'));
-  assert.ok(expanded.includes('inputSession.selectCandidate(index, candidate)'));
+  assert.ok(expanded.includes('this.chooseCandidate(handle)'));
+  assert.ok(source.includes('inputSession.selectCandidateHandle(captured)'));
   assert.ok(expanded.includes('.onReachEnd(() => { inputSession.loadMoreCandidates(); })'));
   assert.ok(expanded.includes('this.expandedScroller.isAtEnd()'));
   const gates = expressions(expanded);
@@ -362,11 +363,14 @@ test('expanded candidate cards preserve selection/loading/voice safety and pagin
 
 test('first expanded candidate uses INK on selected surface with WCAG AA contrast in both themes', t => {
   const expanded = member('expandedCandidates');
-  assert.ok(expanded.includes('Text(candidate).fontSize(this.candidateFont()).fontColor(INK)'));
+  assert.ok(expanded.includes('Text(handle.text).fontSize(this.candidateFont()).fontColor(INK)'));
   assert.ok(expanded.includes('.fontWeight(index === 0 ? FontWeight.Medium : FontWeight.Regular)'));
   assert.ok(expanded.includes('.backgroundColor(index === 0 ? PANEL_SELECTED : PANEL_ELEVATED)'));
   const resourceName = symbol => {
-    const declaration = source.match(new RegExp(`const ${symbol}: Resource = \\$r\\('app\\.color\\.([^']+)'\\);`));
+    const alias = source.match(new RegExp(`const ${symbol}: Resource = ImeTheme\\.([a-zA-Z]+);`));
+    assert.ok(alias, `${symbol} must use a semantic token`);
+    const themeSource = readFileSync(new URL('../../harmony/entry/src/main/ets/inputmethod/ImeTheme.ets', import.meta.url), 'utf8');
+    const declaration = themeSource.match(new RegExp(`static readonly ${alias[1]}: Resource = \\$r\\('app\\.color\\.([^']+)'\\);`));
     assert.ok(declaration, `${symbol} must resolve to an actual color resource`);
     return declaration[1];
   };

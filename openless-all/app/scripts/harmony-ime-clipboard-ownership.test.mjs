@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { frontendPolicy } from './harmony-frontend-fixture.mjs';
 import { ImeWriterOwner } from './harmony-ime-writer-fixture.mjs';
 
 const ets = (name) =>
@@ -35,7 +36,7 @@ function loadModule(source, stubs) {
     ts.transpileModule(source, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
     }).outputText,
-    { exports, console, ...stubs },
+    { exports, console, ...frontendPolicy, ...stubs },
   );
   return exports;
 }

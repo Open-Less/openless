@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { frontendPolicy } from './harmony-frontend-fixture.mjs';
 
 const source = readFileSync(
   new URL('../../harmony/entry/src/main/ets/inputmethod/InputSession.ets', import.meta.url),
@@ -109,6 +110,7 @@ function host(
   }
   const exports = {};
   vm.runInNewContext(compiled, {
+    ...frontendPolicy,
     exports,
     console,
     ...securityExports,
@@ -202,7 +204,7 @@ function host(
         schemas.push(argument);
         pending = '';
       }
-      if (operation === 'select') pending = '测试';
+      if (operation === 'select' || operation === 'select_absolute') pending = '测试';
       if (operation === 'external') pending = argument.slice(argument.indexOf('@') + 1);
       if (operation === 'ack') {
         acknowledgements++;
@@ -510,13 +512,13 @@ await scrollCloud.drain();
 scrollCloud.session.cloudChoices = ['云'];
 scrollCloud.session.loadMoreCandidates();
 await scrollCloud.drain();
-assert.deepEqual(Array.from(scrollCloud.state.get('candidates')), ['甲', '云', '乙', '丙', '丁']);
-scrollCloud.session.selectCandidate(4, '丁');
+assert.deepEqual(Array.from(scrollCloud.state.get('candidates')), ['甲', '乙', '丙', '丁', '云']);
+scrollCloud.session.selectCandidate(3, '丁');
 await scrollCloud.drain();
 assert.deepEqual(
   scrollCloud.inserted,
   ['丁'],
-  'cloud insertion must not shift appended absolute indices',
+  'late cloud suggestions append without shifting exposed slots or absolute indices',
 );
 
 const staleScroll = host(
@@ -974,18 +976,18 @@ cloud.cloudTimers.shift()();
 assert.equal(cloudQueries, 1);
 resolveCloud(['你好', '你好世界']);
 await cloud.pump();
-assert.deepEqual(Array.from(cloud.state.get('candidates')), ['你好', '你好世界', '你号']);
+assert.deepEqual(Array.from(cloud.state.get('candidates')), ['你好', '你号', '你好世界']);
 cloud.session.selectCandidate(1, '你号');
 await cloud.drain();
 assert(
-  cloud.operations.some(([op, arg]) => op === 'select' && arg === '1@1'),
+  cloud.operations.some(([op, arg]) => op === 'select_absolute' && arg === '1@1'),
   'cloud insertion must not shift the native selection index',
 );
 cloud.session.publish(composition);
 cloud.cloudTimers.shift()();
 resolveCloud(['你好', '你好世界']);
 await cloud.pump();
-cloud.session.selectCandidate(1);
+cloud.session.selectCandidate(2);
 await cloud.drain();
 assert.deepEqual(cloud.inserted, ['测试', '你好世界']);
 assert(cloud.operations.some(([op, arg]) => op === 'external' && arg === '1@你好世界'));
@@ -1163,6 +1165,42 @@ lateVoice.session.detach();
 finishRecognition({ rawText: '过期结果', polishedText: '' });
 await lateVoice.drain();
 assert.deepEqual(lateVoice.inserted, [], 'late recognition cannot write after editor detaches');
+
+// Production InputSession regression: captured credentials, not matching text,
+// authorize a selection. Also validate again after earlier queued input wins.
+const reordered = host(async () => ({ inputPattern: 0, enterKeyType: 0, bundleName: 'native.test' }), {}, async () => [], [['A', 'B']]);
+await reordered.drain();
+const beforeReorder = reordered.state.get('candidateHandles')[0];
+reordered.session.publish({ ...composition, input: 'ni', preedit: 'ni', candidates: ['B', 'A'] });
+await reordered.pump();
+assert.deepEqual(Array.from(reordered.state.get('candidates')), ['A', 'B'], 'same-revision reorder cannot move exposed labels');
+reordered.session.selectCandidateHandle(beforeReorder);
+await reordered.drain();
+assert.equal(reordered.inserted.length, 0, 'a provider reusing a revision cannot silently retarget the captured native index');
+
+const identity = host(async () => ({ inputPattern: 0, enterKeyType: 0, bundleName: 'native.test' }), {}, async () => [], [['同词', '同词']]);
+await identity.drain();
+assert.deepEqual(Array.from(identity.state.get('candidateHandles'), row => row.token), ['0', '1'], 'duplicate text preserves distinct native tokens');
+const captured = identity.state.get('candidateHandles')[0];
+identity.session.publish({ ...composition, revision: 2, candidates: ['同词', '丙'] });
+await identity.pump();
+identity.session.selectCandidateHandle(captured);
+await identity.drain();
+assert.equal(identity.inserted.length, 0, 'same text with a new revision never revives an old handle');
+const current = identity.state.get('candidateHandles')[0];
+identity.session.selectCandidateHandle(current);
+identity.session.cancelFrontend();
+await identity.drain();
+assert.equal(identity.inserted.length, 0, 'hide/cancel rejects a candidate already waiting in the serial queue');
+identity.session.resumeActor();
+await identity.pump();
+identity.session.selectCandidateHandle(current);
+await identity.drain();
+assert.equal(identity.inserted.length, 0, 'show cannot revive pre-hide handles with the same revision');
+identity.session.detach();
+identity.session.selectCandidateHandle(captured);
+await identity.drain();
+assert.equal(identity.inserted.length, 0, 'late callbacks cannot write across editor sessions');
 
 const emptyVoice = voiceEditor();
 await emptyVoice.drain();

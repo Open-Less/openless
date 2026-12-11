@@ -99,6 +99,13 @@ test('resource-ID gate rejects the exact green background / indigo card cache re
     put(compiled, '{ "id": 16777241 }; { "id": 16777244 };');
     const fresh = spawnSync('python3', [script, dir], { encoding: 'utf8' });
     assert.equal(fresh.status, 0, fresh.stderr);
+    put('entry/src/main/ets/inputmethod/ImeTheme.ets', "static readonly keyboard = $r('app.color.c_bg');");
+    const imeCompiled = compiled.replace('common/Theme.ts', 'inputmethod/ImeTheme.ts');
+    assert.notEqual(spawnSync('python3', [script, dir]).status, 0, 'IME theme artifacts must also exist');
+    put(imeCompiled, '{ "id": 16777229 };');
+    assert.notEqual(spawnSync('python3', [script, dir]).status, 0, 'IME stale IDs fail closed before signing');
+    put(imeCompiled, '{ "id": 16777241 };');
+    assert.equal(spawnSync('python3', [script, dir]).status, 0);
     rmSync(join(dir, compiled));
     assert.notEqual(spawnSync('python3', [script, dir]).status, 0, 'missing artifacts fail closed');
     const build = readFileSync(new URL('scripts/build-harmony-app.sh', root), 'utf8');

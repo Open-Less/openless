@@ -9,32 +9,34 @@ import { KAOMOJI, KaomojiCategory, kaomojiValues } from '../inputmethod/Kaomoji'
 import { SymbolGesture, letterSymbol, digitSymbol, symbolRows, localizedSymbol, liveSymbolHint } from '../inputmethod/SymbolGesture';
 import { KeyHoldGesture } from '../inputmethod/KeyHoldGesture';
 import { LetterGestureMode } from '../inputmethod/LetterGestureMode';
+import { ImeTheme } from '../inputmethod/ImeTheme';
+import { CandidateHandle, FractionalDrag, GestureFeedback } from '../inputmethod/FrontendPolicy';
 import { ClipboardEntry } from '../inputmethod/ClipboardHistory';
 
 interface InkDisplay { x:number; y:number; time:number; tick:number; width:number; }
 
-const BACKGROUND: Resource = $r('app.color.ime_panel_background');
-const KEY: Resource = $r('app.color.ime_key_background');
-const FUNCTION_KEY: Resource = $r('app.color.ime_function_background');
-const INK: Resource = $r('app.color.ime_foreground');
-const MUTED: Resource = $r('app.color.ime_secondary');
-const ACCENT: Resource = $r('app.color.ime_accent');
-const KEY_SHADOW: Resource = $r('app.color.ime_key_shadow');
-const KEY_STROKE: Resource = $r('app.color.ime_key_stroke');
-const ACTION_KEY: Resource = $r('app.color.ime_key_action');
-const STATUS_READY: Resource = $r('app.color.ime_status_ready');
-const STATUS_LOCAL: Resource = $r('app.color.ime_status_local');
-const SEPARATOR: Resource = $r('app.color.ime_separator');
-const VOICE_SURFACE: Resource = $r('app.color.ime_voice_surface');
-const VOICE_PRIMARY: Resource = $r('app.color.ime_voice_primary');
-const VOICE_ON_PRIMARY: Resource = $r('app.color.ime_voice_on_primary');
-const VOICE_RECORDING: Resource = $r('app.color.ime_voice_recording');
-const VOICE_WAVE: Resource = $r('app.color.ime_voice_wave');
-const VOICE_TEAL: Resource = $r('app.color.ime_voice_teal');
-const VOICE_BLUE: Resource = $r('app.color.ime_voice_blue');
-const PANEL_SURFACE: Resource = $r('app.color.ime_panel_surface');
-const PANEL_ELEVATED: Resource = $r('app.color.ime_panel_elevated');
-const PANEL_SELECTED: Resource = $r('app.color.ime_panel_selected');
+const BACKGROUND: Resource = ImeTheme.keyboard;
+const KEY: Resource = ImeTheme.key;
+const FUNCTION_KEY: Resource = ImeTheme.functionKey;
+const INK: Resource = ImeTheme.label;
+const MUTED: Resource = ImeTheme.secondary;
+const ACCENT: Resource = ImeTheme.accent;
+const KEY_SHADOW: Resource = ImeTheme.shadow;
+const KEY_STROKE: Resource = ImeTheme.stroke;
+const ACTION_KEY: Resource = ImeTheme.action;
+const STATUS_READY: Resource = ImeTheme.ready;
+const STATUS_LOCAL: Resource = ImeTheme.local;
+const SEPARATOR: Resource = ImeTheme.separator;
+const VOICE_SURFACE: Resource = ImeTheme.voice;
+const VOICE_PRIMARY: Resource = ImeTheme.voicePrimary;
+const VOICE_ON_PRIMARY: Resource = ImeTheme.voiceLabel;
+const VOICE_RECORDING: Resource = ImeTheme.recording;
+const VOICE_WAVE: Resource = ImeTheme.wave;
+const VOICE_TEAL: Resource = ImeTheme.teal;
+const VOICE_BLUE: Resource = ImeTheme.blue;
+const PANEL_SURFACE: Resource = ImeTheme.panel;
+const PANEL_ELEVATED: Resource = ImeTheme.elevated;
+const PANEL_SELECTED: Resource = ImeTheme.selected;
 
 // ---------------------------------------------------------------------------
 // 头部固定分区与字形尺寸（纯函数，无 ArkUI 依赖；app/scripts/harmony-ime-header-layout.test.mjs
@@ -232,7 +234,12 @@ struct InputMethodPanel {
   private proScheme():string{const values:string[]=['full','flypy','natural','microsoft','sogou','wubi86','wubi98','abc','pyjj','ziguang'];const names:string[]=['全拼','小鹤双拼','自然码','微软双拼（ing=;）','搜狗双拼（ing=;）','五笔86（四码后显式选择）','五笔98（四码后显式选择）','智能 ABC 双拼','拼音加加双拼','紫光双拼（ing=;）'];return names[Math.max(0,values.indexOf(this.proConfig().scheme||'full'))];}
   @LocalStorageLink('actorRows') actorRows: LiveRow[] = [];
   @LocalStorageLink('actorStudio') @Watch('studioChanged') actorStudio:LiveStudio={raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]};
-  private inkContext:CanvasRenderingContext2D=new CanvasRenderingContext2D(new RenderingContextSettings(true));
+  private inkContext?: CanvasRenderingContext2D;
+  private handwritingContext(): CanvasRenderingContext2D {
+    if (!this.inkContext) this.inkContext = new CanvasRenderingContext2D(new RenderingContextSettings(true));
+    this.inkVisible = true;
+    return this.inkContext;
+  }
   private inkWidth:number=1;private inkHeight:number=1;private inkDrawing:boolean=false;private inkStrokes:LivePoint[][]=[];
   private inkNow():number{return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);}
   private inkDisplay:InkDisplay[][]=[];
@@ -245,7 +252,7 @@ struct InputMethodPanel {
   @LocalStorageLink('inkFade') inkFade:boolean=true;
   private studioChanged():void{if(!this.inkDrawing&&JSON.stringify(this.inkStrokes)!==JSON.stringify(this.actorStudio.ink)){this.inkStrokes=this.actorStudio.ink.map((s:LivePoint[])=>s.map((p:LivePoint):LivePoint=>({x:p.x,y:p.y})));const now=this.inkNow();this.inkDisplay=this.inkStrokes.map((s:LivePoint[])=>s.map((p:LivePoint):InkDisplay=>({x:p.x,y:p.y,time:now,tick:0,width:this.inkThickness})));this.drawInk();}}
   private drawInk():void{
-    clearTimeout(this.inkFadeTimer);if(!this.inkVisible)return;const c=this.inkContext;c.globalAlpha=1;c.clearRect(0,0,this.inkWidth,this.inkHeight);if(this.utility!==0||this.letterMode!==LetterGestureMode.OverlayHandwriting){c.strokeStyle='#bbbbbb';c.lineWidth=1;c.beginPath();c.moveTo(this.inkWidth/2,0);c.lineTo(this.inkWidth/2,this.inkHeight);c.moveTo(0,this.inkHeight/2);c.lineTo(this.inkWidth,this.inkHeight/2);c.stroke();}c.strokeStyle=['#2865ba','#252525','#a33b36'][Math.max(0,Math.min(2,this.inkColor))];c.lineCap='round';c.lineJoin='round';let animate=false;const now=this.inkNow();
+    clearTimeout(this.inkFadeTimer);if(!this.inkVisible||!this.inkContext)return;const c=this.inkContext;c.globalAlpha=1;c.clearRect(0,0,this.inkWidth,this.inkHeight);if(this.utility!==0||this.letterMode!==LetterGestureMode.OverlayHandwriting){c.strokeStyle='#bbbbbb';c.lineWidth=1;c.beginPath();c.moveTo(this.inkWidth/2,0);c.lineTo(this.inkWidth/2,this.inkHeight);c.moveTo(0,this.inkHeight/2);c.lineTo(this.inkWidth,this.inkHeight/2);c.stroke();}c.strokeStyle=['#2865ba','#252525','#a33b36'][Math.max(0,Math.min(2,this.inkColor))];c.lineCap='round';c.lineJoin='round';let animate=false;const now=this.inkNow();
     for(let index=0;index<this.inkDisplay.length;index++){const s=this.inkDisplay[index];if(!s.length)continue;const age=now-s[s.length-1].time;const active=this.inkDrawing&&index===this.inkDisplay.length-1;c.globalAlpha=this.inkFade&&!active?Math.max(0.33,1-Math.max(0,age-700)/900):1;if(this.inkFade&&!active&&age<1300)animate=true;
       if(s.length===1){c.beginPath();c.lineWidth=s[0].width;c.moveTo(s[0].x*this.inkWidth,s[0].y*this.inkHeight);c.lineTo(s[0].x*this.inkWidth+0.1,s[0].y*this.inkHeight+0.1);c.stroke();}
       for(let i=1;i<s.length;i++){c.beginPath();c.lineWidth=(s[i-1].width+s[i].width)/2;c.moveTo(s[i-1].x*this.inkWidth,s[i-1].y*this.inkHeight);c.lineTo(s[i].x*this.inkWidth,s[i].y*this.inkHeight);c.stroke();}
@@ -263,13 +270,16 @@ struct InputMethodPanel {
     if(event.type===TouchType.Cancel&&this.inkDrawing){this.inkDrawing=false;this.inkStrokes.pop();this.inkDisplay.pop();this.drawInk();}
   }
   private actorCursorSteps: number = 0;
-  private actorCandidateActions(row:LiveRow):void{
-    if(!/^[1-9][0-9]*$/.test(row.id)||this.actorBlocked)return;
+  private actorCandidateActions(current:LiveRow):void{
+    const row = this.actorCandidatePress || current;
+    const epoch = this.frontendEpoch;
+    if(this.actorCandidateCancelled||!/^[1-9][0-9]*$/.test(row.id)||this.actorBlocked)return;
+    this.actorCandidateCancelled = true;
     ActionSheet.show({title:row.text,message:'仅当前实验会话；个性化关闭时不可用',sheets:[
-      {title:'屏蔽此候选',action:()=>{inputSession.actorCandidateAction(row,'block');}},
-      {title:'临时降权',action:()=>{inputSession.actorCandidateAction(row,'lower');}},
-      {title:'本会话置顶',action:()=>{inputSession.actorCandidateAction(row,'pin');}},
-      {title:'取消置顶',action:()=>{inputSession.actorCandidateAction(row,'unpin');}}
+      {title:'屏蔽此候选',action:()=>{if(epoch===this.frontendEpoch)inputSession.actorCandidateAction(row,'block');}},
+      {title:'临时降权',action:()=>{if(epoch===this.frontendEpoch)inputSession.actorCandidateAction(row,'lower');}},
+      {title:'本会话置顶',action:()=>{if(epoch===this.frontendEpoch)inputSession.actorCandidateAction(row,'pin');}},
+      {title:'取消置顶',action:()=>{if(epoch===this.frontendEpoch)inputSession.actorCandidateAction(row,'unpin');}}
     ]});
   }
   private actorTouch?: LivePoint;
@@ -280,6 +290,115 @@ struct InputMethodPanel {
   @LocalStorageLink('chinese') @Watch('onKeyHoldContextChanged') chinese: boolean = true;
   @LocalStorageLink('preedit') @Watch('resetCandidateScroll') preedit: string = '';
   @LocalStorageLink('candidates') candidates: string[] = [];
+  @LocalStorageLink('candidateHandles') candidateHandles: CandidateHandle[] = [];
+  @LocalStorageLink('touchEpoch') @Watch('cancelFrontendTouch') touchEpoch: number = 0;
+  private candidatePress?: CandidateHandle;
+  private actorCandidatePress?: LiveRow;
+  private actorCandidateCancelled: boolean = false;
+  private actorCandidateTouch(row: LiveRow, event: TouchEvent): void {
+    if (event.type === TouchType.Down && event.touches.length === 1) {
+      this.actorCandidatePress = row; this.actorCandidateCancelled = false;
+      this.candidateX = event.touches[0].x; this.candidateY = event.touches[0].y;
+    } else if (event.type === TouchType.Cancel || event.touches.length > 1 ||
+      (event.type === TouchType.Move && event.touches.length === 1 &&
+        Math.abs(event.touches[0].x - this.candidateX) + Math.abs(event.touches[0].y - this.candidateY) > 10)) {
+      this.actorCandidatePress = undefined; this.actorCandidateCancelled = true;
+    }
+  }
+  private chooseActorCandidate(row: LiveRow): void {
+    if (this.actorCandidateCancelled) return;
+    inputSession.selectActorCandidate(this.actorCandidatePress || row);
+    this.actorCandidatePress = undefined; this.actorCandidateCancelled = true;
+    this.expanded = false; this.utility = 0;
+  }
+  private candidateCancelled: boolean = false;
+  private candidateX: number = 0;
+  private candidateY: number = 0;
+  private spaceDrag: FractionalDrag = new FractionalDrag();
+  private feedback: GestureFeedback = new GestureFeedback();
+  private spaceX: number = 0;
+  private spaceY: number = 0;
+  private spaceSliding: boolean = false;
+  private spaceOwner: number = -1;
+  private frontendEpoch: number = 0;
+  private cancelFrontendTouch(): void {
+    this.invalidateKeyHold();
+    this.cancelLetterPointer();
+    this.frontendEpoch++;
+    this.candidatePress = undefined;
+    this.candidateCancelled = true;
+    this.actorCandidatePress = undefined;
+    this.actorCandidateCancelled = true;
+    this.spaceOwner = -1;
+    this.spaceSliding = false;
+    this.spaceDrag.reset();
+    this.feedback.reset();
+    this.deleteCancelled = true;
+    this.deleteSliding = false;
+    this.deleteClearing = false;
+    this.stopInk();
+    this.inkContext = undefined;
+    this.inkStrokes = [];
+    this.inkDisplay = [];
+    this.pendingSidebar = [];
+    this.pendingPage = [];
+    this.symbolHolding = false;
+    this.popupId = '';
+    this.popupText = '';
+  }
+  private candidateTouch(handle: CandidateHandle, event: TouchEvent): void {
+    if (event.touches.length > 1 || event.type === TouchType.Cancel) {
+      this.candidatePress = undefined; this.candidateCancelled = true; return;
+    }
+    if (event.type === TouchType.Down && event.touches.length === 1) {
+      this.candidatePress = handle; this.candidateCancelled = false;
+      this.candidateX = event.touches[0].x; this.candidateY = event.touches[0].y;
+    }
+    if (event.type === TouchType.Move && event.touches.length === 1 &&
+      Math.abs(event.touches[0].x - this.candidateX) + Math.abs(event.touches[0].y - this.candidateY) > 10) {
+      this.candidatePress = undefined; this.candidateCancelled = true;
+    }
+  }
+  private chooseCandidate(handle: CandidateHandle): void {
+    if (this.candidateCancelled) return;
+    const captured = this.candidatePress || handle;
+    this.candidatePress = undefined;
+    this.candidateCancelled = true;
+    inputSession.selectCandidateHandle(captured);
+    this.expanded = false; this.utility = 0;
+  }
+  private actorCandidateAccessibility(row: LiveRow, action: AccessibilityAction): AccessibilityActionInterceptResult {
+    if (action !== AccessibilityAction.ACCESSIBILITY_CLICK) return AccessibilityActionInterceptResult.ACTION_CONTINUE;
+    inputSession.selectActorCandidate(row);
+    return AccessibilityActionInterceptResult.ACTION_INTERCEPT;
+  }
+  private candidateAccessibility(handle: CandidateHandle, action: AccessibilityAction): AccessibilityActionInterceptResult {
+    if (action !== AccessibilityAction.ACCESSIBILITY_CLICK) return AccessibilityActionInterceptResult.ACTION_CONTINUE;
+    inputSession.selectCandidateHandle(handle);
+    return AccessibilityActionInterceptResult.ACTION_INTERCEPT;
+  }
+  private spaceTouch(keyId: string, event: TouchEvent): void {
+    if (event.type === TouchType.Cancel || event.touches.length > 1) { this.cancelFrontendTouch(); return; }
+    const point = event.touches.find((touch: TouchObject) => touch.id === this.spaceOwner);
+    if (event.type === TouchType.Down && event.touches.length === 1) {
+      this.spaceOwner = event.touches[0].id;
+      this.spaceX = event.touches[0].x; this.spaceY = event.touches[0].y;
+      this.spaceSliding = false; this.spaceDrag.reset(); this.feedback.reset();
+    } else if (event.type === TouchType.Move && point && !this.voiceHolding) {
+      const dx = point.x - this.spaceX;
+      if (!this.spaceSliding && Math.abs(dx) > 18 && Math.abs(dx) > Math.abs(point.y - this.spaceY) * 1.3) {
+        this.spaceSliding = true; this.invalidateKeyHold(); this.spaceX = point.x;
+      } else if (this.spaceSliding) {
+        const steps = this.spaceDrag.consume(dx, 14); this.spaceX = point.x;
+        if (steps) {
+          if (this.actorActive) inputSession.actorMoveCursor(steps);
+          else for (let index = 0; index < Math.min(16, Math.abs(steps)); index++) inputSession.moveCursor(steps < 0 ? 3 : 4);
+        }
+      }
+    }
+    if (!this.spaceSliding) this.handleKeyTouch(keyId, event);
+    if (event.type === TouchType.Up) { this.spaceOwner = -1; this.spaceDrag.reset(); }
+  }
   @LocalStorageLink('candidatesLoading') candidatesLoading: boolean = false;
   @LocalStorageLink('toolbarActions') toolbarActions: string[] = ['layout', 'emoji', 'voice', 'settings'];
   @LocalStorageLink('keyFontSize') keyFontSize: number = 22;
@@ -350,8 +469,12 @@ struct InputMethodPanel {
   private deleteSteps: number = -1;
   private deleteRecall: boolean = false;
   private deleteClearing:boolean=false;
+  private deleteCancelled: boolean = false;
   private deleteTouch(event: TouchEvent): void {
     if(!this.actorEnabled)return;
+    if (event.type === TouchType.Cancel || event.touches.length > 1) { this.deleteCancelled = true; this.deleteSliding = false; return; }
+    if (event.type === TouchType.Down) this.deleteCancelled = false;
+    if (this.deleteCancelled) return;
     if(event.type===TouchType.Down&&event.touches.length===1){this.deleteX=event.touches[0].x;this.deleteY=event.touches[0].y;this.deleteSliding=false;this.deleteRepeated=false;this.deleteSteps=-1;this.deleteRecall=false;this.deleteClearing=false;}
     if(event.type===TouchType.Move&&event.touches.length===1&&!this.deleteRepeated){
       const dx=event.touches[0].x-this.deleteX;const dy=event.touches[0].y-this.deleteY;
@@ -360,10 +483,10 @@ struct InputMethodPanel {
       if(this.deleteSliding){const steps=dy>48?0:Math.max(0,Math.min(128,Math.trunc((-dx-24)/20)));this.deleteRecall=dy>48;if(steps!==this.deleteSteps){this.deleteSteps=steps;inputSession.actorDeleteGesture(steps,false,this.deleteRecall);}}
     }
     if(event.type===TouchType.Up&&!this.deleteSliding&&!this.deleteRepeated){const point=event.changedTouches[0]||event.touches[0];if(point&&this.deleteY-point.y>48&&this.deleteY-point.y>Math.abs(point.x-this.deleteX)*1.3){this.deleteClearing=true;inputSession.actorClearField();}}
-    if(event.type===TouchType.Cancel)this.deleteClearing=false;
-    if((event.type===TouchType.Up||event.type===TouchType.Cancel)&&this.deleteSliding)inputSession.actorDeleteGesture(Math.max(0,this.deleteSteps),true,this.deleteRecall);
+    if(event.type===TouchType.Up&&this.deleteSliding)inputSession.actorDeleteGesture(Math.max(0,this.deleteSteps),true,this.deleteRecall);
   }
   private deleteClick(repeat: boolean = false): void {
+    if (this.deleteCancelled) return;
     if(this.actorEnabled&&(this.deleteSliding||this.deleteClearing))return;
     if(repeat)this.deleteRepeated=true;
     inputSession.backspace();
@@ -377,11 +500,11 @@ struct InputMethodPanel {
   private acceptSymbols(channel:string,symbols:string[]):void{if(this.symbolHolding){if(channel==='sidebar')this.pendingSidebar=symbols;else this.pendingPage=symbols;return;}if(channel==='sidebar')this.sidebarSymbols=symbols;else this.pageSymbols=symbols;}
   private symbolTouch(event:TouchEvent):void{if(event.type===TouchType.Down)this.symbolHolding=true;else if(event.type===TouchType.Up||event.type===TouchType.Cancel){this.symbolHolding=false;if(this.pendingSidebar.length){this.sidebarSymbols=this.pendingSidebar;this.pendingSidebar=[];}if(this.pendingPage.length){this.pageSymbols=this.pendingPage;this.pendingPage=[];}}}
   private refreshSymbolLayouts():void{if(this.actorActive){inputSession.actorSymbolLayout('sidebar',(symbols:string[])=>{this.acceptSymbols('sidebar',symbols);});inputSession.actorSymbolLayout('page',(symbols:string[])=>{this.acceptSymbols('page',symbols);});}}
-  @State utility: number = 0;
+  @State @Watch('cancelFrontendTouch') utility: number = 0;
   @State toolTab: number = 0;
   @State toolPosition: number = 0;
   @State shortcutSlot: number = 0;
-  @State expanded: boolean = false;
+  @State @Watch('cancelFrontendTouch') expanded: boolean = false;
   @State symbolPage: number = 0;
   @State previewId: string = '';
   @State previewSymbol: string = '';
@@ -451,7 +574,7 @@ struct InputMethodPanel {
   }
 
   private keyContext(): string {
-    return inputSession.bindingVersion().toString() + ':' + this.chinese + ':' + this.layer + ':' + this.symbolPage + ':' + this.keyboardLayout + ':' + this.utility + ':' + this.letterMode + ':' + this.liveSwipeEnabled();
+    return this.frontendEpoch + ':' + inputSession.bindingVersion().toString() + ':' + this.chinese + ':' + this.layer + ':' + this.symbolPage + ':' + this.keyboardLayout + ':' + this.utility + ':' + this.letterMode + ':' + this.liveSwipeEnabled();
   }
 
   private liveSwipeEnabled(): boolean { return imeStorage.get<boolean>('swipeSymbols') !== false && (!this.actorActive || this.letterMode===LetterGestureMode.NormalTap); }
@@ -496,7 +619,7 @@ struct InputMethodPanel {
   }
 
   private onKeyHoldContextChanged(): void {
-    this.invalidateKeyHold();
+    this.cancelFrontendTouch();
   }
 
   /** onAreaChange 的 Length 在 vp 上是 number；非数值/资源一律视为未知几何（fail-safe）。 */
@@ -1234,7 +1357,7 @@ struct InputMethodPanel {
         Button('返回键盘').onClick(()=>{this.utility=0;})
       }.height(36).enabled(!this.actorBlocked&&this.editorVerified&&!this.password)
       Scroll(){Row({space:5}){ForEach(this.actorRows.filter((row:LiveRow)=>/^[0-9]+$/.test(row.id)),(row:LiveRow)=>{Button(inputSession.actorCandidateLabel(row)).height(36).enabled(!this.actorBlocked).onClick(()=>{inputSession.selectActorCandidate(row);})},(row:LiveRow)=>row.id)}}.scrollable(ScrollDirection.Horizontal).height(40).width('100%')
-      Canvas(this.inkContext).backgroundColor('#fafafa').width('100%').layoutWeight(1).accessibilityText('多笔画手写画板')
+      Canvas(this.handwritingContext()).backgroundColor(PANEL_SURFACE).width('100%').layoutWeight(1).accessibilityText('多笔画手写画板')
         .onReady(()=>{this.drawInk();}).onAreaChange((_old:Area,area:Area)=>{this.inkWidth=Math.max(1,parseFloat(area.width.toString()));this.inkHeight=Math.max(1,parseFloat(area.height.toString()));this.drawInk();})
         .onTouch((event:TouchEvent)=>{this.inkTouch(event);})
       Row(){
@@ -1555,7 +1678,9 @@ struct InputMethodPanel {
             ForEach(this.actorRows,(row:LiveRow,index:number)=>{
               Button(inputSession.actorCandidateLabel(row),{type:ButtonType.Normal}).height(CANDIDATE_HEIGHT).fontSize(this.candidateFont()).fontFamily(this.actorFont).fontColor(index===0?ACCENT:INK).backgroundColor(Color.Transparent)
                 .padding({left:12,right:12}).pressMotion().focusable(false).enabled(this.connected&&!this.actorBlocked)
-                .onClick(()=>{inputSession.selectActorCandidate(row);this.expanded=false;this.utility=0;})
+                .onTouch((event: TouchEvent) => { this.actorCandidateTouch(row, event); })
+                .onAccessibilityActionIntercept((action: AccessibilityAction) => this.actorCandidateAccessibility(row, action))
+                .onClick(()=>{this.chooseActorCandidate(row);})
                 .gesture(LongPressGesture().onAction(()=>{this.actorCandidateActions(row);}))
             },(row:LiveRow)=>row.revision+':'+row.id+':'+row.text)
           } else {
@@ -1563,14 +1688,16 @@ struct InputMethodPanel {
             Text(this.fullAccess && !this.password ? '按住空格说话' : '本地输入')
               .fontSize(14).fontColor(MUTED).padding({ left: 12, right: 12 })
           }
-          ForEach(this.candidates, (candidate: string, index: number) => {
-            Button(candidate, { type: ButtonType.Normal }).height(CANDIDATE_HEIGHT).fontSize(this.candidateFont())
+          ForEach(this.candidateHandles, (handle: CandidateHandle, index: number) => {
+            Button(handle.text, { type: ButtonType.Normal }).height(CANDIDATE_HEIGHT).fontSize(this.candidateFont())
               .fontWeight(index === 0 ? FontWeight.Medium : FontWeight.Regular)
               .fontColor(index === 0 ? ACCENT : INK).backgroundColor(Color.Transparent)
               .padding({ left: 12, right: 12, top: 0, bottom: 0 }).pressMotion().focusable(false)
               .enabled(this.connected && !this.pendingCommit && !this.candidatesLoading && this.voicePhase === 'idle' && !this.voiceHolding && (!this.chinese || this.rimeReady))
-              .onClick(() => { inputSession.selectCandidate(index, candidate); this.expanded = false; this.utility = 0; })
-          }, (candidate: string, index: number) => index.toString() + ':' + candidate)
+              .onTouch((event: TouchEvent) => { this.candidateTouch(handle, event); })
+              .onAccessibilityActionIntercept((action: AccessibilityAction) => this.candidateAccessibility(handle, action))
+              .onClick(() => { this.chooseCandidate(handle); })
+          }, (handle: CandidateHandle) => handle.session + ':' + handle.revision + ':' + handle.external + ':' + handle.token + ':' + handle.text)
           }
         }.justifyContent(FlexAlign.Start).height(CANDIDATE_HEIGHT)
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1).height(CANDIDATE_HEIGHT)
@@ -1676,7 +1803,7 @@ struct InputMethodPanel {
       .onAreaChange((_oldValue: Area, newValue: Area) => {
         this.keyHold.setBounds(keyId, this.areaSize(newValue.width), this.areaSize(newValue.height));
       })
-      .onTouch((event: TouchEvent) => { this.handleKeyTouch(keyId, event); })
+      .onTouch((event: TouchEvent) => { this.spaceTouch(keyId, event); })
       .onAccessibilityActionIntercept((action: AccessibilityAction) =>
         this.handleKeyAccessibilityAction(keyId, action))
       .gesture(GestureGroup(GestureMode.Exclusive,
@@ -1702,7 +1829,9 @@ struct InputMethodPanel {
           }),
         TapGesture().onAction(() => {
           this.syncKeyHoldContext();
-          if (this.keyHold.tapAllowed(keyId) && this.voicePhase === 'idle') inputSession.space();
+          if (!this.spaceSliding && this.feedback.once('tap')) {
+            if (this.keyHold.tapAllowed(keyId) && this.voicePhase === 'idle') inputSession.space();
+          }
         })
       ))
   }
@@ -1954,23 +2083,27 @@ struct InputMethodPanel {
         if(this.actorActive){
           ForEach(this.actorRows,(row:LiveRow,index:number)=>{
             GridItem(){Button(inputSession.actorCandidateLabel(row),{type:ButtonType.Normal}).height(54).width('100%').fontSize(this.candidateFont()).fontFamily(this.actorFont).fontColor(index===0?ACCENT:INK).backgroundColor(KEY).keySurface().pressMotion().focusable(false)
-              .enabled(this.connected && !this.actorBlocked && !this.pendingCommit && !this.candidatesLoading && this.voicePhase === 'idle' && !this.voiceHolding).onClick(()=>{inputSession.selectActorCandidate(row);this.expanded=false;this.utility=0;})
+              .enabled(this.connected && !this.actorBlocked && !this.pendingCommit && !this.candidatesLoading && this.voicePhase === 'idle' && !this.voiceHolding).onClick(()=>{this.chooseActorCandidate(row);})
+              .onTouch((event: TouchEvent) => { this.actorCandidateTouch(row, event); })
+              .onAccessibilityActionIntercept((action: AccessibilityAction) => this.actorCandidateAccessibility(row, action))
               .gesture(LongPressGesture().onAction(()=>{this.actorCandidateActions(row);}))}
           },(row:LiveRow)=>row.revision+':'+row.id+':'+row.text)
         }else{
-        ForEach(this.candidates, (candidate: string, index: number) => {
+        ForEach(this.candidateHandles, (handle: CandidateHandle, index: number) => {
           GridItem() {
             Button({ type: ButtonType.Normal }) {
-              Text(candidate).fontSize(this.candidateFont()).fontColor(INK)
+              Text(handle.text).fontSize(this.candidateFont()).fontColor(INK)
                 .fontWeight(index === 0 ? FontWeight.Medium : FontWeight.Regular).maxLines(2)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             }.height(54).width('100%').backgroundColor(index === 0 ? PANEL_SELECTED : PANEL_ELEVATED).borderRadius(16)
               .shadow({ radius: 0.5, color: KEY_SHADOW, offsetX: 0, offsetY: 1 })
-              .padding({ left: 8, right: 8 }).pressMotion().focusable(false).accessibilityText(candidate)
+              .padding({ left: 8, right: 8 }).pressMotion().focusable(false).accessibilityText(handle.text)
               .enabled(this.connected && !this.pendingCommit && !this.candidatesLoading && this.voicePhase === 'idle' && !this.voiceHolding && (!this.chinese || this.rimeReady))
-              .onClick(() => { inputSession.selectCandidate(index, candidate); this.expanded = false; this.utility = 0; })
+              .onTouch((event: TouchEvent) => { this.candidateTouch(handle, event); })
+              .onAccessibilityActionIntercept((action: AccessibilityAction) => this.candidateAccessibility(handle, action))
+              .onClick(() => { this.chooseCandidate(handle); })
           }
-        }, (candidate: string, index: number) => index.toString() + ':' + candidate)
+        }, (handle: CandidateHandle) => handle.session + ':' + handle.revision + ':' + handle.external + ':' + handle.token + ':' + handle.text)
         }
       }.columnsTemplate('1fr '.repeat(Math.max(2, Math.min(6, Math.floor(this.keyboardWidth / 152)))).trim())
         .columnsGap(6).rowsGap(6).width('100%').layoutWeight(1).scrollBar(BarState.Auto)
@@ -2364,6 +2497,7 @@ struct InputMethodPanel {
 
   aboutToDisappear(): void {
     this.invalidateKeyHold();
+    this.cancelFrontendTouch();
     this.stopInk();
   }
 
@@ -2421,7 +2555,7 @@ struct InputMethodPanel {
           Stack(){
             Column({space:7}){this.keyRow(0);this.keyRow(1);this.keyRow(2)}
             if(this.actorActive&&this.layer===0&&this.letterMode===LetterGestureMode.OverlayHandwriting&&this.proConfig().handwriting){
-              Canvas(this.inkContext).width('100%').height(this.keyHeight*3+14).backgroundColor(Color.Transparent)
+              Canvas(this.handwritingContext()).width('100%').height(this.keyHeight*3+14).backgroundColor(Color.Transparent)
                 .responseRegion([{x:0,y:0,width:'100%',height:this.keyHeight*2+7},{x:this.keyWidth*1.5+this.keyGap(),y:2*(this.keyHeight+7),width:Math.max(1,this.keyboardWidth-2*(this.keyWidth*1.5+this.keyGap())),height:this.keyHeight}])
                 .onReady(()=>{this.drawInk();}).onAreaChange((_old:Area,area:Area)=>{this.inkWidth=Math.max(1,parseFloat(area.width.toString()));this.inkHeight=Math.max(1,parseFloat(area.height.toString()));this.drawInk();})
                 .onTouch((event:TouchEvent)=>{this.inkTouch(event);})
@@ -2437,5 +2571,9 @@ struct InputMethodPanel {
     }.width('100%').height('100%').padding({ left: 6, right: 6, top: 4, bottom: 8 + Math.max(0, this.keyboardBottomSafeInset) }).backgroundColor(BACKGROUND)
       .alignItems(this.keyboardLayout === 'onehand' ? (this.actorLeftHand ? HorizontalAlign.Start : HorizontalAlign.End) : HorizontalAlign.Center)
       .borderRadius(this.keyboardLayout === 'floating' ? 12 : 0).clip(true)
+      .onBlur(() => { inputSession.cancelFrontend(); })
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Cancel || event.touches.length > 1) this.cancelFrontendTouch();
+      })
   }
 }

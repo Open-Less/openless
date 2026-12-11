@@ -243,13 +243,15 @@ test('hold overlay is visual-only and original keys remain mounted in a stable S
   assert.ok(!stable.includes('voiceHolding') && !stable.includes('voicePhase'));
   assert.ok(!/\.visibility\(|\.opacity\(|\.enabled\(/.test(stable), 'keys must not be hidden/disabled to draw feedback');
   assert.ok(build.includes("if (this.voicePhase !== 'idle' && !this.voiceHolding) { this.voicePanel() }"));
-  assert.ok(member('spaceKey').includes('this.handleKeyTouch(keyId, event)'));
+  assert.ok(member('spaceKey').includes('this.spaceTouch(keyId, event)'));
+  assert.ok(member('spaceTouch').includes('this.handleKeyTouch(keyId, event)'));
   assert.ok(member('spaceKey').includes('this.keyHold.claimHoldVoice(keyId)'));
   assert.ok(member('handleKeyTouch').includes('this.keyHold.finishTouch('));
 });
 
 test('voice-only palette resources exist in both appearances', () => {
-  const names = [...source.matchAll(/\$r\('app\.color\.(ime_voice_\w+)'\)/g)].map(match => match[1]);
+  const themeSource = readFileSync(new URL('../../harmony/entry/src/main/ets/inputmethod/ImeTheme.ets', import.meta.url), 'utf8');
+  const names = [...themeSource.matchAll(/\$r\('app\.color\.(ime_voice_\w+)'\)/g)].map(match => match[1]);
   assert.equal(new Set(names).size, 7);
   for (const appearance of ['base', 'dark']) {
     const colors = JSON.parse(readFileSync(new URL(`../../harmony/entry/src/main/resources/${appearance}/element/color.json`, import.meta.url), 'utf8')).color;
