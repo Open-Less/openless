@@ -193,12 +193,19 @@ final class VoiceSessionUseCase: ObservableObject {
     let localeChanged = next.preferredSpeechLocale != preferences.preferredSpeechLocale
     let scriptChanged = next.chineseScriptPreference != preferences.chineseScriptPreference
     let noiseChanged = next.noiseReductionEnabled != preferences.noiseReductionEnabled
+    let autoKeepAliveChanged = next.pipAutoKeepAlive != preferences.pipAutoKeepAlive
+    let captureChanged = next.captureStrategy != preferences.captureStrategy
     preferences = next
     if scriptChanged {
       speech.setChineseScriptPreference(next.chineseScriptPreference)
     }
     if noiseChanged {
       audio.setNoiseReductionEnabled(next.noiseReductionEnabled)
+    }
+    if autoKeepAliveChanged {
+      if next.pipAutoKeepAlive { activatePiPKeepAlive() } else { deactivatePiPKeepAlive() }
+    } else if captureChanged && next.pipAutoKeepAlive && !audio.isPiPActive {
+      activatePiPKeepAlive()
     }
 
     if engineChanged || localeChanged || scriptChanged {
@@ -518,6 +525,7 @@ final class VoiceSessionUseCase: ObservableObject {
   // MARK: - PiP & Host Liveness Heartbeat (Event-Driven, Zero Idle Timer)
 
   func activatePiPKeepAlive() {
+    guard audio.isPiPSupported else { return }
     audio.activatePiP()
     publishLiveness()
   }
@@ -529,9 +537,14 @@ final class VoiceSessionUseCase: ObservableObject {
 
   func handleSceneActiveChanged(isForeground: Bool) {
     self.isForeground = isForeground
-    if !isForeground && preferences.pipAutoKeepAlive && audio.isPiPSupported && !audio.isPiPActive {
+    if preferences.pipAutoKeepAlive && audio.isPiPSupported && !audio.isPiPActive {
       audio.activatePiP()
     }
+    publishLiveness()
+  }
+
+  func handlePiPStateChanged() {
+    objectWillChange.send()
     publishLiveness()
   }
 

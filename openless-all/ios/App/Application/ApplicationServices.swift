@@ -457,7 +457,7 @@ final class ApplicationServices {
       self?.voice.publishLiveness()
     }
     pipController.onStateChanged = { [weak self] in
-      self?.voice.publishLiveness()
+      self?.voice.handlePiPStateChanged()
     }
 
     // 3. Re-project Keyboard capabilities & keep CoreHost <-> UseCase state unified.
@@ -713,10 +713,10 @@ final class ApplicationServices {
   }
 
   func handleSceneActiveChanged(isForeground: Bool, isBackground: Bool = false) {
+    if isForeground { voice.reloadPreferences() }
     pipController.handleScenePhaseChanged(isForeground: isForeground)
     voice.handleSceneActiveChanged(isForeground: isForeground)
     if isForeground {
-      voice.reloadPreferences()
       account.handleSceneForegrounded()
       Task { @MainActor [weak self] in
         guard let self else { return }

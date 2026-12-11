@@ -61,7 +61,7 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
   var isActive: Bool { pipController?.isPictureInPictureActive == true }
   var isPossible: Bool { pipController?.isPictureInPicturePossible == true }
   var isSuspended: Bool { pipController?.isPictureInPictureSuspended == true }
-  var isRecovering: Bool { isArmed && (startTimeoutTask != nil || inlineStartPending || startRetryTask != nil) }
+  var isRecovering: Bool { isArmed && (startTimeoutTask != nil || startRetryTask != nil || recoveryTask != nil) }
   var isReady: Bool {
     isArmed && isSupported && isActive && !isSuspended
       && !protectedDataUnavailable && UIApplication.shared.isProtectedDataAvailable
@@ -74,8 +74,8 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
     guard isSupported else { return "设备不支持画中画" }
     guard isArmed else { return "未开启" }
     if isReady { return "已就绪" }
-    if isPossible && !needsReestablish && lastError == nil { return "等待退后台激活" }
-    if needsReestablish || protectedDataUnavailable || lastError != nil { return "等待恢复" }
+    if isSuspended || needsReestablish || protectedDataUnavailable || lastError != nil { return "等待恢复" }
+    if isPossible && !isRecovering { return "等待退后台激活" }
     return "准备中…"
     #endif
   }
@@ -98,10 +98,12 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
   private nonisolated(unsafe) var notificationTokens: [NSObjectProtocol] = []
   private var startRetryTask: Task<Void, Never>?
   private var startTimeoutTask: Task<Void, Never>?
+  private var recoveryTask: Task<Void, Never>?
+  private var recoveryAttemptsRemaining = 2
+  private var startupBackgroundTask: UIBackgroundTaskIdentifier = .invalid
   private var explicitStop = false
   private var manualStartRequested = false
   private var starting = false
-  private var inlineStartPending = false
   private var protectedDataUnavailable = false
   private var lockRecovery = PiPLockRecovery()
   private var inForeground = UIApplication.shared.applicationState == .active
@@ -156,6 +158,7 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
       return
     }
     isArmed = true
+    recoveryAttemptsRemaining = 2
     explicitStop = false
     needsReestablish = false
     lockRecovery.reset()
@@ -170,12 +173,12 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
   func startIfPossible() {
     guard isArmed, isSupported, !isActive, !protectedDataUnavailable,
       UIApplication.shared.isProtectedDataAvailable else { return }
+    guard !starting, !manualStartRequested, recoveryTask == nil else { return }
     guard makeControllerIfNeeded() else { return }
-    guard !starting else { return }
 
     lastError = nil
     manualStartRequested = true
-    inlineStartPending = false
+    beginStartupBackgroundTask()
     updateMountState()
     scheduleStartTimeout(seconds: inForeground ? 12 : 6)
     requestPiPStartWhenReady(attempt: 0)
@@ -201,6 +204,9 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
     didRefreshOnBackground = false
     needsReestablish = false
     lockRecovery.reset()
+    recoveryTask?.cancel()
+    recoveryTask = nil
+    endStartupBackgroundTask()
     disposeController(stop: true)
     lastError = nil
     updateMountState()
@@ -227,21 +233,19 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
       return
     }
     if isForeground {
+      if entered { recoveryAttemptsRemaining = 2 }
       protectedDataUnavailable = !UIApplication.shared.isProtectedDataAvailable
       didRefreshOnBackground = false
       makeControllerIfNeeded()
-      if isActive {
+      if isReady {
         installPostStartEnhancements()
+      } else if isSuspended {
+        scheduleRecovery()
       } else if entered || needsReestablish {
         startIfPossible()
       }
     } else {
-      if !isActive && !starting && makeControllerIfNeeded() {
-        manualStartRequested = true
-        inlineStartPending = true
-        requestPiPStartWhenReady(attempt: 0)
-        scheduleStartTimeout(seconds: 5)
-      }
+      startIfPossible()
       refreshBackgroundContentIfNeeded()
     }
     updateMountState()
@@ -276,17 +280,7 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
   }
 
   private func didEnterBackground() {
-    inForeground = false
-    if isArmed {
-      if !isActive && !starting && makeControllerIfNeeded() {
-        manualStartRequested = true
-        inlineStartPending = true
-        requestPiPStartWhenReady(attempt: 0)
-        scheduleStartTimeout(seconds: 5)
-      }
-      refreshBackgroundContentIfNeeded()
-    }
-    updateMountState()
+    handleScenePhaseChanged(isForeground: false)
   }
 
   @discardableResult
@@ -410,6 +404,7 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
         } else {
           self.clearStartup()
         }
+        self.scheduleRecovery()
         self.onStateChanged?()
       }
     }
@@ -423,6 +418,8 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
     guard matchesController(identity) else { return }
     if isReady {
       installPostStartEnhancements()
+    } else if isSuspended && inForeground {
+      scheduleRecovery()
     }
     refreshBackgroundContentIfNeeded()
     updateMountState()
@@ -463,6 +460,10 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
       // Lock only blocks new starts. Keep the controller so a live PiP window is not torn down.
       if isRecovering && !isActive {
         needsReestablish = true
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        if starting { disposeController(stop: true) } else { clearStartup() }
+        endStartupBackgroundTask()
       }
     } else {
       let recover = lockRecovery.consumeOnUnlock(generation: generation, active: isActive)
@@ -502,7 +503,6 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
     startTimeoutTask = nil
     starting = false
     manualStartRequested = false
-    inlineStartPending = false
   }
 
   private func disposeController(stop: Bool) {
@@ -527,6 +527,9 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
 
   private func started() {
     clearStartup()
+    recoveryTask?.cancel()
+    recoveryTask = nil
+    endStartupBackgroundTask()
     needsReestablish = false
     lastError = nil
     installPostStartEnhancements()
@@ -534,6 +537,58 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
     updateMountState()
     NSLog("OPENLESS_PIP_STARTED %@", diagnosticSummary)
     onStateChanged?()
+  }
+
+  private func scheduleRecovery() {
+    guard recoveryTask == nil else { return }
+    guard isArmed, !explicitStop, !protectedDataUnavailable,
+          recoveryAttemptsRemaining > 0 else {
+      endStartupBackgroundTask()
+      return
+    }
+    beginStartupBackgroundTask()
+    let delay = recoveryAttemptsRemaining == 2 ? 350 : 900
+    recoveryTask = Task { @MainActor [weak self] in
+      do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+      guard let self else { return }
+      self.recoveryTask = nil
+      guard self.isArmed, !self.isReady, !self.protectedDataUnavailable,
+            UIApplication.shared.isProtectedDataAvailable else {
+        self.endStartupBackgroundTask()
+        return
+      }
+      self.recoveryAttemptsRemaining -= 1
+      if self.isSuspended {
+        // Give AVKit a chance to resume an existing window before replacing it.
+        self.disposeController(stop: true)
+      }
+      self.startIfPossible()
+      if !self.isRecovering { self.endStartupBackgroundTask() }
+    }
+  }
+
+  private func beginStartupBackgroundTask() {
+    guard startupBackgroundTask == .invalid else { return }
+    startupBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "OpenLessPiPStartup") { [weak self] in
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.endStartupBackgroundTask()
+        self.recoveryTask?.cancel()
+        self.recoveryTask = nil
+        if !self.isActive {
+          self.needsReestablish = self.isArmed
+          self.disposeController(stop: true)
+          self.onStateChanged?()
+        }
+      }
+    }
+  }
+
+  private func endStartupBackgroundTask() {
+    let id = startupBackgroundTask
+    guard id != .invalid else { return }
+    startupBackgroundTask = .invalid
+    UIApplication.shared.endBackgroundTask(id)
   }
 
   private func stopped(_ identity: ObjectIdentifier, error: String? = nil) {
@@ -547,6 +602,7 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
     }
     lastError = error ?? "picture_in_picture_stopped"
     disposeController(stop: false)
+    scheduleRecovery()
     NSLog("OPENLESS_PIP_STOPPED %@", diagnosticSummary)
     onStateChanged?()
   }

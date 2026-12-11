@@ -117,6 +117,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   private var localTranscribeTask: Task<String, Error>?
 
   private static let livenessProbeTimeout: TimeInterval = 0.045
+  private static let processingLivenessRetryTimeout: TimeInterval = 0.180
   /// The fallback only covers commands the host hasn't acknowledged.
   private static let hotHostStartFallbackSeconds: TimeInterval = 2.1
   private static let hostPrepareTimeoutSeconds: TimeInterval = 10.0
@@ -517,7 +518,12 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         return
       }
 
-      let hostState = await probeHost()
+      var hostState = await probeHost()
+      if case .stale = hostState {
+        // PiP may be attaching, or its process may have missed the first short ping.
+        // Give it one more chance before downgrading a completed recording to local text.
+        hostState = await probeHost(timeout: Self.processingLivenessRetryTimeout)
+      }
       guard activeIntent?.sessionID == intent.sessionID, phase == .processing else {
         StreamingStagedAudio.remove(at: stagedURL)
         return
@@ -982,11 +988,11 @@ final class KeyboardVoiceCoordinator: ObservableObject {
 
   // MARK: - Channel Starters
 
-  private func probeHost(forCapture: Bool = false) async -> HostLivenessState {
+  private func probeHost(forCapture: Bool = false, timeout: TimeInterval = livenessProbeTimeout) async -> HostLivenessState {
     guard let liveness = livenessProvider() else { return .inactive(nil) }
     let quick = liveness.checkFast()
     guard quick.shouldProbeResponsiveness, !forCapture || quick.mayCapture else { return quick }
-    return await liveness.probeResponsive(timeout: Self.livenessProbeTimeout)
+    return await liveness.probeResponsive(timeout: timeout)
   }
 
   private func isPreparing(_ intent: KeyboardVoiceIntent) -> Bool {

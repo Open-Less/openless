@@ -607,11 +607,6 @@ struct VoiceSettingsScreen: View {
             get: { voice.preferences.pipAutoKeepAlive },
             set: { next in
               voice.updatePreferences { $0.pipAutoKeepAlive = next }
-              if next {
-                voice.activatePiPKeepAlive()
-              } else {
-                voice.deactivatePiPKeepAlive()
-              }
             }
           )
         )

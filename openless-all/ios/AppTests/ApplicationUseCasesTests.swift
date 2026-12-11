@@ -318,6 +318,14 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
       historyRefreshCount += 1
     }
 
+    useCase.handleSceneActiveChanged(isForeground: true)
+    XCTAssertTrue(audio.isPiPActive, "Opening the host must restore enabled keep-alive")
+    useCase.updatePreferences { $0.pipAutoKeepAlive = false }
+    useCase.handleSceneActiveChanged(isForeground: false)
+    XCTAssertFalse(audio.isPiPActive)
+    useCase.updatePreferences { $0.pipAutoKeepAlive = true }
+    XCTAssertTrue(audio.isPiPActive)
+
     // 1. Live PiP dictation flow
     let sessionID = UUID()
     let target = InputTarget(documentIdentifier: "doc-1", beforeHash: "aa", afterHash: "bb")

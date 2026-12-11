@@ -271,7 +271,7 @@ struct DictusRecordingOverlayView: View {
                     .transition(.opacity)
                 }
               }
-              .frame(width: 68, alignment: .trailing)
+              .fixedSize(horizontal: true, vertical: false)
               .animation(.easeOut(duration: 0.16), value: isHoldCancelArmed)
             }
             .transition(.opacity)
@@ -279,12 +279,12 @@ struct DictusRecordingOverlayView: View {
             HStack(spacing: 6) {
               ProgressView()
                 .scaleEffect(0.75)
-              Text(showSlowProcessingNotice ? localizer.text("网络较慢，仍在处理…") : statusCaption)
+              Text(showSlowProcessingNotice ? localizer.text("网络较慢，仍在处理…") : "thinking")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity)
             .transition(.opacity)
           }
         }
@@ -327,18 +327,6 @@ struct DictusRecordingOverlayView: View {
     }
   }
 
-  private var statusCaption: String {
-    switch phase {
-    case .preparing:
-      return localizer.text("准备中…")
-    case .processing, .inserting:
-      return localizer.text("处理中…")
-    case .recording:
-      return localizer.text("录音中")
-    case .idle, .failed:
-      return ""
-    }
-  }
 }
 
 // MARK: - UIKit SpaceVoiceOverlay (For Long-Press Spacebar Hold-to-Speak)
@@ -487,9 +475,7 @@ final class SpaceVoiceOverlay: UIView {
       gesture.selection == .cancel ? KeyboardThemeColors.recordingRedUIColor : KeyboardThemeColors.voicePrimaryUIColor
     )
     timerLabel.text = recording ? VoiceWaveform.formatTimer(seconds: elapsedSeconds) : ""
-    statusLabel.text = localizer.text(
-      phase == .preparing ? "" : (recording ? "录音中" : "处理中…")
-    )
+    statusLabel.text = phase == .preparing ? "" : (recording ? localizer.text("录音中") : "thinking")
   }
 
   func updateDrag(offsetY: CGFloat) -> Bool {

@@ -742,7 +742,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
   }
 
   @MainActor
-  func testAutomaticCaptureHandsOffAudioToResponsiveHostWithUnavailableMic() async throws {
+  func testAutomaticCaptureHandsOffAudioWhenHostRespondsOnSecondProbe() async throws {
     let tempDir = try Self.makeTempDir("hot-pip-staged-audio")
     defer { try? FileManager.default.removeItem(at: tempDir) }
     let mailbox = try Mailbox(url: tempDir.appendingPathComponent("mailbox.sqlite3"))
@@ -751,6 +751,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     let capture = CountingMockAudioCapturePort(stagedDir: tempDir)
     let liveness = ToggleableMockLiveness()
     liveness.hostMicReady = false
+    liveness.missNextProbe = true
     let context = RecordingMockKeyboardContext(hostBundleHint: "com.apple.mobilesafari")
     let opener = RecordingMockURLOpener()
     let transcriber = MockKeyboardSpeechTranscriber(result: "local fallback")
@@ -774,6 +775,7 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     XCTAssertEqual(coordinator.phase, .recording)
     await coordinator.finishVoice()
 
+    XCTAssertEqual(liveness.lastProbeTimeout, 0.180)
     let command = try XCTUnwrap(mailbox.consumeCommand())
     XCTAssertEqual(command.action, .processStagedAudio)
     XCTAssertEqual(coordinator.phase, .processing)
@@ -1299,6 +1301,7 @@ private actor CountingMockAudioCapturePort: AudioCapturePort {
 private nonisolated final class ToggleableMockLiveness: KeyboardHostLivenessChecking, @unchecked Sendable {
   var isHot = true
   var hostMicReady = true
+  var missNextProbe = false
   var lastProbeTimeout: TimeInterval?
   var onProbe: (@Sendable () async -> Void)?
 
@@ -1311,6 +1314,10 @@ private nonisolated final class ToggleableMockLiveness: KeyboardHostLivenessChec
   func probeResponsive(timeout: TimeInterval) async -> HostLivenessState {
     lastProbeTimeout = timeout
     await onProbe?()
+    if missNextProbe, case .alive(let heartbeat) = checkFast() {
+      missNextProbe = false
+      return .stale(heartbeat)
+    }
     return checkFast()
   }
 }

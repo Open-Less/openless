@@ -80,7 +80,8 @@ final class AppController: ObservableObject {
       refreshKeyboardExtensionStatus()
       services.handleSceneActiveChanged(isForeground: true, isBackground: false)
     case .inactive:
-      services.handleSceneActiveChanged(isForeground: false, isBackground: false)
+      // A system overlay can make the scene inactive without taking it to the background.
+      break
     case .background:
       services.handleSceneActiveChanged(isForeground: false, isBackground: true)
     @unknown default:
