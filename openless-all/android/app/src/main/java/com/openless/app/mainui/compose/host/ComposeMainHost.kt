@@ -1,0 +1,286 @@
+package com.openless.app.mainui.compose.host
+
+import android.content.Context
+import com.openless.app.mainui.compose.bridge.GatewayIssue14NativePort
+import com.openless.app.mainui.compose.bridge.Issue14LifecycleAdapter
+import com.openless.app.mainui.compose.bridge.Issue14Restoration
+import com.openless.app.mainui.compose.bridge.Issue14UiIntent
+import com.openless.app.mainui.compose.bridge.Issue14UiState
+import com.openless.app.mainui.compose.bridge.LifecycleState
+import com.openless.app.mainui.compose.bridge.MutationState
+import com.openless.app.mainui.core.NativeUiGateway
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
+
+sealed interface ComposeHostIntent {
+    data object Retry : ComposeHostIntent
+    data object ReturnToViews : ComposeHostIntent
+    data object DismissMigrationNotice : ComposeHostIntent
+    data class Bridge(val value: Issue14UiIntent) : ComposeHostIntent
+}
+
+data class ComposeHostState(
+    val bridge: Issue14UiState = Issue14UiState(),
+    val hostError: String? = null,
+    val migrationNotice: String? = null,
+    val nativeControlsUnavailableNotice: String =
+        "Recording, microphone permission, and overlay controls are unavailable in this shell candidate. Return to Views for the existing native surface.",
+)
+
+/** Owns only the Compose candidate's lifecycle-bound typed presentation adapter. */
+class ComposeMainHost(
+    context: Context,
+    gateway: NativeUiGateway,
+    private val initialRestoration: Issue14Restoration,
+    initialMigrationNotice: String? = null,
+    private val onReturnToViews: (String) -> Unit,
+) : AutoCloseable {
+    private val stateHolder: MutableState<ComposeHostState> = mutableStateOf(
+        ComposeHostState(migrationNotice = initialMigrationNotice),
+    )
+    private val adapter = Issue14LifecycleAdapter(
+        context = context.applicationContext,
+        port = GatewayIssue14NativePort(gateway),
+        stateSink = { next -> stateHolder.value = stateHolder.value.copy(bridge = next) },
+    )
+    private val restorationLedger = ComposeHostRestorationLedger(initialRestoration)
+    private var started = false
+    private var closed = false
+
+    val state: ComposeHostState get() = stateHolder.value
+
+    fun onStart() {
+        if (closed || started) return
+        started = true
+        try {
+            adapter.onStart()
+            adapter.dispatch(Issue14UiIntent.Restore(restorationLedger.forStart()))
+            stateHolder.value = stateHolder.value.afterSuccessfulStart()
+        } catch (error: Throwable) {
+            val stopFailure = runCatching { adapter.onStop() }.exceptionOrNull()
+            val closeFailure = if (stopFailure != null) closeAdapterWithFallback() else null
+            started = false
+            if (stopFailure != null) {
+                restorationLedger.capture(restorationLedger.current.copy(uncertainMutation = true))
+            }
+            if (!canRetryAfterStartFailure(stopFailure)) closed = true
+            stateHolder.value = stateHolder.value.copy(
+                hostError = diagnostic(error, closeFailure ?: stopFailure),
+            )
+        }
+    }
+
+    fun onStop() {
+        if (!started) return
+        val restorationFailure = captureTrustedActiveRestoration()
+        started = false
+        try {
+            adapter.onStop()
+            restorationLedger.capture(snapshot())
+        } catch (error: Throwable) {
+            val closeFailure = closeAdapterWithFallback()
+            restorationLedger.capture(restorationLedger.current.copy(uncertainMutation = true))
+            if (shouldFailClosedAfterStopFailure(error)) closed = true
+            stateHolder.value = stateHolder.value.copy(
+                hostError = diagnostic(error, closeFailure, restorationFailure),
+            )
+        }
+    }
+
+    fun dispatch(intent: ComposeHostIntent) {
+        if (closed && !allowsClosedHostIntent(intent)) return
+        when (intent) {
+            ComposeHostIntent.Retry -> {
+                stateHolder.value = stateHolder.value.copy(hostError = null)
+                if (started) {
+                    val restorationFailure = captureTrustedActiveRestoration()
+                    try {
+                        adapter.dispatch(Issue14UiIntent.RetryStartup)
+                    } catch (error: Throwable) {
+                        failClosedAfterAdapterFailure(error, restorationFailure)
+                    }
+                } else {
+                    onStart()
+                }
+            }
+            ComposeHostIntent.ReturnToViews -> onReturnToViews(state.hostError ?: "Explicit candidate rollback")
+            ComposeHostIntent.DismissMigrationNotice -> stateHolder.value = stateHolder.value.copy(migrationNotice = null)
+            is ComposeHostIntent.Bridge -> adapter.dispatch(intent.value)
+        }
+    }
+
+    fun showMigrationNotice() {
+        if (!closed) stateHolder.value = stateHolder.value.copy(
+            migrationNotice = "Voice edit is being migrated. No external text will be read, replaced, or written.",
+        )
+    }
+
+    /** External NativeEntryPoints replace the route without creating navigation history. */
+    fun replaceRoute(route: String, section: String) {
+        if (closed) return
+        val current = state.bridge
+        val replacement = Issue14Restoration(
+            route = route,
+            section = section,
+            scrollPositions = current.scrollPositions,
+            backStack = current.backStack,
+            uncertainMutation = current.uncertainMutation,
+        )
+        if (started) {
+            adapter.dispatch(Issue14UiIntent.Restore(replacement))
+        } else {
+            restorationLedger.capture(replacement)
+        }
+    }
+
+    fun handleBack(): Boolean {
+        val current = state.bridge
+        if (current.mutation == MutationState.IN_FLIGHT) return true
+        val previous = current.backStack.lastOrNull()
+        if (previous != null) {
+            val parts = previous.split(':', limit = 2)
+            adapter.dispatch(Issue14UiIntent.Restore(Issue14Restoration(
+                route = parts.firstOrNull().orEmpty().ifBlank { "overview" },
+                section = parts.getOrNull(1).orEmpty().ifBlank { "my-styles" },
+                scrollPositions = current.scrollPositions,
+                backStack = current.backStack.dropLast(1),
+                uncertainMutation = current.uncertainMutation,
+            )))
+            return true
+        }
+        if (current.route != "overview") {
+            adapter.dispatch(Issue14UiIntent.Restore(restorationForOverviewBack(current)))
+            return true
+        }
+        return false
+    }
+
+    fun saveRestoration(): Issue14Restoration {
+        if (started) restorationLedger.capture(snapshot())
+        return restorationLedger.current
+    }
+
+    override fun close() {
+        if (closed) return
+        val wasStarted = started
+        started = false
+        val closeFailure = closeAdapterWithFallback()
+        val outcome = closeOutcome(wasStarted, closeFailure == null)
+        closed = outcome.closed
+        val snapshotFailure = if (outcome.captureSnapshot) {
+            runCatching { restorationLedger.capture(snapshot()) }.exceptionOrNull()
+        } else {
+            null
+        }
+        (closeFailure ?: snapshotFailure)?.let {
+            stateHolder.value = stateHolder.value.copy(
+                hostError = "Compose host cleanup failed: ${it.message ?: it::class.java.simpleName}",
+            )
+        }
+    }
+
+    private fun diagnostic(
+        error: Throwable,
+        cleanupFailure: Throwable? = null,
+        restorationFailure: Throwable? = null,
+    ): String = buildString {
+        append("Compose host initialization failed: ${error.message ?: error::class.java.simpleName}")
+        cleanupFailure?.let {
+            append("; cleanup failed: ${it.message ?: it::class.java.simpleName}")
+        }
+        restorationFailure?.let {
+            append("; restoration capture failed: ${it.message ?: it::class.java.simpleName}")
+        }
+    }
+
+    private fun failClosedAfterAdapterFailure(error: Throwable, restorationFailure: Throwable? = null) {
+        val trusted = restorationLedger.current
+        started = false
+        val stopFailure = runCatching { adapter.onStop() }.exceptionOrNull()
+        val closeFailure = closeAdapterWithFallback()
+        val cleanupFailure = closeFailure ?: stopFailure
+        if (shouldRetainTrustedRestoration(restorationFailure, cleanupFailure)) {
+            restorationLedger.capture(trusted.copy(uncertainMutation = true))
+        }
+        closed = true
+        stateHolder.value = stateHolder.value.copy(
+            hostError = diagnostic(
+                error,
+                cleanupFailure = cleanupFailure,
+                restorationFailure = restorationFailure,
+            ),
+        )
+    }
+
+    private fun captureTrustedActiveRestoration(): Throwable? = runCatching {
+        check(adapter.state.lifecycle == LifecycleState.STARTED) {
+            "Adapter state is not active during restoration capture"
+        }
+        check(adapter.state.mutation == MutationState.IDLE) {
+            "Adapter mutation is uncertain during retry failure"
+        }
+        restorationLedger.capture(snapshot())
+    }.exceptionOrNull()
+
+    private fun closeAdapterWithFallback(): Throwable? {
+        val firstFailure = runCatching { adapter.close() }.exceptionOrNull() ?: return null
+        if (!shouldAttemptSecondClose(firstFailure)) return firstFailure
+        val secondFailure = runCatching { adapter.close() }.exceptionOrNull()
+        return secondFailure ?: firstFailure
+    }
+
+    private fun snapshot(): Issue14Restoration {
+        val saved = adapter.saveRestoration()
+        return if (adapter.state.mutation == MutationState.IN_FLIGHT) {
+            saved.copy(uncertainMutation = true)
+        } else {
+            saved
+        }
+    }
+}
+
+internal fun canRetryAfterStartFailure(stopFailure: Throwable?): Boolean = stopFailure == null
+
+internal fun shouldFailClosedAfterStopFailure(stopFailure: Throwable?): Boolean = stopFailure != null
+
+internal fun shouldAttemptSecondClose(firstFailure: Throwable?): Boolean = firstFailure != null
+
+internal fun shouldRetainTrustedRestoration(
+    restorationFailure: Throwable?,
+    cleanupFailure: Throwable?,
+): Boolean = restorationFailure != null || cleanupFailure != null
+
+internal fun restorationForOverviewBack(current: Issue14UiState): Issue14Restoration =
+    Issue14Restoration(
+        route = "overview",
+        section = current.section,
+        scrollPositions = current.scrollPositions,
+        backStack = current.backStack,
+        uncertainMutation = current.uncertainMutation,
+    )
+
+internal fun allowsClosedHostIntent(intent: ComposeHostIntent): Boolean =
+    intent == ComposeHostIntent.ReturnToViews
+
+internal data class ComposeHostCloseOutcome(
+    val started: Boolean,
+    val closed: Boolean,
+    val captureSnapshot: Boolean,
+)
+
+internal fun closeOutcome(wasStarted: Boolean, closeSucceeded: Boolean): ComposeHostCloseOutcome =
+    ComposeHostCloseOutcome(started = false, closed = true, captureSnapshot = wasStarted && closeSucceeded)
+
+internal fun ComposeHostState.afterSuccessfulStart(): ComposeHostState = copy(hostError = null)
+
+/** Latest presentation snapshot across Activity stop/start; not a backend or UI state owner. */
+internal class ComposeHostRestorationLedger(initial: Issue14Restoration) {
+    var current: Issue14Restoration = initial
+        private set
+
+    fun capture(value: Issue14Restoration) {
+        current = value
+    }
+
+    fun forStart(): Issue14Restoration = current
+}
