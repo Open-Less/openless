@@ -20,6 +20,10 @@ core.openless_ime_actor_live_call.argtypes = [ctypes.c_char_p] * 3
 core.openless_ime_actor_live_call.restype = ctypes.c_void_p
 core.openless_free.argtypes = [ctypes.c_void_p]
 core.openless_free.restype = None
+# Production engine now pins actual native resources in the SAME Core Registry as lifecycle trim.
+rime.openless_rime_bind_resources.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+rime.openless_rime_bind_resources.restype = None
+rime.openless_rime_bind_resources(core.openless_ime_rime_acquire, core.openless_ime_rime_release)
 
 def call(lib, name, free, *args):
     ptr = getattr(lib, name)(*[s.encode() for s in args])
@@ -70,6 +74,16 @@ def decode(text):
             valid.append(label)
     return valid
 
+# The replay decoder above is an intentionally expensive TEST oracle, not a production adapter.
+batch = r('decode_batch', exact, "ni'hao")
+assert batch['structuredCandidates'], batch
+assert not batch['commit'] and batch['input'] == "ni'hao"
+for index, row in enumerate(batch['structuredCandidates']):
+    assert row['text'] == batch['candidates'][index] and row['index'] == index
+    assert row['revision'] == batch['revision']
+    assert row['consumeStart'] is None and row['consumeEnd'] is None
+    assert row['fullConsumption'] is False, 'public C API must not guess consumption'
+assert len(batch['structuredCandidates']) <= 16
 assert '你好' in decode("ni'hao"), 'explicit syllable boundary must decode full phrase'
 assert '中' not in decode('zong'), 'legacy fuzzy patch leaked into exact schema'
 assert '中' in decode('zhong'), 'strict decoder lost the exact spelling'

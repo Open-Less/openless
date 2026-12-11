@@ -29,5 +29,5 @@ if(ANDROID)
   # prediction DB must not change its legacy schema deployment list.
   target_compile_definitions(openless_rime_engine PRIVATE OPENLESS_PREDICT=1)
   add_library(openless_rime SHARED android_jni.cpp)
-  target_link_libraries(openless_rime PRIVATE openless_rime_engine)
+  target_link_libraries(openless_rime PRIVATE openless_rime_engine ${CMAKE_DL_LIBS})
 endif()

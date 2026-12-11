@@ -274,6 +274,125 @@ pub fn evaluate_paired(
     Ok(report)
 }
 
+/// Byte-length buckets for correction replay. The callback must report an actual search
+/// fallback, not infer it from empty candidates. Timings are host elapsed time, NOT device CPU.
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct CorrectionLengthBucket {
+    pub max_bytes: usize,
+    pub corpus_sha256: String,
+    pub observations: usize,
+    pub fallbacks: usize,
+    pub warm_p99_ns: u64,
+}
+pub fn benchmark_correction_lengths(
+    inputs: &[String],
+    warmup_rounds: usize,
+    measured_rounds: usize,
+    mut search: impl FnMut(&str) -> Result<bool, String>,
+) -> Result<Vec<CorrectionLengthBucket>, String> {
+    const LIMITS: [usize; 5] = [4, 8, 16, 32, 64];
+    if inputs.is_empty()
+        || inputs.iter().any(|s| s.is_empty() || s.len() > 64)
+        || warmup_rounds == 0
+        || warmup_rounds > 10_000
+        || measured_rounds == 0
+        || inputs
+            .len()
+            .checked_mul(measured_rounds)
+            .is_none_or(|n| n > 1_000_000)
+    {
+        return Err("invalid correction benchmark corpus/rounds".into());
+    }
+    let mut buckets: Vec<_> = LIMITS
+        .into_iter()
+        .map(|max_bytes| CorrectionLengthBucket {
+            max_bytes,
+            ..Default::default()
+        })
+        .collect();
+    let mut hashes: [Sha256; 5] = Default::default();
+    for raw in inputs {
+        let index = LIMITS.iter().position(|limit| raw.len() <= *limit).unwrap();
+        hashes[index].update((raw.len() as u64).to_le_bytes());
+        hashes[index].update(raw.as_bytes());
+    }
+    for (bucket, hash) in buckets.iter_mut().zip(hashes) {
+        bucket.corpus_sha256 = hex::encode(hash.finalize());
+    }
+    let mut times: [Vec<u64>; 5] = Default::default();
+    for _ in 0..warmup_rounds {
+        for raw in inputs {
+            search(raw)?;
+        }
+    }
+    for _ in 0..measured_rounds {
+        for raw in inputs {
+            let index = LIMITS.iter().position(|limit| raw.len() <= *limit).unwrap();
+            let start = Instant::now();
+            let fallback = search(raw)?;
+            times[index].push(start.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+            buckets[index].observations += 1;
+            buckets[index].fallbacks += usize::from(fallback);
+        }
+    }
+    for (bucket, times) in buckets.iter_mut().zip(&mut times) {
+        times.sort_unstable();
+        if !times.is_empty() {
+            bucket.warm_p99_ns = percentile(times, 99);
+        }
+    }
+    Ok(buckets)
+}
+
+/// Full five-bucket gate. Empty/mismatched buckets cannot silently pass. Compare only the
+/// same host/profile: these elapsed timings cannot establish an ARM64 CPU P99 SLA.
+pub fn assert_correction_length_regression(
+    current: &[CorrectionLengthBucket],
+    baseline: &[CorrectionLengthBucket],
+    fallback_increase_ppm: u64,
+    latency_increase_ns: u64,
+    max_p99_ns: u64,
+) -> Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+    if current.len() != 5 || baseline.len() != 5 {
+        return Err(vec!["five correction byte buckets required".into()]);
+    }
+    for ((current, baseline), max_bytes) in current.iter().zip(baseline).zip([4, 8, 16, 32, 64]) {
+        if current.max_bytes != max_bytes
+            || baseline.max_bytes != max_bytes
+            || current.observations == 0
+            || baseline.observations == 0
+            || current.fallbacks > current.observations
+            || baseline.fallbacks > baseline.observations
+            || current.corpus_sha256.is_empty()
+            || current.corpus_sha256 != baseline.corpus_sha256
+        {
+            errors.push(format!("{max_bytes}: incomparable correction corpus"));
+            continue;
+        }
+        if super::ratio_ppm(current.fallbacks, current.observations)
+            > super::ratio_ppm(baseline.fallbacks, baseline.observations)
+                .saturating_add(fallback_increase_ppm)
+        {
+            errors.push(format!("{max_bytes}: fallback"));
+        }
+        if current.warm_p99_ns > baseline.warm_p99_ns.saturating_add(latency_increase_ns)
+            || current.warm_p99_ns > max_p99_ns
+        {
+            errors.push(format!("{max_bytes}: warm_p99"));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+#[cfg(test)]
+#[path = "correction_oracle.rs"]
+mod correction_oracle;
+
 #[cfg(test)]
 mod tests {
     use super::*;

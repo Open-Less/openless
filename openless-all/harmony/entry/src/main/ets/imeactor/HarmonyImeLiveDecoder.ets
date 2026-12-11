@@ -1,5 +1,5 @@
 import { InputMethodExtensionContext } from '@kit.IMEKit';
-import { initializeRime, rimeRequest, RimeState } from '../inputmethod/RimeClient';
+import { initializeRime, rimeRequest } from '../inputmethod/RimeClient';
 import { HarmonyContactNames } from './HarmonyContactNames';
 import { contactCompletions } from './ImeLocalContacts';
 class DecodeJob {
@@ -35,23 +35,18 @@ export class HarmonyImeLiveDecoder {
       try{
         await initializeRime(this.context.filesDir,this.context.resourceManager,'rime-user',this.context.cacheDir);
         if(!this.session)this.session=(await rimeRequest(this.isWubi?'create_wubi':'create_exact','',this.isWubi?this.scheme:'')).session;
-        const initial=await this.replay(job.raw);
+        const initial=this.closed||this.pending?undefined:await rimeRequest('decode_batch',this.session,job.raw);
         const valid:string[]=[];
         const codes:Map<string,string>=new Map<string,string>();
-        if(initial)for(let i=0;i<Math.min(initial.candidates.length,16);i++){
-          const fresh=await this.replay(job.raw);if(!fresh)break;
-          const label=initial.candidates[i];if(fresh.candidates[i]!==label)continue;
-          const chosen=await rimeRequest('select_absolute',this.session,String(i)+'@'+String(fresh.revision));
-          if(chosen.commit===label&&!chosen.input){valid.push(label);if(this.isWubi)codes.set(job.raw+'|'+label,initial.comments?.[i]||'〔'+job.raw+'〕');}
+        if(initial)for(const row of (initial.structuredCandidates||[]).slice(0,16)){
+          // Public C API coverage may be unknown; never infer it from text length/rank.
+          if(row.revision===initial.revision&&row.fullConsumption&&row.consumeStart===0&&row.consumeEnd===job.raw.length&&row.text){
+            valid.push(row.text);if(this.isWubi)codes.set(job.raw+'|'+row.text,row.comment||'〔'+job.raw+'〕');
+          }
         }
         this.hints=codes;job.resolve(contactCompletions(job.raw,valid,HarmonyContactNames.names(this.context)));
       }catch(_){const session=this.session;this.session='';if(session)await rimeRequest('destroy',session).catch(()=>{});job.resolve([]);}
     }}finally{this.running=false;if(this.closed&&this.session){const session=this.session;this.session='';rimeRequest('destroy',session).catch(()=>{});}if(this.pending&&!this.closed)this.run();}
-  }
-  private async replay(raw:string):Promise<RimeState|undefined>{
-    await rimeRequest('clear',this.session);
-    for(let i=0;i<raw.length;i++){if(this.closed||this.pending)return undefined;if((await rimeRequest('key',this.session,String(raw.charCodeAt(i)))).commit)return undefined;}
-    return rimeRequest('candidates',this.session);
   }
   close():void{this.closed=true;this.pending?.resolve([]);this.pending=undefined;if(!this.running&&this.session){const session=this.session;this.session='';rimeRequest('destroy',session).catch(()=>{});}}
 }

@@ -5,6 +5,24 @@ use jni::{
     JNIEnv,
 };
 use openless_core::ime_actor_registry::NativeImeActors;
+
+// Resolved by libopenless_rime only after this Rust host has been loaded.
+#[no_mangle]
+pub extern "C" fn openless_ime_rime_acquire(
+    generation: u64,
+    bytes: usize,
+    retire: extern "C" fn(u64),
+) -> *const openless_core::ime_resources::ResourceOwner {
+    openless_core::ime_resources::acquire_native_rime(generation, bytes, retire)
+}
+/// # Safety
+/// Token must be a live token returned by openless_ime_rime_acquire in this host.
+#[no_mangle]
+pub unsafe extern "C" fn openless_ime_rime_release(
+    token: *const openless_core::ime_resources::ResourceOwner,
+) {
+    unsafe { openless_core::ime_resources::release_native_rime(token) }
+}
 use std::sync::OnceLock;
 fn actors() -> &'static NativeImeActors {
     crate::filesystem::install();

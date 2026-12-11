@@ -22,6 +22,19 @@ pub struct ResourceKey {
 enum ResourceStorage {
     Mapped(Mmap),
     Owned(Box<[u8]>),
+    /// Rime owns its mappings internally. The opaque generation lease pins that native owner;
+    /// it is NOT a duplicate mmap or a claim that all bytes are resident.
+    Native(NativeRimeOwner),
+}
+struct NativeRimeOwner {
+    generation: u64,
+    bytes: usize,
+    retire: extern "C" fn(u64),
+}
+impl Drop for NativeRimeOwner {
+    fn drop(&mut self) {
+        (self.retire)(self.generation);
+    }
 }
 pub struct ResourceOwner {
     mapping: ResourceStorage,
@@ -55,6 +68,7 @@ impl ResourceOwner {
         let bytes: &[u8] = match &self.mapping {
             ResourceStorage::Mapped(m) => m,
             ResourceStorage::Owned(b) => b,
+            ResourceStorage::Native(_) => return None,
         };
         bytes.get(offset..offset.checked_add(len)?)
     }
@@ -65,6 +79,7 @@ impl ResourceOwner {
         match &self.mapping {
             ResourceStorage::Mapped(m) => m.len(),
             ResourceStorage::Owned(b) => b.len(),
+            ResourceStorage::Native(n) => n.bytes,
         }
     }
     pub fn is_empty(&self) -> bool {
@@ -135,6 +150,9 @@ pub struct TrimReport {
     pub unmapped_bytes: usize,
     pub cache_freed_bytes: usize,
     pub deferred_bytes: usize,
+    /// Native Rime retirement is acknowledged on its serialized domain. Never count a requested
+    /// retirement as unmapped bytes (and never equate mapped file sizes with RSS/PSS).
+    pub native_retirement_bytes: usize,
     /// Loaders still own their transient allocations; byte budget belongs to their host job.
     pub in_flight_loads: usize,
     pub invalidated_epoch: u64,
@@ -292,6 +310,9 @@ impl ResourceRegistry {
                         match owner.mapping {
                             ResourceStorage::Mapped(_) => report.unmapped_bytes += owner.len(),
                             ResourceStorage::Owned(_) => report.cache_freed_bytes += owner.len(),
+                            ResourceStorage::Native(_) => {
+                                report.native_retirement_bytes += owner.len()
+                            }
                         }
                     } else {
                         report.deferred_bytes += owner.len();
@@ -344,6 +365,81 @@ pub fn installed_lexicon(path: &std::path::Path) -> Result<Arc<ResourceOwner>, S
             key,
         })
     })
+}
+
+/// Native Rime's public C API cannot accept a Rust mmap. Instead retain the REAL native
+/// generation in this Registry. Native sessions must hold an acquired Arc lease until destroyed;
+/// a pressure eviction then retires only idle generations, without a second mapping/copy.
+/// `generation` is a process-unique installation/deployment epoch, NOT a semantic schema ID or
+/// a content hash. Any deploy/reinitialize must mint a new epoch, even for the same filenames.
+pub fn native_rime_generation(
+    registry: &ResourceRegistry,
+    generation: u64,
+    mapped_file_bytes: usize,
+    retire: extern "C" fn(u64),
+) -> Result<Arc<ResourceOwner>, String> {
+    if generation == 0 || mapped_file_bytes == 0 {
+        return Err("invalid native Rime generation".into());
+    }
+    let key = ResourceKey {
+        kind: "rime_main_resources".into(),
+        locale: "native".into(),
+        content_hash: format!("native-deployment-epoch:{generation}"),
+        format_version: 1,
+    };
+    // A deployment supersedes idle native cache references, but never live session leases.
+    // Do not remove Loading entries: concurrent callers must still join their flight.
+    {
+        let mut state = registry.state.lock();
+        state.entries.retain(|old_key, flight| {
+            if old_key.kind != key.kind
+                || old_key
+                    .content_hash
+                    .strip_prefix("native-deployment-epoch:")
+                    .and_then(|epoch| epoch.parse::<u64>().ok())
+                    .is_none_or(|epoch| epoch >= generation)
+            {
+                return true;
+            }
+            match &mut *flight.state.lock() {
+                FlightState::Ready { weak, cache } => {
+                    cache.take();
+                    weak.strong_count() > 0
+                }
+                FlightState::Loading => true,
+                FlightState::Failed(_) => false,
+            }
+        });
+    }
+    registry.load(key.clone(), None, || {
+        Ok(ResourceOwner {
+            mapping: ResourceStorage::Native(NativeRimeOwner {
+                generation,
+                bytes: mapped_file_bytes,
+                retire,
+            }),
+            key,
+        })
+    })
+}
+
+/// ABI helpers used by both mobile Rust hosts. An opaque token is exactly one strong Arc.
+/// Native code must never dereference it and must release it exactly once after session destroy.
+pub fn acquire_native_rime(
+    generation: u64,
+    bytes: usize,
+    retire: extern "C" fn(u64),
+) -> *const ResourceOwner {
+    native_rime_generation(shared_registry(), generation, bytes, retire)
+        .map(Arc::into_raw)
+        .unwrap_or(std::ptr::null())
+}
+/// # Safety
+/// `token` must be an unreleased token returned by acquire_native_rime, from this Rust host.
+pub unsafe fn release_native_rime(token: *const ResourceOwner) {
+    if !token.is_null() {
+        drop(unsafe { Arc::from_raw(token) });
+    }
 }
 
 pub fn shared_registry() -> &'static ResourceRegistry {

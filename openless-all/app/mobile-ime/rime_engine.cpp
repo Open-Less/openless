@@ -1,6 +1,7 @@
 #include "rime_engine.h"
 #include <rime_api.h>
 #include "rime_levers_api.h"
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -8,6 +9,7 @@
 #include <map>
 #include <limits>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #if defined(OPENLESS_PREDICT) || defined(OPENLESS_PREDICT_DB)
@@ -32,9 +34,59 @@ const char* const kUserDict = "pinyin_simp";
 std::mutex mutex;
 RimeApi* api = nullptr;
 bool exact_ready = false;
+std::set<std::string> wubi_ready;
 std::string shared_dir, user_dir;
-struct Session { std::string pending; unsigned long revision = 0; bool learning = false; };
+OpenlessRimeAcquire resource_acquire = nullptr;
+OpenlessRimeRelease resource_release = nullptr;
+uint64_t resource_generation = 0;
+std::atomic<uint64_t> retire_generation{0};
+size_t resource_bytes = 0;
+struct Session { std::string pending; unsigned long revision = 0; bool learning = false; const void* resources = nullptr; };
 std::map<RimeSessionId, Session> sessions;
+void retire_if_idle() {
+    if (api && sessions.empty() && retire_generation.load() == resource_generation) {
+        api->finalize(); api = nullptr; exact_ready = false; wubi_ready.clear();
+    }
+}
+void retire_resources(uint64_t generation) {
+    // Called from Registry trim/drop. Never block on Rime while holding Registry locks:
+    // Rime's serialized domain may itself be acquiring a Registry lease.
+    auto previous = retire_generation.load();
+    while (previous < generation && !retire_generation.compare_exchange_weak(previous, generation)) {}
+    std::unique_lock<std::mutex> lock(mutex, std::try_to_lock);
+    if (lock.owns_lock()) retire_if_idle();
+}
+void new_resource_generation() {
+    if (++resource_generation == 0) throw std::runtime_error("Rime resource generation exhausted");
+    resource_bytes = 0;
+    // These are native-owned mappings; do NOT mmap/copy a second Rust view. Account installed
+    // main-resource FILE lengths only (not RSS/PSS, and not mutable user dictionaries).
+    for (const auto& directory : {shared_dir, shared_dir + "/build", user_dir + "/build"}) {
+        if (!std::filesystem::is_directory(directory)) continue;
+        for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+            const auto name = entry.path().filename().string();
+            if (entry.is_regular_file() && (entry.path().extension() == ".gram" ||
+                name.find(".table.bin") != std::string::npos || name.find(".prism.bin") != std::string::npos ||
+                name.find(".reverse.bin") != std::string::npos)) {
+                const auto size = entry.file_size();
+                if (size > std::numeric_limits<size_t>::max() - resource_bytes)
+                    throw std::runtime_error("Rime resource size overflow");
+                resource_bytes += size;
+            }
+        }
+    }
+    if (!resource_bytes) resource_bytes = 1; // opaque native engine owner even in a tiny test schema
+}
+const void* acquire_resources() {
+    if (!resource_acquire || !resource_release) throw std::runtime_error("Rime resource Registry not bound");
+    const auto* lease = resource_acquire(resource_generation, resource_bytes, retire_resources);
+    if (!lease) throw std::runtime_error("Rime resource Registry admission failed");
+    // A required load can race pressure after the entry-boundary idle check. Its fresh lease
+    // cancels retirement requested for the now-expired owner of this SAME epoch.
+    auto retired = resource_generation;
+    retire_generation.compare_exchange_strong(retired, 0);
+    return lease;
+}
 std::string quote(const std::string& value) {
     std::string out = "\"";
     const char* hex = "0123456789abcdef";
@@ -63,6 +115,17 @@ std::string snapshot(RimeSessionId id, bool expanded = false, int offset = 0, in
         ",\"page\":" + std::to_string(context.menu.page_no) +
         ",\"hasNext\":" + (context.menu.is_last_page ? "false" : "true") + ",\"candidates\":[";
     std::string comments = "[";
+    std::string structured = "[";
+    auto append_structured = [&](const RimeCandidate& candidate, int index) {
+        if (structured.size() > 1) structured += ',';
+        // The public C API supplies text/comment, but NOT Candidate::start/end.
+        // Unknown is intentional: neither text length nor a menu rank proves consumption.
+        structured += "{\"text\":" + quote(candidate.text ? candidate.text : "") +
+            ",\"comment\":" + quote(candidate.comment ? candidate.comment : "") +
+            ",\"index\":" + std::to_string(index) +
+            ",\"revision\":" + std::to_string(session.revision) +
+            ",\"consumeStart\":null,\"consumeEnd\":null,\"fullConsumption\":false}";
+    };
     bool more = !context.menu.is_last_page;
     if (expanded) {
         RimeCandidateListIterator iterator{};
@@ -73,6 +136,7 @@ std::string snapshot(RimeSessionId id, bool expanded = false, int offset = 0, in
                 if (count++) { out += ','; comments += ','; }
                 out += quote(iterator.candidate.text ? iterator.candidate.text : "");
                 comments += quote(iterator.candidate.comment ? iterator.candidate.comment : "");
+                append_structured(iterator.candidate, offset + count - 1);
             }
             more = count == limit && api->candidate_list_next(&iterator);
             api->candidate_list_end(&iterator);
@@ -82,9 +146,10 @@ std::string snapshot(RimeSessionId id, bool expanded = false, int offset = 0, in
             if (i) { out += ','; comments += ','; }
             out += quote(context.menu.candidates[i].text ? context.menu.candidates[i].text : "");
             comments += quote(context.menu.candidates[i].comment ? context.menu.candidates[i].comment : "");
+            append_structured(context.menu.candidates[i], context.menu.page_no * context.menu.page_size + i);
         }
     }
-    out += "],\"comments\":" + comments + "],\"candidateOffset\":" + std::to_string(expanded ? offset : context.menu.page_no * context.menu.page_size) +
+    out += "],\"structuredCandidates\":" + structured + "],\"comments\":" + comments + "],\"candidateOffset\":" + std::to_string(expanded ? offset : context.menu.page_no * context.menu.page_size) +
         ",\"candidateHasNext\":" + (more ? "true" : "false") + "}";
     api->free_context(&context);
     return out;
@@ -96,7 +161,10 @@ void deploy_pinyin_schemas(RimeApi* target) {
     }
 }
 void destroy_all_sessions() {
-    for (const auto& entry : sessions) api->destroy_session(entry.first);
+    for (const auto& entry : sessions) {
+        api->destroy_session(entry.first);
+        if (entry.second.resources) resource_release(entry.second.resources);
+    }
     sessions.clear();
 }
 RimeLeversApi* levers() {
@@ -132,10 +200,21 @@ std::string request(const std::string& op, const std::string& handle, const std:
         // Run installation_update twice on a fresh profile to point sync dir into user data dir.
         candidate->run_task("installation_update");
         api = candidate;
-        rime_require_module_levers();
+        // Registry keeps an idle cache reference; live sessions hold their own Arc leases.
+        try {
+            rime_require_module_levers();
+            new_resource_generation();
+            resource_release(acquire_resources());
+        } catch (...) {
+            api->finalize(); api = nullptr; exact_ready = false; wubi_ready.clear();
+            throw;
+        }
         return "{\"ok\":true}";
     }
-    if (!api) throw std::runtime_error("Rime is not initialized");
+    if (!api) {
+        if (shared_dir.empty() || user_dir.empty()) throw std::runtime_error("Rime is not initialized");
+        request("initialize", shared_dir, user_dir); // idle-pressure retirement is transparent to hosts
+    }
 #if defined(OPENLESS_PREDICT) || defined(OPENLESS_PREDICT_DB)
     if (op == "predict") {
         static auto db = [] {
@@ -168,6 +247,9 @@ std::string request(const std::string& op, const std::string& handle, const std:
         }
         deploy_pinyin_schemas(api);
         exact_ready = false;
+        wubi_ready.clear();
+        new_resource_generation();
+        resource_release(acquire_resources());
         return "{\"ok\":true}";
     }
     if (op == "user_dict_export") {
@@ -191,11 +273,16 @@ std::string request(const std::string& op, const std::string& handle, const std:
         return "{\"ok\":true}";
     }
     if (op == "create" || op == "create_exact" || op == "create_wubi") {
+        bool resources_changed = false;
         if (op == "create_wubi") {
             if (arg != "wubi86" && arg != "wubi98") throw std::runtime_error("Invalid Wubi schema");
             // Lazy deployment keeps legacy startup and its schema list untouched.
-            const auto path = shared_dir + "/openless_" + arg + ".schema.yaml";
-            if (!api->deploy_schema(path.c_str())) throw std::runtime_error("Wubi schema unavailable");
+            if (!wubi_ready.count(arg)) {
+                const auto path = shared_dir + "/openless_" + arg + ".schema.yaml";
+                if (!api->deploy_schema(path.c_str())) throw std::runtime_error("Wubi schema unavailable");
+                wubi_ready.insert(arg);
+                resources_changed = true;
+            }
         }
         if (op == "create_exact" && !exact_ready) {
             // Live-only schema: legacy private/learning schemas may carry user fuzzy patches.
@@ -234,9 +321,13 @@ translator:
             std::ofstream out(path, std::ios::trunc); out << schema; out.close();
             if (!out || !api->deploy_schema(path.c_str())) throw std::runtime_error("Live exact schema unavailable");
             exact_ready = true;
+            resources_changed = true;
         }
+        // Schema deployment can replace compiled main resources. Never reuse its old epoch.
+        if (resources_changed) new_resource_generation();
+        auto lease = acquire_resources();
         auto id = api->create_session();
-        if (!id) throw std::runtime_error("Rime session creation failed");
+        if (!id) { resource_release(lease); throw std::runtime_error("Rime session creation failed"); }
         const std::string schema = op == "create_wubi" ? "openless_" + arg
                                  : op == "create_exact" ? "openless_pinyin_exact"
                                  : arg == "learning" ? "openless_pinyin_learning"
@@ -245,11 +336,13 @@ translator:
                                                      : "openless_pinyin_private";
         if (!api->select_schema(id, schema.c_str())) {
             api->destroy_session(id);
+            resource_release(lease);
             throw std::runtime_error("Rime schema unavailable: " + schema);
         }
         api->set_option(id, "ascii_mode", False);
         Session session;
         session.learning = arg == "learning";
+        session.resources = lease;
         sessions.emplace(id, session);
         return snapshot(id);
     }
@@ -258,9 +351,30 @@ translator:
     if (consumed != handle.size() || !sessions.count(id) || !api->find_session(id))
         throw std::runtime_error("Rime session is stale");
     if (op == "destroy") {
-        api->destroy_session(id); sessions.erase(id); return "{\"ok\":true}";
+        const auto* lease = sessions.at(id).resources;
+        api->destroy_session(id); sessions.erase(id); resource_release(lease); return "{\"ok\":true}";
     }
     auto& session = sessions.at(id);
+    if (op == "decode_batch") {
+        // One private-session pass, no per-key JSON snapshots or per-candidate selection.
+        // Never use a learning session for read-only preview.
+        if (session.learning || arg.empty() || arg.size() > 128 ||
+            arg.find_first_not_of("abcdefghijklmnopqrstuvwxyz'") != std::string::npos)
+            throw std::runtime_error("Invalid private decode batch");
+        api->clear_composition(id);
+        session.pending.clear();
+        ++session.revision;
+        for (unsigned char c : arg) {
+            api->process_key(id, c, 0);
+            RIME_STRUCT(RimeCommit, commit);
+            if (api->get_commit(id, &commit)) {
+                api->free_commit(&commit);
+                api->clear_composition(id);
+                throw std::runtime_error("Batch decode unexpectedly committed");
+            }
+        }
+        return snapshot(id, true, 0, 16);
+    }
     int candidate_offset = 0;
     int candidate_limit = 64;
     if (op == "candidates" && !arg.empty()) {
@@ -318,10 +432,18 @@ translator:
     return snapshot(id, op == "candidates", candidate_offset, candidate_limit);
 }
 }
+extern "C" void openless_rime_bind_resources(OpenlessRimeAcquire acquire, OpenlessRimeRelease release) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!resource_acquire && acquire && release) { resource_acquire = acquire; resource_release = release; }
+}
 extern "C" char* openless_rime_request(const char* operation, const char* session, const char* argument) {
     std::lock_guard<std::mutex> lock(mutex);
     std::string response;
-    try { response = request(operation ? operation : "", session ? session : "", argument ? argument : ""); }
+    try {
+        retire_if_idle();
+        response = request(operation ? operation : "", session ? session : "", argument ? argument : "");
+        retire_if_idle();
+    }
     catch (const std::exception& error) { response = "{\"ok\":false,\"error\":" + quote(error.what()) + "}"; }
     auto result = static_cast<char*>(std::malloc(response.size() + 1));
     if (result) std::memcpy(result, response.c_str(), response.size() + 1);

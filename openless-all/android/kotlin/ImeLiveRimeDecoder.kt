@@ -47,25 +47,20 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                         OpenLessRime.initialize(app)
                         if (session.isEmpty()) session = OpenLessRime.request(if (isWubi) "create_wubi" else "create_exact", "", if (isWubi) scheme else "").getString("session")
                         val input = job.raw.takeWhile { it in 'a'..'z' || it=='\'' }; val suffix = job.raw.substring(input.length)
-                        fun replay(): org.json.JSONObject? {
-                            OpenLessRime.request("clear", session)
-                            for (c in input) { if (closed.get() || pending.get() != null) return null
-                                if (OpenLessRime.request("key", session, c.code.toString()).optString("commit").isNotEmpty()) return null }
-                            return OpenLessRime.request("candidates", session)
-                        }
-                        val state = replay(); val rows = state?.optJSONArray("candidates")
+                        val state = if (closed.get() || pending.get() != null) null else OpenLessRime.request("decode_batch", session, input)
+                        val rows = state?.optJSONArray("structuredCandidates")
                         val valid = mutableListOf<String>()
                         val codes = mutableMapOf<String, String>()
                         if (rows != null) for (index in 0 until minOf(rows.length(), 16)) {
-                            val fresh = replay() ?: break
-                            val label = rows.getString(index)
-                            if (fresh.optJSONArray("candidates")?.optString(index) != label) continue
-                            val chosen = OpenLessRime.request("select_absolute", session, "$index@${fresh.getLong("revision")}")
-                            // Preview in PRIVATE Rime session only, never editor writes/learning.
-                            // Partial candidates lack a scalar consume contract, so omit them.
-                            if (chosen.optString("commit") == label && chosen.optString("input").isEmpty()) {
+                            val row = rows.getJSONObject(index)
+                            val label = row.optString("text")
+                            // Unknown coverage stays filtered. No replay/selection and no length heuristic.
+                            if (row.optLong("revision", -1) == state?.optLong("revision") &&
+                                row.optBoolean("fullConsumption") && !row.isNull("consumeStart") &&
+                                !row.isNull("consumeEnd") && row.optInt("consumeStart", -1) == 0 &&
+                                row.optInt("consumeEnd", -1) == input.length && label.isNotEmpty()) {
                                 valid.add(label + suffix)
-                                if (isWubi) codes["${job.raw}\u0000$label"] = state?.optJSONArray("comments")?.optString(index).orEmpty().ifEmpty { "〔${job.raw}〕" }
+                                if (isWubi) codes["${job.raw}\u0000$label"] = row.optString("comment").ifEmpty { "〔${job.raw}〕" }
                             }
                         }
                         hints = codes

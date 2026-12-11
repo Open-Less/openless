@@ -4,6 +4,43 @@ use openless_core::ime_eval_harness::{
     assert_no_regression, benchmark_offline, OfflineCase, OfflineReport, RegressionBudget,
 };
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.as_slice() == ["--correction-lengths"] {
+        use openless_core::ime_correction::{Stamp, Syllables, Workspace};
+        use openless_core::ime_eval_harness::benchmark_correction_lengths;
+        use std::time::Duration;
+        let inputs: Vec<_> = [4, 8, 16, 32, 64]
+            .into_iter()
+            .map(|n| "nihao".repeat(13)[..n].to_string())
+            .collect();
+        let trie = Syllables::new(&["ni", "hao", "ha", "o"]).ok_or("invalid fixture")?;
+        let stamp = Stamp {
+            editor_epoch: 1,
+            composition_id: 1,
+            input_rev: 1,
+            layout_gen: 1,
+            schema_gen: 1,
+            model_gen: 1,
+        };
+        let mut workspace = Workspace::default();
+        let report = benchmark_correction_lengths(&inputs, 100, 1000, |raw| {
+            Ok(workspace
+                .search(
+                    raw,
+                    stamp,
+                    stamp,
+                    &trie,
+                    None,
+                    &[],
+                    true,
+                    Duration::from_millis(2),
+                )
+                .fallback
+                .is_some())
+        })?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     let cases = [
         OfflineCase {
             input: "nihao",
@@ -33,10 +70,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => vec![input.into()],
         })
     })?;
-    let args: Vec<_> = std::env::args().skip(1).collect();
     if !args.is_empty() {
         if args.len() != 2 || args[0] != "--baseline" {
-            return Err("usage: ime_offline_bench [--baseline report.json]".into());
+            return Err(
+                "usage: ime_offline_bench [--baseline report.json | --correction-lengths]".into(),
+            );
         }
         let baseline: OfflineReport = serde_json::from_slice(&std::fs::read(&args[1])?)?;
         assert_no_regression(

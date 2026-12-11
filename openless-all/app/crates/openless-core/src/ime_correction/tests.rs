@@ -1,5 +1,37 @@
 use super::*;
 #[test]
+fn unique_top_four_refills_after_duplicate_derivations_and_keeps_cheapest() {
+    let make = |text: &str, cost| Reading {
+        spelling: text.into(),
+        boundaries: vec![1],
+        alignment: vec![],
+        cost,
+        channel_cost: cost,
+        edits: 1,
+        complete: true,
+    };
+    let mut best = Vec::new();
+    for (text, cost) in [
+        ("a", 1.),
+        ("a", 2.),
+        ("a", 3.),
+        ("a", 4.),
+        ("b", 5.),
+        ("c", 6.),
+        ("d", 7.),
+        ("e", 8.),
+        ("d", 0.5),
+    ] {
+        retain_unique_repair(&mut best, make(text, cost));
+    }
+    assert_eq!(
+        best.iter().map(|r| r.spelling.as_str()).collect::<Vec<_>>(),
+        ["d", "a", "b", "c"]
+    );
+    assert_eq!(best[0].cost, 0.5);
+}
+
+#[test]
 fn tap_final_append_then_rotation_cancel_multitouch_and_edit_revoke_evidence() {
     let mut c = TouchCollector::default();
     let mut s = stamp();

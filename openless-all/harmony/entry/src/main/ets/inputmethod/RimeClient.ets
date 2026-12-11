@@ -3,6 +3,15 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import nativeHost from 'libopenless_harmony.so';
 import { util } from '@kit.ArkTS';
 
+export interface RimeStructuredCandidate {
+  text: string;
+  comment: string;
+  index: number;
+  revision: number;
+  consumeStart: number | null;
+  consumeEnd: number | null;
+  fullConsumption: boolean;
+}
 export interface RimeState {
   ok: boolean;
   error?: string;
@@ -12,6 +21,7 @@ export interface RimeState {
   preedit: string;
   candidates: string[];
   comments?: string[];
+  structuredCandidates?: RimeStructuredCandidate[];
   commit: string;
   page: number;
   hasNext: boolean;

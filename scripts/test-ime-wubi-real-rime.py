@@ -30,6 +30,9 @@ core = ctypes.CDLL(os.environ['IME_HARMONY_LIVE_LIBRARY'])
 core.openless_ime_actor_live_call.argtypes = [ctypes.c_char_p] * 3
 core.openless_ime_actor_live_call.restype = ctypes.c_void_p
 core.openless_free.argtypes = [ctypes.c_void_p]
+lib.openless_rime_bind_resources.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+lib.openless_rime_bind_resources.restype = None
+lib.openless_rime_bind_resources(core.openless_ime_rime_acquire, core.openless_ime_rime_release)
 
 
 def native(op, handle='', payload='', ok=True):

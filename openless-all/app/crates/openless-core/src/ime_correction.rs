@@ -790,9 +790,9 @@ impl Workspace {
             result.fallback = Some(e);
             self.stats.fallback = self.stats.fallback.saturating_add(1);
         } else {
-            // Materialize only final exact paths and four repairs; final result heap is separate.
-            let mut repairs = [NONE; 4];
-            let mut costs = [f32::INFINITY; 4];
+            // Keep four UNIQUE readings, not four derivations. A cheaper duplicate must not
+            // consume a slot that belongs to the next distinct spelling/segmentation.
+            result.repairs.reserve(4);
             for id in finals[..final_count].iter().map(|id| *id as usize) {
                 let s = &self.states[id];
                 if s.i as usize != n {
@@ -806,30 +806,14 @@ impl Workspace {
                 if s.edits == 0 {
                     result.exact.push(self.reading(id as u16, complete));
                 } else {
-                    let worst = (0..4)
-                        .max_by(|a, b| costs[*a].total_cmp(&costs[*b]))
-                        .unwrap_or(0);
-                    if s.cost < costs[worst] {
-                        repairs[worst] = id as u16;
-                        costs[worst] = s.cost;
+                    if result.repairs.len() == 4
+                        && s.cost > result.repairs.last().expect("four readings").cost
+                    {
+                        continue;
                     }
+                    retain_unique_repair(&mut result.repairs, self.reading(id as u16, complete));
                 }
             }
-            for id in repairs {
-                if id != NONE {
-                    let s = self.states[id as usize];
-                    result.repairs.push(self.reading(id, s.node == 0));
-                }
-            }
-            result.repairs.sort_by(|a, b| {
-                a.cost
-                    .total_cmp(&b.cost)
-                    .then(a.spelling.cmp(&b.spelling))
-                    .then(a.boundaries.cmp(&b.boundaries))
-            });
-            result.repairs.dedup_by(|a, b| {
-                a.spelling == b.spelling && a.boundaries == b.boundaries && a.complete == b.complete
-            });
             self.stats.exact_paths = self
                 .stats
                 .exact_paths
@@ -846,6 +830,31 @@ impl Workspace {
             .elapsed_ns
             .saturating_add(start.elapsed().as_nanos().min(u64::MAX as u128) as u64);
         result
+    }
+}
+
+fn retain_unique_repair(best: &mut Vec<Reading>, reading: Reading) {
+    if let Some(index) = best.iter().position(|r| {
+        r.spelling == reading.spelling
+            && r.boundaries == reading.boundaries
+            && r.complete == reading.complete
+    }) {
+        if best[index].cost <= reading.cost {
+            return;
+        }
+        best.remove(index);
+    }
+    let index = best.partition_point(|r| {
+        r.cost
+            .total_cmp(&reading.cost)
+            .then(r.spelling.cmp(&reading.spelling))
+            .then(r.boundaries.cmp(&reading.boundaries))
+            .then(r.complete.cmp(&reading.complete))
+            .is_le()
+    });
+    if index < 4 {
+        best.insert(index, reading);
+        best.truncate(4);
     }
 }
 
