@@ -269,17 +269,10 @@ struct DictusRecordingOverlayView: View {
                     .contentTransition(reduceMotion ? .identity : .numericText())
                     .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: Int(elapsedSeconds))
                     .transition(.opacity)
-                } else {
-                  Text(statusCaption)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .transition(.opacity)
                 }
               }
               .frame(width: 68, alignment: .trailing)
               .animation(.easeOut(duration: 0.16), value: isHoldCancelArmed)
-              .animation(.easeOut(duration: 0.16), value: phase == .recording)
             }
             .transition(.opacity)
           } else {
@@ -495,7 +488,7 @@ final class SpaceVoiceOverlay: UIView {
     )
     timerLabel.text = recording ? VoiceWaveform.formatTimer(seconds: elapsedSeconds) : ""
     statusLabel.text = localizer.text(
-      phase == .preparing ? "准备中…" : (recording ? "录音中" : "处理中…")
+      phase == .preparing ? "" : (recording ? "录音中" : "处理中…")
     )
   }
 

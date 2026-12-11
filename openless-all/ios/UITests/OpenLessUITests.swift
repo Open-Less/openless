@@ -201,13 +201,14 @@ final class OpenLessUITests: XCTestCase {
     let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.50))
     let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.50))
 
-    for _ in 0..<2 {
+    for _ in 0..<3 {
       accountCard.tap()
       XCTAssertFalse(dock.exists)
       start.press(forDuration: 0.02, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
-      XCTAssertTrue(dock.waitForExistence(timeout: 3))
+      XCTAssertTrue(dock.isHittable, "The dock should be available when the settings navigation settles")
       XCTAssertTrue(accountCard.isHittable)
     }
+    app.terminate()
   }
 
   @MainActor

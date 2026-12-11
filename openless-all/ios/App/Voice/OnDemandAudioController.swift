@@ -12,9 +12,9 @@ import os
 ///   the microphone and `AVAudioSession` are ONLY activated while actively recording and
 ///   are deactivated immediately on stop/cancel (`.notifyOthersOnDeactivation`), so iOS never
 ///   shows an idle orange mic indicator or Control Center "Now Playing" banner.
-/// - Validates `hwFormat.sampleRate > 0 && hwFormat.channelCount > 0` before mounting the tap.
+/// - Validates the input format before connecting the capture node.
 /// - Runs a strict first-frame PCM watchdog with exactly 1 bounded engine rebuild retry.
-/// - Immediately removes the input tap and releases the microphone upon `stopCapture()` or `cancelCapture()`
+/// - Stops the input graph and releases the microphone upon `stopCapture()` or `cancelCapture()`
 ///   before waiting for resampler tail drain.
 /// - Outputs canonical 16 kHz / Int16 / Mono PCM alongside real-time RMS audio levels.
 @MainActor
@@ -63,6 +63,10 @@ final class OnDemandAudioController {
 
   init() {
     observeAudioNotifications()
+    // Allocate the reusable graph off the main thread without opening the input node
+    // or activating the audio session.
+    let hardware = self.hardware
+    audioControlQueue.async { hardware.allocateGraph() }
   }
 
   deinit {
@@ -223,7 +227,7 @@ final class OnDemandAudioController {
       return value
     }
     let (packets, packetContinuation) = AsyncStream<AudioPacket>.makeStream(
-      bufferingPolicy: .bufferingNewest(32)
+      bufferingPolicy: .bufferingOldest(256)
     )
     let (firstFrames, firstTapSignal) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
     self.packetContinuation = packetContinuation
@@ -232,7 +236,14 @@ final class OnDemandAudioController {
       generation: generation,
       generationLock: captureGenerationLock,
       packets: packetContinuation,
-      firstFrame: firstTapSignal
+      firstFrame: firstTapSignal,
+      onOverflow: { [weak self] in
+        Task { @MainActor [weak self] in
+          guard let self, self.activeTap?.generation == generation else { return }
+          self.abortCapture(rebuild: true)
+          self.onActiveCaptureInterrupted?(VoiceFailure.bufferOverflow.localizedDescription)
+        }
+      }
     )
     activeTap = tap
 
@@ -255,10 +266,12 @@ final class OnDemandAudioController {
     }
 
     let hardware = self.hardware
+    let queue = audioControlQueue
+    let startTime = ContinuousClock.now
     do {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-        audioControlQueue.async {
-          continuation.resume(with: Result { try hardware.start(tap: tap) })
+        queue.async {
+          continuation.resume(with: Result { try hardware.start(tap: tap, queue: queue) })
         }
       }
     } catch {
@@ -288,6 +301,7 @@ final class OnDemandAudioController {
       lastError = message
       throw VoiceFailure.recognition(message)
     }
+    Self.logger.info("Hardware start to first PCM: \(String(describing: startTime.duration(to: .now)), privacy: .public)")
     isCapturing = true
     lastError = nil
   }
@@ -305,7 +319,14 @@ final class OnDemandAudioController {
     isDraining = true
     defer { isDraining = false }
 
-    releaseHardware()
+    let hardware = self.hardware
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      audioControlQueue.async {
+        hardware.stop(rebuild: false, drain: true)
+        continuation.resume()
+      }
+    }
+    releaseHardware(stopGraph: false)
     packetContinuation?.finish()
     packetContinuation = nil
     await pcmQueueTask?.value
@@ -331,7 +352,7 @@ final class OnDemandAudioController {
     pcmQueueTask = nil
   }
 
-  private func releaseHardware(rebuild: Bool = false) {
+  private func releaseHardware(rebuild: Bool = false, stopGraph: Bool = true) {
     let generation = captureGenerationLock.withLock { value -> UInt64 in
       value &+= 1
       return value
@@ -340,7 +361,7 @@ final class OnDemandAudioController {
     firstTapSignal = nil
     activeTap = nil
     let hardware = self.hardware
-    audioControlQueue.async { hardware.stop(rebuild: rebuild) }
+    if stopGraph { audioControlQueue.async { hardware.stop(rebuild: rebuild) } }
     if !isInterrupted {
       scheduleDeactivation(for: generation)
     }
@@ -393,10 +414,11 @@ final class OnDemandAudioController {
   private func handleEngineConfigurationChange(identity: ObjectIdentifier) async {
     guard isCapturing, let tap = activeTap else { return }
     let hardware = self.hardware
+    let queue = audioControlQueue
     do {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-        audioControlQueue.async {
-          continuation.resume(with: Result { try hardware.recover(identity: identity, tap: tap) })
+        queue.async {
+          continuation.resume(with: Result { try hardware.recover(identity: identity, tap: tap, queue: queue) })
         }
       }
     } catch {
@@ -441,18 +463,23 @@ final class OnDemandAudioController {
   }
 }
 
-/// The tap callback runs independently of the hardware control queue.
+/// Sends buffers already copied out of the real-time capture ring to the PCM worker.
 private nonisolated struct CaptureTap: Sendable {
   let generation: UInt64
   let generationLock: OSAllocatedUnfairLock<UInt64>
   let packets: AsyncStream<AudioPacket>.Continuation
   let firstFrame: AsyncStream<Bool>.Continuation
+  let onOverflow: @Sendable () -> Void
 
   var isCurrent: Bool { generationLock.withLock { $0 == generation } }
 
   func receive(_ buffer: AVAudioPCMBuffer) {
-    guard isCurrent, let packet = try? AudioPacket(copying: buffer) else { return }
-    packets.yield(packet)
+    guard isCurrent else { return }
+    if case .dropped = packets.yield(AudioPacket(ownedBuffer: buffer)) {
+      packets.finish()
+      onOverflow()
+      return
+    }
     firstFrame.yield(true)
     firstFrame.finish()
   }
@@ -461,10 +488,16 @@ private nonisolated struct CaptureTap: Sendable {
 /// All graph operations run synchronously on OnDemandAudioController's serial control queue.
 private nonisolated final class CaptureHardware: @unchecked Sendable {
   private var engine: AVAudioEngine?
-  private var inputTap: AVAudioInputNode?
+  private var sink: AVAudioSinkNode?
+  private var drainTimer: DispatchSourceTimer?
+  private var drainInput: (() -> Void)?
   private var didRecover = false
 
-  func start(tap: CaptureTap) throws {
+  func allocateGraph() {
+    if engine == nil { engine = AVAudioEngine() }
+  }
+
+  func start(tap: CaptureTap, queue: DispatchQueue) throws {
     guard tap.isCurrent else { throw VoiceFailure.cancelled }
     let session = AVAudioSession.sharedInstance()
     let options: AVAudioSession.CategoryOptions = [
@@ -473,68 +506,90 @@ private nonisolated final class CaptureHardware: @unchecked Sendable {
       .allowBluetoothHFP,
       .allowBluetoothA2DP,
     ]
+    let activatedAt = ContinuousClock.now
     do {
       if session.category != .playAndRecord || session.mode != .default || session.categoryOptions != options {
         try session.setCategory(.playAndRecord, mode: .default, options: options)
+        try? session.setPreferredIOBufferDuration(0.010)
+        try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
       }
-      try? session.setPreferredIOBufferDuration(0.010)
-      try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
       try session.setActive(true)
     } catch {
       throw VoiceFailure.recognition("麦克风会话启动失败，请重试。")
     }
+    let graphStartedAt = ContinuousClock.now
 
     didRecover = false
     let graph = engine ?? AVAudioEngine()
     engine = graph
-    try installAndStart(graph, tap: tap)
+    try installAndStart(graph, tap: tap, queue: queue)
+    Logger(subsystem: "app.openless.ios", category: "audio-capture").info(
+      "Session: \(String(describing: activatedAt.duration(to: graphStartedAt)), privacy: .public); graph: \(String(describing: graphStartedAt.duration(to: .now)), privacy: .public)"
+    )
   }
 
-  func recover(identity: ObjectIdentifier, tap: CaptureTap) throws {
+  func recover(identity: ObjectIdentifier, tap: CaptureTap, queue: DispatchQueue) throws {
     guard tap.isCurrent, let engine, ObjectIdentifier(engine) == identity, !engine.isRunning else { return }
     guard !didRecover else { throw VoiceFailure.format }
     didRecover = true
-    removeTap()
-    try installAndStart(engine, tap: tap)
+    drainInput?()
+    disconnectInput(from: engine)
+    try installAndStart(engine, tap: tap, queue: queue)
   }
 
-  func stop(rebuild: Bool) {
+  func stop(rebuild: Bool, drain: Bool = false) {
     guard let engine else { return }
     var error: NSError?
-    removeTap()
-    _ = OLCatchObjCException({
-      engine.stop()
-      if rebuild { engine.reset() }
-    }, &error)
+    _ = OLCatchObjCException({ engine.stop() }, &error)
+    if drain { drainInput?() }
+    disconnectInput(from: engine)
+    if rebuild { _ = OLCatchObjCException({ engine.reset() }, &error) }
     if rebuild { self.engine = nil }
   }
 
-  private func removeTap() {
-    guard let node = inputTap else { return }
-    inputTap = nil
+  private func disconnectInput(from engine: AVAudioEngine) {
+    drainTimer?.cancel()
+    drainTimer = nil
+    drainInput = nil
+    guard let sink else { return }
+    self.sink = nil
     var error: NSError?
-    _ = OLCatchObjCException({ node.removeTap(onBus: 0) }, &error)
+    _ = OLCatchObjCException({ engine.detach(sink) }, &error)
   }
 
-  private func installAndStart(_ engine: AVAudioEngine, tap: CaptureTap) throws {
+  private func installAndStart(_ engine: AVAudioEngine, tap: CaptureTap, queue: DispatchQueue) throws {
     guard tap.isCurrent else { throw VoiceFailure.cancelled }
     var underlyingError: Error?
     var exception: NSError?
     let started = OLCatchObjCException({
       let input = engine.inputNode
       let format = input.outputFormat(forBus: 0)
-      guard format.sampleRate > 0, format.channelCount > 0 else {
+      guard format.sampleRate > 0, format.channelCount > 0, let ring = OLAudioInputRing(format: format) else {
         underlyingError = VoiceFailure.format
         return
       }
-      input.installTap(onBus: 0, bufferSize: 512, format: format) { buffer, _ in
-        tap.receive(buffer)
+      let sink = ring.makeSinkNode()
+      engine.attach(sink)
+      self.sink = sink
+      engine.connect(input, to: sink, format: format)
+      let drain = {
+        if ring.overflowed {
+          tap.onOverflow()
+          return
+        }
+        while let buffer = ring.takeAvailableFrames() {
+          tap.receive(buffer)
+        }
       }
-      self.inputTap = input
-      engine.prepare()
+      self.drainInput = drain
       do {
         guard tap.isCurrent else { throw VoiceFailure.cancelled }
         try engine.start()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(5), leeway: .milliseconds(1))
+        timer.setEventHandler(handler: drain)
+        self.drainTimer = timer
+        timer.resume()
       } catch {
         underlyingError = error
       }

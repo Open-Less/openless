@@ -38,6 +38,10 @@ nonisolated enum VoiceFailure: Error, LocalizedError, Sendable {
 nonisolated struct AudioPacket: @unchecked Sendable {
   private let ownedBuffer: AVAudioPCMBuffer
 
+  init(ownedBuffer: AVAudioPCMBuffer) {
+    self.ownedBuffer = ownedBuffer
+  }
+
   @available(iOS 27, macOS 27, *)
   init(buffer: AVReadOnlyAudioPCMBuffer) {
     self.ownedBuffer = AVAudioPCMBuffer(copying: buffer)

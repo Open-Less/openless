@@ -446,7 +446,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     phase = .preparing
 
     let strategy = preferences.captureStrategy
-    let hostState = await probeHost()
+    let hostState: HostLivenessState = strategy == .webViewOnly ? .inactive(nil) : await probeHost(forCapture: true)
     guard isPreparing(intent) else { return }
     let hostHot = hostState.isReadyForInstantCapture
 
@@ -465,7 +465,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         guard isPreparing(intent) else { return }
         // PiP may have finished starting while the keyboard was attempting capture.
         if strategy == .automatic {
-          let recoveredHost = await probeHost()
+          let recoveredHost = await probeHost(forCapture: true)
           guard isPreparing(intent) else { return }
           if recoveredHost.isReadyForInstantCapture {
             startViaHotHost(intent: intent, mailbox: mailbox)
@@ -490,13 +490,13 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       resetVoiceState(to: .idle)
       return
     }
+    if phase == .preparing {
+      pendingFinishAfterPrepare = true
+      return
+    }
 
     switch activeChannel {
     case .webView:
-      if phase == .preparing {
-        await cancelVoice()
-        return
-      }
       phase = .processing
       audioLevel = 0
       stopTimers()
@@ -596,12 +596,6 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       return
 
     case .pipHost, .coldHostLaunch:
-      if phase == .preparing {
-        // Defer `.stopPiP` until the host confirms `.recording` (or cancel if user released
-        // before any audio was captured) — eliminates the racing `.stopPiP` before `.startPiP` bug.
-        pendingFinishAfterPrepare = true
-        return
-      }
       phase = .processing
       audioLevel = 0
       if let mailbox = mailboxProvider() {
@@ -988,10 +982,10 @@ final class KeyboardVoiceCoordinator: ObservableObject {
 
   // MARK: - Channel Starters
 
-  private func probeHost() async -> HostLivenessState {
+  private func probeHost(forCapture: Bool = false) async -> HostLivenessState {
     guard let liveness = livenessProvider() else { return .inactive(nil) }
     let quick = liveness.checkFast()
-    guard quick.shouldProbeResponsiveness else { return quick }
+    guard quick.shouldProbeResponsiveness, !forCapture || quick.mayCapture else { return quick }
     return await liveness.probeResponsive(timeout: Self.livenessProbeTimeout)
   }
 
@@ -1109,6 +1103,10 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         return false
       }
       phase = .recording
+      if pendingFinishAfterPrepare {
+        pendingFinishAfterPrepare = false
+        await finishVoice()
+      }
       return true
     } catch {
       guard isPreparing(intent), activeChannel == .webView else {
@@ -1390,6 +1388,8 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       do { try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) } catch { return }
       guard let self, self.activeIntent?.sessionID == sessionID, self.phase.isBusy else { return }
       self.clearAbandonedCommandIfMatching(sessionID)
+      await self.cancelVoice()
+      guard self.activeIntent == nil else { return }
       self.failVoice("语音处理超时，请重试")
     }
   }

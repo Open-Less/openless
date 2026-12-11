@@ -47,9 +47,15 @@ public enum HostLivenessState: Equatable, Sendable {
 
   public var shouldProbeResponsiveness: Bool {
     switch self {
-    case .alive: true
-    // An idle PiP host writes on transitions, so its heartbeat can age out while it is still running.
-    case .stale(let heartbeat): heartbeat.foreground || heartbeat.pipActive || heartbeat.captureReady
+    case .alive, .stale: true
+    case .inactive(let heartbeat): heartbeat?.isAlive == true
+    case .dead: false
+    }
+  }
+
+  public var mayCapture: Bool {
+    switch self {
+    case .alive(let heartbeat), .stale(let heartbeat): heartbeat.captureReady
     case .inactive, .dead: false
     }
   }
@@ -195,7 +201,7 @@ public final class HostLivenessProbe: Sendable {
     guard quick.shouldProbeResponsiveness, let groupID = appGroupIdentifier else { return quick }
     let heartbeat: HostHeartbeat
     switch quick {
-    case .alive(let candidate), .stale(let candidate):
+    case .alive(let candidate), .stale(let candidate), .inactive(.some(let candidate)):
       heartbeat = candidate
     default:
       return quick
@@ -228,7 +234,7 @@ public final class HostLivenessProbe: Sendable {
 
     if responded {
       let latest = readHeartbeat() ?? heartbeat
-      if latest.isAlive && (latest.foreground || latest.pipActive || latest.captureReady) {
+      if latest.isAlive {
         return .alive(latest)
       }
       return .inactive(latest)

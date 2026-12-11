@@ -162,19 +162,13 @@ struct DictusToolbarView: View {
           onConfirm: model.onVoiceConfirm
         )
         .allowsHitTesting(!model.isToolbarVoiceHolding)
-        .transition(toolbarOverlayTransition)
+        .transition(.identity)
       } else if model.showsCandidates {
         candidateStrip
           .transition(toolbarOverlayTransition)
       }
     }
     .background { urlBridge.environmentCapture }
-    .animation(
-      reduceMotion
-        ? .easeOut(duration: 0.14)
-        : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.18),
-      value: model.showsToolbarRecordingOverlay
-    )
     .animation(
       reduceMotion
         ? .easeOut(duration: 0.14)

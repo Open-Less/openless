@@ -2,6 +2,7 @@ import Foundation
 import LocalSpeech
 import OpenLessShared
 import XCTest
+import os
 @testable import OpenLess
 
 /// Simulator tests for speech availability, live CoreHost, and keyboard voice routing.
@@ -1089,6 +1090,86 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     XCTAssertEqual(cancelCommand?.action, .cancel)
     XCTAssertEqual(cancelCommand?.sessionID, firstSessionID)
     XCTAssertTrue(opener.openedURLs.isEmpty, "Dismissing keyboard must release mic without jumping to Main App")
+  }
+
+  @MainActor
+  func testNativeMicrophoneDeliversPCMOnConsecutiveStarts() async throws {
+    guard OnDemandAudioController.hasMicrophonePermission() else {
+      throw XCTSkip("Grant the simulator app microphone permission to measure native capture")
+    }
+    let audio = OnDemandAudioController()
+    for attempt in 1...3 {
+      let pcmBytes = OSAllocatedUnfairLock(initialState: 0)
+      let start = ContinuousClock.now
+      try await audio.startCapture(onPCM: { data in pcmBytes.withLock { $0 += data.count } })
+      let startup = start.duration(to: .now)
+      await audio.stopCapture()
+      XCTAssertGreaterThan(pcmBytes.withLock { $0 }, 0)
+      print("Native microphone start \(attempt) to first PCM: \(startup)")
+    }
+  }
+
+  @MainActor
+  func testHostCaptureAndFirstPCMDoNotWaitForCoreStartupOrLoseAudioOnStop() async throws {
+    let core = MockCoreControlPort()
+    let audio = MockAudioRuntimePort()
+    let (coreReady, releaseCore) = AsyncStream<Void>.makeStream()
+    defer { releaseCore.finish() }
+    core.handlers["startDictation"] = { _ in
+      for await _ in coreReady { break }
+      return Data("{}".utf8)
+    }
+    let first = Data([1, 2, 3, 4])
+    let second = Data([5, 6, 7, 8])
+    core.handlers["finishDictation"] = { _ in
+      XCTAssertEqual(core.fedPCM.map(\.data), [first, second])
+      return Data(#"{"text":"测试"}"#.utf8)
+    }
+    let voice = VoiceSessionUseCase(
+      core: core, mailbox: MockVoiceMailboxPort(), liveness: MockHostLivenessPort(),
+      audio: audio, speech: MockNativeSpeechPort(), stagedAudio: MockStagedAudioPort()
+    )
+    let intent = KeyboardVoiceIntent(mode: .dictation, inputTarget: InputTarget(documentIdentifier: "test"))
+    await voice.startSession(intent: intent)
+    XCTAssertEqual(voice.phase, .recording)
+    audio.capturedOnPCM?(first)
+    audio.capturedOnPCM?(second)
+    XCTAssertTrue(core.fedPCM.isEmpty)
+
+    let finish = Task { await voice.finishSession() }
+    // `finishSession` releases hardware while Core is still gated.
+    for _ in 0..<20 where audio.stopCount == 0 { try await Task.sleep(for: .milliseconds(5)) }
+    XCTAssertEqual(audio.stopCount, 1)
+    releaseCore.yield(())
+    await finish.value
+    XCTAssertEqual(voice.lastOutcome?.bestText, "测试")
+  }
+
+  @MainActor
+  func testHostStartsNewMicWhileWaitingForPreviousCoreCancellation() async throws {
+    let core = MockCoreControlPort()
+    let audio = MockAudioRuntimePort()
+    let (cancelGate, releaseCancel) = AsyncStream<Void>.makeStream()
+    defer { releaseCancel.finish() }
+    core.handlers["cancelDictation"] = { _ in
+      for await _ in cancelGate { break }
+      return Data("{}".utf8)
+    }
+    let voice = VoiceSessionUseCase(
+      core: core, mailbox: MockVoiceMailboxPort(), liveness: MockHostLivenessPort(),
+      audio: audio, speech: MockNativeSpeechPort(), stagedAudio: MockStagedAudioPort()
+    )
+    let target = InputTarget(documentIdentifier: "test")
+    let previous = KeyboardVoiceIntent(mode: .dictation, inputTarget: target)
+    await voice.startSession(intent: previous)
+    await voice.cancelSession()
+    let next = KeyboardVoiceIntent(mode: .dictation, inputTarget: target)
+    await voice.startSession(intent: next)
+    XCTAssertEqual(voice.phase, .recording)
+    XCTAssertEqual(audio.startCount, 2)
+    XCTAssertFalse(core.calls.contains { $0.payload["session"] as? String == next.sessionID.uuidString.lowercased() })
+    releaseCancel.finish()
+    await voice.cancelSession()
   }
 
   @MainActor

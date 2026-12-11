@@ -40,8 +40,6 @@ struct DictusVoiceCapsuleButton: View {
       .frame(width: DictusCapsuleMetrics.width, height: DictusCapsuleMetrics.height)
       .scaleEffect(isPressed && !reduceMotion ? 0.93 : 1.0)
       .opacity(isEnabled || phase.isBusy ? 1.0 : 0.45)
-      .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72), value: isPressed)
-      .animation(.easeInOut(duration: 0.16), value: phase)
       .onChange(of: phase) { newPhase in
         preparingDelayTask?.cancel()
         if newPhase == .preparing {

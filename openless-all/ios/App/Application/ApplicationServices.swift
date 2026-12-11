@@ -135,8 +135,8 @@ final class SharedHostLivenessAdapter: HostLivenessPort {
       updatedAt: Date()
     )
     try? probe?.writeHeartbeat(heartbeat)
-    // Staged audio can still use the host's ASR/polish pipeline during a mic interruption.
-    responsiveLock.withLock { $0 = foreground || pipActive }
+    // Delivery of a Darwin ping proves execution even during a background task without PiP.
+    responsiveLock.withLock { $0 = true }
   }
 
   func markInactive() {

@@ -1005,6 +1005,11 @@ impl VoiceController {
         );
 
         let result = self.backend.stop_dictation_session_fast(core_session).await;
+        if result.is_err() {
+            // Finalization can fail before the core relinquishes its capture reservation.
+            // Keep the mapping until the same session has been retired.
+            let _ = self.backend.cancel_dictation(Some(core_session)).await;
+        }
         self.sessions.remove_by_core(core_session);
 
         match result {
@@ -1153,6 +1158,9 @@ impl VoiceController {
         }
 
         let result = self.backend.stop_dictation_session_fast(core_session).await;
+        if result.is_err() {
+            let _ = self.backend.cancel_dictation(Some(core_session)).await;
+        }
         self.sessions.remove_by_core(core_session);
 
         match result {

@@ -115,7 +115,15 @@ struct AppGroupAndLivenessTests {
     let processingOnly = await probe.probeResponsiveness(timeout: 0.100, center: center)
     #expect(processingOnly == .alive(agedHeartbeat))
     #expect(!processingOnly.isReadyForInstantCapture)
+
+    let backgroundTaskHeartbeat = HostHeartbeat()
+    try probe.writeHeartbeat(backgroundTaskHeartbeat)
+    #expect(probe.checkLiveness() == .inactive(backgroundTaskHeartbeat))
+    let backgroundTask = await probe.probeResponsiveness(timeout: 0.100, center: center)
+    #expect(backgroundTask == .alive(backgroundTaskHeartbeat))
+    #expect(!backgroundTask.isReadyForInstantCapture)
     token?.cancel()
+    try probe.writeHeartbeat(agedHeartbeat)
 
     // Without responder: times out cleanly within bounded window
     let start = ContinuousClock.now

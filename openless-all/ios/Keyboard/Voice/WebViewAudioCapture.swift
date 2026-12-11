@@ -2,6 +2,7 @@ import Foundation
 import OpenLessShared
 import UIKit
 import WebKit
+import os
 
 /// On-demand microphone capture inside the keyboard extension via WebKit's isolated
 /// media-capture process (`getUserMedia`).
@@ -125,6 +126,7 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
   private static let secureOrigin: URL = URL(string: "https://voice.openless.invalid/")
     ?? URL(fileURLWithPath: "/")
   private static let handlerName = "olVoiceCapture"
+  private static let logger = Logger(subsystem: "app.openless.ios", category: "keyboard-capture")
   private static let maxDrainWaitNanoseconds: UInt64 = 130_000_000
 
   private let containerURLProvider: @MainActor () -> URL?
@@ -441,11 +443,6 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
       guard let idString = payload["id"] as? String, idString == activeSessionID?.uuidString else { return }
       loadTimeoutTask?.cancel()
       loadTimeoutTask = nil
-      captureStartedUptime = ProcessInfo.processInfo.systemUptime
-      if let pending = startContinuation {
-        startContinuation = nil
-        pending.resume()
-      }
 
     case "audio":
       guard (isCapturing || isDraining),
@@ -458,8 +455,17 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
 
       if !receivedFirstFrame {
         receivedFirstFrame = true
+        loadTimeoutTask?.cancel()
+        loadTimeoutTask = nil
         firstFrameTimeoutTask?.cancel()
         firstFrameTimeoutTask = nil
+        let firstFrameUptime = ProcessInfo.processInfo.systemUptime
+        let startLatency = firstFrameUptime - captureStartedUptime
+        Self.logger.info("WebKit start to first PCM: \(startLatency, privacy: .public)s")
+        captureStartedUptime = firstFrameUptime
+        let pending = startContinuation
+        startContinuation = nil
+        pending?.resume()
       }
 
       let rawRMS = (payload["rms"] as? NSNumber)?.floatValue ?? 0
@@ -566,6 +572,7 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
           this.phase = 0;
           this.prevSample = 0;
           this.hasPrev = false;
+          this.sentFirstFrame = false;
           // 512 samples @ 16kHz = 32ms chunks (2x lower tail latency & crisper streaming).
           this.acc = new Int16Array(512);
           this.accLen = 0;
@@ -592,6 +599,7 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
                 this.flush();
               }
             }
+            if (!this.sentFirstFrame) this.flush();
             return true;
           }
           // Anti-aliased linear interpolation across continuous fractional sample phase
@@ -614,10 +622,12 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
           this.phase -= n;
           this.prevSample = channel[n - 1];
           this.hasPrev = true;
+          if (!this.sentFirstFrame) this.flush();
           return true;
         }
         flush() {
           if (this.accLen === 0) return;
+          this.sentFirstFrame = true;
           const out = this.acc.slice(0, this.accLen);
           const rms = this.energySamples > 0 ? Math.sqrt(this.energy / this.energySamples) : 0;
           this.accLen = 0;
@@ -714,23 +724,18 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
           video: false
         });
 
-        const workletPromise = (async () => {
-          if (!context.audioWorklet || typeof AudioWorkletNode === 'undefined') return false;
+        let workletReady = false;
+        if (context.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
           try {
             const blob = new Blob([workletCode], { type: 'application/javascript' });
             workletURL = URL.createObjectURL(blob);
-            await Promise.race([
-              context.audioWorklet.addModule(workletURL),
-              new Promise((_, reject) => setTimeout(() => reject(new Error('worklet-timeout')), 1600))
-            ]);
-            return true;
-          } catch (_) {
-            return false;
-          }
-        })();
+            context.audioWorklet.addModule(workletURL).then(() => {
+              workletReady = true;
+            }).catch(() => {});
+          } catch (_) {}
+        }
 
-        const [resolvedStream, workletReady] = await Promise.all([mediaPromise, workletPromise]);
-        stream = resolvedStream;
+        stream = await mediaPromise;
         if (stopped) {
           stream.getTracks().forEach(t => t.stop());
           try { if (audioSession) audioSession.type = 'ambient'; } catch (_) {}
@@ -781,7 +786,9 @@ final class WebViewAudioCapture: NSObject, AudioCapturePort {
         }
 
         if (!attachedWorklet && !stopped) {
-          const processor = context.createScriptProcessor(1024, 1, 1);
+          // Record immediately if the worklet is still compiling. Keep one graph for
+          // the entire utterance so there is no gap or duplicate audio at a graph switch.
+          const processor = context.createScriptProcessor(512, 1, 1);
           sink = context.createGain();
           sink.gain.value = 0;
           const step = context.sampleRate / TARGET_RATE;

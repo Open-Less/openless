@@ -197,7 +197,7 @@ struct SettingsScreen: View {
 
     return Button {
       AppHaptics.selection()
-      router.push(.account, zoomSourceID: "settings-account")
+      router.push(.account)
     } label: {
       RigidCardContainer(shadowEnabled: true) {
         HStack(spacing: 14) {
@@ -227,7 +227,6 @@ struct SettingsScreen: View {
       }
     }
     .buttonStyle(RigidCardPressButtonStyle())
-    .zoomTransitionSource(id: "settings-account", in: zoomNS)
     .accessibilityIdentifier("settingsAccountCard")
   }
 

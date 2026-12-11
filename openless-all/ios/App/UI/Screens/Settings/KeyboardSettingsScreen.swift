@@ -393,6 +393,10 @@ struct KeyboardInstallationView: View {
 // MARK: - In-App Keyboard & Voice Dictation Trial Screen
 
 struct KeyboardTrialView: View {
+  private func startVoiceTrial() {
+    Task { await voice.startSession(intent: KeyboardVoiceIntent(mode: .dictation)) }
+  }
+
   @ObservedObject var voice: VoiceSessionUseCase
   @ObservedObject private var telemetry: VoiceLiveTelemetry
   @ObservedObject var preferences: AppInterfacePreferences
@@ -455,12 +459,8 @@ struct KeyboardTrialView: View {
                   DictusVoiceCapsuleButton(
                     phase: voice.phase,
                     isEnabled: true,
-                    onTap: {
-                      Task {
-                        let intent = KeyboardVoiceIntent(mode: .dictation)
-                        await voice.startSession(intent: intent)
-                      }
-                    }
+                    onTap: startVoiceTrial,
+                    onTouchDownStart: startVoiceTrial
                   )
                 }
                 .padding(.horizontal, 14)
