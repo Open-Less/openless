@@ -408,11 +408,17 @@ fn clean_baseline_literal_coverage_and_top20_are_protected() {
 fn rollback_keeps_arc_snapshot_and_bad_install_does_not_replace() {
     let mut models = Models::default();
     models.install(&fixture(0)).unwrap();
+    let identity = models.artifact_sha256().unwrap().to_owned();
+    assert_eq!(identity.len(), 64);
     let old = models.snapshot().unwrap();
     models.install(&fixture(1)).unwrap();
+    assert_ne!(models.artifact_sha256(), Some(identity.as_str()));
+    let second = models.artifact_sha256().unwrap().to_owned();
     assert!(models.install(b"bad").is_err());
+    assert_eq!(models.artifact_sha256(), Some(second.as_str()));
     assert_eq!(models.generation, 2);
     assert!(models.rollback());
+    assert_eq!(models.artifact_sha256(), Some(identity.as_str()));
     assert_eq!(old.tree_counts(), (96, 32));
     assert_eq!(models.active().unwrap().trees[0].depth, 0);
 }

@@ -141,6 +141,7 @@ pub enum Feature {
     Rank32Base,
     Rank32Personal,
     Rank32Rejection,
+    MixedLiteral,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeatureContribution {
@@ -388,6 +389,7 @@ impl WeightedReranker {
         if input_len == 0 {
             return Err(Error::InvalidCandidates);
         }
+        let protected = crate::ime_mixed::protected_tokens(request.input);
         let mut ranked: Vec<RankedCandidate> = request
             .candidates
             .iter()
@@ -412,6 +414,13 @@ impl WeightedReranker {
                     },
                     1,
                 );
+                if !protected.is_empty() {
+                    push(
+                        Feature::MixedLiteral,
+                        i32::from(crate::ime_mixed::preserves_tokens(&protected, &c.text)),
+                        w.raw_fidelity,
+                    );
+                }
                 if c.raw_fidelity {
                     push(Feature::RawFidelity, 1, w.raw_fidelity);
                 }
@@ -472,12 +481,14 @@ impl WeightedReranker {
                 }
             })
             .collect();
-        // Conservative gate: explicit rejections always rank below every accepted candidate.
-        // Deterministic ties: higher score, raw, then original generator order.
+        // Literal preservation precedes all learned/external scores. Within that safety
+        // class, rejected candidates rank below accepted candidates; ties remain stable.
         ranked.sort_by(|a, b| {
-            a.explanation
-                .rejected
-                .cmp(&b.explanation.rejected)
+            let a_safe = crate::ime_mixed::preserves_tokens(&protected, &a.text);
+            let b_safe = crate::ime_mixed::preserves_tokens(&protected, &b.text);
+            b_safe
+                .cmp(&a_safe)
+                .then(a.explanation.rejected.cmp(&b.explanation.rejected))
                 .then(b.score.cmp(&a.score))
                 .then((a.origin != Origin::Raw).cmp(&(b.origin != Origin::Raw)))
                 .then(a.original_index.cmp(&b.original_index))
@@ -595,6 +606,25 @@ pub fn rerank32_with_mode(
                 rejected: s.is_some_and(|s| s.rejection > 0.),
             },
         });
+    }
+    // Stable partition only non-repair slots within the movable prefix. Repair positions
+    // remain fixed so the existing exact Top-3 reserve cannot be bypassed by this guard.
+    let protected = crate::ime_mixed::protected_tokens(request.input);
+    if !protected.is_empty() {
+        let movable: Vec<_> = (0..n)
+            .filter(|&i| ranked[i].origin != Origin::Touch)
+            .collect();
+        for target in 0..movable.len() {
+            let Some(offset) = movable[target..]
+                .iter()
+                .position(|&i| crate::ime_mixed::preserves_tokens(&protected, &ranked[i].text))
+            else {
+                break;
+            };
+            for from in (target + 1..=target + offset).rev() {
+                ranked.swap(movable[from], movable[from - 1]);
+            }
+        }
     }
     Ok(RerankOutput {
         ranked,
@@ -852,6 +882,65 @@ mod tests {
     use crate::ime_transaction::{Candidate, CandidateSource, Dispatch, Target, WriteResult};
     use std::cell::Cell;
 
+    #[test]
+    fn ime_mixed_proper_names_survive_external_scores_and_rank32() {
+        let candidates = vec![
+            RerankCandidate::raw("wo用Rust写API"),
+            RerankCandidate::new(1, "我用rust写api", Origin::Local),
+            RerankCandidate::new(2, "我用Rust写API", Origin::Local),
+        ];
+        let signals = Signals::new(normal(), None, None, None);
+        let request = RerankRequest {
+            input: "wo用Rust写API",
+            candidates: &candidates,
+            signals: &signals,
+        };
+        let output = WeightedReranker::new(Weights::default())
+            .unwrap()
+            .rerank_with_scores(&request, Some(&[0, 100, -100]))
+            .unwrap();
+        assert_eq!(output.ranked.last().unwrap().id, 1);
+        assert!(output.ranked.iter().any(|c| c.id == 2
+            && c.explanation
+                .features
+                .iter()
+                .any(|f| f.feature == Feature::MixedLiteral && f.value == 1)));
+        let output = rerank32(&request, None, &personal::Store::default(), 1, 0.).unwrap();
+        assert_eq!(output.ranked.last().unwrap().id, 1);
+        let with_repair = vec![
+            RerankCandidate::raw("Rust"),
+            RerankCandidate::new(1, "rust", Origin::Local),
+            RerankCandidate::new(2, "RUST", Origin::Local),
+            RerankCandidate::new(3, "Rust", Origin::Touch),
+            RerankCandidate::new(4, "Rust", Origin::Local),
+        ];
+        let request = RerankRequest {
+            input: "Rust",
+            candidates: &with_repair,
+            signals: &signals,
+        };
+        let output = rerank32(&request, None, &personal::Store::default(), 1, 0.).unwrap();
+        assert!(output.ranked.iter().position(|c| c.id == 3).unwrap() >= 3);
+        for raw in [
+            "iPhone16",
+            "HTTP2",
+            "User@example.com",
+            "C:\\Users\\Alice",
+            "/opt/Rust",
+            "foo_bar",
+        ] {
+            let tokens = crate::ime_mixed::protected_tokens(raw);
+            assert!(!tokens.is_empty());
+            assert!(crate::ime_mixed::preserves_tokens(&tokens, raw));
+            assert!(!crate::ime_mixed::preserves_tokens(&tokens, "替换"));
+        }
+        assert!(crate::ime_mixed::protected_tokens("nihao").is_empty());
+        assert!(!crate::ime_mixed::preserves_tokens(&["Rust"], "Rusty"));
+        assert!(!crate::ime_mixed::preserves_tokens(
+            &["Rust", "API"],
+            "API Rust"
+        ));
+    }
     fn normal() -> PrivacyPolicy {
         PrivacyPolicy {
             field: FieldKind::Normal,

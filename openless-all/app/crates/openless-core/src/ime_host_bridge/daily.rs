@@ -507,19 +507,30 @@ impl Controller {
             .skip(current.selection.end as usize)
             .take(128)
             .collect();
-        let plan = ux::punctuation(
-            self.transaction.policy(),
-            &before,
-            if current.selection.start == current.selection.end {
-                &after
-            } else {
-                ""
-            },
-            symbol,
-            language,
-            true,
-        )
-        .map_err(ux_error)?;
+        let plan = if self.scene_policy.is_some_and(|p| !p.smart_punctuation) {
+            if symbol.chars().count() != 1 {
+                return Err(Error::InvalidInput);
+            }
+            ux::PunctuationPlan {
+                text: symbol.to_owned(),
+                caret_back: 0,
+                skip: 0,
+            }
+        } else {
+            ux::punctuation(
+                self.transaction.policy(),
+                &before,
+                if current.selection.start == current.selection.end {
+                    &after
+                } else {
+                    ""
+                },
+                symbol,
+                language,
+                true,
+            )
+            .map_err(ux_error)?
+        };
         let skip = plan.skip;
         let caret =
             current.selection.start as usize + plan.text.chars().count() - plan.caret_back + skip;

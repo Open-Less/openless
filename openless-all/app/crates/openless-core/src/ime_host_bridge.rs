@@ -314,6 +314,12 @@ pub enum Command {
         offer: Id,
         index: u8,
     },
+    /// Trusted hint, only capability-restricting; changing scene invalidates old grants.
+    ConfigureScene {
+        scene: crate::ime_scene::Scene,
+    },
+    /// Explicit local management query; suggestions still require user reading confirmation.
+    Rank32WordSuggestions,
     EnterEditor {
         editor: Id,
         field: tx::FieldKind,
@@ -639,6 +645,12 @@ pub struct Snapshot {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
+    ScenePolicy {
+        policy: crate::ime_scene::ScenePolicy,
+    },
+    Rank32WordSuggestions {
+        words: Vec<(String, String)>,
+    },
     ProPlanned {
         ticket: Id,
         queries: Vec<String>,
@@ -923,6 +935,8 @@ struct Controller {
     transaction: tx::ImeTransaction,
     learning: learning::LearningStore,
     editor: Option<Id>,
+    // Physical host field identity is distinct from a scene-restricted data-use policy.
+    editor_field: tx::FieldKind,
     document_revision: Id,
     composition: String,
     tickets: BTreeMap<Id, tx::CandidateRequest>,
@@ -943,10 +957,11 @@ struct Controller {
     rerank_tickets: BTreeMap<Id, RerankTicket>,
     rerank_weights: rerank::Weights,
     rank32_enabled: bool,
+    scene_policy: Option<crate::ime_scene::ScenePolicy>,
     rank32_shadow: bool,
     rank32_schema_id: u64,
     rank32_mode: u8,
-    rank32_journal: Option<rerank::personal::persistence::Journal>,
+    rank32_journal: Option<rerank::personal::persistence::AsyncJournal>,
     rank32_base_day: f64,
     pending_rank32_attribution: Option<(tx::WriteToken, rerank::personal::Key)>,
     rank32_learning_failures: u64,
@@ -987,7 +1002,8 @@ impl<E: HostExecutor> HostBridge<E> {
     }
     /// Configuration only: disk access is deferred behind the learning privacy gate.
     pub fn configure_personal_storage(&mut self, dir: std::path::PathBuf) {
-        self.controller.rank32_journal = Some(rerank::personal::persistence::Journal::new(dir));
+        self.controller.rank32_journal =
+            Some(rerank::personal::persistence::AsyncJournal::new(dir));
     }
     pub fn handle(&mut self, envelope: Envelope) -> Response {
         let response = self.controller.handle(envelope, &mut self.executor);
@@ -1002,7 +1018,38 @@ impl<E: HostExecutor> HostBridge<E> {
         self.controller.malformed(&mut self.executor);
         self.executor.bind_scope(None);
     }
+    /// No resource loading or personal content reads; metadata only.
+    pub fn rank_identity(&self) -> serde_json::Value {
+        let c = &self.controller;
+        serde_json::json!({"schema":rerank::rank32::SCHEMA_ID,
+            "model":c.rank32_models.artifact_sha256(),"model_generation":c.rank32_models.generation,
+            "decoder_schema_id":c.rank32_schema_id,"mode":c.rank32_mode,
+            "enabled":c.rank32_enabled,"shadow":c.rank32_shadow,
+            "personal_ready":c.rank32_journal.as_ref().is_none_or(|j| j.is_loaded())})
+    }
+    /// Startup-only recovery barrier for hosts that prefer admission before accepting keys.
+    pub fn prepare_personal(&mut self) -> std::io::Result<()> {
+        if let Some(j) = self.controller.rank32_journal.as_mut() {
+            let was_loaded = j.is_loaded();
+            j.prepare(
+                self.controller.transaction.policy(),
+                &mut self.controller.rank32_stats,
+            )?;
+            if !was_loaded && j.is_loaded() {
+                self.controller.rank32_base_day = self.controller.rank32_stats.latest_day();
+                self.controller.rank32_started = std::time::Instant::now();
+            }
+        }
+        Ok(())
+    }
+    pub fn flush_personal(&self) -> std::io::Result<()> {
+        self.controller
+            .rank32_journal
+            .as_ref()
+            .map_or(Ok(()), |j| j.flush())
+    }
     pub fn shutdown(&mut self) {
+        let _ = self.flush_personal();
         self.controller.expire(&mut self.executor);
         self.controller.composition.clear();
         self.executor.bind_scope(None);
@@ -1035,6 +1082,7 @@ impl Controller {
             learning: learning::LearningStore::new(dataset, replica)
                 .map_err(|_| Error::Learning)?,
             editor: None,
+            editor_field: tx::FieldKind::Unknown,
             document_revision: Id(0),
             composition: String::new(),
             tickets: BTreeMap::new(),
@@ -1055,6 +1103,7 @@ impl Controller {
             rerank_tickets: BTreeMap::new(),
             rerank_weights: rerank::Weights::default(),
             rank32_enabled: false,
+            scene_policy: None,
             rank32_shadow: true,
             rank32_schema_id: 1,
             rank32_mode: 0,
@@ -1098,12 +1147,31 @@ impl Controller {
         if envelope.request.0 <= self.last_request {
             return self.rejected(envelope.request, Error::Replay);
         }
-        self.last_request = envelope.request.0;
         let mut events = Vec::new();
         // A focus transition must establish its NEW privacy policy before any lazy read.
-        if !matches!(&envelope.command, Command::EnterEditor { .. }) {
+        if !matches!(
+            &envelope.command,
+            Command::EnterEditor { .. } | Command::ConfigureScene { .. }
+        ) {
             self.load_personal(&mut events);
         }
+        // Cold recovery never performs disk I/O on the actor. Keep request IDs retryable
+        // until recovery completes, so no accepted learning can overwrite the old ledger.
+        if !matches!(
+            &envelope.command,
+            Command::EnterEditor { .. } | Command::ConfigureScene { .. } | Command::Cancel
+        ) && self.transaction.policy().permits(tx::DataUse::Learning)
+            && self.rank32_journal.as_ref().is_some_and(|j| !j.is_loaded())
+        {
+            events.push(Event::Rejected { code: Error::Busy });
+            events.push(self.state());
+            return Response {
+                version: Self::VERSION,
+                request: envelope.request,
+                events,
+            };
+        }
+        self.last_request = envelope.request.0;
         self.synchronize_correction_touches();
         if let Err(code) = self.apply(envelope.command, host, &mut events) {
             events.push(Event::Rejected { code });
@@ -1236,6 +1304,58 @@ impl Controller {
         host: &mut impl HostExecutor,
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
+        if self.rank32_journal.as_ref().is_some_and(|j| !j.is_loaded())
+            && matches!(
+                &command,
+                Command::ClearRank32Learning
+                    | Command::DeleteAllLearning
+                    | Command::DeleteLearning { .. }
+            )
+        {
+            return Err(Error::Busy);
+        }
+        if let Some(policy) = self.scene_policy {
+            if !policy.cloud
+                && matches!(
+                    &command,
+                    Command::ReserveCandidates {
+                        source: tx::CandidateSource::Cloud
+                    } | Command::RerankScores {
+                        scores: Some(_),
+                        ..
+                    } | Command::PlanAi { .. }
+                        | Command::ClaimAi { .. }
+                        | Command::PlanTranslation { .. }
+                        | Command::ClaimTranslation { .. }
+                        | Command::StartAsr { .. }
+                        | Command::DispatchAsr { .. }
+                )
+            {
+                return Err(Error::PrivacyDenied);
+            }
+            if !policy.associations
+                && matches!(
+                    &command,
+                    Command::OfferSuggestions { .. }
+                        | Command::ConsumeSuggestion { .. }
+                        | Command::PredictNext { .. }
+                )
+            {
+                return Err(Error::PrivacyDenied);
+            }
+            if matches!(
+                &command,
+                Command::ConfigureUx {
+                    auto_space_letters: true,
+                    ..
+                } | Command::ConfigureUx {
+                    auto_space_digits: true,
+                    ..
+                } | Command::DoubleSpace { .. }
+            ) {
+                return Err(Error::PrivacyDenied);
+            }
+        }
         // Any unrelated edit/query or editor event invalidates recall, even an ABA change.
         if !matches!(
             &command,
@@ -1261,12 +1381,39 @@ impl Controller {
             Command::ResetSymbolFrequency => {
                 self.daily.symbols = Default::default();
             }
+            Command::Rank32WordSuggestions => {
+                if !self.transaction.policy().permits(tx::DataUse::Learning) {
+                    return Err(Error::PrivacyDenied);
+                }
+                events.push(Event::Rank32WordSuggestions {
+                    words: self.rank32_stats.confirmed_words(
+                        self.transaction.policy(),
+                        self.rank32_schema_id,
+                        self.rank32_mode,
+                        self.rank32_base_day + self.rank32_started.elapsed().as_secs_f64() / 86400.,
+                    ),
+                });
+            }
+            Command::ConfigureScene { scene } => {
+                let policy =
+                    crate::ime_scene::ScenePolicy::resolve(scene, self.transaction.policy());
+                // A scene transition is a field transition, never an in-place grant upgrade.
+                self.expire(host);
+                self.composition.clear();
+                self.transaction
+                    .restrict_scene(policy.privacy(self.transaction.policy()))?;
+                self.scene_policy = Some(policy);
+                self.daily.auto_space_letters = false;
+                self.daily.auto_space_digits = false;
+                events.push(Event::ScenePolicy { policy });
+            }
             Command::EnterEditor {
                 editor,
                 field,
                 allow_learning,
                 target,
             } => {
+                self.scene_policy = None;
                 self.pro.t9_lock = None;
                 self.pro.originals.clear();
                 if field != tx::FieldKind::Normal || self.editor != Some(editor) {
@@ -1289,6 +1436,7 @@ impl Controller {
                     return Err(Error::InvalidInput);
                 }
                 self.editor = Some(editor);
+                self.editor_field = field;
                 self.document_revision = Id(0);
             }
             Command::RefreshContext {
@@ -1747,6 +1895,9 @@ impl Controller {
                 });
             }
             Command::ClearRank32Learning => {
+                if self.rank32_journal.as_ref().is_some_and(|j| !j.is_loaded()) {
+                    return Err(Error::Busy);
+                }
                 self.rank32_stats.clear();
                 self.rank32_learning_ids.clear();
             }
@@ -2724,7 +2875,7 @@ impl Controller {
     }
     fn undo_host_state(&self, state: HostState) -> Result<(), Error> {
         if self.editor != Some(state.editor)
-            || state.field != self.transaction.policy().field
+            || state.field != self.editor_field
             || !state.verified
             || state.composing_region
         {
@@ -2746,7 +2897,7 @@ impl Controller {
             || self.document_revision != actual.document_revision
             || actual.selection.start as usize != anchor.start
             || actual.selection.end as usize != anchor.end
-            || actual.field != self.transaction.policy().field
+            || actual.field != self.editor_field
         {
             return Err(Error::StaleScope);
         }

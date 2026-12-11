@@ -709,6 +709,44 @@ mod tests {
         }
     }
     #[test]
+    fn ime_decoder_boundaries_never_expand_opaque_or_partial_codes() {
+        for scheme in [
+            Scheme::Flypy,
+            Scheme::Natural,
+            Scheme::Microsoft,
+            Scheme::Sogou,
+            Scheme::Abc,
+            Scheme::Pyjj,
+            Scheme::Ziguang,
+        ] {
+            let c = Config {
+                scheme,
+                fuzzy: 1023,
+                ..Config::default()
+            };
+            for raw in ["n", "nih", "NI", "ni'", "你", "😀", "n1"] {
+                assert!(plan(p(), &c, raw, false).unwrap().is_empty(), "{raw}");
+            }
+            let q = plan(p(), &c, "ni", false).unwrap();
+            assert!(q.len() <= 8 && q.iter().any(|q| q.cost == 0));
+        }
+        let c = Config {
+            t9: true,
+            fuzzy: 1023,
+            ..Config::default()
+        };
+        for raw in ["0", "1", "641", "64😀", "64'", "64 426"] {
+            assert!(plan(p(), &c, raw, false).unwrap().is_empty(), "{raw}");
+        }
+        for n in 1..=32 {
+            assert!(plan(p(), &c, &"2".repeat(n), false).unwrap().len() <= 8);
+        }
+        assert!(matches!(
+            plan_prefix(p(), &c, "64426", false, "hao"),
+            Err(Error::Invalid)
+        ));
+    }
+    #[test]
     fn golden_schemes_zero_initials_and_collisions() {
         for (s, ni, hao, zhong, ing) in [
             (Scheme::Flypy, "ni", "hc", "vs", "k"),
@@ -762,7 +800,8 @@ mod tests {
     #[ignore = "requires SHA-verified upstream schemas; run scripts/tests/test-ime-upstreams.py"]
     fn official_double_pinyin_oracle() {
         let source =
-            crate::fs_ops::read_to_string(std::env::var("IME_DOUBLE_PINYIN_ORACLE").unwrap()).unwrap();
+            crate::fs_ops::read_to_string(std::env::var("IME_DOUBLE_PINYIN_ORACLE").unwrap())
+                .unwrap();
         let mut checked = 0;
         let mut errors = Vec::new();
         for line in source.lines() {

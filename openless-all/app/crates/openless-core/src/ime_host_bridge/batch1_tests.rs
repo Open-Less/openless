@@ -1,5 +1,108 @@
 use super::*;
 
+#[test]
+fn ime_scene_transition_revokes_candidates_and_enforces_sensitive_isolation() {
+    for platform in [Platform::Android, Platform::Harmony] {
+        for scene in [
+            crate::ime_scene::Scene::Code,
+            crate::ime_scene::Scene::Email,
+            crate::ime_scene::Scene::Number,
+            crate::ime_scene::Scene::Password,
+            crate::ime_scene::Scene::Otp,
+            crate::ime_scene::Scene::Unknown,
+        ] {
+            let mut d = Driver::new(platform);
+            d.publish("你好");
+            let response = d.send(Command::ConfigureScene { scene });
+            ok(&response);
+            assert!(response.events.iter().any(
+                |e| matches!(e, Event::ScenePolicy { policy } if policy.literal && !policy.learning)
+            ));
+            assert!(!d
+                .bridge
+                .controller
+                .transaction
+                .policy()
+                .permits(tx::DataUse::Learning));
+            assert!(!d
+                .bridge
+                .controller
+                .transaction
+                .policy()
+                .permits(tx::DataUse::CloudCandidates));
+            assert!(d.bridge.controller.transaction.snapshot().is_none());
+            d.refresh("Rust_API1");
+            let raw = d.send(Command::LockAndCommit {
+                revision: d.revision(),
+                candidate: None,
+                learning: None,
+            });
+            ok(&raw);
+            assert!(
+                d.bridge.executor.documents[&d.bridge.executor.state.editor].ends_with("Rust_API1")
+            );
+            let result = d.send(Command::Rank32WordSuggestions);
+            assert!(result.events.iter().any(|e| matches!(
+                e,
+                Event::Rejected {
+                    code: Error::PrivacyDenied
+                }
+            )));
+        }
+    }
+}
+
+#[test]
+fn ime_scene_privacy_transition_precedes_cold_personal_recovery() {
+    let dir = std::env::temp_dir().join(format!("ime-scene-no-io-{}", uuid::Uuid::new_v4()));
+    let mut d = Driver::new(Platform::Android);
+    d.bridge.configure_personal_storage(dir.clone());
+    ok(&d.send(Command::ConfigureScene {
+        scene: crate::ime_scene::Scene::Password,
+    }));
+    assert!(!dir.exists());
+    assert!(!d
+        .bridge
+        .controller
+        .rank32_journal
+        .as_ref()
+        .unwrap()
+        .is_loaded());
+}
+#[test]
+fn ime_scene_address_and_search_cannot_bypass_cloud_or_association_policy() {
+    for scene in [
+        crate::ime_scene::Scene::Address,
+        crate::ime_scene::Scene::Search,
+    ] {
+        let mut d = Driver::new(Platform::Harmony);
+        ok(&d.send(Command::ConfigureScene { scene }));
+        if scene == crate::ime_scene::Scene::Address {
+            let r = d.send(Command::ReserveCandidates {
+                source: tx::CandidateSource::Cloud,
+            });
+            assert!(r.events.iter().any(|e| matches!(
+                e,
+                Event::Rejected {
+                    code: Error::PrivacyDenied
+                }
+            )));
+        } else {
+            let scope = d.bridge.controller.transaction.scope().into();
+            let r = d.send(Command::PredictNext {
+                scope,
+                dictionary: vec![],
+                limit: 3,
+            });
+            assert!(r.events.iter().any(|e| matches!(
+                e,
+                Event::Rejected {
+                    code: Error::PrivacyDenied
+                }
+            )));
+        }
+    }
+}
 fn publish_real_pro(d: &mut Driver) -> Response {
     let response = d.send(Command::PlanPro {
         scope: d.bridge.controller.transaction.scope().into(),
@@ -109,6 +212,7 @@ fn personal_storage_survives_actor_recreation_editor_switch_and_duplicate_ack() 
     let dir = std::env::temp_dir().join(format!("ime-owner-{}", uuid::Uuid::new_v4()));
     let mut first = Driver::new(Platform::Android);
     first.bridge.configure_personal_storage(dir.clone());
+    first.bridge.prepare_personal().unwrap();
     enable(&mut first);
     first.publish("你好");
     let response = select(&mut first);
@@ -137,6 +241,7 @@ fn personal_storage_survives_actor_recreation_editor_switch_and_duplicate_ack() 
     };
     second.bridge.configure_personal_storage(dir.clone());
     second.enter();
+    second.bridge.prepare_personal().unwrap();
     second.refresh("nihao");
     enable(&mut second);
     assert_eq!(count(&mut second), 1);
@@ -153,6 +258,7 @@ fn personal_storage_survives_actor_recreation_editor_switch_and_duplicate_ack() 
     drop(second);
     let mut third = Driver::new(Platform::Harmony);
     third.bridge.configure_personal_storage(dir.clone());
+    third.bridge.prepare_personal().unwrap();
     assert_eq!(count(&mut third), 0);
     drop(third);
     std::fs::remove_dir_all(dir).unwrap();

@@ -124,7 +124,8 @@ impl<E: HostExecutor + Send> ImeActorRegistry<E> {
         Ok(bridge.handle_json(frame))
     }
     /// Remove first, then wait ONLY for the bounded reducer currently executing. After this
-    /// returns, even a dispatch that captured the old Arc sees None. No worker joins here.
+    /// returns, even a dispatch that captured the old Arc sees None. Lifecycle destruction
+    /// drains the personal writer; this must run off the key/UI dispatch path.
     pub fn destroy(&self, handle: Id) -> Result<(), Error> {
         let slot = self
             .state
@@ -137,7 +138,9 @@ impl<E: HostExecutor + Send> ImeActorRegistry<E> {
             Ok(actor) => (actor, false),
             Err(error) => (error.into_inner(), true),
         };
+        let mut flush_failed = false;
         if let Some(mut bridge) = actor.take() {
+            flush_failed = bridge.flush_personal().is_err();
             bridge.shutdown();
         }
         self.state
@@ -147,9 +150,61 @@ impl<E: HostExecutor + Send> ImeActorRegistry<E> {
             .remove(&handle.0);
         if poisoned {
             Err(Error::Poisoned)
+        } else if flush_failed {
+            Err(Error::Busy)
         } else {
             Ok(())
         }
+    }
+    pub fn rank_identity(&self, handle: Id) -> Result<serde_json::Value, Error> {
+        let slot = self
+            .state
+            .lock()
+            .map_err(|_| Error::Poisoned)?
+            .slots
+            .get(&handle.0)
+            .cloned()
+            .ok_or(Error::Destroyed)?;
+        let actor = slot.try_lock().map_err(|e| match e {
+            TryLockError::WouldBlock => Error::Busy,
+            TryLockError::Poisoned(_) => Error::Poisoned,
+        })?;
+        Ok(actor.as_ref().ok_or(Error::Destroyed)?.rank_identity())
+    }
+    /// Explicit startup barrier, off the UI/key path and behind current field privacy.
+    pub fn prepare_personal(&self, handle: Id) -> Result<(), Error> {
+        let slot = self
+            .state
+            .lock()
+            .map_err(|_| Error::Poisoned)?
+            .slots
+            .get(&handle.0)
+            .cloned()
+            .ok_or(Error::Destroyed)?;
+        let mut actor = slot.lock().map_err(|_| Error::Poisoned)?;
+        actor
+            .as_mut()
+            .ok_or(Error::Destroyed)?
+            .prepare_personal()
+            .map_err(|_| Error::Busy)
+    }
+    /// Lifecycle-only barrier. No registry lock is held while waiting for disk.
+    pub fn flush_personal(&self) -> Result<(), Error> {
+        let slots: Vec<_> = self
+            .state
+            .lock()
+            .map_err(|_| Error::Poisoned)?
+            .slots
+            .values()
+            .cloned()
+            .collect();
+        for slot in slots {
+            let actor = slot.lock().map_err(|_| Error::Poisoned)?;
+            if let Some(bridge) = actor.as_ref() {
+                bridge.flush_personal().map_err(|_| Error::Busy)?;
+            }
+        }
+        Ok(())
     }
     pub fn instance_count(&self) -> Result<usize, Error> {
         Ok(self.state.lock().map_err(|_| Error::Poisoned)?.slots.len())

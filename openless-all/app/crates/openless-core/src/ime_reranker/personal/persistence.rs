@@ -240,6 +240,190 @@ impl Journal {
     }
 }
 
+/// Bounded single-writer mailbox: one in-flight image and one replaceable latest image.
+/// Replacing an image is lossless because each image contains the complete event ledger,
+/// epoch and acknowledgement barrier. Only flush() confirms durability.
+pub struct AsyncJournal {
+    dir: PathBuf,
+    shared: std::sync::Arc<(std::sync::Mutex<Mailbox>, std::sync::Condvar)>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    initial: Option<std::sync::mpsc::Receiver<io::Result<Store>>>,
+    loaded: bool,
+    submitted_epoch: u64,
+}
+#[derive(Default)]
+struct Mailbox {
+    pending: Option<(u64, Store)>,
+    submitted: u64,
+    durable: u64,
+    error: Option<String>,
+    stop: bool,
+    #[cfg(test)]
+    paused: bool,
+}
+impl AsyncJournal {
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            shared: Default::default(),
+            worker: None,
+            initial: None,
+            loaded: false,
+            submitted_epoch: 0,
+        }
+    }
+    pub fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+    /// Nonblocking cold admission. Until loaded, the bridge returns Busy for personal
+    /// commands rather than overwriting recovered data or accepting unpersistable learning.
+    pub fn load(&mut self, policy: PrivacyPolicy, store: &mut Store) -> io::Result<()> {
+        if !policy.permits(DataUse::Learning) || self.loaded {
+            return Ok(());
+        }
+        if self.worker.is_none() {
+            let dir = self.dir.clone();
+            let shared = self.shared.clone();
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            self.initial = Some(rx);
+            self.worker = Some(
+                std::thread::Builder::new()
+                    .name("ime-personal-io".into())
+                    .spawn(move || {
+                        let mut journal = Journal::new(dir);
+                        let mut recovered = Store::default();
+                        if let Err(e) = journal.load(policy, &mut recovered) {
+                            let _ = tx.send(Err(e));
+                            return;
+                        }
+                        if tx.send(Ok(recovered)).is_err() {
+                            return;
+                        }
+                        let (lock, wake) = &*shared;
+                        loop {
+                            let mut m = lock.lock().unwrap();
+                            while m.pending.is_none() && !m.stop {
+                                m = wake.wait(m).unwrap();
+                            }
+                            #[cfg(test)]
+                            while m.paused && !m.stop {
+                                m = wake.wait(m).unwrap();
+                            }
+                            let Some((revision, image)) = m.pending.take() else {
+                                break;
+                            };
+                            drop(m);
+                            let result = journal.save(policy, &image);
+                            let mut m = lock.lock().unwrap();
+                            match result {
+                                Ok(()) => {
+                                    m.durable = revision;
+                                    m.error = None;
+                                }
+                                Err(e) => {
+                                    m.error = Some(e.to_string());
+                                    // Retain the newest complete image on I/O failure. A later
+                                    // save/flush retries; never acknowledge a failed deletion.
+                                    if m.pending.is_none() {
+                                        m.pending = Some((revision, image));
+                                    }
+                                    wake.notify_all();
+                                    if m.stop {
+                                        break;
+                                    }
+                                    m = wake
+                                        .wait_timeout(m, std::time::Duration::from_millis(200))
+                                        .unwrap()
+                                        .0;
+                                }
+                            }
+                            wake.notify_all();
+                            if m.stop && m.pending.is_none() {
+                                break;
+                            }
+                        }
+                    })?,
+            );
+        }
+        if let Some(rx) = &self.initial {
+            match rx.try_recv() {
+                Ok(Ok(recovered)) => {
+                    *store = recovered;
+                    self.submitted_epoch = store.epoch;
+                    self.loaded = true;
+                    self.initial = None;
+                }
+                Ok(Err(e)) => {
+                    self.initial = None;
+                    return Err(e);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    return Err(io::Error::other("personal worker unavailable"))
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => (),
+            }
+        }
+        if !self.loaded && self.initial.is_none() {
+            return Err(io::Error::other("personal recovery failed"));
+        }
+        Ok(())
+    }
+    /// Optional off-hot-path startup barrier. Sensitive fields never start recovery.
+    pub fn prepare(&mut self, policy: PrivacyPolicy, store: &mut Store) -> io::Result<()> {
+        self.load(policy, store)?;
+        if let Some(rx) = self.initial.take() {
+            *store = rx.recv().map_err(io::Error::other)??;
+            self.submitted_epoch = store.epoch;
+            self.loaded = true;
+        }
+        Ok(())
+    }
+    pub fn save(&mut self, policy: PrivacyPolicy, store: &Store) -> io::Result<()> {
+        if !self.loaded
+            || (!policy.permits(DataUse::Learning) && store.epoch <= self.submitted_epoch)
+        {
+            return Ok(());
+        }
+        self.submitted_epoch = store.epoch;
+        let (lock, wake) = &*self.shared;
+        let mut m = lock.lock().unwrap();
+        m.submitted = m
+            .submitted
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("mailbox revision exhausted"))?;
+        m.pending = Some((m.submitted, store.clone()));
+        let error = m.error.clone();
+        wake.notify_one();
+        error.map_or(Ok(()), |e| Err(io::Error::other(e)))
+    }
+    /// Lifecycle-only durability barrier; NEVER call on a key/ack dispatch path.
+    pub fn flush(&self) -> io::Result<()> {
+        let (lock, wake) = &*self.shared;
+        let mut m = lock.lock().unwrap();
+        let target = m.submitted;
+        m.error = None;
+        wake.notify_one();
+        while m.durable < target {
+            if let Some(e) = &m.error {
+                return Err(io::Error::other(e.clone()));
+            }
+            m = wake.wait(m).unwrap();
+        }
+        Ok(())
+    }
+}
+impl Drop for AsyncJournal {
+    fn drop(&mut self) {
+        let _ = self.flush();
+        let (lock, wake) = &*self.shared;
+        lock.lock().unwrap().stop = true;
+        wake.notify_one();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +432,85 @@ mod tests {
             field: crate::ime_transaction::FieldKind::Normal,
             allow_personalization: true,
         }
+    }
+    #[test]
+    fn ime_async_writer_coalesces_without_blocking_and_flushes_latest_epoch() {
+        let dir = std::env::temp_dir().join(format!("ime-async-{}", uuid::Uuid::new_v4()));
+        let mut journal = AsyncJournal::new(dir.clone());
+        let mut store = Store::default();
+        journal.prepare(policy(), &mut store).unwrap();
+        let shared = journal.shared.clone();
+        let (lock, wake) = &*shared;
+        lock.lock().unwrap().paused = true;
+        let k = Key::new(Namespace::Learned, 1, 0, "ni", "你", None).unwrap();
+        // Simulates arbitrarily stalled storage. Actor submissions never wait for the
+        // writer and retain only one full latest state, not a growing operation queue.
+        for day in 0..100 {
+            store
+                .reject(policy(), k.clone(), day as f64, false)
+                .unwrap();
+            journal.save(policy(), &store).unwrap();
+        }
+        assert_eq!(journal.shared.0.lock().unwrap().submitted, 100);
+        assert!(journal.shared.0.lock().unwrap().pending.is_some());
+        store.clear();
+        let private = PrivacyPolicy {
+            field: crate::ime_transaction::FieldKind::Password,
+            allow_personalization: false,
+        };
+        journal.save(private, &store).unwrap(); // deletion barrier is allowed, not new learning
+        {
+            let mut m = journal.shared.0.lock().unwrap();
+            m.paused = false;
+        }
+        wake.notify_one();
+        journal.flush().unwrap();
+        assert_eq!(journal.shared.0.lock().unwrap().durable, 101);
+        drop(journal);
+        let mut recovered = Store::default();
+        let mut check = Journal::new(dir.clone());
+        check.load(policy(), &mut recovered).unwrap();
+        assert_eq!(recovered.len(policy()), Ok(0));
+        assert_eq!(recovered.epoch, store.epoch);
+        drop(check);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn ime_async_io_failure_is_not_a_durable_ack_and_can_retry() {
+        let dir = std::env::temp_dir().join(format!("ime-async-retry-{}", uuid::Uuid::new_v4()));
+        let mut j = AsyncJournal::new(dir.clone());
+        let mut s = Store::default();
+        j.prepare(policy(), &mut s).unwrap();
+        fs::remove_file(dir.join("wal")).unwrap();
+        fs::create_dir(dir.join("wal")).unwrap();
+        let k = Key::new(Namespace::Learned, 1, 0, "ni", "你", None).unwrap();
+        s.reject(policy(), k, 0., false).unwrap();
+        j.save(policy(), &s).unwrap();
+        assert!(j.flush().is_err());
+        assert_eq!(j.shared.0.lock().unwrap().durable, 0);
+        fs::remove_dir(dir.join("wal")).unwrap();
+        j.flush().unwrap();
+        drop(j);
+        let mut recovered = Store::default();
+        let mut check = Journal::new(dir.clone());
+        check.load(policy(), &mut recovered).unwrap();
+        assert_eq!(recovered.len(policy()), Ok(1));
+        drop(check);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn ime_async_private_configuration_never_creates_directory() {
+        let dir = std::env::temp_dir().join(format!("ime-no-io-{}", uuid::Uuid::new_v4()));
+        let mut j = AsyncJournal::new(dir.clone());
+        let private = PrivacyPolicy {
+            field: crate::ime_transaction::FieldKind::Unknown,
+            allow_personalization: true,
+        };
+        j.prepare(private, &mut Store::default()).unwrap();
+        j.save(private, &Store::default()).unwrap();
+        j.flush().unwrap();
+        assert!(!j.is_loaded());
+        assert!(!dir.exists());
     }
     #[test]
     fn ime_journal_recovers_tail_and_tombstone_blocks_old_snapshot() {

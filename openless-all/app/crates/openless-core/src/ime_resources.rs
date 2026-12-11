@@ -442,6 +442,31 @@ pub unsafe fn release_native_rime(token: *const ResourceOwner) {
     }
 }
 
+/// Observation only: do not create/load resources just to answer capabilities.
+pub fn active_native_generation() -> Option<u64> {
+    let registry = shared_registry();
+    let state = registry.state.lock();
+    state
+        .entries
+        .iter()
+        .filter_map(|(key, flight)| {
+            if key.kind != "rime_main_resources" {
+                return None;
+            }
+            let live = match &*flight.state.lock() {
+                FlightState::Ready { weak, .. } => weak.strong_count() > 0,
+                _ => false,
+            };
+            live.then(|| {
+                key.content_hash
+                    .strip_prefix("native-deployment-epoch:")?
+                    .parse()
+                    .ok()
+            })
+            .flatten()
+        })
+        .max()
+}
 pub fn shared_registry() -> &'static ResourceRegistry {
     static REGISTRY: OnceLock<ResourceRegistry> = OnceLock::new();
     REGISTRY.get_or_init(ResourceRegistry::default)

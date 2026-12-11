@@ -269,6 +269,7 @@ pub enum LoadError {
 }
 #[derive(Debug)]
 pub struct Model {
+    artifact_sha256: String,
     trees: Vec<Tree>,
     nodes: Vec<Node16>,
     base_count: usize,
@@ -347,7 +348,9 @@ impl Model {
         {
             return Err(Overflow);
         }
+        use sha2::Digest;
         let mut m = Self {
+            artifact_sha256: hex::encode(sha2::Sha256::digest(b)),
             trees: Vec::with_capacity(count),
             nodes: Vec::with_capacity(total),
             base_count: base,
@@ -579,6 +582,9 @@ pub struct Models {
     pub generation: u64,
 }
 impl Models {
+    pub fn artifact_sha256(&self) -> Option<&str> {
+        self.active.as_ref().map(|m| m.artifact_sha256.as_str())
+    }
     pub fn active(&self) -> Option<&Model> {
         self.active.as_deref()
     }

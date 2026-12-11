@@ -236,6 +236,90 @@ fn error(code: &str) -> String {
 fn ok() -> String {
     "{\"ok\":true}".into()
 }
+/// Unknown/missing runtime resources are null, never inferred from source-code presence.
+/// Old clients retain protocol=1; new clients may supply required feature names.
+fn capabilities(payload: &str, rank: Option<serde_json::Value>) -> String {
+    if payload.len() > 4096 {
+        return error("limit");
+    }
+    let features = [
+        "bounded_full_document",
+        "rank32_loader",
+        "personal_async_io",
+        "scene_policy_v1",
+        "speech_draft_only",
+        "mixed_protection",
+    ];
+    let request: serde_json::Value = if payload.is_empty() {
+        serde_json::json!({})
+    } else {
+        match serde_json::from_str(payload) {
+            Ok(v) => v,
+            Err(_) => return error("capability_request"),
+        }
+    };
+    if !request.is_object()
+        || request.get("required").is_some_and(|v| {
+            v.as_array().is_none_or(|a| {
+                a.len() > 64 || a.iter().any(|v| v.as_str().is_none_or(|s| s.len() > 128))
+            })
+        })
+    {
+        return error("capability_request");
+    }
+    let required = request.get("required").and_then(|v| v.as_array());
+    let mut missing: Vec<_> = required
+        .into_iter()
+        .flatten()
+        .filter(|v| v.as_str().is_none_or(|s| !features.contains(&s)))
+        .cloned()
+        .collect();
+    let protocol_ok = request
+        .get("protocol")
+        .is_none_or(|v| v.as_u64() == Some(1));
+    let generation = crate::ime_resources::active_native_generation();
+    let rank = rank.unwrap_or_else(|| serde_json::json!({"schema":crate::ime_reranker::rank32::SCHEMA_ID,"model":null,"default_enabled":false}));
+    for (name, actual) in [
+        (
+            "core_revision",
+            serde_json::json!(env!("OPENLESS_CORE_REVISION")),
+        ),
+        (
+            "core_source_id",
+            serde_json::json!(env!("OPENLESS_CORE_SOURCE_ID")),
+        ),
+        (
+            "core_dirty",
+            serde_json::json!(env!("OPENLESS_CORE_DIRTY") == "true"),
+        ),
+        (
+            "rank_schema",
+            serde_json::json!(crate::ime_reranker::rank32::SCHEMA_ID),
+        ),
+        ("rank_model", rank["model"].clone()),
+        ("rime_schema", serde_json::Value::Null),
+        ("resource_generation", serde_json::json!(generation)),
+    ] {
+        if request
+            .get(name)
+            .is_some_and(|expected| actual.is_null() || expected != &actual)
+        {
+            missing.push(serde_json::json!(name));
+        }
+    }
+    serde_json::json!({"ok":true,"protocol":1,"bounded_full_document":true,
+        "core_revision":env!("OPENLESS_CORE_REVISION"),
+        "core_source_id":env!("OPENLESS_CORE_SOURCE_ID"),
+        "core_dirty":env!("OPENLESS_CORE_DIRTY") == "true",
+        "rime":{"available":null,"revision":null,"schema":null,"reason":"native_adapter_attestation_required"},
+        "rank":rank,
+        "speech":{"writer_mode":"draft_only","legacy_writer":false},
+        "resource_generation":generation,"resource_identity_reason":"native_deployment_attestation_required",
+        "features":features,"missing":missing,"compatible":protocol_ok && missing.is_empty(),
+        "fallback":"literal_local","scene_policy_version":1,
+        "personal_io":{"bounded_images":2,"durability":"explicit_flush","cold_recovery":"retry_busy"}
+    }).to_string()
+}
 fn handle(s: &str) -> Option<Id> {
     let n = s.parse::<u64>().ok()?;
     if n != 0 && n.to_string() == s {
@@ -255,8 +339,18 @@ impl LiveActors {
     /// to the candidate renderer. Caller runs dispatch off UI, actual edits on editor domain.
     pub fn call(&self, operation: &str, h: &str, payload: &str) -> String {
         if operation == "capabilities" {
-            return serde_json::json!({"ok":true,"protocol":1,"bounded_full_document":true})
-                .to_string();
+            let rank = if h.is_empty() {
+                None
+            } else {
+                let Some(id) = handle(h) else {
+                    return error("handle");
+                };
+                match self.registry.rank_identity(id) {
+                    Ok(value) => Some(value),
+                    Err(_) => return error("capability_actor_unavailable"),
+                }
+            };
+            return capabilities(payload, rank);
         }
         if payload.len() > bridge::HostBridge::<LiveExecutor>::MAX_FRAME_BYTES {
             return error("limit");
@@ -320,6 +414,7 @@ impl LiveActors {
             return error("destroyed");
         };
         match operation {
+            "prepare_personal" => if self.registry.prepare_personal(id).is_ok() { ok() } else { error("personal_recovery_failed") },
             "translate_local" => {
                 match self.translation_work(h,payload) {
                     Ok(request) if !request.cloud => serde_json::json!({"ok":true,"text":crate::ime_fifteen::local_translate(&request)}).to_string(),
@@ -552,7 +647,21 @@ pub fn native_live_call(operation: &str, handle: &str, payload: &str) -> String 
     // JNI nativeImeActorLiveCall / N-API imeActorLiveCall share this handle-free interface.
     // Payload is a JSON string: "hidden", "background", "moderate", "critical", etc.
     if operation == "memory_signal" {
+        if matches!(
+            payload,
+            "\"hidden\"" | "\"background\"" | "\"extension_stopping\""
+        ) && native_actors().registry.flush_personal().is_err()
+        {
+            return error("personal_flush_failed");
+        }
         return crate::ime_resources::memory_signal_json(payload);
+    }
+    if operation == "flush_personal" {
+        return if native_actors().registry.flush_personal().is_ok() {
+            ok()
+        } else {
+            error("personal_flush_failed")
+        };
     }
     if operation == "speech_capabilities" {
         return serde_json::json!({"ok":true,"coordinator":true,"writer":"draft_only",
@@ -583,6 +692,39 @@ mod pro_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ime_capability_identity_gate_fails_closed_and_preserves_old_protocol() {
+        let live = LiveActors::new();
+        let query = |payload| {
+            serde_json::from_str::<serde_json::Value>(&live.call("capabilities", "", payload))
+                .unwrap()
+        };
+        let old = query("");
+        assert_eq!(old["protocol"], 1);
+        assert_eq!(old["compatible"], true);
+        assert!(old["core_revision"].as_str().unwrap().len() >= 7);
+        assert_eq!(old["speech"]["writer_mode"], "draft_only");
+        assert!(old["rime"]["schema"].is_null());
+        assert!(old["rank"]["model"].is_null());
+        for payload in [
+            r#"{"protocol":2}"#,
+            r#"{"required":["speech_legacy_writer"]}"#,
+            r#"{"core_revision":"wrong"}"#,
+            r#"{"rank_schema":999}"#,
+            r#"{"rime_schema":"luna_pinyin"}"#,
+            r#"{"rank_model":"missing"}"#,
+        ] {
+            let result = query(payload);
+            assert_eq!(result["compatible"], false, "{payload}");
+            assert_eq!(result["fallback"], "literal_local");
+        }
+        assert_eq!(
+            query(r#"{"required":["scene_policy_v1","personal_async_io"]}"#)["compatible"],
+            true
+        );
+        assert_eq!(query(r#"{"required":false}"#)["ok"], false);
+        assert_eq!(query("[]")["ok"], false);
+    }
     #[test]
     fn memory_pressure_is_callable_without_an_editor_on_both_mobile_bridges() {
         for signal in [

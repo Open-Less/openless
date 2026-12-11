@@ -386,6 +386,10 @@ impl ImeTransaction {
     pub fn policy(&self) -> PrivacyPolicy {
         self.policy
     }
+    /// Trusted scene transitions revoke stale candidates without upgrading the target.
+    pub fn restrict_scene(&mut self, policy: PrivacyPolicy) -> Result<Scope, Error> {
+        self.enter_editor(policy, self.target)
+    }
     pub fn replace_anchor(&self) -> ReplaceAnchor {
         self.anchor
     }

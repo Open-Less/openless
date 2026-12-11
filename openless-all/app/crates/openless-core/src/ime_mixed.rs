@@ -217,6 +217,47 @@ impl MixedInput {
     }
 }
 
+/// Explicit case/version/URL/identifier evidence only. Lowercase English that is also
+/// legal pinyin is intentionally ambiguous and is NOT declared a proper noun.
+pub fn protected_tokens(input: &str) -> Vec<&str> {
+    let tokens: Vec<_> = input
+        .split(|c: char| !c.is_ascii_graphic() || matches!(c, ',' | ';' | '!' | '(' | ')' | '"'))
+        .filter(|token| {
+            !token.is_empty()
+                && (token
+                    .bytes()
+                    .any(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                    || token.contains(['@', '/', '\\', '_']))
+        })
+        .take(65)
+        .collect();
+    // Budget overflow falls back to preserving the entire raw form, never silently drops
+    // the remaining proper-name evidence.
+    if tokens.len() > 64 || tokens.iter().any(|t| t.len() > 256) {
+        vec![input]
+    } else {
+        tokens
+    }
+}
+/// Exact bytes and ordered, whole-token boundaries; no lowercasing or normalization.
+pub fn preserves_tokens(tokens: &[&str], candidate: &str) -> bool {
+    let mut at = 0;
+    for token in tokens {
+        let Some(found) = candidate[at..].match_indices(token).find_map(|(i, _)| {
+            let begin = at + i;
+            let end = begin + token.len();
+            let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            (!candidate[..begin].chars().next_back().is_some_and(word)
+                && !candidate[end..].chars().next().is_some_and(word))
+            .then_some(end)
+        }) else {
+            return false;
+        };
+        at = found;
+    }
+    true
+}
+
 fn cjk(c: char) -> bool {
     matches!(c as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af)
 }

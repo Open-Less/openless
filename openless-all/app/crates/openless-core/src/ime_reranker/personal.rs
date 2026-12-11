@@ -72,7 +72,7 @@ pub struct Checkpoint {
     epoch: u64,
     events: BTreeMap<u64, Event>,
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Store {
     events: BTreeMap<u64, Event>,
     index: BTreeMap<u64, Vec<u64>>,
@@ -170,6 +170,48 @@ impl Store {
         }
     }
     pub const MAX_EVENTS: usize = 4096;
+    /// Read-only, explicit-selection evidence for a user-confirmed dictionary adapter.
+    /// Never harvest paste/context or guess pronunciation. Three independent monotonic
+    /// days are required; rejection after selection suppresses promotion. No userdb writes.
+    pub fn confirmed_words(
+        &self,
+        policy: PrivacyPolicy,
+        schema: u64,
+        mode: u8,
+        day: f64,
+    ) -> Vec<(String, String)> {
+        if Self::gate(policy).is_err() || !day.is_finite() || day < self.latest_day() {
+            return Vec::new();
+        }
+        let mut groups: BTreeMap<&Key, (std::collections::BTreeSet<u64>, f64, bool)> =
+            BTreeMap::new();
+        for event in self.events.values().filter(|e| {
+            e.key.namespace == Namespace::Learned
+                && e.key.schema == schema
+                && e.key.mode == mode
+                && e.key.context.is_none()
+                && day >= e.day
+                && day - e.day <= 30.
+        }) {
+            let entry = groups
+                .entry(&event.key)
+                .or_insert_with(|| (Default::default(), event.day, false));
+            match event.kind {
+                Kind::Select { .. } => {
+                    entry.0.insert(event.day.floor() as u64);
+                    entry.1 = event.day;
+                    entry.2 = false;
+                }
+                Kind::Reject { .. } => entry.2 = true,
+            }
+        }
+        groups
+            .into_iter()
+            .filter(|(_, (days, last, rejected))| days.len() >= 3 && !rejected && day - last <= 7.)
+            .take(64)
+            .map(|(key, _)| (key.reading.clone(), key.word.clone()))
+            .collect()
+    }
     pub fn latest_day(&self) -> f64 {
         self.events.values().map(|e| e.day).fold(0., f64::max)
     }
@@ -428,6 +470,35 @@ mod tests {
     }
     fn key(reading: &str) -> Key {
         Key::new(Namespace::Learned, 1, 0, reading, "你好", None).unwrap()
+    }
+    #[test]
+    fn ime_new_word_confirmation_requires_independent_days_and_forgets_pollution() {
+        let mut s = Store::default();
+        let k = Key::new(Namespace::Learned, 9, 2, "rust", "Rust", None).unwrap();
+        for _ in 0..3 {
+            s.add(k.clone(), 0., Kind::Select { exact: false }).unwrap();
+        }
+        assert!(s.confirmed_words(p(), 9, 2, 0.).is_empty());
+        s.add(k.clone(), 1., Kind::Select { exact: false }).unwrap();
+        s.add(k.clone(), 2., Kind::Select { exact: false }).unwrap();
+        assert_eq!(
+            s.confirmed_words(p(), 9, 2, 2.),
+            vec![("rust".into(), "Rust".into())]
+        );
+        assert!(s.confirmed_words(p(), 8, 2, 2.).is_empty());
+        assert!(s.confirmed_words(p(), 9, 0, 2.).is_empty());
+        assert!(s.confirmed_words(p(), 9, 2, 10.).is_empty());
+        let rejection = s.reject(p(), k, 3., false).unwrap();
+        assert!(s.confirmed_words(p(), 9, 2, 3.).is_empty());
+        s.undo(p(), rejection).unwrap();
+        assert_eq!(s.confirmed_words(p(), 9, 2, 3.).len(), 1);
+        let private = PrivacyPolicy {
+            field: crate::ime_transaction::FieldKind::Password,
+            allow_personalization: true,
+        };
+        assert!(s.confirmed_words(private, 9, 2, 3.).is_empty());
+        s.forget_word("Rust");
+        assert!(s.confirmed_words(p(), 9, 2, 3.).is_empty());
     }
     #[test]
     fn lazy_decay_undo_and_reselection_restore_rejection_exactly() {
