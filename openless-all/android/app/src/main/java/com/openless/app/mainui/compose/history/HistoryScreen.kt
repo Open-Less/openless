@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
@@ -95,7 +96,7 @@ fun HistoryScreen(
                     style = tokens.typography.secondary,
                 )
             }
-            HistoryList(state, onIntent, labels)
+            HistoryList(state, onIntent, labels, blocked = state.detail != HistoryDetailPhase.Closed)
         }
         if (state.detail != HistoryDetailPhase.Closed) {
             HistoryDetailSheet(state, onIntent, labels)
@@ -108,54 +109,76 @@ private fun ColumnScope.HistoryList(
     state: HistoryUiState,
     onIntent: (HistoryIntent) -> Unit,
     labels: HistoryLabels,
+    blocked: Boolean,
 ) {
     val tokens = OpenLessTheme.tokens
     val hasRows = state.items.isNotEmpty()
-    if (hasRows) {
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
-        ) {
-            items(state.items, key = { it.id }) { record ->
-                HistoryRecordRow(record, labels, onClick = {
-                    onIntent(HistoryIntent.SelectRecord(record.id))
-                })
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
+            // The detail sheet is a sibling overlay. While it is open the list stays
+            // mounted but must leave the accessibility tree, so TalkBack or a hardware
+            // keyboard cannot activate a background row or Load More.
+            .then(
+                if (blocked) {
+                    Modifier.semantics(mergeDescendants = true) { invisibleToUser() }
+                } else {
+                    Modifier
+                }
+            ),
+        verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+    ) {
+        if (hasRows) {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+            ) {
+                items(state.items, key = { it.id }) { record ->
+                    HistoryRecordRow(record, labels, blocked = blocked, onClick = {
+                        onIntent(HistoryIntent.SelectRecord(record.id))
+                    })
+                }
             }
         }
-    }
 
-    when (val phase = state.listPhase) {
-        HistoryListPhase.InitialLoading -> if (!hasRows) {
-            BasicText(labels.loading, style = tokens.typography.body)
-        }
-        HistoryListPhase.Empty -> if (!hasRows) {
-            BasicText(labels.empty, style = tokens.typography.body)
-        }
-        HistoryListPhase.Ready -> if (state.hasMore) {
-            HistoryAction(
-                label = labels.loadMore,
-                tag = HistorySemantics.LOAD_MORE,
-                onClick = { onIntent(HistoryIntent.LoadMore) },
-            )
-        }
-        is HistoryListPhase.PageLoading -> {
-            BasicText(labels.loadingMore, style = tokens.typography.secondary)
-        }
-        is HistoryListPhase.Retrying -> {
-            BasicText(labels.retrying, style = tokens.typography.secondary)
-        }
-        is HistoryListPhase.Error -> {
-            BasicText(
-                text = if (phase.message.isBlank()) labels.pageError else "${labels.pageError}: ${phase.message}",
-                style = tokens.typography.secondary.copy(color = tokens.colors.danger),
-            )
-            HistoryAction(
-                label = labels.retry,
-                tag = HistorySemantics.RETRY,
-                onClick = { onIntent(HistoryIntent.Retry) },
-            )
+        when (val phase = state.listPhase) {
+            HistoryListPhase.InitialLoading -> if (!hasRows) {
+                BasicText(labels.loading, style = tokens.typography.body)
+            }
+            HistoryListPhase.Empty -> if (!hasRows) {
+                BasicText(labels.empty, style = tokens.typography.body)
+            }
+            HistoryListPhase.Ready -> if (state.hasMore) {
+                HistoryAction(
+                    label = labels.loadMore,
+                    tag = HistorySemantics.LOAD_MORE,
+                    enabled = !blocked,
+                    onClick = { onIntent(HistoryIntent.LoadMore) },
+                )
+            }
+            is HistoryListPhase.PageLoading -> {
+                BasicText(labels.loadingMore, style = tokens.typography.secondary)
+            }
+            is HistoryListPhase.Retrying -> {
+                BasicText(labels.retrying, style = tokens.typography.secondary)
+            }
+            is HistoryListPhase.Error -> {
+                BasicText(
+                    text = if (phase.message.isBlank()) labels.pageError else "${labels.pageError}: ${phase.message}",
+                    style = tokens.typography.secondary.copy(color = tokens.colors.danger),
+                )
+                if (phase.retryable) {
+                    HistoryAction(
+                        label = labels.retry,
+                        tag = HistorySemantics.RETRY,
+                        enabled = !blocked,
+                        onClick = { onIntent(HistoryIntent.Retry) },
+                    )
+                }
+            }
         }
     }
 }
@@ -164,6 +187,7 @@ private fun ColumnScope.HistoryList(
 private fun HistoryRecordRow(
     record: HistoryRecordUi,
     labels: HistoryLabels,
+    blocked: Boolean,
     onClick: () -> Unit,
 ) {
     val tokens = OpenLessTheme.tokens
@@ -173,11 +197,7 @@ private fun HistoryRecordRow(
             .heightIn(min = tokens.spacing.rowMinHeight)
             .background(tokens.colors.surface, tokens.shapes.row)
             .border(1.dp, tokens.colors.outline, tokens.shapes.row)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics {
-                role = Role.Button
-                contentDescription = "${labels.title}: ${record.id}"
-            }
+            .clickable(enabled = !blocked, role = Role.Button, onClick = onClick)
             .testTag(HistorySemantics.record(record.id))
             .padding(tokens.spacing.card),
     ) {

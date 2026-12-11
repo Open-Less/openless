@@ -10,6 +10,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
@@ -54,6 +55,50 @@ class GatewayHistoryPortTest {
             onResult,
         )
     }
+
+    private class FixedPageGateway(private val pageValue: JSONObject) : NativeUiGateway {
+        private val queue = NativeCommandQueue(
+            worker = Executor { it.run() },
+            delivery = Executor { it.run() },
+        ) { _, _ ->
+            JSONObject().put("ok", true).put("value", pageValue).toString()
+        }
+
+        override fun openScope(): NativeCommandQueue.Scope = queue.openScope()
+
+        override fun initialize(
+            context: Context,
+            scope: NativeCommandQueue.Scope,
+            onResult: (Result<JSONObject>) -> Unit,
+        ): NativeCommandQueue.Call = queue.submitDecoded(
+            scope,
+            "initialize",
+            "{}",
+            { JSONObject(it).getJSONObject("value") },
+            onResult,
+        )
+
+        override fun <T> invoke(
+            scope: NativeCommandQueue.Scope,
+            command: String,
+            args: JSONObject,
+            decode: (Any) -> T,
+            onResult: (Result<T>) -> Unit,
+        ): NativeCommandQueue.Call = queue.submitDecoded(
+            scope,
+            command,
+            args.toString(),
+            { decode(JSONObject(it).get("value")) },
+            onResult,
+        )
+    }
+
+    private fun itemJson(id: String) = JSONObject()
+        .put("id", id)
+        .put("createdAt", "2026-12-11T00:00:00Z")
+        .put("rawTranscript", "raw")
+        .put("finalText", "final")
+        .put("hasAudioRecording", false)
 
     private fun record(id: String, finalText: String) = NativeHistoryRecord(
         id = id,
@@ -117,6 +162,54 @@ class GatewayHistoryPortTest {
         cache.admit(generation, 0, page(2, record("record-id", "fresh-detail")))
 
         assertEquals("fresh-detail", cache.get("record-id")?.finalText)
+    }
+
+    @Test
+    fun oversizedWirePageIsRejectedInsteadOfTruncated() {
+        val items = JSONArray()
+        repeat(HISTORY_HARD_PAGE_BOUND + 1) { index -> items.put(itemJson("row-$index")) }
+        var failure: Throwable? = null
+
+        GatewayHistoryPort(FixedPageGateway(JSONObject().put("total", HISTORY_HARD_PAGE_BOUND + 1).put("items", items)))
+            .loadPage(0, HISTORY_PAGE_REQUEST_LIMIT) { result -> failure = result.exceptionOrNull() }
+
+        assertTrue(failure is HistoryPageRejectedException)
+        assertEquals("History page exceeds hard bound", failure?.message)
+    }
+
+    @Test
+    fun invalidWireTotalIsRejectedAsANonRetryablePage() {
+        var failure: Throwable? = null
+
+        GatewayHistoryPort(FixedPageGateway(JSONObject().put("total", -1).put("items", JSONArray())))
+            .loadPage(0, HISTORY_PAGE_REQUEST_LIMIT) { result -> failure = result.exceptionOrNull() }
+
+        assertTrue(failure is HistoryPageRejectedException)
+        assertEquals("Invalid history total", failure?.message)
+    }
+
+    @Test
+    fun malformedWireItemIsRejectedAsANonRetryablePage() {
+        val items = JSONArray().put(JSONObject())
+        var failure: Throwable? = null
+
+        GatewayHistoryPort(FixedPageGateway(JSONObject().put("total", 1).put("items", items)))
+            .loadPage(0, HISTORY_PAGE_REQUEST_LIMIT) { result -> failure = result.exceptionOrNull() }
+
+        assertTrue(failure is HistoryPageRejectedException)
+        assertEquals("Invalid native history item", failure?.message)
+    }
+
+    @Test
+    fun admissionRejectionIsTypedForThePresentationLayer() {
+        val cache = HistoryDetailCache()
+        val generation = cache.beginPage(0)
+
+        val error = assertThrows(HistoryPageRejectedException::class.java) {
+            cache.admit(generation, 0, page(2, record("duplicate", "first"), record("duplicate", "second")))
+        }
+
+        assertEquals("History page contains duplicate record identities", error.message)
     }
 
     @Test

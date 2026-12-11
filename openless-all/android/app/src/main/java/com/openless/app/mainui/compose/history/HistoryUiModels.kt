@@ -104,7 +104,8 @@ sealed interface HistoryListPhase {
     data object Ready : HistoryListPhase
     data class PageLoading(val offset: Int) : HistoryListPhase
     data class Retrying(val offset: Int) : HistoryListPhase
-    data class Error(val offset: Int, val message: String) : HistoryListPhase
+    /** [retryable] is false for deterministic contract violations that the same request cannot fix. */
+    data class Error(val offset: Int, val message: String, val retryable: Boolean = true) : HistoryListPhase
 }
 
 sealed interface HistoryDetailPhase {

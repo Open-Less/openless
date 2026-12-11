@@ -120,6 +120,8 @@ class HistoryStateHolder(
 
     private fun retry() {
         val error = state.listPhase as? HistoryListPhase.Error ?: return
+        // A deterministic contract violation cannot be fixed by repeating the same request.
+        if (!error.retryable) return
         pageGeneration++
         cancelRequests()
         publish(state.copy(
@@ -249,7 +251,9 @@ class HistoryStateHolder(
             onSuccess = { page ->
                 val admission = runCatching { validatePage(request, page) }
                     .getOrElse { error ->
-                        publishPageError(request.offset, errorMessage(error))
+                        // A rejected page is a deterministic contract violation for this
+                        // request; repeating it unchanged cannot succeed.
+                        publishPageError(request.offset, errorMessage(error), retryable = false)
                         return
                     }
                 val appended = admission.records
@@ -274,11 +278,23 @@ class HistoryStateHolder(
                 if (pendingId != null && merged.any { it.id == pendingId }) {
                     pendingRestoredDetailId = null
                     selectRecord(pendingId)
-                } else if (!hasMoreFor(page.total, nextOffset)) {
+                } else if (pendingId != null && hasMoreFor(page.total, nextOffset)) {
+                    // The restored selection lives on a later page. Continue the same
+                    // bounded page walk instead of leaving the intent unresolved.
+                    requestPage(offset = nextOffset, phase = HistoryListPhase.PageLoading(nextOffset))
+                } else {
                     pendingRestoredDetailId = null
                 }
             },
-            onFailure = { publishPageError(request.offset, errorMessage(it)) },
+            onFailure = { error ->
+                // Admission rejections are deterministic for this request; port or
+                // transport failures stay retryable.
+                publishPageError(
+                    request.offset,
+                    errorMessage(error),
+                    retryable = error !is HistoryPageRejectedException,
+                )
+            },
         )
     }
 
@@ -350,10 +366,13 @@ class HistoryStateHolder(
         )
     }
 
-    private fun publishPageError(offset: Int, message: String) {
+    private fun publishPageError(offset: Int, message: String, retryable: Boolean = true) {
+        // A deterministic rejection ends the pending restoration attempt; a retryable
+        // failure keeps it so the retried page can still resolve the saved selection.
+        if (!retryable) pendingRestoredDetailId = null
+        // Existing rows remain intact. Offset/total are not advanced.
         publish(state.copy(
-            // Existing rows remain intact. Offset/total are not advanced.
-            listPhase = HistoryListPhase.Error(offset, message),
+            listPhase = HistoryListPhase.Error(offset, message, retryable),
             activeRequestGeneration = currentRequestToken(),
         ))
     }

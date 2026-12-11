@@ -60,6 +60,10 @@ class HistoryStateHolderTest {
             pages[index].callback(Result.failure(IllegalStateException(message)))
         }
 
+        fun failPage(index: Int, error: Throwable) {
+            pages[index].callback(Result.failure(error))
+        }
+
         fun replyDetail(index: Int, record: NativeHistoryRecord) {
             details[index].callback(Result.success(record))
         }
@@ -177,12 +181,18 @@ class HistoryStateHolderTest {
 
         assertEquals(before.items, holder.state.items)
         assertEquals(before.nextOffset, holder.state.nextOffset)
-        assertEquals(HistoryListPhase.Error(1, "History page contains more items than its total permits"), holder.state.listPhase)
+        assertEquals(
+            HistoryListPhase.Error(1, "History page contains more items than its total permits", retryable = false),
+            holder.state.listPhase,
+        )
 
         holder.dispatch(HistoryIntent.Refresh)
         val tooLarge = List(HISTORY_HARD_PAGE_BOUND + 1) { record("row-$it") }
         port.pages.last().callback(Result.success(NativeListPage(tooLarge.size, tooLarge)))
-        assertEquals(HistoryListPhase.Error(0, "History page exceeds hard bound"), holder.state.listPhase)
+        assertEquals(
+            HistoryListPhase.Error(0, "History page exceeds hard bound", retryable = false),
+            holder.state.listPhase,
+        )
         assertTrue(holder.state.items.isEmpty())
     }
 
@@ -208,7 +218,15 @@ class HistoryStateHolderTest {
         assertEquals(before, holder.state.items)
         assertEquals(offset, holder.state.nextOffset)
         assertEquals(
-            HistoryListPhase.Error(offset, HISTORY_RETAINED_RECORD_BOUND_ERROR),
+            HistoryListPhase.Error(offset, HISTORY_RETAINED_RECORD_BOUND_ERROR, retryable = false),
+            holder.state.listPhase,
+        )
+
+        // The bound cannot be lifted by repeating the same request.
+        holder.dispatch(HistoryIntent.Retry)
+        assertEquals(offset, holder.state.nextOffset)
+        assertEquals(
+            HistoryListPhase.Error(offset, HISTORY_RETAINED_RECORD_BOUND_ERROR, retryable = false),
             holder.state.listPhase,
         )
     }
@@ -219,11 +237,41 @@ class HistoryStateHolderTest {
         val holder = HistoryStateHolder(port)
         holder.dispatch(HistoryIntent.Start)
         port.replyPage(0, page(2, record("same"), record("same")))
-        assertEquals(HistoryListPhase.Error(0, "History page contains duplicate record identities"), holder.state.listPhase)
+        assertEquals(
+            HistoryListPhase.Error(0, "History page contains duplicate record identities", retryable = false),
+            holder.state.listPhase,
+        )
 
         holder.dispatch(HistoryIntent.Refresh)
         port.replyPage(1, page(-1))
-        assertEquals(HistoryListPhase.Error(0, "Invalid history total"), holder.state.listPhase)
+        assertEquals(
+            HistoryListPhase.Error(0, "Invalid history total", retryable = false),
+            holder.state.listPhase,
+        )
+    }
+
+    @Test
+    fun rejectedPortPageIsNotRetriedAndKeepsAccumulatedRows() {
+        val port = ControlledPort()
+        val holder = HistoryStateHolder(port)
+        holder.dispatch(HistoryIntent.Start)
+        port.replyPage(0, page(2, record("one")))
+        holder.dispatch(HistoryIntent.LoadMore)
+        port.failPage(1, HistoryPageRejectedException(HISTORY_RETAINED_PAGE_BOUND_ERROR))
+
+        assertEquals(listOf("one"), holder.state.items.map { it.id })
+        assertEquals(
+            HistoryListPhase.Error(1, HISTORY_RETAINED_PAGE_BOUND_ERROR, retryable = false),
+            holder.state.listPhase,
+        )
+
+        val requestsBefore = port.pages.size
+        holder.dispatch(HistoryIntent.Retry)
+        assertEquals(requestsBefore, port.pages.size)
+        assertEquals(
+            HistoryListPhase.Error(1, HISTORY_RETAINED_PAGE_BOUND_ERROR, retryable = false),
+            holder.state.listPhase,
+        )
     }
 
     @Test
@@ -242,6 +290,30 @@ class HistoryStateHolderTest {
 
         port.replyPage(1, page(1, record("fresh")))
         assertEquals(listOf("fresh"), holder.state.items.map { it.id })
+    }
+
+    @Test
+    fun restoringAnIdOnALaterPageWalksForwardUntilItIsFound() {
+        val port = ControlledPort()
+        val holder = HistoryStateHolder(port)
+        holder.dispatch(HistoryIntent.Start)
+        port.replyPage(0, page(3, record("a"), record("b")))
+
+        holder.dispatch(HistoryIntent.Restore(HistoryRestoration("history", 9L, "c")))
+        assertEquals(2, port.pages.size)
+        assertEquals(0, port.pages.last().offset)
+        port.replyPage(1, page(3, record("a"), record("b")))
+
+        // The saved selection was not on the first page, so the same bounded walk
+        // continues instead of dropping the restoration intent.
+        assertEquals(3, port.pages.size)
+        assertEquals(2, port.pages.last().offset)
+        assertEquals(HistoryListPhase.PageLoading(2), holder.state.listPhase)
+
+        port.replyPage(2, page(3, record("c")))
+        assertEquals("c", holder.state.selectedDetailId)
+        assertEquals(HistoryDetailPhase.Loading("c"), holder.state.detail)
+        assertEquals(1, port.details.size)
     }
 
     @Test

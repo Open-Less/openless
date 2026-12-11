@@ -29,3 +29,10 @@ interface HistoryPort {
 fun interface HistoryRequestHandle {
     fun cancel()
 }
+
+/**
+ * A page was rejected by the admission contract (invalid shape, duplicate identity,
+ * or a retained record/page/byte bound). Repeating the same request cannot succeed,
+ * so the presentation layer must not offer an ordinary retry for it.
+ */
+class HistoryPageRejectedException(message: String) : IllegalArgumentException(message)

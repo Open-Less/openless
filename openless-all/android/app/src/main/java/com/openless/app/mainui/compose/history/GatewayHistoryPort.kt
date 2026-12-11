@@ -4,10 +4,44 @@ import com.openless.app.mainui.core.NativeUiGateway
 import com.openless.app.mainui.screens.NativeHistoryRecord
 import com.openless.app.mainui.screens.NativeListPage
 import com.openless.app.mainui.screens.NativeScreenData
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal const val HISTORY_REQUEST_TERMINATED_ERROR = "History request terminated before result delivery"
+
+/**
+ * Strict wire decode for one history page. The shared display decoder truncates an
+ * oversized array to its first 100 rows; here an over-long or inconsistent page must
+ * fail closed instead of being silently shortened, and every deterministic decode
+ * defect must reach the presentation layer as a non-retryable rejection.
+ *
+ * Required fields are checked explicitly: Android's `org.json.JSONException` is a
+ * checked `Exception`, so relying on a `RuntimeException` catch would let malformed
+ * items escape classification on the product runtime.
+ */
+private fun strictHistoryPage(value: Any): NativeListPage<NativeHistoryRecord> {
+    try {
+        val page = value as? JSONObject ?: error("Invalid native history page")
+        val total = if (page.isNull("total")) error("Invalid history total") else page.getInt("total")
+        val items: JSONArray = page.optJSONArray("items") ?: error("Invalid native history page")
+        check(total >= 0) { "Invalid history total" }
+        check(items.length() <= HISTORY_HARD_PAGE_BOUND) { "History page exceeds hard bound" }
+        check(items.length() <= total) { "History page contains more items than its total permits" }
+        for (index in 0 until items.length()) {
+            val item = items.optJSONObject(index) ?: error("Invalid native history item")
+            check(
+                !item.isNull("id") && !item.isNull("createdAt") &&
+                    !item.isNull("rawTranscript") && !item.isNull("finalText")
+            ) { "Invalid native history item" }
+        }
+        return NativeScreenData.historyPage(value)
+    } catch (error: HistoryPageRejectedException) {
+        throw error
+    } catch (error: Exception) {
+        throw HistoryPageRejectedException(error.message ?: "Invalid history page")
+    }
+}
 
 /**
  * Existing native gateway adapter for the isolated History slice. The only wire
@@ -55,7 +89,7 @@ class GatewayHistoryPort(
                 scope = scope,
                 command = "get_history_page",
                 args = JSONObject().put("offset", offset).put("limit", limit),
-                decode = NativeScreenData::historyPage,
+                decode = { value -> strictHistoryPage(value) },
             ) { result ->
                 val admitted = result.mapCatching { page ->
                     cache.admit(requestCacheToken, offset, page)
@@ -132,58 +166,80 @@ internal class HistoryDetailCache {
         if (activeRequestToken != requestToken) return@synchronized
 
         try {
-            require(page.total >= 0) { "Invalid history total" }
-            require(offset == 0 || offset == nextOffset) {
-                "History page offset does not match cache"
-            }
-            require(offset <= page.total) { "History page offset exceeds total" }
-            require(page.items.size <= HISTORY_HARD_PAGE_BOUND) { "History page exceeds hard bound" }
-            require(page.items.size <= page.total - offset) {
-                "History page contains more items than its total permits"
-            }
-
-            val candidate: LinkedHashMap<String, NativeHistoryRecord> = if (offset == 0) {
-                LinkedHashMap()
-            } else {
-                LinkedHashMap(records)
-            }
-            val ids = page.items.map { it.id }
-            require(ids.all { it.isNotBlank() }) { "History page contains a blank record identity" }
-            require(ids.toSet().size == ids.size) {
-                "History page contains duplicate record identities"
-            }
-            require(ids.none(candidate::containsKey)) {
-                "History page repeats an accumulated record identity"
-            }
-            val candidateRecordCount = candidate.size + page.items.size
-            require(candidateRecordCount <= page.total) {
-                "History page total is smaller than accumulated rows"
-            }
-            val pageBytes = page.items.sumOf(NativeHistoryRecord::retainedByteSize)
-            val candidatePageCount = if (offset == 0) 1 else retainedPageCount + 1
-            val candidateBytes = if (offset == 0) pageBytes else retainedBytes + pageBytes
-            require(candidateRecordCount <= HISTORY_MAX_RETAINED_RECORDS) {
-                HISTORY_RETAINED_RECORD_BOUND_ERROR
-            }
-            require(candidatePageCount <= HISTORY_MAX_RETAINED_PAGES) {
-                HISTORY_RETAINED_PAGE_BOUND_ERROR
-            }
-            require(candidateBytes <= HISTORY_MAX_RETAINED_BYTES) {
-                HISTORY_RETAINED_BYTE_BOUND_ERROR
-            }
-            require(page.items.isNotEmpty() || offset >= page.total) {
-                "Empty history page cannot advance before total"
+            val admission = try {
+                validate(offset, page)
+            } catch (error: HistoryPageRejectedException) {
+                throw error
+            } catch (error: IllegalArgumentException) {
+                // Admission rejects a deterministic contract violation; the caller
+                // must be able to distinguish it from a transport failure.
+                throw HistoryPageRejectedException(error.message ?: "History page rejected")
             }
 
-            page.items.forEach { candidate[it.id] = it }
             records.clear()
-            records.putAll(candidate)
-            retainedPageCount = candidatePageCount
-            retainedBytes = candidateBytes
-            nextOffset = offset + page.items.size
+            records.putAll(admission.records)
+            retainedPageCount = admission.pageCount
+            retainedBytes = admission.bytes
+            nextOffset = admission.nextOffset
         } finally {
             if (activeRequestToken == requestToken) activeRequestToken = null
         }
+    }
+
+    private class Admission(
+        val records: LinkedHashMap<String, NativeHistoryRecord>,
+        val pageCount: Int,
+        val bytes: Long,
+        val nextOffset: Int,
+    )
+
+    /** Validates one candidate snapshot completely before the cache mutates anything. */
+    private fun validate(offset: Int, page: NativeListPage<NativeHistoryRecord>): Admission {
+        require(page.total >= 0) { "Invalid history total" }
+        require(offset == 0 || offset == nextOffset) {
+            "History page offset does not match cache"
+        }
+        require(offset <= page.total) { "History page offset exceeds total" }
+        require(page.items.size <= HISTORY_HARD_PAGE_BOUND) { "History page exceeds hard bound" }
+        require(page.items.size <= page.total - offset) {
+            "History page contains more items than its total permits"
+        }
+
+        val candidate: LinkedHashMap<String, NativeHistoryRecord> = if (offset == 0) {
+            LinkedHashMap()
+        } else {
+            LinkedHashMap(records)
+        }
+        val ids = page.items.map { it.id }
+        require(ids.all { it.isNotBlank() }) { "History page contains a blank record identity" }
+        require(ids.toSet().size == ids.size) {
+            "History page contains duplicate record identities"
+        }
+        require(ids.none(candidate::containsKey)) {
+            "History page repeats an accumulated record identity"
+        }
+        val candidateRecordCount = candidate.size + page.items.size
+        require(candidateRecordCount <= page.total) {
+            "History page total is smaller than accumulated rows"
+        }
+        val pageBytes = page.items.sumOf(NativeHistoryRecord::retainedByteSize)
+        val candidatePageCount = if (offset == 0) 1 else retainedPageCount + 1
+        val candidateBytes = if (offset == 0) pageBytes else retainedBytes + pageBytes
+        require(candidateRecordCount <= HISTORY_MAX_RETAINED_RECORDS) {
+            HISTORY_RETAINED_RECORD_BOUND_ERROR
+        }
+        require(candidatePageCount <= HISTORY_MAX_RETAINED_PAGES) {
+            HISTORY_RETAINED_PAGE_BOUND_ERROR
+        }
+        require(candidateBytes <= HISTORY_MAX_RETAINED_BYTES) {
+            HISTORY_RETAINED_BYTE_BOUND_ERROR
+        }
+        require(page.items.isNotEmpty() || offset >= page.total) {
+            "Empty history page cannot advance before total"
+        }
+
+        page.items.forEach { candidate[it.id] = it }
+        return Admission(candidate, candidatePageCount, candidateBytes, offset + page.items.size)
     }
 
     fun get(recordId: String): NativeHistoryRecord? = synchronized(lock) { records[recordId] }

@@ -1,6 +1,7 @@
 package com.openless.app.mainui.compose.history
 
 import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.assertExists
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsEnabled
@@ -49,7 +50,7 @@ class HistorySemanticsTest {
             .assertHasClickAction()
             .assertIsEnabled()
             .performClick()
-        onNodeWithTag(HistorySemantics.recordAudioStatus("record-1"))
+        onNodeWithTag(HistorySemantics.recordAudioStatus("record-1"), useUnmergedTree = true)
             .assertExists()
             .assertContentDescriptionEquals("Audio status unknown")
         assertEquals(listOf(HistoryIntent.SelectRecord("record-1")), intents)
@@ -125,11 +126,61 @@ class HistorySemanticsTest {
         }
 
         onNodeWithTag(HistorySemantics.DETAIL_SHEET).assertExists()
-        onNodeWithTag(HistorySemantics.record(record.id)).assertExists()
+        // Still composed so its page state survives, but no longer exposed to
+        // accessibility: the merged tree must not contain activatable background rows.
+        onNodeWithTag(HistorySemantics.record(record.id), useUnmergedTree = true).assertExists()
+        onNodeWithTag(HistorySemantics.record(record.id), useUnmergedTree = true).assertIsNotEnabled()
         onNodeWithTag(HistorySemantics.DETAIL_SCRIM)
             .assertHasClickAction()
             .performClick()
         assertEquals(listOf(HistoryIntent.CloseDetail), intents)
+    }
+
+    @Test
+    fun openDetailSheetDisablesBackgroundLoadMore() {
+        composeTestRule.setContent {
+            OpenLessTheme {
+                HistoryScreen(
+                    state = HistoryUiState(
+                        listPhase = HistoryListPhase.Ready,
+                        items = listOf(record),
+                        total = 3,
+                        loaded = 1,
+                        nextOffset = 1,
+                        hasMore = true,
+                        selectedDetailId = record.id,
+                        detail = HistoryDetailPhase.Loading(record.id),
+                    ),
+                    onIntent = {},
+                )
+            }
+        }
+        onNodeWithTag(HistorySemantics.LOAD_MORE, useUnmergedTree = true)
+            .assertExists()
+            .assertIsNotEnabled()
+    }
+
+    @Test
+    fun nonRetryableErrorHidesTheRetryAction() {
+        composeTestRule.setContent {
+            OpenLessTheme {
+                HistoryScreen(
+                    state = HistoryUiState(
+                        listPhase = HistoryListPhase.Error(
+                            0,
+                            "History retained page bound exceeded",
+                            retryable = false,
+                        ),
+                        items = listOf(record),
+                        total = 3,
+                        loaded = 1,
+                        nextOffset = 1,
+                    ),
+                    onIntent = {},
+                )
+            }
+        }
+        onNodeWithTag(HistorySemantics.RETRY).assertDoesNotExist()
     }
 
     @Test
