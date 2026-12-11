@@ -387,6 +387,7 @@ impl QaHarnessState {
             "pid": std::process::id(),
             "timestampMs": now_unix_ms(),
             "dataDir": data_dir.to_string_lossy(),
+            "voiceRuntimeIdle": backend.voice_runtime_idle(),
             "snapshot": snapshot,
             "preferences": preferences,
             "historyCount": history.len(),

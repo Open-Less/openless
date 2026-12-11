@@ -768,7 +768,7 @@ async function waitForDictationIdle(app, timeoutMs = 20_000) {
     const pendingJobs = Array.isArray(st?.snapshot?.processingDictations)
       ? st.snapshot.processingDictations.length
       : 0;
-    if ((phase === 'idle' || phase === 'Idle') && pendingJobs === 0) {
+    if ((phase === 'idle' || phase === 'Idle') && pendingJobs === 0 && st?.voiceRuntimeIdle !== false) {
       return st;
     }
     await sleep(120);
