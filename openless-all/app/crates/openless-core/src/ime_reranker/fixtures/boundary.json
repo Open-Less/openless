@@ -1,0 +1,18 @@
+{
+  "provenance": {
+    "source": "OpenLess independently authored synthetic boundary test; not trained weights",
+    "license": "Apache-2.0",
+    "revision": "ime-next-wave-batch2-v1",
+    "reviewed_for_training_and_distribution": true
+  },
+  "trees": [
+    {"head": "base", "tree_structure": {
+      "split_feature": 1, "threshold": 1.0000000596046448, "default_left": true,
+      "left_child": {"leaf_value": -1}, "right_child": {"leaf_value": 1}
+    }},
+    {"head": "base", "tree_structure": {
+      "split_feature": 9, "threshold": -0.1, "default_left": false,
+      "left_child": {"leaf_value": -2}, "right_child": {"leaf_value": 2}
+    }}
+  ]
+}

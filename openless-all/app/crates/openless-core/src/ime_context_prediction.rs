@@ -1,5 +1,6 @@
 //! Bounded sentence context predictions, explicit mixed-boundary spacing suggestions and
 //! pinyin Viterbi segmentation. No decoder/model/network work or document mutation is hidden.
+pub mod partial;
 use crate::{
     ime_learning::{Class, EntryKey, LearningStore},
     ime_mixed::{Kind, MixedInput},

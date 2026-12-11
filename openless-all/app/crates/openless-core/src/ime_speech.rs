@@ -1,6 +1,7 @@
 //! Single-writer, draft-only speech reducer. Run on one serial coordinator; execute returned
 //! actions AFTER reducing. Times are host monotonic milliseconds, samples are original capture
 //! coordinates (never SDK frame numbers). No timeout, EOF, trim or ASR event authorizes a write.
+pub mod postprocess;
 use std::ops::Range;
 
 const MAX_TEXT: usize = 512 * 1024;
@@ -182,6 +183,8 @@ pub struct SpeechCoordinator {
     stamp: Stamp,
     revision: u64,
     user_edited: bool,
+    raw_asr: String,
+    postprocess: postprocess::Options,
     text: String,
     polish_preview: String,
     capture: Capture,
@@ -210,6 +213,8 @@ impl SpeechCoordinator {
             stamp,
             revision: 0,
             user_edited: false,
+            raw_asr: String::new(),
+            postprocess: postprocess::Options::default(),
             text: String::new(),
             polish_preview: String::new(),
             capture: Capture::Starting,
@@ -233,6 +238,20 @@ impl SpeechCoordinator {
         };
         s.arm(Stage::Microphone, now_ms, 1500);
         s
+    }
+    /// Configure before capture; disabled by default, never changes user edits or confirmed text.
+    pub fn with_postprocess(mut self, options: postprocess::Options) -> Self {
+        self.postprocess = options;
+        self
+    }
+    pub fn raw_asr(&self) -> &str {
+        &self.raw_asr
+    }
+    fn asr_text(&mut self, raw: &str, final_block: bool) {
+        let output = postprocess::process(raw, self.postprocess, final_block, &[])
+            .expect("admitted bounded ASR text");
+        self.raw_asr = output.raw;
+        self.text = output.text;
     }
     /// Declare the active ASR sources before feeding audio.
     pub fn with_sources(mut self, online: bool, offline: bool) -> Self {
@@ -370,7 +389,7 @@ impl SpeechCoordinator {
                     && !text.is_empty()
                     && text.len() <= MAX_TEXT =>
             {
-                self.text = text;
+                self.asr_text(&text, final_result);
                 self.revision += 1;
                 self.selected_final = final_result;
                 if final_result {
@@ -428,7 +447,7 @@ impl SpeechCoordinator {
                         && (h.final_result || !self.selected_final)
                     {
                         self.selected_final = h.final_result;
-                        self.text = h.text.clone();
+                        self.asr_text(&h.text, h.final_result);
                         self.coverage = h.coverage.clone();
                         self.revision += 1;
                     }

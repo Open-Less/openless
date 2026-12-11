@@ -503,6 +503,14 @@ pub enum Command {
         max_edits: u8,
         budget: u32,
     },
+    /// Explicit confirmed prefix locks; scope must match current composition revision.
+    SegmentPinyinLocked {
+        scope: Scope,
+        locks: Vec<prediction::partial::SegmentLock>,
+        dictionary: Vec<prediction::PinyinTerm>,
+        max_edits: u8,
+        budget: u32,
+    },
     ArmUndoCommit {
         token: WriteToken,
         document_revision: Id,
@@ -2322,6 +2330,26 @@ impl Controller {
                 let result = prediction::spacing(policy, before, &text, after, mode)
                     .map_err(|_| Error::InvalidInput)?;
                 events.push(Event::SpacingSuggested { scope, result });
+            }
+            Command::SegmentPinyinLocked {
+                scope,
+                locks,
+                dictionary,
+                max_edits,
+                budget,
+            } => {
+                let policy = self.advanced(scope)?;
+                let snapshot = self.transaction.snapshot().ok_or(Error::StaleScope)?;
+                let result = prediction::partial::segment_locked(
+                    policy,
+                    snapshot.raw().text(),
+                    locks,
+                    &dictionary,
+                    max_edits,
+                    budget,
+                )
+                .map_err(|_| Error::InvalidInput)?;
+                events.push(Event::PinyinSegmented { scope, result });
             }
             Command::SegmentPinyin {
                 scope,

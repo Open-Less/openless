@@ -1704,6 +1704,24 @@ fn advanced_touch_glide_context_and_segmentation_roundtrip_without_writes() {
         });
         ok(&response);
         assert!(response.events.iter().any(|e|matches!(e,Event::PinyinSegmented{result,..} if result.text.as_deref()==Some("你好"))));
+        let response = d.send(Command::SegmentPinyinLocked {
+            scope,
+            locks: vec![prediction::partial::SegmentLock {
+                start: 0,
+                end: 2,
+                raw: "ni".into(),
+                text: "你".into(),
+            }],
+            dictionary: vec![prediction::PinyinTerm {
+                pinyin: "hao".into(),
+                text: "好".into(),
+                weight: 100,
+            }],
+            max_edits: 0,
+            budget: 100,
+        });
+        ok(&response);
+        assert!(response.events.iter().any(|e|matches!(e,Event::PinyinSegmented{result,..} if result.text.as_deref()==Some("你好") && result.segments[1].start==2)));
         let state = d.bridge.executor.state;
         ok(&d.send(Command::RefreshContext {
             document_revision: state.document_revision,

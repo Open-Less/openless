@@ -2,6 +2,7 @@
 //! their I/O worker. Never truncate/overwrite a mapped inode: install by atomic rename instead.
 //! Trim drops CACHE references only; jobs and borrowed native views must retain their Arc owner.
 mod cache;
+pub mod warmup;
 pub use cache::{BoundedCache, CacheClass};
 use memmap2::{Mmap, MmapOptions};
 use parking_lot::{Condvar, Mutex};
@@ -336,6 +337,21 @@ impl ResourceRegistry {
 /// the host sandbox or relying on an installer never mutating an inode. Content identity, not
 /// path/mtime, separates generations. Run on the resource worker, never the editor queue.
 pub fn installed_lexicon(path: &std::path::Path) -> Result<Arc<ResourceOwner>, String> {
+    installed_asset(path, None, false)
+}
+fn installed_asset(
+    path: &std::path::Path,
+    ticket: Option<OptionalTicket>,
+    model: bool,
+) -> Result<Arc<ResourceOwner>, String> {
+    installed_asset_in(shared_registry(), path, ticket, model)
+}
+fn installed_asset_in(
+    registry: &ResourceRegistry,
+    path: &std::path::Path,
+    ticket: Option<OptionalTicket>,
+    model: bool,
+) -> Result<Arc<ResourceOwner>, String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let mut file = crate::fs_ops::open_file(path).map_err(|_| "asset open")?;
@@ -347,10 +363,14 @@ pub fn installed_lexicon(path: &std::path::Path) -> Result<Arc<ResourceOwner>, S
     if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
         return Err("asset size".into());
     }
-    std::str::from_utf8(&bytes).map_err(|_| "asset utf8")?;
+    if model {
+        crate::ime_reranker::rank32::Model::load(&bytes).map_err(|_| "model format")?;
+    } else {
+        std::str::from_utf8(&bytes).map_err(|_| "asset utf8")?;
+    }
     let digest = Sha256::digest(&bytes);
     let key = ResourceKey {
-        kind: "dictionary".into(),
+        kind: if model { "rank32" } else { "dictionary" }.into(),
         locale: path
             .file_name()
             .and_then(|n| n.to_str())
@@ -359,7 +379,7 @@ pub fn installed_lexicon(path: &std::path::Path) -> Result<Arc<ResourceOwner>, S
         content_hash: hex::encode(digest),
         format_version: 1,
     };
-    shared_registry().load(key.clone(), None, || {
+    registry.load(key.clone(), ticket, || {
         Ok(ResourceOwner {
             mapping: ResourceStorage::Owned(bytes.into_boxed_slice()),
             key,

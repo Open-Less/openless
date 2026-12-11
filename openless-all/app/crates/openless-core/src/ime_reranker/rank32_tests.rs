@@ -1,4 +1,46 @@
 use super::*;
+
+#[test]
+fn exported_floor_f32_and_missing_golden() {
+    // Shared with scripts/export-ime-olrt.py; independently authored, licensed test-only trees.
+    let model = Model::load(include_bytes!("fixtures/boundary.olrt")).unwrap();
+    assert_eq!(model.tree_counts(), (2, 0));
+    let above_one = f32::from_bits(1f32.to_bits() + 1);
+    let below_negative = f32::from_bits((-0.1f32).to_bits() + 1);
+    let mut row = Row::default();
+    assert_eq!(model.sum(&row, false), Some(1.)); // missing-left + missing-right
+    for x in [0., 1., above_one] {
+        row.set(1, x);
+        let expected = if f64::from(x) <= 1.0000000596046448 {
+            -1.
+        } else {
+            1.
+        };
+        assert_eq!(model.tree(&model.trees[0], &row), Some(expected));
+    }
+    for x in [
+        below_negative,
+        -0.1f32,
+        f32::from_bits((-0.1f32).to_bits() - 1),
+        0.,
+    ] {
+        row.set(9, x);
+        let expected = if f64::from(x) <= -0.1f64 { -2. } else { 2. };
+        assert_eq!(model.tree(&model.trees[1], &row), Some(expected));
+    }
+    row.set(9, f32::NAN);
+    assert_eq!(model.tree(&model.trees[1], &row), Some(2.));
+    row.set(1, f32::INFINITY);
+    assert_eq!(model.sum(&row, false), Some(1.));
+    row.set(1, 0.);
+    row.set(9, 0.);
+    assert_eq!(model.sum(&row, false), Some(1.));
+    assert_ne!(
+        model.tree(&model.trees[0], &row),
+        model.tree(&model.trees[1], &row)
+    );
+}
+
 fn put16(b: &mut [u8], i: usize, x: u16) {
     b[i..i + 2].copy_from_slice(&x.to_le_bytes());
 }

@@ -644,6 +644,29 @@ fn native_actors() -> &'static LiveActors {
     ACTORS.get_or_init(LiveActors::new)
 }
 pub fn native_live_call(operation: &str, handle: &str, payload: &str) -> String {
+    if operation == "resource_status" {
+        return crate::ime_resources::warmup::status().to_string();
+    }
+    if operation == "staged_warmup" {
+        if payload.len() > 16384 {
+            return error("warmup limit");
+        }
+        return match serde_json::from_str(payload) {
+            Ok(request) => match crate::ime_resources::warmup::start(request) {
+                Ok(()) => ok(),
+                Err(e) => error(e),
+            },
+            Err(_) => error("warmup config"),
+        };
+    }
+    // Input/editor/capture activity revokes optional work, including an in-flight publication.
+    // Observational capability calls do not change readiness or create resources.
+    if !matches!(
+        operation,
+        "capabilities" | "speech_capabilities" | "speech_snapshot"
+    ) {
+        crate::ime_resources::shared_registry().invalidate_optional();
+    }
     // JNI nativeImeActorLiveCall / N-API imeActorLiveCall share this handle-free interface.
     // Payload is a JSON string: "hidden", "background", "moderate", "critical", etc.
     if operation == "memory_signal" {

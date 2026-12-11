@@ -19,6 +19,46 @@ fn lease() -> EditorLease {
         expected_source: String::new(),
     }
 }
+#[test]
+fn local_postprocessing_never_overwrites_user_edits_or_authorizes_writes() {
+    let mut s = SpeechCoordinator::new(stamp(), None, 0).with_postprocess(postprocess::Options {
+        punctuation: true,
+        remove_fillers: true,
+        code_scene: false,
+    });
+    event(
+        &mut s,
+        1,
+        Event::UnalignedHypothesis {
+            text: "嗯 今天好吗".into(),
+            final_result: false,
+        },
+    );
+    assert_eq!(s.raw_asr(), "嗯 今天好吗");
+    assert_eq!(s.text, "今天好吗");
+    event(
+        &mut s,
+        2,
+        Event::UnalignedHypothesis {
+            text: "嗯 今天好吗".into(),
+            final_result: true,
+        },
+    );
+    assert_eq!(s.text, "今天好吗？");
+    assert_eq!(s.host, Host::DraftOnly);
+    event(&mut s, 3, Event::UserEdit("用户保留 ￥12.30".into()));
+    event(
+        &mut s,
+        4,
+        Event::UnalignedHypothesis {
+            text: "错误文本".into(),
+            final_result: true,
+        },
+    );
+    assert_eq!(s.text, "用户保留 ￥12.30");
+    assert_eq!(s.raw_asr(), "嗯 今天好吗");
+    assert!(s.lease.is_none());
+}
 fn session() -> SpeechCoordinator {
     SpeechCoordinator::new(stamp(), Some(lease()), 0)
 }

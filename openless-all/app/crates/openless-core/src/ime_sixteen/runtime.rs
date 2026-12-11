@@ -221,6 +221,8 @@ struct Create {
     draft_only: bool,
     #[serde(default)]
     replacements: Vec<(String, String)>,
+    #[serde(default)]
+    postprocess: tx::postprocess::Options,
 }
 fn default_draft_only() -> bool {
     true
@@ -267,7 +269,8 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
                 id.clone(),
                 Owner {
                     coordinator: tx::SpeechCoordinator::new(stamp, None, 0)
-                        .with_sources(true, false),
+                        .with_sources(true, false)
+                        .with_postprocess(c.postprocess),
                     stamp,
                     draft_only: c.draft_only,
                     coordinator_settled: false,
