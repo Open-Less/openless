@@ -144,12 +144,52 @@ impl openless_desktop_tauri::hooks::DesktopHostHooks for WindowsDesktopHostHooks
         env!("CARGO_PKG_VERSION")
     }
 
+    fn shortcut_policy(&self) -> openless_tauri_shared::shortcut_binding::ShortcutPlatformPolicy {
+        openless_tauri_shared::shortcut_binding::ShortcutPlatformPolicy::Windows
+    }
+
     fn open_path_in_file_manager(&self, path: &std::path::Path) -> Result<(), String> {
-        commands::open_path_in_file_manager(path)
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        fn wide_null(value: &str) -> Vec<u16> {
+            value.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+
+        let operation = wide_null("open");
+        let target = wide_null(&path.display().to_string());
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(operation.as_ptr()),
+                PCWSTR(target.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result.0 as isize <= 32 {
+            Err(format!("ShellExecuteW failed: {}", result.0 as isize))
+        } else {
+            Ok(())
+        }
     }
 
     fn refresh_tray_microphone_menu(&self, app: &AppHandle) -> Result<(), String> {
         refresh_tray_microphone_menu(app).map_err(|e| e.to_string())
+    }
+
+    fn log_dir_path(&self) -> std::path::PathBuf {
+        log_dir_path()
+    }
+
+    fn capture_frontmost_app(&self) -> Option<String> {
+        coordinator::capture_frontmost_app()
+    }
+
+    fn copy_text_to_clipboard(&self, text: &str) -> Result<(), String> {
+        insertion::copy_text_to_clipboard(text)
     }
 
     fn retire_dictation_references(&self, session_id: openless_core::SessionId) {
@@ -174,6 +214,36 @@ impl openless_desktop_tauri::hooks::DesktopHostHooks for WindowsDesktopHostHooks
         }
     }
 
+    fn apply_windows_keyboard(
+        &self,
+        target: &openless_core::WindowsKeyboardRuntimeTarget,
+    ) -> Result<(), String> {
+        windows_ime_profile::apply_windows_openless_keyboard_list(
+            target.openless_language_profile_enabled,
+        )
+    }
+
+    fn sync_low_latency_capture(&self, prefs: &openless_core::UserPreferences) {
+        let warm_hub = recorder::warm_capture_hub();
+        warm_hub.configure(
+            recorder::warm_capture_enabled(
+                prefs.low_latency_dictation_enabled,
+                warm_hub.activation_is_active(),
+            ),
+            (!prefs.microphone_device_name.trim().is_empty())
+                .then(|| prefs.microphone_device_name.clone()),
+            openless_core::AudioProcessingConfig {
+                enhancement_enabled: prefs.audio_enhancement_enabled,
+                echo_cancellation_enabled: prefs.echo_cancellation_enabled,
+                dsp: prefs.audio_dsp,
+            },
+        );
+    }
+
+    fn windows_ime_status(&self) -> openless_core::shared_types::WindowsImeStatus {
+        windows_ime_profile::get_windows_ime_status()
+    }
+
     fn voice_edit_open_on_blocking_pool(&self) -> bool {
         true
     }
@@ -181,6 +251,105 @@ impl openless_desktop_tauri::hooks::DesktopHostHooks for WindowsDesktopHostHooks
     fn refresh_voice_activation_after_sherpa_download(&self) -> bool {
         true
     }
+
+    fn ask_capsule_action(
+        &self,
+        window: &tauri::WebviewWindow,
+        session_id: Option<&str>,
+        cancel: bool,
+    ) -> bool {
+        window.label() == "capsule"
+            && session_id.is_some_and(|id| {
+                window
+                    .try_state::<Arc<ask_window::Desktop>>()
+                    .is_some_and(|ask| {
+                        (if cancel {
+                            ask.capsule_cancel(id)
+                        } else {
+                            ask.capsule_stop(id)
+                        }) || ask.recognizes_capsule(id)
+                    })
+            })
+    }
+
+    fn activity_app_icons(
+        &self,
+        _app: AppHandle,
+        names: Vec<String>,
+        _recorded_apps: Vec<(String, String)>,
+    ) -> futures_util::future::BoxFuture<'static, std::collections::BTreeMap<String, String>> {
+        Box::pin(async move { activity_app_icons::windows_icons(names).await })
+    }
+
+    fn input_app_icons(
+        &self,
+        _app: AppHandle,
+        apps: Vec<openless_core::app_style_routing::InputApp>,
+    ) -> futures_util::future::BoxFuture<'static, std::collections::BTreeMap<String, String>> {
+        let ids: Vec<String> = apps.into_iter().map(|app| app.id).collect();
+        Box::pin(async move { activity_app_icons::windows_icons(ids).await })
+    }
+
+    fn siwc_service(&self) -> Option<Arc<openless_core::siwc::SiwcService>> {
+        Some(persistence::siwc::siwc_service())
+    }
+
+    fn foundry_local_supported(&self) -> bool {
+        true
+    }
+
+    fn sherpa_local_supported(&self) -> bool {
+        true
+    }
+
+    fn open_external_url(&self, url: &str) -> Result<(), String> {
+        external_url::open_external_url(url)
+    }
+
+    fn open_system_settings(&self, pane: &str) -> Result<(), String> {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        fn wide_null(value: &str) -> Vec<u16> {
+            value.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+
+        let uri = match pane {
+            "microphone" => "ms-settings:privacy-microphone",
+            "sound" => "ms-settings:sound",
+            "accessibility" => "ms-settings:easeofaccess",
+            _ => "ms-settings:",
+        };
+
+        let operation = wide_null("open");
+        let target = wide_null(uri);
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(operation.as_ptr()),
+                PCWSTR(target.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+
+        if result.0 as isize <= 32 {
+            Err(format!("ShellExecuteW failed: {}", result.0 as isize))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub(crate) fn init_desktop_hooks() {
+    persistence::init_platform_hooks();
+    recorder::init_platform_hooks();
+    openless_desktop_tauri::hooks::install_desktop_hooks(
+        Arc::new(WindowsDesktopHostHooks),
+        Arc::new(remote_server::PlatformPinPersistence),
+    );
 }
 
 pub fn run() {
@@ -188,12 +357,7 @@ pub fn run() {
         std::process::exit(code);
     }
     tls_crypto::install_tls_crypto_provider();
-    persistence::init_platform_hooks();
-    recorder::init_platform_hooks();
-    openless_desktop_tauri::hooks::install_desktop_hooks(
-        Arc::new(WindowsDesktopHostHooks),
-        Arc::new(remote_server::PlatformPinPersistence),
-    );
+    init_desktop_hooks();
     // Explicit acceptance in a debug bundle bypasses UI, microphone and the
     // system credential vault, but exercises the actual shared/native engines.
     // This entry point does not exist in production release builds.
@@ -1397,7 +1561,7 @@ fn handle_style_tray_menu_event(app: &AppHandle, id: &str) -> bool {
         log::warn!("[tray] ignore stale or disabled style pack tray item id={pack_id}");
         return true;
     }
-    if let Err(err) = commands::activate_style_pack_by_id(&coord, app, pack_id) {
+    if let Err(err) = commands::activate_style_pack_by_id(coord.as_ref(), app, pack_id) {
         log::warn!("[tray] activate style pack from tray failed: {err}");
         return true;
     }

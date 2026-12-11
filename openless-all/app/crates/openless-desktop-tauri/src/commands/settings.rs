@@ -3,13 +3,15 @@ use super::*;
 #[tauri::command]
 pub fn get_settings(core: CoreState<'_>) -> UserPreferences {
     let mut prefs = core.get_preferences();
-    prefs.update_channel = effective_update_channel(None, &prefs, env!("CARGO_PKG_VERSION"));
+    prefs.update_channel = effective_update_channel(None, &prefs, crate::hooks::hooks().app_version());
     sync_low_latency_capture_preferences(&prefs);
     prefs
 }
 
 #[tauri::command]
-pub fn get_voice_activation_state(core: CoreState<'_>) -> Option<openless_core::VoiceActivationStateSnapshot> {
+pub fn get_voice_activation_state(
+    core: CoreState<'_>,
+) -> Option<openless_core::VoiceActivationStateSnapshot> {
     core.latest_voice_activation_state()
 }
 
@@ -19,7 +21,7 @@ pub fn get_default_style_system_prompts() -> StyleSystemPrompts {
 }
 
 struct TauriSettingsRuntime<'a> {
-    coord: &'a Coordinator,
+    coord: &'a dyn DesktopCoordinatorOps,
 }
 
 fn settings_save_error(error: openless_core::BackendError) -> String {
@@ -40,7 +42,7 @@ fn settings_save_error(error: openless_core::BackendError) -> String {
 }
 
 impl<'a> TauriSettingsRuntime<'a> {
-    fn new(coord: &'a Coordinator) -> Self {
+    fn new(coord: &'a dyn DesktopCoordinatorOps) -> Self {
         Self { coord }
     }
 
@@ -52,10 +54,9 @@ impl<'a> TauriSettingsRuntime<'a> {
         &self,
         target: &openless_core::WindowsKeyboardRuntimeTarget,
     ) -> Result<(), openless_core::BackendError> {
-        crate::windows_ime_profile::apply_windows_openless_keyboard_list(
-            target.openless_language_profile_enabled,
-        )
-        .map_err(Self::platform_error)
+        crate::hooks::hooks()
+            .apply_windows_keyboard(target)
+            .map_err(Self::platform_error)
     }
 
     fn apply_hotkeys(
@@ -172,7 +173,7 @@ impl openless_core::SettingsRuntime for TauriSettingsRuntime<'_> {
 }
 
 fn persist_settings_with_host_lock_held(
-    coord: &Coordinator,
+    coord: &dyn DesktopCoordinatorOps,
     prefs: UserPreferences,
 ) -> Result<(), String> {
     coord
@@ -194,7 +195,7 @@ fn persist_settings_with_host_lock_held(
 }
 
 fn persist_settings_preserving_update_channel(
-    coord: &Coordinator,
+    coord: &dyn DesktopCoordinatorOps,
     mut prefs: UserPreferences,
 ) -> Result<(), String> {
     let _host_guard = coord.lock_settings_host();
@@ -204,8 +205,8 @@ fn persist_settings_preserving_update_channel(
     persist_settings_with_host_lock_held(coord, prefs)
 }
 
-pub(crate) fn persist_strict_settings(
-    coord: &Coordinator,
+pub fn persist_strict_settings(
+    coord: &dyn DesktopCoordinatorOps,
     mut prefs: UserPreferences,
 ) -> Result<(), String> {
     let _host_guard = coord.lock_settings_host();
@@ -223,21 +224,8 @@ pub(crate) fn persist_strict_settings(
         .map_err(settings_save_error)
 }
 
-pub(crate) fn sync_low_latency_capture_preferences(prefs: &UserPreferences) {
-    let warm_hub = crate::recorder::warm_capture_hub();
-    warm_hub.configure(
-        crate::recorder::warm_capture_enabled(
-            prefs.low_latency_dictation_enabled,
-            warm_hub.activation_is_active(),
-        ),
-        (!prefs.microphone_device_name.trim().is_empty())
-            .then(|| prefs.microphone_device_name.clone()),
-        openless_core::AudioProcessingConfig {
-            enhancement_enabled: prefs.audio_enhancement_enabled,
-            echo_cancellation_enabled: prefs.echo_cancellation_enabled,
-            dsp: prefs.audio_dsp,
-        },
-    );
+pub fn sync_low_latency_capture_preferences(prefs: &UserPreferences) {
+    crate::hooks::hooks().sync_low_latency_capture(prefs);
 }
 
 fn voice_activation_preferences_changed(
@@ -274,7 +262,7 @@ fn validate_voice_activation_preferences(prefs: &UserPreferences) -> Result<(), 
 }
 
 async fn invalidate_llm_tests_if_thinking_changed(
-    coord: &Coordinator,
+    coord: &dyn DesktopCoordinatorOps,
     previous: &UserPreferences,
     next: &UserPreferences,
 ) -> Result<(), String> {
@@ -290,18 +278,19 @@ async fn invalidate_llm_tests_if_thinking_changed(
 
 #[tauri::command]
 pub async fn set_settings(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     app: AppHandle,
     prefs: serde_json::Value,
     edits: Option<std::collections::BTreeMap<String, serde_json::Value>>,
 ) -> Result<UserPreferences, String> {
-    let prefs = UserPreferences::decode_value_with_profile(prefs, coord.backend().platform_profile())
-        .map_err(|e| e.to_string())?;
+    let prefs =
+        UserPreferences::decode_value_with_profile(prefs, coord.backend().platform_profile())
+            .map_err(|e| e.to_string())?;
     set_settings_typed(coord, app, prefs, edits).await
 }
 
 async fn set_settings_typed(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     app: AppHandle,
     mut prefs: UserPreferences,
     edits: Option<std::collections::BTreeMap<String, serde_json::Value>>,
@@ -324,12 +313,12 @@ async fn set_settings_typed(
         .map_err(|e| e.to_string())?;
     sync_style_pack_preferences(&mut prefs, &packs);
     validate_voice_activation_preferences(&prefs)?;
-    invalidate_llm_tests_if_thinking_changed(&coord, &remote_prev, &prefs).await?;
+    invalidate_llm_tests_if_thinking_changed(&**coord, &remote_prev, &prefs).await?;
     // Persist changed fields and notify every WebView through the shared settings path.
     if let Some(edits) = edits {
-        persist_setting_fields(&coord, &edits)?;
+        persist_setting_fields(&**coord, &edits)?;
     } else {
-        persist_settings_preserving_update_channel(&coord, prefs)?;
+        persist_settings_preserving_update_channel(&**coord, prefs)?;
     }
     let prefs = coord.backend().get_preferences();
     sync_low_latency_capture_preferences(&prefs);
@@ -346,8 +335,9 @@ async fn set_settings_typed(
     coord.sync_capsule_style_from_preferences();
     // Rebuild the client connection pool immediately when the system-proxy switch changes (issue #869).
     if remote_prev.use_system_proxy != prefs.use_system_proxy {
-        crate::net::set_use_system_proxy(prefs.use_system_proxy);
+        openless_core::net::set_use_system_proxy(prefs.use_system_proxy);
     }
+
     // refresh_tray_microphone_menu calls NSStatusItem.set_menu internally and must run on
     // the main thread. set_settings is an async Tauri command and is not on the macOS UI
     // main thread while executing; calling it directly from here trips the macOS main-thread
@@ -357,7 +347,7 @@ async fn set_settings_typed(
     let app_for_main = app.clone();
     let prefs_for_main = prefs.clone();
     let _ = app.run_on_main_thread(move || {
-        if let Err(err) = crate::refresh_tray_microphone_menu(&app_for_main) {
+        if let Err(err) = crate::hooks::hooks().refresh_tray_microphone_menu(&app_for_main) {
             log::warn!("[tray] refresh microphone menu after settings save failed: {err}");
             let tray_state = app_for_main.state::<TrayMicrophoneMenuState>();
             sync_tray_microphone_selection(
@@ -406,7 +396,7 @@ mod tests {
 
     #[test]
     fn settings_save_preserves_current_style_preferences_before_write() {
-        let packs = crate::types::builtin_style_packs();
+        let packs = openless_core::shared_types::builtin_style_packs();
         let current = UserPreferences {
             default_mode: PolishMode::Light,
             active_style_pack_id: builtin_style_pack_id(PolishMode::Light).to_string(),
@@ -484,7 +474,6 @@ mod tests {
         assert_eq!(stale_payload.update_channel, UpdateChannel::Stable);
         assert!(stale_payload.update_channel_explicit);
     }
-
 }
 
 // ─────────────────────────── release channel (Beta opt-in) ───────────────────────────
@@ -533,12 +522,12 @@ fn preserve_update_channel_preferences(incoming: &mut UserPreferences, current: 
 #[tauri::command]
 pub fn get_update_channel(core: CoreState<'_>) -> UpdateChannel {
     let prefs = core.get_preferences();
-    effective_update_channel(None, &prefs, env!("CARGO_PKG_VERSION"))
+    effective_update_channel(None, &prefs, crate::hooks::hooks().app_version())
 }
 
 #[tauri::command]
 pub fn set_update_channel(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     channel: UpdateChannel,
 ) -> Result<(), String> {
     // Channel read and persistence must share one write critical section, so they can't be
@@ -548,7 +537,7 @@ pub fn set_update_channel(
     if !select_update_channel(&mut prefs, channel) {
         return Ok(());
     }
-    persist_settings_with_host_lock_held(&*coord, prefs)?;
+    persist_settings_with_host_lock_held(&**coord, prefs)?;
     Ok(())
 }
 
@@ -593,7 +582,7 @@ pub async fn fetch_latest_beta_release() -> Result<Option<LatestBetaRelease>, St
 /// `<entry>...</entry>` contains one
 /// `<link rel="alternate" type="text/html" href=".../releases/tag/<tag>"/>` line; grab the
 /// tag via the unique `/releases/tag/` anchor.
-pub(crate) fn parse_latest_beta_from_atom(body: &str) -> Option<LatestBetaRelease> {
+pub fn parse_latest_beta_from_atom(body: &str) -> Option<LatestBetaRelease> {
     for entry in body.split("<entry>").skip(1) {
         let entry_body = entry
             .split_once("</entry>")
@@ -678,6 +667,7 @@ fn extract_between(haystack: &str, open: &str, close: &str) -> Option<String> {
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateMetadata {
     pub rid: tauri::ResourceId,
+
     pub current_version: String,
     pub version: String,
     pub date: Option<String>,
@@ -692,8 +682,9 @@ pub struct AppUpdateMetadata {
 /// channel choice; when none chosen yet, follows the current build type.
 /// Returns None = already up to date; Some(metadata) = an update is available.
 #[tauri::command]
+
 pub async fn app_check_update_with_channel<R: tauri::Runtime>(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     webview: tauri::Webview<R>,
     timeout_ms: Option<u64>,
     channel: Option<UpdateChannel>,
@@ -701,21 +692,21 @@ pub async fn app_check_update_with_channel<R: tauri::Runtime>(
     use tauri_plugin_updater::UpdaterExt;
 
     let prefs = coord.backend().get_preferences();
-    let channel = effective_update_channel(channel, &prefs, env!("CARGO_PKG_VERSION"));
+    let channel = effective_update_channel(channel, &prefs, crate::hooks::hooks().app_version());
     let check_timeout =
         std::time::Duration::from_millis(timeout_ms.unwrap_or(8000).clamp(1000, 15000));
     let builder = webview
         .updater_builder()
         .timeout(check_timeout)
         .endpoints(vec![url::Url::parse(
-            &crate::update_source::endpoint_template(channel),
+            &openless_tauri_shared::update_source::endpoint_template(channel),
         )
         .map_err(|e| e.to_string())?])
         .map_err(|e| e.to_string())?;
     let updater = builder.build().map_err(|e| format!("build updater: {e}"))?;
     let (mirror, github) = tokio::join!(updater.check(), async {
         tokio::time::timeout(check_timeout, async {
-            let manifest = crate::update_source::github_manifest(channel).await?;
+            let manifest = openless_tauri_shared::update_source::github_manifest(channel).await?;
             updater.restore_update(manifest).map_err(|e| e.to_string())
         })
         .await
@@ -734,27 +725,29 @@ pub async fn app_check_update_with_channel<R: tauri::Runtime>(
                 });
             let samples = if equal {
                 tokio::join!(
-                    crate::update_source::probe_download(&mirror.download_url),
-                    crate::update_source::probe_download(&github.download_url)
+                    openless_tauri_shared::update_source::probe_download(&mirror.download_url),
+                    openless_tauri_shared::update_source::probe_download(&github.download_url)
                 )
             } else {
                 (None, None)
             };
-            match crate::update_source::choose_release(
+            match openless_tauri_shared::update_source::choose_release(
                 &mirror.version,
                 &github.version,
                 samples.0,
                 samples.1,
             )? {
-                crate::update_source::ReleaseSource::Mirror => Some(mirror),
-                crate::update_source::ReleaseSource::Github => Some(github),
+                openless_tauri_shared::update_source::ReleaseSource::Mirror => Some(mirror),
+                openless_tauri_shared::update_source::ReleaseSource::Github => Some(github),
             }
         }
         (Ok(Some(update)), Ok(None) | Err(_)) => Some(update),
         (Ok(None) | Err(_), Ok(Some(update))) => Some(update),
         (Ok(None), Ok(None) | Err(_)) | (Err(_), Ok(None)) => None,
         (Err(mirror), Err(github)) => {
-            return Err(format!("official update source: {mirror}; GitHub: {github}"))
+            return Err(format!(
+                "official update source: {mirror}; GitHub: {github}"
+            ))
         }
     };
     let Some(mut update) = update else {
@@ -763,7 +756,7 @@ pub async fn app_check_update_with_channel<R: tauri::Runtime>(
     // PR #1399's source policy, without giving up independent GitHub discovery.
     // Preserve the same version/signature even if the rolling CDN manifest lags.
     let chosen =
-        crate::update_source::resolve_artifact_download_url(update.download_url.as_str()).await;
+        openless_tauri_shared::update_source::resolve_artifact_download_url(update.download_url.as_str()).await;
     update.download_url = url::Url::parse(&chosen).map_err(|e| e.to_string())?;
     update.raw_json["url"] = serde_json::Value::String(chosen);
     update.timeout = Some(std::time::Duration::from_secs(
@@ -789,6 +782,7 @@ pub async fn app_check_update_with_channel<R: tauri::Runtime>(
 
 /// Retry only the exact stored signed artifact, never re-discover a different version.
 #[tauri::command]
+
 pub async fn app_update_github_fallback<R: tauri::Runtime>(
     webview: tauri::Webview<R>,
     rid: tauri::ResourceId,
@@ -799,7 +793,7 @@ pub async fn app_update_github_fallback<R: tauri::Runtime>(
         .map_err(|e| e.to_string())?;
     let mut update = (*resource).clone();
     let fallback =
-        crate::update_source::github_fallback_for_cdn_artifact(update.download_url.as_str())
+        openless_tauri_shared::update_source::github_fallback_for_cdn_artifact(update.download_url.as_str())
             .ok_or("No GitHub fallback for this update source")?;
     update.download_url = url::Url::parse(&fallback).map_err(|e| e.to_string())?;
     update.raw_json["url"] = serde_json::Value::String(fallback);
@@ -815,15 +809,23 @@ pub async fn app_update_github_fallback<R: tauri::Runtime>(
 }
 
 /// Replace the single dictation binding under the existing settings transaction.
-pub(crate) fn replace_dictation_hotkey(
-    coord: &Coordinator,
+pub fn replace_dictation_hotkey(
+    coord: &dyn DesktopCoordinatorOps,
     binding: ShortcutBinding,
 ) -> Result<(), String> {
     let _host_guard = coord.lock_settings_host();
     let mut prefs = coord.backend().get_preferences();
     if !binding.is_unassigned() {
-        crate::shortcut_binding::validate_binding(&binding).map_err(|error| error.to_string())?;
+        openless_tauri_shared::shortcut_binding::validate_binding_with(&binding, crate::hooks::hooks().shortcut_policy()).map_err(|error| error.to_string())?;
         reject_bare_shift_dictation_shortcut(&binding)?;
+    }
+
+    if let Some(native) = crate::hooks::hooks().native_dictation_primary() {
+        if prefs.dictation_hotkey.primary == native || binding.primary == native {
+            if coord.dictation_shortcut_is_busy() {
+                return Err("macDictationKeyBusy".into());
+            }
+        }
     }
     if binding == prefs.dictation_hotkey {
         // Re-saving an unchanged binding must retry a failed startup listener.
@@ -873,7 +875,7 @@ fn settings_snapshot(backend: &openless_core::OpenLessBackend) -> Result<Setting
 }
 
 fn persist_setting_fields(
-    coord: &Coordinator,
+    coord: &dyn DesktopCoordinatorOps,
     edits: &std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Result<(), String> {
     let _host_guard = coord.lock_settings_host();
@@ -901,7 +903,7 @@ fn persist_setting_fields(
 
 #[tauri::command]
 pub async fn update_setting_fields(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     app: AppHandle,
     edits: std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Result<SettingsSnapshot, String> {

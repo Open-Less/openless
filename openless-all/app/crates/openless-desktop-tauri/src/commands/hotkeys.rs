@@ -1,6 +1,6 @@
 use super::*;
 
-pub(crate) use openless_core::{
+pub use openless_core::{
     reconcile_hotkey_collisions, reject_bare_shift_dictation_shortcut,
     reject_dictation_qa_hotkey_overlap, reject_dictation_translation_hotkey_overlap,
     reject_hotkey_collisions, reject_modifier_only_action_shortcut,
@@ -8,20 +8,36 @@ pub(crate) use openless_core::{
     sync_dictation_hotkey_legacy_fields,
 };
 
+
+fn validate_combo_binding(binding: &ShortcutBinding) -> Result<(), String> {
+    if crate::hooks::hooks()
+        .native_dictation_primary()
+        .is_some_and(|native| binding.primary == native && binding.modifiers.is_empty())
+    {
+        return Ok(());
+    }
+    openless_tauri_shared::shortcut_binding::parse_global_hotkey_with(
+        binding,
+        crate::hooks::hooks().shortcut_policy(),
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn validate_shortcut_binding(binding: ShortcutBinding) -> Result<(), String> {
-    crate::shortcut_binding::validate_binding(&binding).map_err(|e| e.to_string())
+    openless_tauri_shared::shortcut_binding::validate_binding_with(&binding, crate::hooks::hooks().shortcut_policy()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn set_dictation_hotkey(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     binding: Option<ShortcutBinding>,
 ) -> Result<(), String> {
     let coord = Arc::clone(coord.inner());
     tauri::async_runtime::spawn_blocking(move || {
         super::settings::replace_dictation_hotkey(
-            &coord,
+            &*coord,
             binding.unwrap_or_else(ShortcutBinding::unassigned),
         )
     })
@@ -31,12 +47,12 @@ pub async fn set_dictation_hotkey(
 
 #[tauri::command]
 pub fn set_translation_hotkey(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     binding: Option<ShortcutBinding>,
 ) -> Result<(), String> {
     if let Some(binding) = binding.as_ref() {
-        crate::shortcut_binding::validate_binding(binding).map_err(|e| e.to_string())?;
-        crate::shortcut_binding::reject_side_specific_non_dictation(binding)?;
+        openless_tauri_shared::shortcut_binding::validate_binding_with(binding, crate::hooks::hooks().shortcut_policy()).map_err(|e| e.to_string())?;
+        openless_tauri_shared::shortcut_binding::reject_side_specific_non_dictation(binding)?;
     }
     let binding = binding.unwrap_or_else(ShortcutBinding::unassigned);
     let mut prefs = coord.backend().get_preferences();
@@ -45,12 +61,12 @@ pub fn set_translation_hotkey(
         &prefs,
         coord.backend().platform_profile().shortcut_rules.as_ref(),
     )?;
-    super::settings::persist_strict_settings(&coord, prefs)
+    super::settings::persist_strict_settings(&**coord, prefs)
 }
 
 #[tauri::command]
 pub fn set_skip_auto_style_hotkey(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     binding: Option<ShortcutBinding>,
 ) -> Result<(), String> {
     let mut prefs = coord.backend().get_preferences();
@@ -59,19 +75,19 @@ pub fn set_skip_auto_style_hotkey(
         &prefs,
         coord.backend().platform_profile().shortcut_rules.as_ref(),
     )?;
-    super::settings::persist_strict_settings(&coord, prefs)
+    super::settings::persist_strict_settings(&**coord, prefs)
 }
 
 /// Sets the "switch style" global hotkey. `binding == None` (frontend passes null) = disable:
 /// clears the binding and unregisters the global key.
 #[tauri::command]
 pub fn set_switch_style_hotkey(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     binding: Option<ShortcutBinding>,
 ) -> Result<(), String> {
     if let Some(binding) = binding.as_ref() {
-        crate::shortcut_binding::validate_binding(binding).map_err(|e| e.to_string())?;
-        crate::shortcut_binding::reject_side_specific_non_dictation(binding)?;
+        openless_tauri_shared::shortcut_binding::validate_binding_with(binding, crate::hooks::hooks().shortcut_policy()).map_err(|e| e.to_string())?;
+        openless_tauri_shared::shortcut_binding::reject_side_specific_non_dictation(binding)?;
         reject_modifier_only_action_shortcut(binding)?;
     }
     let mut prefs = coord.backend().get_preferences();
@@ -80,18 +96,18 @@ pub fn set_switch_style_hotkey(
         &prefs,
         coord.backend().platform_profile().shortcut_rules.as_ref(),
     )?;
-    super::settings::persist_strict_settings(&coord, prefs)
+    super::settings::persist_strict_settings(&**coord, prefs)
 }
 
 /// Sets the "open app" global hotkey. `binding == None` (frontend passes null) = disable (same as above).
 #[tauri::command]
 pub fn set_open_app_hotkey(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     binding: Option<ShortcutBinding>,
 ) -> Result<(), String> {
     if let Some(binding) = binding.as_ref() {
-        crate::shortcut_binding::validate_binding(binding).map_err(|e| e.to_string())?;
-        crate::shortcut_binding::reject_side_specific_non_dictation(binding)?;
+        openless_tauri_shared::shortcut_binding::validate_binding_with(binding, crate::hooks::hooks().shortcut_policy()).map_err(|e| e.to_string())?;
+        openless_tauri_shared::shortcut_binding::reject_side_specific_non_dictation(binding)?;
         reject_modifier_only_action_shortcut(binding)?;
     }
     let mut prefs = coord.backend().get_preferences();
@@ -100,18 +116,18 @@ pub fn set_open_app_hotkey(
         &prefs,
         coord.backend().platform_profile().shortcut_rules.as_ref(),
     )?;
-    super::settings::persist_strict_settings(&coord, prefs)
+    super::settings::persist_strict_settings(&**coord, prefs)
 }
 
 /// Sets the standalone quick-note hotkey. None = disable.
 #[tauri::command]
 pub fn set_quick_note_hotkey(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     binding: Option<ShortcutBinding>,
 ) -> Result<(), String> {
     if let Some(binding) = binding.as_ref() {
-        crate::shortcut_binding::validate_binding(binding).map_err(|e| e.to_string())?;
-        crate::shortcut_binding::reject_side_specific_non_dictation(binding)?;
+        openless_tauri_shared::shortcut_binding::validate_binding_with(binding, crate::hooks::hooks().shortcut_policy()).map_err(|e| e.to_string())?;
+        openless_tauri_shared::shortcut_binding::reject_side_specific_non_dictation(binding)?;
         reject_modifier_only_action_shortcut(binding)?;
     }
     let mut prefs = coord.backend().get_preferences();
@@ -120,7 +136,7 @@ pub fn set_quick_note_hotkey(
         &prefs,
         coord.backend().platform_profile().shortcut_rules.as_ref(),
     )?;
-    super::settings::persist_strict_settings(&coord, prefs)
+    super::settings::persist_strict_settings(&**coord, prefs)
 }
 
 /// Sets the Selection Polish global hotkey. Core produces an explicit effect target first; persistence happens
@@ -129,12 +145,12 @@ pub fn set_quick_note_hotkey(
 
 #[tauri::command]
 pub fn set_selection_polish_hotkey(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     binding: Option<ShortcutBinding>,
 ) -> Result<(), String> {
     if let Some(binding) = binding.as_ref() {
-        crate::shortcut_binding::validate_binding(binding).map_err(|e| e.to_string())?;
-        crate::shortcut_binding::reject_side_specific_non_dictation(binding)?;
+        openless_tauri_shared::shortcut_binding::validate_binding_with(binding, crate::hooks::hooks().shortcut_policy()).map_err(|e| e.to_string())?;
+        openless_tauri_shared::shortcut_binding::reject_side_specific_non_dictation(binding)?;
         reject_bare_shift_dictation_shortcut(binding)?;
     }
     let mut next = coord.backend().get_preferences();
@@ -143,7 +159,7 @@ pub fn set_selection_polish_hotkey(
         &next,
         coord.backend().platform_profile().shortcut_rules.as_ref(),
     )?;
-    super::settings::persist_strict_settings(&coord, next)
+    super::settings::persist_strict_settings(&**coord, next)
 }
 
 /// Replaces the whole style-pack direct-hotkey table (issue #759). The frontend sends the full list on any
@@ -151,7 +167,7 @@ pub fn set_selection_polish_hotkey(
 /// on failure the old bindings are kept as-is.
 #[tauri::command]
 pub fn set_style_pack_hotkeys(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     hotkeys: Vec<StylePackHotkey>,
 ) -> Result<(), String> {
     let mut preferences = coord.backend().get_preferences();
@@ -161,7 +177,7 @@ pub fn set_style_pack_hotkeys(
         coord.backend().platform_profile().shortcut_rules.as_ref(),
     )?;
     preferences.style_pack_hotkeys = hotkeys;
-    super::settings::persist_strict_settings(&coord, preferences)
+    super::settings::persist_strict_settings(&**coord, preferences)
 }
 
 #[tauri::command]
@@ -171,23 +187,23 @@ pub fn validate_combo_hotkey(binding: ComboBinding) -> Result<(), String> {
         modifiers: binding.modifiers,
     };
     reject_bare_shift_dictation_shortcut(&shortcut)?;
-    crate::combo_hotkey::validate_binding(&shortcut).map_err(|e| e.to_string())
+    validate_combo_binding(&shortcut).map_err(|e| e.to_string())
 }
 
 /// Sets the custom recording combo key and hot-swaps the monitor.
 #[tauri::command]
 pub async fn set_combo_hotkey(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     binding: ComboBinding,
 ) -> Result<(), String> {
     let shortcut = ShortcutBinding {
         primary: binding.primary,
         modifiers: binding.modifiers,
     };
-    crate::combo_hotkey::validate_binding(&shortcut).map_err(|error| error.to_string())?;
+    validate_combo_binding(&shortcut).map_err(|error| error.to_string())?;
     let coord = Arc::clone(coord.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        super::settings::replace_dictation_hotkey(&coord, shortcut)
+        super::settings::replace_dictation_hotkey(&*coord, shortcut)
     })
     .await
     .map_err(|error| error.to_string())?

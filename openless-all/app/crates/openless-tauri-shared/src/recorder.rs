@@ -499,7 +499,7 @@ impl ArchiveTargets {
 
 /// 「处理前」音频的落盘通道：DSP 线程在处理每一帧之前先按这里落原始 PCM。
 #[derive(Clone)]
-pub(crate) struct RawTap {
+pub struct RawTap {
     /// 额外的 `<session>.raw.wav`（只在两份都要时存在）。
     raw_writer: Option<Arc<WavArchiveWriter>>,
     /// 主档案；`write_processed == false` 时原始 PCM 直接写进这里。

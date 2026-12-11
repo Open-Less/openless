@@ -1,6 +1,6 @@
 use super::*;
 
-use openless_tauri_shared::capsule::capsule_picker;
+use openless_tauri_shared::capsule::capsule_style_menu;
 
 #[tauri::command]
 pub async fn get_startup_snapshot(
@@ -11,9 +11,9 @@ pub async fn get_startup_snapshot(
 
 #[tauri::command]
 pub async fn get_capsule_snapshot(
-    coord: CoordinatorState<'_>,
-) -> Result<Option<crate::tauri_coordinator_host::CapsuleSnapshot>, String> {
-    Ok(coord.tauri_host().capsule_snapshot())
+    coord: CoordinatorOpsState<'_>,
+) -> Result<Option<CapsuleSnapshot>, String> {
+    Ok(coord.capsule_snapshot())
 }
 
 fn caption_trace_surface(
@@ -53,7 +53,9 @@ async fn ensure_core_started(core: &openless_core::OpenLessBackend) -> Result<()
 }
 
 #[tauri::command]
-pub fn get_dictation_style_target(core: CoreState<'_>) -> Option<openless_core::DictationStyleTarget> {
+pub fn get_dictation_style_target(
+    core: CoreState<'_>,
+) -> Option<openless_core::DictationStyleTarget> {
     core.dictation_style_target()
 }
 
@@ -63,7 +65,8 @@ pub fn update_dictation_style(
     session_id: openless_core::SessionId,
     selection: openless_core::dictation_context::DictationStyleSelection,
 ) -> Result<openless_core::DictationStyleTarget, String> {
-    core.update_dictation_style(session_id, selection).map_err(|error| error.to_string())
+    core.update_dictation_style(session_id, selection)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -78,7 +81,7 @@ pub async fn start_dictation(core: CoreState<'_>) -> Result<(), String> {
 #[tauri::command]
 pub async fn stop_dictation(
     core: CoreState<'_>,
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     window: tauri::WebviewWindow,
     session_id: Option<String>,
 ) -> Result<(), String> {
@@ -90,12 +93,20 @@ pub async fn stop_dictation(
     if let Some(id) = session_id {
         let id: openless_core::SessionId = serde_json::from_value(serde_json::Value::String(id))
             .map_err(|_| "invalid session id".to_string())?;
-        return core.submit_dictation_session(id, Default::default()).await.map(|_| ()).map_err(|error| error.to_string());
+        return core
+            .submit_dictation_session(id, Default::default())
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string());
     }
     if coord.stop_less_computer_recording().await? {
         return Ok(());
     }
-    let id = core.snapshot().dictation.session_id.ok_or("no active dictation session")?;
+    let id = core
+        .snapshot()
+        .dictation
+        .session_id
+        .ok_or("no active dictation session")?;
     core.submit_dictation_session(id, Default::default())
         .await
         .map(|_| ())
@@ -105,7 +116,7 @@ pub async fn stop_dictation(
 #[tauri::command]
 pub async fn cancel_dictation(
     core: CoreState<'_>,
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     window: tauri::WebviewWindow,
     session_id: Option<String>,
 ) -> Result<(), String> {
@@ -121,25 +132,26 @@ pub async fn cancel_dictation(
         })
         .transpose()?;
     if let Some(id) = parsed_id.or_else(|| core.dictation_cancel_target()) {
-        return core.cancel_dictation(Some(id)).await.map_err(|error| error.to_string());
+        return core
+            .cancel_dictation(Some(id))
+            .await
+            .map_err(|error| error.to_string());
     }
     coord.cancel_active_voice().await;
     Ok(())
 }
 
-fn ask_capsule_action(window: &tauri::WebviewWindow, session_id: Option<&str>, cancel: bool) -> bool {
-    window.label() == "capsule"
-        && session_id.is_some_and(|id| {
-            window.try_state::<Arc<crate::ask_window::Desktop>>().is_some_and(|ask| {
-                (if cancel { ask.capsule_cancel(id) } else { ask.capsule_stop(id) })
-                    || ask.recognizes_capsule(id)
-            })
-        })
+fn ask_capsule_action(
+    window: &tauri::WebviewWindow,
+    session_id: Option<&str>,
+    cancel: bool,
+) -> bool {
+    crate::hooks::hooks().ask_capsule_action(window, session_id, cancel)
 }
 
 #[tauri::command]
 pub async fn set_capsule_transcript_visible(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     window: tauri::WebviewWindow,
     visible: bool,
 ) -> Result<(), String> {
@@ -148,20 +160,12 @@ pub async fn set_capsule_transcript_visible(
     if window.label() != "capsule" {
         return Ok(());
     }
-    let host = coord.tauri_host();
-    let Some(capsule) = host.capsule_window() else {
-        return Ok(());
-    };
-    host.run_on_main_thread(move || {
-        if let Err(error) = capsule.set_transcript_visible(visible) {
-            log::warn!("[capsule] transcript visibility layout failed: {error}");
-        }
-    })
+    coord.set_capsule_transcript_visible(visible)
 }
 
 #[tauri::command]
 pub async fn handle_window_hotkey_event(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     event_type: String,
     key: String,
     code: String,
@@ -174,7 +178,7 @@ pub async fn handle_window_hotkey_event(
 
 #[cfg(debug_assertions)]
 #[tauri::command]
-pub async fn inject_hotkey_click_for_dev(coord: CoordinatorState<'_>) -> Result<(), String> {
+pub async fn inject_hotkey_click_for_dev(coord: CoordinatorOpsState<'_>) -> Result<(), String> {
     coord.inject_hotkey_click_for_dev().await
 }
 
@@ -200,7 +204,7 @@ pub async fn repolish(
         .repolish(openless_core::RepolishRequest {
             raw_text,
             style_pack_id,
-            front_app: crate::coordinator::capture_frontmost_app(),
+            front_app: crate::hooks::hooks().capture_frontmost_app(),
         })
         .await
         .map_err(|error| error.to_string())
@@ -226,66 +230,53 @@ pub async fn select_dictation_translation_target(
 #[tauri::command]
 pub async fn set_capsule_language_menu(
     window: Window,
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     session_id: openless_core::SessionId,
     open: bool,
 ) -> Result<(), String> {
-    set_capsule_picker_menu_impl(window, coord, session_id, open, false, None, None).await.map(|_| ())
+    set_capsule_picker_menu_impl(window, coord, session_id, open, false, None, None)
+        .await
+        .map(|_| ())
 }
 
 #[tauri::command]
 pub fn get_capsule_style_menu_request(
     window: Window,
-) -> Result<Option<crate::capsule_style_menu::Request>, String> {
-    if !crate::capsule_style_menu::capsule_label(window.label()) {
+) -> Result<Option<capsule_style_menu::Request>, String> {
+    if !capsule_style_menu::capsule_label(window.label()) {
         return Err("capsule_window_required".into());
     }
-    Ok(crate::capsule_style_menu::pending(window.label()))
+    Ok(capsule_style_menu::pending(window.label()))
 }
 
 #[tauri::command]
 pub async fn set_capsule_style_menu(
     window: Window,
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     session_id: openless_core::SessionId,
     open: bool,
     request_id: Option<String>,
     menu_id: Option<String>,
-) -> Result<Option<crate::capsule_style_menu::Owner>, String> {
+) -> Result<Option<capsule_style_menu::Owner>, String> {
     set_capsule_picker_menu_impl(window, coord, session_id, open, true, request_id, menu_id).await
 }
 
 /// Shared geometry, focus policy and session-bound lifecycle for both pickers.
+
 async fn set_capsule_picker_menu_impl(
     window: Window,
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     session_id: openless_core::SessionId,
     open: bool,
     style: bool,
     request_id: Option<String>,
     menu_id: Option<String>,
-) -> Result<Option<crate::capsule_style_menu::Owner>, String> {
+) -> Result<Option<capsule_style_menu::Owner>, String> {
     let label = window.label().to_string();
-    if !crate::capsule_style_menu::capsule_label(&label) {
+    if !capsule_style_menu::capsule_label(&label) {
         return Err("capsule_window_required".into());
     }
-    let core = coord.backend();
-    let capsule = coord
-        .tauri_host()
-        .capsule_window()
-        .ok_or("capsule_window_unavailable")?;
-    let (send, receive) = tokio::sync::oneshot::channel();
-    capsule.run_on_main_thread(move |capsule| {
-        let result = capsule_picker::dispatch(&core, session_id, open, style, || {
-            if style {
-                capsule.set_style_menu_open(label, session_id, open, request_id, menu_id)
-            } else {
-                capsule.set_translation_menu_open(label, session_id, open).map(|_| None)
-            }
-        });
-        let _ = send.send(result);
-    })?;
-    receive
+    coord
+        .set_capsule_picker_menu(label, session_id, open, style, request_id, menu_id)
         .await
-        .map_err(|_| "capsule_menu_cancelled".to_string())?
 }

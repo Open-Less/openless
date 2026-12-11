@@ -43,7 +43,7 @@ pub async fn check_network() -> NetworkCheckResult {
 /// returns false within the same generation.
 #[tauri::command]
 pub fn take_splash_playback(core: CoreState<'_>) -> bool {
-    let major = env!("CARGO_PKG_VERSION")
+    let major = crate::hooks::hooks().app_version()
         .split('.')
         .next()
         .unwrap_or("0")
@@ -52,14 +52,14 @@ pub fn take_splash_playback(core: CoreState<'_>) -> bool {
 }
 
 #[tauri::command]
-pub fn get_desktop_onboarding_state() -> Result<crate::persistence::DesktopOnboardingState, String> {
-    crate::persistence::desktop_onboarding_state().map_err(|error| error.to_string())
+pub fn get_desktop_onboarding_state() -> Result<openless_tauri_shared::persistence::DesktopOnboardingState, String>
+{
+    openless_tauri_shared::persistence::desktop_onboarding_state().map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub fn set_desktop_onboarding_finished(finished: bool) -> Result<(), String> {
-    crate::persistence::set_desktop_onboarding_finished(finished)
-        .map_err(|error| error.to_string())
+    openless_tauri_shared::persistence::set_desktop_onboarding_finished(finished).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -73,9 +73,9 @@ pub fn mark_tutorial_seen(
     if id.is_empty() || id.len() > 64 {
         return Err("invalid tutorial id".into());
     }
-    crate::persistence::mark_tutorial_seen(
+    openless_tauri_shared::persistence::mark_tutorial_seen(
         id,
-        crate::persistence::TutorialRecord {
+        openless_tauri_shared::persistence::TutorialRecord {
             revision,
             completed_at,
             app_version,
@@ -93,10 +93,10 @@ pub async fn get_hotkey_status(core: CoreState<'_>) -> Result<HotkeyStatus, Stri
         .hotkey_status()
         .await
         .unwrap_or_else(|error| HotkeyStatus {
-            adapter: crate::types::HotkeyAdapterKind::Unavailable,
-            state: crate::types::HotkeyStatusState::Failed,
+            adapter: openless_core::shared_types::HotkeyAdapterKind::Unavailable,
+            state: openless_core::shared_types::HotkeyStatusState::Failed,
             message: Some(error.message.clone()),
-            last_error: Some(crate::types::HotkeyInstallError {
+            last_error: Some(openless_core::shared_types::HotkeyInstallError {
                 code: format!("{:?}", error.code).to_ascii_lowercase(),
                 message: error.message,
             }),
@@ -104,24 +104,24 @@ pub async fn get_hotkey_status(core: CoreState<'_>) -> Result<HotkeyStatus, Stri
 }
 
 #[tauri::command]
-pub fn get_hotkey_capability(coord: CoordinatorState<'_>) -> HotkeyCapability {
+pub fn get_hotkey_capability(coord: CoordinatorOpsState<'_>) -> HotkeyCapability {
     coord.hotkey_capability()
 }
 
 #[tauri::command]
-pub fn set_shortcut_recording_active(coord: CoordinatorState<'_>, active: bool) {
+pub fn set_shortcut_recording_active(coord: CoordinatorOpsState<'_>, active: bool) {
     coord.set_shortcut_recording_active(active);
 }
 
 #[tauri::command]
 pub fn get_windows_ime_status() -> WindowsImeStatus {
-    crate::windows_ime_profile::get_windows_ime_status()
+    crate::hooks::hooks().windows_ime_status()
 }
 
 #[tauri::command]
 pub async fn list_microphone_devices(
     core: CoreState<'_>,
-) -> Result<Vec<crate::recorder::MicrophoneDevice>, String> {
+) -> Result<Vec<openless_tauri_shared::recorder::MicrophoneDevice>, String> {
     core.services()
         .platform
         .microphone_devices()
@@ -129,7 +129,7 @@ pub async fn list_microphone_devices(
         .map(|devices| {
             devices
                 .into_iter()
-                .map(|device| crate::recorder::MicrophoneDevice {
+                .map(|device| openless_tauri_shared::recorder::MicrophoneDevice {
                     name: device.name,
                     is_default: device.is_default,
                 })
@@ -139,11 +139,12 @@ pub async fn list_microphone_devices(
 }
 
 #[tauri::command]
+
 pub async fn start_microphone_level_monitor(
     app: AppHandle,
     device_name: String,
 ) -> Result<(), String> {
-    let warm_hub = crate::recorder::warm_capture_hub();
+    let warm_hub = openless_tauri_shared::recorder::warm_capture_hub();
     if !warm_hub.begin_preview() {
         return Err("dictation is using the microphone".into());
     }
@@ -212,12 +213,16 @@ pub async fn start_microphone_level_monitor(
 
 #[tauri::command]
 pub async fn stop_microphone_level_monitor(app: AppHandle) {
-    let warm_hub = crate::recorder::warm_capture_hub();
+    let warm_hub = openless_tauri_shared::recorder::warm_capture_hub();
+
     let warm_hub_for_error = Arc::clone(&warm_hub);
+
     let app_for_error = app.clone();
+
     let backend_for_resume = app
         .try_state::<Arc<openless_core::OpenLessBackend>>()
         .map(|state| Arc::clone(&*state));
+
     let result = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<MicrophoneMonitorState>();
         let _operation = state.operation.lock();
@@ -228,6 +233,7 @@ pub async fn stop_microphone_level_monitor(app: AppHandle) {
         warm_hub.end_preview();
     })
     .await;
+
     if result.is_err() {
         let state = app_for_error.state::<MicrophoneMonitorState>();
         let _operation = state.operation.lock();
@@ -235,7 +241,9 @@ pub async fn stop_microphone_level_monitor(app: AppHandle) {
             warm_hub_for_error.end_preview();
         }
     }
+
     let _ = result;
+
     if let Some(backend) = backend_for_resume {
         let _ = backend.configure_voice_activation().await;
     }
@@ -262,7 +270,8 @@ pub fn export_error_log(target_path: String) -> Result<(), String> {
 
 fn resolve_openless_log_path() -> Result<std::path::PathBuf, String> {
     let mut candidates = Vec::new();
-    candidates.push(crate::log_dir_path().join("openless.log"));
+
+    candidates.push(crate::hooks::hooks().log_dir_path().join("openless.log"));
 
     if let Some(src) = candidates.iter().find(|path| path.exists()) {
         return Ok(src.clone());
@@ -273,53 +282,4 @@ fn resolve_openless_log_path() -> Result<std::path::PathBuf, String> {
         .collect::<Vec<_>>()
         .join(", ");
     Err(format!("日志文件不存在（已尝试：{tried}）"))
-}
-
-// ─────────────────────────── cursor context (debug only) ───────────────────────────
-
-/// Probe "the body text around the host app's cursor" once and hand the result to the caller.
-///
-/// **Debug only, wired into no product path** (milestone 1 delivered "module works but nobody
-/// calls it"). It exists so that, after install, one can click through real apps one by one and
-/// visually confirm: the content reads correctly, terminals and password fields are blocked, and
-/// a hung app does not freeze the UI.
-///
-/// `delayMs` is what makes this command usable: when invoked from devtools the foreground app is
-/// OpenLess itself, so it would always read our own window. Pass 3000 and there are three seconds
-/// to switch to Notes / VS Code / WeChat and click into an input field before the probe actually
-/// reads.
-///
-/// ```js
-/// await window.__TAURI_INTERNALS__.invoke('debug_read_cursor_context', { delayMs: 3000 })
-/// ```
-#[tauri::command]
-pub async fn debug_read_cursor_context(
-    budget_chars: Option<usize>,
-    delay_ms: Option<u64>,
-) -> crate::host_document::HostDocumentReadResult {
-    if let Some(delay) = delay_ms.filter(|ms| *ms > 0) {
-        // Cap at 30s: this is a manual debug entry point and must not be dragged into a
-        // never-returning command by arguments.
-        tokio::time::sleep(std::time::Duration::from_millis(delay.min(30_000))).await;
-    }
-    let budget = budget_chars
-        .filter(|chars| *chars > 0)
-        .unwrap_or(crate::host_document::DEFAULT_BUDGET_CHARS)
-        .min(crate::host_document::MAX_BUDGET_CHARS);
-
-    let result = crate::host_document::probe_around_cursor(budget).await;
-    // Also log it: install verification usually involves switching to another app and clicking
-    // manually, and digging through the log is easier than digging through devtools.
-    log::info!(
-        "[cursor-context] status={:?} reason={:?} chars={} elapsed={}ms",
-        result.status,
-        result.reason,
-        result
-            .window
-            .as_ref()
-            .map(|w| w.text.chars().count())
-            .unwrap_or(0),
-        result.elapsed_ms,
-    );
-    result
 }

@@ -126,7 +126,7 @@ pub fn add_correction_rule(
 #[tauri::command]
 pub fn accept_pending_correction(
     core: CoreState<'_>,
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     id: String,
 ) -> Result<(), String> {
     match core.accept_pending_correction(&id) {
@@ -141,7 +141,7 @@ pub fn accept_pending_correction(
 
 /// X clicked on the card: drop this entry and record nothing (there is no reject list).
 #[tauri::command]
-pub fn reject_pending_correction(core: CoreState<'_>, coord: CoordinatorState<'_>, id: String) {
+pub fn reject_pending_correction(core: CoreState<'_>, coord: CoordinatorOpsState<'_>, id: String) {
     if core.reject_pending_correction(&id) {
         coord.refresh_vocab_suggestion_presentation(!core.pending_corrections().is_empty());
     }
@@ -149,7 +149,7 @@ pub fn reject_pending_correction(core: CoreState<'_>, coord: CoordinatorState<'_
 
 /// The card expired after 10 seconds, or a new dictation round started.
 #[tauri::command]
-pub fn dismiss_vocab_suggestions(core: CoreState<'_>, coord: CoordinatorState<'_>) {
+pub fn dismiss_vocab_suggestions(core: CoreState<'_>, coord: CoordinatorOpsState<'_>) {
     core.dismiss_pending_corrections();
     coord.refresh_vocab_suggestion_presentation(false);
 }
@@ -166,14 +166,14 @@ pub async fn copy_text_to_clipboard(text: String) -> Result<(), String> {
     if text.is_empty() {
         return Ok(());
     }
-    tauri::async_runtime::spawn_blocking(move || crate::insertion::copy_text_to_clipboard(&text))
+    tauri::async_runtime::spawn_blocking(move || crate::hooks::hooks().copy_text_to_clipboard(&text))
         .await
         .map_err(|error| error.to_string())?
 }
 
 /// The fallback card closed itself (user clicked close / TTL expired).
 #[tauri::command]
-pub fn dismiss_insert_fallback_card(coord: CoordinatorState<'_>) {
+pub fn dismiss_insert_fallback_card(coord: CoordinatorOpsState<'_>) {
     coord.dismiss_insert_fallback_card();
 }
 
@@ -181,7 +181,7 @@ pub fn dismiss_insert_fallback_card(coord: CoordinatorState<'_>) {
 /// ResizeObserver callbacks from stale components.
 #[tauri::command]
 pub fn report_insert_fallback_card_height(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     presentation_id: u64,
     height: f64,
 ) -> Result<(), String> {

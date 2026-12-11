@@ -3,7 +3,7 @@ use super::*;
 #[tauri::command]
 pub async fn get_platform_capabilities(
     core: CoreState<'_>,
-) -> Result<crate::types::PlatformCapabilities, String> {
+) -> Result<openless_core::shared_types::PlatformCapabilities, String> {
     Ok(core
         .services()
         .platform
@@ -14,7 +14,7 @@ pub async fn get_platform_capabilities(
 
 #[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
-    crate::external_url::open_external_url(&url)
+    crate::hooks::hooks().open_external_url(&url)
 }
 
 #[tauri::command]
@@ -38,6 +38,8 @@ pub async fn request_accessibility_permission(
     // System Settings while AXIsProcessTrusted still returns false. Reset only
     // when the user explicitly retries this authorization step, then issue the
     // normal system request against the current app identity.
+
+    crate::hooks::hooks().before_request_accessibility();
     if let Err(error) = core
         .services()
         .platform
@@ -88,47 +90,15 @@ fn map_core_permission(state: openless_core::PermissionState) -> PermissionStatu
     }
 }
 
-/// Opens the requested Windows Settings page.
+/// Jumps to the given privacy pane in macOS System Settings. pane: "accessibility" | "microphone".
 #[tauri::command]
 pub fn open_system_settings(pane: String) -> Result<(), String> {
-    {
-        use windows::core::PCWSTR;
-        use windows::Win32::UI::Shell::ShellExecuteW;
-        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-        fn wide_null(value: &str) -> Vec<u16> {
-            value.encode_utf16().chain(std::iter::once(0)).collect()
-        }
-
-        let uri = match pane.as_str() {
-            "microphone" => "ms-settings:privacy-microphone",
-            "sound" => "ms-settings:sound",
-            "accessibility" => "ms-settings:easeofaccess",
-            _ => "ms-settings:",
-        };
-
-        let operation = wide_null("open");
-        let target = wide_null(uri);
-        let result = unsafe {
-            ShellExecuteW(
-                None,
-                PCWSTR(operation.as_ptr()),
-                PCWSTR(target.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-
-        if result.0 as isize <= 32 {
-            Err(format!("ShellExecuteW failed: {}", result.0 as isize))
-        } else {
-            Ok(())
-        }
-    }
+    crate::hooks::hooks().open_system_settings(&pane)
 }
 
-/// Requests microphone permission through the Windows platform service.
+/// Triggers macOS's "allow OpenLess to access the microphone" system dialog.
+/// Same semantics as Swift `MicrophonePermission.request()`: trust only the system
+/// permission callback, never fake the grant state from cpal stream success.
 #[tauri::command]
 pub async fn trigger_microphone_prompt(core: CoreState<'_>) -> Result<(), String> {
     let status = request_microphone_permission(core).await?;

@@ -18,12 +18,14 @@ pub fn set_app_style_assignment(
     core: CoreState<'_>,
     assignment: AppStyleAssignment,
 ) -> Result<AppStyleRouting, String> {
-    core.set_app_style_assignment(assignment).map_err(|error| error.to_string())
+    core.set_app_style_assignment(assignment)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub fn clear_input_app_history(core: CoreState<'_>) -> Result<AppStyleRouting, String> {
-    core.clear_input_app_history().map_err(|error| error.to_string())
+    core.clear_input_app_history()
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -31,25 +33,27 @@ pub async fn get_input_app_icons(
     app: AppHandle,
     core: CoreState<'_>,
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
-    let inputs = core.app_style_routing().map_err(|error| error.to_string())?
-        .apps.into_iter().map(|entry| entry.app);
-    {
-        let _ = app;
-        Ok(crate::activity_app_icons::windows_icons(inputs.map(|app| app.id).collect()).await)
-    }
+    let inputs = core
+        .app_style_routing()
+        .map_err(|error| error.to_string())?
+        .apps
+        .into_iter()
+        .map(|entry| entry.app);
+
+    Ok(crate::hooks::hooks().input_app_icons(app, inputs.collect()).await)
 }
 
 fn refresh_tray_menu_async(app: &AppHandle) {
     let app_for_main = app.clone();
     let _ = app.run_on_main_thread(move || {
-        if let Err(err) = crate::refresh_tray_microphone_menu(&app_for_main) {
+        if let Err(err) = crate::hooks::hooks().refresh_tray_microphone_menu(&app_for_main) {
             log::warn!("[tray] refresh after style change failed: {err}");
         }
     });
 }
 
-pub(crate) fn activate_style_pack_by_id(
-    coord: &Coordinator,
+pub fn activate_style_pack_by_id(
+    coord: &dyn DesktopCoordinatorOps,
     app: &AppHandle,
     id: &str,
 ) -> Result<StylePack, String> {
@@ -68,8 +72,8 @@ pub(crate) fn activate_style_pack_by_id(
     Ok(pack)
 }
 
-pub(crate) fn activate_builtin_style_mode(
-    coord: &Coordinator,
+pub fn activate_builtin_style_mode(
+    coord: &dyn DesktopCoordinatorOps,
     app: &AppHandle,
     mode: PolishMode,
 ) -> Result<(), String> {
@@ -161,11 +165,11 @@ pub fn read_style_pack_icon(core: CoreState<'_>, id: String) -> Result<Option<St
 
 #[tauri::command]
 pub fn set_active_style_pack(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     app: AppHandle,
     id: String,
 ) -> Result<StylePack, String> {
-    activate_style_pack_by_id(&coord, &app, &id)
+    activate_style_pack_by_id(&**coord, &app, &id)
 }
 
 #[tauri::command]
@@ -204,7 +208,7 @@ pub fn reset_builtin_style_pack(
 
 #[tauri::command]
 pub fn delete_style_pack(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     core: CoreState<'_>,
     app: AppHandle,
     id: String,
@@ -237,6 +241,7 @@ pub fn import_style_pack_from_zip(
             "file-path"
         }
     );
+
     core.import_style_pack_path(std::path::Path::new(&zip_path))
         .map_err(|e| e.to_string())
 }
@@ -255,6 +260,7 @@ pub fn export_style_pack_to_zip(
             "file-path"
         }
     );
+
     core.export_style_pack_path(&id, std::path::Path::new(&target_path))
         .map_err(|e| e.to_string())?;
     Ok(target_path)
@@ -264,11 +270,11 @@ pub fn export_style_pack_to_zip(
 
 #[tauri::command]
 pub fn set_default_polish_mode(
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     app: AppHandle,
     mode: PolishMode,
 ) -> Result<(), String> {
-    activate_builtin_style_mode(&coord, &app, mode)
+    activate_builtin_style_mode(&**coord, &app, mode)
 }
 
 #[tauri::command]

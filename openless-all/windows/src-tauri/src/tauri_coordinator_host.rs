@@ -794,16 +794,7 @@ struct CapsuleLayoutState {
     topology: u64,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CapsuleSnapshot {
-    #[serde(flatten)]
-    pub(crate) payload: CapsulePayload,
-    pub(crate) transcript: String,
-    pub(crate) sequence: u64,
-    pub(crate) revision: u64,
-    pub(crate) payload_revision: u64,
-}
+pub(crate) use openless_desktop_tauri::hooks::CapsuleSnapshot;
 
 struct CapsuleMenuFrame {
     label: String,

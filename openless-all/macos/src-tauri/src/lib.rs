@@ -208,12 +208,32 @@ impl openless_desktop_tauri::hooks::DesktopHostHooks for MacosDesktopHostHooks {
         env!("CARGO_PKG_VERSION")
     }
 
+    fn shortcut_policy(&self) -> openless_tauri_shared::shortcut_binding::ShortcutPlatformPolicy {
+        openless_tauri_shared::shortcut_binding::ShortcutPlatformPolicy::Macos
+    }
+
     fn open_path_in_file_manager(&self, path: &std::path::Path) -> Result<(), String> {
-        commands::open_path_in_file_manager(path)
+        std::process::Command::new("open")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     fn refresh_tray_microphone_menu(&self, app: &AppHandle) -> Result<(), String> {
         refresh_tray_microphone_menu(app).map_err(|e| e.to_string())
+    }
+
+    fn log_dir_path(&self) -> std::path::PathBuf {
+        log_dir_path()
+    }
+
+    fn capture_frontmost_app(&self) -> Option<String> {
+        coordinator::capture_frontmost_app()
+    }
+
+    fn copy_text_to_clipboard(&self, text: &str) -> Result<(), String> {
+        insertion::copy_text_to_clipboard(text)
     }
 
     fn retire_dictation_references(&self, session_id: openless_core::SessionId) {
@@ -228,6 +248,155 @@ impl openless_desktop_tauri::hooks::DesktopHostHooks for MacosDesktopHostHooks {
     fn show_main_window(&self, app: &AppHandle) {
         show_main_window(app);
     }
+
+    fn native_dictation_primary(&self) -> Option<&'static str> {
+        Some(macos_dictation_key::PRIMARY)
+    }
+
+    fn focus_chat_panel_keyboard(&self, window: &tauri::Window) -> Result<(), String> {
+        let label = window.label().to_string();
+        let app = window.app_handle().clone();
+        // NSWindow operations must run on the main thread (macOS 26 hard
+        // assertion); the exception guard keeps an AppKit raise from punching
+        // through.
+        let _ = window.app_handle().run_on_main_thread(move || {
+            use objc2::msg_send;
+            use objc2::runtime::AnyObject;
+            let Some(w) = app.get_webview_window(&label) else {
+                return;
+            };
+            let Ok(handle) = w.ns_window() else {
+                log::warn!("[chat-panel] ns_window unavailable; focus skipped");
+                return;
+            };
+            let ns = handle as *mut AnyObject;
+            if ns.is_null() {
+                return;
+            }
+            // SAFETY: the closure performs a single ObjC message send with no
+            // return value and runs no Rust destructors; unwinding past the
+            // closure frame preserves memory safety.
+            let result = unsafe {
+                objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
+                    let nil: *mut AnyObject = std::ptr::null_mut();
+                    let _: () = msg_send![ns, makeKeyAndOrderFront: nil];
+                }))
+            };
+            if let Err(e) = result {
+                log::warn!("[chat-panel] makeKeyAndOrderFront raised (caught): {e:?}");
+            }
+        });
+        Ok(())
+    }
+
+    fn ask_capsule_action(
+        &self,
+        window: &tauri::WebviewWindow,
+        session_id: Option<&str>,
+        cancel: bool,
+    ) -> bool {
+        window.label() == "capsule"
+            && session_id.is_some_and(|id| {
+                window
+                    .try_state::<Arc<ask_window::Desktop>>()
+                    .is_some_and(|ask| {
+                        (if cancel {
+                            ask.capsule_cancel(id)
+                        } else {
+                            ask.capsule_stop(id)
+                        }) || ask.recognizes_capsule(id)
+                    })
+            })
+    }
+
+    fn activity_app_icons(
+        &self,
+        app: AppHandle,
+        names: Vec<String>,
+        recorded_apps: Vec<(String, String)>,
+    ) -> futures_util::future::BoxFuture<'static, std::collections::BTreeMap<String, String>> {
+        Box::pin(async move {
+            activity_app_icons::macos_icons(&app, names, recorded_apps).await
+        })
+    }
+
+    fn input_app_icons(
+        &self,
+        app: AppHandle,
+        apps: Vec<openless_core::app_style_routing::InputApp>,
+    ) -> futures_util::future::BoxFuture<'static, std::collections::BTreeMap<String, String>> {
+        Box::pin(async move { activity_app_icons::macos_input_app_icons(&app, apps).await })
+    }
+
+    fn siwc_service(&self) -> Option<Arc<openless_core::siwc::SiwcService>> {
+        Some(persistence::siwc::siwc_service())
+    }
+
+    fn reject_retired_macos_asr_in_directory(&self) -> bool {
+        true
+    }
+
+    fn apple_speech_supported(&self) -> bool {
+        true
+    }
+
+    fn experimental_asr_available(
+        &self,
+        model: openless_core::experimental_asr::ExperimentalAsrModel,
+    ) -> bool {
+        asr::local::experimental::ExperimentalNativeRuntime::unavailable(model).is_none()
+    }
+
+    fn open_external_url(&self, url: &str) -> Result<(), String> {
+        external_url::open_external_url(url, |url| {
+            let status = std::process::Command::new("/usr/bin/open")
+                .arg(url)
+                .status()
+                .map_err(|err| err.to_string())?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("open returned {status}"))
+            }
+        })
+    }
+
+    fn before_request_accessibility(&self) {
+        reset_tcc_service_for_restart("Accessibility", "guided authorization retry");
+    }
+
+    fn open_system_settings(&self, pane: &str) -> Result<(), String> {
+        let url = match pane {
+            "accessibility" => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            }
+            "microphone" => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+            }
+            _ => "x-apple.systempreferences:com.apple.preference.security?Privacy",
+        };
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        if pane == "accessibility" {
+            extern "C" {
+                fn openless_show_accessibility_guide();
+            }
+            // The AppKit helper schedules its work on the main thread.
+            unsafe { openless_show_accessibility_guide() };
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn init_desktop_hooks() {
+    persistence::init_platform_hooks();
+    recorder::init_platform_hooks();
+    openless_desktop_tauri::hooks::install_desktop_hooks(
+        Arc::new(MacosDesktopHostHooks),
+        Arc::new(remote_server::PlatformPinPersistence),
+    );
 }
 
 pub fn run() {
@@ -235,12 +404,7 @@ pub fn run() {
         std::process::exit(code);
     }
     tls_crypto::install_tls_crypto_provider();
-    persistence::init_platform_hooks();
-    recorder::init_platform_hooks();
-    openless_desktop_tauri::hooks::install_desktop_hooks(
-        Arc::new(MacosDesktopHostHooks),
-        Arc::new(remote_server::PlatformPinPersistence),
-    );
+    init_desktop_hooks();
     // Explicit acceptance in a debug bundle bypasses UI, microphone and the
     // system credential vault, but exercises the actual shared/native engines.
     // This entry point does not exist in production release builds.
@@ -1518,7 +1682,7 @@ fn handle_style_tray_menu_event(app: &AppHandle, id: &str) -> bool {
         log::warn!("[tray] ignore stale or disabled style pack tray item id={pack_id}");
         return true;
     }
-    if let Err(err) = commands::activate_style_pack_by_id(&coord, app, pack_id) {
+    if let Err(err) = commands::activate_style_pack_by_id(coord.as_ref(), app, pack_id) {
         log::warn!("[tray] activate style pack from tray failed: {err}");
         return true;
     }

@@ -71,14 +71,15 @@ pub async fn get_activity_app_icons(
         .map(|(name, _)| name)
         .collect();
 
-    {
-        let recorded_apps = core
-            .list_history()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|record| Some((record.app_name?, record.app_bundle_id?)));
-        Ok(crate::activity_app_icons::macos_icons(&app, names, recorded_apps).await)
-    }
+    let recorded_apps: Vec<(String, String)> = core
+        .list_history()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|record| Some((record.app_name?, record.app_bundle_id?)))
+        .collect();
+    Ok(crate::hooks::hooks()
+        .activity_app_icons(app, names, recorded_apps)
+        .await)
 }
 
 fn recording_path_candidates(session_id: &str) -> Result<[std::path::PathBuf; 2], String> {
@@ -86,8 +87,8 @@ fn recording_path_candidates(session_id: &str) -> Result<[std::path::PathBuf; 2]
         return Err("invalid session id".into());
     }
     Ok([
-        crate::persistence::recording_path_for_session(session_id).map_err(|e| e.to_string())?,
-        crate::persistence::quick_note_recording_path_for_session(session_id)
+        openless_tauri_shared::persistence::recording_path_for_session(session_id).map_err(|e| e.to_string())?,
+        openless_tauri_shared::persistence::quick_note_recording_path_for_session(session_id)
             .map_err(|e| e.to_string())?,
     ])
 }
@@ -198,7 +199,7 @@ pub async fn read_audio_recording(session_id: String) -> Result<String, String> 
         return Err("invalid session id".into());
     }
     let path = existing_recording_path(&session_id)?;
-    let _lease = crate::persistence::acquire_recording_archive_lease(&path);
+    let _lease = openless_tauri_shared::persistence::acquire_recording_archive_lease(&path);
     let data = tokio::fs::read(&path).await.map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             "recording not found".into()
@@ -257,7 +258,7 @@ pub async fn export_audio_recording(
 
     tokio::task::spawn_blocking(move || -> Result<String, String> {
         let src = existing_recording_path(&session_id)?;
-        let _lease = crate::persistence::acquire_recording_archive_lease(&src);
+        let _lease = openless_tauri_shared::persistence::acquire_recording_archive_lease(&src);
 
         if configured_directory.is_empty() {
             let file_path = app
@@ -346,7 +347,7 @@ pub async fn retranscribe_recording(
         return Err("historyRetranscribeInvalidId".into());
     }
     let path = existing_recording_path(&session_id)?;
-    let _lease = crate::persistence::acquire_recording_archive_lease(&path);
+    let _lease = openless_tauri_shared::persistence::acquire_recording_archive_lease(&path);
     retranscription::retranscribe_recording_with_path(&core, session_id, |_| Ok(path)).await
 }
 

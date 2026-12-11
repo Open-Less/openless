@@ -13,20 +13,7 @@
 //!   (distinct from permission `Denied`) so "no microphone plugged in" is not misreported as
 //!   "microphone not authorized". See issue #779.
 
-use serde::Serialize;
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum PermissionStatus {
-    Granted,
-    Denied,
-    NotDetermined,
-    Restricted,
-    /// The current platform has no such permission (e.g. Accessibility on Windows).
-    NotApplicable,
-    /// No usable microphone input device right now (not a permission problem).
-    NoDevice,
-}
+pub use openless_desktop_tauri::hooks::PermissionStatus;
 
 /// Whether an error string implies "no usable input device right now" (distinct from permission denied).
 /// cpal's messages vary by platform, so this is a coarse keyword match.

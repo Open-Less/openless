@@ -1,38 +1,77 @@
 use super::*;
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LessComputerEventReplay {
+    pub events: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oldest_sequence: Option<u64>,
+    pub latest_sequence: u64,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_state: Option<openless_core::LessComputerEvent>,
+}
+
+pub fn less_computer_event_replay_after(
+    backend: &openless_core::OpenLessBackend,
+    sequence: u64,
+) -> LessComputerEventReplay {
+    let replay = backend.replay_events_after(sequence);
+    let mut events: Vec<serde_json::Value> = replay
+        .events
+        .into_iter()
+        .filter_map(|event| match event.kind {
+            openless_core::BackendEventKind::LessComputerEvent(event) => {
+                serde_json::to_value(event).ok()
+            }
+            _ => None,
+        })
+        .collect();
+    if let Some(index) = events.iter().rposition(|event| {
+        event.get("kind").and_then(serde_json::Value::as_str) == Some("user")
+            && event.get("fresh").and_then(serde_json::Value::as_bool) == Some(true)
+    }) {
+        events.drain(0..index);
+    }
+    LessComputerEventReplay {
+        events,
+        oldest_sequence: replay.oldest_sequence,
+        latest_sequence: replay.latest_sequence,
+        truncated: replay.truncated,
+        voice_state: backend.event_publisher().latest_less_computer_voice_state(),
+    }
+}
+
+
 /// User clicks ✕ or presses Esc to close the Less Computer panel.
 #[tauri::command]
-pub async fn less_computer_window_dismiss(coord: CoordinatorState<'_>) -> Result<(), String> {
+pub async fn less_computer_window_dismiss(coord: CoordinatorOpsState<'_>) -> Result<(), String> {
     coord.dismiss_less_computer().await
 }
 
 /// Gives the non-activating Less Computer panel keyboard focus.
 #[tauri::command]
 pub fn chat_panel_focus_keyboard(window: Window) -> Result<(), String> {
-    let label = window.label();
-    if label != "less-computer" {
+    if window.label() != "less-computer" {
         return Err("chat_panel_focus_keyboard is only available to chat panels".to_string());
     }
-    {
-        window.set_focus().map_err(|e| e.to_string())
-    }
+    crate::hooks::hooks().focus_chat_panel_keyboard(&window)
 }
 
 /// Panel typed input: a text instruction goes straight into the Less Computer
 /// execution chain (skipping recording and ASR).
 #[tauri::command]
-pub fn less_computer_submit_text(core: CoreState<'_>, coord: CoordinatorState<'_>, text: String) {
+pub fn less_computer_submit_text(core: CoreState<'_>, coord: CoordinatorOpsState<'_>, text: String) {
     let text = text.trim().to_string();
     if text.is_empty() {
         return;
     }
-    let host = coord.tauri_host();
     let backend = Arc::clone(&*core);
-    host.spawn(async move {
+    coord.spawn_host_task(Box::pin(async move {
         if let Err(error) = backend.submit_less_computer(text).await {
             log::warn!("[less-computer] text submit run failed: {error}");
         }
-    });
+    }));
 }
 
 fn require_less_computer_window(window: &Window) -> Result<(), String> {
@@ -48,7 +87,7 @@ fn require_less_computer_window(window: &Window) -> Result<(), String> {
 #[tauri::command]
 pub async fn less_computer_voice_start(
     window: Window,
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     mode: openless_core::LessComputerVoiceMode,
 ) -> Result<(), String> {
     require_less_computer_window(&window)?;
@@ -60,7 +99,7 @@ pub async fn less_computer_voice_start(
 #[tauri::command]
 pub fn less_computer_voice_stop(
     window: Window,
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     session_id: openless_core::SessionId,
 ) -> Result<(), String> {
     require_less_computer_window(&window)?;
@@ -71,7 +110,7 @@ pub fn less_computer_voice_stop(
 #[tauri::command]
 pub async fn less_computer_voice_cancel(
     window: Window,
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
     session_id: openless_core::SessionId,
 ) -> Result<(), String> {
     require_less_computer_window(&window)?;
@@ -84,7 +123,7 @@ pub async fn less_computer_voice_cancel(
 #[tauri::command]
 pub async fn less_computer_task_cancel(
     window: Window,
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
 ) -> Result<(), String> {
     require_less_computer_window(&window)?;
     coord.cancel_less_computer_task().await
@@ -95,7 +134,7 @@ pub async fn less_computer_task_cancel(
 #[tauri::command]
 pub async fn less_computer_window_open(
     window: Window,
-    coord: CoordinatorState<'_>,
+    coord: CoordinatorOpsState<'_>,
 ) -> Result<(), String> {
     if window.label() != "main" {
         return Err("Less Computer can only be opened from the main window".to_string());
@@ -104,9 +143,9 @@ pub async fn less_computer_window_open(
         .backend()
         .ensure_testing_features_enabled()
         .map_err(|error| error.message)?;
-    let host = coord.tauri_host();
+    let coord = Arc::clone(&*coord);
     // Windows WebView creation deadlocks inside a synchronous IPC handler.
-    tauri::async_runtime::spawn_blocking(move || host.show_less_computer())
+    tauri::async_runtime::spawn_blocking(move || coord.show_less_computer())
         .await
         .map_err(|error| format!("Less Computer window task failed: {error}"))?
 }
@@ -127,11 +166,11 @@ pub fn less_computer_sync(
     window: Window,
     core: CoreState<'_>,
     after_sequence: Option<u64>,
-) -> Result<crate::coordinator::LessComputerEventReplay, String> {
+) -> Result<LessComputerEventReplay, String> {
     if window.label() != "less-computer" {
         return Err("sync can only be requested from the Less Computer window".to_string());
     }
-    Ok(crate::coordinator::less_computer_event_replay_after(
+    Ok(less_computer_event_replay_after(
         &core,
         after_sequence.unwrap_or(0),
     ))
