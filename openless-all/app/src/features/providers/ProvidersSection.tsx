@@ -104,6 +104,7 @@ function LlmThinkingToggle({
 
 export { LLM_LABELS } from './labels';
 const ASR_DEFAULT_RESOURCE_ID = 'volc.seedasr.sauc.duration';
+const ASR_ADVANCED_CONFIG_ACCOUNT = 'asr.advanced_config';
 
 /** Credential fields for a single channel card, scoped by channelId. */
 export function ChannelCredentialFields({
@@ -399,6 +400,7 @@ export function ChannelCredentialFields({
 
   const defaultEndpoint = descriptor?.defaultEndpoint;
   const defaultModel = descriptor?.defaultModel;
+  const advancedConfigSaving = Boolean(providerForm?.blocked[ASR_ADVANCED_CONFIG_ACCOUNT]);
 
   if (descriptor?.authRequirement === 'volcengine') {
     const agentPlan = volcengineService === 'agent_plan';
@@ -563,7 +565,7 @@ export function ChannelCredentialFields({
         />
         <ProviderTools
           key={configRevision}
-          disabled={blocked}
+          disabled={blocked || advancedConfigSaving}
           kind="asr"
           modelAccount="asr.model"
           provider={channelId}
@@ -843,7 +845,7 @@ export function ChannelCredentialFields({
       {/* Unified Bailian "fetch models" writes only model, never overwriting the user-chosen region or workspace endpoint. */}
       <ProviderTools
         kind="asr"
-        disabled={Object.values(blockedFields).some(Boolean)}
+        disabled={advancedConfigSaving || Object.values(blockedFields).some(Boolean)}
         modelAccount="asr.model"
         provider={channelId}
         onModelSelected={() => setAsrModelRevision((v) => v + 1)}
@@ -882,7 +884,7 @@ function AsrAdvancedOptions({
   const pendingSavesRef = useRef(0);
 
   useEffect(() => {
-    return register?.('asr.advanced_config', () =>
+    return register?.(ASR_ADVANCED_CONFIG_ACCOUNT, () =>
       saveQueueRef.current.then(
         () => true,
         () => false,
@@ -910,7 +912,7 @@ function AsrAdvancedOptions({
     latestConfigRef.current = defaults;
     void (async () => {
       try {
-        const raw = await readCredential('asr.advanced_config', provider);
+        const raw = await readCredential(ASR_ADVANCED_CONFIG_ACCOUNT, provider);
         if (cancelled) return;
         const config = parseAdvancedAsrConfig(raw);
         lastPersistedConfigRef.current = config;
@@ -963,13 +965,14 @@ function AsrAdvancedOptions({
     applyConfigToUi(next);
 
     pendingSavesRef.current += 1;
-    providerForm?.track('asr.advanced_config', true);
+    providerForm?.track(ASR_ADVANCED_CONFIG_ACCOUNT, true);
     const queued = saveQueueRef.current
       .catch(() => {})
       .then(async () => {
+        const previousRaw = await readCredential(ASR_ADVANCED_CONFIG_ACCOUNT, targetProvider);
         await setCredential(
-          'asr.advanced_config',
-          serializeAdvancedAsrConfig(next),
+          ASR_ADVANCED_CONFIG_ACCOUNT,
+          serializeAdvancedAsrConfig(next, previousRaw),
           targetProvider,
         );
         if (providerRef.current === targetProvider) {
@@ -982,7 +985,7 @@ function AsrAdvancedOptions({
       await queued;
       pendingSavesRef.current -= 1;
       if (pendingSavesRef.current === 0) {
-        providerForm?.track('asr.advanced_config', false);
+        providerForm?.track(ASR_ADVANCED_CONFIG_ACCOUNT, false);
         if (providerRef.current === targetProvider) {
           setStatus('idle');
         }
@@ -993,7 +996,7 @@ function AsrAdvancedOptions({
         saveQueueRef.current = Promise.resolve();
       }
       if (pendingSavesRef.current === 0) {
-        providerForm?.track('asr.advanced_config', false);
+        providerForm?.track(ASR_ADVANCED_CONFIG_ACCOUNT, false);
       }
       if (providerRef.current === targetProvider) {
         if (pendingSavesRef.current === 0) {

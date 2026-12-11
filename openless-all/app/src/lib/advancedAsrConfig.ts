@@ -16,20 +16,21 @@ const DEFAULT_CONFIG: AdvancedAsrConfig = {
   enableNonstream: false,
 };
 
-export function parseAdvancedAsrConfig(raw: string | null): AdvancedAsrConfig {
-  if (!raw) {
-    return { ...DEFAULT_CONFIG };
-  }
-  let value: unknown;
+function parseConfigRecord(raw: string | null): Record<string, unknown> | null {
+  if (!raw) return null;
   try {
-    value = JSON.parse(raw);
+    const value: unknown = JSON.parse(raw);
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
   } catch {
-    return { ...DEFAULT_CONFIG };
+    return null;
   }
-  if (typeof value !== 'object' || value === null) {
-    return { ...DEFAULT_CONFIG };
-  }
-  const record = value as Record<string, unknown>;
+}
+
+export function parseAdvancedAsrConfig(raw: string | null): AdvancedAsrConfig {
+  const record = parseConfigRecord(raw);
+  if (!record) return { ...DEFAULT_CONFIG };
   const rawMs = record.chunkDurationMs;
   const chunkDurationMs =
     typeof rawMs === 'number' && Number.isFinite(rawMs) && rawMs > 0 ? Math.floor(rawMs) : null;
@@ -42,12 +43,9 @@ export function parseAdvancedAsrConfig(raw: string | null): AdvancedAsrConfig {
   };
 }
 
-export function serializeAdvancedAsrConfig(config: AdvancedAsrConfig): string {
-  return JSON.stringify({
-    verboseJson: config.verboseJson,
-    chunkDurationMs: config.chunkDurationMs,
-    enableItn: config.enableItn,
-    enableDdc: config.enableDdc,
-    enableNonstream: config.enableNonstream,
-  });
+export function serializeAdvancedAsrConfig(
+  config: AdvancedAsrConfig,
+  previousRaw: string | null = null,
+): string {
+  return JSON.stringify({ ...parseConfigRecord(previousRaw), ...config });
 }

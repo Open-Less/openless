@@ -85,3 +85,30 @@ assertEqual(
   },
   'serialize/parse round-trip preserves config',
 );
+
+assertEqual(
+  JSON.parse(
+    serializeAdvancedAsrConfig(
+      { ...defaults, enableNonstream: true },
+      '{"bailianProtocol":"async-transcription","futureOption":{"enabled":true},"enableNonstream":false}',
+    ),
+  ),
+  {
+    bailianProtocol: 'async-transcription',
+    futureOption: { enabled: true },
+    enableNonstream: true,
+    verboseJson: false,
+    chunkDurationMs: null,
+    enableItn: true,
+    enableDdc: false,
+  },
+  'saving ASR options preserves fields owned by other providers and future versions',
+);
+
+for (const raw of ['not-json', '[1,2]', 'null']) {
+  assertEqual(
+    JSON.parse(serializeAdvancedAsrConfig(defaults, raw)),
+    defaults,
+    `saving replaces invalid config ${raw} with a config object`,
+  );
+}
