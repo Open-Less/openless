@@ -226,7 +226,10 @@ fn app_icons(names: impl IntoIterator<Item = String>) -> BTreeMap<String, String
                 if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
                     continue;
                 }
-                let data = format!("data:image/png;base64,{}", crate::base64_encode(&bytes));
+                let data = format!(
+                    "data:image/png;base64,{}",
+                    openless_core::history_retranscription::encode_base64_standard(&bytes)
+                );
                 for key in &matching {
                     result.entry((*key).clone()).or_insert_with(|| data.clone());
                 }

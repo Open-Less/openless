@@ -636,6 +636,36 @@ pub struct PcmNormalizer {
     anti_alias: Option<AntiAliasFilter>,
 }
 
+pub use crate::wav_archive;
+
+/// Standard 44-byte RIFF/WAVE header for canonical 16 kHz mono signed 16-bit PCM.
+pub fn dictation_wav_header(data_size: u32) -> [u8; 44] {
+    let riff_size = data_size.saturating_add(36);
+    let byte_rate = DICTATION_SAMPLE_RATE * 2;
+    let mut h = [0u8; 44];
+    h[0..4].copy_from_slice(b"RIFF");
+    h[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    h[8..12].copy_from_slice(b"WAVE");
+    h[12..16].copy_from_slice(b"fmt ");
+    h[16..20].copy_from_slice(&16_u32.to_le_bytes());
+    h[20..22].copy_from_slice(&1_u16.to_le_bytes());
+    h[22..24].copy_from_slice(&1_u16.to_le_bytes());
+    h[24..28].copy_from_slice(&DICTATION_SAMPLE_RATE.to_le_bytes());
+    h[28..32].copy_from_slice(&byte_rate.to_le_bytes());
+    h[32..34].copy_from_slice(&2_u16.to_le_bytes());
+    h[34..36].copy_from_slice(&16_u16.to_le_bytes());
+    h[36..40].copy_from_slice(b"data");
+    h[40..44].copy_from_slice(&data_size.to_le_bytes());
+    h
+}
+
+/// Checked 44-byte RIFF/WAVE header returning `None` when `data_bytes` exceeds the 4 GiB RIFF cap.
+pub fn checked_dictation_wav_header(data_bytes: u64) -> Option<[u8; 44]> {
+    let data_size = u32::try_from(data_bytes).ok()?;
+    let _riff_size = 36_u32.checked_add(data_size)?;
+    Some(dictation_wav_header(data_size))
+}
+
 pub fn encode_dictation_wav(pcm_i16_le: &[u8]) -> Result<Vec<u8>, crate::BackendError> {
     if !pcm_i16_le.len().is_multiple_of(2) {
         return Err(crate::BackendError::new(
@@ -643,32 +673,14 @@ pub fn encode_dictation_wav(pcm_i16_le: &[u8]) -> Result<Vec<u8>, crate::Backend
             "dictation PCM length must be a multiple of two bytes",
         ));
     }
-    let data_size = u32::try_from(pcm_i16_le.len()).map_err(|_| {
+    let header = checked_dictation_wav_header(pcm_i16_le.len() as u64).ok_or_else(|| {
         crate::BackendError::new(
             crate::BackendErrorCode::InvalidArgument,
             "dictation PCM is too large for a WAV container",
         )
     })?;
-    let riff_size = 36_u32.checked_add(data_size).ok_or_else(|| {
-        crate::BackendError::new(
-            crate::BackendErrorCode::InvalidArgument,
-            "dictation WAV size overflow",
-        )
-    })?;
-    let byte_rate = DICTATION_SAMPLE_RATE * 2;
     let mut wav = Vec::with_capacity(44 + pcm_i16_le.len());
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&riff_size.to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16_u32.to_le_bytes());
-    wav.extend_from_slice(&1_u16.to_le_bytes());
-    wav.extend_from_slice(&1_u16.to_le_bytes());
-    wav.extend_from_slice(&DICTATION_SAMPLE_RATE.to_le_bytes());
-    wav.extend_from_slice(&byte_rate.to_le_bytes());
-    wav.extend_from_slice(&2_u16.to_le_bytes());
-    wav.extend_from_slice(&16_u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_size.to_le_bytes());
+    wav.extend_from_slice(&header);
     wav.extend_from_slice(pcm_i16_le);
     Ok(wav)
 }

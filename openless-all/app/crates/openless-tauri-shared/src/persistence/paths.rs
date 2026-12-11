@@ -171,72 +171,16 @@ fn prune_recordings_in_dir(
     retention_days: u32,
     max_entries: Option<u32>,
 ) -> Result<()> {
-    if !dir.exists() {
-        return Ok(());
-    }
-
-    // Step 1: prune by age. Scan .wav only, consistent with step 2; files whose
-    // metadata cannot be read count as "expired" — orphans from fs corruption
-    // or future format changes should be reclaimed, not accumulated forever.
-    if retention_days > 0 {
-        let cutoff = std::time::SystemTime::now()
-            - std::time::Duration::from_secs(u64::from(retention_days) * 24 * 3600);
-        for entry in fs::read_dir(dir).context("read recordings dir")?.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("wav") {
-                continue;
-            }
-            if is_recording_archive_leased(&path) {
-                continue;
-            }
-            let modified = entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .unwrap_or(std::time::UNIX_EPOCH);
-            if modified < cutoff {
-                if let Err(err) = remove_unleased_recording(&path) {
-                    log::warn!("[recordings] prune (days) remove failed for {path:?}: {err}");
-                }
-            }
-        }
-    }
-
-    // Step 2: prune by count. Remaining wavs sorted by mtime descending; delete
-    // those beyond the cap.
-    let cap = max_entries
-        .map(|n| (n as usize).clamp(1, HISTORY_CAP))
-        .unwrap_or(HISTORY_CAP);
-    let mut entries: Vec<(PathBuf, std::time::SystemTime)> = fs::read_dir(dir)
-        .context("read recordings dir")?
-        .flatten()
-        .filter_map(|e| {
-            let path = e.path();
-            // .wav only, so other future archive types are never deleted by
-            // mistake.
-            if path.extension().and_then(|ext| ext.to_str()) != Some("wav") {
-                return None;
-            }
-            let modified = e.metadata().ok()?.modified().ok()?;
-            Some((path, modified))
-        })
-        .collect();
-    if entries.len() <= cap {
-        return Ok(());
-    }
-    entries.sort_by(|a, b| b.1.cmp(&a.1));
-    for (path, _) in entries.into_iter().skip(cap) {
-        if is_recording_archive_leased(&path) {
-            continue;
-        }
-        if let Err(err) = remove_unleased_recording(&path) {
-            log::warn!(
-                "[recordings] prune (count) remove failed for {:?}: {err}",
-                path
-            );
-        }
-    }
-    Ok(())
+    openless_core::wav_archive::prune_wav_recordings(
+        dir,
+        retention_days,
+        max_entries,
+        false,
+        0,
+        is_recording_archive_leased,
+        remove_unleased_recording,
+    )
+    .context("read recordings dir")
 }
 
 /// Recording file path for one session. Does not guarantee the file exists

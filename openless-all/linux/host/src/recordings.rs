@@ -57,24 +57,10 @@ pub fn read_recording_wav(data_dir: &Path, session_id: &str) -> Result<Vec<u8>, 
 }
 
 pub fn recording_pcm(wav: &[u8]) -> Result<&[u8], RecordingError> {
-    if wav.len() <= 44
-        || &wav[..4] != b"RIFF"
-        || &wav[8..12] != b"WAVE"
-        || &wav[12..16] != b"fmt "
-        || u16::from_le_bytes([wav[20], wav[21]]) != 1
-        || u16::from_le_bytes([wav[22], wav[23]]) != 1
-        || u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]) != 16_000
-        || u16::from_le_bytes([wav[34], wav[35]]) != 16
-        || &wav[36..40] != b"data"
-        || !(wav.len() - 44).is_multiple_of(2)
-    {
-        return Err(RecordingError::InvalidWav);
-    }
-    let declared = u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]) as usize;
-    if declared != wav.len() - 44 {
-        return Err(RecordingError::InvalidWav);
-    }
-    Ok(&wav[44..])
+    openless_core::audio::decode_dictation_wav(wav)
+        .ok()
+        .filter(|pcm| !pcm.is_empty())
+        .ok_or(RecordingError::InvalidWav)
 }
 
 #[cfg(test)]

@@ -110,6 +110,7 @@ pub mod voice_activation;
 mod voice_activation_hotkey;
 pub mod voice_edit_session;
 mod voice_session;
+pub mod wav_archive;
 
 mod local_asr_catalog;
 mod local_asr_service;

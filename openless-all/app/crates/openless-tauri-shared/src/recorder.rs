@@ -3677,140 +3677,36 @@ fn update_peak(slot: &AtomicUsize, current: f32) {
 }
 
 /// Simple append-only writer for 16 kHz / mono / 16-bit PCM WAV.
-/// Writes a placeholder header with data_size=0 at construction, appends i16 PCM bytes on each
-/// append, checkpoints header sizes periodically, and finalizes/flushes RIFF and data lengths on
-/// finalize or Drop while latching the first write/size error.
-struct WavArchiver {
-    file: std::fs::File,
-    data_bytes: u64,
-    last_checkpoint_bytes: u64,
-    failed: Option<String>,
-    finalized: bool,
-}
+/// Periodic-checkpoint streaming WAV writer backed by `openless_core::wav_archive::StreamingWavWriter`.
+struct WavArchiver(openless_core::wav_archive::StreamingWavWriter);
 
 impl WavArchiver {
     fn create(path: &Path) -> std::io::Result<Self> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut file = std::fs::File::create(path)?;
-        use std::io::Write;
-        file.write_all(&build_wav_header(0))?;
-        Ok(Self {
-            file,
-            data_bytes: 0,
-            last_checkpoint_bytes: 0,
-            failed: None,
-            finalized: false,
-        })
+        const CHECKPOINT_INTERVAL_BYTES: u64 = 160_000;
+        openless_core::wav_archive::StreamingWavWriter::create_truncate(
+            path,
+            CHECKPOINT_INTERVAL_BYTES,
+        )
+        .map(Self)
     }
 
     fn append(&mut self, pcm_bytes: &[u8]) -> Result<(), String> {
-        if let Some(error) = &self.failed {
-            return Err(error.clone());
-        }
-        use std::io::Write;
-        if let Err(error) = self.file.write_all(pcm_bytes) {
-            // Roll back any partial frame write so the WAV ends cleanly on the last good boundary.
-            let _ = self.file.set_len(44 + self.data_bytes);
-            let _ = self.file.sync_data();
-            let message = format!("wav archive write failed: {error}");
-            self.failed = Some(message.clone());
-            return Err(message);
-        }
-        self.data_bytes = self.data_bytes.saturating_add(pcm_bytes.len() as u64);
-        // Keep the header usable during a long meeting. finalize()/Drop still does
-        // the final sync, but a process kill should not leave data_size=0.
-        const CHECKPOINT_INTERVAL_BYTES: u64 = 160_000;
-        if self.data_bytes.saturating_sub(self.last_checkpoint_bytes) >= CHECKPOINT_INTERVAL_BYTES {
-            self.checkpoint_header()?;
-        }
-        Ok(())
+        self.0.append(pcm_bytes)
     }
 
+    #[cfg(test)]
     fn checkpoint_header(&mut self) -> Result<(), String> {
-        // Repairing retained PCM is independent of whether capture already failed.
-        // Append remains disabled by the latched error, even after this succeeds.
-        let Some(header) = checked_wav_header(self.data_bytes) else {
-            let message = "wav archive exceeds 4 GiB RIFF limit".to_string();
-            return Err(self.failed.get_or_insert(message).clone());
-        };
-        use std::io::{Seek, SeekFrom, Write};
-        let result = (|| -> std::io::Result<()> {
-            self.file.seek(SeekFrom::Start(0))?;
-            self.file.write_all(&header)?;
-            self.file.seek(SeekFrom::Start(44 + self.data_bytes))?;
-            self.file.sync_data()?;
-            Ok(())
-        })();
-        match result {
-            Ok(()) => {
-                self.last_checkpoint_bytes = self.data_bytes;
-                Ok(())
-            }
-            Err(error) => {
-                let message = format!("wav archive header update failed: {error}");
-                Err(self.failed.get_or_insert(message).clone())
-            }
-        }
+        self.0.checkpoint_header()
     }
 
     fn finalize(&mut self) -> Result<(), String> {
-        if self.finalized {
-            return self.failed.clone().map_or(Ok(()), Err);
-        }
-        self.finalized = true;
-        if self.failed.is_some()
-            && self.file.metadata().map(|metadata| metadata.len()).ok()
-                != Some(44 + self.data_bytes)
-        {
-            // Retry a failed partial-append rollback before declaring retained sizes.
-            if let Err(error) = self.file.set_len(44 + self.data_bytes) {
-                log::warn!("[recordings] failed to truncate retained PCM: {error}");
-                return self.failed.clone().map_or(Ok(()), Err);
-            }
-        }
-        let _ = self.checkpoint_header();
-        if let Err(error) = self.file.sync_all() {
-            self.failed
-                .get_or_insert_with(|| format!("wav archive sync failed: {error}"));
-        }
-        self.failed.clone().map_or(Ok(()), Err)
+        self.0.finalize()
     }
 }
 
-impl Drop for WavArchiver {
-    fn drop(&mut self) {
-        if !self.finalized {
-            let _ = self.finalize();
-        }
-    }
-}
-
+#[cfg(test)]
 fn checked_wav_header(data_bytes: u64) -> Option<[u8; 44]> {
-    let data_size = u32::try_from(data_bytes).ok()?;
-    let _total_size = data_size.checked_add(36)?;
-    Some(build_wav_header(data_size))
-}
-
-fn build_wav_header(data_size: u32) -> [u8; 44] {
-    // Standard 44-byte RIFF/WAVE PCM header, hardcoded for 16 kHz / mono / 16-bit.
-    let total_size = data_size.saturating_add(36);
-    let mut h = [0u8; 44];
-    h[0..4].copy_from_slice(b"RIFF");
-    h[4..8].copy_from_slice(&total_size.to_le_bytes());
-    h[8..12].copy_from_slice(b"WAVE");
-    h[12..16].copy_from_slice(b"fmt ");
-    h[16..20].copy_from_slice(&16u32.to_le_bytes()); // fmt chunk size
-    h[20..22].copy_from_slice(&1u16.to_le_bytes()); // PCM
-    h[22..24].copy_from_slice(&1u16.to_le_bytes()); // mono
-    h[24..28].copy_from_slice(&(TARGET_SAMPLE_RATE).to_le_bytes());
-    h[28..32].copy_from_slice(&(TARGET_SAMPLE_RATE * 2).to_le_bytes()); // byte rate (sr * block_align)
-    h[32..34].copy_from_slice(&2u16.to_le_bytes()); // block align
-    h[34..36].copy_from_slice(&16u16.to_le_bytes()); // bits per sample
-    h[36..40].copy_from_slice(b"data");
-    h[40..44].copy_from_slice(&data_size.to_le_bytes());
-    h
+    openless_core::audio::checked_dictation_wav_header(data_bytes)
 }
 
 #[cfg(test)]
@@ -5108,7 +5004,7 @@ mod tests {
             let mut archiver = WavArchiver::create(&path).unwrap();
             archiver.append(&[1, 2, 3, 4]).unwrap();
             // Swap in a read-only handle so the next write fails cleanly across platforms.
-            archiver.file = std::fs::File::open(&path).unwrap();
+            *archiver.0.file_mut() = std::fs::File::open(&path).unwrap();
             let err = archiver.append(&[5, 6, 7, 8]).unwrap_err();
             assert!(!err.is_empty());
             assert_eq!(archiver.append(&[9, 10]).unwrap_err(), err);
@@ -5129,17 +5025,17 @@ mod tests {
             archiver.append(&pcm).unwrap();
             let before = std::fs::read(&path).unwrap();
             assert_eq!(&before[40..44], &0u32.to_le_bytes());
-            archiver.file = std::fs::File::open(&path).unwrap();
+            *archiver.0.file_mut() = std::fs::File::open(&path).unwrap();
             let original_error = archiver.append(&[3, 4]).unwrap_err();
-            archiver.file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            *archiver.0.file_mut() = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
             // Model a partial tail whose immediate rollback could not complete.
-            archiver.file.seek(SeekFrom::End(0)).unwrap();
-            archiver.file.write_all(&[0x7f]).unwrap();
+            archiver.0.file_mut().seek(SeekFrom::End(0)).unwrap();
+            archiver.0.file_mut().write_all(&[0x7f]).unwrap();
             assert_eq!(archiver.append(&[5, 6]).unwrap_err(), original_error);
             if explicit_finalize {
                 assert_eq!(archiver.finalize().unwrap_err(), original_error);
                 assert_eq!(archiver.finalize().unwrap_err(), original_error);
-                assert_eq!(archiver.failed.as_deref(), Some(original_error.as_str()));
+                assert_eq!(archiver.0.failed_error(), Some(original_error.as_str()));
             }
             drop(archiver);
             let wav = std::fs::read(&path).unwrap();
@@ -5157,10 +5053,10 @@ mod tests {
         let path = archive_test_path("openless-archive-header-repair");
         let mut archiver = WavArchiver::create(&path).unwrap();
         archiver.append(&[1, 2, 3, 4]).unwrap();
-        archiver.file = std::fs::File::open(&path).unwrap();
+        *archiver.0.file_mut() = std::fs::File::open(&path).unwrap();
         let original_error = archiver.append(&[5, 6]).unwrap_err();
         assert_eq!(archiver.checkpoint_header().unwrap_err(), original_error);
-        archiver.file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        *archiver.0.file_mut() = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         assert_eq!(archiver.finalize().unwrap_err(), original_error);
         drop(archiver);
         let wav = std::fs::read(&path).unwrap();

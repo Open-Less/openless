@@ -786,48 +786,6 @@ fn shortcut_arg(args: &Value, optional: bool) -> Result<Option<openless_core::sh
     Ok(Some(binding))
 }
 
-// Linux records directly under recordings; migrated notes may use the second root.
-// Never traverse the user's data tree (including export/model directories).
-fn recording_files(dir: &Path, id: &str) -> Result<Vec<PathBuf>, String> {
-    let canonical = openless_linux_host::recording_path(dir, id).map_err(|e| e.to_string())?;
-    let mut files = Vec::new();
-    for folder in [
-        dir.join("recordings"),
-        dir.join("quick-notes").join("recordings"),
-    ] {
-        // Do not follow a symlink at either component of the archive directory.
-        if folder
-            .ancestors()
-            .take_while(|path| *path != dir)
-            .any(|path| path.is_symlink())
-        {
-            continue;
-        }
-        files.push(folder.join(canonical.file_name().expect("validated recording basename")));
-    }
-    Ok(files)
-}
-
-fn find_recording(dir: &Path, id: &str) -> Option<PathBuf> {
-    recording_files(dir, id)
-        .ok()?
-        .into_iter()
-        .find(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()))
-}
-
-fn remove_recording_files(dir: &Path, id: &str) -> Result<(), String> {
-    for wav in recording_files(dir, id)? {
-        for path in [wav.with_extension("raw.wav"), wav] {
-            match std::fs::remove_file(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.to_string()),
-            }
-        }
-    }
-    Ok(())
-}
-
 fn finish_retranscription(
     backend: &openless_core::OpenLessBackend,
     entry: &openless_core::DictationSession,
@@ -852,30 +810,6 @@ fn finish_retranscription(
         None
     };
     Ok(json!({ "text": result.text, "updatedEntry": updated }))
-}
-
-/// 不引入 base64 crate：录音回放只需要标准字母表 + padding。
-fn base64_encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
-        out.push(ALPHABET[(n >> 18) as usize & 63] as char);
-        out.push(ALPHABET[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
 }
 
 /// 解析 `set_combo_hotkey` / `validate_combo_hotkey` 的 binding 参数。
@@ -2186,12 +2120,17 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
         // ── 录音回放 / 重新转录 ───────────────────────────────────────
         "read_audio_recording" => {
             let session_id = required_str(_args, "sessionId")?.to_string();
-            let path = find_recording(backend.ok_or("Backend unavailable")?.data_dir(), &session_id)
-                .ok_or_else(|| "找不到这次录音".to_string())?;
+            let path = openless_core::history_retranscription::find_recording_file(
+                backend.ok_or("Backend unavailable")?.data_dir(),
+                &session_id,
+            )
+            .ok()
+            .flatten()
+            .ok_or_else(|| "找不到这次录音".to_string())?;
             let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
             Ok(json!(format!(
                 "data:audio/wav;base64,{}",
-                base64_encode(&bytes)
+                openless_core::history_retranscription::encode_base64_standard(&bytes)
             )))
         }
         "retranscribe_recording" => {
@@ -2217,8 +2156,13 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             if entry.has_audio_recording != Some(true) {
                 return Err("这条历史没有归档录音".to_string());
             }
-            let path = find_recording(backend.data_dir(), &session_id)
-                .ok_or_else(|| "找不到这次录音".to_string())?;
+            let path = openless_core::history_retranscription::find_recording_file(
+                backend.data_dir(),
+                &session_id,
+            )
+            .ok()
+            .flatten()
+            .ok_or_else(|| "找不到这次录音".to_string())?;
             let wav = std::fs::read(&path).map_err(|error| error.to_string())?;
             let pcm = openless_linux_host::recording_pcm(&wav).map_err(|e| e.to_string())?.to_vec();
             let started = std::time::Instant::now();
@@ -2321,7 +2265,11 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             // 归档录音一并删掉，否则数据目录会留下无主 wav。
             for entry in entries {
                 if entry.source != openless_core::HistorySource::QuickNote {
-                    remove_recording_files(backend.data_dir(), &entry.id)?;
+                    openless_core::history_retranscription::remove_recording_files(
+                        backend.data_dir(),
+                        &entry.id,
+                    )
+                    .map_err(|e| e.to_string())?;
                 }
             }
             Ok(json!({ "cleared": true }))
@@ -2337,9 +2285,11 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             {
                 return Err("这条正在录音，先停止或取消再删除".to_string());
             }
-            openless_linux_host::recording_path(backend.data_dir(), &id).map_err(|e| e.to_string())?;
+            openless_core::history_retranscription::validate_session_uuid(&id)
+                .map_err(|e| e.to_string())?;
             backend.delete_history(&id).map_err(|error| error.to_string())?;
-            remove_recording_files(backend.data_dir(), &id)?;
+            openless_core::history_retranscription::remove_recording_files(backend.data_dir(), &id)
+                .map_err(|e| e.to_string())?;
             Ok(json!({ "deleted": true }))
         }
         "set_vocab_enabled" => {
@@ -3734,7 +3684,9 @@ mod http_resource_tests {
         dispatch(&host, "clear_history", &json!({})).unwrap();
         assert_eq!(backend.list_history().unwrap()[0].id, ids[2]);
         for (idx, id) in ids.iter().enumerate() {
-            for wav in recording_files(&dir, id).unwrap() {
+            for wav in
+                openless_core::history_retranscription::recording_file_candidates(&dir, id).unwrap()
+            {
                 assert_eq!(wav.exists(), idx == 2);
                 assert_eq!(wav.with_extension("raw.wav").exists(), idx == 2);
             }
@@ -3745,7 +3697,9 @@ mod http_resource_tests {
             .unwrap()
             .starts_with("data:audio/wav;base64,UklGR"));
         dispatch(&host, "delete_history_entry", &json!({"id":ids[2]})).unwrap();
-        for wav in recording_files(&dir, &ids[2]).unwrap() {
+        for wav in
+            openless_core::history_retranscription::recording_file_candidates(&dir, &ids[2]).unwrap()
+        {
             assert!(!wav.exists() && !wav.with_extension("raw.wav").exists());
         }
         drop(host);
