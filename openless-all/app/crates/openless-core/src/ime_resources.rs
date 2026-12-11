@@ -223,8 +223,11 @@ impl ResourceRegistry {
                     Err("resource key mismatch".into())
                 }
             });
-        let s = self.state.lock();
+        let mut s = self.state.lock();
         let loaded = if optional.is_some_and(|t| t.epoch != s.epoch || !s.optional_allowed) {
+            // Retire only after I/O completes: old waiters are notified below, while a
+            // fresh epoch can retry without overlapping the old loader.
+            s.entries.remove(&key);
             Err("stale optional load".into())
         } else {
             loaded

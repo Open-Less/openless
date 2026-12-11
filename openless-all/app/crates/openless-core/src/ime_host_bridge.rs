@@ -394,6 +394,9 @@ pub enum Command {
         #[serde(default)]
         model: Option<Vec<u8>>,
     },
+    ConfigureRank32Shadow { enabled: bool },
+    /// Stable semantic identity, not a resource generation.
+    ConfigureRank32Identity { schema_id: Id, mode: u8 },
     RollbackRank32Model,
     ClearRank32Learning,
     Rank32LearningStats,
@@ -734,6 +737,9 @@ pub enum Event {
         external: rerank::ExternalStatus,
         raw_preserved: bool,
     },
+    Rank32Telemetry { model_gen: Id, elapsed_us: u64, fallback: bool, shadow: bool },
+    Rank32LearningFailure,
+    Rank32PersistenceFailure,
     Rank32Configured {
         enabled: bool,
         model_gen: Id,
@@ -911,6 +917,11 @@ struct Controller {
     rerank_tickets: BTreeMap<Id, RerankTicket>,
     rerank_weights: rerank::Weights,
     rank32_enabled: bool,
+    rank32_shadow: bool,
+    rank32_schema_id: u64,
+    rank32_mode: u8,
+    rank32_journal: Option<rerank::personal::persistence::Journal>,
+    rank32_base_day: f64,
     rank32_models: rerank::rank32::Models,
     rank32_stats: rerank::personal::Store,
     rank32_learning_ids: BTreeMap<learning::EventId, u64>,
@@ -943,6 +954,10 @@ impl<E: HostExecutor> HostBridge<E> {
     pub fn load_lexicon_assets(&mut self, dir: &std::path::Path) -> std::io::Result<()> {
         self.controller.lexicon = lexicon::Lexicon::load(dir)?;
         Ok(())
+    }
+    /// Configuration only: disk access is deferred behind the learning privacy gate.
+    pub fn configure_personal_storage(&mut self, dir: std::path::PathBuf) {
+        self.controller.rank32_journal = Some(rerank::personal::persistence::Journal::new(dir));
     }
     pub fn handle(&mut self, envelope: Envelope) -> Response {
         let response = self.controller.handle(envelope, &mut self.executor);
@@ -1010,6 +1025,11 @@ impl Controller {
             rerank_tickets: BTreeMap::new(),
             rerank_weights: rerank::Weights::default(),
             rank32_enabled: false,
+            rank32_shadow: true,
+            rank32_schema_id: 1,
+            rank32_mode: 0,
+            rank32_journal: None,
+            rank32_base_day: 0.,
             rank32_models: rerank::rank32::Models::default(),
             rank32_stats: rerank::personal::Store::default(),
             rank32_learning_ids: BTreeMap::new(),
@@ -1046,8 +1066,19 @@ impl Controller {
         }
         self.last_request = envelope.request.0;
         let mut events = Vec::new();
+        if let Some(journal) = self.rank32_journal.as_mut() {
+            if journal.load(self.transaction.policy(), &mut self.rank32_stats).is_err() {
+                events.push(Event::Rank32PersistenceFailure);
+            }
+            if self.rank32_base_day == 0. { self.rank32_base_day = self.rank32_stats.latest_day(); }
+        }
         if let Err(code) = self.apply(envelope.command, host, &mut events) {
             events.push(Event::Rejected { code });
+        }
+        if let Some(journal) = self.rank32_journal.as_mut() {
+            if journal.load(self.transaction.policy(), &mut self.rank32_stats).is_err()
+                || journal.save(self.transaction.policy(), &self.rank32_stats).is_err()
+            { events.push(Event::Rank32PersistenceFailure); }
         }
         events.push(self.state());
         Response {
@@ -1570,8 +1601,8 @@ impl Controller {
                         &request,
                         self.rank32_models.active(),
                         &self.rank32_stats,
-                        self.correction_schema.as_ref().map_or(1, |(g, _)| *g),
-                        self.rank32_started.elapsed().as_secs_f64() / 86400.,
+                        self.rank32_schema_id,
+                        self.rank32_base_day + self.rank32_started.elapsed().as_secs_f64() / 86400.,
                     )?
                 } else {
                     rerank::WeightedReranker::new(self.rerank_weights)?
@@ -1609,6 +1640,13 @@ impl Controller {
                     model_gen: Id(self.rank32_models.generation),
                 });
             }
+            Command::ConfigureRank32Shadow { enabled } => { self.rank32_shadow = enabled; }
+            Command::ConfigureRank32Identity { schema_id, mode } => {
+                if schema_id.0 == 0 { return Err(Error::InvalidInput); }
+                self.rank32_schema_id = schema_id.0;
+                self.rank32_mode = mode;
+                self.rerank_tickets.clear();
+            }
             Command::RollbackRank32Model => {
                 if !self.rank32_models.rollback() {
                     return Err(Error::InvalidState);
@@ -1643,8 +1681,8 @@ impl Controller {
                 }
                 let key = rerank::personal::Key::new(
                     rerank::personal::Namespace::Learned,
-                    self.correction_schema.as_ref().map_or(1, |(g, _)| *g),
-                    0,
+                    self.rank32_schema_id,
+                    self.rank32_mode,
                     &reading,
                     &word,
                     None,
@@ -1655,7 +1693,7 @@ impl Controller {
                     .reject(
                         self.transaction.policy(),
                         key,
-                        self.rank32_started.elapsed().as_secs_f64() / 86400.,
+                        self.rank32_base_day + self.rank32_started.elapsed().as_secs_f64() / 86400.,
                         false,
                     )
                     .map_err(|_| Error::Limit)?;
@@ -2183,7 +2221,7 @@ impl Controller {
                 ticket,
                 results,
                 clock,
-            } => self.publish_pro(ticket, results, clock, host)?,
+            } => self.publish_pro(ticket, results, clock, host, events)?,
             Command::CandidatePage { revision, page } => self.daily_page(revision, page, events)?,
             Command::CandidateAction {
                 revision,
@@ -2650,7 +2688,12 @@ impl Controller {
         let rank32_reading = (self.rank32_enabled
             && self.pending_explicit
             && self.transaction.policy().permits(tx::DataUse::Learning))
-        .then(|| self.composition.clone());
+        .then(|| {
+            let end = active.and_then(|(_, id, _)| self.transaction.snapshot()
+                .and_then(|s| s.candidates().iter().find(|c| c.id() == id))
+                .map(|c| c.consume_range().end));
+            end.map(|n| self.composition.chars().take(n).collect::<String>())
+        }).flatten();
         let consumed = match self.transaction.ack(token, outcome) {
             Ok(consumed) => consumed,
             Err(error) => {
@@ -2683,8 +2726,8 @@ impl Controller {
                     .and_then(|reading| {
                         rerank::personal::Key::new(
                             rerank::personal::Namespace::Learned,
-                            self.correction_schema.as_ref().map_or(1, |(g, _)| *g),
-                            0,
+                            self.rank32_schema_id,
+                            self.rank32_mode,
                             reading,
                             sample.text(),
                             None,
@@ -2692,15 +2735,17 @@ impl Controller {
                     })
                 {
                     // Exact path is unknown in this bridge; never infer it from text/comment.
-                    if let Ok(Some(id)) = self.rank32_stats.record(
+                    match self.rank32_stats.record(
                         &sample,
                         &self.transaction,
                         key,
-                        self.rank32_started.elapsed().as_secs_f64() / 86400.,
+                        self.rank32_base_day + self.rank32_started.elapsed().as_secs_f64() / 86400.,
                         self.pending_explicit,
                         false,
                     ) {
-                        sidecar_id = Some(id);
+                        Ok(Some(id)) => sidecar_id = Some(id),
+                        Ok(None) => (),
+                        Err(_) => events.push(Event::Rank32LearningFailure),
                     }
                 }
                 let original = if active

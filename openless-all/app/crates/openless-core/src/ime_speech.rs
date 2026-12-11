@@ -169,6 +169,8 @@ pub struct SpeechCoordinator {
     coverage: Range<u64>,
     source_revisions: [u64; 2],
     source_final: [bool; 2],
+    enabled_sources: [bool; 2],
+    hypotheses: [Option<Hypothesis>; 2],
     source_coverage_end: [u64; 2],
     selected_final: bool,
     publishing: bool,
@@ -195,6 +197,8 @@ impl SpeechCoordinator {
             coverage: 0..0,
             source_revisions: [0; 2],
             source_final: [false; 2],
+            enabled_sources: [true; 2],
+            hypotheses: [None, None],
             source_coverage_end: [0; 2],
             selected_final: false,
             publishing: true,
@@ -203,6 +207,14 @@ impl SpeechCoordinator {
         };
         s.arm(Stage::Microphone, now_ms, 1500);
         s
+    }
+    /// Declare the active ASR sources before feeding audio.
+    pub fn with_sources(mut self, online: bool, offline: bool) -> Self {
+        self.enabled_sources = [online, offline];
+        self
+    }
+    fn sources_done(&self) -> bool {
+        self.enabled_sources.iter().zip(self.source_final).all(|(on, done)| !on || done)
     }
     pub fn text(&self) -> &str {
         &self.text
@@ -330,7 +342,7 @@ impl SpeechCoordinator {
             Event::Stop if self.capture != Capture::Closed => {
                 self.capture = Capture::Closed;
                 self.disarm(Stage::Microphone);
-                if self.source_final.iter().all(|v| *v) {
+                if self.sources_done() {
                     self.asr = Asr::Ready;
                     out.push(Action::Unlock);
                 } else {
@@ -344,7 +356,7 @@ impl SpeechCoordinator {
                     Source::Online => (0, self.stamp.online_generation),
                     Source::Offline => (1, self.stamp.offline_generation),
                 };
-                if h.generation == generation
+                if self.enabled_sources[i] && h.generation == generation
                     && h.segment_revision > self.source_revisions[i]
                     && !self.source_final[i]
                     && h.base_revision <= self.revision
@@ -358,14 +370,18 @@ impl SpeechCoordinator {
                     self.source_final[i] = h.final_result;
                     self.source_coverage_end[i] = h.coverage.end;
                     // A lower-quality late partial must not displace an available final.
-                    if h.final_result || !self.selected_final {
+                    if (self.text.is_empty() || (h.coverage.start <= self.coverage.start
+                        && h.coverage.end >= self.coverage.end))
+                        && (h.final_result || !self.selected_final)
+                    {
                         self.selected_final = h.final_result;
-                        self.text = h.text;
-                        self.coverage = h.coverage;
+                        self.text = h.text.clone();
+                        self.coverage = h.coverage.clone();
                         self.revision += 1;
                     }
+                    self.hypotheses[i] = Some(h);
                     // One source final does not prove all audio or sources complete.
-                    if self.source_final.iter().all(|v| *v) && self.capture == Capture::Closed {
+                    if self.sources_done() && self.capture == Capture::Closed {
                         self.asr = Asr::Ready;
                         self.disarm(Stage::AsrDrain);
                     }

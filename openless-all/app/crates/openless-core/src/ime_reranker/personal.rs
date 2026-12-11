@@ -1,4 +1,6 @@
-//! Independent local sidecar: no Rime DB access, network, logging or disk serialization.
+//! Independent local sidecar: no Rime DB access, network or content logging.
+pub mod persistence;
+use serde::{Deserialize, Serialize};
 //! A bounded event ledger makes undo subtract the ORIGINAL decayed contribution exactly.
 use super::rank32::{Row, PERSONAL};
 use crate::ime_transaction::{
@@ -7,14 +9,14 @@ use crate::ime_transaction::{
 use std::collections::{hash_map::RandomState, BTreeMap};
 use std::hash::BuildHasher;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Namespace {
     Learned,
     Correction,
     Phrase,
     Contact,
 }
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Key {
     namespace: Namespace,
     schema: u64,
@@ -54,12 +56,12 @@ impl Key {
         })
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Kind {
     Select { exact: bool },
     Reject { context: bool },
 }
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Event {
     key: Key,
     day: f64,
@@ -168,6 +170,9 @@ impl Store {
         }
     }
     pub const MAX_EVENTS: usize = 4096;
+    pub fn latest_day(&self) -> f64 {
+        self.events.values().map(|e| e.day).fold(0., f64::max)
+    }
     fn gate(policy: PrivacyPolicy) -> Result<(), Error> {
         if policy.permits(DataUse::Learning) {
             Ok(())
@@ -185,7 +190,7 @@ impl Store {
         {
             return Err(Error::Invalid);
         }
-        if self.events.len() >= Self::MAX_EVENTS || self.next == u64::MAX {
+        if self.next == u64::MAX {
             return Err(Error::Limit);
         }
         // Repeated same-day tapping is not independent support and cannot inflate the count.
@@ -205,6 +210,11 @@ impl Store {
             >= 8
         {
             return Err(Error::Limit);
+        }
+        // Bounded sliding undo window. Expired IDs never alias newly admitted events.
+        if self.events.len() >= Self::MAX_EVENTS {
+            self.events.pop_first();
+            self.rebuild_index();
         }
         self.next += 1;
         let hash = self.fingerprint(&key);

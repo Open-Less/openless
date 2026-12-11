@@ -19,6 +19,7 @@ type Slot<E> = Arc<Mutex<Option<HostBridge<E>>>>;
 struct State<E: HostExecutor> {
     next: u64,
     slots: BTreeMap<u64, Slot<E>>,
+    personal_dirs: BTreeMap<u64, std::path::PathBuf>,
 }
 pub struct ImeActorRegistry<E: HostExecutor + Send> {
     capacity: usize,
@@ -34,6 +35,7 @@ impl<E: HostExecutor + Send> ImeActorRegistry<E> {
             state: Mutex::new(State {
                 next: 0,
                 slots: BTreeMap::new(),
+                personal_dirs: BTreeMap::new(),
             }),
         })
     }
@@ -49,7 +51,20 @@ impl<E: HostExecutor + Send> ImeActorRegistry<E> {
         executor: E,
         assets: Option<&std::path::Path>,
     ) -> Result<Id, Error> {
+        self.create_with_storage(dataset, replica, executor, assets, None)
+    }
+    pub fn create_with_storage(
+        &self, dataset: u128, replica: u128, executor: E,
+        assets: Option<&std::path::Path>, personal_dir: Option<&std::path::Path>,
+    ) -> Result<Id, Error> {
         let mut state = self.state.lock().map_err(|_| Error::Poisoned)?;
+        // One persistent owner per directory; actors cannot race snapshot/WAL publication.
+        if let Some(dir) = personal_dir {
+            if !dir.is_absolute() || dir.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                return Err(Error::InvalidConfig);
+            }
+            if state.personal_dirs.values().any(|p| p == dir) { return Err(Error::Busy); }
+        }
         if state.slots.len() == self.capacity {
             return Err(Error::Limit);
         }
@@ -61,6 +76,10 @@ impl<E: HostExecutor + Send> ImeActorRegistry<E> {
             bridge
                 .load_lexicon_assets(dir)
                 .map_err(|_| Error::InvalidConfig)?;
+        }
+        if let Some(dir) = personal_dir {
+            bridge.configure_personal_storage(dir.to_path_buf());
+            state.personal_dirs.insert(id, dir.to_path_buf());
         }
         state.slots.insert(id, Arc::new(Mutex::new(Some(bridge))));
         Ok(Id(id))
@@ -110,6 +129,7 @@ impl<E: HostExecutor + Send> ImeActorRegistry<E> {
         if let Some(mut bridge) = actor.take() {
             bridge.shutdown();
         }
+        self.state.lock().map_err(|_| Error::Poisoned)?.personal_dirs.remove(&handle.0);
         if poisoned {
             Err(Error::Poisoned)
         } else {
@@ -190,6 +210,8 @@ impl NativeImeActors {
             replica: String,
             #[serde(default)]
             asset_dir: Option<std::path::PathBuf>,
+            #[serde(default)]
+            personal_dir: Option<std::path::PathBuf>,
         }
         let result = (|| {
             if config.len() > 4096 {
@@ -203,11 +225,12 @@ impl NativeImeActors {
                 }
                 Ok(n)
             };
-            self.registry.create_with_assets(
+            self.registry.create_with_storage(
                 parse(&c.dataset)?,
                 parse(&c.replica)?,
                 PreviewExecutor,
                 c.asset_dir.as_deref(),
+                c.personal_dir.as_deref(),
             )
         })();
         match result {

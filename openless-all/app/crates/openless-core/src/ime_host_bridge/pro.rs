@@ -163,6 +163,7 @@ impl Controller {
         results: Vec<Vec<String>>,
         clock: Clock,
         host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
     ) -> Result<(), Error> {
         let policy = self.advanced(self.transaction.scope().into())?;
         self.undo_host_state(self.inspect(host)?)?;
@@ -301,7 +302,7 @@ impl Controller {
         let mut seen = std::collections::HashSet::new();
         output.retain(|s| s != &p.input && seen.insert(s.clone()));
         output.truncate(32);
-        let converted = output
+        let mut converted: Vec<tx::Candidate> = output
             .into_iter()
             .enumerate()
             .map(|(i, text)| {
@@ -312,13 +313,44 @@ impl Controller {
                 )
             })
             .collect();
+        if self.rank32_enabled || self.rank32_shadow {
+            let start = std::time::Instant::now();
+            // Assign commit identities BEFORE ranking; only permute the first 20 objects.
+            // The raw escape stays outside the movable prefix; unknown coverage is not guessed.
+            let n = converted.len().min(20);
+            let mut metadata: Vec<_> = converted[..n].iter().map(|c|
+                rerank::RerankCandidate::new(c.id().0, c.text().to_owned(), rerank::Origin::Local)
+            ).collect();
+            metadata.push(rerank::RerankCandidate::new(0, p.input.clone(), rerank::Origin::Raw));
+            let signals = rerank::Signals::restricted(policy);
+            let result = rerank::rerank32_with_mode(&rerank::RerankRequest {
+                input: &p.input, candidates: &metadata, signals: &signals,
+            }, self.rank32_models.active(), &self.rank32_stats,
+                self.rank32_schema_id, self.rank32_mode,
+                self.rank32_base_day + self.rank32_started.elapsed().as_secs_f64() / 86400.);
+            let fallback = snippet || self.rank32_models.active().is_none() || result.is_err();
+            if self.rank32_enabled && !self.rank32_shadow && !fallback {
+                if let Ok(result) = result {
+                    let original = converted[..n].to_vec();
+                    for (slot, ranked) in converted[..n].iter_mut().zip(result.ranked.iter().filter(|r| r.id != 0)) {
+                        *slot = original.iter().find(|c| c.id().0 == ranked.id).expect("validated rank identity").clone();
+                    }
+                }
+            }
+            events.push(Event::Rank32Telemetry {
+                model_gen: Id(self.rank32_models.generation),
+                elapsed_us: start.elapsed().as_micros().min(u64::MAX as u128) as u64,
+                fallback, shadow: self.rank32_shadow || !self.rank32_enabled,
+            });
+        }
         if no_words || (prefer_raw && !snippet) {
             self.transaction
                 .publish_raw_preferred(p.reservation, converted)?
         } else {
             self.transaction.publish(p.reservation, converted)?
         }
-        if !self.daily.preferences.is_empty() {
+        // Legacy personalization must not overwrite an applied Rank32 permutation.
+        if !self.daily.preferences.is_empty() && !(self.rank32_enabled && !self.rank32_shadow) {
             self.daily_reorder()?
         }
         Ok(())
