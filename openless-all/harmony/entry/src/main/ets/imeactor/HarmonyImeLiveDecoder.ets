@@ -38,11 +38,15 @@ export class HarmonyImeLiveDecoder {
         const initial=this.closed||this.pending?undefined:await rimeRequest('decode_batch',this.session,job.raw);
         const valid:string[]=[];
         const codes:Map<string,string>=new Map<string,string>();
-        if(initial)for(const row of (initial.structuredCandidates||[]).slice(0,16)){
-          // Public C API coverage may be unknown; never infer it from text length/rank.
-          if(row.revision===initial.revision&&row.fullConsumption&&row.consumeStart===0&&row.consumeEnd===job.raw.length&&row.text){
+        if(initial&&!this.closed&&!this.pending&&initial.session===this.session&&initial.input===job.raw&&!initial.commit){
+          const rows=initial.structuredCandidates||[];
+          for(let index=0;index<Math.min(rows.length,16);index++){
+          const row=rows[index];
+          // Identity includes rank: same text at a different span can never borrow coverage.
+          if(row.index===index&&row.identity===this.session+':'+initial.revision+':'+index&&row.source&&row.revision===initial.revision&&row.fullConsumption&&row.consumeStart===0&&row.consumeEnd===job.raw.length&&row.text){
             valid.push(row.text);if(this.isWubi)codes.set(job.raw+'|'+row.text,row.comment||'〔'+job.raw+'〕');
           }
+        }
         }
         this.hints=codes;job.resolve(contactCompletions(job.raw,valid,HarmonyContactNames.names(this.context)));
       }catch(_){const session=this.session;this.session='';if(session)await rimeRequest('destroy',session).catch(()=>{});job.resolve([]);}

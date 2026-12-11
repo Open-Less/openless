@@ -1,5 +1,12 @@
 #include "rime_engine.h"
 #include <rime_api.h>
+// Pinned librime 1.17.0 C++ ABI; menu materialization never selects/commits.
+#include <rime/service.h>
+#include <rime/context.h>
+#include <rime/candidate.h>
+#include <boost/uuid/detail/sha1.hpp>
+#include <iomanip>
+#include <sstream>
 #include "rime_levers_api.h"
 #include <atomic>
 #include <cstdlib>
@@ -41,11 +48,15 @@ OpenlessRimeRelease resource_release = nullptr;
 uint64_t resource_generation = 0;
 std::atomic<uint64_t> retire_generation{0};
 size_t resource_bytes = 0;
+OpenlessRimeIdentity identity_sink = nullptr;
+std::string resource_digest;
+void publish_identity();
 struct Session { std::string pending; unsigned long revision = 0; bool learning = false; const void* resources = nullptr; };
 std::map<RimeSessionId, Session> sessions;
 void retire_if_idle() {
     if (api && sessions.empty() && retire_generation.load() == resource_generation) {
         api->finalize(); api = nullptr; exact_ready = false; wubi_ready.clear();
+        publish_identity();
     }
 }
 void retire_resources(uint64_t generation) {
@@ -75,7 +86,39 @@ void new_resource_generation() {
             }
         }
     }
-    if (!resource_bytes) resource_bytes = 1; // opaque native engine owner even in a tiny test schema
+    if (!resource_bytes) resource_bytes = 1;
+    // Content identity, NOT Registry epoch. Exclude mutable user dictionaries.
+    std::map<std::string, std::filesystem::path> files;
+    for (const auto& root : {shared_dir, user_dir + "/build"}) {
+        if (!std::filesystem::is_directory(root)) continue;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+            if (!entry.is_regular_file()) continue;
+            const auto name = entry.path().filename().string();
+            if (entry.path().extension() == ".bin" || entry.path().extension() == ".gram" ||
+                (root == shared_dir && name.find(".schema.yaml") != std::string::npos &&
+                 entry.path().parent_path().filename() != "build"))
+                files[(root == shared_dir ? "shared/" : "build/") +
+                    std::filesystem::relative(entry.path(), root).generic_string()] = entry.path();
+        }
+    }
+    // Compiled YAML contains volatile deploy timestamps; hash the effective exact schema
+    // SOURCE instead. Compiled table/prism bytes remain covered in full.
+    if (exact_ready) files["schema/openless_pinyin_exact.schema.yaml"] = user_dir + "/openless_pinyin_exact.schema.yaml";
+    boost::uuids::detail::sha1 hash;
+    for (const auto& [name, path] : files) {
+        hash.process_bytes(name.data(), name.size()); hash.process_byte(0);
+        const auto size = std::filesystem::file_size(path);
+        for (int shift = 0; shift < 64; shift += 8) hash.process_byte((size >> shift) & 255);
+        std::ifstream in(path, std::ios::binary);
+        char buffer[65536];
+        while (in.read(buffer, sizeof(buffer)) || in.gcount()) hash.process_bytes(buffer, in.gcount());
+        if (!in.eof()) throw std::runtime_error("Rime resource digest read failed");
+    }
+    unsigned int digest[5]; hash.get_digest(digest);
+    std::ostringstream hex; hex << std::hex << std::setfill('0');
+    for (auto word : digest) hex << std::setw(8) << word;
+    resource_digest = hex.str();
+    publish_identity();
 }
 const void* acquire_resources() {
     if (!resource_acquire || !resource_release) throw std::runtime_error("Rime resource Registry not bound");
@@ -97,6 +140,14 @@ std::string quote(const std::string& value) {
     }
     return out + "\"";
 }
+std::string runtime_identity() {
+    return std::string("{\"available\":") + (api ? "true" : "false") +
+        ",\"revision\":" + quote(rime_get_api()->get_version()) +
+        ",\"schema\":" + (api && exact_ready ? quote("openless_pinyin_exact") : "null") +
+        ",\"resource_digest\":" + (api ? quote("sha1:" + resource_digest) : "null") +
+        ",\"candidate_query\":\"librime-1.17.0-cxx-span-v1\"}";
+}
+void publish_identity() { if (identity_sink) identity_sink(runtime_identity().c_str()); }
 std::string snapshot(RimeSessionId id, bool expanded = false, int offset = 0, int limit = 64) {
     auto& session = sessions.at(id);
     RIME_STRUCT(RimeCommit, commit);
@@ -118,13 +169,21 @@ std::string snapshot(RimeSessionId id, bool expanded = false, int offset = 0, in
     std::string structured = "[";
     auto append_structured = [&](const RimeCandidate& candidate, int index) {
         if (structured.size() > 1) structured += ',';
-        // The public C API supplies text/comment, but NOT Candidate::start/end.
-        // Unknown is intentional: neither text length nor a menu rank proves consumption.
+        const auto native = rime::Service::instance().GetSession(id);
+        const auto& composition = native->context()->composition();
+        const auto actual = composition.empty() ? nullptr : composition.back().GetCandidateAt(index);
+        const bool known = actual && actual->text() == (candidate.text ? candidate.text : "");
+        const bool full = known && actual->start() == 0 && actual->end() == native->context()->input().size();
+        const auto identity = std::to_string(id) + ":" + std::to_string(session.revision) + ":" + std::to_string(index);
         structured += "{\"text\":" + quote(candidate.text ? candidate.text : "") +
             ",\"comment\":" + quote(candidate.comment ? candidate.comment : "") +
             ",\"index\":" + std::to_string(index) +
             ",\"revision\":" + std::to_string(session.revision) +
-            ",\"consumeStart\":null,\"consumeEnd\":null,\"fullConsumption\":false}";
+            ",\"identity\":" + quote(identity) +
+            ",\"source\":" + (known ? quote(actual->type()) : "null") +
+            ",\"consumeStart\":" + (known ? std::to_string(actual->start()) : "null") +
+            ",\"consumeEnd\":" + (known ? std::to_string(actual->end()) : "null") +
+            ",\"fullConsumption\":" + (full ? "true" : "false") + "}";
     };
     bool more = !context.menu.is_last_page;
     if (expanded) {
@@ -174,6 +233,7 @@ RimeLeversApi* levers() {
     return levers;
 }
 std::string request(const std::string& op, const std::string& handle, const std::string& arg) {
+    if (op == "identity") return "{\"ok\":true,\"rime\":" + runtime_identity() + "}";
     if (op == "initialize") {
         if (api) {
             if (shared_dir != handle || user_dir != arg) throw std::runtime_error("Rime already initialized with another profile");
@@ -183,6 +243,8 @@ std::string request(const std::string& op, const std::string& handle, const std:
         shared_dir = handle; user_dir = arg;
         std::filesystem::create_directories(user_dir);
         auto candidate = rime_get_api();
+        if (!candidate->get_version || std::string(candidate->get_version()) != "1.17.0")
+            throw std::runtime_error("Candidate span binding requires pinned librime 1.17.0");
         RIME_STRUCT(RimeTraits, traits);
         traits.shared_data_dir = shared_dir.c_str(); traits.user_data_dir = user_dir.c_str();
         traits.distribution_name = "OpenLess"; traits.distribution_code_name = "openless";
@@ -431,6 +493,10 @@ translator:
     if (op != "state" && op != "candidates") ++session.revision;
     return snapshot(id, op == "candidates", candidate_offset, candidate_limit);
 }
+}
+extern "C" void openless_rime_bind_identity(OpenlessRimeIdentity sink) {
+    std::lock_guard<std::mutex> lock(mutex);
+    identity_sink = sink; publish_identity();
 }
 extern "C" void openless_rime_bind_resources(OpenlessRimeAcquire acquire, OpenlessRimeRelease release) {
     std::lock_guard<std::mutex> lock(mutex);

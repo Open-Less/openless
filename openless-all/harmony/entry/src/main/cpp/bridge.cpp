@@ -5,6 +5,7 @@
 #include "rime_engine.h"
 extern "C" const void* openless_ime_rime_acquire(uint64_t, size_t, void (*)(uint64_t));
 extern "C" void openless_ime_rime_release(const void*);
+extern "C" void openless_ime_rime_identity(const char*);
 extern "C" char* openless_init(const char*, const char*);
 extern "C" char* openless_invoke(const char*, const char*);
 extern "C" void openless_free(char*);
@@ -59,7 +60,10 @@ struct AsyncCall {
 };
 static void ExecuteAsync(napi_env env, void* data) {
     auto call = static_cast<AsyncCall*>(data);
-    if (call->rime) openless_rime_bind_resources(openless_ime_rime_acquire, openless_ime_rime_release);
+    if (call->rime) {
+        openless_rime_bind_identity(openless_ime_rime_identity);
+        openless_rime_bind_resources(openless_ime_rime_acquire, openless_ime_rime_release);
+    }
     call->response = call->audio ? openless_feed_pcm(call->command.c_str(), call->pcm.data(), call->pcm.size())
         : call->rime ? openless_rime_request(call->command.c_str(), call->args.c_str(), call->third.c_str())
         : openless_invoke(call->command.c_str(), call->args.c_str());

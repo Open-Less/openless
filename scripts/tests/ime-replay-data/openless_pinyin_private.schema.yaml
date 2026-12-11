@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: CC0-1.0
+schema:
+  schema_id: openless_pinyin_private
+  name: Authored replay private
+  version: '1'
+engine:
+  processors: [speller, selector, express_editor]
+  segmentors: [abc_segmentor, fallback_segmentor]
+  translators: [script_translator]
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyz
+  delimiter: " '"
+translator:
+  dictionary: rime_ice
+  enable_user_dict: false
+  enable_completion: false
+menu:
+  page_size: 5

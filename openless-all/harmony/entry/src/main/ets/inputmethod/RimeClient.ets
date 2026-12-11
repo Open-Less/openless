@@ -7,6 +7,8 @@ export interface RimeStructuredCandidate {
   text: string;
   comment: string;
   index: number;
+  identity: string;
+  source: string | null;
   revision: number;
   consumeStart: number | null;
   consumeEnd: number | null;

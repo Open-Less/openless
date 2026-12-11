@@ -126,8 +126,15 @@ impl Controller {
             })
             .map(|(_, s, _)| s.as_str())
             .unwrap_or("");
-        let mut queries = features::plan_prefix(policy, &self.pro.config, &input, english, prefix)
-            .map_err(error)?;
+        let mut queries = features::plan_prefix_vocabulary(
+            policy,
+            &self.pro.config,
+            &input,
+            english,
+            prefix,
+            self.pro.config.t9.then(|| self.lexicon.t9_vocabulary()),
+        )
+        .map_err(error)?;
         if !english && self.pro.config.scheme == features::Scheme::Full && !self.pro.config.t9 {
             for text in self.lexicon.initial_queries(&input) {
                 if queries.len() == 8 {
@@ -147,7 +154,7 @@ impl Controller {
             && !english
             && input.bytes().all(|b| (b'2'..=b'9').contains(&b))
         {
-            crate::ime_fourteen::t9(&input, prefix)
+            crate::ime_fourteen::t9_with_vocabulary(&input, prefix, self.lexicon.t9_vocabulary())
                 .map_err(error)?
                 .syllables
         } else {

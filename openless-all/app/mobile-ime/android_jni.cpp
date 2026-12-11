@@ -10,7 +10,9 @@ static bool bind_resources() {
         if (!host) return false;
         auto acquire = reinterpret_cast<OpenlessRimeAcquire>(dlsym(host, "openless_ime_rime_acquire"));
         auto release = reinterpret_cast<OpenlessRimeRelease>(dlsym(host, "openless_ime_rime_release"));
-        if (!acquire || !release) { dlclose(host); return false; }
+        auto identity = reinterpret_cast<OpenlessRimeIdentity>(dlsym(host, "openless_ime_rime_identity"));
+        if (!acquire || !release || !identity) { dlclose(host); return false; }
+        openless_rime_bind_identity(identity);
         openless_rime_bind_resources(acquire, release);
         return true;
     }();

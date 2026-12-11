@@ -24,6 +24,8 @@ core.openless_free.restype = None
 rime.openless_rime_bind_resources.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
 rime.openless_rime_bind_resources.restype = None
 rime.openless_rime_bind_resources(core.openless_ime_rime_acquire, core.openless_ime_rime_release)
+rime.openless_rime_bind_identity.argtypes = [ctypes.c_void_p]
+rime.openless_rime_bind_identity(core.openless_ime_rime_identity)
 
 def call(lib, name, free, *args):
     ptr = getattr(lib, name)(*[s.encode() for s in args])
@@ -81,9 +83,31 @@ assert not batch['commit'] and batch['input'] == "ni'hao"
 for index, row in enumerate(batch['structuredCandidates']):
     assert row['text'] == batch['candidates'][index] and row['index'] == index
     assert row['revision'] == batch['revision']
-    assert row['consumeStart'] is None and row['consumeEnd'] is None
-    assert row['fullConsumption'] is False, 'public C API must not guess consumption'
+    assert row['identity'] == f'{exact}:{batch["revision"]}:{index}' and row['source']
+    assert row['consumeStart'] == 0 and 0 < row['consumeEnd'] <= len(batch['input'])
+    assert row['fullConsumption'] == (row['consumeEnd'] == len(batch['input']))
 assert len(batch['structuredCandidates']) <= 16
+assert any(row['text'] == '你好' and row['fullConsumption'] for row in batch['structuredCandidates'])
+assert any(not row['fullConsumption'] for row in batch['structuredCandidates']), 'partial span fixture absent'
+assert r('state', exact)['revision'] == batch['revision'], 'coverage query mutated composition'
+identity = r('identity')['rime']
+assert identity['available'] and identity['revision'] == '1.17.0'
+assert identity['schema'] == 'openless_pinyin_exact' and identity['resource_digest'].startswith('sha1:')
+capabilities = native('capabilities')
+assert capabilities['rime'] == identity, capabilities
+# Independently reproduce the content hash from actual immutable deployed bytes.
+digest_files = {}
+for prefix, root in [('shared/', Path(os.environ['IME_PRO_RIME_DATA'])), ('build/', user/'build')]:
+    for path in root.rglob('*'):
+        if path.is_file() and (path.suffix in ('.bin', '.gram') or
+                (prefix == 'shared/' and '.schema.yaml' in path.name and path.parent.name != 'build')):
+            digest_files[prefix + path.relative_to(root).as_posix()] = path
+digest_files['schema/openless_pinyin_exact.schema.yaml'] = user/'openless_pinyin_exact.schema.yaml'
+hasher = hashlib.sha1()
+for name, path in sorted(digest_files.items()):
+    content = path.read_bytes()
+    hasher.update(name.encode() + b'\x00' + len(content).to_bytes(8, 'little') + content)
+assert identity['resource_digest'] == 'sha1:' + hasher.hexdigest()
 assert '你好' in decode("ni'hao"), 'explicit syllable boundary must decode full phrase'
 assert '中' not in decode('zong'), 'legacy fuzzy patch leaked into exact schema'
 assert '中' in decode('zhong'), 'strict decoder lost the exact spelling'

@@ -20,33 +20,156 @@ fn digits(s: &str) -> String {
         })
         .collect()
 }
-/// Dynamic prefix pruning against the finite legal syllable lexicon. At most 32*408 edges,
-/// eight suffix paths per position. Never enumerate the 3^N/4^N letter combinations.
+#[derive(Default)]
+struct DigitNode {
+    edges: std::collections::BTreeMap<u8, usize>,
+    terms: Vec<&'static str>,
+}
+fn digit_trie() -> &'static Vec<DigitNode> {
+    static TRIE: std::sync::OnceLock<Vec<DigitNode>> = std::sync::OnceLock::new();
+    TRIE.get_or_init(|| {
+        let mut nodes = vec![DigitNode::default()];
+        for &term in crate::ime_pro::syllables() {
+            let mut node = 0;
+            for digit in digits(term).bytes() {
+                node = if let Some(&next) = nodes[node].edges.get(&digit) {
+                    next
+                } else {
+                    let next = nodes.len();
+                    nodes.push(DigitNode::default());
+                    nodes[node].edges.insert(digit, next);
+                    next
+                };
+            }
+            nodes[node].terms.push(term);
+        }
+        nodes
+    })
+}
+/// Immutable reachability index compiled from approved local lexicon rows. Each digit-prefix
+/// and first-syllable constraint stores only its best eight frequency-scored paths. Runtime
+/// syllable traversal is <=32 trie edges; word-prefix lookup never expands 3^N/4^N letters.
+#[derive(Default)]
+pub struct T9Vocabulary {
+    rows:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<(u64, String)>>>,
+}
+impl T9Vocabulary {
+    pub fn new<'a>(terms: impl IntoIterator<Item = (&'a str, u64)>) -> Self {
+        let mut result = Self::default();
+        for (key, frequency) in terms {
+            if key.is_empty()
+                || key.len() > 32
+                || !key.bytes().all(|b| b.is_ascii_lowercase())
+                || frequency == 0
+            {
+                continue;
+            }
+            // Segment an actual approved word, not a guessed digit-to-letter Cartesian product.
+            let mut best: Vec<Option<Vec<&str>>> = vec![None; key.len() + 1];
+            best[key.len()] = Some(vec![]);
+            for pos in (0..key.len()).rev() {
+                for &syllable in crate::ime_pro::syllables() {
+                    if key[pos..].starts_with(syllable) {
+                        if let Some(tail) = &best[pos + syllable.len()] {
+                            let mut path = vec![syllable];
+                            path.extend(tail);
+                            if best[pos].as_ref().is_none_or(|old| path.len() < old.len()) {
+                                best[pos] = Some(path);
+                            }
+                        }
+                    }
+                }
+            }
+            let Some(path) = &best[0] else {
+                continue;
+            };
+            let code = digits(key);
+            for len in 1..=code.len() {
+                // Future word reachability scores only the entered prefix, not an arbitrary
+                // completion of every untyped syllable in that word.
+                let mut covered = 0;
+                let query = path
+                    .iter()
+                    .take_while(|s| {
+                        if covered >= len {
+                            false
+                        } else {
+                            covered += s.len();
+                            true
+                        }
+                    })
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join("'");
+                let by_lock = result.rows.entry(code[..len].into()).or_default();
+                for lock in ["", path[0]] {
+                    let rows = by_lock.entry(lock.into()).or_default();
+                    if let Some(old) = rows.iter_mut().find(|(_, q)| *q == query) {
+                        old.0 = old.0.max(frequency);
+                    } else {
+                        rows.push((frequency, query.clone()));
+                    }
+                    rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+                    rows.truncate(8);
+                }
+            }
+        }
+        result
+    }
+}
+fn seed_vocabulary() -> &'static T9Vocabulary {
+    // Self-authored local smoke vocabulary, not closed-source weights or a release corpus.
+    static SEED: std::sync::OnceLock<T9Vocabulary> = std::sync::OnceLock::new();
+    SEED.get_or_init(|| {
+        T9Vocabulary::new([
+            ("nihao", 100),
+            ("zhongguo", 90),
+            ("jisuanji", 80),
+            ("shurufa", 70),
+            ("gongzuo", 60),
+        ])
+    })
+}
 pub fn t9(raw: &str, lock: &str) -> Result<T9Plan, Error> {
+    t9_with_vocabulary(raw, lock, seed_vocabulary())
+}
+pub fn t9_with_vocabulary(
+    raw: &str,
+    lock: &str,
+    vocabulary: &T9Vocabulary,
+) -> Result<T9Plan, Error> {
     if raw.is_empty() || raw.len() > 32 || !raw.bytes().all(|b| (b'2'..=b'9').contains(&b)) {
         return Err(Error::Invalid);
     }
-    let terms: Vec<_> = crate::ime_pro::syllables()
-        .iter()
-        .map(|s| (*s, digits(s)))
-        .collect();
+    let trie = digit_trie();
     let mut suffix: Vec<Vec<String>> = vec![vec![]; raw.len() + 1];
     suffix[raw.len()].push(String::new());
     for pos in (0..raw.len()).rev() {
         let remaining = &raw[pos..];
         let mut rows = vec![];
         let mut partial = vec![];
-        for (s, code) in &terms {
-            if remaining.starts_with(code) {
-                for tail in &suffix[pos + code.len()] {
+        let mut node = 0;
+        for (step, digit) in remaining.bytes().enumerate() {
+            let Some(&next) = trie[node].edges.get(&digit) else {
+                break;
+            };
+            node = next;
+            for s in &trie[node].terms {
+                for tail in &suffix[pos + step + 1] {
                     rows.push(if tail.is_empty() {
                         s.to_string()
                     } else {
                         format!("{s}'{tail}")
                     });
                 }
-            } else if code.starts_with(remaining) {
-                partial.push(s.to_string());
+            }
+            if step + 1 == remaining.len() {
+                let mut stack = vec![node];
+                while let Some(n) = stack.pop() {
+                    partial.extend(trie[n].terms.iter().map(|s| s.to_string()));
+                    stack.extend(trie[n].edges.values().copied());
+                }
             }
         }
         if rows.is_empty() {
@@ -62,17 +185,18 @@ pub fn t9(raw: &str, lock: &str) -> Result<T9Plan, Error> {
         rows.truncate(8);
         suffix[pos] = rows;
     }
-    let syllables: Vec<String> = terms
+    let syllables: Vec<String> = crate::ime_pro::syllables()
         .iter()
-        .filter(|(_, code)| {
-            raw.starts_with(code) && !suffix[code.len()].is_empty() || code.starts_with(raw)
+        .filter(|s| {
+            let code = digits(s);
+            raw.starts_with(&code) && !suffix[code.len()].is_empty() || code.starts_with(raw)
         })
-        .map(|(s, _)| s.to_string())
+        .map(|s| s.to_string())
         .collect();
     if !lock.is_empty() && !syllables.iter().any(|s| s == lock) {
         return Err(Error::Invalid);
     }
-    let queries = if lock.is_empty() {
+    let fallback = if lock.is_empty() {
         suffix[0].clone()
     } else {
         let code = digits(lock);
@@ -91,6 +215,22 @@ pub fn t9(raw: &str, lock: &str) -> Result<T9Plan, Error> {
                 .collect()
         }
     };
+    // Reachable approved words are scored BEFORE generic segmentation is truncated. Lock
+    // selects a separate bounded index; a popular incompatible first syllable cannot win.
+    let mut queries: Vec<String> = vocabulary
+        .rows
+        .get(raw)
+        .and_then(|rows| rows.get(lock))
+        .into_iter()
+        .flatten()
+        .map(|(_, query)| query.clone())
+        .collect();
+    for path in fallback {
+        if !queries.contains(&path) {
+            queries.push(path);
+        }
+    }
+    queries.truncate(8);
     Ok(T9Plan { queries, syllables })
 }
 /// Reuse the Core's existing offline OpenCC common character/phrase dictionaries.
@@ -272,6 +412,34 @@ mod tests {
         assert!(t9("10", "").is_err());
         assert!(t9(&"9".repeat(33), "").is_err());
         assert!(t9(&"2".repeat(32), "").unwrap().queries.len() <= 8);
+    }
+    #[test]
+    fn t9_reachable_frequency_before_lexical_pruning_and_lock() {
+        assert!(t9("7487832", "")
+            .unwrap()
+            .queries
+            .contains(&"shu'ru'fa".into()));
+        assert!(t9("7487832", "shu")
+            .unwrap()
+            .queries
+            .contains(&"shu'ru'fa".into()));
+        assert!(!t9("64", "").unwrap().queries.contains(&"ni'hao".into()));
+        let vocab = T9Vocabulary::new([("shurufa", 900), ("qiurufa", 1)]);
+        assert_eq!(
+            t9_with_vocabulary("7487832", "", &vocab).unwrap().queries[0],
+            "shu'ru'fa"
+        );
+        for n in 2..=32 {
+            for digit in ['2', '7', '9'] {
+                let plan = t9(&digit.to_string().repeat(n), "").unwrap();
+                assert!(plan.queries.len() <= 8);
+            }
+        }
+        let locked = t9("7487832", "qiu").unwrap();
+        assert!(locked
+            .queries
+            .iter()
+            .all(|q| q == "qiu" || q.starts_with("qiu'")));
     }
     #[test]
     fn scripts() {

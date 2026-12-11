@@ -236,6 +236,44 @@ fn error(code: &str) -> String {
 fn ok() -> String {
     "{\"ok\":true}".into()
 }
+static RIME_IDENTITY: OnceLock<Mutex<Option<serde_json::Value>>> = OnceLock::new();
+/// Trusted native ABI only, never a JSON command accepted from clients. Called after deployment
+/// and retirement; capabilities only clone the observation and never enter Rime's lock domain.
+pub fn observe_native_rime(payload: &str) -> bool {
+    if payload.len() > 4096 {
+        return false;
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
+        return false;
+    };
+    if !value["available"].is_boolean()
+        || !value["revision"].is_string()
+        || (value["available"] == true
+            && !value["resource_digest"].as_str().is_some_and(|s| {
+                s.strip_prefix("sha1:")
+                    .is_some_and(|h| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            }))
+    {
+        return false;
+    }
+    let Ok(mut slot) = RIME_IDENTITY.get_or_init(|| Mutex::new(None)).lock() else {
+        return false;
+    };
+    *slot = Some(value);
+    true
+}
+fn native_rime_identity() -> serde_json::Value {
+    RIME_IDENTITY
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .ok()
+        .and_then(|v| v.clone())
+        .unwrap_or_else(|| {
+            serde_json::json!({
+            "available":false,"revision":null,"schema":null,"resource_digest":null,
+            "reason":"native_adapter_not_bound"})
+        })
+}
 /// Unknown/missing runtime resources are null, never inferred from source-code presence.
 /// Old clients retain protocol=1; new clients may supply required feature names.
 fn capabilities(payload: &str, rank: Option<serde_json::Value>) -> String {
@@ -278,6 +316,7 @@ fn capabilities(payload: &str, rank: Option<serde_json::Value>) -> String {
         .get("protocol")
         .is_none_or(|v| v.as_u64() == Some(1));
     let generation = crate::ime_resources::active_native_generation();
+    let rime = native_rime_identity();
     let rank = rank.unwrap_or_else(|| serde_json::json!({"schema":crate::ime_reranker::rank32::SCHEMA_ID,"model":null,"default_enabled":false}));
     for (name, actual) in [
         (
@@ -297,7 +336,10 @@ fn capabilities(payload: &str, rank: Option<serde_json::Value>) -> String {
             serde_json::json!(crate::ime_reranker::rank32::SCHEMA_ID),
         ),
         ("rank_model", rank["model"].clone()),
-        ("rime_schema", serde_json::Value::Null),
+        ("rime_available", rime["available"].clone()),
+        ("rime_revision", rime["revision"].clone()),
+        ("rime_schema", rime["schema"].clone()),
+        ("rime_resource_digest", rime["resource_digest"].clone()),
         ("resource_generation", serde_json::json!(generation)),
     ] {
         if request
@@ -311,10 +353,10 @@ fn capabilities(payload: &str, rank: Option<serde_json::Value>) -> String {
         "core_revision":env!("OPENLESS_CORE_REVISION"),
         "core_source_id":env!("OPENLESS_CORE_SOURCE_ID"),
         "core_dirty":env!("OPENLESS_CORE_DIRTY") == "true",
-        "rime":{"available":null,"revision":null,"schema":null,"reason":"native_adapter_attestation_required"},
+        "rime":rime,
         "rank":rank,
         "speech":{"writer_mode":"draft_only","legacy_writer":false},
-        "resource_generation":generation,"resource_identity_reason":"native_deployment_attestation_required",
+        "resource_generation":generation,"resource_identity_reason":"native_content_digest_independent_of_generation",
         "features":features,"missing":missing,"compatible":protocol_ok && missing.is_empty(),
         "fallback":"literal_local","scene_policy_version":1,
         "personal_io":{"bounded_images":2,"durability":"explicit_flush","cold_recovery":"retry_busy"}

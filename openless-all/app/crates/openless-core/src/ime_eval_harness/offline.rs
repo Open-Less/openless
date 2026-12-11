@@ -276,7 +276,7 @@ pub fn evaluate_paired(
 
 /// Byte-length buckets for correction replay. The callback must report an actual search
 /// fallback, not infer it from empty candidates. Timings are host elapsed time, NOT device CPU.
-#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CorrectionLengthBucket {
     pub max_bytes: usize,
     pub corpus_sha256: String,
@@ -389,6 +389,217 @@ pub fn assert_correction_length_regression(
     }
 }
 
+/// Real native bridge transport. EOF, missing library/resources, bad identity and unknown
+/// coverage are errors, never a successful synthetic callback fallback.
+pub struct NativeReplay {
+    child: std::process::Child,
+    input: Option<std::process::ChildStdin>,
+    output: std::io::BufReader<std::process::ChildStdout>,
+    pub identity: serde_json::Value,
+    workspace: crate::ime_correction::Workspace,
+}
+impl NativeReplay {
+    pub fn start(library: &str, data: &str) -> Result<Self, String> {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../../scripts/ime-real-replay-driver.py"
+            ))
+            .args([library, data])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| format!("real Rime driver: {e}"))?;
+        let input = child.stdin.take().ok_or("real driver stdin")?;
+        let output = std::io::BufReader::new(child.stdout.take().ok_or("real driver stdout")?);
+        let mut replay = Self {
+            child,
+            input: Some(input),
+            output,
+            identity: serde_json::Value::Null,
+            workspace: crate::ime_correction::Workspace::default(),
+        };
+        let hello = replay.read()?;
+        let identity = &hello["rime"];
+        if identity["available"] != true
+            || identity["revision"] != "1.17.0"
+            || identity["schema"] != "openless_pinyin_exact"
+            || identity["candidate_query"] != "librime-1.17.0-cxx-span-v1"
+            || !identity["resource_digest"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("sha1:") && s.len() == 45)
+        {
+            return Err(format!("unattested real Rime identity: {identity}"));
+        }
+        replay.identity = identity.clone();
+        Ok(replay)
+    }
+    fn read(&mut self) -> Result<serde_json::Value, String> {
+        use std::io::BufRead;
+        let mut line = String::new();
+        if self
+            .output
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?
+            == 0
+        {
+            return Err(
+                "real Rime driver EOF (engine/resources unavailable); no synthetic fallback".into(),
+            );
+        }
+        let value: serde_json::Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        if value["ok"] != true {
+            return Err(format!("real Rime error: {value}"));
+        }
+        Ok(value)
+    }
+    pub fn decode(&mut self, mode: &str, raw: &str) -> Result<Vec<String>, String> {
+        use std::io::Write;
+        let input = self.input.as_mut().ok_or("real driver stdin closed")?;
+        writeln!(input, "{}", serde_json::json!({"mode":mode,"input":raw}))
+            .map_err(|e| e.to_string())?;
+        input.flush().map_err(|e| e.to_string())?;
+        let value = self.read()?;
+        validate_native_candidates(&value, raw)
+    }
+}
+impl Drop for NativeReplay {
+    fn drop(&mut self) {
+        // EOF lets the driver destroy both native sessions and remove its potentially large
+        // disposable deployment directory. Killing it unconditionally would leak that tree.
+        self.input.take();
+        let _ = self.child.wait();
+    }
+}
+/// Same session/revision/rank/span checks as the mobile production adapters. Text is not an
+/// identity: a partial candidate with identical text cannot borrow another row's full span.
+pub fn validate_native_candidates(
+    value: &serde_json::Value,
+    raw: &str,
+) -> Result<Vec<String>, String> {
+    if value["input"] != raw || value["commit"] != "" {
+        return Err("native replay input/commit mismatch".into());
+    }
+    let session = value["session"].as_str().ok_or("native session")?;
+    let revision = value["revision"].as_u64().ok_or("native revision")?;
+    let rows = value["structuredCandidates"]
+        .as_array()
+        .ok_or("native coverage missing")?;
+    let mut result = Vec::new();
+    for (index, row) in rows.iter().take(16).enumerate() {
+        if row["identity"] != format!("{session}:{revision}:{index}")
+            || row["revision"] != revision
+            || row["index"] != index
+            || !row["source"].as_str().is_some_and(|s| !s.is_empty())
+        {
+            continue;
+        }
+        if row["fullConsumption"] == true
+            && row["consumeStart"] == 0
+            && row["consumeEnd"] == raw.len()
+        {
+            if let Some(text) = row["text"].as_str().filter(|s| !s.is_empty()) {
+                if !result.iter().any(|r| r == text) {
+                    result.push(text.to_owned());
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+/// Self-authored small smoke corpus, not a borrowed closed-source lexicon or an accuracy claim.
+/// Covers all five byte buckets; proper-name and clean annotations are independent of output.
+pub fn real_replay_cases() -> Vec<PairedCase<'static>> {
+    [
+        ("ni", "你", true, false),
+        ("nihao", "你好", true, false),
+        ("shurufa", "输入法", true, false),
+        ("beijingdaxue", "北京大学", true, true),
+        ("jintiantianqihenhao", "今天天气很好", true, false),
+        (
+            "womenjintianyiqiqugongyuanranhoudiandianxin",
+            "我们今天一起去公园然后点点心",
+            true,
+            false,
+        ),
+        ("nihso", "你好", false, false),
+    ]
+    .into_iter()
+    .map(|(input, expected, clean, proper_name)| PairedCase {
+        case: OfflineCase {
+            input,
+            expected,
+            clean,
+        },
+        proper_name,
+    })
+    .collect()
+}
+#[derive(Default, Serialize)]
+pub struct ReplayPolicySummary {
+    pub requests: usize,
+    pub native_queries: usize,
+    pub repair_suggestions: usize,
+    pub search_fallbacks: usize,
+    pub literal_fallbacks: usize,
+}
+/// Exercise the production correction search with the COMPLETE legal syllable trie and real
+/// decoder results. Current policy is shadow/exact-first: suggestions are NOT auto rewrites.
+pub fn replay_treatment(
+    replay: &mut NativeReplay,
+    raw: &str,
+    summary: &mut ReplayPolicySummary,
+) -> Result<TreatmentOutput, String> {
+    use crate::ime_correction::{Stamp, Syllables};
+    static TRIE: std::sync::OnceLock<Syllables> = std::sync::OnceLock::new();
+    let trie =
+        TRIE.get_or_init(|| Syllables::new(crate::ime_pro::syllables()).expect("legal syllables"));
+    let stamp = Stamp {
+        editor_epoch: 1,
+        composition_id: 1,
+        input_rev: 1,
+        layout_gen: 1,
+        schema_gen: 1,
+        model_gen: 1,
+    };
+    let search = replay.workspace.search(
+        raw,
+        stamp,
+        stamp,
+        trie,
+        None,
+        &[],
+        true,
+        std::time::Duration::from_millis(2),
+    );
+    summary.requests += 1;
+    summary.search_fallbacks += usize::from(search.fallback.is_some());
+    let mut candidates = replay.decode("treatment", raw)?;
+    summary.native_queries += 1;
+    if search.fallback.is_none() {
+        for reading in search.repairs.iter().take(4) {
+            let rows = replay.decode("treatment", &reading.spelling)?;
+            summary.native_queries += 1;
+            summary.repair_suggestions += rows.len();
+            for row in rows {
+                if !candidates.contains(&row) {
+                    candidates.push(row);
+                }
+            }
+        }
+    }
+    if candidates.is_empty() {
+        summary.literal_fallbacks += 1;
+        candidates.push(raw.to_owned());
+    }
+    Ok(TreatmentOutput {
+        candidates,
+        automatic_rewrite: false,
+    })
+}
+
 #[cfg(test)]
 #[path = "correction_oracle.rs"]
 mod correction_oracle;
@@ -396,6 +607,39 @@ mod correction_oracle;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_spans_same_text_partial_and_stale_never_shift() {
+        let row = |index: usize, end: usize, revision: u64| {
+            serde_json::json!({
+                "text":"你好", "index":index, "revision":revision,
+                "identity":format!("s:{revision}:{index}"), "source":"sentence",
+                "consumeStart":0,"consumeEnd":end,"fullConsumption":true
+            })
+        };
+        let mut value = serde_json::json!({"input":"nihao","commit":"","session":"s","revision":7,
+            "structuredCandidates":[row(0,2,7),row(1,5,6),row(2,5,7)]});
+        assert_eq!(
+            validate_native_candidates(&value, "nihao").unwrap(),
+            vec!["你好"]
+        );
+        value["structuredCandidates"][2]["identity"] = serde_json::json!("s:7:0");
+        assert!(validate_native_candidates(&value, "nihao")
+            .unwrap()
+            .is_empty());
+        value["input"] = serde_json::json!("ni");
+        assert!(validate_native_candidates(&value, "nihao").is_err());
+    }
+    #[test]
+    fn real_replay_requires_engine_and_covers_all_buckets() {
+        assert!(NativeReplay::start("/nonexistent/openless-rime.so", "/nonexistent/data").is_err());
+        let cases = real_replay_cases();
+        for (low, high) in [(0, 4), (4, 8), (8, 16), (16, 32), (32, 64)] {
+            assert!(cases
+                .iter()
+                .any(|c| c.case.input.len() > low && c.case.input.len() <= high));
+        }
+        assert!(cases.iter().any(|c| c.proper_name && c.case.clean));
+    }
     #[test]
     fn paired_attributes_existing_errors_new_auto_errors_and_proper_names_separately() {
         let cases: Vec<_> = (0..5)

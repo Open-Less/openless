@@ -7,7 +7,11 @@ if(NOT OPENLESS_RIME_PREFIX)
 endif()
 add_library(openless_rime_engine STATIC rime_engine.cpp)
 set_target_properties(openless_rime_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(openless_rime_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${OPENLESS_RIME_PREFIX}/include)
+if(NOT OPENLESS_RIME_SOURCE OR NOT OPENLESS_BOOST_SOURCE)
+  message(FATAL_ERROR "Pinned librime C++ source and Boost headers required for span queries")
+endif()
+target_include_directories(openless_rime_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${OPENLESS_RIME_PREFIX}/include
+  ${OPENLESS_RIME_SOURCE}/include ${OPENLESS_RIME_SOURCE}/src ${OPENLESS_RIME_BUILD}/src ${OPENLESS_BOOST_SOURCE})
 target_link_libraries(openless_rime_engine PUBLIC
   ${OPENLESS_RIME_PREFIX}/lib/librime.a
   ${OPENLESS_RIME_PREFIX}/lib/libyaml-cpp.a

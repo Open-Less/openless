@@ -303,6 +303,8 @@ def main():
     cache_key = hashlib.sha256(Path(__file__).read_bytes() +
         (APP / 'scripts/ime-assets.py').read_bytes() +
         (APP / 'mobile-ime/rime_engine.cpp').read_bytes() +
+        (APP / 'mobile-ime/rime_engine.h').read_bytes() +
+        (APP / 'mobile-ime/android_jni.cpp').read_bytes() +
         (APP / 'mobile-ime/CMakeLists.txt').read_bytes() +
         str(opts.wanxiang).encode()).hexdigest()
     root = CACHE / opts.platform
@@ -423,7 +425,7 @@ def main():
         if plugin.resolve() != src['octagram'].resolve():
             raise RuntimeError('Unexpected unpinned octagram plugin directory')
     directory = build('rime', ['-DBUILD_TOOLS=OFF', '-DBUILD_MERGED_PLUGINS=ON', '-DBUILD_SHARED_LIBS=OFF', '-DBUILD_STATIC=ON', '-DBUILD_TEST=OFF',
-                             '-DBUILD_DATA=OFF', '-DENABLE_LOGGING=OFF', '-DENABLE_EXTERNAL_PLUGINS=OFF',
+                             '-DBUILD_DATA=OFF', '-DENABLE_LOGGING=OFF', '-DENABLE_EXTERNAL_PLUGINS=OFF', '-DENABLE_TIMESTAMP=OFF',
                              '-DCMAKE_CXX_FLAGS=-D__OHOS__' if opts.platform == 'harmony' else '-DCMAKE_CXX_FLAGS=',
                              '-DBOOST_ROOT=' + str(boost), '-DBoost_INCLUDE_DIR=' + str(boost),
                              '-DYamlCpp_INCLUDE_PATH=' + str(prefix / 'include'), '-DYamlCpp_NEW_API=' + str(prefix / 'include'), '-DYamlCpp_LIBRARY=' + str(prefix / 'lib/libyaml-cpp.a'),

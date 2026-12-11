@@ -51,11 +51,16 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                         val rows = state?.optJSONArray("structuredCandidates")
                         val valid = mutableListOf<String>()
                         val codes = mutableMapOf<String, String>()
-                        if (rows != null) for (index in 0 until minOf(rows.length(), 16)) {
+                        if (state != null && rows != null && !closed.get() && pending.get() == null &&
+                            state.optString("session") == session && state.optString("input") == input &&
+                            state.optString("commit").isEmpty()) for (index in 0 until minOf(rows.length(), 16)) {
                             val row = rows.getJSONObject(index)
                             val label = row.optString("text")
-                            // Unknown coverage stays filtered. No replay/selection and no length heuristic.
-                            if (row.optLong("revision", -1) == state?.optLong("revision") &&
+                            // Bind rank/span to this exact native session/revision, not text equality.
+                            if (row.optInt("index", -1) == index &&
+                                row.optString("identity") == "$session:${state.optLong("revision")}:$index" &&
+                                !row.isNull("source") && row.optString("source").isNotEmpty() &&
+                                row.optLong("revision", -1) == state.optLong("revision") &&
                                 row.optBoolean("fullConsumption") && !row.isNull("consumeStart") &&
                                 !row.isNull("consumeEnd") && row.optInt("consumeStart", -1) == 0 &&
                                 row.optInt("consumeEnd", -1) == input.length && label.isNotEmpty()) {

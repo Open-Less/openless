@@ -7,6 +7,16 @@ use jni::{
 use openless_core::ime_actor_registry::NativeImeActors;
 
 // Resolved by libopenless_rime only after this Rust host has been loaded.
+/// # Safety
+/// Native engine supplies a live NUL-terminated JSON identity for this call.
+#[no_mangle]
+pub unsafe extern "C" fn openless_ime_rime_identity(value: *const std::ffi::c_char) {
+    if !value.is_null() {
+        if let Ok(text) = unsafe { std::ffi::CStr::from_ptr(value) }.to_str() {
+            openless_core::ime_live_host::observe_native_rime(text);
+        }
+    }
+}
 #[no_mangle]
 pub extern "C" fn openless_ime_rime_acquire(
     generation: u64,

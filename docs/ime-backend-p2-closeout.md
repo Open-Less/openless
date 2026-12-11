@@ -1,5 +1,7 @@
 # PR #1544：后端 P2 本地落地记录
 
+> 本文保留该轮历史口径。后续 B01/B02/B03/B05/B16/B28 收尾已增加 pinned C++ span 查询、真实身份、真实引擎回放与词表评分 T9；最新实现、验证入口及最终包校验要求见 [后端闭环说明](development/ime-backend-closure.md)。下述“消费未知、全部过滤”不再描述当前 live 路径。
+
 ## 范围与安全边界
 
 本轮对应独立复审的 P2-1、P2-3 和 Rime 主资源治理；不开放自动纠错、不改变 editor writer 权限。不运行 AOCI，不修改既有 `CARGO_TARGET_DIR`，不推送。

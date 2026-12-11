@@ -504,6 +504,16 @@ pub(crate) fn plan_prefix(
     english: bool,
     prefix: &str,
 ) -> Result<Vec<Query>, Error> {
+    plan_prefix_vocabulary(p, c, input, english, prefix, None)
+}
+pub(crate) fn plan_prefix_vocabulary(
+    p: PrivacyPolicy,
+    c: &Config,
+    input: &str,
+    english: bool,
+    prefix: &str,
+    vocabulary: Option<&crate::ime_fourteen::T9Vocabulary>,
+) -> Result<Vec<Query>, Error> {
     allowed(p)?;
     c.validate()?;
     if input.chars().count() > 4096 {
@@ -530,7 +540,11 @@ pub(crate) fn plan_prefix(
         if input.len() > 32 {
             vec![]
         } else {
-            let mut paths = crate::ime_fourteen::t9(input, prefix)?.queries;
+            let mut paths = match vocabulary {
+                Some(v) => crate::ime_fourteen::t9_with_vocabulary(input, prefix, v)?,
+                None => crate::ime_fourteen::t9(input, prefix)?,
+            }
+            .queries;
             if !prefix.is_empty() && c.fuzzy != 0 {
                 paths.truncate(4);
             }

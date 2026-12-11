@@ -13,12 +13,22 @@ pub(super) struct Lexicon {
     en: Vec<Term>,
     emoji: std::collections::BTreeMap<String, Vec<String>>,
     initials: OnceLock<InitialIndex>,
+    t9: OnceLock<crate::ime_fourteen::T9Vocabulary>,
     words: OnceLock<std::collections::BTreeSet<String>>,
     // Retain actual installed mappings for the actor lifetime. Registry pressure can evict its
     // own refs but never invalidates a live actor's dictionary views.
     owners: Vec<std::sync::Arc<crate::ime_resources::ResourceOwner>>,
 }
 impl Lexicon {
+    pub(super) fn t9_vocabulary(&self) -> &crate::ime_fourteen::T9Vocabulary {
+        self.t9.get_or_init(|| {
+            crate::ime_fourteen::T9Vocabulary::new(
+                self.zh
+                    .iter()
+                    .map(|term| (term.key.as_str(), term.frequency)),
+            )
+        })
+    }
     fn parse(source: &str, en: bool) -> std::io::Result<Vec<Term>> {
         let invalid =
             || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid IME lexicon");

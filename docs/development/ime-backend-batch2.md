@@ -69,8 +69,9 @@ Existing M1 reranker fixtures/metrics remain compatible and are **candidate-list
 
 ```sh
 cd openless-all/app
-cargo run -p openless-core --release --example ime_offline_bench > /tmp/ime-baseline.json
-cargo run -p openless-core --release --example ime_offline_bench -- --baseline /tmp/ime-baseline.json
+cargo run -p openless-core --release --example ime_offline_bench -- --synthetic > /tmp/ime-baseline.json
+cargo run -p openless-core --release --example ime_offline_bench -- --synthetic --baseline /tmp/ime-baseline.json
+# Real-engine paired/byte-bucket gate: see ime-backend-closure.md (--real-rime LIB DATA).
 cargo test -p openless-core --lib ime
 ```
 
