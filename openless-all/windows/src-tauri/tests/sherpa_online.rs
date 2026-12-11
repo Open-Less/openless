@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use openless_core::AudioConsumer;
-use openless_windows_lib::asr::local::{SherpaOnnxAsr, SherpaOnnxRuntime};
+use openless_windows_lib::{SherpaOnnxAsr, SherpaOnnxRuntime};
 
 #[tokio::test]
 async fn windows_sherpa_provider_reports_available_and_handles_empty_buffer() {

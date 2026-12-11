@@ -104,17 +104,6 @@ pub fn looks_like_compose_instruction(instruction: &str) -> bool {
         .any(|cue| normalized.contains(&cue.to_lowercase()))
 }
 
-pub fn intent_heuristic_is_ambiguous(instruction: &str) -> bool {
-    let trimmed = instruction.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    if looks_like_compose_instruction(trimmed) || looks_like_question_instruction(trimmed) {
-        return false;
-    }
-    trimmed.chars().count() < 4
-}
-
 fn is_legacy_edit_keyword_default(keyword: &str) -> bool {
     let trimmed = keyword.trim();
     LEGACY_EDIT_KEYWORD_DEFAULTS
@@ -160,12 +149,7 @@ pub fn resolve_selection_voice_intent_heuristic(
     }
 }
 
-pub fn looks_like_edit_instruction(instruction: &str) -> bool {
-    !instruction.trim().is_empty()
-        && !looks_like_question_instruction(instruction)
-        && !looks_like_compose_instruction(instruction)
-}
-
+#[cfg(test)]
 pub fn classify_selection_voice_intent(
     mode: SelectionVoiceIntentMode,
     manual_intent: SelectionVoiceManualIntent,

@@ -780,7 +780,7 @@ impl<O: SherpaOnlineRecognizer> SherpaOnlineSession<O> {
 // input_finished(): marking EOF alone does not provide the model's trailing context.
 // This is bounded model input, not a wall-clock wait or continuous idle inference.
 fn finish_online_segment_input(accept_tail: impl FnOnce(&[f32]), input_finished: impl FnOnce()) {
-    const TAIL: [f32; 16_000 * 66 / 100] = [0.0; 16_000 * 66 / 100];
+    static TAIL: [f32; 16_000 * 66 / 100] = [0.0; 16_000 * 66 / 100];
     accept_tail(&TAIL);
     input_finished();
 }
@@ -814,12 +814,14 @@ fn create_online_session_from_loaded<O: SherpaOnlineRecognizer>(
 }
 
 fn pcm_s16le_to_f32(pcm: &[u8]) -> Result<Vec<f32>> {
-    if pcm.len() % 2 != 0 {
+    if !pcm.len().is_multiple_of(2) {
         anyhow::bail!("PCM buffer length is not aligned to i16 samples");
     }
     Ok(pcm
-        .chunks_exact(2)
-        .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32768.0)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&bytes| i16::from_le_bytes(bytes) as f32 / 32768.0)
         .collect())
 }
 

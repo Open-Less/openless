@@ -5,6 +5,8 @@ compile_error!("openless-windows only supports Windows");
 
 mod activity_app_icons;
 mod asr;
+#[doc(hidden)]
+pub use asr::local::{sherpa_runtime::WindowsSherpaBackend, SherpaOnnxAsr, SherpaOnnxRuntime};
 mod audio_mute;
 
 mod cli;

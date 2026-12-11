@@ -518,38 +518,12 @@ pub fn reject_dictation_translation_hotkey_overlap_with_rules(
     )
 }
 
-pub fn reject_qa_translation_hotkey_overlap(
-    qa: &ShortcutBinding,
-    translation: &ShortcutBinding,
-) -> Result<(), String> {
-    reject_qa_translation_hotkey_overlap_with_rules(
-        qa,
-        translation,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
-    )
-}
-
 pub fn reject_qa_translation_hotkey_overlap_with_rules(
     qa: &ShortcutBinding,
     translation: &ShortcutBinding,
     rules: &dyn ShortcutPlatformRules,
 ) -> Result<(), String> {
     reject_overlap_with_rules(qa, translation, "翻译快捷键不能和 QA 快捷键相同", rules)
-}
-
-pub fn reject_qa_switch_style_hotkey_overlap(
-    qa: &ShortcutBinding,
-    switch_style: &ShortcutBinding,
-) -> Result<(), String> {
-    reject_qa_switch_style_hotkey_overlap_with_rules(
-        qa,
-        switch_style,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
-    )
 }
 
 pub fn reject_qa_switch_style_hotkey_overlap_with_rules(
@@ -565,38 +539,12 @@ pub fn reject_qa_switch_style_hotkey_overlap_with_rules(
     )
 }
 
-pub fn reject_qa_open_app_hotkey_overlap(
-    qa: &ShortcutBinding,
-    open_app: &ShortcutBinding,
-) -> Result<(), String> {
-    reject_qa_open_app_hotkey_overlap_with_rules(
-        qa,
-        open_app,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
-    )
-}
-
 pub fn reject_qa_open_app_hotkey_overlap_with_rules(
     qa: &ShortcutBinding,
     open_app: &ShortcutBinding,
     rules: &dyn ShortcutPlatformRules,
 ) -> Result<(), String> {
     reject_overlap_with_rules(qa, open_app, "打开应用快捷键不能和 QA 快捷键相同", rules)
-}
-
-pub fn reject_qa_less_computer_hotkey_overlap(
-    qa: &ShortcutBinding,
-    less_computer: &ShortcutBinding,
-) -> Result<(), String> {
-    reject_qa_less_computer_hotkey_overlap_with_rules(
-        qa,
-        less_computer,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
-    )
 }
 
 pub fn reject_qa_less_computer_hotkey_overlap_with_rules(
@@ -646,19 +594,6 @@ pub fn reject_non_dictation_side_specific_shortcuts_with_rules(
         reject_bare_shift_dictation_shortcut(binding)?;
     }
     Ok(())
-}
-
-pub fn reject_selection_polish_hotkey_collisions(
-    selection_polish: &ShortcutBinding,
-    preferences: &UserPreferences,
-) -> Result<(), String> {
-    reject_selection_polish_hotkey_collisions_with_rules(
-        selection_polish,
-        preferences,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
-    )
 }
 
 pub fn reject_selection_polish_hotkey_collisions_with_rules(
@@ -1156,15 +1091,6 @@ pub fn reject_hotkey_collisions_with_rules(
         &preferences.style_pack_hotkeys,
         preferences,
         rules,
-    )
-}
-
-pub fn validate_skip_auto_style_hotkey(binding: &ShortcutBinding) -> Result<(), String> {
-    validate_skip_auto_style_hotkey_with_rules(
-        binding,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
     )
 }
 

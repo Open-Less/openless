@@ -713,7 +713,7 @@ pub fn prune_wav_recordings(
     if entries.len() <= cap {
         return Ok(());
     }
-    entries.sort_by(|a, b| b.1.cmp(&a.1));
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.1));
     for (path, _) in entries.into_iter().skip(cap.saturating_sub(reserve_slots)) {
         if is_leased(&path) {
             continue;

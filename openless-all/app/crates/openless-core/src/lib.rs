@@ -11,6 +11,7 @@ pub mod main_dictation_trace;
 #[cfg(feature = "ask-attachments")]
 pub mod ask_attachment;
 pub mod ask_context;
+#[cfg_attr(not(any(test, feature = "ask-attachments")), allow(dead_code))]
 mod ask_search;
 pub mod asr;
 pub mod audio;
