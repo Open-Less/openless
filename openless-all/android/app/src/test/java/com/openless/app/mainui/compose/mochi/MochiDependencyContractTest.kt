@@ -53,6 +53,7 @@ class MochiDependencyContractTest {
         assertTrue(catalog.contains("compose = \"1.8.3\""))
         assertTrue(catalog.contains("compileSdk = \"37\""))
         assertTrue(catalog.contains("minSdk = \"26\""))
+        assertTrue(catalog.contains("group = \"com.github.HKLHaoBin.mochi-compose\""))
     }
 
     private fun locateAndroidRoot(): Path {
