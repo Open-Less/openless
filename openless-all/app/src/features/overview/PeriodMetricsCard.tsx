@@ -142,17 +142,8 @@ function PeriodChart({
   const midIndex = Math.floor(lastIndex / 2);
 
   return (
-    <div className="ol-overview-period-chart">
-      <TooltipGroup
-        placement="top"
-        style={{
-          display: 'flex',
-          alignItems: 'stretch',
-          gap: dense ? 2 : 8,
-          flex: 1,
-          minHeight: 0,
-        }}
-      >
+    <div className="ol-overview-period-chart" data-dense={dense || undefined}>
+      <TooltipGroup className="ol-overview-period-plot" placement="top">
         {buckets.map((bucket, i) => {
           const isToday = i === lastIndex;
           const barLabel = `${formatLocaleDate(bucket.date, locale, { dateStyle: 'medium' })} · ${formatMetricValue(bucket.value, metric, t, locale)}`;
@@ -166,21 +157,13 @@ function PeriodChart({
                   tabIndex={0}
                   role="img"
                   aria-label={barLabel}
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    height: '100%',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    justifyContent: 'flex-end',
-                    gap: 4,
-                  }}
+                  className="ol-overview-period-column"
                 />
               }
             >
               {!dense && (
                 <div
+                  className="ol-overview-period-value"
                   style={{
                     fontSize: 9.5,
                     color: isToday ? 'var(--ol-blue)' : 'var(--ol-ink-4)',
@@ -191,33 +174,21 @@ function PeriodChart({
                   {formatMetricValue(bucket.value, metric, t, locale)}
                 </div>
               )}
-              <div
-                style={{
-                  width: '100%',
-                  height: `${(bucket.value / max) * 88}%`,
-                  minHeight: 2,
-                  borderRadius: dense ? 2 : 4,
-                  background: isToday ? 'var(--ol-blue)' : 'var(--ol-ink-4)',
-                  opacity: bucket.value === 0 ? 0.15 : isToday ? 1 : 0.85,
-                  transition:
-                    'height 0.18s var(--ol-motion-soft), opacity 0.18s var(--ol-motion-soft)',
-                }}
-              />
+              <div className="ol-overview-period-track">
+                <div
+                  className="ol-overview-period-bar"
+                  style={{
+                    height: `${(bucket.value / max) * 100}%`,
+                    background: isToday ? 'var(--ol-blue)' : 'var(--ol-ink-4)',
+                    opacity: bucket.value === 0 ? 0.15 : isToday ? 1 : 0.85,
+                  }}
+                />
+              </div>
             </Tooltip>
           );
         })}
       </TooltipGroup>
-      <div
-        className="ol-overview-period-dates"
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          fontSize: 10,
-          color: 'var(--ol-ink-4)',
-          marginTop: 8,
-          flexShrink: 0,
-        }}
-      >
+      <div className="ol-overview-period-dates">
         {dense
           ? [0, midIndex, lastIndex].map((i) => (
               <span key={i}>{formatLocaleDate(buckets[i].date, locale)}</span>

@@ -477,6 +477,23 @@ class RealAppHarness {
         .slice(0, 20)
         .map((el) => (el.innerText || el.getAttribute('aria-label') || '').trim())
         .filter(Boolean);
+      const chart = document.querySelector('.ol-overview-period-chart:not([data-dense])');
+      let overviewChart = null;
+      if (chart) {
+        const bounds = (el) => el.getBoundingClientRect();
+        const values = chart.querySelectorAll('.ol-overview-period-value');
+        const bars = chart.querySelectorAll('.ol-overview-period-bar');
+        const dates = chart.querySelectorAll('.ol-overview-period-dates > span');
+        const summaryBottom = bounds(chart.previousElementSibling).bottom;
+        overviewChart = {
+          trackHeight: bounds(chart.querySelector('.ol-overview-period-track')).height,
+          separated: Array.from(values).every((value, index) =>
+            bounds(value).top >= summaryBottom &&
+            bounds(value).bottom <= bounds(bars[index]).top + 1 &&
+            bounds(bars[index]).bottom <= bounds(dates[index]).top,
+          ),
+        };
+      }
       return {
         url: location.href,
         innerWidth: window.innerWidth,
@@ -486,6 +503,7 @@ class RealAppHarness {
         overflowX,
         textLength: body ? body.innerText.trim().length : 0,
         visibleControls: buttons,
+        overviewChart,
       };
     `);
     writeFileSync(join(this.dirs.dumps, `layout-${label}.json`), JSON.stringify(metrics, null, 2));
@@ -1012,6 +1030,10 @@ async function main() {
           await app.screenshot(`04-nav-${item.index}`);
           navResults.push({ ...item, overflowX: layout.overflowX, textLength: layout.textLength });
           assert.ok(layout.overflowX <= 4, `horizontal layout overflow (${layout.overflowX}px) on nav[${item.index}] (${item.label})`);
+          if (layout.overviewChart) {
+            assert.ok(layout.overviewChart.separated, 'Overview values, bars and dates must not overlap');
+            assert.ok(layout.overviewChart.trackHeight >= 24, 'Overview must leave room for visible bars');
+          }
         }
         assert.ok(navResults.length > 0, 'navigation journey must find and exercise visible navigation controls');
         return { visited: navResults.length, navResults };

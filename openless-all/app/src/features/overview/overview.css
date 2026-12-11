@@ -39,6 +39,66 @@
 .ol-overview-dashboard[data-mobile] .ol-overview-period-chart {
   min-height: 60px;
 }
+.ol-overview-period-plot,
+.ol-overview-period-dates {
+  display: flex;
+  gap: 4px;
+}
+.ol-overview-period-plot {
+  flex: 1;
+  min-height: 0;
+}
+.ol-overview-period-column,
+.ol-overview-period-dates > span {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  white-space: nowrap;
+}
+.ol-overview-period-column {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ol-overview-period-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ol-overview-period-track {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.ol-overview-period-bar {
+  position: absolute;
+  inset: auto 0 0;
+  min-height: 2px;
+  border-radius: 4px;
+  transition: height 0.18s var(--ol-motion-soft), opacity 0.18s var(--ol-motion-soft);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ol-overview-period-bar {
+    transition: none;
+  }
+}
+.ol-overview-period-dates {
+  flex-shrink: 0;
+  margin-top: 8px;
+  color: var(--ol-ink-4);
+  font-size: 10px;
+}
+.ol-overview-period-chart[data-dense] .ol-overview-period-plot {
+  gap: 2px;
+}
+.ol-overview-period-chart[data-dense] .ol-overview-period-bar {
+  border-radius: 2px;
+}
+.ol-overview-period-chart[data-dense] .ol-overview-period-dates {
+  justify-content: space-between;
+}
+.ol-overview-period-chart[data-dense] .ol-overview-period-dates > span {
+  flex: none;
+}
 .ol-overview-service-status {
   font-size: 13px;
   color: var(--ol-ink-3);
@@ -209,7 +269,7 @@ html[data-ol-main-content-covered]
   }
 }
 
-@container overview (max-height: 599px) {
+@container overview (max-height: 599px) or ((max-width: 955px) and (max-height: 700px)) {
   .ol-overview-metric {
     padding: 8px 12px !important;
   }
@@ -270,8 +330,7 @@ html[data-ol-main-content-covered]
   }
 }
 
-@container overview (min-width: 600px) and (max-height: 599px) {
-  .ol-overview-period-controls,
+@container overview (min-width: 600px) and ((max-height: 599px) or ((max-width: 955px) and (max-height: 700px))) {
   .ol-overview-period-controls > .ol-segmented {
     flex-wrap: nowrap;
   }
