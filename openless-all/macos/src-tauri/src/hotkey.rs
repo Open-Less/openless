@@ -1146,19 +1146,21 @@ pub(crate) mod platform {
                             })
                     };
                     let handled = ask_key_edge(ctx, event, keycode, down).is_some();
+                    let mut paired_space = false;
                     if is_fn_down {
                         if let Some(pending) = ctx.pending_space.lock().take() {
-                            let paired = handled
-                                && pending.deadline > std::time::Instant::now()
+                            let paired = pending.deadline > std::time::Instant::now()
                                 && pending.current()
                                 && ask_key_edge(ctx, pending.event, SPACE_KEYCODE, true)
                                     .is_some_and(|result| result.is_null());
-                            if !paired {
+                            if paired {
+                                paired_space = true;
+                            } else {
                                 pending.replay(proxy);
                             }
                         }
                     }
-                    if handled {
+                    if handled || paired_space {
                         return event;
                     }
                 }

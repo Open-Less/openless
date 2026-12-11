@@ -19,7 +19,7 @@ pub(crate) fn is_retired_asr_provider(provider: &str) -> bool {
     openless_core::credentials::is_retired_asr_provider(provider, RETIRED_ASR_PROVIDERS)
 }
 
-// Temporary product hold. Keep native window, shortcut and request gates aligned.
+// Keep native window, shortcut and request gates aligned with the build marker.
 pub(crate) fn ask_anything_available() -> bool {
     ask_anything_available_for_version(
         env!("CARGO_PKG_VERSION_PRE"),
@@ -29,8 +29,9 @@ pub(crate) fn ask_anything_available() -> bool {
     )
 }
 
-pub(crate) fn ask_anything_available_for_version(_prerelease: &str, _build: &str) -> bool {
-    false
+pub(crate) fn ask_anything_available_for_version(prerelease: &str, build: &str) -> bool {
+    !prerelease.to_ascii_lowercase().contains("noask")
+        && !build.to_ascii_lowercase().contains("noask")
 }
 
 pub(crate) fn platform_capabilities() -> openless_core::PlatformCapabilities {
@@ -70,18 +71,28 @@ mod tests {
     }
 
     #[test]
-    fn ask_anything_is_temporarily_disabled_in_every_channel() {
+    fn ask_anything_follows_noask_build_marker() {
         for (prerelease, build) in [
             ("dev.noask.1", ""),
+            ("dev.NoAsk.1", ""),
             ("Beta.2", "build.noask.20261123"),
+            ("", "NOASK"),
+        ] {
+            assert!(
+                !super::ask_anything_available_for_version(prerelease, build),
+                "expected noask marker to disable Ask for ({prerelease:?}, {build:?})"
+            );
+        }
+        for (prerelease, build) in [
             ("", ""),
             ("Dev.1", ""),
             ("dev.1", ""),
             ("Beta.2", "build.20261123"),
         ] {
-            assert!(!super::ask_anything_available_for_version(
-                prerelease, build
-            ));
+            assert!(
+                super::ask_anything_available_for_version(prerelease, build),
+                "expected Ask to be enabled for ({prerelease:?}, {build:?})"
+            );
         }
     }
 }

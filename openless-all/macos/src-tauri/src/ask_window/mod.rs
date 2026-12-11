@@ -414,6 +414,15 @@ impl Desktop {
         Ok(())
     }
 
+    pub(super) fn on_voice_qa_gesture(&self, action: hotkey::VoiceQaGestureAction) {
+        log::debug!("[ask-window] voice Q&A gesture: {action:?}");
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn voice_qa_is_active(&self) -> bool {
+        hotkey::voice_qa_is_active()
+    }
+
     fn dismiss_composer_from_escape(self: &Arc<Self>) {
         let focus = self.composer_focus();
         self.cancel_active_voice();

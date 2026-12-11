@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, OnceLock, Weak,
     },
     time::{Duration, Instant},
@@ -137,11 +137,24 @@ fn parse_binding(binding: &ShortcutBinding, mode: HotkeyMode) -> Result<Binding,
     Ok(physical)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VoiceQaGestureAction {
+    Start { gesture_id: u64 },
+    StopAndSubmit { gesture_id: u64 },
+    Cancel { gesture_id: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Disposition {
     Stock,
     Pass,
     Consume,
+}
+
+static NEXT_VOICE_QA_GESTURE_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_voice_qa_gesture_id() -> u64 {
+    NEXT_VOICE_QA_GESTURE_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 struct Runtime {
@@ -217,12 +230,27 @@ pub(crate) fn held_recording_key() -> Option<u16> {
     (native.modifiers & native_modifier(key) != 0).then_some(key)
 }
 
+/// Called by `Desktop` / `voice_macos` when Voice Q&A finishes, fails, cancels, or hides,
+/// allowing the hotkey state machine to return to `Idle` if `gesture_id` matches (or `None` to reset unconditionally).
+#[allow(dead_code)] // Wired by Stage 4 host lifecycle.
+pub(crate) fn finish_voice_qa(gesture_id: Option<u64>) {
+    if let Some(runtime) = RUNTIME.get() {
+        runtime.native.lock().finish_voice_qa(gesture_id);
+    }
+}
+
+pub(crate) fn voice_qa_is_active() -> bool {
+    RUNTIME
+        .get()
+        .is_some_and(|runtime| runtime.native.lock().voice_qa.is_active())
+}
+
 pub(crate) fn can_buffer_space() -> bool {
     crate::build_identity::ask_anything_available()
         && RUNTIME.get().is_some_and(|runtime| {
             !runtime.suspended.load(Ordering::Acquire) && {
                 let native = runtime.native.lock();
-                native.binding.is_some_and(is_mac_fn) && native.modifiers == 0
+                native.voice_qa == VoiceQaState::Idle && native.modifiers == 0
             }
         })
 }
@@ -276,6 +304,38 @@ impl SpaceLatch {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum VoiceQaState {
+    #[default]
+    Idle,
+    RecordingAwaitRelease {
+        gesture_id: u64,
+        fn_down: bool,
+        space_down: bool,
+    },
+    RecordingArmed {
+        gesture_id: u64,
+    },
+    Finalizing {
+        gesture_id: u64,
+    },
+}
+
+impl VoiceQaState {
+    fn is_active(self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+
+    fn gesture_id(self) -> Option<u64> {
+        match self {
+            Self::Idle => None,
+            Self::RecordingAwaitRelease { gesture_id, .. }
+            | Self::RecordingArmed { gesture_id }
+            | Self::Finalizing { gesture_id } => Some(gesture_id),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Native {
     binding: Option<Binding>,
@@ -285,6 +345,10 @@ struct Native {
     released_fn_tap: Option<Arc<Stroke>>,
     paired_primary: Option<(u16, Disposition)>,
     escape_captured: bool,
+    fn_only_down_clean: bool,
+    voice_qa: VoiceQaState,
+    fn_stop_consumed: bool,
+    voice_qa_escape_captured: bool,
 }
 
 struct Held {
@@ -314,7 +378,7 @@ struct Chord {
     generation: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FnCommit {
     Held,
     ReleasedTap,
@@ -327,13 +391,38 @@ enum Message {
     Chord(u64, Chord),
     Abort(u64),
     Escape,
+    VoiceQa(VoiceQaGestureAction),
 }
 
 impl Native {
     fn invalidate(&mut self, tx: &mpsc::UnboundedSender<Message>) {
         self.released_fn_tap = None;
+        self.fn_only_down_clean = false;
         if let Some(held) = self.held.take() {
             let _ = tx.send(Message::Abort(held.stroke.id));
+        }
+        self.cancel_voice_qa(tx);
+    }
+
+    fn cancel_voice_qa(&mut self, tx: &mpsc::UnboundedSender<Message>) {
+        if let Some(gesture_id) = self.voice_qa.gesture_id() {
+            self.voice_qa = VoiceQaState::Idle;
+            let _ = tx.send(Message::VoiceQa(VoiceQaGestureAction::Cancel { gesture_id }));
+        }
+        self.fn_stop_consumed = false;
+        self.voice_qa_escape_captured = false;
+    }
+
+    fn finish_voice_qa(&mut self, gesture_id: Option<u64>) {
+        let matches = match gesture_id {
+            None => true,
+            Some(id) => self.voice_qa.gesture_id() == Some(id),
+        };
+        if matches {
+            self.voice_qa = VoiceQaState::Idle;
+            if self.modifiers & FN == 0 {
+                self.fn_stop_consumed = false;
+            }
         }
     }
 
@@ -364,67 +453,28 @@ impl Native {
         if disabled {
             self.invalidate(tx);
         }
-        if key == SPACE {
-            let held = &mut self.held;
-            let modifiers = self.modifiers;
-            let handled = self.space.edge(down, repeat, || {
-                if disabled || !crate::build_identity::ask_anything_available() {
-                    return false;
-                }
-
-                if crate::unicode_keystroke::is_secure_input_enabled() {
-                    return false;
-                }
-                let Some(held) = held.as_mut().filter(|held| {
-                    !held.chord_taken
-                        && !held.companion
-                        && (!is_mac_fn(held.stroke.binding) || held.stroke.at.elapsed() < FN_GRACE)
-                        && still_matches(held.stroke.binding, modifiers)
-                }) else {
-                    return false;
-                };
-                let foreground = capture::foreground();
-                if is_mac_fn(held.stroke.binding)
-                    && !held.stroke.matches_foreground(foreground.as_ref())
-                {
-                    return false;
-                }
-                let trigger = match &held.stroke.origin {
-                    Origin::Ask(_) => {
-                        if !desktop.is_native_target(foreground.as_ref()) {
-                            return false;
-                        }
-                        None
-                    }
-                    Origin::Ordinary => {
-                        if desktop.is_native_target(foreground.as_ref()) {
-                            return false;
-                        }
-                        Some(capture::Trigger::at_key_event(foreground))
-                    }
-                };
-                let chord = Chord {
-                    trigger,
-                    autostart: !desktop.voice_is_pending(),
-                    generation: desktop.begin_open(),
-                };
-                held.chord_taken = tx.send(Message::Chord(held.stroke.id, chord)).is_ok();
-                held.chord_taken
-            });
-            if down && !handled {
-                if !self.held.as_ref().is_some_and(|held| {
-                    is_mac_fn(held.stroke.binding) && held.stroke.at.elapsed() >= FN_GRACE
-                }) {
-                    self.abort_for_companion(tx);
-                }
-            }
-            return if handled {
-                Disposition::Consume
-            } else {
-                Disposition::Stock
-            };
+        if down && key != FN_KEY && key != SPACE {
+            self.fn_only_down_clean = false;
         }
         if key == ESCAPE {
+            if !down && std::mem::take(&mut self.voice_qa_escape_captured) {
+                return Disposition::Consume;
+            }
+            if down && self.voice_qa_escape_captured {
+                return Disposition::Consume;
+            }
+            if down && !repeat && !disabled {
+                if let Some(gesture_id) = self.voice_qa.gesture_id() {
+                    self.voice_qa = VoiceQaState::Idle;
+                    self.voice_qa_escape_captured = true;
+                    self.fn_stop_consumed = self.modifiers & FN != 0;
+                    let _ = tx.send(Message::VoiceQa(VoiceQaGestureAction::Cancel { gesture_id }));
+                    return Disposition::Consume;
+                }
+            }
+            if self.voice_qa.is_active() {
+                return Disposition::Stock;
+            }
             if down && !disabled {
                 desktop.cancel_pending_open();
             }
@@ -441,6 +491,240 @@ impl Native {
                 self.escape_captured = true;
                 return Disposition::Consume;
             }
+        }
+        if key == SPACE {
+            match self.voice_qa {
+                VoiceQaState::RecordingAwaitRelease {
+                    gesture_id,
+                    fn_down,
+                    space_down: _,
+                } => {
+                    let handled = self.space.edge(down, repeat, || true);
+                    if !down {
+                        if !fn_down {
+                            self.voice_qa = VoiceQaState::RecordingArmed { gesture_id };
+                        } else {
+                            self.voice_qa = VoiceQaState::RecordingAwaitRelease {
+                                gesture_id,
+                                fn_down,
+                                space_down: false,
+                            };
+                        }
+                    } else if !repeat {
+                        self.voice_qa = VoiceQaState::RecordingAwaitRelease {
+                            gesture_id,
+                            fn_down,
+                            space_down: true,
+                        };
+                    }
+                    return if handled {
+                        Disposition::Consume
+                    } else {
+                        Disposition::Stock
+                    };
+                }
+                VoiceQaState::RecordingArmed { .. } | VoiceQaState::Finalizing { .. } => {
+                    let handled = self.space.edge(down, repeat, || false);
+                    return if handled {
+                        Disposition::Consume
+                    } else {
+                        Disposition::Stock
+                    };
+                }
+                VoiceQaState::Idle => {}
+            }
+
+            let modifiers = self.modifiers;
+            let handled = if modifiers == FN {
+                let binding = self.binding;
+                let held = &mut self.held;
+                let paired_primary = &mut self.paired_primary;
+                let released_fn_tap = &mut self.released_fn_tap;
+                let fn_only_down_clean = &mut self.fn_only_down_clean;
+                let voice_qa = &mut self.voice_qa;
+                self.space.edge(down, repeat, || {
+                    if disabled
+                        || !crate::build_identity::ask_anything_available()
+                        || crate::unicode_keystroke::is_secure_input_enabled()
+                        || desktop.ports.ordinary_dictation_is_active()
+                    {
+                        return false;
+                    }
+                    let can_start = if binding.is_some_and(is_mac_fn) {
+                        if let Some(held_state) = held.as_mut().filter(|held_state| {
+                            is_mac_fn(held_state.stroke.binding)
+                                && !held_state.chord_taken
+                                && !held_state.companion
+                                && held_state.stroke.at.elapsed() < FN_GRACE
+                        }) {
+                            held_state.chord_taken = true;
+                            let stroke_id = held_state.stroke.id;
+                            *held = None;
+                            if paired_primary.is_some_and(|(primary, _)| primary == FN_KEY) {
+                                *paired_primary = None;
+                            }
+                            *released_fn_tap = None;
+                            let _ = tx.send(Message::Abort(stroke_id));
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        *fn_only_down_clean
+                    };
+                    if !can_start {
+                        return false;
+                    }
+                    *fn_only_down_clean = false;
+                    let gesture_id = next_voice_qa_gesture_id();
+                    if tx
+                        .send(Message::VoiceQa(VoiceQaGestureAction::Start { gesture_id }))
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    *voice_qa = VoiceQaState::RecordingAwaitRelease {
+                        gesture_id,
+                        fn_down: true,
+                        space_down: true,
+                    };
+                    true
+                })
+            } else {
+                let held = &mut self.held;
+                self.space.edge(down, repeat, || {
+                    if disabled || !crate::build_identity::ask_anything_available() {
+                        return false;
+                    }
+
+                    if crate::unicode_keystroke::is_secure_input_enabled() {
+                        return false;
+                    }
+                    let Some(held) = held.as_mut().filter(|held| {
+                        !held.chord_taken
+                            && !held.companion
+                            && !is_mac_fn(held.stroke.binding)
+                            && still_matches(held.stroke.binding, modifiers)
+                    }) else {
+                        return false;
+                    };
+                    let foreground = capture::foreground();
+                    let trigger = match &held.stroke.origin {
+                        Origin::Ask(_) => {
+                            if !desktop.is_native_target(foreground.as_ref()) {
+                                return false;
+                            }
+                            None
+                        }
+                        Origin::Ordinary => {
+                            if desktop.is_native_target(foreground.as_ref()) {
+                                return false;
+                            }
+                            Some(capture::Trigger::at_key_event(foreground))
+                        }
+                    };
+                    let chord = Chord {
+                        trigger,
+                        autostart: !desktop.voice_is_pending(),
+                        generation: desktop.begin_open(),
+                    };
+                    held.chord_taken = tx.send(Message::Chord(held.stroke.id, chord)).is_ok();
+                    held.chord_taken
+                })
+            };
+            if down && !handled {
+                if !self.held.as_ref().is_some_and(|held| {
+                    is_mac_fn(held.stroke.binding) && held.stroke.at.elapsed() >= FN_GRACE
+                }) {
+                    self.abort_for_companion(tx);
+                }
+            }
+            return if handled {
+                Disposition::Consume
+            } else {
+                Disposition::Stock
+            };
+        }
+        if key == FN_KEY {
+            match self.voice_qa {
+                VoiceQaState::RecordingAwaitRelease {
+                    gesture_id,
+                    fn_down: _,
+                    space_down,
+                } => {
+                    self.fn_only_down_clean = false;
+                    if down {
+                        if !repeat {
+                            self.voice_qa = VoiceQaState::RecordingAwaitRelease {
+                                gesture_id,
+                                fn_down: true,
+                                space_down,
+                            };
+                        }
+                    } else {
+                        if self
+                            .paired_primary
+                            .is_some_and(|(primary, _)| primary == FN_KEY)
+                        {
+                            self.paired_primary = None;
+                        }
+                        self.held = None;
+                        if !space_down {
+                            self.voice_qa = VoiceQaState::RecordingArmed { gesture_id };
+                        } else {
+                            self.voice_qa = VoiceQaState::RecordingAwaitRelease {
+                                gesture_id,
+                                fn_down: false,
+                                space_down,
+                            };
+                        }
+                    }
+                    return Disposition::Pass;
+                }
+                VoiceQaState::RecordingArmed { gesture_id } => {
+                    self.fn_only_down_clean = false;
+                    if down && !repeat && !disabled && self.modifiers == FN {
+                        self.voice_qa = VoiceQaState::Finalizing { gesture_id };
+                        self.fn_stop_consumed = true;
+                        self.released_fn_tap = None;
+                        let _ = tx.send(Message::VoiceQa(VoiceQaGestureAction::StopAndSubmit {
+                            gesture_id,
+                        }));
+                    } else if !down {
+                        self.fn_stop_consumed = false;
+                    }
+                    return Disposition::Pass;
+                }
+                VoiceQaState::Finalizing { .. } => {
+                    self.fn_only_down_clean = false;
+                    if !down {
+                        self.fn_stop_consumed = false;
+                    } else if !repeat {
+                        self.fn_stop_consumed = true;
+                    }
+                    return Disposition::Pass;
+                }
+                VoiceQaState::Idle => {
+                    if !down {
+                        self.fn_only_down_clean = false;
+                        if std::mem::take(&mut self.fn_stop_consumed) {
+                            return Disposition::Pass;
+                        }
+                    } else if repeat {
+                        if self.fn_stop_consumed {
+                            return Disposition::Pass;
+                        }
+                    } else {
+                        self.fn_stop_consumed = false;
+                        if !self.binding.is_some_and(is_mac_fn) {
+                            self.fn_only_down_clean = !disabled && self.modifiers == FN;
+                        }
+                    }
+                }
+            }
+        }
+        if self.voice_qa.is_active() {
+            return Disposition::Stock;
         }
         if let Some((primary, disposition)) = self.paired_primary {
             if primary == key {
@@ -545,6 +829,7 @@ impl Native {
     }
 
     fn abort_for_companion(&mut self, tx: &mpsc::UnboundedSender<Message>) {
+        self.fn_only_down_clean = false;
         if let Some(held) = self
             .held
             .as_mut()
@@ -749,6 +1034,9 @@ async fn dispatch(desktop: Weak<Desktop>, mut receiver: mpsc::UnboundedReceiver<
             Message::Escape => {
                 desktop.dismiss_composer_from_escape();
             }
+            Message::VoiceQa(action) => {
+                desktop.on_voice_qa_gesture(action);
+            }
         }
     }
 }
@@ -832,6 +1120,8 @@ impl Dispatch {
 const SPACE: u16 = 49;
 
 const ESCAPE: u16 = 53;
+
+const FN_KEY: u16 = 63;
 
 fn native_modifier(key: u16) -> u16 {
     match key {
@@ -938,5 +1228,87 @@ mod tests {
             parse_binding(&shortcut, HotkeyMode::Hold),
             Err(Availability::ConflictingSpace)
         ));
+    }
+
+    #[test]
+    fn voice_qa_finish_matches_gesture_id_and_preserves_held_fn_stop_consumption() {
+        let mut native = Native {
+            modifiers: FN,
+            voice_qa: VoiceQaState::Finalizing { gesture_id: 42 },
+            fn_stop_consumed: true,
+            ..Native::default()
+        };
+
+        // Stale gesture_id must not reset the active state.
+        native.finish_voice_qa(Some(41));
+        assert_eq!(native.voice_qa, VoiceQaState::Finalizing { gesture_id: 42 });
+        assert!(native.fn_stop_consumed);
+
+        // Matching gesture_id returns to Idle, but keeps fn_stop_consumed while Fn is still down.
+        native.finish_voice_qa(Some(42));
+        assert_eq!(native.voice_qa, VoiceQaState::Idle);
+        assert!(native.fn_stop_consumed);
+
+        // Once Fn is physically up, finish_voice_qa clears fn_stop_consumed too.
+        native.modifiers = 0;
+        native.voice_qa = VoiceQaState::Finalizing { gesture_id: 43 };
+        native.finish_voice_qa(None);
+        assert_eq!(native.voice_qa, VoiceQaState::Idle);
+        assert!(!native.fn_stop_consumed);
+    }
+
+    #[test]
+    fn voice_qa_invalidate_cancels_active_states_and_clears_latches() {
+        for state in [
+            VoiceQaState::RecordingAwaitRelease {
+                gesture_id: 10,
+                fn_down: true,
+                space_down: true,
+            },
+            VoiceQaState::RecordingArmed { gesture_id: 11 },
+            VoiceQaState::Finalizing { gesture_id: 12 },
+        ] {
+            let expected_id = state.gesture_id().unwrap();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let mut native = Native {
+                voice_qa: state,
+                fn_only_down_clean: true,
+                fn_stop_consumed: true,
+                voice_qa_escape_captured: true,
+                ..Native::default()
+            };
+            native.invalidate(&tx);
+            assert_eq!(native.voice_qa, VoiceQaState::Idle);
+            assert!(!native.fn_only_down_clean);
+            assert!(!native.fn_stop_consumed);
+            assert!(!native.voice_qa_escape_captured);
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Message::VoiceQa(VoiceQaGestureAction::Cancel { gesture_id }))
+                    if gesture_id == expected_id
+            ));
+            assert!(rx.try_recv().is_err());
+        }
+
+        // Invalidate from Idle emits no Cancel.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut idle = Native {
+            fn_only_down_clean: true,
+            ..Native::default()
+        };
+        idle.invalidate(&tx);
+        assert!(!idle.fn_only_down_clean);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn abort_for_companion_clears_fn_only_down_clean() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut native = Native {
+            fn_only_down_clean: true,
+            ..Native::default()
+        };
+        native.abort_for_companion(&tx);
+        assert!(!native.fn_only_down_clean);
     }
 }
