@@ -39,7 +39,7 @@ data class StyleRouteItem(
         const val BUILT_IN_STYLE_ID = "builtin.raw"
 
         fun fromNative(value: NativeStyle): StyleRouteItem = StyleRouteItem(
-            id = value.id.take(STYLE_ROUTE_MAX_ERROR_LENGTH),
+            id = value.id,
             name = value.name.take(STYLE_ROUTE_MAX_ERROR_LENGTH),
             description = value.description.take(STYLE_ROUTE_MAX_ERROR_LENGTH),
             enabled = value.enabled,

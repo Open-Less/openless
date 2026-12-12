@@ -59,6 +59,13 @@ class StyleRouteContractTest {
     }
 
     @Test
+    fun nativeStyleIdentityIsPreservedBeyondDisplayTextLimit() {
+        val id = "style-${"x".repeat(STYLE_ROUTE_MAX_ERROR_LENGTH + 1)}"
+
+        assertEquals(id, StyleRouteItem.fromNative(NativeStyle(id, "name", "description", true)).id)
+    }
+
+    @Test
     fun routeSourceUsesOwnedSearchAndReservesDockTailWithoutPlatformAccess() {
         val source = locateRouteRoot().resolve("styles/StyleRoute.kt").readText()
         assertTrue(source.contains("OpenLessSearchField"))
