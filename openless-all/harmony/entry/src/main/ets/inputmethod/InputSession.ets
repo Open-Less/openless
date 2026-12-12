@@ -8,7 +8,7 @@ import { KeySound } from './KeySound';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
 import nativeHost from 'libopenless_harmony.so';
-import { ImeLiveController, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio, LiveHistory } from '../imeactor/ImeLiveController';
+import { ImeLiveController, NativeRowEvidence, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio, LiveHistory } from '../imeactor/ImeLiveController';
 import { ImePhraseCatalog } from '../imeactor/ImePhraseCatalog';
 import { HarmonyImeLivePort } from '../imeactor/HarmonyImeLivePort';
 import { ImeWriterOwner } from '../imeactor/ImeWriterOwner';
@@ -128,7 +128,7 @@ class InputSession {
       try{if(!port.readNow()){imeStorage.setOrCreate('status','编辑器未提供富文本/组合区证明，事务替换不可用');return;}}catch(_){return;}
       this.cloudEpoch++;clearTimeout(this.cloudTimer);this.cloudChoices=[];this.queueEpoch++;
       const decoder=new HarmonyImeLiveDecoder(context,imeStorage.get<boolean>('chinese')===true,this.actorProConfig().scheme||'full');
-      const controller=new ImeLiveController((op:string,h:string,p:string)=>nativeHost.imeActorLiveCall(op,h,p),port,(raw:string)=>decoder.decode(raw),
+      const controller=new ImeLiveController((op:string,h:string,p:string)=>nativeHost.imeActorLiveCall(op,h,p),port,(raw:string,incremental?:boolean,evidence?:(NativeRowEvidence|null)[])=>decoder.decode(raw,incremental,evidence),
         (raw:string,rows:LiveRow[],hint:string)=>{
           if(this.live!==controller||generation!==this.generation)return;
           if(!contactsLease.valid()){this.liveQuarantined=true;this.stopLive();imeStorage.setOrCreate('status','联系人来源或授权已变更，请重新聚焦');return;}

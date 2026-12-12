@@ -70,6 +70,44 @@ class NativeConsumption(unittest.TestCase):
                  for p in self.user.rglob('*') if p.is_file() and '.userdb' in str(p)}
         self.assertEqual(before, after)
 
+    def test_continuous_append_matches_replay_and_only_processes_delta(self):
+        self.lib.openless_rime_test_count_keys()
+        self.lib.openless_rime_test_key_count.restype = ctypes.c_size_t
+        self.call('decode_batch', self.exact, 'ni')
+        self.assertEqual(self.lib.openless_rime_test_key_count(), 2)
+        incremental = self.call('decode_append', self.exact, 'ni\nnihao')
+        self.assertEqual(self.lib.openless_rime_test_key_count(), 5)
+        replay = self.call('decode_batch', self.exact, 'nihao')
+        def facts(value):
+            return [(r['text'], r['index'], r['consumeStart'], r['consumeEnd'], r['source'])
+                    for r in value['structuredCandidates']]
+        self.assertEqual(facts(incremental), facts(replay))
+        self.assertEqual(incremental['input'], replay['input'])
+        # Wrong old input, middle edit, interrupted composition, or another session => replay.
+        for previous, value, interrupt in [('ni', 'nihaoma', False), ('nihao', 'niha', False),
+                                             ('nihao', 'nihaoma', True)]:
+            self.call('decode_batch', self.exact, 'nihao')
+            if interrupt: self.call('clear', self.exact)
+            self.lib.openless_rime_test_count_keys()
+            got = self.call('decode_append', self.exact, previous+'\n'+value)
+            self.assertEqual(self.lib.openless_rime_test_key_count(), len(value))
+            self.assertEqual(got['input'], value)
+        other = self.call('create_exact')['session']
+        try:
+            self.lib.openless_rime_test_count_keys()
+            self.call('decode_append', other, 'ni\nnihao')
+            self.assertEqual(self.lib.openless_rime_test_key_count(), 5)
+        finally: self.call('destroy', other)
+        self.call('decode_batch', self.exact, 'ni')
+        select_schema = self.lib.openless_rime_test_select_schema
+        select_schema.argtypes = [ctypes.c_size_t, ctypes.c_char_p]
+        self.assertTrue(select_schema(int(self.exact), b'openless_pinyin_private'))
+        try:
+            self.lib.openless_rime_test_count_keys()
+            self.call('decode_append', self.exact, 'ni\nnihao')
+            self.assertEqual(self.lib.openless_rime_test_key_count(), 5)
+        finally: self.assertTrue(select_schema(int(self.exact), b'openless_pinyin_exact'))
+
     def test_stale_revision_rejected(self):
         old = self.call('decode_batch',self.exact,'nihao')
         self.call('decode_batch',self.exact,'shurufa')

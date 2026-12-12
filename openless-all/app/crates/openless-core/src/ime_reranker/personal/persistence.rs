@@ -19,6 +19,8 @@ struct Image {
 }
 impl Image {
     fn of(s: &Store, revision: u64) -> Self {
+        #[cfg(test)]
+        IMAGE_COPIES.with(|n| n.set(n.get() + 1));
         Self {
             revision,
             epoch: s.epoch,
@@ -95,6 +97,7 @@ pub struct Journal {
     dir: PathBuf,
     loaded: bool,
     previous: Vec<u8>,
+    saved_version: Option<u64>,
     writes: usize,
     revision: u64,
     wal_len: u64,
@@ -107,6 +110,7 @@ impl Journal {
             dir,
             loaded: false,
             previous: Vec::new(),
+            saved_version: None,
             writes: 0,
             revision: 0,
             wal_len: 0,
@@ -169,6 +173,7 @@ impl Journal {
         self.writes = 0;
         self.wal_len = 0;
         self.previous = serde_json::to_vec(&Image::of(store, 0))?;
+        self.saved_version = Some(store.dirty_version());
         self.loaded = true;
         Ok(())
     }
@@ -235,15 +240,20 @@ impl Journal {
         self.writes = frames(&wal[..valid]).0.len();
         self.wal_len = valid as u64;
         self.previous = serde_json::to_vec(&Image::of(store, self.revision))?;
+        self.saved_version = Some(store.dirty_version());
         self.loaded = true;
         Ok(())
     }
     pub fn save(&mut self, policy: PrivacyPolicy, store: &Store) -> io::Result<()> {
-        if !policy.permits(DataUse::Learning) || !self.loaded {
+        if !policy.permits(DataUse::Learning)
+            || !self.loaded
+            || self.saved_version == Some(store.dirty_version())
+        {
             return Ok(());
         }
         let current = serde_json::to_vec(&Image::of(store, self.revision))?;
         if current == self.previous {
+            self.saved_version = Some(store.dirty_version());
             return Ok(());
         }
         let revision = self
@@ -279,6 +289,7 @@ impl Journal {
         }
         self.revision = revision;
         self.previous = bytes;
+        self.saved_version = Some(store.dirty_version());
         Ok(())
     }
 }
@@ -293,6 +304,7 @@ pub struct AsyncJournal {
     initial: Option<std::sync::mpsc::Receiver<io::Result<Store>>>,
     loaded: bool,
     submitted_epoch: u64,
+    submitted_version: u64,
 }
 #[derive(Default)]
 struct Mailbox {
@@ -319,6 +331,7 @@ impl AsyncJournal {
             initial: None,
             loaded: false,
             submitted_epoch: 0,
+            submitted_version: 0,
         }
     }
     pub fn is_loaded(&self) -> bool {
@@ -472,6 +485,7 @@ impl AsyncJournal {
                 self.initial = None; // Discard the pre-erasure recovery image/error.
                 *store = result?;
                 self.submitted_epoch = store.epoch;
+                self.submitted_version = store.dirty_version();
                 self.loaded = true;
             } else if m.erase.is_some() || m.erasing {
                 return Ok(());
@@ -482,6 +496,7 @@ impl AsyncJournal {
                 Ok(Ok(recovered)) => {
                     *store = recovered;
                     self.submitted_epoch = store.epoch;
+                    self.submitted_version = store.dirty_version();
                     self.loaded = true;
                     self.initial = None;
                 }
@@ -514,12 +529,16 @@ impl AsyncJournal {
         if let Some(rx) = self.initial.take() {
             *store = rx.recv().map_err(io::Error::other)??;
             self.submitted_epoch = store.epoch;
+            self.submitted_version = store.dirty_version();
             self.loaded = true;
         }
         Ok(())
     }
+    pub fn needs_save(&self, store: &Store) -> bool {
+        self.loaded && self.submitted_version != store.dirty_version()
+    }
     pub fn save(&mut self, policy: PrivacyPolicy, store: &Store) -> io::Result<()> {
-        if !self.loaded
+        if !self.needs_save(store)
             || (!policy.permits(DataUse::Learning) && store.epoch <= self.submitted_epoch)
         {
             return Ok(());
@@ -532,6 +551,7 @@ impl AsyncJournal {
             .checked_add(1)
             .ok_or_else(|| io::Error::other("mailbox revision exhausted"))?;
         m.pending = Some((m.submitted, store.clone()));
+        self.submitted_version = store.dirty_version();
         let error = m.error.clone();
         wake.notify_one();
         error.map_or(Ok(()), |e| Err(io::Error::other(e)))
@@ -568,6 +588,9 @@ impl Drop for AsyncJournal {
 }
 
 #[cfg(test)]
+thread_local! { static IMAGE_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn policy() -> PrivacyPolicy {
@@ -575,6 +598,86 @@ mod tests {
             field: crate::ime_transaction::FieldKind::Normal,
             allow_personalization: true,
         }
+    }
+    #[test]
+    fn ime_dirty_gate_skips_images_and_mailbox_but_keeps_ack_undo_and_tombstones() {
+        use crate::ime_transaction::{
+            Candidate, CandidateId, CandidateSource, Dispatch, SessionId, Target, WriteResult,
+        };
+        let dir = std::env::temp_dir().join(format!("ime-dirty-{}", uuid::Uuid::new_v4()));
+        let mut store = Store::default();
+        let mut journal = AsyncJournal::new(dir.clone());
+        journal.prepare(policy(), &mut store).unwrap();
+        let version = store.dirty_version();
+        for _ in 0..100 {
+            assert!(!store.undo(policy(), 999).unwrap());
+            let checkpoint = store.checkpoint(policy()).unwrap();
+            store.restore(policy(), checkpoint).unwrap();
+            journal.save(policy(), &store).unwrap();
+        }
+        assert_eq!(version, store.dirty_version());
+        assert_eq!(journal.shared.0.lock().unwrap().submitted, 0);
+        let mut ime = ImeTransaction::new(SessionId(42));
+        ime.enter_editor(policy(), Target::Verified).unwrap();
+        ime.refresh(0..0, "nihao", "", "").unwrap();
+        let request = ime.reserve_candidates(CandidateSource::Local).unwrap();
+        ime.publish(
+            request,
+            vec![Candidate::new(CandidateId(1), "你好".into(), 0..5)],
+        )
+        .unwrap();
+        let press = ime
+            .preferred_press(ime.snapshot().unwrap().candidate_revision())
+            .unwrap();
+        ime.pending_commit(press).unwrap();
+        let Dispatch::Write(write) = ime
+            .host_write(ime.scope(), ime.replace_anchor(), Target::Verified)
+            .unwrap()
+        else {
+            panic!("write")
+        };
+        ime.ack(write.token, WriteResult::Applied).unwrap();
+        let sample = ime.take_learning().unwrap();
+        let key = Key::new(Namespace::Learned, 1, 0, "nihao", "你好", None).unwrap();
+        assert_eq!(
+            store.record(&sample, &ime, key.clone(), 0., false, true),
+            Ok(None)
+        );
+        journal.save(policy(), &store).unwrap();
+        let ack_version = store.dirty_version();
+        assert_eq!(
+            store.record(&sample, &ime, key.clone(), 0., false, true),
+            Err(Error::Stale)
+        );
+        assert_eq!(ack_version, store.dirty_version());
+        journal.save(policy(), &store).unwrap();
+        assert_eq!(journal.shared.0.lock().unwrap().submitted, 1);
+        journal.flush().unwrap();
+        let id = store.reject(policy(), key, 0., false).unwrap();
+        journal.save(policy(), &store).unwrap();
+        store.undo(policy(), id).unwrap();
+        journal.save(policy(), &store).unwrap();
+        store.forget_word("不存在"); // tombstone is a mutation even with an empty ledger
+        journal.save(policy(), &store).unwrap();
+        store.revoke_namespace(Namespace::Contact);
+        journal.save(policy(), &store).unwrap();
+        store.clear();
+        journal.save(policy(), &store).unwrap();
+        journal.flush().unwrap();
+        assert_eq!(journal.shared.0.lock().unwrap().submitted, 6);
+        drop(journal);
+        let mut recovered = Store::default();
+        let mut journal = Journal::new(dir.clone());
+        journal.load(policy(), &mut recovered).unwrap();
+        assert_eq!(recovered.last_sample, Some(sample.scope()));
+        assert_eq!(recovered.epoch, store.epoch);
+        IMAGE_COPIES.with(|n| n.set(0));
+        for _ in 0..100 {
+            journal.save(policy(), &recovered).unwrap();
+        }
+        assert_eq!(IMAGE_COPIES.with(|n| n.get()), 0);
+        drop(journal);
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn ime_erased_journal_can_persist_new_learning() {

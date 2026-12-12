@@ -9,7 +9,8 @@ import java.util.concurrent.atomic.AtomicReference
  * pending decode; models run on existing Rime domain, never the UI or Core actor thread. */
 class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, private val scheme: String = "full") : ImeLiveDecoder {
     private val app = context.applicationContext
-    private class Job(val raw: String, val future: CompletableFuture<List<String>>)
+    private class Job(val raw: String, val future: CompletableFuture<List<String>>, val incremental: Boolean)
+    private var previous = ""
     private val pending = AtomicReference<Job?>(null)
     private val running = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -17,11 +18,12 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     private val isWubi = scheme == "wubi86" || scheme == "wubi98"
     @Volatile private var hints: Map<String, String> = emptyMap()
     fun label(raw: String, text: String): String = if (isWubi) hints["$raw\u0000$text"]?.let { "$text $it" } ?: text else text
-    override fun decode(raw: String): CompletableFuture<List<String>> {
+    override fun decode(raw: String): CompletableFuture<List<String>> = decodeIncremental(raw, false)
+    override fun decodeIncremental(raw: String, enabled: Boolean): CompletableFuture<List<String>> {
         val result = CompletableFuture<List<String>>()
         if (isWubi && !Regex("[a-z]{1,4}").matches(raw)) { result.complete(emptyList()); return result }
         if (!pinyin || closed.get() || !Regex("[a-z'][a-z']{0,127}[，。！？；：、,.!?;:]?").matches(raw)) { result.complete(emptyList()); return result }
-        pending.getAndSet(Job(raw, result))?.future?.complete(emptyList())
+        pending.getAndSet(Job(raw, result, enabled))?.future?.complete(emptyList())
         schedule(); return result
     }
     override fun predict(before: String): CompletableFuture<List<String>> {
@@ -47,10 +49,13 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                         OpenLessRime.initialize(app)
                         if (session.isEmpty()) session = OpenLessRime.request(if (isWubi) "create_wubi" else "create_exact", "", if (isWubi) scheme else "").getString("session")
                         val input = job.raw.takeWhile { it in 'a'..'z' || it=='\'' }; val suffix = job.raw.substring(input.length)
-                        val state = if (closed.get() || pending.get() != null) null else OpenLessRime.request("decode_batch", session, input)
+                        val append = job.incremental && previous.isNotEmpty() && input.length > previous.length && input.startsWith(previous)
+                        val state = if (closed.get() || pending.get() != null) null else OpenLessRime.request(if(append) "decode_append" else "decode_batch", session, if(append) "$previous\n$input" else input)
+                        previous = ""
                         val rows = state?.optJSONArray("structuredCandidates")
                         val valid = mutableListOf<String>()
                         val codes = mutableMapOf<String, String>()
+                        val facts = mutableMapOf<String, org.json.JSONObject>()
                         if (state != null && rows != null && !closed.get() && pending.get() == null &&
                             state.optString("session") == session && state.optString("input") == input &&
                             state.optString("commit").isEmpty()) for (index in 0 until minOf(rows.length(), 16)) {
@@ -65,12 +70,15 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                                 !row.isNull("consumeEnd") && row.optInt("consumeStart", -1) == 0 &&
                                 row.optInt("consumeEnd", -1) == input.length && label.isNotEmpty()) {
                                 valid.add(label + suffix)
+                                facts.putIfAbsent(label + suffix, org.json.JSONObject().put("rank",index).put("consume_start",0).put("consume_end",input.length))
                                 if (isWubi) codes["${job.raw}\u0000$label"] = row.optString("comment").ifEmpty { "〔${job.raw}〕" }
                             }
                         }
                         hints = codes
-                        job.future.complete(ImeContactNames.complete(job.raw,valid,ImeContactNames.names(app)))
-                    } catch (_: Exception) { if (session.isNotEmpty()) runCatching { OpenLessRime.request("destroy",session) }; session = ""; job.future.complete(emptyList()) }
+                        if(job.incremental && state != null && state.optString("input") == input && state.optString("commit").isEmpty()) previous = input
+                        val completed = ImeContactNames.complete(job.raw,valid,ImeContactNames.names(app))
+                        job.future.complete(ImeDecodedRows(completed, completed.map { facts[it] }))
+                    } catch (_: Exception) { previous = ""; if (session.isNotEmpty()) runCatching { OpenLessRime.request("destroy",session) }; session = ""; job.future.complete(emptyList()) }
                 }
             } finally {
                 running.set(false)

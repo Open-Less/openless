@@ -132,7 +132,17 @@ pub(crate) fn reverse_rank_fixture() -> Vec<u8> {
 fn rank32_pipeline_preserves_top20_tail_and_original_ids() {
     use crate::ime_reranker::{self as r, personal::Store};
     let mut candidates: Vec<_> = (0..28)
-        .map(|i| r::RerankCandidate::new(i + 1, format!("候选{i}"), r::Origin::Local))
+        .map(|i| {
+            let mut c = r::RerankCandidate::new(i + 1, format!("候选{i}"), r::Origin::Local);
+            if i < 16 {
+                c.native = Some(r::NativeEvidence {
+                    rank: i as usize,
+                    consume_start: 0,
+                    consume_end: 5,
+                });
+            }
+            c
+        })
         .collect();
     candidates.push(r::RerankCandidate::new(0, "nihao", r::Origin::Raw));
     let signals = r::Signals::restricted(crate::ime_transaction::PrivacyPolicy {
@@ -161,6 +171,73 @@ fn rank32_pipeline_preserves_top20_tail_and_original_ids() {
         let before = candidates.iter().find(|c| c.id == after.id).unwrap();
         assert_eq!(before.text, after.text);
     }
+}
+#[test]
+fn ime_pipeline_scores_once_and_external_rows_never_gain_native_rank() {
+    use crate::ime_reranker::{self as r, personal::Store};
+    let model = Model::load(&fixture(1)).unwrap();
+    let mut native = r::RerankCandidate::new(1, "你好", r::Origin::Local);
+    native.native = Some(r::NativeEvidence {
+        rank: 7,
+        consume_start: 0,
+        consume_end: 5,
+    });
+    let candidates = [
+        native,
+        r::RerankCandidate::new(2, "联系人", r::Origin::Local),
+        r::RerankCandidate::raw("nihao"),
+    ];
+    let signals = r::Signals::restricted(crate::ime_transaction::PrivacyPolicy {
+        field: crate::ime_transaction::FieldKind::Normal,
+        allow_personalization: false,
+    });
+    let request = r::RerankRequest {
+        input: "nihao",
+        candidates: &candidates,
+        signals: &signals,
+    };
+    TREE_EVALUATIONS.with(|n| n.set(0));
+    let output = r::rerank32(&request, Some(&model), &Store::default(), 1, 0.).unwrap();
+    assert_eq!(
+        TREE_EVALUATIONS.with(|n| n.get()),
+        model.tree_counts().0 * candidates.len()
+    );
+    for c in &output.ranked {
+        let index = c.original_index;
+        let mut row = Row::candidate(&c.text, if index == 0 { Some(7) } else { None });
+        if index == 0 {
+            row.set(4, 1.);
+        }
+        let expected = score(Some(&model), &row, false).unwrap();
+        assert_eq!(
+            c.explanation.features[0].contribution,
+            (expected.base as f64 * 1_000_000.) as i64
+        );
+    }
+    let fallback = r::rerank32(&request, None, &Store::default(), 1, 0.).unwrap();
+    assert!(fallback.ranked.iter().find(|c| c.id == 1).unwrap().score > 100_000);
+    assert_eq!(fallback.ranked.iter().find(|c| c.id == 2).unwrap().score, 0);
+    // Malformed coverage cannot manufacture rank, even with a claimed native fact.
+    let mut bad = r::RerankCandidate::new(3, "坏证据", r::Origin::Local);
+    bad.native = Some(r::NativeEvidence {
+        rank: 0,
+        consume_start: 1,
+        consume_end: 5,
+    });
+    let candidates = [bad, r::RerankCandidate::raw("nihao")];
+    let output = r::rerank32(
+        &r::RerankRequest {
+            input: "nihao",
+            candidates: &candidates,
+            signals: &signals,
+        },
+        None,
+        &Store::default(),
+        1,
+        0.,
+    )
+    .unwrap();
+    assert_eq!(output.ranked.iter().find(|c| c.id == 3).unwrap().score, 0);
 }
 #[test]
 fn all_32_evidence_transforms_and_private_feature_strip() {

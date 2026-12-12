@@ -188,6 +188,7 @@ impl Controller {
         &mut self,
         ticket: Id,
         results: Vec<Vec<String>>,
+        evidence: Vec<Vec<Option<rerank::NativeEvidence>>>,
         clock: Clock,
         host: &mut impl HostExecutor,
         events: &mut Vec<Event>,
@@ -212,6 +213,35 @@ impl Controller {
                 .any(|v| v.len() > 16 || v.iter().any(|s| s.is_empty() || !short_text(s, 4096)))
         {
             return Err(Error::Limit);
+        }
+        if !evidence.is_empty()
+            && (evidence.len() != results.len()
+                || evidence
+                    .iter()
+                    .zip(&results)
+                    .any(|(e, r)| e.len() != r.len()))
+        {
+            return Err(Error::InvalidInput);
+        }
+        let mut native_rows = BTreeMap::new();
+        // Only the unchanged, zero-cost full-pinyin lane carries raw coverage. Never lend
+        // evidence from a repair/initial/T9/Wubi/English lane or an externally added row.
+        if self.pro.config.scheme == features::Scheme::Full && self.rank32_mode == 0 {
+            for (lane, query) in p.queries.iter().enumerate() {
+                if query.cost != 0 || query.text != p.input {
+                    continue;
+                }
+                for (text, fact) in results[lane]
+                    .iter()
+                    .zip(evidence.get(lane).into_iter().flatten())
+                {
+                    if let Some(fact) = fact.filter(|e| {
+                        e.rank < 16 && e.consume_start == 0 && e.consume_end == p.input.len()
+                    }) {
+                        native_rows.entry(text.clone()).or_insert(fact);
+                    }
+                }
+            }
         }
         let mut texts: Vec<(String, u16)> = vec![];
         // Fair round-robin: an ambiguous T9 path must not consume the entire merge budget
@@ -361,11 +391,19 @@ impl Controller {
             let mut metadata: Vec<_> = converted[..n]
                 .iter()
                 .map(|c| {
-                    rerank::RerankCandidate::new(
+                    let mut candidate = rerank::RerankCandidate::new(
                         c.id().0,
                         c.text().to_owned(),
                         rerank::Origin::Local,
-                    )
+                    );
+                    // Script conversion preserves the original row identity, not text guesses.
+                    let original = self
+                        .pro
+                        .originals
+                        .get(c.text())
+                        .map_or(c.text(), String::as_str);
+                    candidate.native = native_rows.get(original).copied();
+                    candidate
                 })
                 .collect();
             metadata.push(rerank::RerankCandidate::new(

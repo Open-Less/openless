@@ -51,7 +51,12 @@ size_t resource_bytes = 0;
 OpenlessRimeIdentity identity_sink = nullptr;
 std::string resource_digest;
 void publish_identity();
-struct Session { std::string pending; unsigned long revision = 0; bool learning = false; const void* resources = nullptr; };
+struct Session {
+    std::string pending, batch_input, batch_schema;
+    unsigned long revision = 0;
+    bool learning = false;
+    const void* resources = nullptr;
+};
 std::map<RimeSessionId, Session> sessions;
 void retire_if_idle() {
     if (api && sessions.empty() && retire_generation.load() == resource_generation) {
@@ -420,16 +425,30 @@ translator:
         api->destroy_session(id); sessions.erase(id); resource_release(lease); return "{\"ok\":true}";
     }
     auto& session = sessions.at(id);
-    if (op == "decode_batch") {
+    if (op == "decode_batch" || op == "decode_append") {
+        const auto separator = arg.find('\n');
+        const std::string previous = op == "decode_append" && separator != std::string::npos ? arg.substr(0, separator) : "";
+        const std::string input = op == "decode_append" && separator != std::string::npos ? arg.substr(separator + 1) : arg;
         // One private-session pass, no per-key JSON snapshots or per-candidate selection.
         // Never use a learning session for read-only preview.
-        if (session.learning || arg.empty() || arg.size() > 128 ||
-            arg.find_first_not_of("abcdefghijklmnopqrstuvwxyz'") != std::string::npos)
+        if (session.learning || input.empty() || input.size() > 128 ||
+            input.find_first_not_of("abcdefghijklmnopqrstuvwxyz'") != std::string::npos)
             throw std::runtime_error("Invalid private decode batch");
-        api->clear_composition(id);
+        char schema[256] = {};
+        const bool known_schema = api->get_current_schema(id, schema, sizeof(schema));
+        const auto native = rime::Service::instance().GetSession(id);
+        const char* raw = api->get_input(id);
+        const bool append = known_schema && !previous.empty() && session.pending.empty() &&
+            session.batch_input == previous && session.batch_schema == schema && raw && previous == raw &&
+            native && native->context()->caret_pos() == previous.size() &&
+            input.size() > previous.size() && input.compare(0, previous.size(), previous) == 0;
+        const size_t start = append ? previous.size() : 0;
+        // Invalidate before mutating; any exception or non-batch operation forces replay.
+        session.batch_input.clear(); session.batch_schema.clear();
+        if (!append) api->clear_composition(id);
         session.pending.clear();
         ++session.revision;
-        for (unsigned char c : arg) {
+        for (unsigned char c : input.substr(start)) {
             api->process_key(id, c, 0);
             RimeCommit commit{};
             RIME_STRUCT_INIT(RimeCommit, commit);
@@ -439,7 +458,15 @@ translator:
                 throw std::runtime_error("Batch decode unexpectedly committed");
             }
         }
-        return snapshot(id, true, 0, 16);
+        auto result = snapshot(id, true, 0, 16);
+        raw = api->get_input(id);
+        if (known_schema && session.pending.empty() && raw && input == raw) {
+            session.batch_input = input; session.batch_schema = schema;
+        }
+        return result;
+    }
+    if (op != "state" && op != "candidates") {
+        session.batch_input.clear(); session.batch_schema.clear();
     }
     int candidate_offset = 0;
     int candidate_limit = 64;

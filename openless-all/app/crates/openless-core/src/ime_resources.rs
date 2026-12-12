@@ -19,6 +19,31 @@ pub struct ResourceKey {
     pub content_hash: String,
     pub format_version: u32,
 }
+/// Parsed immutable generations share the same content identities as their mapped inputs.
+/// The lock also provides single-flight construction; weak entries do not pin cold assets.
+pub(crate) fn parsed_generation<T: Send + Sync + 'static>(
+    keys: Vec<ResourceKey>,
+    build: impl FnOnce() -> std::io::Result<T>,
+) -> std::io::Result<Arc<T>> {
+    type Parsed = Weak<dyn std::any::Any + Send + Sync>;
+    type ParsedKey = (std::any::TypeId, Vec<ResourceKey>);
+    static PARSED: OnceLock<Mutex<HashMap<ParsedKey, Parsed>>> = OnceLock::new();
+    let keys = (std::any::TypeId::of::<T>(), keys);
+    let mut cache = PARSED.get_or_init(Default::default).lock();
+    cache.retain(|_, v| v.strong_count() > 0);
+    if let Some(value) = cache.get(&keys).and_then(Weak::upgrade) {
+        if let Ok(value) = value.downcast::<T>() {
+            return Ok(value);
+        }
+    }
+    let value = Arc::new(build()?);
+    if cache.len() < 128 {
+        let erased: Arc<dyn std::any::Any + Send + Sync> = value.clone();
+        cache.insert(keys, Arc::downgrade(&erased));
+    }
+    Ok(value)
+}
+
 enum ResourceStorage {
     Mapped(Mmap),
     Owned(Box<[u8]>),

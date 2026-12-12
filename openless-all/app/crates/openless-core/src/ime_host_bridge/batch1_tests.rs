@@ -104,6 +104,9 @@ fn ime_scene_address_and_search_cannot_bypass_cloud_or_association_policy() {
     }
 }
 fn publish_real_pro(d: &mut Driver) -> Response {
+    publish_pro_evidence(d, true)
+}
+fn publish_pro_evidence(d: &mut Driver, native: bool) -> Response {
     let response = d.send(Command::PlanPro {
         scope: d.bridge.controller.transaction.scope().into(),
         input: "nihao".into(),
@@ -122,6 +125,19 @@ fn publish_real_pro(d: &mut Driver) -> Response {
         .unwrap();
     d.send(Command::PublishPro {
         ticket,
+        evidence: (0..if native { queries } else { 0 })
+            .map(|_| {
+                (0..16)
+                    .map(|rank| {
+                        Some(rerank::NativeEvidence {
+                            rank,
+                            consume_start: 0,
+                            consume_end: 5,
+                        })
+                    })
+                    .collect()
+            })
+            .collect(),
         results: (0..queries)
             .map(|_| (0..16).map(|i| format!("候选{i:02}")).collect())
             .collect(),
@@ -168,6 +184,18 @@ fn production_pro_shadow_apply_fallback_keep_commit_identity() {
             ..
         }
     )));
+    let mut external = Driver::new(Platform::Android);
+    ok(&external.send(Command::ConfigureRank32 {
+        enabled: true,
+        model: Some(bytes.clone()),
+    }));
+    ok(&external.send(Command::ConfigureRank32Shadow { enabled: false }));
+    ok(&publish_pro_evidence(&mut external, false));
+    assert_eq!(
+        snapshot(&external),
+        original,
+        "external rows cannot acquire fabricated Rime ranks"
+    );
     let mut applied = Driver::new(Platform::Android);
     ok(&applied.send(Command::ConfigureRank32 {
         enabled: true,

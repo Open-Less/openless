@@ -61,7 +61,7 @@ enum Kind {
     Select { exact: bool },
     Reject { context: bool },
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Event {
     key: Key,
     day: f64,
@@ -74,6 +74,7 @@ pub struct Checkpoint {
 }
 #[derive(Default, Clone)]
 pub struct Store {
+    version: u64,
     events: BTreeMap<u64, Event>,
     index: BTreeMap<u64, Vec<u64>>,
     hash_builder: RandomState,
@@ -156,6 +157,16 @@ impl Counter {
     }
 }
 impl Store {
+    /// Process-local persistent-state revision, including ack and deletion barriers.
+    pub fn dirty_version(&self) -> u64 {
+        self.version
+    }
+    fn changed(&mut self) {
+        self.version = self
+            .version
+            .checked_add(1)
+            .expect("personal version exhausted");
+    }
     // Randomized hash is only an in-memory index, never identity/anonymization/telemetry.
     // Full semantic keys are still compared in every collision bucket.
     fn fingerprint(&self, key: &Key) -> u64 {
@@ -262,6 +273,7 @@ impl Store {
         let hash = self.fingerprint(&key);
         self.index.entry(hash).or_default().push(self.next);
         self.events.insert(self.next, Event { key, day, kind });
+        self.changed();
         Ok(self.next)
     }
     /// Only called synchronously beside the existing LearningStore consume, after Applied.
@@ -289,6 +301,7 @@ impl Store {
         }
         if !explicit {
             self.last_sample = Some(before);
+            self.changed();
             return Ok(None);
         }
         let id = self.add(key.clone(), day, Kind::Select { exact })?;
@@ -417,6 +430,7 @@ impl Store {
                 self.index.remove(&hash);
             }
         }
+        self.changed();
         Ok(true)
     }
     pub fn checkpoint(&self, policy: PrivacyPolicy) -> Result<Checkpoint, Error> {
@@ -431,19 +445,24 @@ impl Store {
         if checkpoint.epoch != self.epoch {
             return Err(Error::Stale);
         }
-        self.events = checkpoint.events;
-        self.rebuild_index();
+        if self.events != checkpoint.events {
+            self.events = checkpoint.events;
+            self.rebuild_index();
+            self.changed();
+        }
         Ok(())
     }
     pub fn forget_word(&mut self, word: &str) {
         self.events.retain(|_, e| {
             e.key.word != word || matches!(e.key.namespace, Namespace::Contact | Namespace::Phrase)
         });
+        self.changed();
         self.epoch = self.epoch.saturating_add(1);
         self.rebuild_index();
     }
     pub fn revoke_namespace(&mut self, namespace: Namespace) {
         self.events.retain(|_, e| e.key.namespace != namespace);
+        self.changed();
         self.epoch = self.epoch.saturating_add(1);
         self.rebuild_index();
     }
@@ -451,6 +470,7 @@ impl Store {
         self.events.clear();
         self.index.clear();
         self.epoch = self.epoch.saturating_add(1); /* keep replay barrier */
+        self.changed();
     }
     pub fn len(&self, policy: PrivacyPolicy) -> Result<usize, Error> {
         Self::gate(policy)?;

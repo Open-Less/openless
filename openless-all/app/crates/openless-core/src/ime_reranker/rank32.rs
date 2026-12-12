@@ -494,6 +494,8 @@ impl Model {
         Ok(m)
     }
     fn tree(&self, t: &Tree, r: &Row) -> Option<f32> {
+        #[cfg(test)]
+        TREE_EVALUATIONS.with(|n| n.set(n.get() + 1));
         let mut local = 0;
         for _ in 0..=t.depth {
             if local >= t.len {
@@ -526,7 +528,7 @@ impl Model {
         (self.base_count, self.trees.len() - self.base_count)
     }
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Score {
     pub base: f32,
     pub personal: f32,
@@ -642,12 +644,18 @@ pub fn permutation(
     if rows.len() > 20 || rows.len() != guards.len() {
         return None;
     }
-    let mut order = [0usize; 20];
-    let mut scores = [0f32; 20];
+    let mut scores = [Score::default(); 20];
     for i in 0..rows.len() {
-        order[i] = i;
-        scores[i] = score(model, &rows[i], personal)?.total;
+        scores[i] = score(model, &rows[i], personal)?;
     }
+    permutation_scored(&scores[..rows.len()], guards)
+}
+/// Reuse these exact scores for explanations; no second tree traversal.
+pub fn permutation_scored(scores: &[Score], guards: &[Guard]) -> Option<[usize; 20]> {
+    if scores.len() > 20 || scores.len() != guards.len() {
+        return None;
+    }
+    let mut order = std::array::from_fn(|i| i);
     // Freeze protected baseline positions before sorting movable positions. This is deliberately
     // conservative: a new model never changes trusted exact top1 or explicit literal intent.
     let has_repairs = guards.iter().any(|g| g.repair);
@@ -656,7 +664,7 @@ pub fn permutation(
             || (i == 0 && guards[i].exact_full)
             || (has_repairs && i < 3 && !guards[i].repair)
     };
-    for i in 1..rows.len() {
+    for i in 1..scores.len() {
         if frozen(i) {
             continue;
         }
@@ -673,7 +681,7 @@ pub fn permutation(
             let b = order[j];
             let better = (!guards[b].repair, guards[b].full)
                 .cmp(&(!guards[a].repair, guards[a].full))
-                .then(scores[b].total_cmp(&scores[a]))
+                .then(scores[b].total.total_cmp(&scores[a].total))
                 .is_gt();
             if !better {
                 break;
@@ -684,6 +692,9 @@ pub fn permutation(
     }
     Some(order)
 }
+
+#[cfg(test)]
+thread_local! { static TREE_EVALUATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 #[cfg(test)]
 #[path = "rank32_tests.rs"]

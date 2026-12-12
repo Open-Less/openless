@@ -12,6 +12,7 @@ export interface LiveProConfig { ai_panel?:boolean; clipboard_auto?:boolean; tra
 export interface LiveHistory { text:string; age_ms:number; pinned:boolean; }
 export interface LiveStudio { aiSource?:string; aiPreview?:string; aiStatus?:string; aiSelection?:boolean; aiBusy?:boolean; raw:string; source:string; target:string; preview:string; status:string; ink:LivePoint[][]; }
 interface TranslationReply { ok:boolean; text?:string; value?:string; }
+export interface NativeRowEvidence { rank:number; consume_start:number; consume_end:number; }
 export interface LiveRow { id: string; text: string; revision: string; }
 export interface LivePort {
   capture(): Promise<LiveSnapshot | undefined>;
@@ -115,7 +116,7 @@ export class ImeLiveController {
   get blocked(): boolean { return this.isolated; }
   set blocked(value: boolean) { this.isolated=value;if(value)this.isolateOwner(); }
   constructor(private native: (operation: string, handle: string, payload: string) => Promise<string>,
-    private port: LivePort, private decoder: (raw: string) => Promise<string[]>,
+    private port: LivePort, private decoder: (raw: string, incremental?:boolean, evidence?:(NativeRowEvidence|null)[]) => Promise<string[]>,
     private render: (raw: string, rows: LiveRow[], hint: string) => void,
     private exited: () => void, private learning: boolean = false, private calibration: boolean = false, private english: boolean = false, private proConfig:LiveProConfig = {}, private studio:(state:LiveStudio)=>void = ()=>{}, private cloudTranslate?: (handle:string,frame:string)=>Promise<string>, private predictor: (before:string)=>Promise<string[]> = async()=>[], private cloudAi?: (handle:string,frame:string)=>Promise<string>, private clipboardHistory:()=>LiveHistory[]=()=>[], private isolateOwner:()=>void=()=>{}) {}
   start(config: string): void { this.enqueue(async () => {
@@ -289,11 +290,12 @@ export class ImeLiveController {
     const response=await this.command({command:'plan_pro',scope:this.scope,input:source,english:this.english||this.literalDraft},false,false);const plan=response.events.find(e=>e.event==='pro_planned');if(!plan?.ticket)return;const ticket=plan.ticket;this.t9Source=source;const syllables=plan.syllables||[];
     const decode=async():Promise<void>=>{
       const results:string[][]=[];
-      for(const query of plan.queries||[]){if(this.closed||sequence!==this.sequence)return;try{results.push((await this.decoder(query)).slice(0,16));}catch(_){results.push([]);}}
+      const evidence:(NativeRowEvidence|null)[][]=[];
+      for(const query of plan.queries||[]){if(this.closed||sequence!==this.sequence)return;const facts:(NativeRowEvidence|null)[]=[];try{const rows=(await this.decoder(query,plan.queries?.length===1,facts)).slice(0,16);results.push(rows);evidence.push(rows.map((_,i)=>facts[i]||null));}catch(_){results.push([]);evidence.push([]);}}
       if(this.closed||sequence!==this.sequence)return;
       this.enqueue(async()=>{if(sequence!==this.sequence||source!==this.raw)return;
         await this.call('state',JSON.stringify((await this.capture()).state));const now=new Date();
-        await this.command({command:'publish_pro',ticket,results,clock:{year:now.getFullYear(),month:now.getMonth()+1,day:now.getDate(),hour:now.getHours(),minute:now.getMinutes()}},true);
+        await this.command({command:'publish_pro',ticket,results,evidence,clock:{year:now.getFullYear(),month:now.getMonth()+1,day:now.getDate(),hour:now.getHours(),minute:now.getMinutes()}},true);
         if(this.raw===source){this.rows=this.rows.concat(syllables.length?[{id:'t9:',text:'全部',revision:this.revision}].concat(syllables.map((s:string):LiveRow=>({id:'t9:'+s,text:s,revision:this.revision}))):[]);this.render(this.raw,this.rows,'事务候选 · 音节筛选');}
       });
     };decode().catch(()=>{});

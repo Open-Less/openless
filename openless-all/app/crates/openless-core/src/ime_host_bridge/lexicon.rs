@@ -1,4 +1,4 @@
-//! Build-generated, attributed assets, owned by each actor. No runtime downloads.
+//! Build-generated, attributed assets, shared by immutable content generation. No runtime downloads.
 use super::*;
 use std::{path::Path, sync::OnceLock};
 struct Term {
@@ -6,13 +6,20 @@ struct Term {
     text: String,
     frequency: u64,
 }
-type InitialIndex = Vec<(Vec<String>, String, u64)>;
+#[derive(Default)]
+struct InitialIndex {
+    syllables: BTreeMap<String, InitialIndex>,
+    words: Vec<(String, u64)>,
+}
+type EndpointIndex = BTreeMap<(u8, u8), Vec<(String, u64)>>;
 #[derive(Default)]
 pub(super) struct Lexicon {
     zh: Vec<Term>,
     en: Vec<Term>,
     emoji: std::collections::BTreeMap<String, Vec<String>>,
     initials: OnceLock<InitialIndex>,
+    endpoints: OnceLock<[EndpointIndex; 2]>,
+    prefixes: OnceLock<BTreeMap<String, Vec<(usize, usize)>>>,
     t9: OnceLock<crate::ime_fourteen::T9Vocabulary>,
     words: OnceLock<std::collections::BTreeSet<String>>,
     // Retain actual installed mappings for the actor lifetime. Registry pressure can evict its
@@ -61,34 +68,41 @@ impl Lexicon {
             })
             .collect()
     }
-    pub(super) fn load(dir: &Path) -> std::io::Result<Self> {
-        fn read(
-            path: &Path,
-            owners: &mut Vec<std::sync::Arc<crate::ime_resources::ResourceOwner>>,
-        ) -> std::io::Result<String> {
-            let owner = crate::ime_resources::installed_lexicon(path)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-            let source = std::str::from_utf8(owner.bytes(0, owner.len()).unwrap())
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?
-                .to_owned();
-            owners.push(owner);
-            Ok(source)
-        }
-        let mut owners = Vec::new();
-        let mut data = Self {
-            zh: Self::parse(&read(&dir.join("zh.tsv"), &mut owners)?, false)?,
-            en: Self::parse(&read(&dir.join("en.tsv"), &mut owners)?, true)?,
-            ..Self::default()
+    pub(super) fn load(dir: &Path) -> std::io::Result<std::sync::Arc<Self>> {
+        let read = |name: &str| {
+            crate::ime_resources::installed_lexicon(&dir.join(name))
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
         };
-        // Reuse the upstream OpenCC tables, not a vendored reduced emoji dictionary.
-        // Optional on old installations; malformed/oversized optional assets fail closed.
+        let mut owners = vec![read("zh.tsv")?, read("en.tsv")?];
         for name in ["emoji_word.txt", "emoji_category.txt"] {
-            if let Ok(source) = read(&dir.join(name), &mut owners) {
-                data.add_emoji(&source);
+            if let Ok(owner) = read(name) {
+                owners.push(owner);
             }
         }
-        data.owners = owners;
-        Ok(data)
+        let keys = owners.iter().map(|o| o.key().clone()).collect();
+        crate::ime_resources::parsed_generation(keys, || {
+            let source = |i: usize| {
+                std::str::from_utf8(owners[i].bytes(0, owners[i].len()).unwrap())
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            };
+            let mut data = Self {
+                zh: Self::parse(source(0)?, false)?,
+                en: Self::parse(source(1)?, true)?,
+                ..Self::default()
+            };
+            for i in 2..owners.len() {
+                if let Ok(s) = source(i) {
+                    data.add_emoji(s);
+                }
+            }
+            data.owners = owners;
+            // This closure runs once on the resource loader, not on the first actor key.
+            let _ = data.initial_queries("zz");
+            let _ = data.glide(&[center(b'a')], false);
+            let _ = data.word_suffix("");
+            let _ = data.predictions("");
+            Ok(data)
+        })
     }
     fn add_emoji(&mut self, source: &str) {
         for line in source.lines().take(20_000) {
@@ -171,39 +185,40 @@ impl Lexicon {
                 }
             }
         }
-        fn matches(parts: &[String], input: &str, abbreviated: bool, budget: &mut usize) -> bool {
-            if *budget == 0 {
-                return false;
-            }
-            *budget -= 1;
-            let Some((s, rest)) = parts.split_first() else {
-                return input.is_empty() && abbreviated;
-            };
-            if let Some(tail) = input.strip_prefix(s.as_str()) {
-                if matches(rest, tail, abbreviated, budget) {
-                    return true;
+        fn lookup<'a>(
+            node: &'a InitialIndex,
+            input: &str,
+            abbreviated: bool,
+            out: &mut Vec<&'a (String, u64)>,
+        ) {
+            if input.is_empty() {
+                if abbreviated {
+                    out.extend(&node.words);
                 }
+                return;
             }
-            let first = &s[..1];
-            if !"bpmfdtnlgkhjqxrzcsyw".contains(first) {
-                return false;
-            }
-            if let Some(tail) = input.strip_prefix(first) {
-                if matches(rest, tail, true, budget) {
-                    return true;
+            for (syllable, child) in &node.syllables {
+                if let Some(tail) = input.strip_prefix(syllable.as_str()) {
+                    lookup(child, tail, abbreviated, out);
                 }
-            }
-            if s.starts_with("zh") || s.starts_with("ch") || s.starts_with("sh") {
-                if let Some(tail) = input.strip_prefix(&s[..2]) {
-                    if matches(rest, tail, true, budget) {
-                        return true;
+                if !"bpmfdtnlgkhjqxrzcsyw".contains(&syllable[..1]) {
+                    continue;
+                }
+                if let Some(tail) = input.strip_prefix(&syllable[..1]) {
+                    lookup(child, tail, true, out);
+                }
+                if syllable.starts_with("zh")
+                    || syllable.starts_with("ch")
+                    || syllable.starts_with("sh")
+                {
+                    if let Some(tail) = input.strip_prefix(&syllable[..2]) {
+                        lookup(child, tail, true, out);
                     }
                 }
             }
-            false
         }
         let index = self.initials.get_or_init(|| {
-            let mut rows = vec![];
+            let mut root = InitialIndex::default();
             for t in &self.zh {
                 let count = t.text.chars().count();
                 if !(2..=8).contains(&count) {
@@ -212,26 +227,25 @@ impl Lexicon {
                 let mut variants = vec![];
                 split_key(&t.key, count, &mut vec![], &mut variants, &mut 128);
                 for parts in variants {
-                    rows.push((
-                        parts.into_iter().map(str::to_owned).collect::<Vec<_>>(),
-                        t.key.clone(),
-                        t.frequency,
-                    ));
+                    let mut node = &mut root;
+                    for part in parts {
+                        node = node.syllables.entry(part.to_owned()).or_default();
+                    }
+                    node.words.push((t.key.clone(), t.frequency));
                 }
             }
-            rows.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.cmp(&b.1)));
-            rows
+            root
         });
-        let mut result = vec![];
-        for (parts, key, _) in index {
-            if key.starts_with(&input[..1])
-                && matches(parts, input, false, &mut 128)
-                && !result.iter().any(|s| s == key)
-            {
+        let mut matches = Vec::new();
+        lookup(index, input, false, &mut matches);
+        matches.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut result = Vec::new();
+        for (key, _) in matches {
+            if !result.contains(key) {
                 result.push(key.clone());
-                if result.len() == 7 {
-                    break;
-                }
+            }
+            if result.len() == 7 {
+                break;
             }
         }
         result
@@ -240,35 +254,66 @@ impl Lexicon {
         let (Some(first), Some(last)) = (points.first(), points.last()) else {
             return Vec::new();
         };
-        let mut unique = BTreeMap::<&str, u64>::new();
-        for term in if en { &self.en } else { &self.zh } {
-            let count = unique.entry(&term.key).or_default();
-            *count = count.saturating_add(term.frequency);
-        }
-        // Endpoint shortlist bounds template work without restricting vocabulary to the most
-        // frequent 1024 words. All 40k entries remain reachable through their geometry.
-        let mut ranked: Vec<_> = unique.into_iter().collect();
-        let cost = |word: &str| {
-            let a = center(word.as_bytes()[0]);
-            let b = center(*word.as_bytes().last().unwrap());
+        let indices = self.endpoints.get_or_init(|| {
+            [&self.zh, &self.en].map(|terms| {
+                let mut unique = BTreeMap::<String, u64>::new();
+                for t in terms {
+                    let n = unique.entry(t.key.clone()).or_default();
+                    *n = n.saturating_add(t.frequency);
+                }
+                let mut buckets = EndpointIndex::new();
+                for (word, n) in unique {
+                    buckets
+                        .entry((word.as_bytes()[0], *word.as_bytes().last().unwrap()))
+                        .or_default()
+                        .push((word, n));
+                }
+                for rows in buckets.values_mut() {
+                    rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                }
+                buckets
+            })
+        });
+        let cost = |(a, b): (u8, u8)| {
+            let a = center(a);
+            let b = center(b);
             (a.x - first.x).powi(2)
                 + (a.y - first.y).powi(2)
                 + (b.x - last.x).powi(2)
                 + (b.y - last.y).powi(2)
         };
-        ranked.sort_by(|a, b| {
-            cost(a.0)
-                .total_cmp(&cost(b.0))
-                .then(b.1.cmp(&a.1))
-                .then(a.0.cmp(b.0))
-        });
-        ranked.truncate(1024);
+        // K-way merge endpoint buckets; identical ordering to the old full-vocabulary sort,
+        // but touch at most 676 heads and 1024 result rows per query.
+        use std::cmp::Reverse;
+        let index = &indices[usize::from(en)];
+        let mut heap = std::collections::BinaryHeap::new();
+        for (endpoint, rows) in index {
+            let (word, n) = &rows[0];
+            heap.push((
+                Reverse(cost(*endpoint).to_bits()),
+                *n,
+                Reverse(word.as_str()),
+                *endpoint,
+                0usize,
+            ));
+        }
+        let mut ranked = Vec::new();
+        while let Some((distance, _, _, endpoint, position)) = heap.pop() {
+            let rows = &index[&endpoint];
+            ranked.push(&rows[position]);
+            if ranked.len() == 1024 {
+                break;
+            }
+            if let Some((word, n)) = rows.get(position + 1) {
+                heap.push((distance, *n, Reverse(word.as_str()), endpoint, position + 1));
+            }
+        }
         let total = ranked.iter().map(|(_, n)| *n as f64).sum::<f64>().max(1.0);
         ranked
             .into_iter()
             .map(|(word, n)| spatial::WordPrior {
-                word: word.to_owned(),
-                probability: n as f64 / total,
+                word: word.clone(),
+                probability: *n as f64 / total,
             })
             .collect()
     }
@@ -300,20 +345,33 @@ impl Lexicon {
         }
         // Real Rime phrase frequencies provide conservative phrase continuations, not invented
         // bigram counts. The existing decoder remains the authority for pinyin -> Chinese.
-        for term in &self.zh {
-            for (offset, _) in term.text.char_indices().skip(1) {
-                let (left, next) = term.text.split_at(offset);
-                if before.ends_with(left) {
-                    rows.push(prediction::NextWord {
-                        left: left.to_owned(),
-                        next: next.to_owned(),
-                        weight: (term.frequency.ilog2() + 1).min(u16::MAX as u32) as u16,
-                    });
-                    if rows.len() == 1024 {
-                        return rows;
-                    }
+        let prefixes = self.prefixes.get_or_init(|| {
+            let mut index = BTreeMap::<String, Vec<(usize, usize)>>::new();
+            for (i, term) in self.zh.iter().enumerate() {
+                for (offset, _) in term.text.char_indices().skip(1) {
+                    index
+                        .entry(term.text[..offset].to_owned())
+                        .or_default()
+                        .push((i, offset));
                 }
             }
+            index
+        });
+        // Preserve resource row order across all matching suffix lengths.
+        let mut matches = Vec::new();
+        for (offset, _) in before.char_indices().rev().take(12) {
+            if let Some(found) = prefixes.get(&before[offset..]) {
+                matches.extend(found.iter().copied());
+            }
+        }
+        matches.sort_unstable();
+        for (i, offset) in matches.into_iter().take(1024 - rows.len()) {
+            let term = &self.zh[i];
+            rows.push(prediction::NextWord {
+                left: term.text[..offset].to_owned(),
+                next: term.text[offset..].to_owned(),
+                weight: (term.frequency.ilog2() + 1) as u16,
+            });
         }
         rows
     }
@@ -413,6 +471,87 @@ mod tests {
         assert!(Lexicon::load(&dir).is_err());
         crate::fs_ops::remove_dir_all(dir).unwrap();
         assert_eq!(data.en[0].frequency, 42); // No borrowed source, runtime I/O or global mutation.
+    }
+    #[test]
+    fn ime_content_generations_share_terms_and_all_indices_across_paths() {
+        let root = std::env::temp_dir().join(format!("ime-shared-{}", uuid::Uuid::new_v4()));
+        for path in [root.join("one"), root.join("two")] {
+            crate::fs_ops::create_dir_all(&path).unwrap();
+            crate::fs_ops::write(
+                path.join("zh.tsv"),
+                "nihao\t你好\t100\nzhongguo\t中国\t90\n",
+            )
+            .unwrap();
+            crate::fs_ops::write(path.join("en.tsv"), "hello\t100\ncomputer\t90\n").unwrap();
+        }
+        let first = Lexicon::load(&root.join("one")).unwrap();
+        assert_eq!(first.initial_queries("nh"), ["nihao"]);
+        assert_eq!(first.word_suffix("你好"), 2);
+        assert_eq!(first.predictions("你")[0].next, "好");
+        let expected = first.glide(&[center(b'n'), center(b'o')], false);
+        let second = Lexicon::load(&root.join("two")).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
+        assert!(std::ptr::eq(&first.zh[0].key, &second.zh[0].key));
+        assert!(std::ptr::eq(
+            first.initials.get().unwrap(),
+            second.initials.get().unwrap()
+        ));
+        assert!(std::ptr::eq(
+            first.endpoints.get().unwrap(),
+            second.endpoints.get().unwrap()
+        ));
+        assert!(std::ptr::eq(
+            first.prefixes.get().unwrap(),
+            second.prefixes.get().unwrap()
+        ));
+        assert!(std::ptr::eq(
+            first.words.get().unwrap(),
+            second.words.get().unwrap()
+        ));
+        assert_eq!(
+            expected[0].word,
+            second.glide(&[center(b'n'), center(b'o')], false)[0].word
+        );
+        crate::fs_ops::write(root.join("two/en.tsv"), "different\t1\n").unwrap();
+        let third = Lexicon::load(&root.join("two")).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&first, &third));
+        assert_eq!(first.en[0].key, "hello");
+        assert_eq!(third.en[0].key, "different");
+        crate::fs_ops::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn ime_glide_endpoint_merge_matches_exhaustive_order() {
+        let data = Lexicon::fixture();
+        for points in [
+            vec![center(b'n'), center(b'o')],
+            vec![center(b'c'), center(b'r')],
+        ] {
+            for en in [true, false] {
+                let terms = if en { &data.en } else { &data.zh };
+                let mut expected: Vec<_> = terms.iter().collect();
+                let cost = |t: &Term| {
+                    let a = center(t.key.as_bytes()[0]);
+                    let b = center(*t.key.as_bytes().last().unwrap());
+                    (a.x - points[0].x).powi(2)
+                        + (a.y - points[0].y).powi(2)
+                        + (b.x - points[1].x).powi(2)
+                        + (b.y - points[1].y).powi(2)
+                };
+                expected.sort_by(|a, b| {
+                    cost(a)
+                        .total_cmp(&cost(b))
+                        .then(b.frequency.cmp(&a.frequency))
+                        .then(a.key.cmp(&b.key))
+                });
+                assert_eq!(
+                    data.glide(&points, en)
+                        .iter()
+                        .map(|w| w.word.as_str())
+                        .collect::<Vec<_>>(),
+                    expected.iter().map(|t| t.key.as_str()).collect::<Vec<_>>()
+                );
+            }
+        }
     }
     #[test]
     fn generated_external_assets_when_requested() {

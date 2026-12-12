@@ -289,6 +289,8 @@ pub enum Command {
     PublishPro {
         ticket: Id,
         results: Vec<Vec<String>>,
+        #[serde(default)]
+        evidence: Vec<Vec<Option<rerank::NativeEvidence>>>,
         clock: crate::ime_pro::Clock,
     },
     CandidatePage {
@@ -939,7 +941,7 @@ struct RerankTicket {
 /// hatches, no runtime, locks or host tasks. JNI/N-API must queue all calls on ONE actor/thread.
 /// request IDs must increase across all producers; the actor-facing transport assigns them.
 struct Controller {
-    lexicon: lexicon::Lexicon,
+    lexicon: std::sync::Arc<lexicon::Lexicon>,
     transaction: tx::ImeTransaction,
     learning: learning::LearningStore,
     editor: Option<Id>,
@@ -1085,7 +1087,7 @@ impl Controller {
             return Err(Error::InvalidInput);
         }
         Ok(Self {
-            lexicon: lexicon::Lexicon::without_assets(),
+            lexicon: std::sync::Arc::new(lexicon::Lexicon::without_assets()),
             transaction: tx::ImeTransaction::new(tx::SessionId(session.0)),
             learning: learning::LearningStore::new(dataset, replica)
                 .map_err(|_| Error::Learning)?,
@@ -1173,9 +1175,10 @@ impl Controller {
         self.synchronize_correction_touches();
         self.load_personal(&mut events);
         if let Some(journal) = self.rank32_journal.as_mut() {
-            if journal
-                .save(self.transaction.policy(), &self.rank32_stats)
-                .is_err()
+            if journal.needs_save(&self.rank32_stats)
+                && journal
+                    .save(self.transaction.policy(), &self.rank32_stats)
+                    .is_err()
             {
                 self.rank32_persistence_failures =
                     self.rank32_persistence_failures.saturating_add(1);
@@ -2534,8 +2537,9 @@ impl Controller {
             Command::PublishPro {
                 ticket,
                 results,
+                evidence,
                 clock,
-            } => self.publish_pro(ticket, results, clock, host, events)?,
+            } => self.publish_pro(ticket, results, evidence, clock, host, events)?,
             Command::CandidatePage { revision, page } => self.daily_page(revision, page, events)?,
             Command::CandidateAction {
                 revision,

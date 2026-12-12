@@ -19,8 +19,10 @@ interface ImeLivePort {
     fun execute(grant: JSONObject, claim: (ImeLiveSnapshot) -> Boolean): CompletableFuture<ImeLiveReceipt>
     fun legacyBackspace(): CompletableFuture<Unit>
 }
+class ImeDecodedRows(rows: List<String>, val evidence: List<JSONObject?>) : ArrayList<String>(rows)
 interface ImeLiveDecoder {
     fun decode(raw: String): CompletableFuture<List<String>>
+    fun decodeIncremental(raw: String, enabled: Boolean): CompletableFuture<List<String>> = decode(raw)
     fun predict(before: String): CompletableFuture<List<String>> = CompletableFuture.completedFuture(emptyList())
 }
 /** Session barrier, independent of renderer lifetime. Never wait for the UI thread. */
@@ -573,13 +575,18 @@ class ImeLiveSession(
         val planned=events(plan).first{it.optString("event")=="pro_planned"};val ticket=planned.getString("ticket");val queries=planned.getJSONArray("queries")
         t9Source=source;val syllables=planned.optJSONArray("syllables")?:JSONArray()
         t9Rows=if(syllables.length()==0)emptyList()else listOf(ImeLiveRow("t9:","全部",revision))+(0 until syllables.length()).map{ImeLiveRow("t9:"+syllables.getString(it),syllables.getString(it),revision)}
+        val evidence=JSONArray()
         var work=CompletableFuture.completedFuture(emptyList<List<String>>())
         // Sequential bounded queries: the private decoder deliberately coalesces parallel jobs.
         for(i in 0 until queries.length()) {
             val query=queries.getString(i)
             work=work.thenCompose { accumulated ->
                 if(closed.get()||event!=epoch.get())CompletableFuture.completedFuture(accumulated+listOf(emptyList<String>()))
-                else decoder.decode(query).handle { rows,error -> accumulated+listOf(if(error==null)rows.take(16)else emptyList()) }
+                else decoder.decodeIncremental(query,queries.length()==1).handle { rows,error ->
+                    val facts=JSONArray(); if(error==null)rows.take(16).indices.forEach { facts.put((rows as? ImeDecodedRows)?.evidence?.getOrNull(it) ?: JSONObject.NULL) }
+                    evidence.put(facts)
+                    accumulated+listOf(if(error==null)rows.take(16)else emptyList())
+                }
             }
         }
         work.whenComplete { rows,error ->
@@ -589,7 +596,7 @@ class ImeLiveSession(
                 call("state",capture().state.toString())
                 val clock=java.util.GregorianCalendar();val date=JSONObject().put("year",clock.get(java.util.Calendar.YEAR)).put("month",clock.get(java.util.Calendar.MONTH)+1).put("day",clock.get(java.util.Calendar.DAY_OF_MONTH)).put("hour",clock.get(java.util.Calendar.HOUR_OF_DAY)).put("minute",clock.get(java.util.Calendar.MINUTE))
                 val result=JSONArray();rows.forEach{result.put(JSONArray(it))}
-                command(JSONObject().put("command","publish_pro").put("ticket",ticket).put("results",result).put("clock",date),tolerate=true)
+                command(JSONObject().put("command","publish_pro").put("ticket",ticket).put("results",result).put("evidence",evidence).put("clock",date),tolerate=true)
                 if(raw==t9Source){lastRows=lastRows+t9Rows.map{it.copy(revision=revision)};render(raw,lastRows,"事务候选 · 音节筛选")}
             }
         }

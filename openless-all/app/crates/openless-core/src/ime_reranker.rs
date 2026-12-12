@@ -26,6 +26,15 @@ pub enum Origin {
     Learned,
 }
 
+/// Session/revision-bound, full-consumption native row facts, validated by host adapters.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeEvidence {
+    pub rank: usize,
+    pub consume_start: usize,
+    pub consume_end: usize,
+}
+
 /// Generator-provided facts only. The reranker never reads surrounding text itself.
 pub struct RerankCandidate {
     pub id: u64,
@@ -37,6 +46,7 @@ pub struct RerankCandidate {
     /// Privacy-approved generator signal that this candidate continues the current context.
     pub context_match: bool,
     pub lexicon_hit: bool,
+    pub native: Option<NativeEvidence>,
 }
 impl RerankCandidate {
     pub fn new(id: u64, text: impl Into<String>, origin: Origin) -> Self {
@@ -47,6 +57,7 @@ impl RerankCandidate {
             raw_fidelity: false,
             context_match: false,
             lexicon_hit: false,
+            native: None,
         }
     }
     pub fn raw(text: impl Into<String>) -> Self {
@@ -532,19 +543,21 @@ pub fn rerank32_with_mode(
     let n = request.candidates.len().min(20);
     let mut rows = [rank32::Row::default(); 20];
     let mut guards = [rank32::Guard::default(); 20];
-    let mut rank = 0;
     for (i, c) in request.candidates[..n].iter().enumerate() {
-        let rime_rank = if c.origin == Origin::Local {
-            let r = rank;
-            rank += 1;
-            Some(r)
-        } else {
-            None
-        };
-        rows[i] = rank32::Row::candidate(&c.text, rime_rank);
+        let native = c.native.filter(|e| {
+            c.origin == Origin::Local
+                && e.rank < 16
+                && e.consume_start == 0
+                && e.consume_end == request.input.len()
+        });
+        rows[i] = rank32::Row::candidate(&c.text, native.map(|e| e.rank));
+        if native.is_some() {
+            rows[i].set(4, 1.);
+        }
         guards[i] = rank32::Guard {
             repair: c.origin == Origin::Touch,
             literal: c.raw_fidelity,
+            full: native.is_some(),
             ..Default::default()
         };
         if allowed && c.origin != Origin::Raw {
@@ -560,7 +573,23 @@ pub fn rerank32_with_mode(
             }
         }
     }
-    let order = rank32::permutation(&rows[..n], &guards[..n], model, allowed)
+    let scores: [Option<rank32::Score>; 20] = std::array::from_fn(|i| {
+        (i < n)
+            .then(|| rank32::score(model, &rows[i], allowed))
+            .flatten()
+    });
+    let mut values = [rank32::Score::default(); 20];
+    let valid = scores[..n].iter().enumerate().all(|(i, s)| {
+        if let Some(s) = s {
+            values[i] = *s;
+            true
+        } else {
+            false
+        }
+    });
+    let order = valid
+        .then(|| rank32::permutation_scored(&values[..n], &guards[..n]))
+        .flatten()
         .unwrap_or_else(|| std::array::from_fn(|i| i));
     let mut ranked = Vec::with_capacity(request.candidates.len());
     for i in order[..n]
@@ -569,11 +598,7 @@ pub fn rerank32_with_mode(
         .chain(n..request.candidates.len())
     {
         let c = &request.candidates[i];
-        let s = if i < n {
-            rank32::score(model, &rows[i], allowed)
-        } else {
-            None
-        };
+        let s = if i < n { scores[i] } else { None };
         let mut features = Vec::new();
         if let Some(s) = s {
             for (feature, value) in [

@@ -6,16 +6,27 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+class ImeDecodedRows(rows: List<String>, val evidence: List<JSONObject?>) : ArrayList<String>(rows)
 interface ImeLiveDecoder {
     fun decode(raw: String): CompletableFuture<List<String>>
+    fun decodeIncremental(raw: String, enabled: Boolean): CompletableFuture<List<String>> = decode(raw)
     fun predict(before: String): CompletableFuture<List<String>>
 }
 object RimeTaskQueue { val executor = Executors.newSingleThreadExecutor() }
 object OpenLessRime {
     @Volatile var response = JSONObject()
+    @Volatile var echo = false
+    val calls = java.util.concurrent.CopyOnWriteArrayList<Pair<String,String>>()
     fun initialize(context: Context) {}
-    fun request(op: String, session: String = "", arg: String = ""): JSONObject =
-        if (op == "create_exact") JSONObject().put("session", "s") else response
+    fun request(op: String, session: String = "", arg: String = ""): JSONObject {
+        calls.add(op to arg)
+        if (op == "create_exact") return JSONObject().put("session", "s")
+        if (echo && op.startsWith("decode_")) {
+            val input = arg.substringAfter('\n')
+            return state(row(0, input.length)).put("input", input)
+        }
+        return response
+    }
 }
 object ImeContactNames {
     fun names(context: Context): List<String> = emptyList()
@@ -45,8 +56,20 @@ fun main() {
         for ((key,value) in listOf("session" to "old", "input" to "ni", "commit" to "你好")) {
             check(decode(state(row(0)).put(key,value)).isEmpty()) { key }
         }
+        val ranked = decode(state(row(0,2),row(1))) as ImeDecodedRows
+        check(ranked.evidence.single()?.getInt("rank") == 1)
+        check(ranked.evidence.single()?.getInt("consume_end") == 5)
+        OpenLessRime.echo = true; OpenLessRime.calls.clear()
+        val incremental = ImeLiveRimeDecoder(Context())
+        for ((raw,enabled) in listOf("ni" to true,"nihao" to true,"niha" to true,"nihaoma" to false,"nihaomaa" to true)) {
+            incremental.decodeIncremental(raw, enabled).get(5, TimeUnit.SECONDS)
+        }
+        val calls = OpenLessRime.calls.filter { it.first.startsWith("decode_") }
+        check(calls.map { it.first } == listOf("decode_batch","decode_append","decode_batch","decode_batch","decode_batch"))
+        check(calls[1].second == "ni\nnihao")
+        incremental.close(); OpenLessRime.echo = false
         val decoder = ImeLiveRimeDecoder(Context()); decoder.close()
         check(decoder.decode("nihao").get().isEmpty())
-        println("PASS: 5 production Android decoder consumption/identity groups")
+        println("PASS: 7 production Android decoder consumption/identity/evidence/incremental groups")
     } finally { RimeTaskQueue.executor.shutdownNow() }
 }
