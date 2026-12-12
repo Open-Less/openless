@@ -8,7 +8,7 @@ on:
       platform:
         description: Platform(s) to launch and verify end-to-end
         type: choice
-        options: [all, linux, windows, macos, android, harmony]
+        options: [all, linux, windows, macos, android, harmony, egui]
         default: all
       suite:
         description: Real-app journey suite depth
@@ -29,8 +29,57 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  egui:
+    name: Linux native desktop
+    if: inputs.platform == 'egui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: clippy
+          cache-key: linux-host-checks
+          profile: check
+          workspaces: openless-all/app -> target
+      - name: Resolve native desktop workspace locks
+        run: |
+          set -euo pipefail
+          for workspace in linux/egui app app/crates/openless-native-capsule windows/src-tauri macos/src-tauri; do
+            cargo metadata --manifest-path "openless-all/$workspace/Cargo.toml" --format-version 1 --filter-platform x86_64-unknown-linux-gnu >/dev/null
+          done
+      - name: Save resolved Cargo locks
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: desktop-locks
+          path: |
+            openless-all/linux/egui/Cargo.lock
+            openless-all/app/Cargo.lock
+            openless-all/app/crates/openless-native-capsule/Cargo.lock
+            openless-all/windows/src-tauri/Cargo.lock
+            openless-all/macos/src-tauri/Cargo.lock
+          retention-days: 1
+      - uses: ./.github/actions/setup-linux-deps
+        with:
+          profile: linux-checks
+      - name: Build native renderer
+        run: cargo build --locked --manifest-path openless-all/linux/egui/Cargo.toml --target-dir "$RUNNER_TEMP/desktop-target"
+      - name: Build desktop host
+        if: ${{ !cancelled() }}
+        run: cargo build --locked --manifest-path openless-all/app/Cargo.toml -p openless-linux-web
+      - name: Clean native build outputs
+        if: always()
+        run: rm -rf -- "${RUNNER_TEMP:?}/desktop-target" "${GITHUB_WORKSPACE:?}/openless-all/app/target"
+
   frontend:
     name: Build Frontend Dist
+    if: inputs.platform != 'egui'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
