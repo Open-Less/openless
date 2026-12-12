@@ -11,10 +11,13 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync }
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-const platformJobs = {
+const desktopJobs = {
   linux: /^Linux Real-App E2E$/,
   windows: /^Windows Real-App E2E$/,
   macos: /^macOS Real-App E2E$/,
+};
+const platformJobs = {
+  ...desktopJobs,
   android: /^Android /,
   harmony: /^HarmonyOS /,
 };
@@ -86,7 +89,7 @@ async function main() {
         ? Object.keys(platformJobs).filter((platform) => view.jobs.some(
             (job) => platformJobs[platform].test(job.name) && job.conclusion !== 'skipped',
           ))
-        : opts.platform === 'all' ? Object.keys(platformJobs) : [opts.platform];
+        : opts.platform === 'all' ? Object.keys(desktopJobs) : [opts.platform];
       const outDir = opts.download || mkdtempSync(join(tmpdir(), `openless-qa-cloud-${runId}-`));
       try {
         if (opts.download) {
@@ -107,7 +110,7 @@ async function main() {
           const summary = JSON.parse(readFileSync(sumPath, 'utf8'));
           const journeys = summary.journeys ?? [];
           const passed = journeys.filter((j) => j.passed === true).length;
-          const desktopSuite = !opts.runId && ['linux', 'windows', 'macos'].includes(platform);
+          const desktopSuite = !opts.runId && Object.hasOwn(desktopJobs, platform);
           const ok = summary.platform === platform && summary.passed === true &&
             journeys.length > 0 && passed === journeys.length && (!desktopSuite || summary.suite === opts.suite);
           if (!ok) allSummariesOk = false;

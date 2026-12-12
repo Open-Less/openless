@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { planCachePruning } from '../../../scripts/cicd/lib/cache/prune.mjs';
 import { REPO_ROOT, resolvePythonCommand } from '../../../scripts/cicd/lib/context.mjs';
+import { publishReleaseAssets } from '../../../scripts/cicd/lib/release/github-release.mjs';
 import {
   openCaskPullRequest,
   renderUpdatedCask,
@@ -39,6 +40,27 @@ try {
   writeFileSync(join(stageDir, 'OpenLess_2.0.3-Beta.6_arm64-v8a.apk'), 'android-arm64');
   writeFileSync(join(stageDir, 'OpenLess_2.0.3-Beta.6_arm64-v8a.apk.sig'), fakeSig);
   writeFileSync(join(stageDir, 'OpenLess_harmony_arm64.hap'), 'harmony-hap');
+
+  const desktopStage = join(sandbox, 'desktop-stage');
+  const stageRelease = () => publishReleaseAssets({
+    tag: 'v2.0.3-Beta.6-tauri',
+    artifactsDir: stageDir,
+    stageDir: desktopStage,
+    updaterDir,
+    expectedPlatforms: 'all',
+    dryRun: true,
+    env: {},
+  });
+  stageRelease();
+  assert.deepEqual(readdirSync(desktopStage).sort(), [
+    'OpenLess_2.0.3-Beta.6_aarch64.dmg',
+    'OpenLess_2.0.3-Beta.6_x64-setup.exe',
+    'OpenLess_2.0.3-Beta.6_x64-setup.exe.sig',
+    'OpenLess_aarch64.app.tar.gz',
+    'OpenLess_aarch64.app.tar.gz.sig',
+  ]);
+  writeFileSync(join(desktopStage, 'stale.apk'), 'previous-stage');
+  assert.throws(stageRelease, /paused mobile package/);
 
   const manifestRes = writeUpdaterManifest({
     target: 'darwin',
@@ -173,6 +195,7 @@ import importlib.util, sys
 spec = importlib.util.spec_from_file_location("mirror_oss", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
+assert set(mod.UPDATER_TARGETS) == {"darwin-aarch64", "darwin-x86_64", "windows-x86_64"}
 releases = [
     {"tag_name": "v2.0.3-tauri", "draft": False, "prerelease": False, "published_at": "2026-12-02T10:00:00Z"},
     {"tag_name": "v2.0.4-tauri", "draft": False, "prerelease": False, "published_at": "2026-12-01T10:00:00Z"},

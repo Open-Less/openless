@@ -11,7 +11,7 @@ on:
       platform:
         description: Area to check (auto = dependency-graph impact, all = full matrix, linux-x11 = clipboard tests)
         type: choice
-        options: [auto, all, frontend, macos, windows, android, harmony, linux, linux-x11, capsule]
+        options: [auto, all, frontend, macos, windows, linux, linux-x11, capsule]
         default: auto
       macos_runner:
         description: macOS runner (fallback to xcode-27 or macos-15-intel when hosted macos-latest ARM64 pool is saturated)
@@ -407,7 +407,6 @@ jobs:
         working-directory: openless-all/app
         run: |
           cargo test --locked -p openless-core --features test-support
-          cargo test --locked -p openless-harmony-host
           cargo clippy --locked -p openless-core --all-targets -- -D warnings
           cargo clippy --locked -p openless-core --features test-support --all-targets -- -D warnings
           cargo test --locked --manifest-path crates/openless-tauri-shared/Cargo.toml --target-dir target --test remote_tls

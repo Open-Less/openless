@@ -337,7 +337,7 @@ function classifyWithLazyGraph(rawFile, getGraph) {
     }
   }
   if (file.startsWith('openless-all/harmony/')) {
-    return new Set(['frontend', 'harmony']);
+    return new Set(['harmony']);
   }
   if (file.startsWith('openless-all/app/mobile-ime/') || file === 'openless-all/app/scripts/build-mobile-rime.py') {
     return new Set(['android', 'android_emulator', 'harmony']);
@@ -367,9 +367,6 @@ function classifyWithLazyGraph(rawFile, getGraph) {
     for (const [platform, dirSet] of graph.closureDirs) {
       if (dirSet.has(owner.dir)) {
         reached.add(platform);
-        if (['macos', 'windows', 'harmony'].includes(platform)) {
-          reached.add('frontend');
-        }
       }
     }
   }
@@ -416,10 +413,13 @@ export function computeImpact({
   changedFiles = null,
   platformFilter = 'auto',
   labels = [],
+  pausedPlatforms = new Set(),
 } = {}) {
   const labelSet = new Set(labels.map((l) => l.toLowerCase()));
   const desktopOnly = labelSet.has('ci:desktop-only');
   const validateLinux = labelSet.has('ci:validate-linux');
+  const android = !desktopOnly && !pausedPlatforms.has('android');
+  const harmony = !desktopOnly && !pausedPlatforms.has('harmony');
 
   if (platformFilter && platformFilter !== 'auto' && platformFilter !== 'all') {
     const selected = new Set(
@@ -432,16 +432,16 @@ export function computeImpact({
       selected.has('frontend') ||
       selected.has('macos') ||
       selected.has('windows') ||
-      selected.has('harmony');
+      (harmony && selected.has('harmony'));
     return {
       mode: 'explicit',
       files: [],
       frontend: needsFrontend,
       macos: selected.has('macos'),
       windows: selected.has('windows'),
-      android: selected.has('android'),
-      android_emulator: selected.has('android'),
-      harmony: selected.has('harmony'),
+      android: android && selected.has('android'),
+      android_emulator: android && selected.has('android'),
+      harmony: harmony && selected.has('harmony'),
       linux: selected.has('linux') || selected.has('linux-x11'),
       capsule: selected.has('capsule'),
     };
@@ -457,9 +457,9 @@ export function computeImpact({
       frontend: true,
       macos: true,
       windows: true,
-      android: !desktopOnly,
-      android_emulator: !desktopOnly,
-      harmony: !desktopOnly,
+      android,
+      android_emulator: android,
+      harmony,
       linux: !desktopOnly || validateLinux,
       capsule: true,
     };
@@ -478,7 +478,7 @@ export function computeImpact({
     reached.has('frontend') ||
     reached.has('macos') ||
     reached.has('windows') ||
-    reached.has('harmony');
+    (harmony && reached.has('harmony'));
 
   return {
     mode: 'incremental',
@@ -486,9 +486,9 @@ export function computeImpact({
     frontend: needDesktopOrMobileWeb,
     macos: reached.has('macos'),
     windows: reached.has('windows'),
-    android: !desktopOnly && reached.has('android'),
-    android_emulator: !desktopOnly && reached.has('android_emulator'),
-    harmony: !desktopOnly && reached.has('harmony'),
+    android: android && reached.has('android'),
+    android_emulator: android && reached.has('android_emulator'),
+    harmony: harmony && reached.has('harmony'),
     linux: (!desktopOnly && reached.has('linux')) || validateLinux,
     capsule: reached.has('capsule'),
   };

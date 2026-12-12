@@ -2,6 +2,8 @@
 
 本文档说明 OpenLess 的统一构建入口（`./build`）、单点版本同步机制、依赖图变更感知、跨平台缓存策略，以及 GitHub Actions 的正式版、Beta 版与 iOS 开发包交付流程。
 
+当前基线暂时隔离 Android 与 HarmonyOS。保留源码、共享宿主配置和独立的手动宿主测试。两端不参与常规 CI、全量 QA、缓存预热、打包、制品晋级和发布。既有下载和更新地址保持原状。恢复前需一起复核构建入口、发布清单、签名和镜像规则。
+
 ## 1. 整体架构与调用关系
 
 本地开发、AI 按需云端出包与 GitHub Actions 流水线共享同一套零外部依赖的 Node.js 构建编排层（`scripts/cicd/`），Workflow YAML 仅负责触发条件、权限隔离、凭据注入、缓存挂载与产物传输。
@@ -65,15 +67,8 @@ flowchart TD
 # Windows（自动编译 x64/x86 TSF IME DLL、打 NSIS 包、稳定版打 MSI 包并修复 ICE80、校验 EXE/PDB 符号对）
 .\build windows --smoke
 
-# Android（独立 Gradle 工程，自动完成 sherpa-onnx 与 Rime 准备及分包收集）
-./build android                       # 默认 aarch64
-./build android --abi all --mode fast # 全 4 架构快速构建
-
 # iOS（自动复用或拉取 XcodeGen / Rime / SenseVoice / Core，产出并校验未签名 .ipa）
 ./build ios
-
-# HarmonyOS NEXT（自动准备并校验 SHA-256 固定的命令行 SDK、审计 IPC、产出并校验未签名 .hap）
-./build harmony
 
 # Linux（编译 Linux 宿主 与 Fcitx5 插件、运行 ctest、打包并校验 .deb / .rpm）
 ./build linux
@@ -88,9 +83,7 @@ flowchart TD
 ./build macos --cloud --ref beta
 ./build macos-aarch64 --cloud --wait --download /tmp/openless-pkg
 ./build windows --cloud --smoke
-./build android --cloud --abi aarch64
 ./build ios --cloud
-./build harmony --cloud
 
 # 返回当前远端分支同一提交的 Linux 成品。加 --download DIR 可下载 DEB、RPM 和校验清单。
 # 找不到仍可下载的成功 Build 时自动发起新构建；--wait 等到包就绪。
@@ -120,12 +113,13 @@ gh workflow run build.yml --ref beta -f platform=macos
 
 | 工作流文件 | 职责边界 | 触发条件 | 权限模型 |
 | --- | --- | --- | --- |
-| [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) | 版本门禁、纯 JS 依赖图变更判定、单次前端编译与全量契约测试、macOS/Windows/Android/HarmonyOS/Capsule/Linux 按需质量检查、统一 `CI Gate` 汇总 | `push` (`main`, `beta`)、`pull_request`、`workflow_dispatch` | 全局只读 `contents: read`；PR 不接触任何签名密钥 |
-| [`.github/workflows/build.yml`](../../.github/workflows/build.yml) | 按需云端快速出包（默认 `fast`）、正式版依赖缓存预热及正式发版可复用构建模块；前端构建一次跨端共享 `dist/`，支持 macOS/Windows/Android/iOS/HarmonyOS/Linux 全平台 | `workflow_dispatch`、每天北京时间 04:00 的 `schedule`、由 `release.yml` 通过 `workflow_call` 调用 | 全局只读 `contents: read`；分支开发构建不注入正式更新私钥与商店发布凭据 |
-| [`.github/workflows/release.yml`](../../.github/workflows/release.yml) | 校验 `v*-tauri` 标签受保护分支祖先关系与签名密钥、创建/复用共享 Draft Release、调用 `build.yml`（`mode=release, smoke=true`）或在只读隔离任务中校验/签名 `reuse_run_id` 产物、统一合并 `updater-signatures.json` + 全量 `SHA256SUMS`（含单平台增量修复保留项）+ CDN 更新清单并上传至 Draft | `push` tag `v*-tauri`、管理员 `workflow_dispatch`（支持 `reuse_run_id` 免重编晋级或单平台修复） | 构建与重签阶段只读；`preflight` 与 `publish` 仅使用官方 `actions/*` 与 Node 标准库（零 `npm ci`、零第三方 Action） |
+| [CI](../../.github/workflows/ci.yml) | 版本、前端契约、macOS、Windows、Linux、原生胶囊和 `CI Gate` | `push` (`main`, `beta`)、`pull_request`、`workflow_dispatch` | `contents: read` |
+| [Build](../../.github/workflows/build.yml) | `all` 构建三个桌面平台。`ios` 单独构建设备 IPA | `workflow_dispatch`、每天北京时间 04:00 的 `schedule`、`workflow_call` | `contents: read` |
+| [Release](../../.github/workflows/release.yml) | 核对标签及签名凭据，构建或复用同一提交的桌面制品，合并签名与校验清单后上传到草稿 | `push` tag `v*-tauri`、管理员 `workflow_dispatch` | 仅 `preflight` 与 `publish` 有写权限 |
 | [`.github/workflows/distribute.yml`](../../.github/workflows/distribute.yml) | 已发布 Release 按 SemVer 选版、minisign + `SHA256SUMS` 双重校验与阿里云 OSS 镜像同步（先传不可变版本包与 `/releases/latest/` 兼容别名，再原子更新 `/updates/<stable\|beta>/latest-*.json`）、更新 `Casks/openless.rb`、每 6 小时清理关闭 PR 缓存并将总缓存控制在 8 GiB 内 | `release` (`published`, `edited`)、定时 `schedule`、`repository_dispatch`、`workflow_dispatch` | 按任务最小授权；执行默认分支受信脚本，将外部标签资产视为纯数据做 SHA-256 + minisign 校验 |
 | [QA E2E](../../.github/workflows/qa-e2e.yml) | 启动真实应用验证端到端行为 | `arch/**` 推送或手动触发 | `contents: read` |
 | [`.github/workflows/ios-dev-ipa.yml`](../../.github/workflows/ios-dev-ipa.yml) | iOS 开发自测和未签名 IPA | `workflow_dispatch`、指定开发分支的 iOS 变更 | `contents: read`，与 Build 的 iOS 任务共享设备端原生依赖和 Rust 缓存 |
+| [iOS 模拟器](../../.github/workflows/ios-sim-verify.yml) | 在云端独立模拟器运行 App 和键盘测试，导出截图与测试摘要 | `workflow_dispatch` | `contents: read` |
 
 CI 比较 PR 合并结果与其基线，或比较 `main` / `beta` 推送的前后提交。基线无法读取时运行完整矩阵。`platform=all` 始终运行完整矩阵。iOS 暂不纳入通用 CI 矩阵和 `CI Gate`，开发自测使用 `ios-dev-ipa.yml`，也可通过 `build.yml` 手动选择 `platform=ios` 出包。CI、开发打包和发版可复用同一源码提交的前端 bundle。前端 bundle 上传后，各平台检查与前端契约检查并行，`CI Gate` 汇总所有结果。
 
@@ -139,15 +133,15 @@ CI 先应用明确的路径规则，在需要判断 Cargo 包归属时才读取 
 
 | 缓存层级 | 缓存 Key 组成 | 复用与写入策略 | 工程收益 |
 | --- | --- | --- | --- |
-| **Node / npm 依赖包** | `node-cache-<OS>-<arch>-npm-<deps_hash>`（剥离根包 `version` 后计算锁文件依赖哈希） | `main`/`beta` 读写；PR 只读恢复 | 改版本号**绝不击穿**三端 npm 缓存；前端 `dist/` 在 Ubuntu 编译一次后通过 Artifact 分发给 macOS/Windows/Android，消除每轮 5–7 次重复 `tsc + vite build` |
+| **Node / npm 依赖包** | `node-cache-<OS>-<arch>-npm-<deps_hash>`（剥离根包 `version` 后计算锁文件依赖哈希） | `main`/`beta` 读写，PR 只读恢复 | 前端 `dist/` 在 Ubuntu 编译一次后通过 Artifact 分发给 macOS 和 Windows |
 | **Rust 编译缓存** | `v2-rust` + 固定 `1.99.0` 编译器 + 目标三元组与 Profile 环境变量哈希 | `main`/`beta` 读写；PR 只读恢复 | 统一固定 `1.99.0` 同时覆盖 MSRV 门禁与常规测试/发版，消除旧体系双倍 MSRV 虚拟机与 1.65 GiB 重复缓存 |
 | **iOS 原生依赖缓存** | `ios-native-v6-<arch>-<xcode>-<inputs hash>` | Build 和 iOS Dev IPA 共享 XcodeGen、`SettingPresets`、设备端 `libOpenLessRime.a`、librime 头文件、Rime 词表、预测词源及本地语音框架 | 热缓存跳过 XcodeGen 和 Rime 重编；缓存不完整时从固定提交重新准备依赖 |
 | **Android Rime** | `rime-android-stage` 加 Ubuntu 版本、NDK、ABI 与 Rime 输入指纹 | Android CI 和 Build 共用 x86_64 缓存；四个发布 ABI 分开保存已编译 JNI 库和词表 | 命中后直接暂存 JNI 和词表，跳过 CMake、依赖下载与词表生成 |
 | **Gradle / HarmonyOS** | Gradle 依赖缓存与按输入哈希划分的 HarmonyOS Rime 缓存 | `main`/`beta` 写入，PR 和标签只读；Harmony SDK 通过配置的 URL 下载并校验 SHA-256 | 复用依赖，控制缓存空间 |
 
-默认分支 `beta` 每天北京时间 04:00（UTC 20:00，`0 20 * * *`）运行 `release-cache`，预热 Windows x64、macOS 双架构和 Android 四个 ABI 的发布配置。精确命中时跳过编译，未命中时使用发布配置构建并保存依赖缓存。发布标签可读取默认分支 `beta` 的缓存。仓库变量 `OPENLESS_MACOS_ARM_RUNNER` 可统一指定桌面预热和发版的 ARM64 runner，也可手动为单次发版选择 `xcode-27`。Android 四个 ABI 可用 `gh workflow run build.yml --ref beta -f platform=android -f android_abis=all -f warm_release_cache=true` 提前预热。
+默认分支 `beta` 每天北京时间 04:00（UTC 20:00，`0 20 * * *`）运行 `release-cache`，预热 Windows x64 和 macOS 双架构的发布配置。发布标签可读取默认分支缓存。仓库变量 `OPENLESS_MACOS_ARM_RUNNER` 可指定 ARM64 runner，也可手动为单次发版选择 `xcode-27`。
 
-`distribute.yml` 每 6 小时独立清理缓存（`17 */6 * * *`），按 8 GiB 预算优先保留 `main` / `beta` 每个缓存类别的最新一代。Android 验收仍使用固定构建号的模拟器和 API 35 系统镜像，每次由 runner 安装，腾出约 1.85 GiB 缓存配额。
+`distribute.yml` 每 6 小时独立清理缓存（`17 */6 * * *`），按 8 GiB 预算优先保留 `main` / `beta` 每个缓存类别的最新一代。
 
 Linux CI 并行运行 Rust 测试与原生打包。CI 和 Build 调用 `linux-packages.yml`，只编译一次 GTK 前端，再分发给独立的 Ubuntu DEB 和 Fedora RPM 任务。Fedora 的构建容器和全新安装验收容器共用本轮下载的 RPM。两个发行版各自验收后，汇总任务逐包核对原始 SHA-256，再生成下载别名和总清单。Linux 检查和 Ubuntu 打包的 Cargo 缓存分别维护。
 
@@ -181,4 +175,4 @@ Linux 定向 CI 在 32 分 29 秒通过。测试、打包及包验证用时 22 �
 - **macOS**：未配置付费 Developer ID 证书时统一采用 **ad-hoc 签名（`APPLE_SIGNING_IDENTITY="-"`）+ `xattr -cr` 清除隔离扩展属性**，构建与冒烟阶段强制校验 `Info.plist` 麦克风权限描述、录音 Entitlement、`codesign --verify --deep --strict` 及无残留 `com.apple.quarantine`；Release 说明自动附带首次安装执行 `xattr -cr /Applications/OpenLess.app` 的指引。若注入 `APPLE_CERTIFICATE` 与公证凭据，自动切换至临时独立 Keychain 签名公证并在任务结束时销毁 Keychain。
 - **iOS**：通过 `validate-project.py`、`validate-product.py --unsigned-device` 与 `package-ipa.py` 严格校验 iOS 16/18 部署下限、App Group 一致性、扩展无越权依赖、SenseVoice SHA-256 与 ZIP 权限位，产出无签名污染的 `.ipa` 供用户自签或侧载安装。
 - **Windows**：构建 x64 + x86 双架构 `OpenLessIme.dll`，两阶段打包 NSIS（自动更新载体）与 MSI（稳定版），通过 `windows-symbol-pair.py` 校验 `openless.exe` 与 `openless.pdb` 的 RSDS GUID/Age 一致性，并在验收阶段调用 `windows-ime-install-smoke.ps1` 实测静默安装、TSF 输入法注册表写入与卸载清理。
-- **Android & HarmonyOS**：Android 在发版时强制校验 `ANDROID_KEYSTORE_*` 并在构建后立即删除临时 `.keystore` 文件，所有 ABI APK 经 ZIP CRC + 单 ABI 目录核验并用 `TAURI_SIGNING_PRIVATE_KEY` 生成 minisign 签名；HarmonyOS GitHub Release 仅附带未签名 `OpenLess_harmony_arm64.hap`，商店签名 `.app` 仅在配置 `HARMONY_<CHANNEL>_*` 时在临时 `0700` 目录生成并直传 AppGallery Connect。
+- **Android 与 HarmonyOS** 暂停发包。复用旧构建时只下载桌面制品。发现草稿或暂存目录已含暂停分发的移动包时，发布任务会停止并报告文件名，保留原文件。

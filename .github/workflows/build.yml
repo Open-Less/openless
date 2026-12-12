@@ -14,16 +14,14 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: Target platform(s) to build
+        description: Target platform (all builds desktop packages only)
         type: choice
         options:
           - macos
           - macos-aarch64
           - macos-x86_64
           - windows
-          - android
           - ios
-          - harmony
           - linux
           - all
         default: macos
@@ -32,16 +30,6 @@ on:
         type: choice
         options: [fast, release]
         default: fast
-      android_abis:
-        description: Android ABIs (aarch64, armv7, i686, x86_64, comma-separated, or all)
-        type: string
-        required: false
-        default: aarch64
-      harmony_channel:
-        description: HarmonyOS signing channel (none = unsigned HAP, test/release = store-signed)
-        type: choice
-        options: [none, test, release]
-        default: none
       smoke:
         description: Run packaged bundle/installer acceptance checks
         type: boolean
@@ -53,7 +41,7 @@ on:
         options: [default, macos-latest, xcode-27]
         default: default
       warm_release_cache:
-        description: Warm release dependencies for the selected desktop or Android platform without uploading packages
+        description: Warm macOS or Windows dependencies without uploading packages
         type: boolean
         default: false
 
@@ -140,8 +128,6 @@ jobs:
           INPUT_PLATFORM: ${{ github.event_name == 'schedule' && 'release-cache' || inputs.platform || 'macos' }}
           INPUT_MODE: ${{ (github.event_name == 'schedule' || inputs.warm_release_cache) && 'release' || inputs.mode || 'fast' }}
           CACHE_ONLY: ${{ github.event_name == 'schedule' || inputs.warm_release_cache }}
-          INPUT_ABIS: ${{ github.event_name == 'schedule' && 'all' || inputs.android_abis || 'aarch64' }}
-          INPUT_HARMONY_CHANNEL: ${{ inputs.harmony_channel || 'none' }}
           INPUT_SOURCE_REF: ${{ inputs.source_ref }}
           INPUT_MACOS_ARM_RUNNER: ${{ inputs.macos_arm_runner != 'default' && inputs.macos_arm_runner || vars.OPENLESS_MACOS_ARM_RUNNER || 'macos-latest' }}
           INPUT_RELEASE_SIGNING: ${{ inputs.release_signing == true }}
@@ -150,10 +136,6 @@ jobs:
           case "$INPUT_MODE" in
             fast|release) ;;
             *) echo "::error::Invalid mode: $INPUT_MODE"; exit 1 ;;
-          esac
-          case "$INPUT_HARMONY_CHANNEL" in
-            none|test|release) ;;
-            *) echo "::error::Invalid harmony_channel: $INPUT_HARMONY_CHANNEL"; exit 1 ;;
           esac
           case "$INPUT_MACOS_ARM_RUNNER" in
             macos-latest|xcode-27) ;;
@@ -168,27 +150,22 @@ jobs:
           macos_arm=false
           macos_x64=false
           windows=false
-          android=false
           ios=false
-          harmony=false
           linux=false
 
           case "$p" in
             macos) macos_arm=true; macos_x64=true ;;
-            release-cache) macos_arm=true; macos_x64=true; windows=true; android=true ;;
+            release-cache) macos_arm=true; macos_x64=true; windows=true ;;
             macos-aarch64) macos_arm=true ;;
             macos-x86_64) macos_x64=true ;;
             windows) windows=true ;;
-            android) android=true ;;
+            android|harmony) echo "::error::Packaging paused for $p"; exit 1 ;;
             ios) ios=true ;;
-            harmony) harmony=true ;;
             linux) linux=true ;;
             all)
               macos_arm=true
               macos_x64=true
               windows=true
-              android=true
-              harmony=true
               linux=true
               ;;
             *)
@@ -196,8 +173,8 @@ jobs:
               exit 1
               ;;
           esac
-          if [ "$CACHE_ONLY" = 'true' ] && { [ "$ios" = true ] || [ "$harmony" = true ] || [ "$linux" = true ]; }; then
-            echo '::error::Release cache warming supports macOS, Windows and Android only.'
+          if [ "$CACHE_ONLY" = 'true' ] && { [ "$ios" = true ] || [ "$linux" = true ]; }; then
+            echo '::error::Release cache warming supports macOS and Windows only.'
             exit 1
           fi
 
@@ -226,7 +203,6 @@ jobs:
             release_signing=true
           fi
 
-          android_matrix="$(node scripts/cicd/cli.mjs release android-matrix "$INPUT_ABIS")"
           {
             echo "mode=$INPUT_MODE"
             echo "cache_only=$CACHE_ONLY"
@@ -234,10 +210,10 @@ jobs:
             echo "build_macos=$build_macos"
             echo "macos_matrix=$macos_matrix"
             echo "build_windows=$windows"
-            echo "build_android=$android"
-            echo "android_matrix=$android_matrix"
+            echo "build_android=false"
+            echo "android_matrix=[]"
             echo "build_ios=$ios"
-            echo "build_harmony=$harmony"
+            echo "build_harmony=false"
             echo "build_linux=$linux"
             echo "release_signing=$release_signing"
           } >> "$GITHUB_OUTPUT"
