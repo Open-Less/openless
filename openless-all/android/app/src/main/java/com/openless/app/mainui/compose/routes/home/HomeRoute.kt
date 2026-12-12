@@ -154,7 +154,7 @@ private fun HomeStatusCard(
         if (retryIntent != null) {
             OpenLessSemanticButton(
                 label = "Retry startup",
-                state = OpenLessComponentState(contentDescription = HomeRouteSemantics.RETRY_STARTUP),
+                state = OpenLessComponentState(contentDescription = "Retry startup"),
                 modifier = Modifier.testTag(HomeRouteSemantics.RETRY_STARTUP),
                 onClick = { onIntent(retryIntent) },
             )
@@ -188,7 +188,7 @@ private fun HomeHistoryCard(
                 if (state.canRetry) {
                     OpenLessSemanticButton(
                         label = "Retry history",
-                        state = OpenLessComponentState(contentDescription = HomeRouteSemantics.RETRY_HISTORY),
+                        state = OpenLessComponentState(contentDescription = "Retry history"),
                         modifier = Modifier.testTag(HomeRouteSemantics.RETRY_HISTORY),
                         onClick = { onIntent(OverviewIntent.RetryHistory) },
                     )
@@ -221,7 +221,7 @@ private fun HomeActivityCard(
                 if (state.canRetry) {
                     OpenLessSemanticButton(
                         label = "Retry activity",
-                        state = OpenLessComponentState(contentDescription = HomeRouteSemantics.RETRY_ACTIVITY),
+                        state = OpenLessComponentState(contentDescription = "Retry activity"),
                         modifier = Modifier.testTag(HomeRouteSemantics.RETRY_ACTIVITY),
                         onClick = { onIntent(OverviewIntent.RetryActivity) },
                     )

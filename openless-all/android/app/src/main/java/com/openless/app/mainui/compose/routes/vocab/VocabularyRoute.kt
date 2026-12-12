@@ -230,7 +230,7 @@ private fun LazyListScope.vocabularyContentItems(
                     OpenLessSemanticButton(
                         label = "Retry",
                         state = OpenLessComponentState(
-                            contentDescription = VocabularyRouteSemantics.RETRY,
+                            contentDescription = "Retry",
                         ),
                         modifier = Modifier.testTag(VocabularyRouteSemantics.RETRY),
                         onClick = { onBridgeIntent(recoveryIntent) },
@@ -348,7 +348,7 @@ private fun VocabularyCard(
                 enabled = !busy,
                 selected = row.enabled,
                 busy = busy,
-                contentDescription = VocabularyRouteSemantics.toggle(row.id),
+                contentDescription = if (row.enabled) "Enabled" else "Disabled",
                 stateDescription = if (row.enabled) "Enabled" else "Disabled",
             ),
             modifier = Modifier.testTag(VocabularyRouteSemantics.toggle(row.id)),
