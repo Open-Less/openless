@@ -577,6 +577,7 @@ pub fn rerank32_with_mode(
     }
     let allowed = request.signals.policy.permits(DataUse::Learning);
     let n = request.candidates.len().min(20);
+    let lm = crate::ime_compact_lm::snapshot();
     let mut rows = [rank32::Row::default(); 20];
     let mut guards = [rank32::Guard::default(); 20];
     for (i, c) in request.candidates[..n].iter().enumerate() {
@@ -594,6 +595,12 @@ pub fn rerank32_with_mode(
             Origin::Initial | Origin::Fuzzy | Origin::Touch => Some(false),
             _ => native.map(|_| true),
         };
+        if let Some(lm) = &lm {
+            let (sum, gain, backoff) = lm.features(request.signals.context.unwrap_or(""), &c.text);
+            facts.char3_sum = Some(sum);
+            facts.char3_context_gain_sum = Some(gain);
+            facts.char3_backoff = Some(backoff);
+        }
         rows[i] = rank32::Row::extract(&c.text, &facts, allowed);
         guards[i] = rank32::Guard {
             repair: matches!(c.origin, Origin::Touch | Origin::Fuzzy),

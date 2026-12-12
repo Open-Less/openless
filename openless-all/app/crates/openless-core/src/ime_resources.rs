@@ -66,6 +66,12 @@ pub struct ResourceOwner {
     key: ResourceKey,
 }
 impl ResourceOwner {
+    pub(crate) fn owned(key: ResourceKey, bytes: Vec<u8>) -> Self {
+        Self {
+            mapping: ResourceStorage::Owned(bytes.into_boxed_slice()),
+            key,
+        }
+    }
     /// # Safety
     /// Host guarantees a trusted, fully validated installation, immutable backing inode for the
     /// entire owner lifetime (including external processes), and a file opened read-only.
@@ -311,6 +317,11 @@ impl ResourceRegistry {
         loaded
     }
     pub fn trim(&self, signal: MemorySignal) -> TrimReport {
+        // Serialize optional LM publication with pressure invalidation (same lock order).
+        let mut lm = crate::ime_compact_lm::active_guard();
+        if signal != MemorySignal::VisibleIdle {
+            *lm = None;
+        }
         let mut s = self.state.lock();
         s.epoch = s.epoch.checked_add(1).expect("resource epoch exhausted");
         s.optional_allowed = signal == MemorySignal::VisibleIdle;

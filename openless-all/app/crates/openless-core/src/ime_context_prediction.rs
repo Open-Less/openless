@@ -86,6 +86,7 @@ pub fn predict(
     if !bounded(before, 128) || dictionary.len() > 1024 || !(1..=16).contains(&limit) {
         return Err(Error::Limit);
     }
+    let lm = crate::ime_compact_lm::snapshot();
     let mut found = std::collections::BTreeMap::<String, Prediction>::new();
     let context = MixedInput::new(before).map_err(|_| Error::InvalidInput)?;
     for entry in dictionary {
@@ -117,8 +118,15 @@ pub fn predict(
         } else {
             0
         };
-        let score =
-            u32::from(entry.weight) + entry.left.chars().count() as u32 * 8 + personal as u32 * 16;
+        let lm_weight = lm.as_ref().map_or(0, |lm| {
+            let (score, _, _) = lm.features(before, &entry.next);
+            let mean = score / entry.next.chars().count().max(1) as f32;
+            ((mean / std::f32::consts::LN_2 + 35.).clamp(0., 35.) * 2.) as u32
+        });
+        let score = u32::from(entry.weight)
+            + entry.left.chars().count() as u32 * 8
+            + personal as u32 * 16
+            + lm_weight;
         let prediction = Prediction {
             text: entry.next.clone(),
             score,

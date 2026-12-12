@@ -1,0 +1,337 @@
+//! OLZHNG1 reader. No native runtime or additional dependencies. Scores are log2.
+use crate::ime_resources::{ResourceKey, ResourceOwner, ResourceRegistry};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+#[derive(serde::Deserialize)]
+struct Header {
+    format: String,
+    version: u32,
+    order: u32,
+    vocabulary: Vec<String>,
+    counts: [usize; 3],
+    quantization_bits: u32,
+    backoff_penalty_log2: f32,
+}
+pub struct CompactLm {
+    owner: Arc<ResourceOwner>,
+    ids: HashMap<String, u32>,
+    counts: [usize; 3],
+    offsets: [usize; 3],
+}
+fn invalid() -> String {
+    "invalid OLZHNG1 model".into()
+}
+impl CompactLm {
+    pub fn parse(owner: Arc<ResourceOwner>) -> Result<Self, String> {
+        let b = owner.bytes(0, owner.len()).ok_or_else(invalid)?;
+        if b.get(..8) != Some(b"OLZHNG1\0") {
+            return Err(invalid());
+        }
+        let size = u32::from_le_bytes(
+            b.get(8..12)
+                .ok_or_else(invalid)?
+                .try_into()
+                .map_err(|_| invalid())?,
+        ) as usize;
+        let end = 12usize.checked_add(size).ok_or_else(invalid)?;
+        let h: Header =
+            serde_json::from_slice(b.get(12..end).ok_or_else(invalid)?).map_err(|_| invalid())?;
+        if h.format != "OLZHNG1"
+            || h.version != 1
+            || h.order != 3
+            || h.quantization_bits != 8
+            || h.backoff_penalty_log2 != 1.0
+            || h.vocabulary.is_empty()
+            || h.vocabulary.len() > (1 << 21)
+        {
+            return Err(invalid());
+        }
+        let mut ids = HashMap::new();
+        for (i, word) in h.vocabulary.into_iter().enumerate() {
+            if ids.insert(word, i as u32).is_some() {
+                return Err(invalid());
+            }
+        }
+        let mut off = end;
+        let mut offsets = [0; 3];
+        for (order, count) in h.counts.iter().copied().enumerate() {
+            offsets[order] = off;
+            let next = off
+                .checked_add(count.checked_mul(9).ok_or_else(invalid)?)
+                .ok_or_else(invalid)?;
+            let records = b.get(off..next).ok_or_else(invalid)?;
+            let mut previous = None;
+            for record in records.as_chunks::<9>().0 {
+                let key = u64::from_le_bytes(record[..8].try_into().map_err(|_| invalid())?);
+                if previous.is_some_and(|p| p >= key) || key >> ((order + 1) * 21) != 0 {
+                    return Err(invalid());
+                }
+                let mut rest = key;
+                for _ in 0..=order {
+                    if (rest & ((1 << 21) - 1)) as usize >= ids.len() {
+                        return Err(invalid());
+                    }
+                    rest >>= 21;
+                }
+                previous = Some(key);
+            }
+            off = next;
+        }
+        if off != b.len() {
+            return Err(invalid());
+        }
+        Ok(Self {
+            owner,
+            ids,
+            counts: h.counts,
+            offsets,
+        })
+    }
+    /// Unknown words map to vocabulary ID zero, as in the reference reader.
+    pub fn score_token(&self, context: &[&str], word: &str) -> (f32, u8) {
+        let mut tokens = [0u32; 3];
+        let context = &context[context.len().saturating_sub(2)..];
+        for (i, word) in context
+            .iter()
+            .copied()
+            .chain(std::iter::once(word))
+            .enumerate()
+        {
+            tokens[i] = self.ids.get(word).copied().unwrap_or(0);
+        }
+        let len = context.len() + 1;
+        let b = self
+            .owner
+            .bytes(0, self.owner.len())
+            .expect("validated owned resource");
+        let mut penalty = 0;
+        for n in (1..=len).rev() {
+            let key = tokens[len - n..len]
+                .iter()
+                .fold(0u64, |key, id| (key << 21) | u64::from(*id));
+            let at = |i: usize| self.offsets[n - 1] + i * 9;
+            let get = |i: usize| {
+                u64::from_le_bytes(b[at(i)..at(i) + 8].try_into().expect("validated record"))
+            };
+            let (mut lo, mut hi) = (0, self.counts[n - 1]);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if get(mid) < key {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            if lo < self.counts[n - 1] && get(lo) == key {
+                return (-(b[at(lo) + 8] as f32) / 8.0 - f32::from(penalty), penalty);
+            }
+            penalty += 1;
+        }
+        (-32.0 - f32::from(penalty), penalty)
+    }
+    /// Greedy longest vocabulary segmentation (at most two Unicode scalars per token).
+    /// Deliberately bounded and deterministic; no jieba dependency or hidden I/O.
+    fn tokens<'a>(&self, text: &'a str) -> Vec<&'a str> {
+        let mut out = Vec::new();
+        let mut rest = text;
+        while !rest.is_empty() {
+            let one = rest.chars().next().expect("nonempty").len_utf8();
+            let two = one + rest[one..].chars().next().map_or(0, char::len_utf8);
+            let n = if two > one && self.ids.contains_key(&rest[..two]) {
+                two
+            } else {
+                one
+            };
+            out.push(&rest[..n]);
+            rest = &rest[n..];
+        }
+        out
+    }
+    pub fn features(&self, before: &str, text: &str) -> (f32, f32, f32) {
+        let mut context = self.tokens(before);
+        if context.is_empty() {
+            context.push("<s>");
+        }
+        let (mut sum, mut gain, mut backoff, mut count) = (0., 0., 0., 0usize);
+        for token in self.tokens(text) {
+            let (score, depth) = self.score_token(&context, token);
+            sum += score;
+            gain += score - self.score_token(&[], token).0;
+            backoff += f32::from(depth);
+            count += 1;
+            context.push(token);
+            if context.len() > 2 {
+                context.remove(0);
+            }
+        }
+        (
+            sum * std::f32::consts::LN_2,
+            gain * std::f32::consts::LN_2,
+            backoff / count.max(1) as f32 / 3.,
+        )
+    }
+}
+static ACTIVE: OnceLock<Mutex<Option<Arc<CompactLm>>>> = OnceLock::new();
+pub fn snapshot() -> Option<Arc<CompactLm>> {
+    ACTIVE.get()?.lock().ok()?.clone()
+}
+pub(crate) fn active_guard() -> std::sync::MutexGuard<'static, Option<Arc<CompactLm>>> {
+    ACTIVE
+        .get_or_init(Default::default)
+        .lock()
+        .expect("LM lock")
+}
+/// Explicit host I/O-worker installation. Missing files leave the optional model absent.
+/// Content identity must change whenever the installed file changes.
+pub fn install(
+    registry: &ResourceRegistry,
+    path: &std::path::Path,
+    content_hash: String,
+) -> Result<bool, String> {
+    let ticket = registry
+        .optional_ticket(true, 200, false, true)
+        .ok_or_else(|| "compact LM disabled under memory pressure".to_string())?;
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+    };
+    let key = ResourceKey {
+        kind: "compact_lm".into(),
+        locale: "zh".into(),
+        content_hash,
+        format_version: 1,
+    };
+    // Validate before publication, including every sorted packed record.
+    let validated = CompactLm::parse(Arc::new(ResourceOwner::owned(key.clone(), bytes)))?;
+    let mut active = active_guard();
+    let owner = registry.load(key, Some(ticket), || {
+        Arc::try_unwrap(validated.owner).map_err(|_| "shared unpublished model".to_string())
+    })?;
+    let model = CompactLm {
+        owner,
+        ids: validated.ids,
+        counts: validated.counts,
+        offsets: validated.offsets,
+    };
+    *active = Some(Arc::new(model));
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> Vec<u8> {
+        let h = serde_json::json!({"format":"OLZHNG1","version":1,"order":3,"vocabulary":["<unk>","甲","乙","丙"],"counts":[2,1,1],"quantization_bits":8,"backoff_penalty_log2":1.0});
+        let h = serde_json::to_vec(&h).unwrap();
+        let mut b = b"OLZHNG1\0".to_vec();
+        b.extend((h.len() as u32).to_le_bytes());
+        b.extend(h);
+        for (key, q) in [
+            (0u64, 80u8),
+            (3, 32),
+            ((2 << 21) | 3, 16),
+            ((1 << 42) | (2 << 21) | 3, 8),
+        ] {
+            b.extend(key.to_le_bytes());
+            b.push(q);
+        }
+        b
+    }
+    fn parse(b: Vec<u8>) -> Result<CompactLm, String> {
+        CompactLm::parse(Arc::new(ResourceOwner::owned(
+            ResourceKey {
+                kind: "test".into(),
+                locale: "zh".into(),
+                content_hash: "fixture".into(),
+                format_version: 1,
+            },
+            b,
+        )))
+    }
+    #[test]
+    fn scores_and_fallback() {
+        let m = parse(fixture()).unwrap();
+        assert_eq!(m.score_token(&["甲", "乙"], "丙"), (-1., 0));
+        assert_eq!(m.score_token(&["乙"], "丙"), (-2., 0));
+        assert_eq!(m.score_token(&["乙", "甲"], "丙"), (-6., 2));
+        assert_eq!(m.score_token(&[], "丙"), (-4., 0));
+        assert_eq!(m.score_token(&[], "未知"), (-10., 0));
+        assert_eq!(m.score_token(&[], "甲"), (-33., 1));
+    }
+    #[test]
+    fn corrupt_rejected() {
+        let b = fixture();
+        for n in 0..b.len() {
+            assert!(parse(b[..n].to_vec()).is_err());
+        }
+        let mut bad = b.clone();
+        bad[0] = 0;
+        assert!(parse(bad).is_err());
+        let mut bad = b.clone();
+        bad[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse(bad).is_err());
+        let mut bad = b.clone();
+        bad.push(0);
+        assert!(parse(bad).is_err());
+        let size = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize;
+        let header = std::str::from_utf8(&b[12..12 + size]).unwrap();
+        for changed in [
+            header.replace("\"version\":1", "\"version\":2"),
+            header.replace("\"order\":3", "\"order\":4"),
+        ] {
+            let mut bad = b.clone();
+            bad[12..12 + size].copy_from_slice(changed.as_bytes());
+            assert!(parse(bad).is_err());
+        }
+        let mut bad = b;
+        bad[12 + size..20 + size].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(parse(bad).is_err());
+    }
+    #[test]
+    fn rank32_features_are_real_and_optional() {
+        use crate::ime_reranker::rank32::{Evidence, Row};
+        let absent = Row::extract("丙", &Evidence::default(), false);
+        assert_eq!(absent.get(8), None);
+        assert_eq!(absent.get(9), None);
+        assert_eq!(absent.get(10), None);
+        let model = parse(fixture()).unwrap();
+        let (sum, gain, backoff) = model.features("甲乙", "丙");
+        assert!((sum + std::f32::consts::LN_2).abs() < 0.0001);
+        assert!(gain > 0.);
+        let row = Row::extract(
+            "丙",
+            &Evidence {
+                char3_sum: Some(sum),
+                char3_context_gain_sum: Some(gain),
+                char3_backoff: Some(backoff),
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(row.get(8).is_some());
+        assert!(row.get(9).is_some());
+        assert!(row.get(10).is_some());
+    }
+    #[test]
+    fn external_reference_model() {
+        let Ok(path) = std::env::var("OPENLESS_TEST_COMPACT_LM") else {
+            return;
+        };
+        let bytes = std::fs::read(path).unwrap();
+        let model = parse(bytes).unwrap();
+        assert!(model.features("床前", "明月光").0.is_finite());
+    }
+    #[test]
+    fn missing_is_optional() {
+        assert!(!install(
+            &ResourceRegistry::default(),
+            std::path::Path::new("/nonexistent/openless-lm-test/model"),
+            "missing".into()
+        )
+        .unwrap());
+    }
+}
