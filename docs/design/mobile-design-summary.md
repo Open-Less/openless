@@ -2,6 +2,8 @@
 
 > **唯一设计真源**：[mobile-ui-wireframe.html](./mobile-ui-wireframe.html)（单一最终交互原型 · 32 项实时元素动效标记 · 10 条全局铁律 · P01–P16 最终界面总览）
 > **覆盖平台**：iOS（SwiftUI / Liquid Glass）、Android（Kotlin Views）、HarmonyOS（ArkUI）
+>
+> **iOS 专项**：[竖屏、Duo、iPad 交互画板](./ios-adaptive-layout.html)复用上述动效与 SVG。iOS 的 `DOCK-01` / `FAB-01` 随动、`HOME-01` 四项快捷卡、`VOC-03` 固定搜索和菜单筛选、风格多选及设置分组以[自适应设计](./ios-adaptive-layout.md)为准。
 
 ---
 
