@@ -237,6 +237,9 @@ fn baseline(bytes: &[u8], face: u32) -> Option<f32> {
 }
 
 fn main() -> eframe::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--desktop")) {
+        return openless_desktop_ui::run(install_fonts, platform::reduce_motion());
+    }
     platform::configure_early().map_err(eframe::Error::AppCreation)?;
     let incoming = Arc::new(Mutex::new(IncomingSlot::default()));
     let incoming_for_reader = Arc::clone(&incoming);

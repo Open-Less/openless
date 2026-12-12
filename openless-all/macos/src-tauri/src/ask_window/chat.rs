@@ -137,11 +137,11 @@ impl AskHost {
         }
     }
 
-    fn invalidate_reference(&self, window: &WebviewWindow) {
+    fn invalidate_reference(&self, app: &AppHandle) {
         if self.service.current_is_transient() {
             let id = self.current();
             self.clear_session();
-            let _ = window.app_handle().emit_to(
+            let _ = app.emit_to(
                 LABEL,
                 "ask-reference-invalidated",
                 json!({"conversationId":id,"reason":"askReferenceUnavailable"}),
@@ -659,7 +659,7 @@ pub fn ask_snapshot(window: WebviewWindow, host: AskState<'_>, conversation_id: 
         .map_err(wire::error)?;
     let valid = host.context.submission_guard(conversation_id)();
     if !valid && host.service.current_is_transient() {
-        host.invalidate_reference(&window);
+        host.invalidate_reference(window.app_handle());
         return Err(wire::error(BackendError::new(
             BackendErrorCode::Cancelled,
             "askReferenceUnavailable",
@@ -733,7 +733,7 @@ pub fn ask_events(
     authorize(&window)?;
     host.require_current(conversation_id).map_err(wire::error)?;
     if !host.context.submission_guard(conversation_id)() && host.service.current_is_transient() {
-        host.invalidate_reference(&window);
+        host.invalidate_reference(window.app_handle());
         return Err(wire::error(BackendError::new(
             BackendErrorCode::Cancelled,
             "askReferenceUnavailable",
@@ -1124,12 +1124,8 @@ pub fn ask_ack_voice(
 
 #[tauri::command]
 pub fn ask_get_context_permission(window: WebviewWindow, host: AskState<'_>) -> IpcResult {
-    if window.label() != "main" {
-        return Err(
-            json!({"code":"permission_denied","message":"Open Ask settings in the main window."}),
-        );
-    }
-    Ok(json!(host.context.app_metadata_allowed()))
+    ensure_main_settings_window(&window)?;
+    get_context_permission(&host)
 }
 
 #[tauri::command]
@@ -1138,11 +1134,23 @@ pub fn ask_set_context_permission(
     host: AskState<'_>,
     allowed: bool,
 ) -> IpcResult {
-    if window.label() != "main" {
-        return Err(
-            json!({"code":"permission_denied","message":"Open Ask settings in the main window."}),
-        );
+    ensure_main_settings_window(&window)?;
+    set_context_permission(window.app_handle(), &host, allowed)
+}
+
+fn ensure_main_settings_window(window: &WebviewWindow) -> IpcResult {
+    if window.label() == "main" {
+        Ok(Value::Null)
+    } else {
+        Err(json!({"code":"permission_denied","message":"Open Ask settings in the main window."}))
     }
+}
+
+fn get_context_permission(host: &AskHost) -> IpcResult {
+    Ok(json!(host.context.app_metadata_allowed()))
+}
+
+fn set_context_permission(app: &AppHandle, host: &AskHost, allowed: bool) -> IpcResult {
     let _guard = host.attachment_gate.lock();
     let grant = |enabled| {
         host.context
@@ -1153,7 +1161,7 @@ pub fn ask_set_context_permission(
     };
     if !allowed {
         super::session::revoke_app_context(&host.context, &host.service, &host.fence);
-        host.invalidate_reference(&window);
+        host.invalidate_reference(app);
         if let Some(path) = &host.read_permissions_path {
             let bytes = serde_json::to_vec(&host.context.read_permissions()).map_err(
                 |_| json!({"code":"persistence","message":"Could not save Ask permissions."}),
@@ -1179,25 +1187,29 @@ pub fn ask_set_context_permission(
 
 #[tauri::command]
 pub fn ask_get_read_permissions(window: WebviewWindow, host: AskState<'_>) -> IpcResult {
-    if window.label() != "main" {
-        return Err(
-            json!({"code":"permission_denied","message":"Open Ask settings in the main window."}),
-        );
-    }
-    Ok(json!(host.context.read_permissions()))
+    ensure_main_settings_window(&window)?;
+    get_read_permissions(&host)
 }
 
 #[tauri::command]
 pub fn ask_set_read_permissions(
     window: WebviewWindow,
     host: AskState<'_>,
+    permissions: super::context::ReadPermissions,
+) -> IpcResult {
+    ensure_main_settings_window(&window)?;
+    set_read_permissions(window.app_handle(), &host, permissions)
+}
+
+fn get_read_permissions(host: &AskHost) -> IpcResult {
+    Ok(json!(host.context.read_permissions()))
+}
+
+fn set_read_permissions(
+    app: &AppHandle,
+    host: &AskHost,
     mut permissions: super::context::ReadPermissions,
 ) -> IpcResult {
-    if window.label() != "main" {
-        return Err(
-            json!({"code":"permission_denied","message":"Open Ask settings in the main window."}),
-        );
-    }
     let _guard = host.attachment_gate.lock();
     let previous = host.context.read_permissions();
     if !permissions.browser_tab || !host.context.app_metadata_allowed() {
@@ -1217,7 +1229,7 @@ pub fn ask_set_read_permissions(
                 voice_history: previous.voice_history && permissions.voice_history,
             });
         host.service.cancel_active_turns();
-        host.invalidate_reference(&window);
+        host.invalidate_reference(app);
     }
     let bytes = serde_json::to_vec(&permissions)
         .map_err(|_| json!({"code":"persistence","message":"Could not save Ask permissions."}))?;
@@ -1238,11 +1250,11 @@ fn settings_reply(result: Result<AskEntrySettings, String>) -> IpcResult {
 
 #[tauri::command]
 pub fn ask_get_entry_settings(window: WebviewWindow, host: AskState<'_>) -> IpcResult {
-    if window.label() != "main" {
-        return Err(
-            json!({"code":"permission_denied","message":"Open Ask settings in the main window."}),
-        );
-    }
+    ensure_main_settings_window(&window)?;
+    get_entry_settings(&host)
+}
+
+fn get_entry_settings(host: &AskHost) -> IpcResult {
     settings_reply(host.entry_settings.read())
 }
 
@@ -1252,14 +1264,66 @@ pub async fn ask_set_entry_settings(
     host: AskState<'_>,
     settings: super::entry_settings::AskEntrySettingsPatch,
 ) -> IpcResult {
-    if window.label() != "main" {
-        return Err(
-            json!({"code":"permission_denied","message":"Open Ask settings in the main window."}),
-        );
-    }
+    ensure_main_settings_window(&window)?;
     let store = host.entry_settings.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || store.write(settings))
+    let result = tauri::async_runtime::spawn_blocking(move || write_entry_settings(&store, settings))
         .await
         .unwrap_or_else(|error| Err(error.to_string()));
     settings_reply(result)
+}
+
+fn set_entry_settings_native(host: &AskHost, args: &Value) -> IpcResult {
+    let settings: super::entry_settings::AskEntrySettingsPatch = serde_json::from_value(
+        args.get("settings").cloned().ok_or_else(|| json!({"code":"invalid_argument","message":"settings required"}))?,
+    )
+    .map_err(|_| json!({"code":"invalid_argument","message":"Invalid Ask entry settings."}))?;
+    settings_reply(write_entry_settings(&host.entry_settings, settings))
+}
+
+fn write_entry_settings(
+    store: &AskEntrySettingsStore,
+    settings: super::entry_settings::AskEntrySettingsPatch,
+) -> Result<AskEntrySettings, String> {
+    store.write(settings)
+}
+
+pub(crate) fn native_settings(
+    app: &AppHandle,
+    command: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let host = app
+        .try_state::<Arc<AskHost>>()
+        .ok_or_else(|| "Ask settings are unavailable.".to_owned())?;
+    let result = match command {
+        "ask_get_entry_settings" => get_entry_settings(host.inner().as_ref()),
+        "ask_set_entry_settings" => set_entry_settings_native(host.inner().as_ref(), args),
+        "ask_get_read_permissions" => get_read_permissions(host.inner().as_ref()),
+        "ask_set_read_permissions" => {
+            let permissions = args
+                .get("permissions")
+                .cloned()
+                .ok_or_else(|| "permissions required".to_owned())
+                .and_then(|value| serde_json::from_value(value).map_err(|_| "Invalid Ask read permissions.".to_owned()))?;
+            set_read_permissions(app, host.inner().as_ref(), permissions)
+        }
+        "ask_get_context_permission" => get_context_permission(host.inner().as_ref()),
+        "ask_set_context_permission" => {
+            let allowed = args
+                .get("allowed")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| "allowed required".to_owned())?;
+            set_context_permission(app, host.inner().as_ref(), allowed)
+        }
+        _ => return Err("Unsupported native Ask settings command.".to_owned()),
+    };
+    result.map_err(native_settings_error)
+}
+
+fn native_settings_error(error: Value) -> String {
+    error
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| error.to_string())
 }

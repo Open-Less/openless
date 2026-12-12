@@ -863,17 +863,8 @@ pub fn get_settings_snapshot(core: CoreState<'_>) -> Result<SettingsSnapshot, St
 }
 
 fn settings_snapshot(backend: &openless_core::OpenLessBackend) -> Result<SettingsSnapshot, String> {
-    for _ in 0..3 {
-        let revision = backend.snapshot().preferences_revision;
-        let preferences = backend.get_preferences();
-        if backend.snapshot().preferences_revision == revision {
-            return Ok(SettingsSnapshot {
-                preferences,
-                revision,
-            });
-        }
-    }
-    Err("settings are changing; retry the read".into())
+    let (preferences, revision) = backend.settings_snapshot();
+    Ok(SettingsSnapshot { preferences, revision })
 }
 
 fn persist_setting_fields(
@@ -884,10 +875,8 @@ fn persist_setting_fields(
     openless_core::preference_patch::update_fields_with_profile(
         edits,
         || {
-            (
-                coord.backend().snapshot().preferences_revision,
-                coord.backend().get_preferences(),
-            )
+            let (preferences, revision) = coord.backend().settings_snapshot();
+            (revision, preferences)
         },
         |mut prefs, revision| {
             preserve_update_channel_preferences(&mut prefs, &coord.backend().get_preferences());

@@ -476,6 +476,24 @@ pub(crate) fn write_vocab_group(
     })
 }
 
+pub(crate) fn delete_vocab_group(
+    data_dir: &Path,
+    expected: &VocabPreset,
+) -> Result<(), BackendError> {
+    mutate_vocab_presets(data_dir, |store| {
+        let index = store.custom.iter().position(|group| group.id == expected.id)
+            .ok_or_else(group_missing)?;
+        if &store.custom[index] != expected {
+            return Err(BackendError::new(
+                BackendErrorCode::Busy,
+                "vocabulary group changed since it was opened",
+            ));
+        }
+        store.custom.remove(index);
+        Ok(((), true))
+    })
+}
+
 pub(crate) fn append_vocab_group_phrases(
     data_dir: &Path,
     id: &str,

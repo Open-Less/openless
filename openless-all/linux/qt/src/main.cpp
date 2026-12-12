@@ -657,6 +657,7 @@ int main(int argc, char **argv) {
     QByteArray sessionToken = qgetenv("OPENLESS_HOST_TOKEN");
     QString nativeToken = qEnvironmentVariable("OPENLESS_QT_NATIVE_TOKEN");
     QProcess *backend = nullptr;
+    bool desktopMain = false;
     if (baseUrl.isEmpty()) {
         backend = new QProcess(&app);
         backend->setProcessChannelMode(QProcess::MergedChannels);
@@ -664,6 +665,10 @@ int main(int argc, char **argv) {
         // 与 Qt 的三个窗口重叠（日志里会出现两份 capsule）。
         QProcessEnvironment backendEnv = QProcessEnvironment::systemEnvironment();
         backendEnv.insert("OPENLESS_HEADLESS", "1");
+        backendEnv.remove("OPENLESS_QT_DESKTOP_CONTROL");
+        if (qEnvironmentVariable("OPENLESS_DESKTOP_UI") == QStringLiteral("egui")) {
+            backendEnv.insert("OPENLESS_QT_DESKTOP_CONTROL", "1");
+        }
         nativeToken = QUuid::createUuid().toString(QUuid::WithoutBraces);
         backendEnv.insert("OPENLESS_QT_NATIVE_TOKEN", nativeToken);
         backendEnv.insert("OPENLESS_GUI_EXECUTABLE",
@@ -703,6 +708,10 @@ int main(int argc, char **argv) {
             backend->waitForReadyRead(200);
             while (backend->canReadLine()) {
                 const auto line = backend->readLine().trimmed();
+                if (line == "OPENLESS_DESKTOP_UI=egui") {
+                    desktopMain = true;
+                    continue;
+                }
                 if (!line.startsWith("OPENLESS_READY=")) continue;
                 const auto fields = line.mid(15).split(' ');
                 if (fields.size() != 2 || fields[1].size() != 64) continue;
@@ -720,10 +729,6 @@ int main(int argc, char **argv) {
         }
         qInfo("后端就绪：%s", qPrintable(baseUrl));
         // 后端输出继续转到宿主日志（排障用）。
-        QObject::connect(backend, &QProcess::readyRead, &app, [backend]() {
-            const QString text = QString::fromUtf8(backend->readAll()).trimmed();
-            if (!text.isEmpty()) qInfo("[backend] %s", qPrintable(text));
-        });
         QObject::connect(backend, &QProcess::finished, &app,
                          [stopping](int exitCode, QProcess::ExitStatus status) {
                              if (!*stopping) {
@@ -746,35 +751,70 @@ int main(int argc, char **argv) {
 #endif
 
     // ── 2. 三个窗口 ─────────────────────────────────────────────────────────
-    SurfaceWindow mainWindow(Surface::Main, baseUrl, sessionToken, &app);
+    std::unique_ptr<SurfaceWindow> mainWindow;
+    auto showQtMain = [&]() {
+        if (!mainWindow) {
+            mainWindow = std::make_unique<SurfaceWindow>(Surface::Main, baseUrl, sessionToken, &app);
+            mainWindow->load();
+        }
+        mainWindow->raise();
+    };
+    auto showMain = [&]() {
+        if (desktopMain && backend && backend->state() == QProcess::Running) {
+            const QByteArray request("OPENLESS_DESKTOP_SHOW\n");
+            if (backend->write(request) == request.size()) return;
+            desktopMain = false;
+        }
+        showQtMain();
+    };
+    if (!desktopMain) {
+        mainWindow = std::make_unique<SurfaceWindow>(Surface::Main, baseUrl, sessionToken, &app);
+        mainWindow->load();
+    }
     SurfaceWindow capsule(Surface::Capsule, baseUrl, sessionToken, &app);
     SurfaceWindow qa(Surface::Qa, baseUrl, sessionToken, &app);
     SurfaceWindow voiceEdit(Surface::VoiceEdit, baseUrl, sessionToken, &app);
     SurfaceWindow ask(Surface::Ask, baseUrl, sessionToken, &app);
     voiceEdit.load();
     ask.load();
-    mainWindow.load();
     capsule.load();
     qa.load();
     // Only the login entry passes --minimized. A manual launch always shows the
     // window: "start minimized" must never make clicking the icon look broken.
-    mainWindow.setVisible(qEnvironmentVariableIsSet("OPENLESS_QT_SHOW_MAIN") ||
-                          (!minimized && !qEnvironmentVariableIsSet("OPENLESS_QT_HIDE_MAIN")));
+    if (qEnvironmentVariableIsSet("OPENLESS_QT_SHOW_MAIN") ||
+        (!minimized && !qEnvironmentVariableIsSet("OPENLESS_QT_HIDE_MAIN"))) {
+        showMain();
+    }
+    if (backend) {
+        auto consumeBackendOutput = [backend, &desktopMain, showQtMain]() {
+            while (backend->canReadLine()) {
+                const QByteArray line = backend->readLine().trimmed();
+                if (line == "OPENLESS_DESKTOP_FALLBACK") {
+                    desktopMain = false;
+                    showQtMain();
+                } else if (!line.isEmpty() && !line.startsWith("OPENLESS_READY=")) {
+                    qInfo("[backend] %s", line.constData());
+                }
+            }
+        };
+        QObject::connect(backend, &QProcess::readyRead, &app, consumeBackendOutput);
+        consumeBackendOutput();
+    }
     if (qEnvironmentVariableIsSet("OPENLESS_QT_SHOW_CAPSULE")) capsule.setVisible(true);
     if (qEnvironmentVariableIsSet("OPENLESS_QT_SHOW_QA")) qa.setVisible(true);
 
     // 后续实例点图标 → 这里抬起已有窗口。事件循环在窗口建好之后才跑，
     // 所以启动期间到达的连接也会在 exec() 之后由这个 handler 收下。
     QObject::connect(instanceServer, &QLocalServer::newConnection, &app,
-                     [instanceServer, &mainWindow]() {
+                     [instanceServer, showMain]() {
         while (QLocalSocket *connection = instanceServer->nextPendingConnection()) {
             QObject::connect(connection, &QLocalSocket::readyRead, connection,
-                             [connection, &mainWindow]() {
+                             [connection, showMain]() {
                                  const QByteArray request = connection->readAll();
                                  if (request.contains("show")) {
                                      fprintf(stderr,
                                              "openless-qt: show request from second instance\n");
-                                     mainWindow.raise();
+                                     showMain();
                                  }
                                  connection->disconnectFromServer();
                              });
@@ -847,7 +887,7 @@ int main(int argc, char **argv) {
     QObject::connect(capsuleHideTimer, &QTimer::timeout, [&capsule]() {
         capsule.setVisible(false);
     });
-    auto handleEventFrame = [&mainWindow, &capsule, &qa, &voiceEdit, &ask, capsuleHideTimer](const QByteArray &frame) {
+    auto handleEventFrame = [showMain, &capsule, &qa, &voiceEdit, &ask, capsuleHideTimer](const QByteArray &frame) {
         for (const QByteArray &line : frame.split('\n')) {
             if (!line.startsWith("data: ")) continue;
             QJsonParseError error{};
@@ -875,7 +915,7 @@ int main(int argc, char **argv) {
                 } else if (action == "hideQa") {
                     qa.setVisible(false);
                 } else if (action == "showMain") {
-                    mainWindow.raise();
+                    showMain();
                 } else if (action == "openUrl") {
                     const QUrl targetUrl(inner.value("url").toString().trimmed());
                     if (LoggingPage::isSafeExternalUrl(targetUrl)) {
@@ -913,7 +953,7 @@ int main(int argc, char **argv) {
                 if (payload.contains("quit")) {
                     QCoreApplication::exit(0);
                 } else if (payload.contains("show")) {
-                    mainWindow.raise();
+                    showMain();
                 }
             } else if (name == "selection:state") {
                 const QString phase = inner.value("state").toString();

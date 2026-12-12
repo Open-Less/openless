@@ -1,0 +1,338 @@
+use crate::commands::{self, CoordinatorOpsState, CoreState};
+use openless_core::{rpc, OpenLessBackend};
+use openless_desktop_bridge::host::NativeWindow;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::{AppHandle, Manager, Runtime};
+use tauri_plugin_autostart::ManagerExt;
+
+type PlatformCommand = fn(&AppHandle, &str, &Value) -> Result<Value, String>;
+
+struct MainWindow(parking_lot::Mutex<Option<NativeWindow>>);
+
+pub fn configure(context: &mut tauri::Context<tauri::Wry>) -> Option<PathBuf> {
+    if std::env::var("OPENLESS_DESKTOP_UI").as_deref() != Ok("egui") {
+        return None;
+    }
+    let helper = format!("openless-native-capsule{}", std::env::consts::EXE_SUFFIX);
+    let mut path = std::env::current_exe().ok()?.with_file_name(&helper);
+    if cfg!(debug_assertions) && !path.is_file() {
+        path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../openless-native-capsule/target/debug")
+            .join(helper);
+    }
+    if !path.is_file() {
+        log::warn!("native desktop helper unavailable");
+        return None;
+    }
+    let main = context
+        .config_mut()
+        .app
+        .windows
+        .iter_mut()
+        .find(|window| window.label == "main")?;
+    main.create = false;
+    Some(path)
+}
+
+pub fn install(
+    app: &AppHandle,
+    backend: Arc<OpenLessBackend>,
+    path: PathBuf,
+    platform: PlatformCommand,
+) {
+    let locale = app
+        .path()
+        .app_config_dir()
+        .ok()
+        .and_then(|directory| std::fs::read_to_string(directory.join("native-capsule.locale")).ok())
+        .or_else(|| std::env::var("LANG").ok())
+        .unwrap_or_else(|| "en".into());
+    let runtime = tauri::async_runtime::handle().inner().clone();
+    let handle = app.clone();
+    let fallback = app.clone();
+    let window = NativeWindow::new(
+        runtime.clone(),
+        path,
+        locale,
+        backend,
+        move |command, args| {
+            if command.starts_with("ask_") {
+                return platform(&handle, command, args);
+            }
+            runtime.block_on(dispatch(&handle, command, args))
+        },
+        move || {
+            let main = fallback.clone();
+            let _ = fallback.run_on_main_thread(move || {
+                if main
+                    .try_state::<MainWindow>()
+                    .is_some_and(|state| state.inner().0.lock().is_some())
+                {
+                    crate::hooks::hooks().show_main_window(&main);
+                }
+            });
+        },
+    );
+    app.manage(MainWindow(parking_lot::Mutex::new(Some(window))));
+}
+
+pub fn show<RuntimeType: Runtime>(app: &AppHandle<RuntimeType>) -> bool {
+    let Some(state) = app.try_state::<MainWindow>() else {
+        return false;
+    };
+    let guard = state.inner().0.lock();
+    let Some(window) = guard.as_ref() else {
+        return false;
+    };
+    if let Err(error) = window.show() {
+        log::warn!("native desktop launch failed: {error}");
+        return false;
+    }
+    true
+}
+
+pub fn stop(app: &AppHandle) {
+    if let Some(window) = app
+        .try_state::<MainWindow>()
+        .and_then(|state| state.inner().0.lock().take())
+    {
+        window.stop();
+    }
+}
+
+fn argument<Arg: DeserializeOwned>(args: &Value, name: &str) -> Result<Arg, String> {
+    let value = args.get(name).ok_or_else(|| format!("missing {name}"))?;
+    Arg::deserialize(value).map_err(|error| error.to_string())
+}
+
+fn reply(result: Result<impl serde::Serialize, String>) -> Result<Value, String> {
+    serde_json::to_value(result?).map_err(|error| error.to_string())
+}
+
+async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value, String> {
+    let core: CoreState<'_> = app.state();
+    let coord: CoordinatorOpsState<'_> = app.state();
+    match command {
+        "get_desktop_onboarding_state" => reply(commands::get_desktop_onboarding_state()),
+        "set_desktop_onboarding_finished" => {
+            let manifest: Value = serde_json::from_str(include_str!(
+                "../../../src/features/onboarding/tutorials/desktop-guide.json"
+            ))
+            .map_err(|error| error.to_string())?;
+            commands::mark_tutorial_seen(
+                argument(&manifest, "id")?,
+                argument(&manifest, "revision")?,
+                crate::hooks::hooks().app_version().to_owned(),
+                argument(args, "skipped")?,
+                chrono::Utc::now().to_rfc3339(),
+            )?;
+            reply(commands::set_desktop_onboarding_finished(true))
+        }
+        "plugin:autostart|is_enabled" => reply(
+            app.autolaunch()
+                .is_enabled()
+                .map_err(|error| error.to_string()),
+        ),
+        "plugin:autostart|enable" => {
+            reply(app.autolaunch().enable().map_err(|error| error.to_string()))
+        }
+        "plugin:autostart|disable" => reply(
+            app.autolaunch()
+                .disable()
+                .map_err(|error| error.to_string()),
+        ),
+        "get_settings_snapshot" => reply(commands::get_settings_snapshot(core)),
+        "update_setting_fields" => reply(
+            commands::update_setting_fields(coord, app.clone(), argument(args, "edits")?).await,
+        ),
+        "get_update_channel" => reply(Ok(commands::get_update_channel(core))),
+        "set_update_channel" => reply(commands::set_update_channel(
+            coord,
+            argument(args, "channel")?,
+        )),
+        "get_platform_capabilities" => reply(commands::get_platform_capabilities(core).await),
+        "get_hotkey_status" => reply(commands::get_hotkey_status(core).await),
+        "list_microphone_devices" => reply(commands::list_microphone_devices(core).await),
+        "get_remote_input_status" => reply(commands::get_remote_input_status(core).await),
+        "set_remote_locale" => {
+            reply(commands::set_remote_locale(app.clone(), core, argument(args, "locale")?).await)
+        }
+        "regenerate_remote_pin" => reply(commands::regenerate_remote_pin(core).await),
+        "check_microphone_permission" => reply(commands::check_microphone_permission(core).await),
+        "check_accessibility_permission" => {
+            reply(commands::check_accessibility_permission(core).await)
+        }
+        "request_microphone_permission" => {
+            reply(commands::request_microphone_permission(core).await)
+        }
+        "request_accessibility_permission" => {
+            reply(commands::request_accessibility_permission(core).await)
+        }
+        "open_system_settings" => reply(commands::open_system_settings(argument(args, "pane")?)),
+        "set_dictation_hotkey" => {
+            reply(commands::set_dictation_hotkey(coord, argument(args, "binding")?).await)
+        }
+        "set_translation_hotkey" => reply(commands::set_translation_hotkey(
+            coord,
+            argument(args, "binding")?,
+        )),
+        "set_selection_polish_hotkey" => reply(commands::set_selection_polish_hotkey(
+            coord,
+            argument(args, "binding")?,
+        )),
+        "set_quick_note_hotkey" => reply(commands::set_quick_note_hotkey(
+            coord,
+            argument(args, "binding")?,
+        )),
+        "set_skip_auto_style_hotkey" => reply(commands::set_skip_auto_style_hotkey(
+            coord,
+            argument(args, "binding")?,
+        )),
+        "set_switch_style_hotkey" => reply(commands::set_switch_style_hotkey(
+            coord,
+            argument(args, "binding")?,
+        )),
+        "set_open_app_hotkey" => reply(commands::set_open_app_hotkey(
+            coord,
+            argument(args, "binding")?,
+        )),
+        "get_service_usage" => reply(commands::dictionary::usage_snapshot(core).await),
+        "accept_pending_correction" => reply(commands::accept_pending_correction(
+            core,
+            coord,
+            argument(args, "id")?,
+        )),
+        "reject_pending_correction" => {
+            commands::reject_pending_correction(core, coord, argument(args, "id")?);
+            Ok(Value::Null)
+        }
+        "clear_service_usage" => reply(commands::dictionary::clear_usage(core).await),
+        "get_activity_apps" => reply(commands::get_activity_apps(core, argument(args, "year")?)),
+        "cloud_sync_e2ee_status" => reply(
+            core.cloud_sync_e2ee_status()
+                .map_err(|error| error.to_string()),
+        ),
+        "siwc_action" => {
+            commands::siwc::run_action(
+                core,
+                app.clone(),
+                argument(args, "channelId")?,
+                argument(args, "action")?,
+                args["registrationId"].as_str().map(str::to_owned),
+            )
+            .await
+        }
+        "siwc_status" | "siwc_models" => rpc::dispatch_siwc_common(&core, command, args)
+            .await
+            .ok_or("unknown account command")?,
+        "delete_history_entry" => {
+            reply(commands::delete_history_entry(core, argument(args, "id")?))
+        }
+        "clear_history" => reply(commands::clear_history(core)),
+        "export_audio_recording" => reply(
+            commands::export_audio_recording(app.clone(), core, argument(args, "sessionId")?).await,
+        ),
+        "retranscribe_recording" => {
+            reply(commands::retranscribe_recording(core, argument(args, "sessionId")?).await)
+        }
+        "apply_quick_note_repolish" => reply(commands::apply_quick_note_repolish(
+            core,
+            argument(args, "sessionId")?,
+            argument(args, "text")?,
+            args["stylePackId"].as_str().map(str::to_owned),
+        )),
+        "get_app_style_routing" => reply(commands::get_app_style_routing(core)),
+        "refresh_app_style_catalog" => reply(commands::refresh_app_style_catalog(core).await),
+        "set_app_style_assignment" => reply(commands::set_app_style_assignment(
+            core,
+            argument(args, "assignment")?,
+        )),
+        "clear_input_app_history" => reply(commands::clear_input_app_history(core)),
+        "set_active_style_pack" => reply(commands::set_active_style_pack(
+            coord,
+            app.clone(),
+            argument(args, "id")?,
+        )),
+        "set_style_pack_enabled" => reply(commands::set_style_pack_enabled(
+            core,
+            app.clone(),
+            argument(args, "id")?,
+            argument(args, "enabled")?,
+        )),
+        "save_style_pack" => reply(commands::save_style_pack(
+            core,
+            app.clone(),
+            argument(args, "stylePack")?,
+        )),
+        "create_style_pack_from_template" => reply(commands::create_style_pack_from_template(
+            core,
+            app.clone(),
+            argument(args, "template")?,
+        )),
+        "reset_builtin_style_pack" => reply(commands::reset_builtin_style_pack(
+            core,
+            app.clone(),
+            argument(args, "id")?,
+        )),
+        "delete_style_pack" => reply(commands::delete_style_pack(
+            coord,
+            core,
+            app.clone(),
+            argument(args, "id")?,
+        )),
+        "marketplace_download" => reply(
+            commands::marketplace_download(
+                core,
+                argument(args, "packId")?,
+                argument(args, "targetPath")?,
+            )
+            .await,
+        ),
+        "set_credential" => reply(
+            commands::credentials::write_provider_credential(
+                core,
+                argument(args, "account")?,
+                argument(args, "value")?,
+                args["provider"].as_str().map(str::to_owned),
+            )
+            .await,
+        ),
+        "set_active_asr_provider" => {
+            reply(commands::set_active_asr_provider(core, argument(args, "provider")?).await)
+        }
+        "set_active_llm_provider" => {
+            reply(commands::set_active_llm_provider(core, argument(args, "provider")?).await)
+        }
+        "set_active_omni_provider" => {
+            reply(commands::set_active_omni_provider(core, argument(args, "provider")?).await)
+        }
+        "get_credentials"
+        | "list_provider_models"
+        | "validate_provider_credentials"
+        | "repolish" => rpc::dispatch_providers(&core, command, args)
+            .await
+            .ok_or("unknown provider command")?,
+        _ => {
+            if let Some(result) = rpc::dispatch_provider_descriptors(command, args)
+                .or_else(|| rpc::dispatch_vocabulary_full(&core, command, args))
+                .or_else(|| rpc::dispatch_style_packs_full(&core, command, args))
+                .or_else(|| rpc::dispatch_history_basic(&core, command, args))
+            {
+                return result;
+            }
+            if let Some(result) = rpc::dispatch_channels_full(&core, command, args).await {
+                return result;
+            }
+            if let Some(result) = rpc::dispatch_marketplace(&core, command, args).await {
+                return result;
+            }
+            if let Some(result) = rpc::dispatch_cloud_sync_e2ee(&core, command, args).await {
+                return result;
+            }
+            Err(format!("unknown desktop command: {command}"))
+        }
+    }
+}

@@ -74,6 +74,21 @@ require_file() {
 
 require_file "$HOST_BIN"
 if [ "$EDITION" != cli ]; then
+EGUI_ENABLED=0
+if [ "${OPENLESS_DESKTOP_UI:-qt}" = egui ]; then
+  EGUI_ENABLED=1
+  EGUI_MANIFEST="$APP_ROOT/../linux/egui/Cargo.toml"
+  EGUI_TARGET=${CARGO_TARGET_DIR:-$APP_ROOT/target}/linux-egui
+  EGUI_BIN=${OPENLESS_EGUI_BINARY:-$EGUI_TARGET/release/openless-egui}
+  if [ -z "${OPENLESS_EGUI_BINARY:-}" ]; then
+    if [ ! -f "${EGUI_MANIFEST%/*}/Cargo.lock" ]; then
+      cargo generate-lockfile --manifest-path "$EGUI_MANIFEST"
+    fi
+    cargo build --locked --release --manifest-path "$EGUI_MANIFEST" --target-dir "$EGUI_TARGET"
+  fi
+  require_file "$EGUI_BIN"
+  [ -x "$EGUI_BIN" ] || { echo "egui helper is not executable: $EGUI_BIN" >&2; exit 1; }
+fi
 # Always compile for the current distro/toolchain, regardless of checkout mtimes.
 # OPENLESS_QT_BINARY is the only explicit opt-in to packaging a prebuilt host.
 if [ -z "${OPENLESS_QT_BINARY:-}" ]; then
@@ -147,6 +162,15 @@ stage_common() {
   [ "$edition" != cli ] || return 0
   install -Dm755 "$QT_BIN" "$root/usr/lib/openless/openless-qt"
   install -Dm755 "$GTK_BIN" "$root/usr/lib/openless/openless-gtk"
+  if [ "${EGUI_ENABLED:-0}" = 1 ]; then
+    install -Dm755 "$EGUI_BIN" "$root/usr/lib/openless/openless-egui"
+    grep -aq 'OPENLESS_DESKTOP_UI=egui' "$HOST_BIN" || {
+      echo 'The packaged backend does not support the egui main window' >&2; exit 1;
+    }
+    grep -aq 'OPENLESS_DESKTOP_SHOW' "$QT_BIN" || {
+      echo 'The packaged Qt shell does not support the egui main window' >&2; exit 1;
+    }
+  fi
   # Do not silently regress to the legacy 127.0.0.1:PORT handshake: it leaves
   # the Qt host waiting forever (and can therefore hide a stale binary in a new deb).
   grep -aq 'OPENLESS_READY=' "$HOST_BIN" || {
@@ -194,6 +218,12 @@ if [ "$edition" = ui ]; then
 fi
 RPM_DEPENDS='fcitx5, fcitx5-qt6, qt6-qtwebengine, qt6-qtwayland, layer-shell-qt, alsa-lib, dbus-libs, pipewire-libs'
 RPM_RECOMMENDS='Recommends: python3-gobject, ibus-libs, gtk4, webkitgtk6.0, gtk4-layer-shell, libsoup3'
+if [ "$edition" = ui ] && [ "${EGUI_ENABLED:-0}" = 1 ]; then
+  DEB_DEPENDS+=', libegl1, libgl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxcursor1, libxi6, libxrandr2, fontconfig'
+  DEB_RECOMMENDS+=', fonts-noto-cjk'
+  RPM_DEPENDS+=', libglvnd-egl, libglvnd-glx, libxkbcommon, libxkbcommon-x11, wayland-libs-client, wayland-libs-cursor, wayland-libs-egl, libX11, libXcursor, libXi, libXrandr, fontconfig'
+  RPM_RECOMMENDS+=', google-noto-sans-cjk-vf-fonts'
+fi
 if [ "$edition" = cli ]; then
   PKG_NAME=openless-cli
   ARTIFACT_NAME=OpenLess-CLI-Linux

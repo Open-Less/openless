@@ -72,6 +72,7 @@ pub(super) async fn wait_and_shutdown(host: Arc<crate::Host>, signals: Option<Si
         }
     }
     host.shutdown.request();
+    if let Some(window) = host.desktop.get() { window.stop(); }
     // Revoke accessibility leases before awaiting any potentially slow backend
     // cleanup. Shutdown is cancellation, not stop/transcribe/insert.
     host.text_access.disable();

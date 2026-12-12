@@ -1,0 +1,460 @@
+use crate::{checked_size, Message, Request, VERSION};
+use openless_core::{BackendEventKind, EventRecvError, OpenLessBackend};
+use serde_json::Value;
+use std::io;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
+
+type Dispatch = dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync;
+
+fn allowed(command: &str) -> bool {
+    matches!(
+        command,
+        "get_desktop_onboarding_state"
+            | "set_desktop_onboarding_finished"
+            | "history"
+            | "get_activity_stats"
+            | "get_activity_apps"
+            | "get_service_usage"
+            | "clear_service_usage"
+            | "delete_history_entry"
+            | "clear_history"
+            | "export_audio_recording"
+            | "retranscribe_recording"
+            | "repolish"
+            | "apply_quick_note_repolish"
+            | "get_settings_snapshot"
+            | "update_setting_fields"
+            | "get_platform_capabilities"
+            | "get_hotkey_status"
+            | "get_update_channel"
+            | "set_update_channel"
+            | "get_remote_input_status"
+            | "regenerate_remote_pin"
+            | "list_microphone_devices"
+            | "check_accessibility_permission"
+            | "check_microphone_permission"
+            | "request_accessibility_permission"
+            | "request_microphone_permission"
+            | "open_system_settings"
+            | "plugin:autostart|disable"
+            | "plugin:autostart|enable"
+            | "plugin:autostart|is_enabled"
+            | "set_dictation_hotkey"
+            | "set_open_app_hotkey"
+            | "set_quick_note_hotkey"
+            | "set_selection_polish_hotkey"
+            | "set_skip_auto_style_hotkey"
+            | "set_switch_style_hotkey"
+            | "set_translation_hotkey"
+            | "ask_window_open"
+            | "ask_get_entry_settings"
+            | "ask_set_entry_settings"
+            | "ask_get_context_permission"
+            | "ask_set_context_permission"
+            | "ask_get_read_permissions"
+            | "ask_set_read_permissions"
+            | "list_vocab"
+            | "update_vocab"
+            | "remove_vocab"
+            | "set_vocab_enabled"
+            | "list_vocab_groups"
+            | "write_vocab_group"
+            | "set_active_vocab_group"
+            | "append_vocab_phrases"
+            | "delete_vocab_group"
+            | "list_pending_corrections"
+            | "accept_pending_correction"
+            | "reject_pending_correction"
+            | "list_correction_rules"
+            | "add_correction_rule"
+            | "remove_correction_rule"
+            | "set_correction_rule_enabled"
+            | "list_style_packs"
+            | "set_active_style_pack"
+            | "set_style_pack_enabled"
+            | "save_style_pack"
+            | "create_style_pack_from_template"
+            | "delete_style_pack"
+            | "reset_builtin_style_pack"
+            | "preview_style_pack_runtime"
+            | "import_style_pack_from_zip"
+            | "export_style_pack_to_zip"
+            | "get_app_style_routing"
+            | "set_app_style_assignment"
+            | "refresh_app_style_catalog"
+            | "clear_input_app_history"
+            | "marketplace_auth_status"
+            | "marketplace_list"
+            | "marketplace_detail"
+            | "marketplace_install"
+            | "marketplace_like"
+            | "marketplace_delete"
+            | "marketplace_my_likes"
+            | "marketplace_my_packs"
+            | "marketplace_upload"
+            | "marketplace_download"
+            | "github_device_flow_start"
+            | "github_device_flow_poll"
+            | "github_device_flow_cancel"
+            | "get_credentials"
+            | "set_credential"
+            | "list_provider_descriptors"
+            | "list_provider_models"
+            | "validate_provider_credentials"
+            | "list_channels"
+            | "create_channel"
+            | "rename_channel"
+            | "reorder_channels"
+            | "delete_channel"
+            | "set_channel_enabled"
+            | "record_channel_test"
+            | "set_active_asr_provider"
+            | "set_active_llm_provider"
+            | "set_active_omni_provider"
+            | "siwc_action"
+            | "siwc_models"
+            | "siwc_status"
+            | "cloud_sync_e2ee_status"
+            | "cloud_sync_e2ee_refresh_backup_metadata"
+            | "cloud_sync_e2ee_get_ui_preferences_snapshot"
+            | "cloud_sync_e2ee_set_ui_preferences_checked"
+            | "cloud_sync_e2ee_configure_server"
+            | "cloud_sync_e2ee_change_password"
+            | "set_remote_locale"
+            | "cloud_sync_e2ee_sign_in_with_token"
+            | "cloud_sync_e2ee_sign_out"
+            | "cloud_sync_e2ee_prepare_enable"
+            | "cloud_sync_e2ee_create"
+            | "cloud_sync_e2ee_unlock"
+            | "cloud_sync_e2ee_lock"
+            | "cloud_sync_e2ee_sync_now"
+            | "cloud_sync_e2ee_set_enabled"
+            | "cloud_sync_e2ee_preview_restore"
+            | "cloud_sync_e2ee_apply_restore"
+            | "cloud_sync_e2ee_delete_remote"
+            | "cloud_sync_e2ee_cancel"
+    )
+}
+
+pub struct NativeWindow {
+    runtime: Handle,
+    executable: PathBuf,
+    locale: String,
+    backend: Arc<OpenLessBackend>,
+    dispatch: Arc<Dispatch>,
+    focus: Mutex<Option<mpsc::Sender<()>>>,
+    failed: Arc<AtomicBool>,
+    fallback: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl NativeWindow {
+    pub fn new(
+        runtime: Handle,
+        executable: PathBuf,
+        locale: String,
+        backend: Arc<OpenLessBackend>,
+        dispatch: impl Fn(&str, &Value) -> Result<Value, String> + Send + Sync + 'static,
+        fallback: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            runtime,
+            executable,
+            locale,
+            backend,
+            dispatch: Arc::new(dispatch),
+            focus: Mutex::default(),
+            failed: Arc::default(),
+            fallback: Arc::new(fallback),
+        }
+    }
+
+    pub fn show(&self) -> io::Result<()> {
+        let mut current = self.focus.lock().unwrap_or_else(|error| error.into_inner());
+        if self.failed.load(Ordering::Acquire) {
+            return Err(io::Error::other(
+                "desktop helper unavailable for this session",
+            ));
+        }
+        if let Some(sender) = current.as_ref() {
+            if !matches!(
+                sender.try_send(()),
+                Err(mpsc::error::TrySendError::Closed(_))
+            ) {
+                return Ok(());
+            }
+        }
+        let _guard = self.runtime.enter();
+        let mut command = Command::new(&self.executable);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        let child = command
+            .arg("--desktop")
+            .env_remove("OPENLESS_QT_NATIVE_TOKEN")
+            .env_remove("OPENLESS_HOST_TOKEN")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .inspect_err(|_| self.failed.store(true, Ordering::Release))?;
+        let (sender, receiver) = mpsc::channel(1);
+        *current = Some(sender);
+        let backend = self.backend.clone();
+        let dispatch = self.dispatch.clone();
+        let locale = self.locale.clone();
+        let failed = self.failed.clone();
+        let fallback = self.fallback.clone();
+        self.runtime.spawn(async move {
+            if let Err(error) = serve(child, receiver, backend, dispatch, locale).await {
+                log::warn!("desktop window closed: {error}");
+                failed.store(true, Ordering::Release);
+                fallback();
+            }
+        });
+        Ok(())
+    }
+
+    pub fn stop(&self) {
+        self.focus
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+    }
+}
+
+fn invalidations(event: &BackendEventKind) -> &'static [&'static str] {
+    match event {
+        BackendEventKind::BackendStarted | BackendEventKind::CloudSyncRestoreCompleted(_) => &["*"],
+        BackendEventKind::PreferencesChanged(_) => &["get_settings_snapshot"],
+        BackendEventKind::HistoryChanged(_) => &[
+            "history",
+            "get_activity_stats",
+            "get_activity_apps",
+            "get_service_usage",
+        ],
+        BackendEventKind::VocabularyChanged(_)
+        | BackendEventKind::VocabularySuggestionsChanged(_) => &[
+            "list_vocab",
+            "list_vocab_groups",
+            "list_correction_rules",
+            "list_pending_corrections",
+        ],
+        BackendEventKind::StylePacksChanged(_) => &["list_style_packs", "get_app_style_routing"],
+        BackendEventKind::CredentialsChanged(_) => &["get_credentials", "list_channels"],
+        BackendEventKind::MicrophoneDevicesChanged => &["list_microphone_devices"],
+        BackendEventKind::PermissionChanged(_) => &[
+            "check_microphone_permission",
+            "check_accessibility_permission",
+        ],
+        BackendEventKind::HotkeyStatusChanged(_) => &["get_hotkey_status"],
+        BackendEventKind::RemoteInputStatusChanged(_) => &["get_remote_input_status"],
+        BackendEventKind::CloudSyncStateChanged(_) => &["cloud_sync_e2ee_status"],
+        _ => &[],
+    }
+}
+
+fn deletion_matches(core: &OpenLessBackend, args: &Value) -> bool {
+    let Ok(status) = core.cloud_sync_e2ee_status() else {
+        return false;
+    };
+    let (Some(account), Some(vault), Some(revision)) =
+        (status.account, status.vault_id, status.remote_revision)
+    else {
+        return false;
+    };
+    !status.recovery_required
+        && status.pending_operation_id.is_none()
+        && status.has_cloud_snapshot == Some(true)
+        && args["confirmed"] == true
+        && args["expectedOrigin"] == status.service_origin
+        && args["expectedAccountId"] == account.github_id
+        && args["expectedVaultId"] == vault
+        && args["observedRevision"] == revision
+}
+
+async fn receive(input: &mut ChildStdout) -> io::Result<Request> {
+    let mut body = vec![0; checked_size(input.read_u32().await? as usize)?];
+    input.read_exact(&mut body).await?;
+    Ok(serde_json::from_slice(&body)?)
+}
+
+async fn send(output: &mut ChildStdin, message: Message) -> io::Result<()> {
+    let mut body = serde_json::to_vec(&message)?;
+    if body.len() > crate::MAX_FRAME {
+        if let Message::Reply { id, .. } = message {
+            body = serde_json::to_vec(&Message::Reply {
+                id,
+                result: Err("Desktop response exceeds the size limit".into()),
+            })?;
+        }
+    }
+    output.write_u32(checked_size(body.len())? as u32).await?;
+    output.write_all(&body).await
+}
+
+fn until_midnight() -> Duration {
+    let now = chrono::Local::now();
+    now.date_naive()
+        .succ_opt()
+        .and_then(|date| date.and_hms_opt(0, 0, 0))
+        .and_then(|time| time.and_local_timezone(chrono::Local).earliest())
+        .and_then(|midnight| (midnight - now).to_std().ok())
+        .unwrap_or(Duration::from_secs(3600))
+}
+
+async fn serve(
+    mut child: Child,
+    mut focus: mpsc::Receiver<()>,
+    backend: Arc<OpenLessBackend>,
+    dispatch: Arc<Dispatch>,
+    locale: String,
+) -> io::Result<()> {
+    let mut events = backend.subscribe();
+    let mut input = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("missing desktop stdout"))?;
+    let mut output = child
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("missing desktop stdin"))?;
+    if !backend.snapshot().running {
+        let started = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                match events.recv().await {
+                    Ok(event) if matches!(event.kind, BackendEventKind::BackendStarted) => {
+                        return true
+                    }
+                    Err(EventRecvError::Closed) => return false,
+                    Err(EventRecvError::Lagged(_)) if backend.snapshot().running => return true,
+                    _ => {}
+                }
+            }
+        });
+        if !matches!(started.await, Ok(true)) {
+            return Err(io::Error::other("desktop backend startup did not complete"));
+        }
+    }
+    let mut today = chrono::Local::now().date_naive();
+    send(
+        &mut output,
+        Message::Welcome {
+            version: VERSION,
+            locale,
+            today: today.to_string(),
+        },
+    )
+    .await?;
+    let mut jobs = tokio::task::JoinSet::new();
+    let mut ready = false;
+    let startup = tokio::time::sleep(Duration::from_secs(12));
+    let midnight = tokio::time::sleep(until_midnight());
+    tokio::pin!(startup, midnight);
+    loop {
+        let request = receive(&mut input);
+        tokio::pin!(request);
+        let request = loop {
+            tokio::select! {
+                _ = &mut startup, if !ready => return Err(io::Error::new(io::ErrorKind::TimedOut, "desktop did not render its first frame")),
+                _ = &mut midnight => {
+                    midnight.as_mut().reset(tokio::time::Instant::now() + until_midnight());
+                    today = chrono::Local::now().date_naive();
+                    send(&mut output, Message::Today(today.to_string())).await?;
+                }
+                received = &mut request, if jobs.len() < 4 => match received {
+                    Ok(request) => break request,
+                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                        focus.close();
+                        drop(output);
+                        let exited = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                        return if ready && matches!(exited, Ok(Ok(status)) if status.success()) {
+                            Ok(())
+                        } else {
+                            Err(io::Error::other("desktop renderer stopped unexpectedly"))
+                        };
+                    }
+                    Err(error) => return Err(error),
+                },
+                signal = focus.recv() => {
+                    if signal.is_none() {
+                        return Ok(());
+                    }
+                    send(&mut output, Message::Focus).await?;
+                }
+                reply = jobs.join_next(), if !jobs.is_empty() => {
+                    if let Some(result) = reply {
+                        send(&mut output, result.map_err(io::Error::other)?).await?;
+                    }
+                }
+                event = events.recv() => {
+                    let keys = match event {
+                        Ok(event) => invalidations(&event.kind),
+                        Err(EventRecvError::Lagged(_)) => &["*"][..],
+                        Err(EventRecvError::Closed) => return Ok(()),
+                        Err(EventRecvError::Empty) => continue,
+                    };
+                    if !keys.is_empty() {
+                        send(&mut output, Message::Invalidate(keys.iter().copied().map(String::from).collect())).await?;
+                    }
+                }
+            }
+        };
+        if request.id == 0 && request.command == "frame_ready" && request.args == VERSION {
+            ready = true;
+            continue;
+        }
+        let current_date = chrono::Local::now().date_naive();
+        if current_date != today {
+            today = current_date;
+            send(&mut output, Message::Today(today.to_string())).await?;
+        }
+        let handler = dispatch.clone();
+        let core = backend.clone();
+        jobs.spawn_blocking(move || {
+            let result = match request.command.as_str() {
+                command if !allowed(command) => Err("Unsupported main window request".into()),
+                "cloud_sync_e2ee_delete_remote" if !deletion_matches(&core, &request.args) => {
+                    Err("revision_conflict".into())
+                }
+                "list_pending_corrections" => serde_json::to_value(core.pending_corrections())
+                    .map_err(|error| error.to_string()),
+                "delete_vocab_group" => {
+                    <openless_core::VocabPreset as serde::Deserialize>::deserialize(
+                        &request.args["expected"],
+                    )
+                    .map_err(|error| error.to_string())
+                    .and_then(|expected| {
+                        core.delete_vocabulary_group(&expected)
+                            .map_err(|error| error.to_string())
+                    })
+                    .map(|_| Value::Null)
+                }
+                "history" => core
+                    .list_history_page(request.args["beforeId"].as_str(), 50)
+                    .map_err(|error| error.to_string())
+                    .and_then(|mut page| {
+                        for entry in &mut page.items {
+                            if let Ok(time) =
+                                chrono::DateTime::parse_from_rfc3339(&entry.created_at)
+                            {
+                                entry.created_at = time.with_timezone(&chrono::Local).to_rfc3339();
+                            }
+                        }
+                        serde_json::to_value(page).map_err(|error| error.to_string())
+                    }),
+                _ => handler(&request.command, &request.args),
+            };
+            Message::Reply {
+                id: request.id,
+                result,
+            }
+        });
+    }
+}

@@ -71,6 +71,8 @@ check_elf() {
     reject_matches 'libQt5|libLayerShellQtInterface\.so\.5|webkit' "$deps"
   elif [ "${2:-}" = gtk ]; then
     grep -qi 'webkitgtk' <<< "$deps"
+  elif [ "${2:-}" = egui ]; then
+    reject_matches 'webkit|webengine|libQt' "$deps"
   else
     reject_matches 'webkit' "$deps"
   fi
@@ -117,6 +119,14 @@ check_ui() {
   appstreamcli validate --no-net "$root/usr/share/metainfo/top.openless.OpenLess.metainfo.xml"
   check_elf "$root/usr/lib/openless/openless-qt" qt
   check_elf "$root/usr/lib/openless/openless-gtk" gtk
+  if [ "${OPENLESS_DESKTOP_UI:-qt}" = egui ]; then
+    test -x "$root/usr/lib/openless/openless-egui"
+    check_elf "$root/usr/lib/openless/openless-egui" egui
+    grep -aq 'OPENLESS_DESKTOP_UI=egui' "$root/usr/lib/openless/openless-linux-web"
+    grep -aq 'OPENLESS_DESKTOP_SHOW' "$root/usr/lib/openless/openless-qt"
+  else
+    test ! -e "$root/usr/lib/openless/openless-egui"
+  fi
   check_elf "$root$plugin"
   if [ "$FORMATS" = rpm ]; then
     readelf -d "$root/usr/lib/openless/openless-qt" | grep -Fq '[libLayerShellQtInterface.so.6]'

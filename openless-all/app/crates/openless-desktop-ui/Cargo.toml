@@ -1,0 +1,13 @@
+[package]
+name = "openless-desktop-ui"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+publish = false
+
+[dependencies]
+egui = "=0.37.0"
+eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "glow"] }
+openless-desktop-bridge = { path = "../openless-desktop-bridge" }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }

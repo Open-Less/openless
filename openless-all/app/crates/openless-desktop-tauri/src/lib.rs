@@ -6,6 +6,7 @@
 
 pub mod commands;
 pub mod hooks;
+pub mod native;
 pub mod qa_adapter;
 #[cfg(feature = "qa-harness")]
 pub mod qa_harness_server;

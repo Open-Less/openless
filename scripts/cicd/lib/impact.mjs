@@ -5,10 +5,13 @@ import { REPO_ROOT, runCommand } from './context.mjs';
 const WORKSPACE_MANIFESTS = [
   'openless-all/app/Cargo.toml',
   'openless-all/android/rust/Cargo.toml',
+  'openless-all/app/crates/openless-desktop-bridge/Cargo.toml',
   'openless-all/app/crates/openless-desktop-tauri/Cargo.toml',
+  'openless-all/app/crates/openless-desktop-ui/Cargo.toml',
   'openless-all/app/crates/openless-native-capsule/Cargo.toml',
   'openless-all/app/crates/openless-tauri-shared/Cargo.toml',
   'openless-all/app/vendor/cpal/Cargo.toml',
+  'openless-all/linux/egui/Cargo.toml',
   'openless-all/macos/src-tauri/Cargo.toml',
   'openless-all/windows/src-tauri/Cargo.toml',
 ];
@@ -18,7 +21,7 @@ const PLATFORM_ROOT_DIRS = {
   macos: ['openless-all/macos/src-tauri', 'openless-all/app/crates/openless-native-capsule'],
   windows: ['openless-all/windows/src-tauri', 'openless-all/app/crates/openless-native-capsule'],
   android: ['openless-all/android/rust'],
-  linux: ['openless-all/linux/host', 'openless-all/linux/web'],
+  linux: ['openless-all/linux/host', 'openless-all/linux/web', 'openless-all/linux/egui'],
   harmony: ['openless-all/harmony/rust'],
 };
 

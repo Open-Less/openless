@@ -15,12 +15,14 @@ openless-core = { path = "../openless-core", features = ["ask-attachments"] }
 openless-tauri-shared = { path = "../openless-tauri-shared" }
 openless-sherpa-engine = { path = "../openless-sherpa-engine" }
 openless-capsule = { path = "../openless-capsule", features = ["host"] }
+openless-desktop-bridge = { path = "../openless-desktop-bridge", features = ["host"] }
 
 tauri = { version = "=2.12.4", features = ["tray-icon"] }
 tauri-runtime = "=2.12.2"
 tauri-runtime-wry = "=2.12.2"
 tauri-macros = "=2.7.3"
 tauri-utils = "=2.10.2"
+tauri-plugin-autostart = "2.7.0"
 tauri-plugin-dialog = "2.8.3"
 tauri-plugin-shell = "2.5.0"
 tauri-plugin-updater = "=2.14.0"

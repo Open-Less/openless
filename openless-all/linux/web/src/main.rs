@@ -19,6 +19,7 @@ mod shortcut_capture;
 mod lifecycle;
 mod system;
 mod typography;
+mod desktop;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -27,6 +28,7 @@ use serde_json::{json, Value};
 
 struct Host {
     headless: bool,
+    desktop: std::sync::OnceLock<openless_desktop_bridge::host::NativeWindow>,
     shutdown: std::sync::Arc<lifecycle::Shutdown>,
     backend: Option<std::sync::Arc<openless_core::OpenLessBackend>>,
     runtime: Option<std::sync::Arc<tokio::runtime::Runtime>>,
@@ -131,6 +133,7 @@ fn main() {
         let _entered = lifecycle_runtime.enter();
         lifecycle::Signals::install().ok()
     };
+    let desktop_enabled = desktop::initialize(&host);
     let dist = resolve_dist();
     if cli_headless {
         println!("[linux-web] CLI-only mode: HTTP listener disabled; use the private same-user control socket");
@@ -158,7 +161,9 @@ fn main() {
             // by the autostart entry (`--minimized`), never by a preference, so a stale
             // setting cannot make a manual launch look like a failed start.
             // Private child-to-host pipe only; never include the token in logs or URLs.
+            if desktop_enabled { println!("OPENLESS_DESKTOP_UI=egui"); }
             println!("OPENLESS_READY={port} {}", session_token.as_str());
+            let _ = std::io::stdout().flush();
             println!("[linux-web] serving {} at {}", dist.display(), url);
         }
         Err(error) => {
@@ -534,6 +539,7 @@ fn init_host(headless: bool) -> Host {
     });
     let text_access = std::sync::Arc::new(openless_linux_host::TextAccess::default());
     let mut host = Host {
+        desktop: Default::default(),
         headless,
         shutdown: Default::default(),
         backend: None,
@@ -1502,10 +1508,8 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
             let session_id = required_str(_args, "sessionId")?.to_string();
             let entry = backend
-                .list_history()
+                .history_entry(&session_id)
                 .map_err(|error| error.to_string())?
-                .into_iter()
-                .find(|entry| entry.id == session_id)
                 .ok_or_else(|| "history entry not found".to_string())?;
             let dictation = backend.snapshot().dictation;
             if dictation.session_id.is_some_and(|active| active.to_string() == session_id)
@@ -1584,17 +1588,10 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             if backend.snapshot().dictation.session_id.is_some() {
                 return Err("录音进行中，先停止再清空历史".to_string());
             }
-            let entries = backend.list_history().map_err(|error| error.to_string())?;
-            backend.clear_history().map_err(|error| error.to_string())?;
-            // 归档录音一并删掉，否则数据目录会留下无主 wav。
-            for entry in entries {
-                if entry.source != openless_core::HistorySource::QuickNote {
-                    openless_core::history_retranscription::remove_recording_files(
-                        backend.data_dir(),
-                        &entry.id,
-                    )
-                    .map_err(|e| e.to_string())?;
-                }
+            let removed = backend.clear_history_with_removed_ids().map_err(|error| error.to_string())?;
+            for id in removed {
+                openless_core::history_retranscription::remove_recording_files(backend.data_dir(), &id)
+                    .map_err(|error| error.to_string())?;
             }
             Ok(json!({ "cleared": true }))
         }
@@ -2591,6 +2588,7 @@ mod http_resource_tests {
         ).unwrap();
         let (host_events, _) = tokio::sync::broadcast::channel(16);
         Host {
+            desktop: Default::default(),
             headless: true, shutdown: Default::default(), backend: Some(Arc::new(backend)),
             runtime: None, settings_runtime: None, qa_expanded: Default::default(),
             cloud_sync_status_cache: Default::default(), capsule_transcript_visible: Default::default(),

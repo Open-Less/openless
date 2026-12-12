@@ -101,6 +101,7 @@ mod tests {
         ).unwrap();
         let (host_events, _) = tokio::sync::broadcast::channel(16);
         std::sync::Arc::new(crate::Host {
+            desktop: Default::default(),
             headless: true, shutdown: Default::default(), ask: None, backend: Some(std::sync::Arc::new(backend)),
             runtime: Some(std::sync::Arc::new(tokio::runtime::Runtime::new().unwrap())),
             settings_runtime: None, qa_expanded: Default::default(), cloud_sync_status_cache: Default::default(),

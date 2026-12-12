@@ -800,6 +800,8 @@ fn run_desktop() {
     // in tauri_events::start; pending restore must not mutate the old vault here.
     let mut context = tauri::generate_context!();
     desktop_resources::configure(&mut context, false);
+    let native_main = coordinator.startup_error().is_none()
+        .then(|| openless_desktop_tauri::native::configure(&mut context)).flatten();
     let builder = tauri::Builder::default();
     // macOS: the capsule must overlay other apps' fullscreen Spaces, which requires a
     // non-activating NSPanel (a plain NSWindow cannot do this even with collectionBehavior —
@@ -862,6 +864,16 @@ fn run_desktop() {
             app.manage(ask);
             app.manage(desktop);
             ask_window::chat::AskHost::bind_feed(app.handle().clone());
+            if let Some(path) = native_main {
+                openless_desktop_tauri::native::install(app.handle(), core_backend.clone(), path, |handle, command, args| {
+                    if command == "ask_window_open" {
+                        let desktop = handle.state::<Arc<ask_window::Desktop>>();
+                        tauri::async_runtime::block_on(desktop.open())?;
+                        return Ok(serde_json::Value::Null);
+                    }
+                    ask_window::chat::native_settings(handle, command, args)
+                });
+            }
 
             // Position the capsule at the bottom-center of the screen and hide it at
             // startup; the coordinator shows it on demand. Same semantics as Swift
@@ -981,10 +993,11 @@ fn run_desktop() {
                 }
             }
 
-            if desktop_resources::active() {
+            if desktop_resources::active() || app.get_webview_window("main").is_none() {
                 let force_show = std::env::var("OPENLESS_SHOW_MAIN_ON_START").ok().as_deref() == Some("1");
                 if force_show || coordinator.startup_error().is_some()
                     || !coordinator.backend().get_preferences().start_minimized
+                    || permission_requires_visible_start(permissions::check_accessibility(), permissions::check_microphone())
                     || !onboarding_finished
                 {
                     show_main_window(app.handle());
@@ -1140,6 +1153,7 @@ fn run_desktop() {
                 }
             }
             RunEvent::Exit => {
+                openless_desktop_tauri::native::stop(app);
                 stop_ask_desktop(app);
                 signal_tray_microphone_watcher_stop();
                 crate::recorder::warm_capture_hub().stop();
@@ -1931,6 +1945,9 @@ pub fn log_dir_path() -> std::path::PathBuf {
 }
 
 pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
+    if openless_desktop_tauri::native::show(app) {
+        return;
+    }
     activate_window_mode(app);
 
     let main = match desktop_resources::ensure_main(app) {

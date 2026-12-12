@@ -3222,6 +3222,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "openless-desktop-bridge"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "log",
+ "openless-core",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "openless-linux-host"
 version = "0.1.0"
 dependencies = [
@@ -3273,6 +3285,7 @@ dependencies = [
  "libc",
  "log",
  "openless-core",
+ "openless-desktop-bridge",
  "openless-linux-host",
  "parking_lot",
  "serde",

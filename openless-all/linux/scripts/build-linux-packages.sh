@@ -21,9 +21,9 @@ if [[ $format == all || $format == rpm ]]; then
   dnf_cache=$(docker volume create)
   trap 'docker volume rm "$dnf_cache" >/dev/null; rm -rf -- "$artifacts"' EXIT
   common=(--rm -v "$repo:/src:ro" -v "$dnf_cache:/var/cache/libdnf5")
-  docker run "${common[@]}" -v "$artifacts:/artifacts" -e OPENLESS_LINUX_VERSION \
+  docker run "${common[@]}" -v "$artifacts:/artifacts" -e OPENLESS_LINUX_VERSION -e OPENLESS_DESKTOP_UI \
     fedora:43 bash /src/openless-all/linux/scripts/fedora-host-packages.sh build
-  docker run "${common[@]}" -v "$artifacts:/artifacts:ro" \
+  docker run "${common[@]}" -v "$artifacts:/artifacts:ro" -e OPENLESS_DESKTOP_UI \
     fedora:43 bash /src/openless-all/linux/scripts/fedora-host-packages.sh verify
   mkdir -p "$output"
   cp "$artifacts"/*.rpm "$output/"

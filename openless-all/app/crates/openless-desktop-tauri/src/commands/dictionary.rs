@@ -58,6 +58,10 @@ pub async fn get_service_usage(
     if window.label() != "main" {
         return Err("service usage is only available from the main window".into());
     }
+    usage_snapshot(core).await
+}
+
+pub(crate) async fn usage_snapshot(core: CoreState<'_>) -> Result<ServiceUsageSnapshot, String> {
     let recorder = core
         .services()
         .usage_recorder
@@ -79,6 +83,10 @@ pub async fn clear_service_usage(window: Window, core: CoreState<'_>) -> Result<
     if window.label() != "main" {
         return Err("service usage is only available from the main window".into());
     }
+    clear_usage(core).await
+}
+
+pub(crate) async fn clear_usage(core: CoreState<'_>) -> Result<(), String> {
     let recorder = core
         .services()
         .usage_recorder

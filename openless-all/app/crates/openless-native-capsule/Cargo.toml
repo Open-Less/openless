@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 openless-capsule = { path = "../openless-capsule", features = ["ui"] }
+openless-desktop-ui = { path = "../openless-desktop-ui" }
 eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "glow"] }
 memmap2 = "0.9"
 raw-window-handle = "0.6"

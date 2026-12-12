@@ -44,6 +44,16 @@ pub async fn siwc_action(
     registration_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     ensure_main_window(&window)?;
+    run_action(core, app, channel_id, action, registration_id).await
+}
+
+pub(crate) async fn run_action(
+    core: CoreState<'_>,
+    app: AppHandle,
+    channel_id: String,
+    action: String,
+    registration_id: Option<String>,
+) -> Result<serde_json::Value, String> {
     let service = core
         .siwc_for_channel(&channel_id)
         .await

@@ -1,0 +1,12 @@
+[package]
+name = "openless-egui"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+publish = false
+
+[workspace]
+
+[dependencies]
+eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+openless-desktop-ui = { path = "../../app/crates/openless-desktop-ui" }

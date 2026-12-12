@@ -19,6 +19,7 @@ fn host(directory: &std::path::Path) -> crate::Host {
         runtime.handle().clone(),
     ));
     crate::Host {
+        desktop: Default::default(),
         headless: true,
         shutdown: Default::default(),
         backend: Some(backend),

@@ -796,6 +796,15 @@ pub async fn set_credential(
     provider: Option<String>,
 ) -> Result<(), String> {
     ensure_main_window(&window)?;
+    write_provider_credential(core, account, value, provider).await
+}
+
+pub(crate) async fn write_provider_credential(
+    core: CoreState<'_>,
+    account: String,
+    value: String,
+    provider: Option<String>,
+) -> Result<(), String> {
     if account == CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT {
         return Err("Use the encrypted sync configuration transaction".into());
     }

@@ -407,6 +407,7 @@ bool spawnBackend(Host *host) {
     if (host->backend) { g_object_unref(host->backend); host->backend = nullptr; }
     auto *launcher = g_subprocess_launcher_new(GSubprocessFlags(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE));
     g_subprocess_launcher_setenv(launcher, "OPENLESS_HEADLESS", "1", TRUE);
+    g_subprocess_launcher_unsetenv(launcher, "OPENLESS_QT_DESKTOP_CONTROL");
     if (host->nativeToken.empty()) {char *token=g_uuid_string_random();host->nativeToken=token;g_free(token);}
     g_subprocess_launcher_setenv(launcher,"OPENLESS_QT_NATIVE_TOKEN",host->nativeToken.c_str(),TRUE);
     g_subprocess_launcher_setenv(launcher, "OPENLESS_GUI_EXECUTABLE", env("OPENLESS_LAUNCHER", host->executable.c_str()).c_str(), TRUE);

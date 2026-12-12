@@ -5,6 +5,9 @@ OpenLess 采用 **界面层（UI）→ 平台宿主层（Host）→ 共享核心
 ```mermaid
 flowchart LR
   UI["React / ArkWeb 界面"] --> API["分域 API / 宿主传输"]
+  Native["egui 桌面主窗（开发选项）"] --> Pipe["私有进程管道 / 命令白名单"]
+  Pipe --> DesktopHost
+  Pipe --> LinuxHost
   API --> DesktopHost["macOS / Windows Tauri 宿主\n(macos/src-tauri · windows/src-tauri)"]
   API --> MobileHost["Android（原生 JNI/Kotlin） / HarmonyOS 宿主\n(android · harmony)"]
   API --> LinuxHost["Linux Qt6 WebEngine / GTK / CLI 宿主\n(linux/host · linux/qt · linux/web)"]
@@ -33,12 +36,21 @@ flowchart LR
 
 | 模块 | 源码入口与职责 |
 | --- | --- |
-| **共享核心（`openless-core`）** | `openless-all/app/crates/openless-core/`：框架无关业务核心（禁依赖 Tauri/WebView/Qt/egui）。`api.rs`（`OpenLessBackend`）、`ports.rs`（宿主端口）、`events.rs`（`BackendEvent`）、`dictation_engine.rs`（单次与连续听写）、`prompt_compose.rs`（两平面提示词编译）、`polish_strategy.rs`（Rhai 策略引擎）。 |
+| **共享核心（`openless-core`）** | `openless-all/app/crates/openless-core/` 维护框架无关业务核心。`api/mod.rs` 定义 `OpenLessBackend`，`ports.rs` 定义宿主端口，`events.rs` 定义语义事件。听写、提示词和润色策略分别由 `dictation_engine.rs`、`prompt_compose.rs` 和 `polish_strategy.rs` 实现。 |
+| **egui 桌面主窗（开发选项）** | `app/crates/openless-desktop-ui` 管理页面、草稿、查询缓存和交互。`openless-desktop-bridge` 负责进程、请求和事件。macOS 与 Windows 通过 `openless-desktop-tauri/src/native.rs` 调用既有宿主逻辑，Linux 通过 `linux/web/src/desktop.rs` 复用 Linux 命令分发。 |
 | **音频与公共桌面 Crates** | `micyou-dsp` / `micyou-infer`（降噪/回声消除）、`openless-capsule`（原生胶囊状态机）、`openless-tauri-shared`（跨 Tauri 宿主命令与事件适配）。 |
 | **React 共享前端** | `openless-all/app/src/`（`app/` 路由、`features/` 业务页、`data/` 快照缓存、`api/` 分域调用、`runtime/transport.ts` 契约校验、`preview/` 浏览器夹具）与 `openless-all/app/ask-window/`（独立问答窗口）。 |
 | **跨层契约定义** | `openless-all/app/contract/backend-2.0.json` 固定启动快照、语义事件、枚举与宿主门面契约（版本 `2.0.0`）。修改跨层命令或事件时须同步检查 Rust、TypeScript 及各平台宿主。 |
 
 ## 核心数据流与安全边界
+
+### 桌面主窗迁移
+
+桌面开发版可通过 `OPENLESS_DESKTOP_UI=egui` 选择 Rust 主窗。macOS 和 Windows 用已打包的原生胶囊程序启动单独的主窗进程。Linux 需要[包含 egui 的 Qt 版开发包](../openless-all/linux/egui/README.md)。默认入口和辅助窗口仍保留原有实现，移动端沿用原来的界面框架。
+
+宿主保持单一后端实例和数据库写入权。主窗通过父子进程的标准输入输出传递有长度上限的消息。宿主按白名单分发请求，不向界面返回已保存的服务密钥。主窗只在需要时加载对应页面的数据。事件丢失后重新读取有效快照，旧请求迟到的结果不能覆盖新请求。主窗退出后托盘和听写保持运行，渲染进程异常退出时回退到已有主窗。
+
+`openless-desktop-ui` 使用 Node.js 22.6 及以上版本读取 `app/src/i18n/resources.ts` 的八种语言数据。新增界面文案后可用 `node --experimental-strip-types openless-all/app/crates/openless-desktop-ui/translations.mjs --check` 核对直接引用的文案键。
 
 ### 1. 启动、配置与持久化
 

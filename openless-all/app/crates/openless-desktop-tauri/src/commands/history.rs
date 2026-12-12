@@ -29,12 +29,9 @@ pub fn clear_history(core: CoreState<'_>) -> Result<(), String> {
     if core.snapshot().dictation.session_id.is_some() {
         return Err("cannot clear history while a recording is active".into());
     }
-    let entries = core.list_history().map_err(|e| e.to_string())?;
-    core.clear_history().map_err(|e| e.to_string())?;
-    for entry in entries {
-        if entry.source != openless_core::HistorySource::QuickNote {
-            remove_recording_files(&entry.id);
-        }
+    let removed = core.clear_history_with_removed_ids().map_err(|error| error.to_string())?;
+    for id in removed {
+        remove_recording_files(&id);
     }
     Ok(())
 }
@@ -240,13 +237,8 @@ pub async fn export_audio_recording(
     // history entries keep the per-save dialog, so a directory configured in
     // quick notes cannot silently change export behavior for other history.
     let is_quick_note = core
-        .list_history()
-        .map(|entries| {
-            entries.into_iter().any(|entry| {
-                entry.id == session_id && entry.source == openless_core::HistorySource::QuickNote
-            })
-        })
-        .unwrap_or(false);
+        .history_entry(&session_id)
+        .is_ok_and(|entry| entry.is_some_and(|entry| entry.source == openless_core::HistorySource::QuickNote));
     let configured_directory = if is_quick_note {
         core.get_preferences()
             .quick_note_export_directory

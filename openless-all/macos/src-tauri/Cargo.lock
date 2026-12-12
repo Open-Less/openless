@@ -4494,6 +4494,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "openless-desktop-bridge"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "log",
+ "openless-core",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "openless-desktop-tauri"
 version = "0.1.0"
 dependencies = [
@@ -4509,6 +4521,7 @@ dependencies = [
  "once_cell",
  "openless-capsule",
  "openless-core",
+ "openless-desktop-bridge",
  "openless-sherpa-engine",
  "openless-tauri-shared",
  "parking_lot",
@@ -4518,6 +4531,7 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-macros",
+ "tauri-plugin-autostart",
  "tauri-plugin-dialog",
  "tauri-plugin-shell",
  "tauri-plugin-updater",
