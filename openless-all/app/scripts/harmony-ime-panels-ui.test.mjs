@@ -274,8 +274,7 @@ test('clipboard keeps the native secure PasteButton, all privacy gates, empty an
 
 test('clipboard quick actions share host/busy guards at render and dispatch; only clipboard writes require FULL', () => {
   const clipboard = member('clipboardPanel');
-  assert.ok(clipboard.indexOf('this.clipboardEditorShortcuts()') >= 0);
-  assert.ok(clipboard.indexOf('this.clipboardEditorShortcuts()') < clipboard.indexOf("Text('系统剪贴板')"));
+  assert.ok(!clipboard.includes('this.clipboardEditorShortcuts()'), 'history panel does not duplicate editor toolbar');
   const strip = member('clipboardEditorShortcuts');
   const enabled = expressions(strip);
   assert.equal(enabled.length, 4);

@@ -994,7 +994,7 @@ struct InputMethodPanel {
 
   private openTools(tab: number): void {
     if (this.utility === 1 && this.toolTab === tab) this.utility = 0;
-    else { this.toolTab = tab; this.toolPosition = tab; this.utility = 1; this.expanded = false; }
+    else { this.toolTab = 0; this.toolPosition = 0; this.utility = 1; this.expanded = false; }
   }
 
   private inputMode(chinese: boolean): void {
@@ -1045,6 +1045,17 @@ struct InputMethodPanel {
         .accessibilityText('OpenLess 工具与设置，' +
           (this.fullAccess && this.connected ? '完整体验，已连接' : !this.fullAccess ? this.securityStatus : '等待输入框'))
         .onClick(() => { this.openTools(0); })
+      if (this.clipboardSuggestions.length > 0 && this.fullAccess && this.editorVerified &&
+        !this.password && !this.privacyRestricted) {
+        Button({ type: ButtonType.Normal }) {
+          Text(this.clipboardSuggestions[0].kind === 'otp' ? this.clipboardSuggestions[0].label : this.clipboardSuggestions[0].value)
+            .fontSize(13).fontColor(INK).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.layoutWeight(1).height(34).margin({ left: 6, right: 6 }).padding({ left: 10, right: 10 })
+          .borderRadius(999).backgroundColor(KEY).pressMotion().focusable(false)
+          .accessibilityText('粘贴剪贴板建议：' + this.clipboardSuggestions[0].label)
+          .enabled(this.connected && !this.pendingCommit && !this.commitNeedsConfirmation && !this.writeInFlight)
+          .onClick(() => { inputSession.useClipboardSuggestion(this.clipboardSuggestions[0].id); })
+      } else {
       Blank().layoutWeight(1)
       if (this.keyboardWidth >= 360) {
         Button({ type: ButtonType.Normal }) {
@@ -1059,6 +1070,7 @@ struct InputMethodPanel {
             else this.openTools(0);
           })
         Blank().width(8)
+      }
       }
       // API 7 Stack/translate/animation; API 9 hitTestBehavior. One stable thumb.
       Stack({ alignContent: Alignment.Start }) {
@@ -1409,11 +1421,8 @@ struct InputMethodPanel {
   translationInput(){
     Column({space:3}){
       Row({space:3}){
-        Button('源 '+this.actorStudio.source).layoutWeight(1).onClick(()=>{inputSession.actorTranslationLanguage(true);})
         Button('目标 '+this.actorStudio.target).layoutWeight(1).onClick(()=>{inputSession.actorTranslationLanguage(false);})
-        Button('采用首选词').layoutWeight(1).onClick(()=>{inputSession.actorTranslationSource();})
-        Button('取消').layoutWeight(1).onClick(()=>{inputSession.actorTranslationCancel();})
-        Button('译文上屏').layoutWeight(1).enabled(this.actorStudio.preview.length>0).onClick(()=>{inputSession.actorTranslationCommit();})
+        Button('发送').layoutWeight(1).enabled(this.actorStudio.preview.length>0).onClick(()=>{inputSession.actorTranslationCommit();})
       }.height(34).width('100%').enabled(!this.actorBlocked)
       Text('源文：'+this.actorStudio.raw.substring(0,100)).fontSize(12).fontColor(INK).maxLines(2).width('100%')
       Text('译文：'+(this.actorStudio.preview.substring(0,100)||'—')+'  '+this.actorStudio.status).fontSize(12).fontColor(ACCENT).maxLines(2).width('100%')
@@ -1517,7 +1526,6 @@ struct InputMethodPanel {
     // records outside the compact panel. The security component is unstyled.
     Scroll() {
       Column({ space: 8 }) {
-        this.clipboardEditorShortcuts()
         Column({ space: 8 }) {
           Text('系统剪贴板').fontSize(15).fontWeight(FontWeight.Medium).fontColor(INK)
           if (!this.fullAccess) {
@@ -2110,7 +2118,7 @@ struct InputMethodPanel {
     else if (index === 3) { this.menuTile($r('app.media.ime_font'), '字号与高度', () => { this.utility = 7; }) }
     else if (index === 4) { this.menuTile($r('app.media.ime_sound'), '按键音', () => { inputSession.toggleKeyOption('keySound'); }, this.fullAccess, '状态') }
     else if (index === 5) { this.menuTile($r('app.media.ime_tools'), '定制工具栏', () => { this.shortcutSlot = 0; this.utility = 3; }) }
-    else if (index === 6) { this.menuTile($r('app.media.ime_phrase'), '常用语', () => { this.utility = 8; }) }
+    else if (index === 6) { this.menuTile($r('app.media.ime_switch'), '切换输入法', () => { this.inputMethods(); }) }
     else if (index === 7) { this.menuTile($r('app.media.ime_emoji'), '表情', () => { this.utility = 2; }) }
     else if (index === 8) { this.menuTile($r('app.media.ime_swipe'), '上滑输入', () => { inputSession.toggleKeyOption('swipeSymbols'); }, true, '状态') }
     else { this.menuTile($r('app.media.ime_tools'), '编辑', () => { this.utility = 10; }, this.connected && this.editorVerified && !this.password && !this.pendingCommit && !this.commitNeedsConfirmation) }
