@@ -3,7 +3,7 @@
 // 不能假设 `window.location` 一定存在。
 const bridgeSearch =
   typeof window !== 'undefined' && window.location ? window.location.search : '';
-const isHttpBridge = new URLSearchParams(bridgeSearch).get('bridge') === 'http';
+export const isHttpBridge = new URLSearchParams(bridgeSearch).get('bridge') === 'http';
 
 import { emitHostEvent, markNativeHost } from './hostEventBus';
 
