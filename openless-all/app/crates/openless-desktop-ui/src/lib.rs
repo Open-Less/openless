@@ -189,6 +189,7 @@ struct Workspace {
     settings: settings::Settings,
     usage: usage::Usage,
     settings_open: bool,
+    provider_prompt_handled: bool,
     entered_at: Option<f64>,
 }
 
@@ -330,7 +331,12 @@ impl eframe::App for Desktop {
         self.dialogs(ui.ctx());
         #[cfg(feature = "desktop-qa")]
         if let Some(journey) = &mut self.journey {
-            journey.observe(ui.ctx(), &self.strings, self.store.error.as_deref());
+            journey.observe(
+                ui.ctx(),
+                &self.strings,
+                self.store.error.as_deref(),
+                &self.workspace.settings.startup,
+            );
         }
         if !self.ready {
             self.ready = self
@@ -409,6 +415,65 @@ impl Desktop {
 }
 
 impl Workspace {
+    fn provider_prompt(&mut self, ui: &Ui, view: &View<'_>) {
+        let credentials = view.data("get_credentials");
+        if self.provider_prompt_handled || !credentials.is_object() || self.settings_open {
+            return;
+        }
+        if view.success("set_desktop_onboarding_finished") > 0 || guide::configured(credentials) {
+            self.provider_prompt_handled = true;
+            return;
+        }
+        self.provider_prompt_handled = ui::dialog(
+            ui,
+            "provider-setup",
+            view.t("shell.providerPrompt.title"),
+            352.0,
+            |ui| {
+                ui.label(
+                    egui::RichText::new(view.t("shell.providerPrompt.body"))
+                        .size(12.5)
+                        .line_height(Some(19.0))
+                        .weak(),
+                );
+                ui.add_space(8.0);
+                if ui
+                    .add_sized(
+                        [ui.available_width(), 30.0],
+                        egui::Button::new(view.t("cloudSync.restore")),
+                    )
+                    .clicked()
+                {
+                    self.settings.open_cloud();
+                    self.settings_open = true;
+                    return true;
+                }
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(view.t("shell.providerPrompt.later")).clicked() {
+                        return true;
+                    }
+                    if ui
+                        .button(view.t("shell.providerPrompt.openSettings"))
+                        .clicked()
+                    {
+                        self.open_settings(Some(if credentials["pipelineMode"] == "multimodal" {
+                            2
+                        } else {
+                            0
+                        }));
+                        return true;
+                    }
+                    false
+                })
+                .inner
+            },
+        );
+        if self.provider_prompt_handled {
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn open_settings(&mut self, service: Option<usize>) {
         if !self.settings_open {
             self.settings.open(service);
@@ -430,6 +495,16 @@ impl Workspace {
         }
         if !guiding {
             self.navigation.show(ui, view);
+            if let Some(page) = view.actions.navigate {
+                if !matches!(page, Page::Settings | Page::Ask) {
+                    view.actions.navigate = None;
+                    if self.navigation.page != page {
+                        self.navigation.page = page;
+                        self.entered_at = Some(ui.ctx().time());
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
         }
         let margin = if ui.available_width() < 620.0 { 14 } else { 24 };
         let mut padding = egui::Margin::same(margin);
@@ -445,7 +520,8 @@ impl Workspace {
                 return;
             }
             if let Some(start) = self.entered_at {
-                let elapsed = ui.input(|input| input.time) - start;
+                let elapsed =
+                    ui.input(|input| input.time + f64::from(input.predicted_dt) * 0.5) - start;
                 if !reduce_motion && elapsed < 0.035 {
                     let remaining = (1.0 - elapsed / 0.035).clamp(0.0, 1.0) as f32;
                     ui.set_opacity(1.0 - remaining.powi(4));
@@ -472,5 +548,8 @@ impl Workspace {
                 Page::Settings | Page::Ask => {}
             });
         });
+        if !guiding {
+            self.provider_prompt(ui, view);
+        }
     }
 }

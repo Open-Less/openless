@@ -3,7 +3,7 @@ use openless_core::experimental_asr::{
     ExperimentalAsrModel, ExperimentalAsrPhase, ExperimentalAsrService, ExperimentalAsrStatus,
 };
 
-fn service(core: &CoreState<'_>) -> Result<Arc<ExperimentalAsrService>, String> {
+pub(crate) fn service(core: &CoreState<'_>) -> Result<Arc<ExperimentalAsrService>, String> {
     core.services()
         .experimental_asr
         .clone()
@@ -15,6 +15,10 @@ pub async fn experimental_asr_status(
     window: Window,
 ) -> Result<Vec<ExperimentalAsrStatus>, String> {
     ensure_main_window(&window)?;
+    model_status(&core)
+}
+
+pub(crate) fn model_status(core: &CoreState<'_>) -> Result<Vec<ExperimentalAsrStatus>, String> {
     if let Some(service) = &core.services().experimental_asr {
         return service.status().map_err(|e| e.to_string());
     }

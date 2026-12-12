@@ -249,6 +249,11 @@ fn search(view: &View<'_>, query: &str) -> Vec<&'static Entry> {
 }
 
 impl Settings {
+    pub(crate) fn open_cloud(&mut self) {
+        self.open(None);
+        self.navigation.section = "cloudServices";
+    }
+
     pub(crate) fn open(&mut self, service: Option<usize>) {
         self.navigation = Navigation::default();
         if let Some(kind) = service {
@@ -454,7 +459,14 @@ impl Settings {
                 });
             }
             "about" => self.about(ui, view),
-            "localModels" => self.services.show(ui, view),
+            "localModels" => {
+                if super::advanced::models(ui, view) {
+                    self.services.select(0);
+                    self.navigation.section = "services";
+                    self.navigation.page = None;
+                    ui.ctx().request_repaint();
+                }
+            }
             _ => {}
         }
     }

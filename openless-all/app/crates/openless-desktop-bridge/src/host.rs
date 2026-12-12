@@ -22,6 +22,7 @@ fn allowed(command: &str) -> bool {
             | "history"
             | "get_activity_stats"
             | "get_activity_apps"
+            | "get_activity_app_icons"
             | "get_service_usage"
             | "clear_service_usage"
             | "delete_history_entry"
@@ -110,6 +111,10 @@ fn allowed(command: &str) -> bool {
             | "get_credentials"
             | "get_search_settings"
             | "save_search_settings"
+            | "experimental_asr_status"
+            | "experimental_asr_set_enabled"
+            | "experimental_asr_delete"
+            | "experimental_asr_acknowledge"
             | "set_credential"
             | "list_provider_descriptors"
             | "list_provider_models"
@@ -308,6 +313,7 @@ fn invalidations(event: &BackendEventKind) -> &'static [&'static str] {
             "history",
             "get_activity_stats",
             "get_activity_apps",
+            "get_activity_app_icons",
             "get_service_usage",
         ],
         BackendEventKind::VocabularyChanged(_)
@@ -318,7 +324,10 @@ fn invalidations(event: &BackendEventKind) -> &'static [&'static str] {
             "list_pending_corrections",
         ],
         BackendEventKind::StylePacksChanged(_) => &["list_style_packs", "get_app_style_routing"],
-        BackendEventKind::CredentialsChanged(_) => &["get_credentials", "list_channels"],
+        BackendEventKind::CredentialsChanged(_) => {
+            &["get_credentials", "list_channels", "get_search_settings"]
+        }
+        BackendEventKind::LocalAsrEngineChanged(_) => &["experimental_asr_status", "list_channels"],
         BackendEventKind::MicrophoneDevicesChanged => &["list_microphone_devices"],
         BackendEventKind::PermissionChanged(_) => &[
             "check_microphone_permission",

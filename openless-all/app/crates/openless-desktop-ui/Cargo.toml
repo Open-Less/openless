@@ -9,6 +9,7 @@ publish = false
 desktop-qa = []
 
 [dependencies]
+base64 = "0.22"
 egui = "=0.37.0"
 eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts"] }
 openless-desktop-bridge = { path = "../openless-desktop-bridge" }

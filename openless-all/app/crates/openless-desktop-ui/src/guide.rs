@@ -38,11 +38,16 @@ fn shortcut(binding: &Value) -> String {
         .join(" + ")
 }
 
-fn configured(status: &Value) -> bool {
+pub(crate) fn configured(status: &Value) -> bool {
     if status["pipelineMode"] == "multimodal" {
         status["omniConfigured"] == true
     } else {
-        status["asrConfigured"] == true && status["llmConfigured"] == true
+        status["asrConfigured"]
+            .as_bool()
+            .unwrap_or(status["volcengineConfigured"] == true)
+            && status["llmConfigured"]
+                .as_bool()
+                .unwrap_or(status["arkConfigured"] == true)
     }
 }
 

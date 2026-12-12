@@ -200,9 +200,39 @@ impl Vocabulary {
             if design::round_button(ui, "line-plus", view.t("vocab.newWord"), true).clicked() {
                 self.editor = Some(Editor::new(None, ""));
             }
-            let width = ui.available_width();
-            if width > 540.0 {
-                ui.add_space(width - 530.0);
+            let measure = |text: &str| {
+                ui.painter()
+                    .layout_no_wrap(
+                        text.to_owned(),
+                        design::medium(14.0),
+                        ui.visuals().text_color(),
+                    )
+                    .size()
+                    .x
+                    + 18.0
+            };
+            let groups = list
+                .iter()
+                .filter_map(|entry| entry["name"].as_str())
+                .map(measure)
+                .sum::<f32>();
+            let labels: &[&str] = if active.is_some() {
+                &["vocabGroups.edit", "vocabGroups.delete"]
+            } else {
+                &[
+                    "vocab.filter.all",
+                    "vocab.filter.auto",
+                    "vocab.filter.manual",
+                ]
+            };
+            let controls = labels.iter().map(|key| measure(view.t(key))).sum::<f32>();
+            let gap = ui.available_width()
+                - groups
+                - controls
+                - measure(view.t("vocabGroups.default"))
+                - 56.0;
+            if gap > 0.0 {
+                ui.add_space(gap);
             }
             let mut next = None;
             design::segments(ui, |ui| {

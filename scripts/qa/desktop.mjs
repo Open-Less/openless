@@ -108,10 +108,11 @@ const firstLaunch = [
   { width: 620, height: 540 },
   capture('overview.metricTotal', '16-compact'),
   { width: 931, height: 616 },
-  { target: 'overview.metricTotal' },
+  capture('overview.metricTotal', 'native-overview'),
 ];
 const restart = [
   { ...click('desktopGuide.skipAll'), optional: true },
+  { ...click('shell.providerPrompt.later'), optional: true },
   click('nav.vocab'),
   capture(word, '17-restored'),
   click('vocab.edit'),
@@ -224,13 +225,38 @@ async function compareWebView(app) {
     assert.equal(history.length, 65);
     assert.equal(history[60].finalText, 'Juniper 61');
     await app.webviewEval(`
-      for (const button of document.querySelectorAll('button')) {
-        if (/^(Skip all|全部跳过|跳过全部)$/i.test(button.textContent.trim())) button.click();
-      }
+      localStorage.setItem('ol.locale', 'zh-CN');
+      localStorage.setItem('ol-font-scale', 'large');
       return true;
     `);
+    await app.restart();
+    const initial = await app.webviewEval(`
+      const start = performance.now();
+      while (performance.now() - start < 12000) {
+        const dialog = document.querySelector('[role="dialog"],[role="alertdialog"]');
+        const buttons = Array.from((dialog ?? document).querySelectorAll('button'));
+        const later = buttons.find(button => /^(Later|稍后|Explore first|先去看看)$/i.test(button.textContent.trim()));
+        if (later) later.click();
+        if (!dialog && document.querySelector('.ol-overview-metric') && document.querySelector('.ol-sidebar-nav-btn')) {
+          return { language:document.documentElement.lang, width:innerWidth, height:innerHeight,
+            startup:performance.getEntriesByType('mark').filter(entry=>entry.name.startsWith('openless:')).map(entry=>[entry.name,entry.startTime]) };
+        }
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      return null;
+    `);
+    assert.ok(initial, 'WebView dashboard not available');
+    writeFileSync(join(app.dirs.dumps, 'web-viewport.json'), JSON.stringify(initial, null, 2));
     await delay(1200);
+    await app.webviewEval(`
+      const later = Array.from(document.querySelectorAll('button')).find(button => /^(Later|稍后)$/i.test(button.textContent.trim()));
+      if (later) later.click();
+      return true;
+    `);
+    await delay(600);
     await app.screenshot('web-overview');
+    const web = measure(app.proc.pid);
+    writeFileSync(join(app.dirs.dumps, 'web-idle.json'), JSON.stringify(web, null, 2));
     const timings = await app.webviewEval(`
       const samples = [];
       const open = async (name, selector) => {
@@ -242,7 +268,9 @@ async function compareWebView(app) {
           if (performance.now() - start > 3000) throw new Error('No destination ' + selector);
           await new Promise(requestAnimationFrame);
         }
-        samples.push({ selector, clickToLayoutMs: performance.now() - start });
+        const clickToLayoutMs = performance.now() - start;
+        await new Promise(requestAnimationFrame);
+        samples.push({ selector, clickToLayoutMs, clickToNextFrameMs: performance.now() - start });
         await new Promise(resolve => setTimeout(resolve, 350));
       };
       for (let cycle = 0; cycle < 5; cycle++) {
@@ -252,9 +280,6 @@ async function compareWebView(app) {
       return samples;
     `);
     writeFileSync(join(app.dirs.dumps, 'web-navigation.json'), JSON.stringify(timings, null, 2));
-    await delay(1600);
-    const web = measure(app.proc.pid);
-    writeFileSync(join(app.dirs.dumps, 'web-idle.json'), JSON.stringify(web, null, 2));
     for (const [name, pattern] of [['history', '历史|History'], ['settings', '设置|Settings']]) {
       await app.webviewEval(`
         const button = Array.from(document.querySelectorAll('aside button')).find(node => /^(${pattern})$/i.test(node.textContent.trim()));

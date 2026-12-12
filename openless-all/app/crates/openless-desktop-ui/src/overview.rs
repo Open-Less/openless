@@ -2,11 +2,14 @@ use crate::{ui as design, Page, View};
 use egui::{RichText, Vec2};
 use serde_json::Value;
 
+mod ranking;
+
 pub(crate) struct Overview {
     period_days: usize,
     metric: usize,
     activity_cache: Option<ActivityCache>,
     copied_record: Option<(String, f64)>,
+    ranking: ranking::Ranking,
 }
 
 struct ActivityCache {
@@ -27,6 +30,7 @@ impl Default for Overview {
             metric: 0,
             activity_cache: None,
             copied_record: None,
+            ranking: ranking::Ranking::default(),
         }
     }
 }
@@ -378,7 +382,7 @@ impl Overview {
         .height()
     }
 
-    fn heatmap(&self, ui: &mut egui::Ui, view: &mut View<'_>, today: &str) {
+    fn heatmap(&mut self, ui: &mut egui::Ui, view: &mut View<'_>, today: &str) {
         let Some((year, _, _)) = parse_date(today) else {
             return;
         };
@@ -390,35 +394,38 @@ impl Overview {
             });
             return;
         };
-        Self::card_frame(ui, |ui| {
-            if ui.available_width() >= 924.0 {
-                let summary_width = 150.0;
-                let grid_width = ui.available_width() - summary_width - 24.0;
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 24.0;
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(grid_width, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            Self::year_grid(ui, view, activity);
-                            ui.add_space(12.0);
-                            Self::applications(ui, view, year);
-                        },
-                    );
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(summary_width, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| Self::year_summary(ui, view, activity, false),
-                    );
-                });
-            } else {
-                Self::year_grid(ui, view, activity);
-                ui.add_space(10.0);
-                Self::year_summary(ui, view, activity, true);
-                ui.add_space(10.0);
-                Self::applications(ui, view, year);
-            }
-        });
+        let width = ui.available_width();
+        let vertical = width >= 956.0;
+        let padding = if vertical { 16.0 } else { 12.0 };
+        let height = if vertical { 256.0 } else { 240.0 };
+        let extra = self.ranking.extra_height();
+        let (_, area) = ui.allocate_space(egui::vec2(width, height + extra));
+        ui.painter()
+            .rect_filled(area, 23, ui.visuals().window_fill());
+        let inner = area.shrink(padding);
+        let mut grid = inner;
+        let mut summary = inner;
+        if vertical {
+            grid.max.x -= 180.0;
+            summary.min.x = grid.max.x + 30.0;
+            summary.max.y = inner.top() + height - padding * 2.0;
+        } else {
+            summary.min.y = inner.bottom() - extra - 52.0;
+            summary.max.y = inner.bottom() - extra;
+            grid.max.y -= 60.0;
+        }
+        let mut ranking = grid;
+        ranking.min.y = grid.bottom() - 52.0 - extra;
+        grid.max.y = ranking.top() - 6.0;
+        Self::year_grid(&mut design::child(ui, grid, "year-grid"), view, activity);
+        self.ranking
+            .show(&mut design::child(ui, ranking, "app-ranking"), view, year);
+        Self::year_summary(
+            &mut design::child(ui, summary, "year-summary"),
+            view,
+            activity,
+            !vertical,
+        );
     }
 
     fn year_grid(ui: &mut egui::Ui, view: &View<'_>, activity: &ActivityCache) {
@@ -433,23 +440,26 @@ impl Overview {
                 .size(16.0)
                 .strong(),
         );
-        ui.add_space(10.0);
+        let available = ui.available_height();
+        let max_stride = ((available - 22.0) / 7.0).clamp(6.0, 14.0);
         egui::ScrollArea::horizontal()
             .id_salt("overview_year_grid")
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 let start_weekday = weekday(activity.year, 1, 1) as usize;
                 let columns = (start_weekday + days_in_year(activity.year)).div_ceil(7);
-                let stride = (ui.available_width() / columns as f32).clamp(7.0, 14.0);
+                let stride = (ui.available_width() / columns as f32).clamp(6.0, max_stride);
                 let side = stride - 2.0;
+                let width = ui.available_width().max(stride * columns as f32);
                 let (bounds, response) = ui.allocate_exact_size(
-                    Vec2::new(stride * columns as f32, stride * 7.0 + 22.0),
+                    Vec2::new(width, stride * 7.0 + 22.0),
                     egui::Sense::hover(),
                 );
                 if !ui.is_rect_visible(bounds) {
                     return;
                 }
-                let origin = bounds.min + egui::vec2(0.0, 22.0);
+                let offset = ((width - stride * columns as f32) / 2.0).max(0.0);
+                let origin = bounds.min + egui::vec2(offset, 22.0);
                 let accent = egui::Color32::from_rgb(59, 130, 246);
                 let neutral = if ui.visuals().dark_mode {
                     egui::Color32::from_rgb(51, 51, 54)
@@ -467,7 +477,7 @@ impl Overview {
                 for month in 1..=12 {
                     let column = (start_weekday + ordinal) / 7;
                     ui.painter().text(
-                        bounds.min + egui::vec2(column as f32 * stride, 6.0),
+                        bounds.min + egui::vec2(offset + column as f32 * stride, 8.0),
                         egui::Align2::LEFT_CENTER,
                         view.localized(&format!("months.{month}")).unwrap_or(""),
                         egui::FontId::proportional(10.0),
@@ -508,12 +518,7 @@ impl Overview {
     }
 
     fn year_summary(ui: &mut egui::Ui, view: &View<'_>, activity: &ActivityCache, compact: bool) {
-        ui.label(
-            RichText::new(Self::text(view, "overview.activityYearTitle"))
-                .size(16.0)
-                .strong(),
-        );
-        ui.add_space(8.0);
+        let bounds = ui.max_rect();
         let statistics = [
             (
                 "overview.activityActiveDays",
@@ -528,130 +533,52 @@ impl Overview {
                 ),
             ),
         ];
-        if compact {
-            let columns = if ui.available_width() >= 360.0 { 3 } else { 1 };
-            for group in statistics.chunks(columns) {
-                ui.columns(columns, |panels| {
-                    for (panel, (label, value)) in panels.iter_mut().zip(group) {
-                        panel.label(RichText::new(value).size(24.0).strong());
-                        panel.add(
-                            egui::Label::new(
-                                RichText::new(Self::text(view, label)).size(13.0).weak(),
-                            )
-                            .wrap(),
-                        );
-                    }
-                });
-            }
-        } else {
-            for (label, value) in statistics {
-                ui.label(RichText::new(value).size(25.0).strong());
-                ui.add(
-                    egui::Label::new(RichText::new(Self::text(view, label)).size(13.0).weak())
-                        .wrap(),
-                );
-                ui.add_space(16.0);
+        let ink = ui.visuals().text_color();
+        if !compact {
+            let title = egui::Rect::from_min_size(bounds.min, egui::vec2(bounds.width(), 22.0));
+            design::line(
+                ui,
+                title,
+                view.t("overview.activityYearTitle"),
+                design::medium(16.0),
+                ink,
+            );
+        }
+        for (index, (key, value)) in statistics.into_iter().enumerate() {
+            let width = if compact {
+                bounds.width() / 3.0
+            } else {
+                bounds.width()
+            };
+            let left = if compact { index as f32 * width } else { 0.0 };
+            let top = if compact {
+                0.0
+            } else {
+                31.0 + index as f32 * (bounds.height() - 80.0) / 2.0
+            };
+            let title = egui::Rect::from_min_size(
+                bounds.min + egui::vec2(left, top),
+                egui::vec2(width, 27.0),
+            );
+            let label = egui::Rect::from_min_size(title.left_bottom(), egui::vec2(width, 20.0));
+            design::line(
+                ui,
+                title,
+                &value,
+                design::semibold(if compact { 18.0 } else { 22.0 }),
+                ink,
+            );
+            if design::line(
+                ui,
+                label,
+                view.t(key),
+                egui::FontId::proportional(if compact { 11.0 } else { 13.0 }),
+                ui.visuals().weak_text_color(),
+            ) {
+                ui.interact(label, ui.scope_id().with(key), egui::Sense::hover())
+                    .on_hover_text(view.t(key));
             }
         }
-    }
-
-    fn applications(ui: &mut egui::Ui, view: &mut View<'_>, year: i32) {
-        view.query(
-            "get_activity_apps",
-            "get_activity_apps",
-            serde_json::json!({"year":year}),
-        );
-        let mut applications = view
-            .data("get_activity_apps")
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| Some((entry[0].as_str()?, entry[1].as_u64()?)))
-            .collect::<Vec<_>>();
-        applications.sort_by(|left, right| right.1.cmp(&left.1));
-        let expansion_id = ui.scope_id().with("overview_applications");
-        let mut expanded = ui
-            .ctx()
-            .data_mut(|data| data.get_temp::<bool>(expansion_id).unwrap_or(false));
-        egui::Frame::new()
-            .fill(ui.visuals().faint_bg_color)
-            .inner_margin(10.0)
-            .corner_radius(10)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    let toggle = ui.add(
-                        egui::Button::new("")
-                            .min_size(Vec2::splat(24.0))
-                            .frame(false),
-                    );
-                    crate::icons::paint(
-                        ui,
-                        if expanded { "chevDown" } else { "chevRight" },
-                        toggle.rect.center(),
-                        16.0,
-                        ui.visuals().weak_text_color(),
-                    );
-                    if toggle
-                        .on_hover_text(Self::text(
-                            view,
-                            if expanded {
-                                "overview.activityAppsHide"
-                            } else {
-                                "overview.activityAppsShow"
-                            },
-                        ))
-                        .clicked()
-                    {
-                        expanded = !expanded;
-                        ui.ctx()
-                            .data_mut(|data| data.insert_temp(expansion_id, expanded));
-                    }
-                    ui.label(
-                        RichText::new(Self::text(view, "overview.activityAppsLabel")).size(14.0),
-                    );
-                });
-                if !expanded && !applications.is_empty() {
-                    let preview = applications
-                        .iter()
-                        .take(3)
-                        .map(|(name, _)| *name)
-                        .collect::<Vec<_>>()
-                        .join(" · ");
-                    ui.add(egui::Label::new(RichText::new(&preview).size(12.0).weak()).truncate())
-                        .on_hover_text(preview);
-                }
-                if applications.is_empty() {
-                    ui.label(
-                        RichText::new(Self::text(
-                            view,
-                            if view.loading("get_activity_apps") {
-                                "common.loading"
-                            } else if view.data("get_activity_apps").is_array() {
-                                "overview.metricNoData"
-                            } else {
-                                "overview.activityAppsError"
-                            },
-                        ))
-                        .size(13.0)
-                        .weak(),
-                    );
-                }
-                if expanded {
-                    for (name, count) in applications.into_iter().take(5) {
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Label::new(RichText::new(name).size(14.0)).truncate())
-                                .on_hover_text(name);
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(RichText::new(Self::number(count)).size(13.0).weak());
-                                },
-                            );
-                        });
-                    }
-                }
-            });
     }
 
     fn service_status(ui: &mut egui::Ui, view: &mut View<'_>) {
@@ -920,10 +847,10 @@ impl Overview {
         let metric_height = if compact { 86.0 } else { 110.0 };
         let chart_space = ui.available_height()
             - metric_height
-            - 51.0
+            - 52.0
             - if heatmap {
-                if compact {
-                    192.0
+                if ui.available_width() < 956.0 {
+                    248.0
                 } else {
                     264.0
                 }

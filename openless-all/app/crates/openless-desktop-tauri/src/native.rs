@@ -158,6 +158,23 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
                 .map_err(|error| error.to_string()),
         ),
         "get_settings_snapshot" => reply(commands::get_settings_snapshot(core)),
+        "experimental_asr_status" => reply(commands::experimental_asr::model_status(&core)),
+        "experimental_asr_set_enabled" => reply(
+            commands::experimental_asr::service(&core)?
+                .set_enabled(argument(args, "model")?, argument(args, "enabled")?)
+                .map_err(|error| error.to_string()),
+        ),
+        "experimental_asr_delete" => reply(
+            commands::experimental_asr::service(&core)?
+                .delete_model(argument(args, "model")?)
+                .await
+                .map_err(|error| error.to_string()),
+        ),
+        "experimental_asr_acknowledge" => reply(
+            commands::experimental_asr::service(&core)?
+                .acknowledge(argument(args, "model")?)
+                .map_err(|error| error.to_string()),
+        ),
         "update_setting_fields" => reply(
             commands::update_setting_fields(coord, app.clone(), argument(args, "edits")?).await,
         ),
@@ -224,6 +241,9 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
         }
         "clear_service_usage" => reply(commands::dictionary::clear_usage(core).await),
         "get_activity_apps" => reply(commands::get_activity_apps(core, argument(args, "year")?)),
+        "get_activity_app_icons" => reply(
+            commands::get_activity_app_icons(app.clone(), core, argument(args, "year")?).await,
+        ),
         "cloud_sync_e2ee_status" => reply(
             core.cloud_sync_e2ee_status()
                 .map_err(|error| error.to_string()),

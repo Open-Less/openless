@@ -20,6 +20,8 @@ pub(super) struct Journey {
     started: Instant,
     changed: Instant,
     pending_target: Option<(String, Instant)>,
+    layout_ready: Option<Instant>,
+    startup: Value,
     measured: Vec<Value>,
     completed: Vec<Value>,
     finished: bool,
@@ -41,6 +43,8 @@ impl Journey {
             started,
             changed: started,
             pending_target: None,
+            layout_ready: None,
+            startup: Value::Null,
             measured: Vec::new(),
             completed: Vec::new(),
             finished: false,
@@ -48,6 +52,11 @@ impl Journey {
     }
 
     pub(super) fn input(&mut self, context: &Context, input: &mut RawInput) {
+        if let Some(start) = self.layout_ready.take() {
+            if let Some(sample) = self.measured.last_mut() {
+                sample["releaseToNextFrameMs"] = json!(start.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
         while let Some(event) = self.events.pop_front() {
             self.changed = Instant::now();
             let hold = matches!(event, Event::PointerButton { pressed: true, .. });
@@ -67,9 +76,18 @@ impl Journey {
         }
     }
 
-    pub(super) fn observe(&mut self, context: &Context, strings: &Value, error: Option<&str>) {
+    pub(super) fn observe(
+        &mut self,
+        context: &Context,
+        strings: &Value,
+        error: Option<&str>,
+        startup: &std::collections::BTreeMap<&'static str, u128>,
+    ) {
         if self.finished {
             return;
+        }
+        if self.startup.is_null() && startup.contains_key("initialDataMs") {
+            self.startup = json!(startup);
         }
         if let Some((key, start)) = &self.pending_target {
             if self.events.is_empty() {
@@ -79,7 +97,9 @@ impl Journey {
                     .any(|(label, _)| label == expected)
                 {
                     self.measured.push(json!({"target":key, "releaseToLayoutMs":start.elapsed().as_secs_f64()*1000.0}));
+                    self.layout_ready = Some(*start);
                     self.pending_target = None;
+                    context.request_repaint();
                 }
             }
         }
@@ -178,7 +198,7 @@ impl Journey {
 
     fn finish(&mut self, failure: Option<Value>) {
         let result = json!({
-            "pid":std::process::id(), "completed":self.completed, "failure":failure, "navigation":self.measured
+            "pid":std::process::id(), "completed":self.completed, "failure":failure, "navigation":self.measured, "startup":self.startup
         });
         let temp = self.root.join("result.tmp");
         std::fs::write(&temp, result.to_string()).expect("write native QA report");
