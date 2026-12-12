@@ -34,7 +34,7 @@ class MotionPrimitivesTest {
 
         val reduced = MotionPolicy.from(reduceMotion = true)
         assertEquals(1f, reduced.resolveProgress(Float.NaN), 0.0001f)
-        assertEquals(1f, titleCollapseProgress(Float.POSITIVE_INFINITY, policy = reduced).progress, 0.0001f)
+        assertEquals(0f, titleCollapseProgress(Float.POSITIVE_INFINITY, policy = reduced).progress, 0.0001f)
     }
 
     @Test
@@ -107,6 +107,12 @@ class MotionPrimitivesTest {
         assertEquals(0f, titleAtEnd.largeTitleAlpha, 0.0001f)
         assertEquals(1f, titleAtEnd.centeredTitleAlpha, 0.0001f)
 
+        val reduced = MotionPolicy.from(reduceMotion = true)
+        assertEquals(0f, titleCollapseProgress(0f, policy = reduced).progress, 0.0001f)
+        assertEquals(0f, titleCollapseProgress(18f, policy = reduced).progress, 0.0001f)
+        assertEquals(1f, titleCollapseProgress(19f, policy = reduced).progress, 0.0001f)
+        assertEquals(1f, titleCollapseProgress(36f, policy = reduced).progress, 0.0001f)
+
         val search = searchMorphProgress(0.25f)
         assertEquals(0.25f, search.progress, 0.0001f)
         assertEquals(0.75f, search.sourceAlpha, 0.0001f)
@@ -116,7 +122,7 @@ class MotionPrimitivesTest {
 
     @Test
     fun edgeBackCommitsOnDisplacementOrForwardVelocityAndReboundsOtherwise() {
-        val controller = EdgeBackController(EdgeBackConfig(containerWidthPx = 400f))
+        val controller = EdgeBackController(EdgeBackConfig.fromMeasuredPixels(400f, 28f))
         val initial = controller.initialState()
         val tracking = controller.reduce(initial, EdgeBackEvent.Begin(pointerId = 7L, positionPx = 12f))
         val moved = controller.reduce(tracking, EdgeBackEvent.Update(7L, 160f))
@@ -149,7 +155,7 @@ class MotionPrimitivesTest {
 
     @Test
     fun edgeBackCancellationAndReentryStartFromAStableFirstFrame() {
-        val controller = EdgeBackController(EdgeBackConfig(containerWidthPx = 400f))
+        val controller = EdgeBackController(EdgeBackConfig.fromMeasuredPixels(400f, 28f))
         val tracking = controller.reduce(controller.initialState(), EdgeBackEvent.Begin(11L, 10f))
         val cancelled = controller.reduce(
             tracking,

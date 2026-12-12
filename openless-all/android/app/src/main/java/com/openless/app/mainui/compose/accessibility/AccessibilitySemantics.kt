@@ -46,6 +46,11 @@ data class ActivationPolicy(
  * types to define its TalkBack contract.
  */
 object OpenLessAccessibilitySemantics {
+    /**
+     * Builds the TalkBack contract for one node. [stateDescription] is caller
+     * supplied localized copy; this pure model holds no locale resources and
+     * never injects an English fallback that TalkBack would announce.
+     */
     fun action(
         label: String,
         role: AccessibilityRole = AccessibilityRole.BUTTON,
@@ -55,15 +60,9 @@ object OpenLessAccessibilitySemantics {
         stateDescription: String? = null,
     ): TalkBackSemantics {
         require(label.isNotBlank()) { "TalkBack content description must not be blank" }
-        val resolvedState = stateDescription ?: when {
-            busy -> AccessibilityCopy.InProgress
-            !enabled -> AccessibilityCopy.Unavailable
-            selected -> AccessibilityCopy.Selected
-            else -> null
-        }
         return TalkBackSemantics(
             contentDescription = label,
-            stateDescription = resolvedState,
+            stateDescription = stateDescription,
             role = role,
             enabled = enabled && !busy,
             selected = selected,
@@ -83,10 +82,4 @@ object OpenLessAccessibilitySemantics {
         KeyboardActivationKey.DPAD_CENTER,
         -> true
     }
-}
-
-object AccessibilityCopy {
-    const val Selected: String = "Selected"
-    const val InProgress: String = "In progress"
-    const val Unavailable: String = "Unavailable"
 }

@@ -9,15 +9,17 @@ enum class EdgeBackSide {
 }
 
 data class EdgeBackConfig(
-    val containerWidthPx: Float = MotionTokens.EdgeBackBaselineWidthPx,
-    val edgeZonePx: Float = MotionTokens.EdgeBackEdgeZonePx,
+    val containerWidthPx: Float,
+    val edgeZonePx: Float,
     val side: EdgeBackSide = EdgeBackSide.LEFT,
     val commitDisplacementFraction: Float = MotionTokens.EdgeBackCommitDisplacementFraction,
     val commitVelocityPxPerSecond: Float = MotionTokens.EdgeBackCommitVelocityPxPerSecond,
 ) {
     init {
-        require(containerWidthPx > 0f) { "containerWidthPx must be positive" }
-        require(edgeZonePx > 0f && edgeZonePx <= containerWidthPx) {
+        require(containerWidthPx.isFinite() && containerWidthPx > 0f) {
+            "containerWidthPx must be finite and positive"
+        }
+        require(edgeZonePx.isFinite() && edgeZonePx > 0f && edgeZonePx <= containerWidthPx) {
             "edgeZonePx must be within the container"
         }
         require(commitDisplacementFraction in 0f..1f) {
@@ -25,6 +27,41 @@ data class EdgeBackConfig(
         }
         require(commitVelocityPxPerSecond >= 0f) {
             "commitVelocityPxPerSecond must not be negative"
+        }
+    }
+
+    companion object {
+        fun fromMeasuredPixels(
+            containerWidthPx: Float,
+            edgeZonePx: Float,
+            side: EdgeBackSide = EdgeBackSide.LEFT,
+            commitDisplacementFraction: Float = MotionTokens.EdgeBackCommitDisplacementFraction,
+            commitVelocityPxPerSecond: Float = MotionTokens.EdgeBackCommitVelocityPxPerSecond,
+        ): EdgeBackConfig = EdgeBackConfig(
+            containerWidthPx = containerWidthPx,
+            edgeZonePx = edgeZonePx,
+            side = side,
+            commitDisplacementFraction = commitDisplacementFraction,
+            commitVelocityPxPerSecond = commitVelocityPxPerSecond,
+        )
+
+        fun fromDensity(
+            containerWidthPx: Float,
+            density: Float,
+            side: EdgeBackSide = EdgeBackSide.LEFT,
+            commitDisplacementFraction: Float = MotionTokens.EdgeBackCommitDisplacementFraction,
+            commitVelocityPxPerSecond: Float = MotionTokens.EdgeBackCommitVelocityPxPerSecond,
+        ): EdgeBackConfig {
+            require(density.isFinite() && density > 0f) {
+                "density must be finite and positive"
+            }
+            return fromMeasuredPixels(
+                containerWidthPx = containerWidthPx,
+                edgeZonePx = MotionTokens.EdgeBackEdgeZoneDp * density,
+                side = side,
+                commitDisplacementFraction = commitDisplacementFraction,
+                commitVelocityPxPerSecond = commitVelocityPxPerSecond,
+            )
         }
     }
 }
@@ -92,7 +129,7 @@ sealed class EdgeBackEvent {
  * its own listener. The controller holds no mutable platform state.
  */
 class OpenLessEdgeBackController(
-    val config: EdgeBackConfig = EdgeBackConfig(),
+    val config: EdgeBackConfig,
 ) {
     fun initialState(): EdgeBackState = EdgeBackState()
 

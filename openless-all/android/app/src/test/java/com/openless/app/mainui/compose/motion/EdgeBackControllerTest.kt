@@ -1,6 +1,8 @@
 package com.openless.app.mainui.compose.motion
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class EdgeBackControllerTest {
@@ -9,6 +11,7 @@ class EdgeBackControllerTest {
         val controller = EdgeBackController(
             EdgeBackConfig(
                 containerWidthPx = 400f,
+                edgeZonePx = 28f,
                 side = EdgeBackSide.RIGHT,
             ),
         )
@@ -23,7 +26,7 @@ class EdgeBackControllerTest {
 
     @Test
     fun mismatchedEndCannotCommitAnotherPointer() {
-        val controller = EdgeBackController()
+        val controller = EdgeBackController(EdgeBackConfig.fromMeasuredPixels(393f, 28f))
         val tracking = controller.reduce(
             controller.initialState(),
             EdgeBackEvent.Begin(pointerId = 3L, positionPx = 8f),
@@ -35,7 +38,7 @@ class EdgeBackControllerTest {
 
     @Test
     fun lateGlobalOrMismatchedCancelCannotOverwriteStableDecision() {
-        val controller = EdgeBackController(EdgeBackConfig(containerWidthPx = 400f))
+        val controller = EdgeBackController(EdgeBackConfig.fromMeasuredPixels(400f, 28f))
         val committed = controller.reduce(
             controller.reduce(
                 controller.initialState(),
@@ -66,5 +69,21 @@ class EdgeBackControllerTest {
             rebound,
             controller.reduce(rebound, EdgeBackEvent.Cancel(null, EdgeBackCancelReason.TOUCH_CANCEL)),
         )
+    }
+
+    @Test
+    fun productionConstructionRequiresMeasuredPixelsOrExplicitDensityConversion() {
+        val measured = EdgeBackConfig.fromMeasuredPixels(1080f, 84f)
+        assertEquals(1080f, measured.containerWidthPx, 0.0001f)
+        assertEquals(84f, measured.edgeZonePx, 0.0001f)
+
+        val densityAware = EdgeBackConfig.fromDensity(containerWidthPx = 1080f, density = 3f)
+        assertEquals(1080f, densityAware.containerWidthPx, 0.0001f)
+        assertEquals(84f, densityAware.edgeZonePx, 0.0001f)
+        assertEquals(MotionTokens.EdgeBackEdgeZoneDp * 3f, densityAware.edgeZonePx, 0.0001f)
+        assertNotEquals(MotionTokens.EdgeBackEdgeZoneDp, densityAware.edgeZonePx, 0.0001f)
+        assertThrows(IllegalArgumentException::class.java) {
+            EdgeBackConfig.fromDensity(containerWidthPx = 1080f, density = Float.NaN)
+        }
     }
 }

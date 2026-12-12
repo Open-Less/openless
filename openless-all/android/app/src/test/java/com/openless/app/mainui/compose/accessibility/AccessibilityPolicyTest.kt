@@ -2,6 +2,7 @@ package com.openless.app.mainui.compose.accessibility
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -46,21 +47,34 @@ class AccessibilityPolicyTest {
             label = "History",
             role = AccessibilityRole.TAB,
             selected = true,
+            stateDescription = "Sélectionné",
         )
         val busy = OpenLessAccessibilitySemantics.action(
             label = "Save",
             busy = true,
+            stateDescription = "En cours",
         )
         val disabled = OpenLessAccessibilitySemantics.action(
             label = "Delete",
             enabled = false,
+            stateDescription = "Indisponible",
         )
 
         assertEquals("History", selected.contentDescription)
-        assertEquals(AccessibilityCopy.Selected, selected.stateDescription)
-        assertEquals(AccessibilityCopy.InProgress, busy.stateDescription)
+        assertEquals("Sélectionné", selected.stateDescription)
+        assertEquals("En cours", busy.stateDescription)
         assertFalse(busy.enabled)
-        assertEquals(AccessibilityCopy.Unavailable, disabled.stateDescription)
+        assertEquals("Indisponible", disabled.stateDescription)
+
+        val omitted = OpenLessAccessibilitySemantics.action(
+            label = "History",
+            selected = true,
+        )
+        val omittedBusy = OpenLessAccessibilitySemantics.action(label = "Save", busy = true)
+        val omittedDisabled = OpenLessAccessibilitySemantics.action(label = "Delete", enabled = false)
+        assertNull(omitted.stateDescription)
+        assertNull(omittedBusy.stateDescription)
+        assertNull(omittedDisabled.stateDescription)
     }
 
     @Test

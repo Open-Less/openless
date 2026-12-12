@@ -157,7 +157,12 @@ fun titleCollapseProgress(
     } else {
         MotionTokens.InvalidProgressFallback
     }
-    val progress = policy.resolveProgress((boundedScrollOffset / collapseDistancePx).coerceIn(0f, 1f))
+    val normalizedScroll = (boundedScrollOffset / collapseDistancePx).coerceIn(0f, 1f)
+    val progress = if (policy.isReducedMotion) {
+        if (normalizedScroll > MotionTokens.ReducedTitleCollapseSnapThreshold) 1f else 0f
+    } else {
+        policy.resolveProgress(normalizedScroll)
+    }
     return TitleCollapseProgress(
         progress = progress,
         largeTitleAlpha = 1f - progress,

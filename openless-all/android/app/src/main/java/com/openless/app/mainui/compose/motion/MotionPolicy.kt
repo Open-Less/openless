@@ -65,10 +65,10 @@ data class MotionPolicy(
 
 /** Named values from the 393 x 852 mobile design contract. */
 object MotionTokens {
-    // The wireframe exposes a 28pt left-edge hit region and a 54pt status inset.
-    const val EdgeBackEdgeZonePx: Float = 28f
-    const val EdgeBackStatusInsetPx: Float = 54f
-    const val EdgeBackBaselineWidthPx: Float = 393f
+    // Runtime callers must convert these design dp tokens using measured density.
+    const val EdgeBackEdgeZoneDp: Float = 28f
+    const val EdgeBackStatusInsetDp: Float = 54f
+    const val EdgeBackBaselineWidthDp: Float = 393f
 
     // The wireframe names the gesture as 1:1 but leaves release thresholds open.
     // These named tokens keep that product decision in one replaceable seam:
@@ -86,6 +86,9 @@ object MotionTokens {
     // title from 0.52 to 1.0.
     const val TitleCollapseDistancePx: Float = 36f
     const val CollapsedTitleStartAlpha: Float = 0.52f
+    // Reduced motion preserves scroll semantics: 0 at or below the midpoint,
+    // 1 above it, so an unscrolled page keeps its large title.
+    const val ReducedTitleCollapseSnapThreshold: Float = 0.5f
     // Invalid normal-motion progress uses the stable first frame; reduced
     // motion still resolves to the terminal pose above.
     const val InvalidProgressFallback: Float = 0f
