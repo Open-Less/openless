@@ -57,10 +57,16 @@ fun reduceHistorySecondary(
         } else {
             HistorySecondaryReduction(state)
         }
-        is HistorySecondaryIntent.PerformPeel -> HistorySecondaryReduction(
-            state.copy(liftedRecordId = null),
-            HistorySecondaryEffect.PerformPeel(intent.operation, intent.recordId),
-        )
+        is HistorySecondaryIntent.PerformPeel -> if (
+            intent.recordId == state.liftedRecordId && intent.recordId in availableIds
+        ) {
+            HistorySecondaryReduction(
+                state.copy(liftedRecordId = null),
+                HistorySecondaryEffect.PerformPeel(intent.operation, intent.recordId),
+            )
+        } else {
+            HistorySecondaryReduction(state)
+        }
         HistorySecondaryIntent.DismissPeel -> HistorySecondaryReduction(state.copy(liftedRecordId = null))
         HistorySecondaryIntent.CloseDetail -> HistorySecondaryReduction(
             state.copy(detailOpen = false),

@@ -154,6 +154,7 @@ enum class HistoryPeelOperation(val stableId: String) {
     SHARE("history.peel.share"),
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HistorySecondaryRecord(
     record: HistoryRecordUi,

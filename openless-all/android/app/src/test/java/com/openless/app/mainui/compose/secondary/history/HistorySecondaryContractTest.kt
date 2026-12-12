@@ -83,6 +83,31 @@ class HistorySecondaryContractTest {
     }
 
     @Test
+    fun peelRejectsMismatchedOrStaleIdsWithoutClearingLiftedSurface() {
+        val lifted = reduceHistorySecondary(
+            HistorySecondaryUiState(),
+            HistorySecondaryIntent.LiftRecord("known"),
+            listOf(fakeRecord("known"), fakeRecord("other")),
+        )
+
+        val mismatched = reduceHistorySecondary(
+            lifted.state,
+            HistorySecondaryIntent.PerformPeel("other", HistoryPeelOperation.DELETE),
+            listOf(fakeRecord("known"), fakeRecord("other")),
+        )
+        assertEquals(lifted.state, mismatched.state)
+        assertNull(mismatched.effect)
+
+        val stale = reduceHistorySecondary(
+            lifted.state,
+            HistorySecondaryIntent.PerformPeel("known", HistoryPeelOperation.DELETE),
+            emptyList(),
+        )
+        assertEquals(lifted.state, stale.state)
+        assertNull(stale.effect)
+    }
+
+    @Test
     fun peelDismissalClearsLiftedSurfaceWithoutEmittingAnEffect() {
         val lifted = reduceHistorySecondary(
             HistorySecondaryUiState(),
