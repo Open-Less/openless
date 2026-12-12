@@ -309,7 +309,11 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
         }
         let o = map.get_mut(handle).ok_or("destroyed")?;
         let args: Value = serde_json::from_str(payload).map_err(|_| "payload")?;
-        if o.draft_only && operation.starts_with("speech_lease_") {
+        // DraftOnly snapshots expose neither preedit writes nor legacy word alternatives.
+        // Reject both command families before they can mutate the hidden legacy session.
+        if o.draft_only
+            && (operation.starts_with("speech_lease_") || operation.starts_with("speech_nbest_"))
+        {
             return Err("draft_only".into());
         }
         match operation {

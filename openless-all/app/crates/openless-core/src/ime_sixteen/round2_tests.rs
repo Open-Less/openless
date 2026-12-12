@@ -36,6 +36,41 @@ fn draft_admission_never_grants_old_writer_or_new_effect() {
     invoke("speech_destroy", &h, json!({}));
 }
 #[test]
+fn draft_only_rejects_hidden_legacy_nbest_even_after_provider_completion() {
+    let h = create(704);
+    invoke(
+        "speech_final",
+        &h,
+        json!({"text":"北京北京","words":[{
+            "start":2,"end":4,"original":"北京","alternatives":["背景","北平市"]
+        }]}),
+    );
+    assert_eq!(invoke("speech_claim", &h, json!({}))["ok"], true);
+    let frame = invoke("speech_result", &h, json!({"text":null}));
+    assert_eq!(frame["words"], json!([]));
+    assert_eq!(frame["settled"], true);
+    // Null polish settles legacy revision 1 at revision 2. Try both, plus the public
+    // revision: rejection must be policy, not an incidental stale-revision failure.
+    for revision in [json!("1"), json!("2"), frame["revision"].clone()] {
+        assert_eq!(
+            invoke(
+                "speech_nbest_choose",
+                &h,
+                json!({"revision":revision,"word":0,"alternative":2,"preview_only":true}),
+            )["error"],
+            "draft_only"
+        );
+    }
+    assert_eq!(
+        invoke("speech_nbest_finish", &h, json!({}))["error"],
+        "draft_only"
+    );
+    let after = invoke("speech_poll", &h, json!({}));
+    assert_eq!(after["text"], "北京北京");
+    assert_eq!(after["revision"], frame["revision"]);
+    invoke("speech_destroy", &h, json!({}));
+}
+#[test]
 fn wrong_stamp_and_unknown_retry_commands_do_not_publish() {
     let h = create(702);
     invoke("speech_partial", &h, json!({"text":"original"}));

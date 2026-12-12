@@ -23,6 +23,20 @@
 ## 未宣称全绿的额外检查
 
 - 额外执行 Android host `cargo clippy --all-targets -- -D warnings` 未通过：lib 报 44 个错误，lib-test 报 16 个错误，均位于本次未修改的 Android Rust host 代码（audio/ASR/archive/credentials/host_graph/lib 等）。包括 Linux host cfg 下的 unused/dead_code 和既有 Clippy lint。本次没有通过放宽 lint 或修改无关音频代码掩盖该结果。
-- 额外联合执行 `ImeSpeechDraftTest`：6 项中 4 项失败（lease acquire 断言及 speech render timeout）。该扩展 speech 检查尚未定位，不列为本次通过项；独立执行 `ImeLiveSessionTest` 51 项全通过。
+- 当时额外联合执行 `ImeSpeechDraftTest`：6 项中 4 项失败（lease acquire 断言及 speech render timeout）；独立执行 `ImeLiveSessionTest` 51 项全通过。该历史失败现已定位并修复，见下节。
 
 未运行 AOCI，未改写继承的 `CARGO_TARGET_DIR`；仅本地提交，不执行 push。测试输出及 native 产物保存在会话临时目录/外部 scratch，不加入仓库。
+
+## Speech 失败根因与修复
+
+- 使用当前源码新构建的真实 JNI 库，原测试联合运行复现 **57 项中 4 项失败**。生产 admission 已默认 DraftOnly，但测试仍期待旧 writer 的 lease acquire、词级候选，以及超时/撤销后的 late suggestion；这些输出在 DraftOnly 中有意不可用，不能为了测试重新开放旧 editor 写入权限。
+- 更新四项用例，验证所有旧 lease 操作拒绝、词级候选不可发布、超时/撤销后迟到结果不改变草稿且不产生 suggestion；保留 partial rewrite、Unicode、单次最终 polish、隐私门禁覆盖。另验证生产 JNI 拒绝 `draft_only:false`，不借用 Rust `cfg(test)` 后门。
+- Fixture 改为等待生产 coordinator 的 `ready` 回调，消除 Core handle 已生成但 Kotlin handle 尚未赋值的竞态；provider claim/result 用 latch 明确排序，撤销用例不再假设排队中的 final 已开始执行。
+- 新断言进一步暴露真实边界遗漏：DraftOnly 隐藏词级候选，但旧 `speech_nbest_choose/finish` 仍能修改隐藏的 legacy 状态。Core 现在在与 lease 相同的 admission 边界拒绝整组命令；新增 Rust 回归以真实 legacy revision 和公开 draft revision 分别尝试，确认拒绝不是碰巧命中 stale revision。未改变已有 partial 平滑或重新启用旧 writer。
+
+验证：
+
+- `cd openless-all/app && cargo test -p openless-core --lib`：**2294 passed，0 failed，11 ignored**（保留既有 ignored 项）。
+- 当前源码重新构建 Android host JNI 后，联合运行 `ImeLiveSessionTest` + `ImeSpeechDraftTest`，连续三轮均 **57 passed，0 failed**（51 + 6）；没有 mock Core、跳过失败用例或放宽权限。
+- Android host build 通过，仍有既有 35 warnings；两处 Rust 文件 `rustfmt --check` 与 `git diff --check` 通过。
+- 日志：`/tmp/ime-speech-baseline-junit.log`、`/tmp/ime-speech-final-junit-{1,2,3}.log`、`/tmp/ime-speech-core-verified.log`。未跑 AOCI，未覆写 `CARGO_TARGET_DIR`，仅本地提交，绝不 push。
