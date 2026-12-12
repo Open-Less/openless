@@ -32,4 +32,39 @@ class EdgeBackControllerTest {
 
         assertEquals(tracking, unchanged)
     }
+
+    @Test
+    fun lateGlobalOrMismatchedCancelCannotOverwriteStableDecision() {
+        val controller = EdgeBackController(EdgeBackConfig(containerWidthPx = 400f))
+        val committed = controller.reduce(
+            controller.reduce(
+                controller.initialState(),
+                EdgeBackEvent.Begin(5L, 8f),
+            ),
+            EdgeBackEvent.End(5L, MotionTokens.EdgeBackCommitVelocityPxPerSecond),
+        )
+
+        assertEquals(EdgeBackDecision.COMMIT, committed.decision)
+        assertEquals(
+            committed,
+            controller.reduce(committed, EdgeBackEvent.Cancel(null, EdgeBackCancelReason.EXPLICIT)),
+        )
+        assertEquals(
+            committed,
+            controller.reduce(committed, EdgeBackEvent.Cancel(5L, EdgeBackCancelReason.POINTER_CANCEL)),
+        )
+
+        val rebound = controller.reduce(
+            controller.reduce(
+                controller.initialState(),
+                EdgeBackEvent.Begin(6L, 8f),
+            ),
+            EdgeBackEvent.End(6L),
+        )
+        assertEquals(EdgeBackDecision.REBOUND, rebound.decision)
+        assertEquals(
+            rebound,
+            controller.reduce(rebound, EdgeBackEvent.Cancel(null, EdgeBackCancelReason.TOUCH_CANCEL)),
+        )
+    }
 }

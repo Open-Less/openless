@@ -1,6 +1,7 @@
 package com.openless.app.mainui.compose.motion
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,6 +22,32 @@ class MotionPrimitivesTest {
         assertEquals(0, policy.resolveDuration(440))
         assertEquals(0, policy.resolveDelay(160))
         assertEquals(1f, morphProgress(0.18f, policy))
+    }
+
+    @Test
+    fun invalidNormalProgressAndScrollUseTheStableFirstFrame() {
+        val normal = MotionPolicy()
+        assertEquals(0f, normal.resolveProgress(Float.NaN), 0.0001f)
+        assertEquals(0f, normal.resolveProgress(Float.POSITIVE_INFINITY), 0.0001f)
+        assertEquals(0f, searchMorphProgress(Float.NaN, normal).progress, 0.0001f)
+        assertEquals(0f, titleCollapseProgress(Float.NaN, policy = normal).progress, 0.0001f)
+
+        val reduced = MotionPolicy.from(reduceMotion = true)
+        assertEquals(1f, reduced.resolveProgress(Float.NaN), 0.0001f)
+        assertEquals(1f, titleCollapseProgress(Float.POSITIVE_INFINITY, policy = reduced).progress, 0.0001f)
+    }
+
+    @Test
+    fun springParametersRejectNonFiniteValues() {
+        assertThrows(IllegalArgumentException::class.java) {
+            InterruptibleSpringSpec(stiffness = Float.POSITIVE_INFINITY)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            InterruptibleSpringSpec(damping = Float.NaN)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            InterruptibleSpringSpec(mass = Float.NEGATIVE_INFINITY)
+        }
     }
 
     @Test

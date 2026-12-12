@@ -183,6 +183,7 @@ class OpenLessEdgeBackController(
         pointerId: Long?,
         reason: EdgeBackCancelReason,
     ): EdgeBackState {
+        if (!state.isTracking) return state
         if (state.isTracking && pointerId != null && state.pointerId != pointerId) return state
         return stable(
             state,

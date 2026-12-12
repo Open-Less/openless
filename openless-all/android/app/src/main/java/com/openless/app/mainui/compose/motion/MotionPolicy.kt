@@ -34,8 +34,11 @@ data class MotionPolicy(
     val isReducedTransparency: Boolean get() = transparency == TransparencyPreference.REDUCED
     val usesForcedColors: Boolean get() = colors == ColorPreference.FORCED
 
-    fun resolveProgress(rawProgress: Float): Float =
-        if (isReducedMotion) 1f else rawProgress.coerceIn(0f, 1f)
+    fun resolveProgress(rawProgress: Float): Float = when {
+        isReducedMotion -> 1f
+        !rawProgress.isFinite() -> MotionTokens.InvalidProgressFallback
+        else -> rawProgress.coerceIn(0f, 1f)
+    }
 
     fun resolveDuration(normalDurationMillis: Int): Int =
         if (isReducedMotion) 0 else normalDurationMillis.coerceAtLeast(0)
@@ -83,6 +86,9 @@ object MotionTokens {
     // title from 0.52 to 1.0.
     const val TitleCollapseDistancePx: Float = 36f
     const val CollapsedTitleStartAlpha: Float = 0.52f
+    // Invalid normal-motion progress uses the stable first frame; reduced
+    // motion still resolves to the terminal pose above.
+    const val InvalidProgressFallback: Float = 0f
 
     const val DefaultSpringStiffness: Float = 420f
     const val DefaultSpringDamping: Float = 26f

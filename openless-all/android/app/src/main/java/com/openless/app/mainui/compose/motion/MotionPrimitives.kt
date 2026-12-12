@@ -13,9 +13,15 @@ data class InterruptibleSpringSpec(
     val mass: Float = MotionTokens.DefaultSpringMass,
 ) {
     init {
-        require(stiffness > 0f) { "stiffness must be positive" }
-        require(damping > 0f) { "damping must be positive" }
-        require(mass > 0f) { "mass must be positive" }
+        require(stiffness.isFinite() && stiffness > 0f) {
+            "stiffness must be finite and positive"
+        }
+        require(damping.isFinite() && damping > 0f) {
+            "damping must be finite and positive"
+        }
+        require(mass.isFinite() && mass > 0f) {
+            "mass must be finite and positive"
+        }
     }
 
     fun retarget(
@@ -146,7 +152,12 @@ fun titleCollapseProgress(
     policy: MotionPolicy = MotionPolicy(),
 ): TitleCollapseProgress {
     require(collapseDistancePx > 0f) { "collapseDistancePx must be positive" }
-    val progress = policy.resolveProgress((scrollOffsetPx / collapseDistancePx).coerceIn(0f, 1f))
+    val boundedScrollOffset = if (scrollOffsetPx.isFinite()) {
+        scrollOffsetPx
+    } else {
+        MotionTokens.InvalidProgressFallback
+    }
+    val progress = policy.resolveProgress((boundedScrollOffset / collapseDistancePx).coerceIn(0f, 1f))
     return TitleCollapseProgress(
         progress = progress,
         largeTitleAlpha = 1f - progress,
