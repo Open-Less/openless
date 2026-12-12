@@ -268,6 +268,7 @@ data class OpenLessShapes(
 @Immutable
 data class OpenLessMotion(
     val reduced: Boolean,
+    val reducedTransparency: Boolean = false,
     val pressMillis: Int = if (reduced) 0 else 180,
     val controlMillis: Int = if (reduced) 0 else 300,
     val screenMillis: Int = if (reduced) 0 else 440,
@@ -305,7 +306,10 @@ data class OpenLessTokens(
                 typography = OpenLessTypography.from(colors),
                 spacing = OpenLessSpacing(),
                 shapes = OpenLessShapes(),
-                motion = OpenLessMotion(appearance.accessibility.reduceMotion),
+                motion = OpenLessMotion(
+                    reduced = appearance.accessibility.reduceMotion,
+                    reducedTransparency = appearance.accessibility.reduceTransparency,
+                ),
                 // The current owned seam has no backdrop sampler or blur modifier.
                 // Keep the contract honest until an implementation is added.
                 glass = OpenLessGlass(
@@ -336,7 +340,10 @@ object OpenLessMochiAdapter : OpenLessVisualAdapter {
         OpenLessTokens.from(appearance)
 }
 
-private val LocalOpenLessTokens = staticCompositionLocalOf { OpenLessMochiAdapter.tokens() }
+internal val LocalOpenLessTokens = staticCompositionLocalOf { OpenLessMochiAdapter.tokens() }
+
+@Composable
+internal fun currentOpenLessDesignTokens(): OpenLessTokens = LocalOpenLessTokens.current
 
 object OpenLessTheme {
     val tokens: OpenLessTokens
