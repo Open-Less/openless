@@ -267,6 +267,29 @@ impl SelectionRuntimeAdapter for Runtime {
     }
 }
 
+#[derive(Default)]
+struct FixtureTasks(Mutex<tokio::task::JoinSet<()>>);
+
+impl openless_core::TaskSpawner for FixtureTasks {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        self.0.lock().unwrap().spawn(task);
+    }
+}
+
+impl FixtureTasks {
+    async fn drain(&self) {
+        loop {
+            let mut tasks = std::mem::take(&mut *self.0.lock().unwrap());
+            if tasks.is_empty() {
+                break;
+            }
+            while let Some(result) = tasks.join_next().await {
+                result.unwrap();
+            }
+        }
+    }
+}
+
 async fn fixture(fault: Fault) -> (OpenLessBackend, Runtime, tempfile::TempDir, SessionId) {
     fixture_for(fault, false).await
 }
@@ -316,6 +339,8 @@ async fn fixture_for(
         data_dir: directory.path().to_path_buf(),
     };
     let mut dependencies = BackendDependencies::unsupported();
+    let tasks = Arc::new(FixtureTasks::default());
+    dependencies.task_spawner = tasks.clone();
     dependencies.selection_runtime = Some(Arc::new(runtime.clone()));
     dependencies.selection_polisher = Some(Arc::new(
         openless_core::testing::FixtureTextPolisher::successful("XYZ"),
@@ -340,6 +365,7 @@ async fn fixture_for(
         )
         .unwrap();
     backend.start().await.unwrap();
+    tasks.drain().await;
     let id = backend
         .services()
         .selection
