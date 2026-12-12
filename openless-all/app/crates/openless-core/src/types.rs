@@ -146,6 +146,10 @@ pub struct DictationSession {
     pub polish_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<HistoryReference>,
+    /// Why the style's polish step did not run although it was not a failure,
+    /// such as `llmNotConfigured`. Failures stay in `error_code`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polish_skip_reason: Option<String>,
 }
 
 impl DictationSession {

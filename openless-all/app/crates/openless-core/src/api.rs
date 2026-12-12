@@ -2680,6 +2680,7 @@ fn recording_history_entry(
         asr_ms: None,
         polish_ms: None,
         references: Vec::new(),
+        polish_skip_reason: None,
     }
 }
 
@@ -7763,6 +7764,77 @@ impl OpenLessBackend {
         }
     }
 
+    /// Whether dictation in the active style needs a language model whose
+    /// channel is not configured, so it runs as Raw (issue #1032). Hosts say
+    /// so once when the user switches to such a style with a hotkey.
+    /// `pack_id` is the style the user just switched to; per-app assigned
+    /// styles are not considered.
+    pub async fn active_style_needs_unconfigured_llm(&self, pack_id: &str) -> bool {
+        use crate::dictation_context::ProviderInvocation;
+        use crate::shared_types::PipelineMode;
+        let preferences = self.get_preferences();
+        let Ok(style_pack) = self.get_active_style_pack(pack_id) else {
+            return false;
+        };
+        // Same LLM invocation dictation resolves; Multimodal never falls back to Raw.
+        let (llm, resolved) = match crate::shared_types::effective_pipeline_mode(
+            preferences.multimodal_pipeline_enabled,
+            preferences.pipeline_mode,
+        ) {
+            PipelineMode::Multimodal => return false,
+            PipelineMode::Deepseek => (crate::deepseek_suite::invocation(false), true),
+            PipelineMode::Traditional => match self
+                .resolve_session_provider(ProviderSlot::Llm, &preferences.active_llm_provider)
+                .await
+            {
+                Ok(llm) => (llm, true),
+                Err(_) => (
+                    ProviderInvocation::for_provider(&preferences.active_llm_provider),
+                    false,
+                ),
+            },
+        };
+        // Resolved as real capture does; an ASR error ends dictation there.
+        let Ok(asr) = self.resolve_dictation_asr_provider(&preferences).await else {
+            return false;
+        };
+        let context = DictationContext::capture(
+            &preferences,
+            &style_pack,
+            DictationProviderInvocations::new(
+                asr,
+                llm,
+                ProviderInvocation::for_provider(&preferences.active_omni_provider),
+            ),
+            Vec::new(),
+            Vec::new(),
+            &DictationStartOptions::default(),
+            self.platform_profile(),
+        );
+        if !context.uses_llm_polisher() {
+            return false;
+        }
+        // Mirrors the capture path: an LLM resolve error only falls back to
+        // Raw when the ASR provider is local; otherwise dictation errors out.
+        if !resolved {
+            return crate::dictation_context::is_local_asr_provider(&context.asr.provider_type);
+        }
+        !crate::cloud_providers::llm_channel_configured(
+            self.deps.credential_store.as_ref(),
+            &context.llm.provider_id,
+            &context.llm.provider_type,
+            context.llm.model.as_deref(),
+        )
+        .await
+    }
+
+    /// Capsule message code for a style switch whose style cannot polish yet.
+    /// Hosts and the frontend map it to localized text; it carries no name
+    /// because the capsule pill is narrow.
+    pub fn style_switch_hint_message() -> &'static str {
+        "style_llm_missing"
+    }
+
     /// How many dictations in history the local model and the cloud each
     /// recognized, and which one the latest used. Counted from history, so it
     /// survives restarts and follows the user's retention and deletions.
@@ -10730,6 +10802,10 @@ impl OpenLessBackend {
             asr_ms: attribution.asr_ms,
             polish_ms: attribution.polish_ms,
             references: archived_references,
+            // A translation request restores the polish path, so only a
+            // session that really ran as Raw records the reason.
+            polish_skip_reason: (context.unconfigured_llm_raw.is_some() && !llm_used)
+                .then(|| "llmNotConfigured".to_string()),
         };
         let activity_app = session.app_name.clone();
         if matches!(
@@ -10885,6 +10961,7 @@ impl OpenLessBackend {
             asr_ms: attribution.asr_ms,
             polish_ms: attribution.polish_ms,
             references: failed_references,
+            polish_skip_reason: None,
         };
         if let Err(error) = self.upsert_history(
             session,
@@ -14874,6 +14951,7 @@ mod tests {
             asr_ms: None,
             polish_ms: None,
             references: Vec::new(),
+            polish_skip_reason: None,
         }
     }
 
@@ -19364,6 +19442,7 @@ mod tests {
         let history = backend.list_history().unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].error_code.as_deref(), Some("polishFailed"));
+        assert_eq!(history[0].polish_skip_reason, None);
         assert!(history[0].asr_ms.is_some());
         assert!(history[0].polish_ms.is_some());
         assert_eq!(history[0].has_audio_recording, Some(false));
@@ -19428,8 +19507,172 @@ mod tests {
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].error_code, None);
         assert_eq!(history[0].polish_ms, None);
+        assert_eq!(
+            history[0].polish_skip_reason.as_deref(),
+            Some("llmNotConfigured")
+        );
 
         let _ = crate::fs_ops::remove_dir_all(data_dir);
+    }
+
+    async fn needs_llm(backend: &OpenLessBackend) -> bool {
+        let id = backend.get_preferences().active_style_pack_id;
+        backend.active_style_needs_unconfigured_llm(&id).await
+    }
+
+    async fn write_llm_key(backend: &OpenLessBackend) {
+        backend
+            .set_credential(
+                CredentialKey::new(
+                    crate::credentials::CredentialNamespace::Llm,
+                    Some("ark".to_string()),
+                    crate::credentials::LLM_API_KEY_ACCOUNT,
+                )
+                .unwrap(),
+                SecretValue::new("fixture-key"),
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn active_style_needs_unconfigured_llm_follows_style_and_channel() {
+        let (backend, _) = backend();
+        backend.start().await.unwrap();
+        assert_ne!(
+            backend.get_preferences().active_style_pack_id,
+            crate::style_packs::BUILTIN_STYLE_PACK_RAW_ID
+        );
+        assert!(needs_llm(&backend).await);
+
+        backend
+            .activate_style_pack(crate::style_packs::BUILTIN_STYLE_PACK_RAW_ID)
+            .unwrap();
+        assert!(!needs_llm(&backend).await);
+
+        backend
+            .activate_style_pack(crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID)
+            .unwrap();
+        assert!(needs_llm(&backend).await);
+        // The check follows the pack it is given, not the active one.
+        assert!(
+            !backend
+                .active_style_needs_unconfigured_llm(crate::style_packs::BUILTIN_STYLE_PACK_RAW_ID)
+                .await
+        );
+        write_llm_key(&backend).await;
+        assert!(!needs_llm(&backend).await);
+        backend.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn active_style_needs_unconfigured_llm_follows_pipeline_mode() {
+        let (backend, _) = backend();
+        backend.start().await.unwrap();
+        let mut preferences = backend.get_preferences();
+        preferences.multimodal_pipeline_enabled = true;
+        preferences.pipeline_mode = crate::shared_types::PipelineMode::Multimodal;
+        backend.set_preferences(preferences.clone()).unwrap();
+        assert!(!needs_llm(&backend).await);
+
+        preferences.multimodal_pipeline_enabled = false;
+        preferences.pipeline_mode = crate::shared_types::PipelineMode::Deepseek;
+        backend.set_preferences(preferences).unwrap();
+        assert!(needs_llm(&backend).await);
+        backend
+            .set_credential(
+                CredentialKey::new(
+                    crate::credentials::CredentialNamespace::Application,
+                    None,
+                    crate::deepseek_suite::CONFIG_ACCOUNT,
+                )
+                .unwrap(),
+                SecretValue::new(r#"{"apiKey":"fixture-key"}"#),
+            )
+            .await
+            .unwrap();
+        assert!(!needs_llm(&backend).await);
+        backend.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn active_style_needs_unconfigured_llm_follows_capture_on_resolve_error() {
+        use crate::credentials::{ChannelSummary, CredentialMetadata, CredentialMetadataStore};
+        // Every LLM channel disabled: the LLM provider cannot be resolved.
+        let store = Arc::new(crate::credentials::InMemoryCredentialStore::default());
+        store
+            .save_metadata(CredentialMetadata::from_parts(
+                vec![],
+                vec![ChannelSummary {
+                    id: "off".into(),
+                    name: String::new(),
+                    provider_type: "ark".into(),
+                    enabled: false,
+                    order: 0,
+                    last_test: None,
+                }],
+                "",
+                "",
+                "",
+                0,
+            ))
+            .await
+            .unwrap();
+        let (mut backend, _) = backend();
+        backend.backend.deps.credential_store = store;
+        backend.start().await.unwrap();
+        // Dictation errors out with a cloud ASR; only a local ASR falls back to Raw.
+        let mut preferences = backend.get_preferences();
+        preferences.active_asr_provider = "volcengine".into();
+        backend.set_preferences(preferences.clone()).unwrap();
+        assert!(!needs_llm(&backend).await);
+        preferences.active_asr_provider = "apple-speech".into();
+        backend.set_preferences(preferences).unwrap();
+        assert!(needs_llm(&backend).await);
+        backend.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn style_switch_hint_message_is_the_bare_token() {
+        assert_eq!(
+            OpenLessBackend::style_switch_hint_message(),
+            "style_llm_missing"
+        );
+    }
+
+    #[tokio::test]
+    async fn translation_restores_polish_so_no_skip_reason_is_recorded() {
+        let data_dir = TestDataDir::new("unconfigured-llm-translation-history");
+        let engine = crate::testing::FixtureDictationEngine::successful("raw", "translated");
+        let mut backend =
+            backend_with_dictation_engine(data_dir.path().to_path_buf(), Arc::new(engine));
+        backend.deps.credential_store =
+            Arc::new(crate::credentials::InMemoryCredentialStore::default());
+        backend.start().await.unwrap();
+        let mut prefs = backend.get_preferences();
+        prefs.translation_target_language = "English".into();
+        prefs.working_languages = vec!["简体中文".into()];
+        backend.set_preferences(prefs).unwrap();
+        backend.start_dictation().await.unwrap();
+        backend.stop_dictation().await.unwrap();
+        let history = backend.list_history().unwrap();
+        assert_eq!(
+            history[0].polish_skip_reason.as_deref(),
+            Some("llmNotConfigured")
+        );
+
+        backend
+            .start_dictation_with_options(DictationStartOptions {
+                translation_requested: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        backend.stop_dictation().await.unwrap();
+        let history = backend.list_history().unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].polish_skip_reason, None);
+        backend.shutdown().await.unwrap();
     }
 
     #[tokio::test]
