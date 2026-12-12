@@ -141,6 +141,15 @@ try {
   const limitedPlan = planCachePruning([sharedCache, isolatedCache], { limitBytes: GB });
   assert.deepEqual(limitedPlan.retained.map(({ id }) => id), [sharedCache.id]);
 
+  const gradle = { ...sharedCache, id: 12, key: 'gradle-android-v1-Linux-X64-' + 'a'.repeat(64) };
+  const olderGradle = { ...gradle, id: 13, key: 'gradle-android-v1-Linux-X64-' + 'b'.repeat(64), created_at: '2025-12-31T00:00:00Z' };
+  const newerRust = { ...sharedCache, created_at: '2026-12-02T01:00:00Z' };
+  const snapshots = [olderGradle, gradle, newerRust];
+  const retainedIds = (limitBytes) => planCachePruning(snapshots, { limitBytes }).retained.map(({ id }) => id);
+  assert.deepEqual(retainedIds(2 * GB), [newerRust.id, gradle.id]);
+  assert.deepEqual(retainedIds(GB), [gradle.id]);
+  assert.deepEqual(retainedIds(GB / 2), []);
+
   // 4. Python syntax & behavioral verification of mirror-oss.py and windows-symbol-pair.py
   const py = resolvePythonCommand();
   const pyEnv = {

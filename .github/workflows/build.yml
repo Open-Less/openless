@@ -489,9 +489,10 @@ jobs:
           cache-on-failure: 'false'
           workspaces: openless-all/app/src-tauri -> target
 
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - uses: ./.github/actions/setup-android-gradle
+        id: gradle
         with:
-          cache-read-only: ${{ needs.plan.outputs.release_signing == 'true' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/beta') }}
+          read-only: ${{ needs.plan.outputs.release_signing == 'true' || matrix.abi != 'x86_64' }}
 
       - uses: ./.github/actions/cache-android-rime
         id: rime-cache
@@ -499,7 +500,10 @@ jobs:
           abi: ${{ matrix.gradle_abi }}
 
       - name: Build, sign & collect Android split APK (${{ matrix.abi }})
-        if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true' || steps.rime-cache.outputs.cache-hit != 'true'
+        if: >-
+          needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true' ||
+          steps.rime-cache.outputs.cache-hit != 'true' ||
+          (matrix.abi == 'x86_64' && steps.gradle.outputs.cache-hit != 'true')
         id: apk
         env:
           OPENLESS_CACHE_ROOT: ${{ runner.temp }}/openless-cache
