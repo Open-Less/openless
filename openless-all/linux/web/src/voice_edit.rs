@@ -1,8 +1,9 @@
 //! Epoch-fenced Voice Edit. Locks only protect local state transitions; native
 //! IO, ASR and model work run outside them and cannot republish after revoke.
+use openless_core::coding_agent::CancellationToken;
 use openless_core::domains::{SelectionRuntimeAdapter, VoiceEditPlanRequest};
 use openless_core::{
-    BackendError, BackendErrorCode, CancellationToken, DictationOutputTarget,
+    BackendError, BackendErrorCode, DictationOutputTarget,
     DictationStartOptions, OpenLessBackend, SessionId, TextSelection, VoiceEditPhase,
     VoiceEditSession, VoiceEditSnapshot,
 };
