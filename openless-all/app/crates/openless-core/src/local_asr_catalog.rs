@@ -189,6 +189,7 @@ const SHERPA_MODEL_ALIASES: &[&str] = &[
     "whisper-large-v3-multi",
     "qwen3-asr-0.6b-int8",
     "zipformer-bilingual-zh-en-streaming",
+    crate::ime_offline_asr::DEFAULT_MODEL_ID,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -238,7 +239,9 @@ impl LocalAsrTarget {
             "paraformer-zh" => Some(SherpaModelFamily::Paraformer),
             "whisper-small-multi" | "whisper-large-v3-multi" => Some(SherpaModelFamily::Whisper),
             "qwen3-asr-0.6b-int8" => Some(SherpaModelFamily::Qwen3Asr),
-            "zipformer-bilingual-zh-en-streaming" => Some(SherpaModelFamily::Zipformer),
+            "zipformer-bilingual-zh-en-streaming" | crate::ime_offline_asr::DEFAULT_MODEL_ID => {
+                Some(SherpaModelFamily::Zipformer)
+            }
             _ => None,
         }
     }
@@ -247,11 +250,13 @@ impl LocalAsrTarget {
         if self.runtime != LocalAsrRuntime::SherpaOnnx {
             return None;
         }
-        Some(if self.model_id == "zipformer-bilingual-zh-en-streaming" {
-            LocalAsrExecutionMode::Online
-        } else {
-            LocalAsrExecutionMode::Offline
-        })
+        Some(
+            if self.sherpa_family() == Some(SherpaModelFamily::Zipformer) {
+                LocalAsrExecutionMode::Online
+            } else {
+                LocalAsrExecutionMode::Offline
+            },
+        )
     }
 }
 

@@ -3,6 +3,7 @@ import { display } from '@kit.ArkUI';
 import { panelLayout } from './PanelLayout';
 import { imeStorage, inputSession } from './InputSession';
 import { initializeRime } from './RimeClient';
+import nativeHost from 'libopenless_harmony.so';
 
 export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   private engine: inputMethodEngine.InputMethodAbility = inputMethodEngine.getInputMethodAbility();
@@ -11,6 +12,7 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   private onSelection = (_oldBegin: number, _oldEnd: number, begin: number, end: number): void => {
     inputSession.observeSelection(begin, end);
   };
+  private onSecurityMode = ():void=>{inputSession.privacyChanged();};
   private panel?: inputMethodEngine.Panel;
   private ready?: Promise<void>;
   private active: boolean = false;
@@ -24,13 +26,16 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     console.info('[OpenLess IME] inputStart');
   };
   private onStop = (): void => {
+    this.memorySignal('background');
     inputSession.detach();
     this.visible = false;
     this.panel?.hide().catch(() => {});
     console.info('[OpenLess IME] inputStop');
   };
   private onShow = (): void => {
+    this.memorySignal('visible_idle');
     this.visible = true;
+    inputSession.resumeActor();
     this.ensurePanel().then(() => {
       if (this.active && this.visible) {
         return panelLayout.refresh().then(() => {
@@ -42,6 +47,8 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     }).catch(() => { imeStorage.setOrCreate('status', '键盘加载失败'); });
   };
   private onHide = (): void => {
+    this.memorySignal('hidden');
+    inputSession.suspendActor();
     inputSession.cancelVoice();
     this.visible = false;
     this.panel?.hide().catch(() => {});
@@ -55,6 +62,7 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     this.engine.on('inputStop', this.onStop);
     this.engine.on('keyboardShow', this.onShow);
     this.engine.on('keyboardHide', this.onHide);
+    this.engine.on('securityModeChange',this.onSecurityMode);
     display.on('change', this.onDisplayChange);
     initializeRime(this.context.filesDir, this.context.resourceManager, 'rime-user', this.context.cacheDir).catch(() => {
       console.warn('[OpenLess IME] dictionary prewarm failed; retry on input');
@@ -94,11 +102,21 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     }
   }
 
+  private memorySignal(signal: string): void {
+    if (signal !== 'visible_idle') nativeHost.rimeAsync('trim_prediction', '', '').catch(() => {});
+    nativeHost.imeActorLiveCall('memory_signal', '', JSON.stringify(signal)).catch(() => {});
+  }
+  onMemoryLevel(level: number): void {
+    this.memorySignal(level >= 2 ? 'critical' : 'moderate');
+  }
+
   onDestroy(): void {
+    this.memorySignal('extension_stopping');
     this.active = false;
     this.delegate.off('textChange', this.onText);
     this.delegate.off('selectionChange', this.onSelection);
     this.visible = false;
+    this.engine.off('securityModeChange',this.onSecurityMode);
     this.engine.off('inputStart', this.onStart);
     this.engine.off('inputStop', this.onStop);
     this.engine.off('keyboardShow', this.onShow);

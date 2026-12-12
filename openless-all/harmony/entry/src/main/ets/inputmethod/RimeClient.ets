@@ -3,6 +3,17 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import nativeHost from 'libopenless_harmony.so';
 import { util } from '@kit.ArkTS';
 
+export interface RimeStructuredCandidate {
+  text: string;
+  comment: string;
+  index: number;
+  identity: string;
+  source: string | null;
+  revision: number;
+  consumeStart: number | null;
+  consumeEnd: number | null;
+  fullConsumption: boolean;
+}
 export interface RimeState {
   ok: boolean;
   error?: string;
@@ -11,6 +22,8 @@ export interface RimeState {
   input: string;
   preedit: string;
   candidates: string[];
+  comments?: string[];
+  structuredCandidates?: RimeStructuredCandidate[];
   commit: string;
   page: number;
   hasNext: boolean;
@@ -57,6 +70,34 @@ export async function cloudCandidates(filesDir: string, cacheDir: string, pinyin
   return reply.ok ? reply.value || [] : [];
 }
 
+// Local packaged build assets only; independent of public dictionary selection/network.
+let nativeLexicon: Promise<string> | undefined = undefined;
+export function prepareNativeLexicon(filesDir: string, resources: resourceManager.ResourceManager): Promise<string> {
+  if (!nativeLexicon) nativeLexicon = copyNativeLexicon(filesDir, resources).catch((error: Error) => { nativeLexicon = undefined; throw error; });
+  return nativeLexicon;
+}
+async function copyNativeLexicon(filesDir: string, resources: resourceManager.ResourceManager): Promise<string> {
+  const dir = filesDir + '/ime-native-assets-v1';
+  if (!fs.accessSync(dir)) fs.mkdirSync(dir);
+  // Publish the packaged SHA-256 manifest last; Core admits only complete matching generations.
+  for (const name of ['zh.tsv', 'en.tsv', 'emoji_word.txt', 'emoji_category.txt', 'rime-emoji-LICENSE', 'rime-emoji-AUTHORS', 'lexicon-v1.json']) {
+    let bytes: Uint8Array;
+    try { bytes = await resources.getRawFileContent('rime/' + name); }
+    catch (error) { if (name === 'zh.tsv' || name === 'en.tsv') throw new Error((error as Error).message || 'IME asset unavailable'); continue; }
+    const file = await fs.open(dir + '/' + name + '.tmp', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+    try {
+      let offset = 0;
+      while (offset < bytes.byteLength) {
+        const written = await fs.write(file.fd, bytes.buffer.slice(bytes.byteOffset + offset, bytes.byteOffset + bytes.byteLength));
+        if (written <= 0 || written > bytes.byteLength - offset) throw new Error('IME asset write failed');
+        offset += written;
+      }
+    } finally { await fs.close(file); }
+    await fs.rename(dir + '/' + name + '.tmp', dir + '/' + name);
+  }
+  return dir;
+}
+
 export function initializeRime(filesDir: string, resources: resourceManager.ResourceManager, profile: string = 'rime-user', cacheDir: string = ''): Promise<void> {
   if (initialization) return initialization;
   initialization = (async (): Promise<void> => {
@@ -64,6 +105,7 @@ export function initializeRime(filesDir: string, resources: resourceManager.Reso
     if (!fs.accessSync(shared)) fs.mkdirSync(shared);
     const decoder = util.TextDecoder.create('utf-8');
     const files: string[] = JSON.parse(decoder.decodeToString(await resources.getRawFileContent('rime/manifest.json')));
+    if (!files.includes('wanxiang-lts-zh-hans.gram') && fs.accessSync(shared + '/wanxiang-lts-zh-hans.gram')) await fs.unlink(shared + '/wanxiang-lts-zh-hans.gram');
     for (const name of files) {
       if (name.includes('/') || name.includes('..')) throw new Error('Rime 资源名称无效');
       const path = shared + '/' + name;
@@ -86,6 +128,13 @@ export function initializeRime(filesDir: string, resources: resourceManager.Reso
     let data = selected?.data_path || shared;
     if (data !== shared && !data.startsWith(shared + '/public-updates-v1/')) data = shared;
     for (let attempt = 0; attempt < 3; attempt++) {
+      // Older public Ice snapshots predate bundled private Wubi assets. No pinyin edits.
+      if(data!==shared){
+        try{for(const name of files.filter((value:string)=>value.startsWith('wubi')||value.startsWith('openless_wubi')||value.startsWith('wanxiang'))){
+          if(!fs.accessSync(data+'/'+name)){await fs.copyFile(shared+'/'+name,data+'/'+name+'.wubi-tmp');await fs.rename(data+'/'+name+'.wubi-tmp',data+'/'+name);}
+        }}catch(_){console.warn('[OpenLess Rime] private Wubi resources unavailable');}
+      }
+      if (!files.includes('wanxiang-lts-zh-hans.gram') && fs.accessSync(data + '/wanxiang-lts-zh-hans.gram')) await fs.unlink(data + '/wanxiang-lts-zh-hans.gram');
       try { await rimeRequest('initialize', data, filesDir + '/' + profile); break; }
       catch (error) {
         if (data === shared) throw new Error((error as Error).message || 'Rime 字典加载失败');

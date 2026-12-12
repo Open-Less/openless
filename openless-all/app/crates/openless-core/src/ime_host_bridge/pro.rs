@@ -1,0 +1,702 @@
+//! Ticketed Chinese queries and finite local expansions. No host edits outside commit().
+use super::*;
+use crate::ime_pro::{self as features, Clock, Config, Query};
+#[derive(Default)]
+pub(super) struct ProState {
+    pub config: Config,
+    pub pending: Option<Pending>,
+    pub t9_lock: Option<(String, String, Id)>,
+    pub clipboard: crate::ime_fourteen::Clipboard,
+    pub originals: BTreeMap<String, String>,
+}
+pub(super) struct Pending {
+    id: Id,
+    scope: tx::Scope,
+    input: String,
+    queries: Vec<Query>,
+    initial_start: usize,
+    lexicon_enabled: bool,
+    lease: Option<u64>,
+    reservation: tx::CandidateRequest,
+}
+fn error(e: features::Error) -> Error {
+    match e {
+        features::Error::Privacy => Error::PrivacyDenied,
+        features::Error::Limit => Error::Limit,
+        _ => Error::InvalidInput,
+    }
+}
+impl Controller {
+    pub(super) fn set_script(
+        &mut self,
+        traditional: bool,
+        host: &mut impl HostExecutor,
+    ) -> Result<(), Error> {
+        let s = self.transaction.snapshot().ok_or(Error::StaleScope)?;
+        let raw_preferred = s.preferred().id().0 == 0;
+        let mut originals = BTreeMap::new();
+        let mut seen = std::collections::HashSet::new();
+        let candidates = s
+            .candidates()
+            .iter()
+            .filter_map(|c| {
+                let original = self
+                    .pro
+                    .originals
+                    .get(c.text())
+                    .map(String::as_str)
+                    .unwrap_or(c.text());
+                let text = crate::ime_fourteen::script(original, traditional);
+                if !seen.insert(text.clone()) {
+                    return None;
+                }
+                originals.insert(text.clone(), original.to_string());
+                Some(
+                    tx::Candidate::new(c.id(), text, c.consume_range())
+                        .with_external_context(c.is_external_context()),
+                )
+            })
+            .collect();
+        self.expire(host);
+        self.pro.config.traditional = traditional;
+        self.pro.originals = originals;
+        let request = self
+            .transaction
+            .reserve_candidates(tx::CandidateSource::Local)?;
+        if raw_preferred {
+            self.transaction
+                .publish_raw_preferred(request, candidates)?;
+        } else {
+            self.transaction.publish(request, candidates)?;
+        }
+        Ok(())
+    }
+    pub(super) fn configure_pro(
+        &mut self,
+        config: Config,
+        host: &mut impl HostExecutor,
+    ) -> Result<(), Error> {
+        self.advanced(self.transaction.scope().into())?;
+        self.undo_host_state(self.inspect(host)?)?;
+        if !self.composition.is_empty() {
+            return Err(Error::Busy);
+        }
+        config.validate().map_err(error)?;
+        self.expire(host);
+        self.pro.t9_lock = None;
+        self.pro.originals.clear();
+        if !config.clipboard {
+            self.pro.clipboard.clear();
+        }
+        // Stable OL normalization-v1 semantic IDs, never resource/model generations.
+        self.rank32_schema_id = match config.scheme {
+            features::Scheme::Full => 1,
+            features::Scheme::Flypy => 2,
+            features::Scheme::Natural => 3,
+            features::Scheme::Microsoft => 4,
+            features::Scheme::Sogou => 5,
+            features::Scheme::Abc => 6,
+            features::Scheme::Pyjj => 7,
+            features::Scheme::Ziguang => 8,
+            features::Scheme::Wubi86 => 9,
+            features::Scheme::Wubi98 => 10,
+        };
+        self.rank32_mode = u8::from(config.t9);
+        self.pro.config = config;
+        Ok(())
+    }
+    pub(super) fn plan_pro(
+        &mut self,
+        scope: Scope,
+        input: String,
+        english: bool,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        let policy = self.advanced(scope)?;
+        self.undo_host_state(self.inspect(host)?)?;
+        if input.is_empty()
+            || self
+                .transaction
+                .snapshot()
+                .is_none_or(|s| s.raw().text() != input)
+        {
+            return Err(Error::StaleScope);
+        }
+        let prefix = self
+            .pro
+            .t9_lock
+            .as_ref()
+            .filter(|(raw, _, revision)| {
+                input.starts_with(raw) && *revision == self.document_revision
+            })
+            .map(|(_, s, _)| s.as_str())
+            .unwrap_or("");
+        let mut queries = features::plan_prefix_vocabulary(
+            policy,
+            &self.pro.config,
+            &input,
+            english,
+            prefix,
+            self.pro.config.t9.then(|| self.lexicon.t9_vocabulary()),
+        )
+        .map_err(error)?;
+        let initial_start = queries.len();
+        if !english && self.pro.config.scheme == features::Scheme::Full && !self.pro.config.t9 {
+            for text in self.lexicon.initial_queries(&input) {
+                if queries.len() == 8 {
+                    break;
+                }
+                if !queries.iter().any(|q| q.text == text) {
+                    queries.push(Query {
+                        text,
+                        cost: self.pro.config.penalty,
+                    });
+                }
+            }
+        }
+        let syllables = if self.pro.config.t9
+            && !self.pro.config.scheme.is_wubi()
+            && input.len() <= 32
+            && !english
+            && input.bytes().all(|b| (b'2'..=b'9').contains(&b))
+        {
+            crate::ime_fourteen::t9_with_vocabulary(&input, prefix, self.lexicon.t9_vocabulary())
+                .map_err(error)?
+                .syllables
+        } else {
+            vec![]
+        };
+        let id = self.handle_id()?;
+        let reservation = self
+            .transaction
+            .reserve_candidates(tx::CandidateSource::Local)?;
+        events.push(Event::ProPlanned {
+            ticket: id,
+            queries: queries.iter().map(|q| q.text.clone()).collect(),
+            syllables,
+        });
+        // Separate English / T9 / ordinary composition namespaces.
+        self.rank32_mode = if english {
+            2
+        } else {
+            u8::from(self.pro.config.t9)
+        };
+        self.pro.pending = Some(Pending {
+            id,
+            scope: self.transaction.scope(),
+            input,
+            queries,
+            initial_start,
+            lexicon_enabled: !english
+                && self.pro.config.scheme == features::Scheme::Full
+                && !self.pro.config.t9,
+            lease: None,
+            reservation,
+        });
+        Ok(())
+    }
+    pub(super) fn publish_primary(
+        &mut self,
+        ticket: Id,
+        mut results: Vec<Vec<String>>,
+        mut evidence: Vec<Vec<Option<rerank::NativeEvidence>>>,
+        clock: Clock,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        let p = self
+            .pro
+            .pending
+            .as_ref()
+            .filter(|p| p.id == ticket && p.lease.is_none())
+            .ok_or(Error::StaleHandle)?;
+        if p.queries.len() < 2 || results.len() != 1 || evidence.len() > 1 {
+            return Err(Error::InvalidInput);
+        }
+        let (queries, initial_start, input, scope, lexicon_enabled) = (
+            p.queries.clone(),
+            p.initial_start,
+            p.input.clone(),
+            p.scope,
+            p.lexicon_enabled,
+        );
+        results.resize_with(queries.len(), Vec::new);
+        if !evidence.is_empty() {
+            evidence.resize_with(queries.len(), Vec::new);
+        }
+        self.publish_pro(ticket, results, evidence, clock, host, events)?;
+        let lease = self.transaction.snapshot().map(|s| s.candidate_revision());
+        let reservation = self
+            .transaction
+            .reserve_candidates(tx::CandidateSource::Local)?;
+        self.pro.pending = Some(Pending {
+            id: ticket,
+            scope,
+            input,
+            queries,
+            initial_start,
+            lexicon_enabled,
+            lease,
+            reservation,
+        });
+        Ok(())
+    }
+    pub(super) fn publish_pro(
+        &mut self,
+        ticket: Id,
+        results: Vec<Vec<String>>,
+        evidence: Vec<Vec<Option<rerank::NativeEvidence>>>,
+        clock: Clock,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        let policy = self.advanced(self.transaction.scope().into())?;
+        self.undo_host_state(self.inspect(host)?)?;
+        if self.pro.pending.as_ref().is_none_or(|p| p.id != ticket) {
+            return Err(Error::StaleHandle);
+        }
+        let p = self.pro.pending.take().ok_or(Error::StaleHandle)?;
+        if p.scope != self.transaction.scope()
+            || self
+                .transaction
+                .snapshot()
+                .is_none_or(|s| s.raw().text() != p.input)
+        {
+            return Err(Error::StaleScope);
+        }
+        if results.len() != p.queries.len()
+            || results
+                .iter()
+                .any(|v| v.len() > 16 || v.iter().any(|s| s.is_empty() || !short_text(s, 4096)))
+        {
+            return Err(Error::Limit);
+        }
+        if !evidence.is_empty()
+            && (evidence.len() != results.len()
+                || evidence
+                    .iter()
+                    .zip(&results)
+                    .any(|(e, r)| e.len() != r.len()))
+        {
+            return Err(Error::InvalidInput);
+        }
+        let mut native_rows = BTreeMap::new();
+        let lexicon = self.lexicon.clone();
+        let initial_candidates = if p.lexicon_enabled {
+            lexicon.initial_candidates(&p.input)
+        } else {
+            Vec::new()
+        };
+        let initial_penalty = self.pro.config.penalty;
+        let lane = |text: &str| {
+            p.queries
+                .iter()
+                .zip(&results)
+                .enumerate()
+                .filter(|(_, (_, rows))| rows.iter().any(|s| s == text))
+                .min_by_key(|(_, (q, _))| q.cost)
+                .map(|(i, (q, _))| {
+                    (
+                        if i >= p.initial_start {
+                            rerank::Origin::Initial
+                        } else if q.cost > 0 {
+                            rerank::Origin::Fuzzy
+                        } else {
+                            rerank::Origin::Local
+                        },
+                        q.cost,
+                    )
+                })
+                .or_else(|| {
+                    initial_candidates
+                        .contains(&text)
+                        .then_some((rerank::Origin::Initial, initial_penalty))
+                })
+        };
+        // Only the unchanged, zero-cost full-pinyin lane carries raw coverage. Never lend
+        // evidence from a repair/initial/T9/Wubi/English lane or an externally added row.
+        if self.pro.config.scheme == features::Scheme::Full && self.rank32_mode == 0 {
+            for (lane, query) in p.queries.iter().enumerate() {
+                if query.cost != 0 || query.text != p.input {
+                    continue;
+                }
+                for (text, fact) in results[lane]
+                    .iter()
+                    .zip(evidence.get(lane).into_iter().flatten())
+                {
+                    if let Some(fact) = fact.filter(|e| {
+                        e.rank < 16 && e.consume_start == 0 && e.consume_end == p.input.len()
+                    }) {
+                        native_rows.entry(text.clone()).or_insert(fact);
+                    }
+                }
+            }
+        }
+        let hits: Vec<_> = if p.lexicon_enabled {
+            let decoded: Vec<_> = p
+                .queries
+                .iter()
+                .zip(&results)
+                .filter(|(query, _)| query.cost == 0 && query.text == p.input)
+                .flat_map(|(_, rows)| rows.iter().map(String::as_str))
+                .collect();
+            self.recall_lexicon(&p.input, &decoded)
+                .into_iter()
+                .filter(|hit| {
+                    !hit.text.eq_ignore_ascii_case(&p.input)
+                        && (!policy.permits(tx::DataUse::Learning)
+                            || rerank::RejectionLookup::rejection_count(
+                                &self.rejection,
+                                &p.input,
+                                &hit.text,
+                            ) == 0)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut texts: Vec<(String, u16)> = hits.iter().map(|hit| (hit.text.clone(), 0)).collect();
+        // Fair round-robin: an ambiguous T9 path must not consume the entire merge budget
+        // before later paths (e.g. ni'hao) contribute even their first candidate.
+        for row in 0..16 {
+            for (query, rows) in p.queries.iter().zip(&results) {
+                let Some(text) = rows.get(row) else {
+                    continue;
+                };
+                if text == &p.input {
+                    continue;
+                }
+                if let Some((_, (_, cost))) = texts.iter_mut().enumerate().find(|(i, (s, _))| {
+                    s == text || (*i < hits.len() && s.eq_ignore_ascii_case(text))
+                }) {
+                    *cost = (*cost).min(query.cost);
+                } else if texts.len() < 28 {
+                    texts.push((text.clone(), query.cost));
+                }
+            }
+        }
+        for &text in &initial_candidates {
+            if texts.len() < 28 && !texts.iter().any(|(s, _)| s == text) {
+                texts.push((text.to_owned(), initial_penalty));
+            }
+        }
+        let mut metadata = vec![rerank::RerankCandidate::new(
+            0,
+            p.input.clone(),
+            rerank::Origin::Raw,
+        )];
+        for (i, (text, _)) in texts.iter().enumerate() {
+            metadata.push(
+                rerank::RerankCandidate::new(
+                    (i + 1) as u64,
+                    text.clone(),
+                    lane(text).map_or(rerank::Origin::Local, |l| l.0),
+                )
+                .with_flags(false, false, true),
+            );
+        }
+        let signals = rerank::Signals::new(
+            policy,
+            None,
+            Some(&self.learning as &dyn rerank::FrequencyLookup),
+            Some(self as &dyn rerank::RejectionLookup),
+        )
+        .with_context_lexicon(&hits);
+        let result = rerank::WeightedReranker::new(self.rerank_weights)?.rerank_with_scores(
+            &rerank::RerankRequest {
+                input: &p.input,
+                candidates: &metadata,
+                signals: &signals,
+            },
+            None,
+        )?;
+        let raw_score = result
+            .ranked
+            .iter()
+            .find(|c| c.id == 0)
+            .map(|c| c.score)
+            .unwrap_or(0);
+        // Common technical abbreviations remain a raw-first escape in Chinese mode unless
+        // the exact decoder already provides an ASCII spelling (e.g. CPU). Full pinyin's
+        // zero-cost candidates still outrank every initial-recall lane below.
+        let abbreviation = [
+            "cpu", "gpu", "http", "https", "url", "sdk", "usb", "pdf", "tcp", "udp", "dns", "sql",
+            "html", "css", "xml", "json",
+        ]
+        .contains(&p.input.as_str())
+            && !texts
+                .iter()
+                .any(|(text, cost)| *cost == 0 && text.is_ascii());
+        let prefer_raw = abbreviation || result.ranked.first().is_some_and(|c| c.id == 0);
+        let mut ranked: Vec<_> = result
+            .ranked
+            .into_iter()
+            .filter(|c| c.id != 0)
+            .filter_map(|c| {
+                let cost = texts[c.id as usize - 1].1;
+                let adjusted = c.score - i64::from(cost) / 100;
+                if cost > 0 && adjusted <= raw_score {
+                    return None;
+                }
+                Some((c.text, cost, adjusted))
+            })
+            .collect();
+        ranked.sort_by(|a, b| (a.1 != 0).cmp(&(b.1 != 0)).then(b.2.cmp(&a.2)));
+        let mut extra = features::extras(
+            policy,
+            &self.pro.config,
+            &p.input,
+            ranked.first().map(|r| r.0.as_str()),
+            clock,
+        )
+        .map_err(error)?;
+        // advanced() above enforces normal/verified fields before any asset lookup.
+        // Append only: emoji must never displace the raw or first ordinary candidate.
+        if self.pro.config.emoji {
+            let key = ranked.first().map_or(p.input.as_str(), |r| r.0.as_str());
+            for text in self.lexicon.emoji(key) {
+                if !extra.iter().any(|(s, _)| s == &text) {
+                    extra.push((text, false));
+                }
+            }
+        }
+        let mut output: Vec<String> = extra
+            .iter()
+            .filter(|(_, snippet)| *snippet)
+            .map(|(s, _)| s.clone())
+            .collect();
+        let snippet = !output.is_empty();
+        let has_conversion = ranked
+            .iter()
+            .any(|r| r.0.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)));
+        output.extend(ranked.into_iter().map(|r| r.0));
+        let (single_end, singles) = if p.lexicon_enabled && !abbreviation && !has_conversion {
+            self.lexicon.single_fallback(&p.input)
+        } else {
+            (0, &[][..])
+        };
+        let prefer_single = single_end == p.input.len() && !singles.is_empty();
+        let no_words = output.is_empty() && !prefer_single;
+        let mut consumption = BTreeMap::new();
+        for single in singles {
+            consumption.insert(
+                crate::ime_fourteen::script(single, self.pro.config.traditional),
+                single_end,
+            );
+            output.push(single.clone());
+        }
+        output.extend(
+            extra
+                .into_iter()
+                .filter(|(_, snippet)| !*snippet)
+                .map(|(s, _)| s),
+        );
+        if p.lease.is_none() {
+            self.pro.originals.clear();
+        }
+        for text in &mut output {
+            let original = text.clone();
+            *text = crate::ime_fourteen::script(&original, self.pro.config.traditional);
+            self.pro.originals.entry(text.clone()).or_insert(original);
+        }
+        let mut seen = std::collections::HashSet::new();
+        output.retain(|s| s != &p.input && seen.insert(s.clone()));
+        output.truncate(32);
+        let display_hits: BTreeMap<_, _> = hits
+            .into_iter()
+            .rev()
+            .map(|mut hit| {
+                hit.text = crate::ime_fourteen::script(&hit.text, self.pro.config.traditional);
+                (hit.text.clone(), hit)
+            })
+            .collect();
+        let consume_end = |text: &str| {
+            consumption
+                .get(text)
+                .copied()
+                .unwrap_or_else(|| p.input.chars().count())
+        };
+        let external = |text: &str| {
+            display_hits
+                .get(text)
+                .is_some_and(context_lexicon::LexiconHit::external_only)
+        };
+        let mut supplemental = None;
+        if let Some(revision) = p.lease {
+            let snapshot = self
+                .transaction
+                .snapshot()
+                .filter(|s| s.candidate_revision() == revision)
+                .ok_or(Error::StaleScope)?;
+            let mut leased = snapshot.candidates().to_vec();
+            let frozen = leased.len();
+            let mut id = leased.iter().map(|c| c.id().0).max().unwrap_or(0);
+            for text in output {
+                if leased.len() == 32 {
+                    break;
+                }
+                let end = consume_end(&text);
+                if !leased
+                    .iter()
+                    .any(|c| c.text() == text && c.consume_range().end == end)
+                {
+                    id = id.checked_add(1).ok_or(Error::CounterExhausted)?;
+                    let is_external = external(&text);
+                    leased.push(
+                        tx::Candidate::new(tx::CandidateId(id), text, 0..end)
+                            .with_external_context(is_external),
+                    );
+                }
+            }
+            if leased.len() == snapshot.candidates().len() || !self.daily.preferences.is_empty() {
+                return Ok(());
+            }
+            supplemental = Some((p.reservation, frozen, leased));
+        } else {
+            let converted: Vec<tx::Candidate> = output
+                .into_iter()
+                .enumerate()
+                .map(|(i, text)| {
+                    let is_external = external(&text);
+                    let end = consume_end(&text);
+                    tx::Candidate::new(tx::CandidateId(i as u64 + 1), text, 0..end)
+                        .with_external_context(is_external)
+                })
+                .collect();
+            if no_words || (prefer_raw && !snippet && !prefer_single) {
+                self.transaction
+                    .publish_raw_preferred(p.reservation, converted)?
+            } else {
+                self.transaction.publish(p.reservation, converted)?
+            }
+            self.lexicon_exposed |= !display_hits.is_empty();
+            // Apply explicit blocks/pins before ranking, never bypass them in treatment.
+            if !self.daily.preferences.is_empty() {
+                self.daily_reorder()?;
+            }
+        }
+        if self.rank32_models.active().is_none() {
+            if self.rank32_enabled {
+                events.push(Event::Rank32Telemetry {
+                    feature_version: rerank::rank32::SCHEMA_ID,
+                    model_gen: Id(self.rank32_models.generation),
+                    elapsed_us: 0,
+                    fallback: true,
+                    shadow: self.rank32_shadow,
+                });
+            }
+            if let Some((reservation, _, leased)) = supplemental {
+                self.transaction.extend_exposure(reservation, leased)?;
+            }
+            self.emit_lexicon_matches(display_hits, events);
+            return Ok(());
+        }
+        if self.rank32_enabled || self.rank32_shadow {
+            let snapshot = self.transaction.snapshot().ok_or(Error::StaleScope)?;
+            let raw_preferred = snapshot.preferred().id().0 == 0;
+            let (reservation, frozen, mut converted) = match supplemental.take() {
+                Some((reservation, frozen, leased)) => (Some(reservation), frozen, leased),
+                None => (None, 0, snapshot.candidates().to_vec()),
+            };
+            let start = std::time::Instant::now();
+            // Assign commit identities BEFORE ranking; only permute the first 20 objects.
+            // The raw escape stays outside the movable prefix; unknown coverage is not guessed.
+            // On a second publication only the unexposed suffix is eligible for scoring.
+            let n = converted.len().min(frozen + 20);
+            let mut metadata: Vec<_> = converted[frozen..n]
+                .iter()
+                .map(|c| {
+                    let mut candidate = rerank::RerankCandidate::new(
+                        c.id().0,
+                        c.text().to_owned(),
+                        rerank::Origin::Local,
+                    );
+                    // Script conversion preserves the original row identity, not text guesses.
+                    let original = self
+                        .pro
+                        .originals
+                        .get(c.text())
+                        .map_or(c.text(), String::as_str);
+                    // A same-text prefix fallback cannot inherit a later full-span
+                    // native row's evidence when its frozen identity consumes less.
+                    if c.consume_range().end == p.input.chars().count() {
+                        candidate.native = native_rows.get(original).copied();
+                    }
+                    (candidate.facts.whole_phrase, candidate.facts.english_word) =
+                        self.lexicon.rank_hits(original);
+                    if let Some((origin, cost)) = lane(original) {
+                        candidate.origin = origin;
+                        candidate.facts.edit_cost = Some(f32::from(cost) / 1000.);
+                    }
+                    candidate
+                })
+                .collect();
+            metadata.push(rerank::RerankCandidate::new(
+                0,
+                p.input.clone(),
+                rerank::Origin::Raw,
+            ));
+            let signals = rerank::Signals::restricted(policy);
+            let result = rerank::rerank32_with_mode(
+                &rerank::RerankRequest {
+                    input: &p.input,
+                    candidates: &metadata,
+                    signals: &signals,
+                },
+                self.rank32_models.active(),
+                &self.rank32_stats,
+                self.rank32_schema_id,
+                self.rank32_mode,
+                self.rank32_base_day + self.rank32_started.elapsed().as_secs_f64() / 86400.,
+            );
+            // Preserve layer priority from the deterministic score when lexicon rows are
+            // present; Rank32 has no contextual-lexicon features and cannot rescore them.
+            let fallback = snippet
+                || !display_hits.is_empty()
+                || !self.daily.preferences.is_empty()
+                || self.rank32_models.active().is_none()
+                || result.is_err();
+            let mut applied = false;
+            if self.rank32_enabled && !self.rank32_shadow && !fallback {
+                if let Ok(result) = result {
+                    applied = true;
+                    let original = converted[frozen..n].to_vec();
+                    for (slot, ranked) in converted[frozen..n]
+                        .iter_mut()
+                        .zip(result.ranked.iter().filter(|r| r.id != 0))
+                    {
+                        *slot = original
+                            .iter()
+                            .find(|c| c.id().0 == ranked.id)
+                            .expect("validated rank identity")
+                            .clone();
+                    }
+                }
+            }
+            if let Some(reservation) = reservation {
+                self.transaction.extend_exposure(reservation, converted)?;
+            } else if applied {
+                let ticket = self
+                    .transaction
+                    .reserve_candidates(tx::CandidateSource::Local)?;
+                if raw_preferred {
+                    self.transaction.publish_raw_preferred(ticket, converted)?;
+                } else {
+                    self.transaction.publish(ticket, converted)?;
+                }
+            }
+            events.push(Event::Rank32Telemetry {
+                feature_version: rerank::rank32::SCHEMA_ID,
+                model_gen: Id(self.rank32_models.generation),
+                elapsed_us: start.elapsed().as_micros().min(u64::MAX as u128) as u64,
+                fallback,
+                shadow: self.rank32_shadow || !self.rank32_enabled,
+            });
+        } else if let Some((reservation, _, leased)) = supplemental {
+            self.transaction.extend_exposure(reservation, leased)?;
+        }
+        self.emit_lexicon_matches(display_hits, events);
+        Ok(())
+    }
+}

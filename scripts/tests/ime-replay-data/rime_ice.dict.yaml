@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: CC0-1.0
+# Self-authored tiny REAL-engine regression dictionary, not an accuracy/release corpus.
+---
+name: rime_ice
+version: '1'
+sort: by_weight
+use_preset_vocabulary: false
+...
+你	ni	100
+好	hao	100
+你好	ni hao	1000
+输入法	shu ru fa	900
+北京大学	bei jing da xue	800
+今天天气很好	jin tian tian qi hen hao	700
+我们今天一起去公园然后点点心	wo men jin tian yi qi qu gong yuan ran hou dian dian xin	600
+书	shu	100
+入	ru	100
+法	fa	100

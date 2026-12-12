@@ -3,6 +3,9 @@
 #include <vector>
 #include <cstdint>
 #include "rime_engine.h"
+extern "C" const void* openless_ime_rime_acquire(uint64_t, size_t, void (*)(uint64_t));
+extern "C" void openless_ime_rime_release(const void*);
+extern "C" void openless_ime_rime_identity(const char*);
 extern "C" char* openless_init(const char*, const char*);
 extern "C" char* openless_invoke(const char*, const char*);
 extern "C" void openless_free(char*);
@@ -30,6 +33,7 @@ static napi_value Invoke(napi_env env, napi_callback_info info) { return Call(en
 static napi_value InvokeAsync(napi_env env, napi_callback_info info);
 static napi_value RimeAsync(napi_env env, napi_callback_info info);
 static napi_value FeedPcm(napi_env env, napi_callback_info info);
+void RegisterImeActors(napi_env env, napi_value exports);
 static napi_value Register(napi_env env, napi_value exports) {
     napi_property_descriptor props[] = {
         {"initBackend", nullptr, InitBackend, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -38,7 +42,9 @@ static napi_value Register(napi_env env, napi_value exports) {
         {"rimeAsync", nullptr, RimeAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"feedPcm", nullptr, FeedPcm, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
-    napi_define_properties(env, exports, 5, props); return exports;
+    napi_define_properties(env, exports, 5, props);
+    RegisterImeActors(env, exports);
+    return exports;
 }
 static napi_module module = {1, 0, nullptr, Register, "openless_harmony", nullptr, {0}};
 extern "C" __attribute__((constructor)) void RegisterOpenLess() { napi_module_register(&module); }
@@ -54,6 +60,10 @@ struct AsyncCall {
 };
 static void ExecuteAsync(napi_env env, void* data) {
     auto call = static_cast<AsyncCall*>(data);
+    if (call->rime) {
+        openless_rime_bind_identity(openless_ime_rime_identity);
+        openless_rime_bind_resources(openless_ime_rime_acquire, openless_ime_rime_release);
+    }
     call->response = call->audio ? openless_feed_pcm(call->command.c_str(), call->pcm.data(), call->pcm.size())
         : call->rime ? openless_rime_request(call->command.c_str(), call->args.c_str(), call->third.c_str())
         : openless_invoke(call->command.c_str(), call->args.c_str());

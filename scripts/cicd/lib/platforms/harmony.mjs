@@ -107,7 +107,7 @@ export async function buildHarmony({
     env.OPENLESS_HARMONY_TOOLCHAIN ||
     join(env.HOME || '/tmp', '.local', 'share', 'harmony', 'current');
   const cacheRoot =
-    env.OPENLESS_CACHE_ROOT || join(APP_ROOT, 'target', 'harmony-cache');
+    env.OPENLESS_CACHE_ROOT || ensureScratchDir('openless-harmony-cache-');
 
   const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'harmony', mode: 'release' });
   const harmonyEnv = {

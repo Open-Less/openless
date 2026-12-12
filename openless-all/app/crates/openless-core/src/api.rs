@@ -9180,7 +9180,9 @@ impl OpenLessBackend {
                 ));
             }
         }
-        self.deps.dictation_engine.feed_audio(session_id, pcm)
+        self.deps.dictation_engine.feed_audio(session_id, pcm)?;
+        crate::ime_sixteen::runtime::capture_pcm(session_id, pcm);
+        Ok(())
     }
 
     fn reserve_dictation_session(

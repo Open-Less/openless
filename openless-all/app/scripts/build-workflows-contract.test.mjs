@@ -60,6 +60,27 @@ for (const wfName of workflowFiles) {
       assert.ok(!jobs['ci-gate'].needs.includes(iosJob));
     }
     assert.doesNotMatch(raw, /\bneeds\.ios(?:-build)?\./);
+    const harmonyCache = '${{ runner.temp }}/openless-harmony-cache';
+    assert.equal(jobs.harmony.env?.OPENLESS_CACHE_ROOT, undefined,
+      'runner context must not be used in job-level env');
+    assert.ok(jobs.harmony.steps.some((step) =>
+      step.run === 'echo "OPENLESS_CACHE_ROOT=$RUNNER_TEMP/openless-harmony-cache" >> "$GITHUB_ENV"'),
+      'Harmony cache must be configured from the runner environment in a step');
+    for (const step of jobs.harmony.steps.filter((step) => step.uses?.startsWith('actions/cache/'))) {
+      assert.ok(
+        step.with.path.split('\n').filter(Boolean).every((path) => path.startsWith(`${harmonyCache}/`)),
+        'Harmony Rime cache must stay outside checkout on restore and save',
+      );
+    }
+    const frontend = readFileSync(
+      join(REPO_ROOT, 'openless-all/harmony/scripts/build-harmony-frontend.sh'),
+      'utf8',
+    );
+    assert.ok(frontend.includes('"${CARGO_TARGET_DIR:-$CACHE_ROOT/harmony/rust-target}"'));
+    assert.ok(
+      frontend.includes("shutil.copy2(rust_target / 'aarch64-unknown-linux-ohos/release/libopenless_harmony_host.so', libs)"),
+      'HAP staging must use the actual outer Cargo target, not a hard-coded cache target',
+    );
   }
 
   if (wfName === 'build.yml') {

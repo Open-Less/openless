@@ -18,6 +18,16 @@ object OpenLessNative {
     /** Core command envelope (ok/value/error); must run off the UI thread. */
     @JvmStatic external fun nativeInvoke(command: String, argsJson: String): String
 
+    /** Isolated native LAN microphone sender. Worker thread only; never runs local ASR. */
+    @JvmStatic external fun nativeRemoteMicrophoneCall(argsJson: String): String
+
+    /** Opt-in isolated IME actor; never used by the legacy IME path. Worker thread only. */
+    @JvmStatic external fun nativeImeActorCreate(configJson: String): String
+    @JvmStatic external fun nativeImeActorDispatchJson(handle: String, frame: String): String
+    @JvmStatic external fun nativeImeActorDestroy(handle: String): String
+    /** Trusted live editor owner only: state/readback + one-shot grant mailbox. */
+    @JvmStatic external fun nativeImeActorLiveCall(operation: String, handle: String, payload: String): String
+
     @JvmStatic external fun nativeStartDictation()
 
     @JvmStatic external fun nativeStartDictationWithTranslation(translation: Boolean)

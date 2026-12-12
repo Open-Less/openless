@@ -109,6 +109,120 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         fun toggled(): LatinInputMode = if (this == ENGLISH) PINYIN else ENGLISH
     }
 
+    private var liveSuggestion: ImeLiveRow? = null
+    private var liveIme: ImeLiveSession? = null
+    private var liveImePort: AndroidImeLivePort? = null
+    private var liveImeDecoder: ImeLiveRimeDecoder? = null
+    private var liveImeSerial = 0L
+    private val liveWriterOwner = ImeWriterOwner()
+    @Volatile private var liveQuarantined = false
+        get() = field || liveWriterOwner.blocked
+        set(value) { field = value; if (value) liveWriterOwner.quarantine() else liveWriterOwner.newEditor() }
+
+    private fun stopLiveIme() {
+        // Establish closing synchronously, before detaching the old renderer. Completion
+        // drains off the UI thread; all writer admission stays barred meanwhile.
+        liveIme?.let { liveWriterOwner.retire(it) }
+        typingPanel?.clearExperiment()
+        liveIme = null; liveImePort = null; liveSuggestion=null
+        typingPanel?.setClipboardSuggestion(null,{},{})
+        typingPanel?.setLiveSuggestionChips(emptyList())
+        typingPanel?.submitCandidates(emptyList(),null,null)
+        liveImeDecoder?.close(); liveImeDecoder = null
+    }
+    private fun liveHandoff(preservePresentation:Boolean=false): Boolean {
+        if (liveQuarantined) return false
+        val active = liveIme ?: return true
+        if (!active.handoffIdle()) { updateStatus("请先确认事务草稿或检查目标文本"); return false }
+        liveIme = null; liveImePort = null; typingPanel?.clearExperiment(preservePresentation&&getSharedPreferences("openless_ime_ui",MODE_PRIVATE).getBoolean("ime_speech_draft",false)); liveImeDecoder?.close(); liveImeDecoder = null;liveSuggestion=null
+        typingPanel?.setLiveSuggestionChips(emptyList());typingPanel?.setClipboardSuggestion(null,{},{})
+        return true
+    }
+    private fun startLiveImeIfAllowed() {
+        if (liveIme != null || liveQuarantined || inputMode != InputMode.ENGLISH || recording || processing) return
+        val prefs = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
+        if (!prefs.getBoolean("ime_actor_enabled", false) || currentInputEditorInfo == null ||
+            (currentInputEditorInfo.inputType and InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT ||
+            !ImeLearningPolicy.allowsLearning(currentInputEditorInfo.inputType,currentInputEditorInfo.imeOptions) ||
+            ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0) ||
+            ImeEditorFieldPolicy.prefersNumeric(currentInputEditorInfo?.inputType ?: 0)) return
+        if (!rimePinyinController.isEmpty()) return
+        val connection = currentInputConnection ?: return
+        if (runCatching { org.json.JSONObject(OpenLessNative.nativeImeActorLiveCall("capabilities", "", "")).optBoolean("ok", false) }.getOrDefault(false).not()) return
+        val serial = ++liveImeSerial
+        val contactsLease = ImeContactNames.lease(this)
+        val port = AndroidImeLivePort(connection, serial.toString(),
+            alive = { liveImeSerial == serial && currentInputConnection === connection && contactsLease.valid() },
+            normalField = { currentInputEditorInfo != null && ((currentInputEditorInfo?.inputType ?: 0) and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT && ImeLearningPolicy.allowsLearning(currentInputEditorInfo?.inputType ?: 0,currentInputEditorInfo?.imeOptions ?: 0) })
+        if (runCatching { port.readNow() }.getOrNull() == null) return // unsupported editor: legacy is still sole owner
+        rimePinyinController.clear(); englishComposingWord.clear(); invalidateEnglishCandidates()
+        val scheme = runCatching { org.json.JSONObject(prefs.getString("ime_actor_pro", "{}") ?: "{}").optString("scheme", "full") }.getOrDefault("full")
+        val decoder = ImeLiveRimeDecoder(this, latinInputMode == LatinInputMode.PINYIN, scheme)
+        lateinit var model: ImeLiveSession
+        model = ImeLiveSession(OpenLessNative::nativeImeActorLiveCall, port, decoder,
+            render = { draft, rows, hint -> android.os.Handler(Looper.getMainLooper()).post {
+                if (liveIme !== model) return@post
+                if(!contactsLease.valid()){liveQuarantined=true;stopLiveIme();updateStatus("联系人来源或授权已变更，请重新聚焦");return@post}
+                typingPanel?.setStudioOwner(model)
+                typingPanel?.setDraftCursor(model.draftCursor)
+                if (model.blocked) liveQuarantined = true
+                liveSuggestion=rows.firstOrNull { it.id.startsWith("suggestion:") }
+                typingPanel?.setExperimentalHistory(rows.filter{it.id.startsWith("clip")}.map{row->ImeTypingPanel.Candidate(row.text,{model.clipboardAction(row)})})
+                typingPanel?.setExperimentalT9(model.t9Enabled,rows.filter{it.id.startsWith("t9:")}.map{row->ImeTypingPanel.Candidate(row.text,{model.selectT9(row)})})
+                typingPanel?.submitCandidates(rows.filterNot { it.id.startsWith("suggestion:") || it.id.startsWith("t9:") || it.id.startsWith("clip") }.map { row -> ImeTypingPanel.Candidate(decoder.label(draft, row.text), {
+                    when { row.id=="clear_recall" -> model.clearField(true); row.id=="delete_recall" -> model.deleteGesture(0,true,true); row.id.startsWith("clip") -> model.clipboardAction(row); row.id.startsWith("t9:") -> model.selectT9(row); row.id.startsWith("suggestion:") -> model.chooseSuggestion(row); row.id.startsWith("page:") -> model.showPage(row.id.substringAfter(":").toInt()); row.id=="glide" -> model.chooseGlide(row); row.id=="prediction" -> model.choosePrediction(row); else -> model.choose(row) }
+                }, if(row.id.toLongOrNull()?.let{it>0}==true) ({ showLiveCandidateActions(model,row) }) else null) } + if(draft.isEmpty()&&rows.any{!it.id.startsWith("suggestion:")})listOf(ImeTypingPanel.Candidate("剪贴板建议",{requestLiveSuggestions(model)}))else emptyList(), draft.takeIf { it.isNotEmpty() }, hint)
+                typingPanel?.submitExperimentActions(model, draft.isEmpty(), {requestLiveHistory(model)}, {requestSystemCode(model)})
+                typingPanel?.setLiveSuggestionChips(rows.filter{it.id.startsWith("suggestion:")}.map{row->ImeTypingPanel.Candidate(row.text,{if(liveIme===model)model.chooseSuggestion(row)})})
+                renderClipboardQuickChip()
+                if (model.blocked) updateStatus(hint)
+            } },
+            exited = { android.os.Handler(Looper.getMainLooper()).post { if (liveIme === model) { liveIme = null; liveImePort = null; typingPanel?.clearExperiment(); decoder.close(); liveImeDecoder = null; renderEnglishCandidates(emptyList()) } } },
+            learning = prefs.getBoolean("ime_actor_learning", false) && personalizedLearningAllowed() && ImeContactNames.names(this).isEmpty(),
+            calibration = prefs.getBoolean("ime_actor_calibration", false), english = latinInputMode == LatinInputMode.ENGLISH,
+            proConfig = prefs.getString("ime_actor_pro", "{}")?:"{}",
+            writerOwner = liveWriterOwner,
+            studio = {state->android.os.Handler(Looper.getMainLooper()).post{if(liveIme===model){typingPanel?.setStudioOwner(model);typingPanel?.renderStudio(state)}}},
+            cloudTranslate = {handle,frame->OpenLessNative.nativeInvoke("ime_translate",org.json.JSONObject().put("handle",handle).put("frame",frame).toString())},
+            cloudAi = {handle,frame->OpenLessNative.nativeInvoke("ime_ai",org.json.JSONObject().put("handle",handle).put("frame",frame).toString())},
+            clipboardHistory = {val now=System.currentTimeMillis();org.json.JSONArray().also{array->OpenLessClipboardHistory.load(this).filter{it.timestamp in 1..now}.sortedWith(compareByDescending<ClipboardEntry>{it.favorite}.thenByDescending{it.timestamp}).take(20).forEach{array.put(org.json.JSONObject().put("text",it.text).put("age_ms",now-it.timestamp).put("pinned",it.favorite))}}})
+        model.doubleSpaceEnabled=prefs.getBoolean("ime_double_space",false)
+        model.autoSpaceLetters=prefs.getBoolean("ime_auto_space_letters",false)
+        model.autoSpaceDigits=prefs.getBoolean("ime_auto_space_digits",false)
+        liveIme = model; liveImePort = port; liveImeDecoder = decoder
+        typingPanel?.onPresentationChanged={window?.window?.decorView?.requestLayout()}
+        typingPanel?.onLocalCard={owner->if(liveIme===owner&&!owner.blocked)owner.localCardSource{text,snapshot->android.os.Handler(Looper.getMainLooper()).post {
+            val anchor=typingPanel?:return@post
+            val info=currentInputEditorInfo?:return@post
+            val alive={liveIme===owner&&!owner.blocked&&currentInputConnection===connection&&contactsLease.valid()}
+            if(!alive())return@post
+            val insert:((java.io.File)->String)?=if(ImeTextCard.accepts(info))({file->
+                val current=port.readNow()
+                if(!alive()||!owner.imageInsertionReady(text)||current?.state?.toString()!=snapshot.state.toString())"输入框已变化，请重新预览"
+                else if(!owner.handoffImage(text))"事务尚未移交，未插入图片"
+                else {
+                    // Image writes have no textual readback. Revoke the actor before dispatch;
+                    // exception/false/Unknown never trigger legacy insertion or an automatic retry.
+                    liveQuarantined=true;stopLiveIme()
+                    runCatching{if(ImeTextCard.insert(this,connection,info,file))"已请求插入，请检查宿主" else "宿主拒绝图片；可保存或分享"}.getOrElse{"插入结果未知，请检查宿主；未重试"}
+                }
+            })else null
+            ImeTextCard.preview(anchor,text,{currentInputConnection===connection&&liveImeSerial==serial&&contactsLease.valid()&&!isSensitiveField(currentInputEditorInfo)},insert)
+        }}}
+
+        val lexiconDir = java.io.File(filesDir, "ime-native-assets-v1")
+        model.start(org.json.JSONObject().put("dataset", "11").put("replica", "auto")
+            .put("asset_dir", lexiconDir.absolutePath)
+            .put("personal_dir", java.io.File(noBackupFilesDir, "ime-personal-v1").absolutePath).toString()) {
+            // Runs on the actor worker, not the UI thread. No runtime network access.
+            OpenLessRime.prepareNativeLexicon(this)
+        }
+        if (prefs.getBoolean("ime_actor_clear_requested", false)) model.clearPersonal {
+            prefs.edit().putBoolean("ime_actor_clear_requested", false).apply()
+            android.os.Handler(Looper.getMainLooper()).post { if(liveIme===model)typingPanel?.refreshSymbolLayouts(model) }
+        }
+    }
+
     private var lastCancelledImeRequest = 0L
     private var imeRequestId = 0L
     private var imeSessionId: String? = null
@@ -128,6 +242,122 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         get() = (application as? OpenLessProducerCaptureOwner)?.producerCaptureBridge
     private val producerBinding by lazy { ImeProducerCaptureBinding(nativeProducerBridge) }
     private var producerViewActive = false
+    private val handler = Handler(Looper.getMainLooper())
+    private var speechDraft: ImeSpeechDraft? = null
+    private var speechPreedit: AndroidSpeechPreedit? = null
+    private var speechFrame: ImeSpeechFrame? = null
+    private var speechPreview: TextView? = null
+    private var speechConfirm: android.widget.Button? = null
+    private var speechWords:android.widget.LinearLayout?=null
+    private var speechWriteRevision = 0L
+    private var speechWritten = ""
+    private var speechFinished = false
+    private var speechNativeAllowed = true
+    private fun closeSpeechDraft() {
+        speechPreedit?.revoke();speechPreedit=null
+        speechDraft?.close();speechDraft=null;speechFrame=null
+        speechPreview?.visibility=View.GONE;speechConfirm?.visibility=View.GONE;speechWords?.removeAllViews()
+    }
+    private fun beginSpeechDraft(start:()->Unit): Boolean {
+        closeSpeechDraft()
+        val prefs=getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
+        if(liveQuarantined || nativeProducerBridge==null || !prefs.getBoolean("ime_actor_enabled",false) ||
+            !prefs.getBoolean("ime_speech_draft",false) || draftEdit!=null || cloudNoteArmed || quickNoteArmed || isSensitiveField(currentInputEditorInfo))return false
+        val connection=currentInputConnection?:return false
+        val epoch=sessionEpoch
+        speechWriteRevision=0;speechWritten="";speechFinished=false;speechNativeAllowed=true
+        val p=AndroidSpeechPreedit(connection,epoch.coerceAtLeast(1),imeRequestId,
+            {sessionEpoch==epoch && currentInputConnection===connection && isInputViewShown},
+            {!isSensitiveField(currentInputEditorInfo)},enabled=false)
+        speechPreedit=p
+        // Round 2 admission: keyboard preview only. Never acquire the retired preedit writer.
+        speechNativeAllowed=false
+        lateinit var owner:ImeSpeechDraft
+        owner=ImeSpeechDraft(epoch.coerceAtLeast(1),OpenLessNative::nativeImeActorLiveCall,OpenLessNative::nativeInvoke,
+            {frame->handler.post {
+                if(speechDraft!==owner || sessionEpoch!=epoch)return@post
+                if(isSensitiveField(currentInputEditorInfo)){cancelImeSession();closeSpeechDraft();return@post}
+                speechFrame=frame
+                if(frame.revoked || frame.timedOut) {
+                    cancelImeSession()
+                    // Retain only a copyable draft after cleanup; never resurrect write authority.
+                    speechFrame=frame
+                    paintSpeechPreview()
+                    return@post
+                }
+                if(speechNativeAllowed && !frame.revoked && !speechFinished && frame.text.isNotEmpty() &&
+                    (frame.text!=speechWritten || frame.settled)) {
+                    if(p.apply(++speechWriteRevision,frame.text,frame.settled)) {
+                        speechWritten=frame.text;if(frame.settled)speechFinished=true
+                    }else if(!p.staleFrame){ p.revoke();speechNativeAllowed=false;if(p.touched){liveQuarantined=true;owner.revoke()} }
+                }
+                paintSpeechPreview()
+            }}, {handler.post { if(speechDraft===owner){
+                if(isSensitiveField(currentInputEditorInfo)){cancelImeSession();return@post}
+                if(imeSessionId==null && speechFrame==null){cancelImeSession();setState("error","实时草稿需独立 ASR 渠道，请检查设置")}
+                else updateStatus("语音草稿保留，润色不可用")
+            } }}, {handler.post {if(speechDraft===owner && sessionEpoch==epoch){
+                if(isSensitiveField(currentInputEditorInfo)||currentInputConnection!==connection){cancelImeSession();return@post}
+                // No legacy lease binding while SpeechCoordinator is DraftOnly.
+                speechNativeAllowed=false
+                start()
+            }}}, allowed={sessionEpoch==epoch && currentInputConnection===connection && !isSensitiveField(currentInputEditorInfo)})
+        speechDraft=owner
+        return true
+    }
+    private fun paintSpeechPreview() {
+        val f=speechFrame?:return
+        speechPreview?.apply { text=if(f.suggestion!=null) "${f.text}\n迟到润色建议（未采用）：${f.suggestion}" else f.text
+            visibility=if(text.isNotEmpty())View.VISIBLE else View.GONE }
+        speechWords?.apply {
+            removeAllViews()
+            if(!f.revoked)f.words.forEachIndexed{word,w->addView(android.widget.Button(this@OpenLessImeService).apply{text=w.original;setOnClickListener{
+                val owner=speechDraft?:return@setOnClickListener
+                val labels=(listOf(w.original)+w.alternatives).toTypedArray()
+                val dialog=android.app.AlertDialog.Builder(this@OpenLessImeService).setTitle("词级替代：${w.original}").setItems(labels){_,choice->
+                    if(speechDraft===owner&&speechFrame?.revision==f.revision){val evidence=if(speechNativeAllowed)speechPreedit?.choiceEvidence()else null;if(!speechNativeAllowed||evidence!=null)owner.chooseWord(f.revision,word,choice,evidence)}
+                }.create()
+                dialog.window?.setType(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG);dialog.window?.attributes=dialog.window?.attributes?.apply{token=windowToken};dialog.show()
+            }})}
+        }
+        speechConfirm?.apply {
+            if(f.words.isNotEmpty()&&!f.settled){visibility=View.VISIBLE;isEnabled=true;text="完成词级选择";setOnClickListener{speechDraft?.finishWords()};return@apply}
+            setOnClickListener{confirmSpeechDraft()}
+            visibility=if(f.settled && f.target.isNotEmpty() && !speechFinished)View.VISIBLE else View.GONE
+            isEnabled=speechPreedit?.touched!=true
+            val canConfirm=!liveQuarantined&&speechNativeAllowed&&speechPreedit?.valid==true
+            text=if(!isEnabled)"仅预览：请检查编辑器，不重复写入" else if(canConfirm)"确认草稿上屏" else "复制草稿（不写入编辑器）"
+            if(!canConfirm)setOnClickListener{copySpeechDraft()}
+        }
+    }
+    private fun confirmSpeechDraft() {
+        val f=speechFrame?:return
+        if(isSensitiveField(currentInputEditorInfo)){cancelImeSession();closeSpeechDraft();return}
+        if(!f.settled || f.target.isEmpty() || speechPreedit?.touched==true)return
+        val p=speechPreedit
+        if(liveQuarantined || !speechNativeAllowed || p?.valid!=true){
+            // Revocation after painting a confirm button is preview-only. Never silently
+            // change that tap into clipboard export; a separately labelled tap is required.
+            speechNativeAllowed=false;paintSpeechPreview();return
+        }
+        // Re-read the original anchor and consume a one-shot native/Core lease plan.
+        if(p.confirmOnce(++speechWriteRevision,f.target)){
+            speechFinished=true;closeSpeechDraft()
+        }else{
+            speechNativeAllowed=false
+            if(p.touched){liveQuarantined=true;speechDraft?.revoke()}
+            paintSpeechPreview()
+        }
+    }
+
+    private fun copySpeechDraft() {
+        val f=speechFrame?:return
+        if(isSensitiveField(currentInputEditorInfo)){cancelImeSession();closeSpeechDraft();return}
+        if(!f.settled || f.target.isEmpty() || speechPreedit?.touched==true)return
+        getSystemService(android.content.ClipboardManager::class.java)
+            ?.setPrimaryClip(android.content.ClipData.newPlainText("语音草稿",f.target))
+        closeSpeechDraft()
+    }
 
     private fun updateProducerTarget(attribute: EditorInfo?, newTarget: Boolean = false) {
         if (nativeProducerBridge == null) return
@@ -147,13 +377,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun sendImeCommand(action: String, cursorContext: AndroidCursorContext? = null): Boolean = try {
+        check(speechDraft==null || action in listOf("start","stop","cancel"))
         val request = org.json.JSONObject().apply {
             put("action", action)
             put("requestId", imeRequestId)
             imeSessionId?.let { put("sessionId", it) }
-            put("raw", rawModeArmed)
-            put("quickNote", quickNoteArmed)
-            put("cloud", cloudNoteArmed)
+            put("raw", rawModeArmed || speechDraft!=null)
+            put("quickNote", quickNoteArmed && speechDraft==null)
+            put("cloud", cloudNoteArmed && speechDraft==null)
             // Core builds the prompt envelope; only the session's "start" carries the snapshot.
             if (action == "start" && cursorContext != null) {
                 cursorContext.packageName?.let { put("frontApp", it) }
@@ -191,6 +422,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun cancelImeSession() {
+        closeSpeechDraft()
         if (imeRequestId != 0L) { lastCancelledImeRequest = imeRequestId; sendImeCommand("cancel") }
         imeRequestId = 0L
         imeSessionId = null
@@ -209,6 +441,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun stopImeSession() {
+        speechDraft?.stopCapture()
+        if(isSensitiveField(currentInputEditorInfo)){cancelImeSession();return}
         imeStopRequested = true
         imeCaptureEnded = true
         if (imeSessionId == null) pendingImeStop = true
@@ -245,6 +479,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     return
                 }
                 imeSessionId = identity
+                speechDraft?.bind(identity)
                 if (!ImeVoiceFramePolicy.canApplyQueuedStartActions(buffered?.state)) {
                     // The backend already stopped/failed before this ack. Stop is
                     // not idempotent: never send another stop just to obtain text.
@@ -279,9 +514,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     else submitCloudNoteText(event.optString("text"), destination, imeRequestId)
                 }
                 else if (event.optBoolean("quickNote")) setState("done", ui("笔记已记录", "Note saved"))
-                else commitImeText(event.optString("text"))
+                else if(speechDraft!=null) {
+                    if(isSensitiveField(currentInputEditorInfo)){cancelImeSession();closeSpeechDraft()}
+                    else speechDraft?.finalText(event.optString("text"),event.optJSONArray("wordAlternatives"))
+                    setState("done", "草稿已保留，正在最终润色")
+                } else commitImeText(event.optString("text"))
             }
             "error" -> {
+                if(isSensitiveField(currentInputEditorInfo))closeSpeechDraft() else speechDraft?.finalText(null)
                 typingVoiceOwner = null
                 imeFrameGate.finish(activeImeOwner)
                 activeImeOwner = null
@@ -718,6 +958,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * path's own commitEnglishChar() ever calls commitText().
      */
     private fun toggleLatinInputMode() {
+        if (!liveHandoff()) return
         englishComposingWord.clear()
         invalidateEnglishCandidates()
         clearPinyinComposingInEditor()
@@ -729,6 +970,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         performKeyHaptic()
         updateAutoShift(refresh = false)
         refreshInputView()
+        startLiveImeIfAllowed()
     }
 
     /**
@@ -740,6 +982,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * to the mode, not an optional suggestion feature.
      */
     private fun refreshLatinCandidateBar() {
+        liveIme?.let { it.repaint();return }
         if (latinInputMode == LatinInputMode.PINYIN) {
             rimePinyinController.refresh { renderPinyinCandidates(it) }
         } else {
@@ -755,8 +998,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private val clipboardManager by lazy { getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager }
     private val clipboardHistoryListener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
-        val text = clipboardManager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
-            ?.coerceToText(this)?.toString()
+        // Do not even read clipboard payloads in private/unknown fields, or while
+        // the experimental owner is enabled (including its quarantined state).
+        if (!isInputViewShown || currentInputConnection == null || isSensitiveField(currentInputEditorInfo) || liveIme != null || liveQuarantined ||
+            getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getBoolean("ime_actor_enabled", false)) return@OnPrimaryClipChangedListener
+        if (clipboardSourceSensitive()) return@OnPrimaryClipChangedListener
+        val clip=clipboardManager.primaryClip ?: return@OnPrimaryClipChangedListener
+        if(android.os.Build.VERSION.SDK_INT>=24&&clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE",false)==true)return@OnPrimaryClipChangedListener
+        val text = clip.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
         if (!text.isNullOrBlank()) {
             OpenLessClipboardHistory.recordCopy(this, text)
             offerClipboardQuickChip(text)
@@ -789,6 +1038,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onDestroy() {
+        signalImeMemory("extension_stopping")
+        stopLiveIme(); liveImeSerial++
         draftBar?.cancelInteractions()
         cancelImeSession()
         revokeProducerTarget()
@@ -855,6 +1106,18 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    override fun onComputeInsets(outInsets:Insets) {
+        super.onComputeInsets(outInsets)
+        val panel=typingPanel?:return
+        if(!panel.isFloatingForm)return
+        val location=IntArray(2);panel.getLocationInWindow(location)
+        val bounds=panel.floatingBounds().apply{offset(location[0],location[1])}
+        outInsets.contentTopInsets=surfaceHost?.height?:bounds.bottom
+        outInsets.visibleTopInsets=outInsets.contentTopInsets
+        outInsets.touchableInsets=Insets.TOUCHABLE_INSETS_REGION
+        outInsets.touchableRegion.set(bounds)
+        for(view in listOf(speechWords?.parent as? View,speechConfirm)){if(view!=null&&view.visibility==View.VISIBLE&&view.height>0){val p=IntArray(2);view.getLocationInWindow(p);outInsets.touchableRegion.op(android.graphics.Rect(p[0],p[1],p[0]+view.width,p[1]+view.height),android.graphics.Region.Op.UNION)}}
+    }
     override fun onCreateInputView(): View {
         val host = ImeSurfaceHost(this)
         surfaceHost = host
@@ -888,7 +1151,17 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 if (clipboardHistoryMode) buildClipboardHistoryView() else buildClipboardView()
             else -> buildVoiceInputView()
         }
-        val keyboard = applyKeyboardRaise(content)
+        val speechPrefs=getSharedPreferences("openless_ime_ui",MODE_PRIVATE)
+        val speechUi=nativeProducerBridge!=null && speechPrefs.getBoolean("ime_actor_enabled",false) && speechPrefs.getBoolean("ime_speech_draft",false)
+        val keyboard = if(speechUi){
+            val speechContainer=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL
+                speechPreview=TextView(this@OpenLessImeService).apply { textSize=18f;setPadding(dp(12),dp(4),dp(12),dp(4));maxLines=4;visibility=View.GONE }
+                speechConfirm=android.widget.Button(this@OpenLessImeService).apply { visibility=View.GONE;setOnClickListener {confirmSpeechDraft()} }
+                speechWords=android.widget.LinearLayout(this@OpenLessImeService).apply{orientation=android.widget.LinearLayout.HORIZONTAL}
+                addView(speechPreview);addView(android.widget.HorizontalScrollView(this@OpenLessImeService).apply{addView(speechWords)});addView(speechConfirm);addView(content)
+            }
+            paintSpeechPreview();applyKeyboardRaise(speechContainer)
+        }else{speechPreview=null;speechConfirm=null;speechWords=null;applyKeyboardRaise(content)}
         keyboardSurface = keyboard
         val draft = buildDraftBar()
         surfaceHost?.render(keyboard, draft, draftEdit)
@@ -932,7 +1205,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
-    private fun dictationEditingLocked(): Boolean = voiceUiState().editorLocked
+    private fun dictationEditingLocked(): Boolean = voiceUiState().editorLocked || liveQuarantined
 
     private fun ownsImeRequest(): Boolean = activeImeOwner?.matches(sessionEpoch, imeRequestId) == true
     private fun hasForeignVoiceActivity(): Boolean = (externalRecording || externalProcessing) && !ownsImeRequest()
@@ -948,6 +1221,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun handleVoiceGesture(action: ImeVoiceGesture) {
+        if(speechDraft!=null && action!=ImeVoiceGesture.TAP && action!=ImeVoiceGesture.CANCEL)return
         if (hasForeignVoiceActivity()) { renderVoiceUi(); return }
         if (processing && action != ImeVoiceGesture.CANCEL) return
         when (action) {
@@ -1084,6 +1358,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun selectInputMode(selected: InputMode, slideDirection: Int? = null) {
+        if (!liveHandoff()) return
         if (recording || processing) cancelDictation()
         inputMode = selected
         saveInputMode(selected)
@@ -1104,6 +1379,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         clearEnglishAutoText()
         updateAutoShift(refresh = false)
         if (slideDirection != null) refreshInputView(slideDirection) else refreshInputView()
+        startLiveImeIfAllowed()
     }
 
     /**
@@ -1133,7 +1409,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             onAction = ::handleTypingAction,
             onFeedback = ::performKeyHaptic,
             onVoiceStart = {
-                if (recording || processing) {
+                if (!liveHandoff(true)) false
+                else if (recording || processing) {
                     false
                 } else if (!rimePinyinController.isEmpty()) {
                     updateStatus(ui("请先确认拼音候选，再开始说话", "Confirm the Pinyin candidate before speaking"))
@@ -1165,9 +1442,40 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             interfaceEnglish = englishUi,
             interactionPolicy = interactionPolicy(),
             onClearPreedit = ::clearPinyinEncoding,
+            onClearField = { if(!dictationEditingLocked()) liveIme?.clearField() },
             onCommitRawPreedit = ::commitRawPinyinInput,
             onCursorMove = ::handleTypingCursorMove,
             onDeleteWord = ::handleTypingDeleteWord,
+            onDeleteGesture = { steps, finished, recall ->
+                val actor=liveIme
+                if(actor==null) false else {
+                    if(!dictationEditingLocked()) actor.deleteGesture(steps,finished,recall)
+                    true
+                }
+            },
+            collectLetterTrace = { liveIme?.blocked == false && !liveQuarantined && !recording && !processing },
+            preferGlide = { liveIme?.blocked == false && (ImeLetterGestureMode.read(getSharedPreferences("openless_ime_ui", MODE_PRIVATE))==ImeLetterGestureMode.Glide) },
+            onToolbarVoice = { if(!dictationEditingLocked()) selectInputMode(InputMode.VOICE) },
+            onToolbarSettings = ::openKeyboardSettings,
+            onSystemInputMethod = { if(!dictationEditingLocked()) (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showInputMethodPicker() },
+            onLiteral = { value -> val actor=liveIme
+                if(actor!=null && !actor.blocked && !actor.hasDraft()){actor.insertLiteral(value);true}
+                else {updateStatus("请先启用事务输入并确认草稿");false}
+            },
+            onCandidateExpand = { if (liveIme == null && latinInputMode == LatinInputMode.PINYIN) rimePinyinController.expand(::renderPinyinCandidates) },
+            onPreeditCursor = { position -> val actor=liveIme;if(actor!=null){actor.setDraftCursor(position);true}else false },
+            onTouchLayout = { liveIme?.configureLetters(it) },
+            onTouchCancelled = { liveIme?.cancelTouch() },
+            onLetterTouch = { key, x, y, trace ->
+                val actor = liveIme
+                if (actor == null) false else if (dictationEditingLocked()) true else {
+                    val prefs = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
+                    if (ImeLetterGestureMode.read(prefs)==ImeLetterGestureMode.Glide && trace.size >= 4 &&
+                        trace.zipWithNext().sumOf { (a,b) -> kotlin.math.hypot((a.first-b.first).toDouble(), (a.second-b.second).toDouble()) } > 0.3) actor.glide(trace)
+                    else { actor.input(key); actor.touch(key.lowercase(), x, y); consumeShiftOnce() }
+                    true
+                }
+            },
         ).also {
             typingPanel = it
             renderTypingKeyboard()
@@ -1205,7 +1513,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun handleTypingAction(action: ImeKeyAction) {
-        if (recording || processing) return
+        if (recording || processing || dictationEditingLocked()) return
+        liveIme?.let { actor ->
+            when (action) {
+                is ImeKeyAction.Text -> { actor.input(action.value); consumeShiftOnce(); return }
+                ImeKeyAction.Backspace -> { actor.backspace(); return }
+                ImeKeyAction.Space -> { actor.space(); return }
+                ImeKeyAction.Enter -> { if (actor.hasDraft()) { actor.confirm(); return }; if (!liveHandoff()) return }
+                else -> Unit
+            }
+        }
         when (action) {
             is ImeKeyAction.Text -> commitEnglishChar(action.value)
             ImeKeyAction.Backspace -> englishDeleteBackward()
@@ -1250,7 +1567,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // user tapping Shift there wants lowercase, not caps lock.
         shiftState = when {
             autoShift && shiftState == ShiftState.SHIFT_ONCE -> ShiftState.OFF
-            shiftState == ShiftState.OFF -> ShiftState.SHIFT_ONCE
+            shiftState == ShiftState.OFF -> if(getSharedPreferences("openless_ime_ui",MODE_PRIVATE).getBoolean("ime_shift_lock",false))ShiftState.CAPS_LOCK else ShiftState.SHIFT_ONCE
             shiftState == ShiftState.SHIFT_ONCE -> ShiftState.CAPS_LOCK
             else -> ShiftState.OFF
         }
@@ -1356,6 +1673,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         leadingLabel: String? = null,
         statusHint: String? = null,
     ) {
+        if (liveIme != null || liveQuarantined) return
         val epoch = sessionEpoch
         typingPanel?.submitCandidates(candidates.map { candidate ->
             ImeTypingPanel.Candidate(
@@ -1406,18 +1724,23 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun clearPinyinEncoding() {
+        liveIme?.let { it.clearDraft(); return }
+        if (liveQuarantined) return
         clearPinyinComposingInEditor()
         rimePinyinController.clear()
         renderPinyinCandidates(emptyList())
     }
 
     private fun commitRawPinyinInput() {
+        liveIme?.let { it.commitRaw(); return }
+        if (liveQuarantined) return
         if (latinInputMode != LatinInputMode.PINYIN || ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) return
         rimePinyinController.commitRawInput({ renderPinyinCandidates(it) }, {})
     }
 
     private fun handleTypingCursorMove(delta: Int) {
-        if (delta == 0) return
+        if (delta == 0 || liveQuarantined) return
+        liveIme?.let { it.moveCursor(delta); return }
         if (latinInputMode == LatinInputMode.PINYIN && !rimePinyinController.isEmpty()) return
         finalizeEnglishComposingWord()
         val key = if (delta > 0) android.view.KeyEvent.KEYCODE_DPAD_RIGHT else android.view.KeyEvent.KEYCODE_DPAD_LEFT
@@ -1425,6 +1748,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun handleTypingDeleteWord() {
+        liveIme?.let { if (it.hasDraft()) { it.clearDraft(); return }; if (!liveHandoff()) return }
+        if (liveQuarantined) return
         if (latinInputMode == LatinInputMode.PINYIN && !rimePinyinController.isEmpty()) {
             clearPinyinEncoding()
             return
@@ -1510,8 +1835,47 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         typingPanel?.setClipboardSuggestion(null, {}, {})
     }
 
+    private fun showLiveCandidateActions(model:ImeLiveSession,row:ImeLiveRow) {
+        if(liveIme!==model||model.blocked)return
+        val dialog=android.app.AlertDialog.Builder(this).setTitle(row.text).setItems(arrayOf("屏蔽此候选","临时降权","本会话置顶","取消置顶")){_,which->model.candidateAction(row,listOf("block","lower","pin","unpin")[which])}.create()
+        dialog.window?.setType(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG)
+        dialog.window?.attributes=dialog.window?.attributes?.apply{token=window?.window?.decorView?.windowToken}
+        dialog.show()
+    }
+    private fun clipboardSourceSensitive(): Boolean =
+        android.os.Build.VERSION.SDK_INT >= 24 && clipboardManager.primaryClipDescription?.extras
+            ?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true
+    private fun requestLiveHistory(model:ImeLiveSession) {
+        if(liveIme!==model||model.blocked||liveImePort?.readNow()==null||!model.clipboardEnabled)return
+        model.showClipboard()
+        if(isSensitiveField(currentInputEditorInfo)||clipboardSourceSensitive())return
+        val clip=clipboardManager.primaryClip?:return
+        if(android.os.Build.VERSION.SDK_INT>=24&&clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE",false)==true)return
+        val text=clip.takeIf{it.itemCount>0}?.getItemAt(0)?.text?:return
+        if(text.length<=4096)model.showClipboard(text.toString(),false)
+    }
+    private fun requestSystemCode(model:ImeLiveSession) {
+        if(liveIme!==model||model.blocked||liveImePort?.readNow()==null)return
+        val code=ImeSystemCode.take()
+        if(code!=null)model.offerSuggestions("验证码 $code")
+        else runCatching{startActivity(android.content.Intent(this,ImeSmsConsentActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))}.onFailure{updateStatus("系统短信授权界面不可用，请手动输入验证码")}
+    }
+    private fun requestLiveSuggestions(model:ImeLiveSession) {
+        if(liveIme!==model||model.blocked||liveImePort?.readNow()==null)return
+        if(isSensitiveField(currentInputEditorInfo)||clipboardSourceSensitive())return
+        val clip=clipboardManager.primaryClip?:return
+        if(android.os.Build.VERSION.SDK_INT>=24&&clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE",false)==true)return
+        val text=clip.takeIf{it.itemCount>0}?.getItemAt(0)?.text?:return
+        if(text.length<=4096)model.offerSuggestions(text.toString())
+    }
     private fun renderClipboardQuickChip() {
         val panel = typingPanel ?: return
+        if(liveQuarantined){panel.setClipboardSuggestion(null,{},{});return}
+        liveIme?.let { model ->
+            if(liveSuggestion!=null){panel.setClipboardSuggestion(null,{},{});return}
+            panel.setClipboardSuggestion("读取剪贴板建议",{requestLiveSuggestions(model)}, {panel.setClipboardSuggestion(null,{},{})})
+            return
+        }
         val now = android.os.SystemClock.elapsedRealtime()
         val payload = quickChipPayload
         val label = quickChipLabel
@@ -1642,6 +2006,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun pasteClipboardHistory(text: String) {
+        if (!liveHandoff()) return
         if (currentInputConnection?.commitText(text, 1) == true) {
             OpenLessClipboardHistory.recordCopy(this, text)
             clipboardHistoryMode = false
@@ -1700,6 +2065,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private fun performKeyHaptic() {
         val preferences = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
+        if(preferences.getBoolean("ime_key_sound",false)) runCatching {
+            (getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager).playSoundEffect(android.media.AudioManager.FX_KEY_CLICK)
+        }
         if (!preferences.getBoolean("key_haptic_enabled", true)) return
         val durationMs = preferences.getLong("key_haptic_duration_ms", 12L).coerceIn(1L, 500L)
         val amplitude = preferences.getInt("key_haptic_amplitude", 55).coerceIn(1, 255)
@@ -1738,7 +2106,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun commitEnglishChar(char: String) {
-        if (char.isEmpty()) return
+        if (char.isEmpty() || liveQuarantined) return
+        liveIme?.let { it.input(char); consumeShiftOnce(); return }
         if (latinInputMode == LatinInputMode.PINYIN && !ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) {
             if (char.length == 1 && char[0].isLetter()) {
                 // Feed letter to Rime composition; preserve uppercase when Shift/CapsLock is on
@@ -1840,6 +2209,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * sitting in front of the inserted word instead of being replaced by it.
      */
     private fun selectEnglishCandidate(word: String) {
+        if (liveIme != null || liveQuarantined) return
         if (!personalizedLearningAllowed()) return
         val connection = currentInputConnection ?: return
         val typed = englishComposingWord.toString()
@@ -1906,24 +2276,27 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun renderPinyinCandidates(candidates: List<String>) {
+        if (liveIme != null || liveQuarantined) return
         val preedit = rimePinyinController.currentPreedit().takeIf { it.isNotEmpty() }
         syncPinyinComposingText(preedit)
         val allowForget = personalizedLearningAllowed() && preedit != null
         populateLatinCandidateRow(
-            candidates.map { char ->
+            candidates.mapIndexedNotNull { index, char ->
+                val token = rimePinyinController.token(index)?.takeIf { it.text == char } ?: return@mapIndexedNotNull null
                 LatinCandidate(
                     char,
-                    longPress = if (allowForget) ({ forgetPinyinCandidate(char) }) else null,
-                ) { selectPinyinCandidate(char) }
+                    longPress = if (allowForget && token.index >= 0) ({ forgetPinyinCandidate(token) }) else null,
+                ) { selectPinyinCandidate(token) }
             },
             leadingLabel = preedit,
             statusHint = rimePinyinController.statusHint(),
         )
     }
 
-    private fun forgetPinyinCandidate(word: String) {
+    private fun forgetPinyinCandidate(token: RimeCandidateToken) {
+        val word = token.text
         if (!personalizedLearningAllowed()) return
-        rimePinyinController.deleteCandidate(word, { renderPinyinCandidates(it) }) { deleted ->
+        rimePinyinController.deleteCandidate(token, { renderPinyinCandidates(it) }) { deleted ->
             if (deleted) {
                 performKeyHaptic()
                 OpenLessNativeNotice.makeText(this, ui("已删除「$word」", "Removed \"$word\""), Toast.LENGTH_SHORT).show()
@@ -1932,7 +2305,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     /** Candidate tap is the ONLY way a pinyin candidate reaches the field — see toggleLatinInputMode()'s doc comment on why Space deliberately never does this. */
-    private fun selectPinyinCandidate(char: String) {
+    private fun selectPinyinCandidate(char: RimeCandidateToken) {
         if (ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) return
         rimePinyinController.selectCandidate(char) { renderPinyinCandidates(it) }
     }
@@ -1945,6 +2318,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * which every InputConnection implementation replaces the selection with.
      */
     internal fun deleteBackward() {
+        if (liveQuarantined) return
+        liveIme?.let { it.backspace(); return }
         val connection = currentInputConnection ?: return
         val selected = connection.getSelectedText(0)
         if (!selected.isNullOrEmpty()) {
@@ -1958,6 +2333,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     internal fun sendEnterKey() {
+        if (!liveHandoff()) return
         clearEnglishAutoText()
         if (inputMode == InputMode.ENGLISH && latinInputMode == LatinInputMode.PINYIN &&
             !ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) {
@@ -1985,6 +2361,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        stopLiveIme(); liveImeSerial++; liveQuarantined = false
         cancelImeSession()
         revokeProducerTarget()
         closeDraft()
@@ -2010,7 +2387,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         rimePinyinController.resetAssociationContext()
         rimePinyinController.setLearningAllowed(personalizedLearningAllowed())
         rimePinyinController.bindCommit { text ->
-            if (ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) false
+            if (liveIme != null || liveQuarantined) false
+            else if (ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) false
             else if (currentInputConnection?.commitText(text, 1) == true) {
                 dropPinyinComposingState()
                 rimePinyinController.recordCommittedText(text)
@@ -2045,6 +2423,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        signalImeMemory("visible_idle")
+        startLiveImeIfAllowed()
         producerViewActive = true
         updateProducerTarget(info)
         refreshInteractionPolicy()
@@ -2080,10 +2460,29 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    private fun signalImeMemory(signal: String) {
+        if (signal != "visible_idle" && OpenLessRime.isReady) {
+            RimeTaskQueue.executor.execute { runCatching { OpenLessRime.request("trim_prediction") } }
+        }
+        runCatching { OpenLessNative.nativeImeActorLiveCall("memory_signal", "", org.json.JSONObject.quote(signal)) }
+    }
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        signalImeMemory(when {
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> "background"
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> "critical"
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> "background"
+            else -> "moderate"
+        })
+    }
+
     private fun keyboardFootprintKey(): String =
         "${keyboardPanelHeightDp()}:${raiseHeightDp(this)}:$inputMode:$latinInputMode:${personalizedLearningAllowed()}:$isDarkTheme:$englishUi:draft=$draftToken:${draftEdit != null}"
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        signalImeMemory("hidden")
+        stopLiveIme(); liveImeSerial++
         draftBar?.cancelInteractions()
         keyboardHeader?.cancelInteractions()
         typingPanel?.closeTransientUi()
@@ -2118,6 +2517,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onFinishInput() {
+        stopLiveIme(); liveImeSerial++
         keyboardHeader?.cancelInteractions()
         typingPanel?.closeTransientUi()
         clipboardPanel?.cancelInteractions()
@@ -2160,6 +2560,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         updateDictationResultControls()
     }
 
+    override fun onUpdateExtractedText(token: Int, text: android.view.inputmethod.ExtractedText?) {
+        super.onUpdateExtractedText(token,text)
+        speechPreedit?.let { p->if(!speechFinished){p.observeExtracted(token,text);if(!p.valid){speechNativeAllowed=false;speechDraft?.revoke()}} }
+        if (liveImePort?.observeExtracted(token,text) == true) liveIme?.observeExternalChange()
+    }
+
     override fun onUpdateSelection(
         oldSelStart: Int,
         oldSelEnd: Int,
@@ -2169,6 +2575,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        speechPreedit?.let { p->
+            if(!speechFinished){p.observeSelection(newSelStart,newSelEnd,candidatesStart,candidatesEnd);if(!p.valid){speechNativeAllowed=false;speechDraft?.revoke()}}
+        }
+        liveImePort?.let { port ->
+            if (!port.writing) {
+                val old = port.last?.state?.toString(); val next = port.readNow()?.state?.toString()
+                if (old != next) liveIme?.observeExternalChange()
+            }
+            return
+        }
         if (draftEdit == null) invalidateEnglishAutoTextSelection(newSelStart, newSelEnd)
         // Selecting another span must not discard the user's pending undo/redo.
         if (newSelStart < 0 || newSelStart != newSelEnd) return
@@ -2204,7 +2620,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     internal fun toggleDictation(initialCloud: Boolean = false) {
+        if (!recording && !liveHandoff(true)) return
         if (processing) return
+        if (!recording) closeSpeechDraft()
         if (recording && quickNoteArmed) {
             quickNoteDictation()
             return
@@ -2288,13 +2706,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             externalProcessing = false
             externalVoiceSessionId = null
             pendingImeStop = false
-            if (!sendImeCommand("start", captureCursorContext())) {
-                recording = false
-                processing = false
-                imeFrameGate.finish(activeImeOwner)
-                activeImeOwner = null
+            val start:()->Unit = {
+                if (!sendImeCommand("start", if(speechDraft==null)captureCursorContext() else null)) {
+                    recording = false;processing = false
+                    imeFrameGate.finish(activeImeOwner);activeImeOwner = null
+                    closeSpeechDraft()
+                }
                 updateStatus(currentMessage)
-            } else updateStatus(currentMessage)
+            }
+            if(!beginSpeechDraft(start))start()
         }
     }
 
@@ -2589,17 +3009,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun invalidateSession(message: String) {
+        closeSpeechDraft()
         sessionEpoch++
         updateStatus(message)
     }
 
     internal fun isSensitiveField(attribute: EditorInfo?): Boolean {
-        val inputType = attribute?.inputType ?: return false
-        val variation = inputType and InputType.TYPE_MASK_VARIATION
-        return (inputType and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER ||
-            variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-            variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
-            variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        val editor = attribute ?: return true
+        return (editor.inputType and InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT ||
+            !ImeLearningPolicy.allowsLearning(editor.inputType, editor.imeOptions)
     }
 
     private fun updateStatus(message: String) {
@@ -3110,6 +3528,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun commitImeText(text: String) {
+        if(liveQuarantined || liveIme!=null){
+            recording=false;processing=false
+            setState("error","事务输入尚未移交或结果未知，请检查文本并重新聚焦")
+            return
+        }
         if (text.isBlank()) {
             recording = false
             processing = false
@@ -3219,6 +3642,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * [requireSelection] — the whole last dictation result.
      */
     private fun openDictationEditDraft(requireSelection: Boolean) {
+        if (!liveHandoff()) return
         if (draftEdit != null || recording || processing) return
         val connection = currentInputConnection ?: return
         val selected = connection.getSelectedText(0)?.toString()?.takeIf { it.isNotEmpty() }
