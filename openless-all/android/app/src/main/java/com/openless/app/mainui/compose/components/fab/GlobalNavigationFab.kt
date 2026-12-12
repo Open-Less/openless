@@ -51,7 +51,7 @@ fun GlobalNavigationFab(
             modifier = modifier
                 .testTag(GlobalFabSemantics.ROOT)
                 .semantics(mergeDescendants = true) { invisibleToUser() },
-        )
+        ) {}
         return
     }
 

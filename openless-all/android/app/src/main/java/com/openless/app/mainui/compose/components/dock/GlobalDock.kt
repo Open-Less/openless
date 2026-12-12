@@ -73,7 +73,7 @@ fun GlobalDock(
             modifier = modifier
                 .testTag(GlobalDockSemantics.ROOT)
                 .semantics(mergeDescendants = true) { invisibleToUser() },
-        )
+        ) {}
         return
     }
 
