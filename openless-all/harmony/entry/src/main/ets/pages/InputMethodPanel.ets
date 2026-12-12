@@ -476,6 +476,8 @@ struct InputMethodPanel {
   @State popupId: string = '';
   @State popupText: string = '';
   @LocalStorageLink('clipboardItems') clipboardItems: ClipboardEntry[] = [];
+  @LocalStorageLink('clipboardPreviewLease') clipboardPreviewLease: number = 0;
+  @LocalStorageLink('clipboardPreviewText') clipboardPreviewText: string = '';
   @LocalStorageLink('clipboardStatus') clipboardStatus: string = '';
   @LocalStorageLink('clipboardAutoRead') clipboardAutoRead: boolean = false;
   @LocalStorageLink('cloudEnabled') cloudEnabled: boolean = false;
@@ -527,6 +529,8 @@ struct InputMethodPanel {
   private deleteClearing:boolean=false;
   private deleteCancelled: boolean = false;
   private deleteTouch(event: TouchEvent): void {
+    if (event.type === TouchType.Down && event.touches.length === 1) inputSession.beginDeletePress();
+    else if (event.type !== TouchType.Move || event.touches.length !== 1) inputSession.endDeletePress();
     if (event.type === TouchType.Cancel || event.touches.length > 1) { this.deleteCancelled = true; this.deleteSliding = false; return; }
     if (event.type === TouchType.Down) this.deleteCancelled = false;
     if (this.deleteCancelled) return;
@@ -536,14 +540,14 @@ struct InputMethodPanel {
       const point=points.find((touch:TouchObject)=>touch.id===this.deleteOwner);
       // API 23 cannot prove a host range CAS/semantic lease. Consume dangerous
       // drag/clear intent (also after repeat); never fall back to a tap.
-      if(!point||Math.abs(point.x-this.deleteX)+Math.abs(point.y-this.deleteY)>38){this.deleteCancelled=true;this.deleteSliding=false;}
+      if(!point||Math.abs(point.x-this.deleteX)+Math.abs(point.y-this.deleteY)>38){this.deleteCancelled=true;this.deleteSliding=false;inputSession.endDeletePress();}
     }
   }
   private deleteClick(repeat: boolean = false): void {
     if (this.deleteCancelled) return;
     if(this.actorEnabled&&(this.deleteSliding||this.deleteClearing))return;
     if(repeat)this.deleteRepeated=true;
-    inputSession.backspace();
+    inputSession.backspace(repeat);
   }
   @LocalStorageLink('symbolResetRevision') @Watch('refreshSymbolLayouts') symbolResetRevision:number=0;
   @State sidebarSymbols:string[]=['，','。','？','！','、','；','：','…'];
@@ -671,6 +675,7 @@ struct InputMethodPanel {
   }
 
   private invalidateKeyHold(): void {
+    inputSession.endDeletePress();
     if (this.keyHold.invalidate()) inputSession.cancelVoiceHold();
   }
 
@@ -722,6 +727,10 @@ struct InputMethodPanel {
   /** 仅观察触摸流，不 stopPropagation / 不消费事件，保证原有 tap 与无障碍点击不变。 */
   private handleKeyTouch(keyId: string, event: TouchEvent): void {
     this.syncKeyHoldContext();
+    if (keyId.startsWith('backspace:')) {
+      if (event.type === TouchType.Down && event.touches.length === 1) inputSession.beginDeletePress();
+      else if (event.type !== TouchType.Move || event.touches.length !== 1) inputSession.endDeletePress();
+    }
     if (event.type === TouchType.Down) {
       // 任意第二指按下：统一 invalidate 全部键（split 右键新 Down 也必须取消左键 owned hold），
       // 并拒绝本事件的新 begin；两键的 late Up/tap 都由 keyHold 失效状态封住。
@@ -747,6 +756,7 @@ struct InputMethodPanel {
           if (this.keyHold.move(keyId, touch.id, touch.x, touch.y)) {
             // 出界即取消（InputSession 同步清 voiceHolding，UI 不会继续显示“松开输入”）；
             // 之后 Up/GestureEnd 由 policy 幂等返回 none，无需额外视觉状态。
+            if (keyId.startsWith('backspace:')) inputSession.endDeletePress();
             this.applyHoldResult(keyId, this.keyHold.cancelHeld(keyId));
           }
           return;
@@ -1483,6 +1493,21 @@ struct InputMethodPanel {
   }
 
   @Builder
+  clipboardFullPreview(lease: number) {
+    Column({ space: 8 }) {
+      Text('全文预览 · 确认后才粘贴').fontSize(14).fontColor(INK)
+      Scroll() {
+        Text(this.clipboardPreviewText).fontSize(16).fontColor(INK).width('100%')
+      }.height(160).width('100%').scrollBar(BarState.Auto)
+      Row({ space: 12 }) {
+        Button('取消').onClick(() => { inputSession.cancelClipboardPreview(lease); })
+        Button('确认粘贴全文').onClick(() => { inputSession.confirmClipboardPreview(lease); })
+      }
+    }.width('100%').padding(12).backgroundColor(KEY)
+      .onDisAppear(() => { inputSession.cancelClipboardPreview(lease); })
+  }
+
+  @Builder
   clipboardPanel() {
     // One scroller includes actions and empty state: no fixed toolbar can push
     // records outside the compact panel. The security component is unstyled.
@@ -1533,6 +1558,9 @@ struct InputMethodPanel {
                     secondaryButton: { value: '确认粘贴', action: () => { inputSession.useClipboardSuggestion(id); } } });
                 })
             }, (suggestion: ClipboardSuggestion) => suggestion.id + ':' + suggestion.expiresAt)
+          }
+          if (this.clipboardPreviewText) {
+            this.clipboardFullPreview(this.clipboardPreviewLease)
           }
           Text(this.clipboardStatus || '系统粘贴需授权；本地历史最多30条，验证码不保存。')
             .fontSize(12).fontColor(MUTED).width('100%')
@@ -1865,7 +1893,7 @@ struct InputMethodPanel {
           })
           .gesture(LongPressGesture({ repeat: true }).onAction(() => {
             this.syncKeyHoldContext();
-            if (this.keyHold.repeatAllowed('backspace:letters')) inputSession.backspace();
+            if (this.keyHold.repeatAllowed('backspace:letters')) inputSession.backspace(true);
           }))
         }
       }
@@ -2166,7 +2194,7 @@ struct InputMethodPanel {
           })
           .gesture(LongPressGesture({ repeat: true }).onAction(() => {
             this.syncKeyHoldContext();
-            if (this.keyHold.repeatAllowed('backspace:numpad')) inputSession.backspace();
+            if (this.keyHold.repeatAllowed('backspace:numpad')) inputSession.backspace(true);
           }))
         Button('.', { type: ButtonType.Normal }).height(this.keyHeight).width('100%').fontSize(glyphPrimarySize(this.keyFontSize, this.keyHeight, true))
           .fontColor(INK).backgroundColor(KEY).keySurface().padding(0).pressMotion().focusable(false)

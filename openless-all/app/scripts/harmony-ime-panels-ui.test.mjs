@@ -324,12 +324,13 @@ test('editor maintains exact per-action host/password/pending/confirmation and F
   }
 });
 
-test('number pad retains the entire backspace event chain byte-for-byte modulo whitespace', () => {
+test('number pad retains the backspace event chain with execution-time repeat authority', () => {
   const numpad = member('numberPad');
   const backspace = numpad.slice(numpad.indexOf("        Button('⌫',"), numpad.indexOf("        Button('.',"));
   assert.ok(backspace.includes(".fontColor('#FFFFFF').backgroundColor(ACTION_KEY).keySurface()"));
   // Pin the 740e21531 behavior independently of intentional keycap styling changes.
-  const behavior = backspace.slice(backspace.indexOf('.enabled('));
+  assert.ok(backspace.includes("if (this.keyHold.repeatAllowed('backspace:numpad')) inputSession.backspace(true)"));
+  const behavior = backspace.slice(backspace.indexOf('.enabled(')).replace('inputSession.backspace(true)', 'inputSession.backspace()');
   assert.equal(createHash('sha256').update(behavior.replace(/\s/g, '')).digest('hex'),
     'a2d0822b086352c5b1d2ede69eced9f4f7e8a95870e293f23482d2bc1c1a1f98');
   const enter = numpad.slice(numpad.indexOf('Button(this.enterLabel'));

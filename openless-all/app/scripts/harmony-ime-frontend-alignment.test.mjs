@@ -42,6 +42,7 @@ function probe() {
     AccessibilityActionInterceptResult: { ACTION_CONTINUE:0, ACTION_INTERCEPT:1 },
     ActionSheet: { show: options => calls.push(['menu',options]) },
     inputSession: {
+      beginDeletePress() {}, endDeletePress() {},
       selectActorCandidate: row => calls.push(['actorSelect',row]),
       actorCandidateAction: (row,action) => calls.push(['actorAction',row,action]),
       selectCandidateHandle: handle => calls.push(['select',handle]),

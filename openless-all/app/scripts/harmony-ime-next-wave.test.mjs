@@ -181,10 +181,9 @@ test('common emoji, supplementary Hanzi and combining marks retain actor code-po
 test('queued draft cursor stepping uses latest actor cursor rather than a stale UI snapshot', async () => {
   const exports={};
   vm.runInNewContext(ts.transpileModule(readFileSync(new URL('ets/imeactor/ImeLiveController.ts',root),'utf8'),
-    {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports,console,Promise,Date,Array,JSON,Math});
+    {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports,console,Promise,Date,Array,JSON,Math,require: id => { assert.equal(id,'../inputmethod/FrontendPolicy'); return p; }});
   const controller=new exports.ImeLiveController(async()=>{throw Error('no native needed');},{},async()=>[],()=>{},()=>{});
   controller.raw='a\u0301👩🏽‍💻b';controller.draftCursor=0;controller.knownDocumentRevision='doc';
-  controller.draftCursorStep=p.draftStep;
   controller.capture=async()=>({state:{document_revision:'doc'}});controller.query=async()=>{};
   controller.moveCursor(1);controller.moveCursor(1);await controller.tail;
   assert.equal(controller.draftCursor,6,'both serialized operations advance, without splitting either cluster');
@@ -268,6 +267,8 @@ test('pending clipboard read and rejection cannot recreate suggestions or status
     const code=`export class Probe {
       client={};candidateLease=0;clipboardSuggestions=[];suggestionSequence=0;suggestionTimer=-1;
       cloudEpoch=0;presentation={cancel(){}};actorPresentation={cancel(){}};
+      ${member(session,'endDeletePress','')}
+      ${member(session,'cancelClipboardPreview','')}
       requireFullAccess(){return true;}restrictedGrant(){return {};}grantValid(){return true;}
       insertRestrictedClipboard(text){writes.push(text);}
       ${member(session,'pasteClipboard','')}

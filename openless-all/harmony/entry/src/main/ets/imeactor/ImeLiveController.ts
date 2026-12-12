@@ -1,5 +1,6 @@
 // Platform-independent live integration coordinator. Native grants stay between this model and
 // editor port, never in candidate UI events. All calls/decoder work are async, finite FIFO.
+import { draftBoundary, draftStep } from '../inputmethod/FrontendPolicy';
 export interface LiveScope { session: string; generation: string; revision: string; }
 export interface LiveToken { session: string; transaction: string; attempt: string; }
 export interface LiveSpan { start: number; end: number; }
@@ -59,15 +60,13 @@ export class ImeLiveController {
     });
   }
   private lastSpaceAt: number = 0;
-  // Platform adapter injects code-point cluster stepping. Resolve it inside
-  // the serial queue so rapid arrows never reuse an obsolete UI cursor.
-  draftCursorStep?: (text:string,cursor:number,delta:number)=>number;
+  // Shared cluster stepping runs inside the serial queue, never on a stale UI cursor.
   setDraftCursor(position:number):void {
     if(this.blocked)return;this.lastSpaceAt=0;const sequence=++this.sequence;
-    this.enqueue(async()=>{this.lastSpaceAt=0;const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];this.draftCursor=-1;await this.refresh(snapshot);}else this.draftCursor=Math.max(0,Math.min(Array.from(this.raw).length,position));this.render(this.raw,this.rows,'草稿光标已移动');await this.query(sequence,false);});
+    this.enqueue(async()=>{this.lastSpaceAt=0;const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];this.draftCursor=-1;await this.refresh(snapshot);}else this.draftCursor=draftBoundary(this.raw,position);this.render(this.raw,this.rows,'草稿光标已移动');await this.query(sequence,false);});
   }
   private async editDraft(snapshot:LiveSnapshot,text:string,remove:boolean=false):Promise<void>{
-    const count=Array.from(this.raw).length;const pos=this.draftCursor<0?count:Math.min(count,this.draftCursor);const deleted=remove&&pos>0?1:0;
+    const count=Array.from(this.raw).length;const pos=draftBoundary(this.raw,this.draftCursor);const deleted=remove&&pos>0?pos-draftStep(this.raw,pos,-1):0;
     await this.refresh(snapshot);this.draftCursor=pos===count?-1:pos-deleted+Array.from(text).length;
     await this.command({command:'edit_composition',position:pos,delete_before:deleted,text});
   }
@@ -139,13 +138,22 @@ export class ImeLiveController {
       if(!this.proConfig.translation&&!dual&&!this.formulaDraft(this.raw+text)&&Array.from(text).length===1&&',.。，:;?!？！：；()[]{}（）【】\"\''.includes(text)){await this.punctuationNow(text);return;}
       if(!this.raw)this.literalDraft=false;const last=this.raw||snapshot.before;const literal=!this.english&&text==='。'&&/[0-9]$/.test(last)?'.':text;this.ink=[];this.lastSpaceAt=0;await this.editDraft(snapshot,literal);await this.query(sequence);});
   }
-  backspace(): void { if(this.blocked)return;this.lastSpaceAt=0;const sequence=++this.sequence;
-    this.enqueue(async()=>{
+  private repeatDeletePending: boolean = false;
+  backspace(valid?: () => boolean): void {
+    if(this.blocked || (valid && this.repeatDeletePending))return;
+    if (valid) this.repeatDeletePending = true;
+    this.lastSpaceAt=0;const sequence=++this.sequence;
+    if (this.closed || this.pending >= 32) {
+      if (!this.closed) this.render(this.raw,this.rows,'输入队列繁忙，本次事件未接收，请稍后重试');
+      this.repeatDeletePending = false; return;
+    }
+    this.enqueue(async()=>{ try {
+      if (valid && !valid()) return;
       this.lastSpaceAt=0;
-      if(this.raw){this.ink=[];this.samples=[];const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.draftCursor=-1;await this.refresh(snapshot);}else await this.editDraft(snapshot,'',true);await this.query(sequence);}
-      else if(this.undoArmed){const snapshot=await this.capture();await this.call('state',JSON.stringify(snapshot.state));const response=await this.command({command:'smart_backspace'},true);if(response.events.some(e=>e.event==='rejected')){this.undoArmed=false;await this.deleteNow(snapshot);return;}await this.drain(this.focus);this.undoArmed=false;if(!this.blocked)await this.query(sequence);}
-      else{await this.deleteNow(await this.capture());}
-    });
+      if(this.raw){this.ink=[];this.samples=[];const snapshot=await this.capture();if(valid&&!valid())return;if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.draftCursor=-1;await this.refresh(snapshot);}else await this.editDraft(snapshot,'',true);await this.query(sequence);}
+      else if(this.undoArmed){const snapshot=await this.capture();if(valid&&!valid())return;await this.call('state',JSON.stringify(snapshot.state));const response=await this.command({command:'smart_backspace'},true);if(response.events.some(e=>e.event==='rejected')){this.undoArmed=false;await this.deleteNow(snapshot);return;}await this.drain(this.focus);this.undoArmed=false;if(!this.blocked)await this.query(sequence);}
+      else{const snapshot=await this.capture();if(valid&&!valid())return;await this.deleteNow(snapshot);}
+    } finally { if (valid) this.repeatDeletePending = false; } });
   }
   choose(row: LiveRow): void {if(this.blocked)return;this.lastSpaceAt=0;const focus=this.focus;this.enqueue(async()=>{
     this.lastSpaceAt=0;
@@ -176,7 +184,7 @@ export class ImeLiveController {
       this.lastSpaceAt=0;const snapshot=await this.capture();
       if(this.raw){
         if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.draftCursor=-1;this.samples=[];await this.refresh(snapshot);}
-        else{const length=Array.from(this.raw).length;const steps=Math.max(-16,Math.min(16,Math.trunc(delta)));this.draftCursor=this.draftCursorStep?this.draftCursorStep(this.raw,this.draftCursor,steps):Math.max(0,Math.min(length,(this.draftCursor<0?length:this.draftCursor)+steps));}
+        else{const steps=Math.max(-16,Math.min(16,Math.trunc(delta)));this.draftCursor=draftStep(this.raw,this.draftCursor,steps);}
         this.render(this.raw,this.rows,'草稿光标已移动');await this.query(sequence,false);return;
       }
       await this.refresh(snapshot);await this.command({command:'move_cursor',delta:Math.max(-16,Math.min(16,Math.trunc(delta)))});await this.drain(this.focus);

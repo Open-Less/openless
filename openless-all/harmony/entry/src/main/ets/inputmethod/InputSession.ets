@@ -1,6 +1,6 @@
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, candidateAuthorized, actorSlotKey, ClipboardSuggestion, containsOtp, structuredClipboard, feedbackDuration, draftStep } from './FrontendPolicy';
+import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, candidateAuthorized, actorSlotKey, ClipboardSuggestion, containsOtp, structuredClipboard, feedbackDuration, clipboardNeedsPreview } from './FrontendPolicy';
 import { vibrator } from '@kit.SensorServiceKit';
 import { initializeRime, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo } from './RimeClient';
 import { preferences } from '@kit.ArkData';
@@ -60,6 +60,8 @@ class InputPanelState {
   kaomojiRecent: string[] = [];
   clipboardItems: ClipboardEntry[] = [];
   clipboardStatus: string = '';
+  clipboardPreviewText: string = '';
+  clipboardPreviewLease: number = 0;
   clipboardSuggestions: ClipboardSuggestion[] = [];
   imeReducedMotion: boolean = false;
   imeHighContrast: boolean = false;
@@ -201,7 +203,6 @@ class InputSession {
             if (imeStorage.get<string>('status') !== hint) imeStorage.setOrCreate('status',hint);
           });
         },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true&&HarmonyContactNames.names(context).length===0,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig(),(state:LiveStudio)=>{if(this.live===controller)imeStorage.setOrCreate('actorStudio',state);},(handle:string,frame:string):Promise<string>=>{const context=this.context;if(!context)return Promise.reject(new Error('IME context unavailable'));return nativeHost.invokeAsync('ime_translate',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'}));},(before:string):Promise<string[]>=>decoder.predict(before),(handle:string,frame:string):Promise<string>=>nativeHost.invokeAsync('ime_ai',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'})),():LiveHistory[]=>{const now=Date.now();return (this.clipboard?.list()||[]).filter((r:ClipboardEntry)=>r.usedAt>0&&r.usedAt<=now).slice(0,20).map((r:ClipboardEntry):LiveHistory=>({text:r.text,age_ms:now-r.usedAt,pinned:r.pinned}));},()=>{this.writerOwner.quarantine();imeStorage.setOrCreate('actorBlocked',true);});
-      controller.draftCursorStep = draftStep;
       this.live=controller;this.livePort=port;this.liveDecoder=decoder;imeStorage.setOrCreate('actorActive',true);
       controller.doubleSpaceEnabled=imeStorage.get<boolean>('doubleSpace')===true;
       controller.autoSpaceLetters=imeStorage.get<boolean>('autoSpaceLetters')===true;
@@ -337,6 +338,20 @@ class InputSession {
   private context?: InputMethodExtensionContext;
   private action: number = inputMethodEngine.ENTER_KEY_TYPE_UNSPECIFIED;
   private queue: Promise<void> = Promise.resolve();
+  private pendingEdits: number = 0;
+  private repeatPending: boolean = false;
+  private deletePress: number = 0;
+  private deleteHeld: boolean = false;
+  beginDeletePress(): void { this.deletePress++; this.deleteHeld = true; }
+  endDeletePress(): void { this.deletePress++; this.deleteHeld = false; }
+  private reserveEdit(): boolean {
+    if (this.pendingEdits >= 32) { imeStorage.setOrCreate('status', '输入队列已满，本次输入未接收，请稍后重试'); return false; }
+    this.pendingEdits++; return true;
+  }
+  private clipboardPreviewLease: number = 0;
+  private clipboardPreview?: RestrictedEditGrant;
+  private clipboardPreviewId: string = '';
+  private clipboardPreviewText: string = '';
   private generation: number = 0;
   // Security mode from IME Kit (BASIC=0 / FULL=1 / UNKNOWN=-1). Every
   // restricted capability reads this single fail-closed source.
@@ -380,6 +395,8 @@ class InputSession {
     if (!this.live && !this.actorSuspended) this.presentCandidates(this.localCandidates);
   }
   cancelFrontend(): void {
+    this.endDeletePress();
+    this.cancelClipboardPreview();
     this.clearClipboardSuggestions();
     this.candidateLease++;
     this.presentation.cancel();
@@ -761,6 +778,7 @@ class InputSession {
     const epoch = this.queueEpoch;
     if (!client) return;
     if (grant && !this.grantValid(grant)) return;
+    if (!this.reserveEdit()) return;
     const task = this.queue.then(async (): Promise<void> => {
       if (this.live || this.liveQuarantined || this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
       // A restricted edit must not run once its authority is gone.
@@ -782,7 +800,7 @@ class InputSession {
         console.error('[OpenLess IME] ' + kind + ' failed code=' + (error as BusinessError).code);
       }
     });
-    this.queue = task.catch(() => {});
+    this.queue = task.catch(() => {}).finally(() => { this.pendingEdits--; });
   }
 
   private editorCommand(kind: string, operation: (client: inputMethodEngine.InputClient) => Promise<void>, requiresFull: boolean = false): void {
@@ -918,8 +936,8 @@ class InputSession {
     }
   }
 
-  private async deleteText(client: inputMethodEngine.InputClient): Promise<boolean> {
-    if(this.live||this.liveQuarantined)return false;
+  private async deleteText(client: inputMethodEngine.InputClient, valid: () => boolean = (): boolean => true): Promise<boolean> {
+    if(this.live||this.liveQuarantined||!valid())return false;
     if (this.compatibilityEditor && imeStorage.get<boolean>('editorVerified') &&
       !imeStorage.get<boolean>('password')) {
       this.observeDispatched(client, client.deleteForward(1), 'delete');
@@ -927,7 +945,7 @@ class InputSession {
     }
     let timer: number = -1;
     const deadline = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 800); });
-    try { return await Promise.race([Promise.resolve().then(() => client.deleteForward(1)), deadline]); }
+    try { return await Promise.race([Promise.resolve().then(() => valid() ? client.deleteForward(1) : false), deadline]); }
     finally { clearTimeout(timer); }
   }
 
@@ -1034,11 +1052,16 @@ class InputSession {
     });
   }
 
-  backspace(): void {
+  backspace(repeat: boolean = false): void {
+    if (repeat && (!this.deleteHeld || this.repeatPending)) return;
     this.playKeySound('function');
     if(this.liveQuarantined)return;
-    if(this.live){this.live.backspace();return;}
-    this.rimeOperation('backspace', '');
+    const press = this.deletePress;
+    const valid = (): boolean => !repeat || (this.deleteHeld && press === this.deletePress);
+    if(this.live){this.live.backspace(repeat ? valid : undefined);return;}
+    if (repeat) this.repeatPending = true;
+    this.rimeOperation('backspace', '', false, undefined, undefined, undefined, valid,
+      (): void => { if (repeat) this.repeatPending = false; });
   }
 
   private resetCandidates(): void {
@@ -1363,8 +1386,31 @@ class InputSession {
     if (!text || !this.client || imeStorage.get<boolean>('pendingCommit')) return;
     const grant = this.restrictedGrant();
     if (!grant) return;
+    if (clipboardNeedsPreview(text)) {
+      this.clipboardPreview = grant; this.clipboardPreviewId = id; this.clipboardPreviewText = text;
+      imeStorage.setOrCreate('clipboardPreviewLease', ++this.clipboardPreviewLease);
+      imeStorage.setOrCreate('clipboardPreviewText', text);
+      return;
+    }
     this.clipboard?.add(text); this.saveClipboard();
     this.insertRestrictedClipboard(text, grant);
+  }
+
+  cancelClipboardPreview(expectedLease?: number): void {
+    if (expectedLease !== undefined && expectedLease !== this.clipboardPreviewLease) return;
+    this.clipboardPreviewLease++;
+    this.clipboardPreview = undefined; this.clipboardPreviewId = ''; this.clipboardPreviewText = '';
+    imeStorage.setOrCreate('clipboardPreviewText', '');
+  }
+  confirmClipboardPreview(expectedLease: number): void {
+    if (expectedLease !== this.clipboardPreviewLease) return;
+    const grant = this.clipboardPreview; const id = this.clipboardPreviewId; const text = this.clipboardPreviewText;
+    this.cancelClipboardPreview();
+    if (!grant || !this.grantValid(grant) || this.clipboard?.get(id) !== text ||
+      imeStorage.get<boolean>('password') || !imeStorage.get<boolean>('editorVerified') ||
+      imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('commitNeedsConfirmation') ||
+      imeStorage.get<boolean>('writeInFlight')) return;
+    this.clipboard?.add(text); this.saveClipboard(); this.insertRestrictedClipboard(text, grant);
   }
 
   copyClipboardItem(id: string): void {
@@ -1445,15 +1491,15 @@ class InputSession {
   }
 
   private rimeOperation(operation: string, argument: string, feedback: boolean = false,
-    grant?: RestrictedEditGrant, expectedRevision?: number, expectedCandidate?: CandidateHandle): void {
-    if(this.live||this.liveQuarantined)return;
+    grant?: RestrictedEditGrant, expectedRevision?: number, expectedCandidate?: CandidateHandle,
+    valid: () => boolean = (): boolean => true, finished: () => void = (): void => {}): void {
+    if(this.live||this.liveQuarantined){finished();return;}
     const generation = this.generation;
     const epoch = this.queueEpoch;
     const client = this.client;
-    if (!client) return;
-    if (grant && !this.grantValid(grant)) return;
+    if (!client || (grant && !this.grantValid(grant)) || !this.reserveEdit()) { finished(); return; }
     this.queue = this.queue.then(async (): Promise<void> => {
-      if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
+      if (!valid() || generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
       if (expectedCandidate && (expectedCandidate.lease !== this.candidateLease ||
         expectedCandidate.session !== this.rimeSession || expectedCandidate.revision !== this.candidateRevision || this.actorSuspended ||
         !candidateAuthorized(expectedCandidate, imeStorage.get<CandidateHandle[]>('candidateHandles') || []) ||
@@ -1467,7 +1513,7 @@ class InputSession {
       // The grant only gates new writes; the queue itself is never cleared.
       if (grant && !this.grantValid(grant)) return;
       if (operation === 'backspace' && (!this.rimeSession || !this.encoding)) {
-        const ok = await this.deleteText(client);
+        const ok = await this.deleteText(client, valid);
         console.info('[OpenLess IME] backspace ' + (this.compatibilityEditor ? 'dispatched=' : 'result=') + ok);
         return;
       }
@@ -1526,7 +1572,7 @@ class InputSession {
         imeStorage.setOrCreate('status', error.message);
         if (feedback) this.symbolMessage('未能确认，请检查输入框');
       }
-    });
+    }).finally(() => { this.pendingEdits--; finished(); });
   }
 
   selectCandidate(index: number, expectedText: string = ''): void {
@@ -1548,6 +1594,7 @@ class InputSession {
     const revision = this.candidateRevision;
     const input = this.encoding;
     const session = this.rimeSession;
+    if (!this.reserveEdit()) return;
     imeStorage.setOrCreate('candidatesLoading', true);
     this.queue = this.queue.then(async (): Promise<void> => {
       if (generation !== this.generation || epoch !== this.queueEpoch || revision !== this.candidateRevision) return;
@@ -1567,6 +1614,7 @@ class InputSession {
     }).catch(() => {
       if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('status', '候选加载失败，可再次滑动重试');
     }).finally(() => {
+      this.pendingEdits--;
       if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('candidatesLoading', false);
     });
   }

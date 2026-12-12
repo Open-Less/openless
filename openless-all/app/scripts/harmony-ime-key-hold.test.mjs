@@ -50,6 +50,7 @@ const helperMethods = panelSource.slice(helperStart, helperEnd);
 let bindingVersion = 1;
 const calls = { start: 0, release: 0, cancel: 0, space: 0, backspace: 0 };
 const inputSession = {
+  beginDeletePress() {}, endDeletePress() {},
   bindingVersion: () => bindingVersion,
   startVoice: () => {
     calls.start += 1;
@@ -595,7 +596,7 @@ assert.ok(
 );
 assert.ok(
   panelSource.includes(
-    "if (this.keyHold.repeatAllowed('backspace:numpad')) inputSession.backspace();",
+    "if (this.keyHold.repeatAllowed('backspace:numpad')) inputSession.backspace(true);",
   ),
 );
 assert.ok(

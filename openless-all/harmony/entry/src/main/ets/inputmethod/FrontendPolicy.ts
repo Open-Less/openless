@@ -104,15 +104,39 @@ export function draftRuns(text: string): DraftRun[] {
   for (let index = 0; index < points.length; index++) {
     const cp = points[index].codePointAt(0) || 0;
     const previous = index > 0 ? points[index - 1].codePointAt(0) : 0;
-    const mark = (cp >= 0x300 && cp <= 0x36f) || (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    const mark = (cp >= 0x300 && cp <= 0x36f) || (cp >= 0x1ab0 && cp <= 0x1aff) ||
+      (cp >= 0x1dc0 && cp <= 0x1dff) || (cp >= 0x20d0 && cp <= 0x20ff) ||
+      (cp >= 0xfe20 && cp <= 0xfe2f) || (cp >= 0xfe00 && cp <= 0xfe0f) ||
       (cp >= 0x1f3fb && cp <= 0x1f3ff) || (cp >= 0xe0100 && cp <= 0xe01ef) || cp === 0x20e3;
     const flag = cp >= 0x1f1e6 && cp <= 0x1f1ff;
-    const join = rows.length > 0 && (mark || cp === 0x200d || previous === 0x200d || (flag && regional % 2 === 1));
+    const left = hangulClass(previous || 0); const right = hangulClass(cp);
+    const hangul = (left === 1 && [1, 2, 4, 5].includes(right)) ||
+      ([2, 4].includes(left) && [2, 3].includes(right)) || ([3, 5].includes(left) && right === 3);
+    const control = cp === 13 || cp === 10 || previous === 13 || previous === 10;
+    const join = rows.length > 0 && ((previous === 13 && cp === 10) || (!control &&
+      (hangul || mark || cp === 0x200d || previous === 0x200d || (flag && regional % 2 === 1))));
     if (join) { rows[rows.length - 1].text += points[index]; rows[rows.length - 1].end = index + 1; }
     else rows.push({ text: points[index], start: index, end: index + 1 });
     regional = flag ? regional + 1 : 0;
   }
   return rows;
+}
+
+function hangulClass(cp: number): number {
+  if ((cp >= 0x1100 && cp <= 0x115f) || (cp >= 0xa960 && cp <= 0xa97c)) return 1;
+  if ((cp >= 0x1160 && cp <= 0x11a7) || (cp >= 0xd7b0 && cp <= 0xd7c6)) return 2;
+  if ((cp >= 0x11a8 && cp <= 0x11ff) || (cp >= 0xd7cb && cp <= 0xd7fb)) return 3;
+  if (cp >= 0xac00 && cp <= 0xd7a3) return (cp - 0xac00) % 28 === 0 ? 4 : 5;
+  return 0;
+}
+
+export function clipboardNeedsPreview(text: string): boolean { return text.length > 120 || /[\r\n]/.test(text); }
+
+/** Snap explicit cursor requests to a cluster end (protocol code-point offsets). */
+export function draftBoundary(text: string, cursor: number): number {
+  const count = Array.from(text).length;
+  const position = cursor < 0 ? count : Math.max(0, Math.min(count, cursor));
+  return draftRuns(text).find((row: DraftRun) => row.end >= position && position > row.start)?.end || position;
 }
 
 export function draftStep(text: string, cursor: number, delta: number): number {
