@@ -56,10 +56,37 @@ export function isNativeHostNow(): boolean {
 
 /**
  * 订阅一个宿主事件。返回取消订阅函数。
- * 非原生宿主（纯浏览器预览）返回空操作，不会抛错。
+ * 覆盖 Tauri、GTK、HTTP 三种原生宿主；非原生宿主（纯浏览器预览）返回空操作，不会抛错。
  */
 export function listenHostEvent(name: string, handler: Handler): () => void {
-  if (!nativeHost) return () => {};
+  const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  if (!nativeHost && !isTauri) return () => {};
+  if (isTauri && !nativeHost) {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen(name, (event) => {
+          if (!active) return;
+          try {
+            handler(event.payload);
+          } catch (error) {
+            console.warn('[host-event] handler failed', name, error);
+          }
+        }),
+      )
+      .then((stop) => {
+        if (!active) stop();
+        else unlisten = stop;
+      })
+      .catch((error) => {
+        console.warn('[host-event] tauri listen failed', name, error);
+      });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }
   let set = listeners.get(name);
   if (!set) {
     set = new Set();

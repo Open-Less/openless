@@ -146,6 +146,86 @@ pub(crate) mod history {
         }
     }
 
+    pub(crate) fn contains(conn: &Connection, id: &str) -> Result<bool, BackendError> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM history_session WHERE id=?1)",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(|_| persistence_error("lookup history entry"))
+    }
+
+    pub(crate) fn by_id(
+        conn: &Connection,
+        id: &str,
+    ) -> Result<Option<DictationSession>, BackendError> {
+        use rusqlite::OptionalExtension;
+        let payload: Option<String> = conn
+            .query_row(
+                "SELECT payload FROM history_session WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| persistence_error("read history entry"))?;
+        payload.map(|value| decode(&value, &[])).transpose()
+    }
+
+    pub(crate) fn ordinary_over_cap(conn: &Connection, cap: usize) -> Result<bool, BackendError> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM history_session
+             WHERE source NOT IN ('quick_note','qa')
+               AND COALESCE(error_code,'') NOT IN ('recording','selectionProcessing')
+             LIMIT 1 OFFSET ?1)",
+            [cap as i64],
+            |row| row.get(0),
+        )
+        .map_err(|_| persistence_error("check history retention"))
+    }
+
+    pub(crate) fn page(
+        conn: &Connection,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<crate::history::HistoryPage, BackendError> {
+        // Keep the count and cursor slice on one snapshot across processes.
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|_| persistence_error("open history snapshot"))?;
+        let total: i64 = tx
+            .query_row("SELECT COUNT(*) FROM history_session", [], |row| row.get(0))
+            .map_err(|_| persistence_error("count history entries"))?;
+        let sql = if cursor.is_some() {
+            "SELECT payload FROM history_session WHERE seq > (SELECT seq FROM history_session WHERE id=?2) ORDER BY seq LIMIT ?1"
+        } else {
+            "SELECT payload FROM history_session ORDER BY seq LIMIT ?1"
+        };
+        let mut stmt = tx
+            .prepare(sql)
+            .map_err(|_| persistence_error("prepare history page"))?;
+        let count = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
+        let mut rows = match cursor {
+            Some(id) => stmt.query(rusqlite::params![count, id]),
+            None => stmt.query([count]),
+        }
+        .map_err(|_| persistence_error("query history page"))?;
+        let mut items = Vec::new();
+        while let Some(row) = rows
+            .next()
+            .map_err(|_| persistence_error("read history page"))?
+        {
+            let payload: String = row
+                .get(0)
+                .map_err(|_| persistence_error("read history payload"))?;
+            items.push(decode(&payload, &[])?);
+        }
+        Ok(crate::history::HistoryPage::new(
+            items,
+            total as usize,
+            limit,
+        ))
+    }
+
     pub(crate) fn load_all(conn: &Connection) -> Result<Vec<DictationSession>, BackendError> {
         let mut stmt = conn
             .prepare("SELECT payload FROM history_session ORDER BY seq ASC")
@@ -158,6 +238,37 @@ pub(crate) mod history {
         payloads
             .iter()
             .map(|payload| decode(payload, &[]))
+            .collect()
+    }
+
+    /// Fast bounded query for recent polish context turns without decoding all
+    /// 200 historical sessions through full lossless JSON validation.
+    pub(crate) fn load_recent_since(
+        conn: &Connection,
+        cutoff_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<DictationSession>, BackendError> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT payload FROM history_session \
+                 WHERE created_at_ms >= ?1 \
+                 ORDER BY seq ASC \
+                 LIMIT ?2",
+            )
+            .map_err(|_| persistence_error("read history store"))?;
+        let payloads = stmt
+            .query_map(rusqlite::params![cutoff_ms, limit as i64], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|_| persistence_error("read history store"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| persistence_error("read history store"))?;
+        payloads
+            .iter()
+            .map(|payload| {
+                serde_json::from_str::<DictationSession>(payload)
+                    .map_err(|_| persistence_error("decode history row"))
+            })
             .collect()
     }
 
@@ -340,6 +451,19 @@ pub(crate) mod dictionary {
             .iter()
             .map(|payload| decode(payload, ALIASES))
             .collect()
+    }
+
+    /// Fast direct-column projection for dictation hotword capture (zero JSON decode/re-encode).
+    pub(crate) fn load_enabled_phrases(conn: &Connection) -> Result<Vec<String>, BackendError> {
+        let mut stmt = conn
+            .prepare("SELECT phrase FROM dictionary_entry WHERE enabled != 0 ORDER BY seq ASC")
+            .map_err(|_| persistence_error("read dictionary store"))?;
+        let phrases = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|_| persistence_error("read dictionary store"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| persistence_error("read dictionary store"))?;
+        Ok(phrases)
     }
 
     fn insert_with_seq(

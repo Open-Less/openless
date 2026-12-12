@@ -11,7 +11,7 @@ use security_framework::os::macos::{
     passwords::find_generic_password,
 };
 
-use super::{CredentialsVault, KEYRING_SINGLE_CREDENTIALS_ACCOUNT};
+use super::KEYRING_SINGLE_CREDENTIALS_ACCOUNT;
 
 #[derive(Default)]
 enum PrimaryReference {
@@ -47,7 +47,7 @@ pub(super) fn read_primary() -> Result<Option<String>> {
     let keychain = user_keychain()?;
     match find_generic_password(
         Some(&[keychain]),
-        CredentialsVault::SERVICE_NAME,
+        crate::build_identity::BUNDLE_ID,
         KEYRING_SINGLE_CREDENTIALS_ACCOUNT,
     ) {
         Ok((bytes, item)) => {
@@ -86,7 +86,7 @@ pub(super) fn write_primary(raw: &str) -> Result<()> {
     } else {
         user_keychain()?
             .add_generic_password(
-                CredentialsVault::SERVICE_NAME,
+                crate::build_identity::BUNDLE_ID,
                 KEYRING_SINGLE_CREDENTIALS_ACCOUNT,
                 raw.as_bytes(),
             )

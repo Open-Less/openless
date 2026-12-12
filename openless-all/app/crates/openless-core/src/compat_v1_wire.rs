@@ -124,6 +124,8 @@ struct UserPreferencesWire {
     #[serde(default)]
     translation_target_language: String,
     #[serde(default)]
+    translation_target_languages: Vec<String>,
+    #[serde(default)]
     chinese_script_preference: ChineseScriptPreference,
     #[serde(default)]
     output_language_preference: OutputLanguagePreference,
@@ -600,6 +602,7 @@ impl UserPreferencesWire {
             windows_show_openless_in_keyboard_list: wire.windows_show_openless_in_keyboard_list,
             working_languages: wire.working_languages,
             translation_target_language: wire.translation_target_language,
+            translation_target_languages: wire.translation_target_languages,
             chinese_script_preference: wire.chinese_script_preference,
             output_language_preference: wire.output_language_preference,
             qa_hotkey: if profile.hotkeys.supports_qa_hotkey {

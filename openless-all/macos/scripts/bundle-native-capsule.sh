@@ -2,7 +2,7 @@
 # Stage Tauri's external binary before the host build; the bundler signs it with the app.
 set -euo pipefail
 
-cd "$(dirname "$0")/../native-capsule"
+cd "$(dirname "$0")/../../app/crates/openless-native-capsule"
 export CARGO_TARGET_DIR="$PWD/target"
 profile=release
 build_flags=(--release)

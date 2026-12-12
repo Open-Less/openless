@@ -38,25 +38,27 @@ for (const file of rustFiles(core)) {
 for (const [host, entry] of [
   ['macos/src-tauri', 'lib.rs'],
   ['windows/src-tauri', 'lib.rs'],
-  ['app/src-tauri', 'lib.rs'],
+  ['ios/CoreHost', 'lib.rs'],
   ['android/rust', 'lib.rs'],
   ['harmony/rust', 'lib.rs'],
   ['linux/host', 'backend.rs'],
 ]) {
   const source = read(join(all, host, 'src', entry));
-  assert.match(source, /filesystem::install\(\)/, host);
+  const adapterName = host === 'ios/CoreHost' ? 'host_filesystem' : 'filesystem';
+  assert.ok(source.includes(`${adapterName}::install()`), host);
   if (host === 'linux/host') {
     assert.ok(source.indexOf('filesystem::install()') < source.indexOf('UsageLedger::at_data_dir'), 'Linux must install before the shared-provider factory opens stores');
   }
-  const adapter = source.match(/#\[path = "([^"]*hosts\/filesystem\.rs)"\]\s*mod filesystem;/);
+  const adapter = source.match(/#\[path = "([^"]*hosts\/filesystem\.rs)"\]\s*mod (\w+);/);
   assert.ok(adapter, `${host}: missing explicit native filesystem adapter`);
+  assert.equal(adapter[2], adapterName, host);
   assert.ok(existsSync(join(all, host, 'src', adapter[1])), host);
 }
 // linux-web tests also open Core directly, without running the host entry point.
-for (const host of ['macos/src-tauri', 'windows/src-tauri', 'app/src-tauri', 'android/rust', 'harmony/rust', 'linux/host', 'linux/web']) {
+for (const host of ['macos/src-tauri', 'windows/src-tauri', 'android/rust', 'harmony/rust', 'linux/host', 'linux/web']) {
   const manifest = read(join(all, host, 'Cargo.toml'));
   const dev = manifest.split('[dev-dependencies]')[1]?.split(/\n\[/)[0];
-  assert.match(dev ?? '', /features = \["test-filesystem"\]/, host);
+  assert.match(dev ?? '', /features = \[[^\]]*"test-filesystem"[^\]]*\]/, host);
   assert.equal((manifest.match(/"test-filesystem"/g) ?? []).length, 1, `${host}: test adapter must not be a production feature`);
 }
 
@@ -68,14 +70,16 @@ for (const file of rustFiles(join(all, 'app/crates/openless-core/tests'))) {
     assert.doesNotMatch(selector, /\b(target_os|target_env|target_arch|mobile|desktop)\b/, file);
   }
 }
-for (const file of rustFiles(join(all, 'app/crates/openless-tauri-shared/src'))) {
-  for (const selector of selectors(read(file))) {
-    assert.doesNotMatch(selector, /\b(target_os|mobile|desktop|unix|windows)\b/, file);
+for (const sharedCrate of ['openless-tauri-shared', 'openless-desktop-tauri']) {
+  for (const file of rustFiles(join(all, 'app/crates', sharedCrate, 'src'))) {
+    for (const selector of selectors(read(file))) {
+      assert.doesNotMatch(selector, /\b(target_os|mobile|desktop|unix|windows)\b/, file);
+    }
   }
 }
 
 for (const platform of ['macos', 'windows']) {
-  for (const crate of ['src-tauri', 'native-capsule']) {
+  for (const crate of ['src-tauri']) {
     const src = join(all, platform, crate, 'src');
     for (const file of rustFiles(src)) {
       let source = read(file);
@@ -115,13 +119,28 @@ for (const platform of ['macos', 'windows']) {
 
 const retired = ['app', 'native-capsule'].join('/');
 const androidShell = ['app', 'src-tauri'].join('/');
-for (const directory of [retired, `${androidShell}/backend-tests`]) {
+for (const directory of [
+  retired,
+  'macos/native-capsule',
+  'windows/native-capsule',
+  `${androidShell}/src`,
+  `${androidShell}/Cargo.toml`,
+  `${androidShell}/backend-tests`,
+]) {
   assert.ok(!existsSync(join(all, directory)), `${directory} must stay retired`);
+}
+for (const [os, forbidden] of [
+  ['macos', /\bwindows(?:_sys|_core)?\s*::/],
+  ['windows', /\bobjc2(?:_app_kit|_foundation)?\s*::/],
+]) {
+  for (const sub of ['platform', 'frost']) {
+    const file = join(all, 'app/crates/openless-native-capsule/src', sub, `${os}.rs`);
+    assert.doesNotMatch(read(file).replace(/^\s*\/\/.*$/gm, ''), forbidden, file);
+  }
 }
 for (const name of ['ci', 'build', 'release', 'distribute']) {
   const workflow = load(read(join(root, '.github/workflows', `${name}.yml`)));
   for (const [id, job] of Object.entries(workflow.jobs)) {
-    if ((name === 'ci' || name === 'build') && id === 'android') continue;
     const steps = job.steps ?? [];
     for (const step of steps) {
       const definition = JSON.stringify(step).replaceAll('\\\\', '/');

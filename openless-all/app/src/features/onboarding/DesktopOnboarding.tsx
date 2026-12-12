@@ -16,13 +16,13 @@ import {
 import { getHotkeyUsageHint, setDictationHotkey } from '../../api/hotkeys';
 import { isTutorialStep } from '../../api/onboarding';
 import { DESKTOP_GUIDE_TUTORIAL } from './tutorialManifest';
-import { preloadGuideVideos } from './guideVideoPool';
+import { preloadGuideVideos, releaseGuideVideos } from './guideVideoPool';
 import { getCredentials } from '../../api/providers';
-import { CloudSyncWelcome } from '../../components/CloudSyncSetupPrompt';
+import { CloudSyncWelcome } from '../cloud-sync/CloudSyncSetupPrompt';
 import { ModelSetupDialog } from './ModelSetupDialog';
 import { GuideProgressDots, GuideTutorialPoints, GuideTutorialVideo } from './GuideTutorialStep';
-import { ShortcutRecorder } from '../../components/ShortcutRecorder';
-import { TransitionViewport } from '../../components/ui/TransitionViewport';
+import { ShortcutRecorder } from '../input/ShortcutRecorder';
+import { TransitionViewport } from '../../ui/layout/TransitionViewport';
 import { setLocalePreference } from '../../i18n';
 import { InterfaceLanguagePicker } from '../../ui/controls/InterfaceLanguagePicker';
 import { ProviderLeaveContext } from '../providers/ProviderForm';
@@ -74,7 +74,10 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
     tutorialLabels,
   } = useDesktopGuide({ onComplete });
   const tutorialPage = (id: string) => DESKTOP_GUIDE_TUTORIAL.pages.find((page) => page.id === id);
-  useEffect(() => preloadGuideVideos(DESKTOP_GUIDE_TUTORIAL.pages), []);
+  useEffect(() => {
+    preloadGuideVideos(DESKTOP_GUIDE_TUTORIAL.pages);
+    return () => releaseGuideVideos();
+  }, []);
   const tutorial = isTutorialStep(step);
   const split = tutorial || step === 'finish';
   return (

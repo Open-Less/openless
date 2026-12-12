@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DictationSession, StylePack } from '../../api/contracts';
 import { applyQuickNoteRepolish } from '../../api/history';
 import { repolish } from '../../api/style-packs';
 import { copyTextToClipboard } from '../../api/files';
-import { AssistantMarkdown } from '../../components/chat/markdown';
+import { AssistantMarkdown } from '../qa/chat/markdown';
 import { Button as Btn } from '../../ui/controls/Button';
 import { CopyIconButton } from '../../ui/controls/CopyIconButton';
 import { Select } from '../../ui/controls/Select';
@@ -55,7 +55,32 @@ export function RepolishPanel({
   const [applyingKey, setApplyingKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [results, setResults] = useState<RepolishResult[]>([]);
+  const mountedRef = useRef(true);
+  const runGenRef = useRef(0);
+  const applyGenRef = useRef(0);
+  const sessionIdRef = useRef(session.id);
   const canRun = session.rawTranscript.trim().length > 0;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      runGenRef.current += 1;
+      applyGenRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (sessionIdRef.current !== session.id) {
+      sessionIdRef.current = session.id;
+      runGenRef.current += 1;
+      applyGenRef.current += 1;
+      setRunning(null);
+      setApplyingKey(null);
+      setError(null);
+      setResults([]);
+    }
+  }, [session.id]);
 
   const packs = useMemo(() => (allPacks ? allPacks.filter((p) => p.enabled) : null), [allPacks]);
 
@@ -84,10 +109,14 @@ export function RepolishPanel({
         ? selectedPackId
         : resolveRepolishRetryPackIdWithFallback(session, allPacks, packs ?? []);
     if (!canRun || (kind === 'apply' && !packId)) return;
+    const gen = ++runGenRef.current;
+    const targetSessionId = session.id;
     setRunning(kind);
     setError(null);
     try {
       const text = await repolish(session.rawTranscript, session.mode, packId);
+      if (!mountedRef.current || runGenRef.current !== gen || sessionIdRef.current !== targetSessionId)
+        return;
       const pack = packId ? allPacks?.find((p) => p.id === packId) : undefined;
       const tabLabel = pack
         ? packDisplayName(pack, MODE_LABEL)
@@ -102,31 +131,39 @@ export function RepolishPanel({
       };
       setResults((prev) => [result, ...prev.filter((r) => r.key !== result.key)]);
     } catch (err) {
+      if (!mountedRef.current || runGenRef.current !== gen || sessionIdRef.current !== targetSessionId)
+        return;
       console.error('[history] repolish failed', err);
       const msg = errorMessage(err);
       setError(
         isTimeout(msg) ? t('history.repolish.timeout') : t('history.repolish.failed', { err: msg }),
       );
     } finally {
-      setRunning(null);
+      if (mountedRef.current && runGenRef.current === gen) setRunning(null);
     }
   };
 
   const applyResult = async (result: RepolishResult) => {
     if (!persistOnApply) return;
+    const gen = ++applyGenRef.current;
+    const targetSessionId = session.id;
     setApplyingKey(result.key);
     setError(null);
     try {
       await applyQuickNoteRepolish(
-        session.id,
+        targetSessionId,
         result.text,
         result.key === '__retry__' ? (session.stylePackId ?? undefined) : result.key,
       );
+      if (!mountedRef.current || applyGenRef.current !== gen || sessionIdRef.current !== targetSessionId)
+        return;
       setError(null);
     } catch (err) {
+      if (!mountedRef.current || applyGenRef.current !== gen || sessionIdRef.current !== targetSessionId)
+        return;
       setError(errorMessage(err));
     } finally {
-      setApplyingKey(null);
+      if (mountedRef.current && applyGenRef.current === gen) setApplyingKey(null);
     }
   };
 

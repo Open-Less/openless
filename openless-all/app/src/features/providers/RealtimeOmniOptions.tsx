@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { SelectLite } from '../../components/ui/SelectLite';
+import { SelectLite } from '../../ui/controls/SelectLite';
 import { readCredential, setCredential } from '../../api/providers';
 import { emitSaved } from '../../lib/savedEvent';
 import {

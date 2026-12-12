@@ -23,7 +23,7 @@ inputs:
   workspaces:
     description: Swatinem/rust-cache workspaces specification
     required: false
-    default: 'openless-all/app/src-tauri -> target'
+    default: 'openless-all/app -> target'
   profile:
     description: Build profile hint ('check', 'fast', or 'release')
     required: false

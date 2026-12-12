@@ -175,6 +175,11 @@ pub(crate) fn migrate(
     let backup = backup_path(path);
     let recovered = super::recovery::recovered(db.path());
     let backup_source = !super::path_exists(path)? && recovered && super::path_exists(&backup)?;
+    // A first recording checkpoint could be journalled before any JSON snapshot.
+    let mut wal_name = path.as_os_str().to_owned();
+    wal_name.push(".wal");
+    let wal = Path::new(&wal_name);
+    let has_wal = name == "history.json" && super::path_exists(wal)?;
     if !super::path_exists(path)? && !backup_source {
         // `*.migrated.bak` left behind while the ledger has no record means the
         // database was rebuilt or restored while the JSON file was already
@@ -185,7 +190,9 @@ pub(crate) fn migrate(
                 "legacy store backup present without migration record",
             ));
         }
-        return Ok(Outcome::Absent);
+        if !has_wal {
+            return Ok(Outcome::Absent);
+        }
     }
     // Import a verified copy even when an encrypted journal exists: recovery
     // needs a writable database. Preserve the original bytes until the journal
@@ -205,10 +212,15 @@ pub(crate) fn migrate(
         }
         return Ok(Outcome::AlreadyMigrated);
     }
-    if !super::path_exists(path)? && !backup_source {
+    let source = if backup_source { &backup } else { path };
+    let snapshot = if super::path_exists(source)? {
+        read_limited(source)
+    } else if has_wal && !backup_source {
+        Ok(Vec::new())
+    } else {
         return Ok(Outcome::Absent);
-    }
-    let bytes = match read_limited(if backup_source { &backup } else { path }) {
+    };
+    let bytes = match snapshot {
         Ok(bytes) => bytes,
         Err(error) if !backup_source && rows::is_unsupported(&error) => {
             return Ok(Outcome::Unsupported(error))
@@ -216,15 +228,38 @@ pub(crate) fn migrate(
         Err(error) => return Err(error),
     };
     let digest = sha256(&bytes);
-    let prepared = match rows::prepare(name, &bytes) {
+    let mut prepared = match rows::prepare(name, &bytes) {
         Ok(prepared) => prepared,
         Err(error) if backup_source => return Err(error),
         Err(error) => return Ok(Outcome::Unsupported(error)),
+    };
+    // Retain original bytes and their pre-replay projection. Exports patch
+    // journal changes onto the source, preserving unknown snapshot fields.
+    let baseline = if has_wal {
+        let original = prepared.expected();
+        if let rows::Prepared::History(sessions) = &mut prepared {
+            crate::history::replay_legacy_wal(sessions, &bytes, &read_limited(wal)?)?;
+        }
+        Some(original)
+    } else {
+        None
     };
     let expected = prepared.expected();
     let record_count = prepared.rows();
     let import = super::automatic_mutation(|| {
         db.write(|tx| {
+            if has_wal {
+                let populated: bool = tx
+                    .query_row("SELECT EXISTS(SELECT 1 FROM history_session)", [], |row| {
+                        row.get(0)
+                    })
+                    .map_err(|_| persistence_error("check history before WAL import"))?;
+                if populated {
+                    return Err(persistence_error(
+                        "legacy WAL conflicts with existing history",
+                    ));
+                }
+            }
             rows::insert(tx, name, &prepared)?;
             // Validate under the same write transaction: a failed read-back must
             // roll back both the imported rows and the idempotency ledger.
@@ -235,7 +270,7 @@ pub(crate) fn migrate(
                 ));
             }
             if rows::is_row_document(name) {
-                super::source::record(tx, name, &bytes, &expected)?;
+                super::source::record(tx, name, &bytes, baseline.as_ref().unwrap_or(&expected))?;
             }
             tx.execute(
                 "INSERT OR REPLACE INTO migration_source

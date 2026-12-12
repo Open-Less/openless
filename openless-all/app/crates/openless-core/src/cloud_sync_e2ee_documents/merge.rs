@@ -163,7 +163,15 @@ impl MergePreview {
                 }
             }
             if !found {
-                return Err(DocumentError::ConflictChoiceRequired);
+                let explicitly_deleted = choice.as_deref().is_some_and(|id| {
+                    self.source
+                        .tombstones
+                        .iter()
+                        .any(|tombstone| tombstone.kind == DocumentKind::Channels && tombstone.id == id)
+                });
+                if !explicitly_deleted {
+                    return Err(DocumentError::ConflictChoiceRequired);
+                }
             }
         }
         normalize_merged_collection_order(&mut self.source, &self.agreed_tie_order)?;
@@ -463,11 +471,15 @@ fn unit_key(key: &DocumentKey) -> DocumentKey {
     }
 }
 
-/// Usage-only fields excluded from conflict comparison across devices.
+/// Usage-only or independently-merged fields excluded from unit conflict comparison.
 fn usage_fields(kind: DocumentKind) -> &'static [&'static str] {
     match kind {
         DocumentKind::Dictionary => &["sortIndex", "hits"],
         DocumentKind::Corrections | DocumentKind::History => &["sortIndex"],
+        // Active selection is merged independently per namespace via `active_choices` /
+        // `active_conflicts`, so switching the active channel must not raise a false
+        // conflict against a concurrent API-key rotation on another device.
+        DocumentKind::Channels => &["active"],
         _ => &[],
     }
 }

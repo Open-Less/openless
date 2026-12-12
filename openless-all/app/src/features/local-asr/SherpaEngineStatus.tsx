@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { openExternal } from '../../api/files';
-import { Collapse } from '../../components/ui/Disclosure';
+import { Collapse } from '../../ui/controls/Disclosure';
 import { sherpaEngine } from '../../api/local-asr';
 import {
   observeSherpaEngine,

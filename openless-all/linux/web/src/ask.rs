@@ -2,11 +2,11 @@
 //! service and public wire encoder as Tauri; never falls back to legacy QA.
 mod attachments;
 mod desktop;
-#[path = "../../../app/src-tauri/src/ask_window/entry_settings.rs"]
+#[path = "../../../app/crates/openless-tauri-shared/src/ask_window/entry_settings.rs"]
 mod entry_settings;
 #[cfg(test)]
 mod tests;
-#[path = "../../../app/src-tauri/src/ask_window/wire.rs"]
+#[path = "../../../app/crates/openless-tauri-shared/src/ask_window/wire.rs"]
 mod wire;
 
 use futures_util::future::BoxFuture;

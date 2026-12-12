@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use chrono::Utc;
 
@@ -109,12 +109,17 @@ impl DictionaryStore {
         if let Some(group) = self.selected_group()? {
             return Ok(group_phrases(group));
         }
-        Ok(self
-            .list()?
-            .into_iter()
-            .filter(|entry| entry.enabled)
-            .map(|entry| entry.phrase)
-            .collect())
+        let _guard = self.lock_store()?;
+        if self.doc.is_legacy_fallback() {
+            return Ok(self
+                .read_locked()?
+                .into_iter()
+                .filter(|entry| entry.enabled)
+                .map(|entry| entry.phrase)
+                .collect());
+        }
+        self.doc
+            .load_rows(&[], crate::store::dictionary_rows::load_enabled_phrases)
     }
 
     pub(crate) fn append_phrases(&self, phrases: Vec<String>) -> Result<usize, BackendError> {
@@ -516,15 +521,25 @@ fn unique_phrases<'a>(
         .collect()
 }
 
+fn builtin_vocab_presets_ref() -> &'static [VocabPreset] {
+    static CACHE: OnceLock<Vec<VocabPreset>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            serde_json::from_str(include_str!("../../../assets/vocab-presets.json"))
+                .expect("bundled vocabulary presets must be valid JSON")
+        })
+        .as_slice()
+}
+
 pub fn builtin_vocab_presets() -> Vec<VocabPreset> {
-    serde_json::from_str(include_str!("../../../assets/vocab-presets.json"))
-        .expect("bundled vocabulary presets must be valid JSON")
+    builtin_vocab_presets_ref().to_vec()
 }
 
 pub fn resolve_vocab_presets(store: &VocabPresetStore) -> Vec<VocabPreset> {
-    let mut presets = builtin_vocab_presets()
-        .into_iter()
+    let mut presets = builtin_vocab_presets_ref()
+        .iter()
         .filter(|preset| !store.disabled_builtin_preset_ids.contains(&preset.id))
+        .cloned()
         .collect::<Vec<_>>();
     for replacement in &store.overrides {
         if let Some(existing) = presets

@@ -352,15 +352,6 @@ export const zhCN = {
       failed: '润色失败',
     },
   },
-  selectionPolishPreview: {
-    title: '选区润色预览',
-    subtitle: '可直接编辑；点击确认后才会替换原选区。',
-    cancel: '取消',
-    resultLabel: '润色结果',
-    sourcePrefix: '原文：',
-    applyError: '未能应用：',
-    confirmReplace: '确认并替换',
-  },
   selectionVoiceIntent: {
     title: '你想做什么？',
     subtitle: '已识别你的语音指令，请选择处理方式。',
@@ -1173,26 +1164,6 @@ export const zhCN = {
       fallbackTitle: '安全兜底',
       fallbackDesc: '翻译失败时回退为插入原始转写，不会丢字。',
     },
-  },
-  askAnything: {
-    shortcutBehavior: {
-      title: '提问快捷键行为',
-      desc: '使用当前录音快捷键加提问附加键。单独按录音快捷键仍会在光标处听写。',
-      record: '打开并立即录音',
-      open: '仅打开，再按一次录音',
-      draft: '打开并聚焦文字框',
-      failed: '无法保存提问快捷键行为。',
-    },
-    dictation: '口述',
-    translation: '翻译',
-    question: '随便问',
-    dictationHint: '说出想法，直接输入文字',
-    translationHint: '录音时切换目标语言',
-    questionHint: '选中文字，或直接说出问题',
-    description: '按组合键开始提问，再按一次提交。回答会显示在屏幕下方。',
-    auxiliaryKey: '提问附加键',
-    auxiliaryHint: '与录音键 {{key}} 一起按下；修改录音键后会自动跟随。',
-    selectionHint: '选中文字会作为本次问题的上下文；没有选区也可以提问。关闭对话窗口后开始新会话。',
   },
   selectionAsk: {
     desktopContext: {
@@ -2559,12 +2530,6 @@ export const zhCN = {
       privacyDesc: '识别结果保存在本机；所配置的云端服务商可能接收录音以完成转写。',
       localFirst: '本地优先',
     },
-  },
-  windowChrome: {
-    restore: '还原',
-    minimize: '最小化',
-    maximize: '最大化',
-    close: '关闭',
   },
   hotkey: {
     triggers: {

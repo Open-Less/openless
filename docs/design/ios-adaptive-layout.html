@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenLess · iPhone Duo 与 iPad 交互设计</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #f5f5f7; color: #1d1d1f; font: 14px/1.45 -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif }
+  main { min-height: 100dvh; display: grid; grid-template-rows: auto 1fr auto }
+  header, footer { display: grid; align-items: center; grid-template-columns: 1fr auto 1fr; gap: 12px; padding: 14px clamp(16px, 2.4vw, 42px) }
+  header { background: #ffffffce; border-bottom: 1px solid #0000000d }
+  h1, .modes, .controls, #jump { display: flex; align-items: center; justify-content: center; gap: 8px }
+  h1 { margin: 0; font-size: 18px; letter-spacing: -.04em; justify-self: start }
+  .modes { padding: 3px; border-radius: 28px; background: #efeff1; gap: 1px }
+  button { font: inherit; font-size: 13px; font-weight: 500; color: inherit; padding: 8px 14px; border-radius: 24px; cursor: pointer; border: 0; background: transparent; white-space: nowrap }
+  button:hover { background: #00000008 }
+  button:focus-visible { outline: 2px solid #2772f6; outline-offset: 2px }
+  button[aria-pressed=true] { background: #e6eeff; color: #1559c6 }
+  .modes button { padding-block: 6px; color: #56565e }
+  .modes [aria-pressed=true] { background: white; color: #111113; font-weight: 600; box-shadow: 0 1px 4px #0002 }
+  #jump { justify-self: end; gap: 10px; background: #efeff1; min-height: 36px }
+  #jump::after { content: ''; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg) }
+  .stage { position: relative; min-height: 480px; overflow: hidden; background: radial-gradient(ellipse closest-side, #e6eaf1, transparent) }
+  iframe { position: absolute; left: 50%; top: 50%; border: none; transform: translate(-50%,-50%) scale(var(--zoom)); transform-origin: center; border-radius: 34px; box-shadow: 0 0 0 6px #19191b, 0 0 0 8px #9a9a9f, 0 22px 42px -8px #171b2b35; background: #eceef2 }
+  iframe.cover { border-radius: 0 58px 58px 0 }
+  iframe.phone { border-radius: 56px }
+  aside { position: fixed; inset: 64px 20px auto auto; width: min(308px, 94vw); max-height: calc(100dvh - 80px); margin: 0; padding: 10px 14px 16px; border-radius: 24px; border: 1px solid #0001; background: #ffffffef; backdrop-filter: blur(22px); box-shadow: 0 12px 48px #19253a25 }
+  h3 { color: #63636c; font-size: 12px; font-weight: 500; border-top: 1px solid #0001; margin: 8px 0 4px; padding: 10px 10px 0 }
+  h3:first-child { margin-top: 0; border: none }
+  .routes { display: grid; grid-template-columns: 1fr 1fr; gap: 3px }
+  .routes button { padding: 10px; text-align: left; font-size: 14px; border-radius: 12px }
+  button:disabled { opacity: .5; cursor: default }
+  footer { color: #64646d; font-size: 12px; font-variant-numeric: tabular-nums; padding-block: 8px 18px }
+  .controls { gap: 2px; padding: 4px; background: #fffd; color: #33343a; box-shadow: 0 2px 10px #0001; border-radius: 24px }
+  footer a { justify-self: end; color: inherit; text-decoration: none }
+  @media(max-width: 1080px) {
+    header { grid-template-columns: 1fr auto }
+    .modes { grid-row: 2; grid-column: 1/-1; justify-self: center; flex-wrap: wrap }
+    .modes button { padding: 7px 10px }
+    aside { top: 58px }
+  }
+  @media(max-width: 740px) {
+    .stage { min-height: min(60vh, var(--fit-height, 500px)) }
+    footer { grid-template-columns: 1fr auto }
+    .controls { grid-column: 1/-1; grid-row: 1; justify-self: center }
+    .controls button { padding-inline: 10px }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1><img src="../../openless-all/ios/Resources/Brand.xcassets/OpenLessBrand.imageset/OpenLessBrand.png" alt="" width="26" height="26">OpenLess</h1>
+    <nav class="modes" aria-label="切换设备"></nav>
+    <button id="jump" popovertarget="pages">页面 · <span id="page" aria-live="polite">词典</span></button>
+    <aside popover id="pages" aria-label="跳转页面">
+      <h3>主导航</h3><div class="routes" id="tabs"></div>
+      <h3>快捷入口</h3><div class="routes" id="actions"></div>
+      <h3>设置与帮助</h3><div class="routes" id="settings"></div>
+    </aside>
+  </header>
+  <div class="stage"><iframe title="OpenLess 交互原型" src="mobile-ui-wireframe.html?adaptive"></iframe></div>
+  <footer>
+    <span>交互示意　<span id="metrics"></span></span>
+    <div class="controls">
+      <button id="samples" aria-pressed="false" title="切换词典和历史的本地示例数据">示例数据</button>
+      <button id="minimize" aria-pressed="false">收起导航</button>
+      <button id="guides" aria-pressed="false">对齐线</button>
+    </div>
+    <a href="mobile-ui-wireframe.html" target="_blank" rel="noopener">移动端原型 ↗</a>
+  </footer>
+</main>
+<script>
+  const presets = [
+    { id: 'cover', title: 'Duo 折叠', width: 466, height: 678 },
+    { id: 'half', title: '半展开', width: 951, height: 669 },
+    { id: 'portrait', title: '展开竖向', width: 669, height: 951 },
+    { id: 'open', title: '展开横向', width: 951, height: 669 },
+    { id: 'tablet', title: 'iPad 宽窗', width: 1194, height: 834 },
+    { id: 'narrow', title: 'iPad 分窗', width: 507, height: 744 },
+    { id: 'phone', title: 'iPhone 竖屏', width: 402, height: 874 }
+  ];
+  const stage = document.querySelector('.stage');
+  const frame = document.querySelector('iframe');
+  const guides = document.querySelector('#guides');
+  const minimize = document.querySelector('#minimize');
+  const samples = document.querySelector('#samples');
+  let preset = presets[0];
+  function send(command, value) {
+    // Local file frames have opaque origins; exchange only preset and route identifiers.
+    frame.contentWindow.postMessage({ command, value }, '*');
+  }
+  function fit() {
+    const widthScale = (stage.clientWidth - 44) / preset.width;
+    stage.style.setProperty('--fit-height', `${preset.height * widthScale + 50}px`);
+    const scale = Math.min(widthScale, (stage.clientHeight - 58) / preset.height, 1.12);
+    frame.style.setProperty('--zoom', scale);
+  }
+  function select(next) {
+    preset = next;
+    frame.width = next.width;
+    frame.height = next.height;
+    frame.className = next.id;
+    for (const button of document.querySelectorAll('.modes button')) {
+      button.setAttribute('aria-pressed', button.value === next.id);
+    }
+    send('layout', next.id);
+    fit();
+  }
+  function addButton(container, value, title, action) {
+    const button = document.createElement('button');
+    button.textContent = title;
+    button.value = value;
+    button.onclick = action;
+    container.append(button);
+  }
+  for (const item of presets) {
+    addButton(document.querySelector('.modes'), item.id, item.title, () => select(item));
+  }
+  window.addEventListener('message', event => {
+    if (event.source !== frame.contentWindow) return;
+    const data = event.data;
+    if (data.type === 'routes') {
+      for (const id of ['tabs', 'actions', 'settings']) {
+        const group = document.getElementById(id);
+        group.replaceChildren();
+        for (const route of data[id]) addButton(group, route.id, route.title, () => {
+          document.querySelector('#pages').hidePopover();
+          send('route', route.id);
+        });
+      }
+      send('layout', preset.id);
+      send('guides', guides.getAttribute('aria-pressed') === 'true');
+    } else if (data.type === 'page') {
+      document.querySelector('#page').textContent = data.title;
+      document.querySelector('#metrics').textContent = `${preset.width} × ${preset.height} pt　${data.position}`;
+      for (const button of document.querySelectorAll('.routes button')) {
+        button.setAttribute('aria-pressed', button.value === data.route || button.value === data.tab);
+      }
+      minimize.textContent = data.minimized ? '展开导航' : '收起导航';
+      minimize.setAttribute('aria-pressed', data.minimized);
+      minimize.disabled = !data.visible;
+      samples.setAttribute('aria-pressed', data.samples);
+      samples.hidden = !data.hasSamples;
+      samples.disabled = !data.canSample;
+    }
+  });
+  minimize.onclick = () => send('minimize', minimize.getAttribute('aria-pressed') !== 'true');
+  samples.onclick = () => send('samples', samples.getAttribute('aria-pressed') !== 'true');
+  guides.onclick = () => {
+    const enabled = guides.getAttribute('aria-pressed') !== 'true';
+    guides.setAttribute('aria-pressed', enabled);
+    send('guides', enabled);
+  };
+  new ResizeObserver(fit).observe(stage);
+  select(presets[0]);
+</script>
+</body>
+</html>

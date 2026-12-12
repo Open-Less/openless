@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
@@ -409,9 +410,12 @@ bool spawnBackend(Host *host) {
     if (host->nativeToken.empty()) {char *token=g_uuid_string_random();host->nativeToken=token;g_free(token);}
     g_subprocess_launcher_setenv(launcher,"OPENLESS_QT_NATIVE_TOKEN",host->nativeToken.c_str(),TRUE);
     g_subprocess_launcher_setenv(launcher, "OPENLESS_GUI_EXECUTABLE", env("OPENLESS_LAUNCHER", host->executable.c_str()).c_str(), TRUE);
-    g_subprocess_launcher_set_child_setup(launcher, +[](gpointer) {
-        const pid_t parent = getppid(); prctl(PR_SET_PDEATHSIG, SIGTERM); if (getppid() != parent) _exit(1);
-    }, nullptr, nullptr);
+    const pid_t parentPid = getpid();
+    g_subprocess_launcher_set_child_setup(launcher, +[](gpointer data) {
+        const pid_t expectedParent = static_cast<pid_t>(reinterpret_cast<intptr_t>(data));
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() != expectedParent) _exit(1);
+    }, reinterpret_cast<gpointer>(static_cast<intptr_t>(parentPid)), nullptr);
     GError *error = nullptr;
     host->backend = g_subprocess_launcher_spawn(launcher, &error, host->backendBin.c_str(), nullptr);
     g_object_unref(launcher);
@@ -516,7 +520,9 @@ int main(int argc, char **argv) {
     g_object_unref(address); chmod(socketPath.c_str(), 0600);
     g_signal_connect(host.instance, "incoming", G_CALLBACK(+[](GSocketService *, GSocketConnection *connection, GObject *, gpointer data) -> gboolean {
         auto *h = static_cast<Host *>(data); g_object_ref(connection);
-        g_input_stream_read_bytes_async(g_io_stream_get_input_stream(G_IO_STREAM(connection)), 64,
+        GInputStream *input = g_io_stream_get_input_stream(G_IO_STREAM(connection));
+        g_object_set_data(G_OBJECT(input), "openless-connection", connection);
+        g_input_stream_read_bytes_async(input, 64,
             G_PRIORITY_DEFAULT, h->cancel, +[](GObject *source, GAsyncResult *result, gpointer data) {
                 auto *connection = G_SOCKET_CONNECTION(g_object_get_data(source, "openless-connection"));
                 auto *h = static_cast<Host *>(data); GError *error = nullptr;
@@ -529,9 +535,12 @@ int main(int argc, char **argv) {
                     }
                     g_bytes_unref(bytes);
                 }
-                g_clear_error(&error); g_io_stream_close(G_IO_STREAM(connection), nullptr, nullptr); g_object_unref(connection);
+                g_clear_error(&error);
+                if (connection) {
+                    g_io_stream_close(G_IO_STREAM(connection), nullptr, nullptr);
+                    g_object_unref(connection);
+                }
             }, h);
-        g_object_set_data(G_OBJECT(g_io_stream_get_input_stream(G_IO_STREAM(connection))), "openless-connection", connection);
         return TRUE;
     }), &host);
     g_socket_service_start(host.instance);

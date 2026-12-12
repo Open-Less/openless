@@ -11,10 +11,12 @@ LONG g_lock_count = 0;
 LONG g_object_count = 0;
 
 BOOL APIENTRY DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
-  UNREFERENCED_PARAMETER(reserved);
-
   if (reason == DLL_PROCESS_ATTACH) {
     g_module = instance;
+    DisableThreadLibraryCalls(instance);
+  } else if (reason == DLL_PROCESS_DETACH && reserved == nullptr && g_module != nullptr) {
+    // Only unregister on dynamic DLL unload (process exit reclaims classes automatically).
+    UnregisterClassW(L"OpenLessImeMessageWindow", g_module);
   }
 
   return TRUE;

@@ -1,7 +1,7 @@
 //! File staging and compensation for a cloud restore while all participating stores are locked.
 
-use crate::{BackendError, BackendErrorCode};
 use crate::fs_ops as fs;
+use crate::{BackendError, BackendErrorCode};
 use std::{io::Write, path::PathBuf};
 
 struct StagedFile {
@@ -113,7 +113,13 @@ impl RestoreTransaction {
             }
             return Err(error);
         }
+        let mut synced_dirs = std::collections::HashSet::new();
         for file in &self.files {
+            if let Some(parent) = file.target.parent() {
+                if synced_dirs.insert(parent.to_path_buf()) {
+                    let _ = crate::fs_ops::sync_directory(parent);
+                }
+            }
             crate::cloud_sync_e2ee_store::gate::note_successful_write(&file.target);
         }
         Ok(())

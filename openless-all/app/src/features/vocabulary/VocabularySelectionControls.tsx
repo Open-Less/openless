@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
-import { KubaiLineIcon } from '../../components/KubaiLineIcon';
+import { Icon } from '../../ui/icons/Icon';
+import { KubaiLineIcon } from '../../ui/icons/KubaiLineIcon';
 import { ActionMenu, type ActionMenuItem } from '../../ui/controls/ActionMenu';
 import { Button } from '../../ui/controls/Button';
 import { useVocabularyLongPress } from './useVocabularyLongPress';

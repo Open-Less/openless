@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHotkeySettings } from '../../../data/preferences';
-import { Icon } from '../../../components/Icon';
+import { Icon } from '../../../ui/icons/Icon';
 import { GithubLoginModal } from '../../accounts/GithubLoginModal';
-import { ExitPresence } from '../../../components/ui/Modal';
+import { ExitPresence } from '../../../ui/overlays/Modal';
 import { Button as Btn } from '../../../ui/controls/Button';
 import { EmptyState } from '../../../ui/feedback/EmptyState';
 import { Card } from '../../../ui/layout/Card';

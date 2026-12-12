@@ -385,16 +385,6 @@ export const es: typeof zhCN = {
       failed: 'Error al mejorar',
     },
   },
-  selectionPolishPreview: {
-    title: 'Vista previa del texto mejorado',
-    subtitle:
-      'Puedes editar el resultado. El texto seleccionado solo se reemplazará cuando confirmes.',
-    cancel: 'Cancelar',
-    resultLabel: 'Texto mejorado',
-    sourcePrefix: 'Original: ',
-    applyError: 'No se pudo aplicar: ',
-    confirmReplace: 'Confirmar y reemplazar',
-  },
   selectionVoiceIntent: {
     title: '¿Qué quieres hacer?',
     subtitle: 'Hemos reconocido tu instrucción de voz. Elige cómo continuar.',
@@ -1248,28 +1238,6 @@ export const es: typeof zhCN = {
       fallbackTitle: 'Alternativa en caso de error',
       fallbackDesc: 'Si la traducción falla, se inserta la transcripción original.',
     },
-  },
-  askAnything: {
-    shortcutBehavior: {
-      title: 'Comportamiento del atajo de preguntas',
-      desc: 'Usa el atajo de grabación junto con la tecla auxiliar. El atajo de grabación solo sigue dictando en el cursor.',
-      record: 'Abrir y grabar inmediatamente',
-      open: 'Abrir y pulsar de nuevo para grabar',
-      draft: 'Abrir y enfocar el campo de texto',
-      failed: 'No se pudo guardar el comportamiento del atajo.',
-    },
-    dictation: 'Dictar',
-    translation: 'Traducir',
-    question: 'Pregunta lo que quieras',
-    dictationHint: 'Habla para introducir texto',
-    translationHint: 'Elige el idioma durante la grabación',
-    questionHint: 'Selecciona texto o pregunta directamente',
-    description:
-      'Pulsa la combinación para preguntar y otra vez para enviar. La respuesta aparece en la parte inferior.',
-    auxiliaryKey: 'Tecla adicional para preguntar',
-    auxiliaryHint: 'Púlsala junto con {{key}}. Sigue los cambios de la tecla de grabación.',
-    selectionHint:
-      'El texto seleccionado sirve de contexto. La selección es opcional. Cada combinación inicia una pregunta nueva.',
   },
   selectionAsk: {
     desktopContext: {
@@ -2773,12 +2741,6 @@ export const es: typeof zhCN = {
         'Las transcripciones permanecen en este dispositivo. Los proveedores en la nube configurados pueden recibir el audio para transcribirlo.',
       localFirst: 'Prioridad al almacenamiento local',
     },
-  },
-  windowChrome: {
-    restore: 'Restaurar',
-    minimize: 'Minimizar',
-    maximize: 'Maximizar',
-    close: 'Cerrar',
   },
   hotkey: {
     triggers: {

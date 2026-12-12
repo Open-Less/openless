@@ -43,12 +43,24 @@ pub enum AecFailure {
 /// ([`PLUGIN_NODE_PREFIX`] + plugin id, runs just that plugin).
 pub type ExternalDspHook = Box<dyn FnMut(&str, &mut Vec<f32>, usize, f64) + Send>;
 
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct EqualizerConfig {
     pub enabled: bool,
     pub pre_amp: f32,
     pub gains: Vec<f32>, // 10 bands
+}
+
+impl EqualizerConfig {
+    fn same_coefficients(&self, other: &Self) -> bool {
+        self.pre_amp.to_bits() == other.pre_amp.to_bits()
+            && self.gains.len() == other.gains.len()
+            && self
+                .gains
+                .iter()
+                .zip(other.gains.iter())
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+    }
 }
 
 impl Default for EqualizerConfig {
@@ -921,6 +933,7 @@ pub struct DspProcessor {
     speex_ns_right: SpeexStyleNS,
     // Equalizer
     equalizer: EqualizerEffect,
+    last_eq_config: Option<EqualizerConfig>,
     // Dereverb state
     dereverb_buffer_left: Vec<f32>,
     dereverb_buffer_right: Vec<f32>,
@@ -1058,6 +1071,7 @@ impl DspProcessor {
             #[cfg(feature = "dsp")]
             speex_ns_right: SpeexStyleNS::new(),
             equalizer: EqualizerEffect::new(),
+            last_eq_config: Some(EqualizerConfig::default()),
             dereverb_buffer_left: vec![0.0; 480],
             dereverb_buffer_right: vec![0.0; 480],
             dereverb_index: 0,
@@ -1121,7 +1135,15 @@ impl DspProcessor {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
-        self.equalizer.update_filters(&settings.equalizer);
+        if settings.equalizer.enabled
+            && !self
+                .last_eq_config
+                .as_ref()
+                .is_some_and(|cached| cached.same_coefficients(&settings.equalizer))
+        {
+            self.equalizer.update_filters(&settings.equalizer);
+            self.last_eq_config = Some(settings.equalizer.clone());
+        }
 
         for effect in &settings.processing_chain {
             match effect.as_str() {

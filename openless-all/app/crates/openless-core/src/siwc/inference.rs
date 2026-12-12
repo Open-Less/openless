@@ -66,15 +66,21 @@ impl SiwcAccess {
                     .map_err(LLMError::Siwc)?;
                 return Err(LLMError::Siwc(failure));
             }
+            const MAX_STREAM_DURATION: Duration = Duration::from_secs(600);
             let mut events =
                 TextEventStream::new(LlmRequestFormat::Responses).for_siwc(request_id.clone());
             let mut text = String::new();
             while !events.done {
+                let remaining_total = MAX_STREAM_DURATION.saturating_sub(started.elapsed());
+                if remaining_total.is_zero() {
+                    return Err(LLMError::Timeout);
+                }
                 let budget = if text.is_empty() {
                     timeouts.first_token.saturating_sub(started.elapsed())
                 } else {
                     timeouts.idle
-                };
+                }
+                .min(remaining_total);
                 let chunk = tokio::time::timeout(budget, response.chunk())
                     .await
                     .map_err(|_| LLMError::Timeout)?

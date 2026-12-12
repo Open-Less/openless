@@ -130,7 +130,13 @@ impl port::DirectoryEntry for NativeEntry {
 
 impl FileSystemPort for LocalFileSystem {
     fn open(&self, path: &Path, options: &port::OpenOptions) -> io::Result<port::File> {
-        OpenOptions::new()
+        let mut native = OpenOptions::new();
+        #[cfg(unix)]
+        if options.private {
+            use std::os::unix::fs::OpenOptionsExt;
+            native.mode(0o600);
+        }
+        native
             .read(options.read)
             .write(options.write)
             .append(options.append)
@@ -224,14 +230,15 @@ impl FileSystemPort for LocalFileSystem {
         fs::write(path, bytes)
     }
     fn create_private_file(&self, path: &Path) -> io::Result<port::File> {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        options.open(path).map(handle)
+        self.open(
+            path,
+            &port::OpenOptions {
+                private: true,
+                write: true,
+                create_new: true,
+                ..Default::default()
+            },
+        )
     }
     fn open_file_for_sync(&self, path: &Path) -> io::Result<port::File> {
         let mut options = OpenOptions::new();

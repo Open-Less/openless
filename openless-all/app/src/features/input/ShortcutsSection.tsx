@@ -3,10 +3,10 @@ import { HeadingText } from '../../ui/layout/HeadingText';
 import { Segmented } from '../../ui/controls/Segmented';
 import { Fragment, useDeferredValue, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ShortcutRecorder } from '../../components/ShortcutRecorder';
-import { Kbd } from '../../components/Kbd';
-import { SelectLite } from '../../components/ui/SelectLite';
-import { PageSkeleton } from '../../components/ui/PageSkeleton';
+import { ShortcutRecorder } from './ShortcutRecorder';
+import { Kbd } from '../../ui/controls/Kbd';
+import { SelectLite } from '../../ui/controls/SelectLite';
+import { PageSkeleton } from '../../ui/feedback/PageSkeleton';
 import { Toggle } from '../../ui/controls/SettingRow';
 import { getRuntimeOS } from '../../runtime/environment';
 import {

@@ -13,7 +13,6 @@ val stagedKotlin = layout.buildDirectory.dir("generated/sharedKotlin")
 val stageSharedKotlin by tasks.registering(Sync::class) {
     from(sharedKotlin) {
         include("*.kt")
-        exclude("OpenLessApplication.kt", "OpenLessBackendWarmupActivity.kt")
     }
     into(stagedKotlin)
 }
@@ -84,7 +83,15 @@ android {
     packaging {
         jniLibs.useLegacyPackaging = true
     }
-    testOptions.unitTests.isReturnDefaultValues = true
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+        unitTests.all {
+            it.systemProperty(
+                "robolectric.dependency.repo.url",
+                "https://maven-central.storage-download.googleapis.com/maven2",
+            )
+        }
+    }
 }
 
 kotlin { compilerOptions.jvmTarget.set(JvmTarget.JVM_1_8) }

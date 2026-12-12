@@ -14,6 +14,7 @@ import { ensureNodeModules } from './frontend.mjs';
 const HARMONY_CONTRACT_TESTS = [
   'scripts/harmony-entry-startup.test.mjs',
   'scripts/harmony-app-dictation.test.mjs',
+  'scripts/harmony-siwc.test.mjs',
   'scripts/harmony-voice-configuration.test.mjs',
   'scripts/harmony-panel-layout.test.mjs',
   'scripts/harmony-editor-compat.test.mjs',
@@ -202,5 +203,17 @@ export async function buildHarmony({
 export async function checkHarmony({ dryRun = false, env = process.env } = {}) {
   ensureNodeModules({ appRoot: APP_ROOT, dryRun, env });
   runHarmonyContracts({ dryRun, env });
+  const cacheRoot =
+    env.OPENLESS_CACHE_ROOT || join(APP_ROOT, 'target', 'harmony-cache');
+  const hostCargoEnv = {
+    ...buildCargoEnv({ baseEnv: env, platform: 'harmony', mode: 'test' }),
+    CARGO_TARGET_DIR: join(cacheRoot, 'harmony', 'rust-target'),
+  };
+  runCommand('cargo', ['test', '--locked', '-p', 'openless-harmony-host'], {
+    cwd: APP_ROOT,
+    env: hostCargoEnv,
+    dryRun,
+    title: 'Run HarmonyOS Rust host unit tests',
+  });
   await buildHarmony({ channel: 'none', uploadAppGallery: false, dryRun, env });
 }

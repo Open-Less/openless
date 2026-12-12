@@ -1,3 +1,5 @@
+#[path = "../../../hosts/profiles/mod.rs"]
+mod host_profiles;
 use openless_core::{
     BackendConfig, BackendDependencies, BackendErrorCode, CapsuleDisplayMode, OpenLessBackend,
 };
@@ -18,28 +20,8 @@ use tokio::{
 
 // Compile and exercise the actual production desktop adapters without requiring
 // GUI SDKs on the test host. Only OS path/profile discovery is supplied here.
-mod types {
-    pub use openless_core::UserPreferences;
-}
-mod build_identity {
-    pub fn platform_profile() -> openless_core::PlatformProfile {
-        openless_core::PlatformProfile::portable()
-    }
-}
-fn set_backend_preferences_for_test(
-    backend: &OpenLessBackend,
-    preferences: types::UserPreferences,
-) {
-    backend
-        .update_settings(
-            preferences,
-            openless_core::SettingsUpdateOptions::STRICT,
-            &openless_core::NoopSettingsRuntime,
-        )
-        .unwrap();
-}
 #[path = "fixtures/desktop_sqlite_adapters.rs"]
-mod desktop_sqlite_adapters;
+mod persistence;
 
 const ICON: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";

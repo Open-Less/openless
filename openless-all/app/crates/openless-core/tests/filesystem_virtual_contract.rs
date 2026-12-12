@@ -134,6 +134,9 @@ struct MemoryFs {
 }
 impl FileSystemPort for MemoryFs {
     fn open(&self, path: &Path, options: &OpenOptions) -> io::Result<File> {
+        if path == Path::new("virtual/live.wav") {
+            assert!(options.private && options.read && options.write && options.create_new);
+        }
         let mut files = self.files.lock().unwrap();
         if options.create_new && files.contains_key(path) {
             return Err(io::ErrorKind::AlreadyExists.into());
@@ -291,8 +294,17 @@ impl FileSystemPort for MemoryFs {
 
 #[test]
 fn virtual_filesystem_controls_every_handle_operation_and_failed_durability_blocks_publication() {
+    use openless_core::wav_archive::StreamingWavWriter;
+
     let host = Arc::new(MemoryFs::default());
     assert!(fs::install(host.clone()).is_ok());
+    let path = Path::new("virtual/live.wav");
+    let mut writer = StreamingWavWriter::create_live(path.into()).unwrap();
+    writer.append(&[1, 2]).unwrap();
+    assert!(StreamingWavWriter::create_live(path.into()).is_err());
+    assert_eq!(&fs::read(path).unwrap()[44..], &[1, 2]);
+    drop(writer);
+    fs::remove_file(path).unwrap();
     let temp = Path::new("virtual/staging");
     let dest = Path::new("virtual/published");
     fs::write(dest, b"old").unwrap();

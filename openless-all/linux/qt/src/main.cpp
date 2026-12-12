@@ -93,11 +93,10 @@ protected:
         }
         const QString openPrefix = QStringLiteral("openless-open:");
         if (message.startsWith(openPrefix)) {
-            const QString url = message.mid(openPrefix.size()).trimmed();
-            const auto scheme = QUrl(url).scheme();
-            if (scheme == QLatin1String("http") || scheme == QLatin1String("https")) {
-                QDesktopServices::openUrl(QUrl(url));
-                qInfo("external open (alert channel): %s", qPrintable(url));
+            const QUrl targetUrl(message.mid(openPrefix.size()).trimmed());
+            if (isSafeExternalUrl(targetUrl)) {
+                QDesktopServices::openUrl(targetUrl);
+                qInfo("external open (alert channel): %s", qPrintable(targetUrl.toString()));
             }
             return;
         }
@@ -124,13 +123,21 @@ protected:
     /// 不在应用内导航走 —— 否则会把整个应用界面替换成网页。
     bool acceptNavigationRequest(const QUrl &url, NavigationType type, bool isMainFrame) override {
         if (isMainFrame && type == NavigationTypeLinkClicked && isExternal(url)) {
-            QDesktopServices::openUrl(url);
+            if (isSafeExternalUrl(url)) {
+                QDesktopServices::openUrl(url);
+            }
             return false;
         }
         return QWebEnginePage::acceptNavigationRequest(url, type, isMainFrame);
     }
 
 public:
+    static bool isSafeExternalUrl(const QUrl &url) {
+        const QString scheme = url.scheme().toLower();
+        return url.isValid() &&
+               (scheme == QLatin1String("http") || scheme == QLatin1String("https"));
+    }
+
     /// 本地宿主（127.0.0.1 的静态资源与 /api）之外的都算外部。
     static bool isExternal(const QUrl &url) {
         const QString host = url.host();
@@ -162,7 +169,7 @@ public:
         const QString text = QString::fromUtf8(payload);
         QGuiApplication::clipboard()->setText(text, QClipboard::Clipboard);
         qInfo("clipboard: %d chars via host", static_cast<int>(text.size()));
-        auto *buffer = new QBuffer();
+        auto *buffer = new QBuffer(job);
         buffer->setData(QByteArrayLiteral("ok"));
         buffer->open(QIODevice::ReadOnly);
         job->reply("text/plain", buffer);
@@ -641,7 +648,10 @@ int main(int argc, char **argv) {
     if (!instanceServer->listen(instanceKey)) {
         qWarning("单实例监听失败（%s）：继续启动，可能出现多开",
                  qPrintable(instanceServer->errorString()));
+    } else {
+        ::chmod(QFile::encodeName(instanceKey).constData(), 0600);
     }
+    auto *stopping = new bool(false);
     // ── 1. 拉起 Rust 后端（无头），从 stdout 里读端口 ────────────────────────
     QString baseUrl = qEnvironmentVariable("OPENLESS_HOST_URL");
     QByteArray sessionToken = qgetenv("OPENLESS_HOST_TOKEN");
@@ -669,7 +679,11 @@ int main(int argc, char **argv) {
         // 后端必须随宿主一起退出：宿主被 kill/崩溃后留下的孤儿后端会一直占着
         // `$XDG_RUNTIME_DIR/openless-web.sock`，下一个后端启动时抢不到就立刻退出，
         // 宿主于是等端口等到超时 —— 表现就是「点图标没反应 / 起不来」。
-        backend->setChildProcessModifier([]() { prctl(PR_SET_PDEATHSIG, SIGTERM); });
+        const pid_t parentPid = ::getpid();
+        backend->setChildProcessModifier([parentPid]() {
+            prctl(PR_SET_PDEATHSIG, SIGTERM);
+            if (::getppid() != parentPid) _exit(1);
+        });
         backend->start(hostBin, args);
         if (!backend->waitForStarted(5000)) {
             qCritical("无法启动后端 %s", qPrintable(hostBin));
@@ -710,6 +724,14 @@ int main(int argc, char **argv) {
             const QString text = QString::fromUtf8(backend->readAll()).trimmed();
             if (!text.isEmpty()) qInfo("[backend] %s", qPrintable(text));
         });
+        QObject::connect(backend, &QProcess::finished, &app,
+                         [stopping](int exitCode, QProcess::ExitStatus status) {
+                             if (!*stopping) {
+                                 qCritical("后端进程意外退出 (code=%d, status=%d)，退出宿主",
+                                           exitCode, static_cast<int>(status));
+                                 QCoreApplication::exit(exitCode != 0 ? exitCode : 1);
+                             }
+                         });
     }
 
     if (sessionToken.isEmpty()) {
@@ -820,7 +842,6 @@ int main(int argc, char **argv) {
     QObject::connect(focusHeartbeat, &QTimer::timeout, &app, reportAskFocus);
     focusHeartbeat->start(500);
     auto *buffer = new QByteArray();
-    auto *stopping = new bool(false);
     auto *capsuleHideTimer = new QTimer(&app);
     capsuleHideTimer->setSingleShot(true);
     QObject::connect(capsuleHideTimer, &QTimer::timeout, [&capsule]() {
@@ -856,7 +877,10 @@ int main(int argc, char **argv) {
                 } else if (action == "showMain") {
                     mainWindow.raise();
                 } else if (action == "openUrl") {
-                    QDesktopServices::openUrl(QUrl(inner.value("url").toString()));
+                    const QUrl targetUrl(inner.value("url").toString().trimmed());
+                    if (LoggingPage::isSafeExternalUrl(targetUrl)) {
+                        QDesktopServices::openUrl(targetUrl);
+                    }
                 } else if (action == "restart") {
                     QCoreApplication::instance()->setProperty("openlessRestart", true);
                     QCoreApplication::exit(0);

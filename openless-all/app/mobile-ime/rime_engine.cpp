@@ -40,15 +40,40 @@ std::string quote(const std::string& value) {
     }
     return out + "\"";
 }
+struct CommitGuard {
+    RimeApi* target;
+    RimeCommit* commit;
+    bool active;
+    ~CommitGuard() {
+        if (active && target && commit) target->free_commit(commit);
+    }
+};
+struct ContextGuard {
+    RimeApi* target;
+    RimeContext* context;
+    bool active;
+    ~ContextGuard() {
+        if (active && target && context) target->free_context(context);
+    }
+};
+struct CandidateIteratorGuard {
+    RimeApi* target;
+    RimeCandidateListIterator* iterator;
+    bool active;
+    ~CandidateIteratorGuard() {
+        if (active && target && iterator) target->candidate_list_end(iterator);
+    }
+};
 std::string snapshot(RimeSessionId id, bool expanded = false, int offset = 0, int limit = 64) {
     auto& session = sessions.at(id);
     RIME_STRUCT(RimeCommit, commit);
     if (api->get_commit(id, &commit)) {
+        CommitGuard commitGuard{api, &commit, true};
         if (commit.text) session.pending += commit.text;
-        api->free_commit(&commit);
     }
     RIME_STRUCT(RimeContext, context);
     if (!api->get_context(id, &context)) throw std::runtime_error("Rime context unavailable");
+    ContextGuard contextGuard{api, &context, true};
     std::string out = "{\"ok\":true,\"session\":" + quote(std::to_string(id)) +
         ",\"learning\":" + (session.learning ? "true" : "false") +
         ",\"revision\":" + std::to_string(session.revision) +
@@ -62,13 +87,13 @@ std::string snapshot(RimeSessionId id, bool expanded = false, int offset = 0, in
         RimeCandidateListIterator iterator{};
         more = false;
         if (api->candidate_list_from_index(id, &iterator, offset)) {
+            CandidateIteratorGuard iteratorGuard{api, &iterator, true};
             int count = 0;
             while (count < limit && api->candidate_list_next(&iterator)) {
                 if (count++) out += ',';
                 out += quote(iterator.candidate.text ? iterator.candidate.text : "");
             }
             more = count == limit && api->candidate_list_next(&iterator);
-            api->candidate_list_end(&iterator);
         }
     } else {
         for (int i = 0; i < context.menu.num_candidates; ++i) {
@@ -78,7 +103,6 @@ std::string snapshot(RimeSessionId id, bool expanded = false, int offset = 0, in
     }
     out += "],\"candidateOffset\":" + std::to_string(expanded ? offset : context.menu.page_no * context.menu.page_size) +
         ",\"candidateHasNext\":" + (more ? "true" : "false") + "}";
-    api->free_context(&context);
     return out;
 }
 void deploy_pinyin_schemas(RimeApi* target) {
@@ -107,6 +131,7 @@ std::string request(const std::string& op, const std::string& handle, const std:
         shared_dir = handle; user_dir = arg;
         std::filesystem::create_directories(user_dir);
         auto candidate = rime_get_api();
+        if (!candidate) throw std::runtime_error("Rime API unavailable");
         RIME_STRUCT(RimeTraits, traits);
         traits.shared_data_dir = shared_dir.c_str(); traits.user_data_dir = user_dir.c_str();
         traits.distribution_name = "OpenLess"; traits.distribution_code_name = "openless";
@@ -263,6 +288,7 @@ extern "C" char* openless_rime_request(const char* operation, const char* sessio
     std::string response;
     try { response = request(operation ? operation : "", session ? session : "", argument ? argument : ""); }
     catch (const std::exception& error) { response = "{\"ok\":false,\"error\":" + quote(error.what()) + "}"; }
+    catch (...) { response = "{\"ok\":false,\"error\":\"Rime native error\"}"; }
     auto result = static_cast<char*>(std::malloc(response.size() + 1));
     if (result) std::memcpy(result, response.c_str(), response.size() + 1);
     return result;

@@ -570,6 +570,9 @@ pub struct UserPreferences {
     /// native name into the prompt. See issue #4.
     #[serde(default)]
     pub translation_target_language: String,
+    /// Ordered user-configured translation target language choices (native names).
+    #[serde(default)]
+    pub translation_target_languages: Vec<String>,
     /// Chinese output script preference (not exposed as a UI switch):
     /// - Simplified: prefer simplified for Chinese output
     /// - Traditional: prefer traditional for Chinese output
@@ -1176,6 +1179,7 @@ impl UserPreferences {
             windows_show_openless_in_keyboard_list: true,
             working_languages: default_working_languages(),
             translation_target_language: String::new(),
+            translation_target_languages: Vec::new(),
             chinese_script_preference: ChineseScriptPreference::Auto,
             output_language_preference: OutputLanguagePreference::Auto,
             qa_hotkey: profile

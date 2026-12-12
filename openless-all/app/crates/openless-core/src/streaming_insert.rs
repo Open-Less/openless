@@ -1,5 +1,7 @@
 //! Pure policy and Unicode boundary rules for streaming insertion.
 
+use std::sync::OnceLock;
+
 use crate::shared_types::ChineseScriptPreference;
 
 pub const STREAMING_FLUSH_INTERVAL_MS: u64 = 12;
@@ -96,17 +98,25 @@ impl StreamingInsertState {
     }
 }
 
-pub fn apply_chinese_script_preference(text: &str, preference: ChineseScriptPreference) -> String {
+fn cached_opencc(preference: ChineseScriptPreference) -> Option<&'static ferrous_opencc::OpenCC> {
     use ferrous_opencc::config::BuiltinConfig;
 
-    let config = match preference {
-        ChineseScriptPreference::Simplified => Some(BuiltinConfig::T2s),
-        ChineseScriptPreference::Traditional => Some(BuiltinConfig::S2t),
+    static T2S_CONVERTER: OnceLock<Option<ferrous_opencc::OpenCC>> = OnceLock::new();
+    static S2T_CONVERTER: OnceLock<Option<ferrous_opencc::OpenCC>> = OnceLock::new();
+
+    match preference {
+        ChineseScriptPreference::Simplified => T2S_CONVERTER
+            .get_or_init(|| ferrous_opencc::OpenCC::from_config(BuiltinConfig::T2s).ok())
+            .as_ref(),
+        ChineseScriptPreference::Traditional => S2T_CONVERTER
+            .get_or_init(|| ferrous_opencc::OpenCC::from_config(BuiltinConfig::S2t).ok())
+            .as_ref(),
         ChineseScriptPreference::Auto => None,
-    };
-    config
-        .and_then(|config| ferrous_opencc::OpenCC::from_config(config).ok())
-        .map_or_else(|| text.to_string(), |converter| converter.convert(text))
+    }
+}
+
+pub fn apply_chinese_script_preference(text: &str, preference: ChineseScriptPreference) -> String {
+    cached_opencc(preference).map_or_else(|| text.to_string(), |converter| converter.convert(text))
 }
 
 /// Strips a fully echoed user-message scaffold from the model output.
@@ -153,27 +163,40 @@ fn normalize_scaffold_prose(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub fn strip_echoed_scaffolding(text: &str) -> String {
-    const MARKER: &str = "__OPENLESS_SCAFFOLD_BODY__";
-    let raw = crate::prompts::user_prompt(MARKER);
-    let selection = crate::prompts::selection_user_prompt(MARKER);
-    let raw_traditional =
-        apply_chinese_script_preference(&raw, ChineseScriptPreference::Traditional);
-    let selection_traditional =
-        apply_chinese_script_preference(&selection, ChineseScriptPreference::Traditional);
+struct EchoedScaffolds {
+    speech: [String; 2],
+    selection: [String; 2],
+}
 
-    let stripped = [raw.as_str(), raw_traditional.as_str()]
-        .into_iter()
+fn echoed_scaffolds() -> &'static EchoedScaffolds {
+    static CACHE: OnceLock<EchoedScaffolds> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        const MARKER: &str = "__OPENLESS_SCAFFOLD_BODY__";
+        let raw = crate::prompts::user_prompt(MARKER);
+        let selection = crate::prompts::selection_user_prompt(MARKER);
+        let raw_traditional =
+            apply_chinese_script_preference(&raw, ChineseScriptPreference::Traditional);
+        let selection_traditional =
+            apply_chinese_script_preference(&selection, ChineseScriptPreference::Traditional);
+        EchoedScaffolds {
+            speech: [raw, raw_traditional],
+            selection: [selection, selection_traditional],
+        }
+    })
+}
+
+pub fn strip_echoed_scaffolding(text: &str) -> String {
+    let scaffolds = echoed_scaffolds();
+    scaffolds
+        .speech
+        .iter()
         .find_map(|template| strip_complete_template(text, template, "<speech>", "</speech>"))
         .or_else(|| {
-            [selection.as_str(), selection_traditional.as_str()]
-                .into_iter()
-                .find_map(|template| {
-                    strip_complete_template(text, template, "<selected_text>", "</selected_text>")
-                })
+            scaffolds.selection.iter().find_map(|template| {
+                strip_complete_template(text, template, "<selected_text>", "</selected_text>")
+            })
         })
-        .unwrap_or_else(|| text.to_string());
-    stripped
+        .unwrap_or_else(|| text.to_string())
 }
 
 pub fn append_typed_prefix(target: &mut String, delta: &str, typed_chars: usize) -> usize {

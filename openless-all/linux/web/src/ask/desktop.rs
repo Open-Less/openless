@@ -10,7 +10,7 @@ use std::{
     collections::HashSet,
     time::{Duration, Instant},
 };
-#[path = "../../../../app/src-tauri/src/ask_window/voice_types.rs"]
+#[path = "../../../../app/crates/openless-tauri-shared/src/ask_window/voice_types.rs"]
 mod voice_types;
 use voice_types::{Delivery, Editor, Target};
 #[cfg(test)]

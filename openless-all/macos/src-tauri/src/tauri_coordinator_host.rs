@@ -308,16 +308,7 @@ struct CapsuleLayoutState {
     topology: u64,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CapsuleSnapshot {
-    #[serde(flatten)]
-    pub(crate) payload: CapsulePayload,
-    pub(crate) transcript: String,
-    pub(crate) sequence: u64,
-    pub(crate) revision: u64,
-    pub(crate) payload_revision: u64,
-}
+pub(crate) use openless_desktop_tauri::hooks::CapsuleSnapshot;
 
 struct CapsuleMenuFrame {
     label: String,
@@ -588,24 +579,10 @@ impl TauriCapsuleWindow {
     where
         F: FnOnce(Self) + Send + 'static,
     {
-        self.run_on_main_thread_observed(crate::issue1266_debug::Kind::CapsuleDispatch, task)
-    }
-
-    fn run_on_main_thread_observed<F>(
-        &self,
-        kind: crate::issue1266_debug::Kind,
-        task: F,
-    ) -> Result<(), String>
-    where
-        F: FnOnce(Self) + Send + 'static,
-    {
-        {
-            let _ = kind;
-            let capsule = self.clone();
-            self.app
-                .run_on_main_thread(move || task(capsule))
-                .map_err(|error| error.to_string())
-        }
+        let capsule = self.clone();
+        self.app
+            .run_on_main_thread(move || task(capsule))
+            .map_err(|error| error.to_string())
     }
 
     fn restore_translation_menu(
@@ -905,10 +882,9 @@ impl TauriCapsuleWindow {
     /// Apply the user's display-target choice on the native main thread.
 
     pub(crate) fn sync_capsule_mirrors(&self) {
-        let _ = self
-            .run_on_main_thread_observed(crate::issue1266_debug::Kind::MirrorDispatch, |capsule| {
-                capsule.apply_capsule_mirrors()
-            });
+        let _ = self.run_on_main_thread(|capsule| {
+            capsule.apply_capsule_mirrors()
+        });
     }
 
     fn apply_capsule_mirrors(&self) {
@@ -1315,12 +1291,9 @@ impl TauriCapsuleWindow {
                     break;
                 }
 
-                let _ = capsule.run_on_main_thread_observed(
-                    crate::issue1266_debug::Kind::LayoutDispatch,
-                    move |capsule| {
-                        capsule.refresh_watched_layout(epoch);
-                    },
-                );
+                let _ = capsule.run_on_main_thread(move |capsule| {
+                    capsule.refresh_watched_layout(epoch);
+                });
             }
         });
     }

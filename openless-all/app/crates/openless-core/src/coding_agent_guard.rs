@@ -23,6 +23,7 @@ pub const HIGH_RISK_PATTERNS: &[(&str, &str)] = &[
     ("chown -r", "递归改所有权"),
 ];
 
+#[cfg(test)]
 pub fn is_high_risk_command(command: &str) -> Option<&'static str> {
     let lowered = command.to_lowercase();
     HIGH_RISK_PATTERNS
@@ -96,6 +97,7 @@ pub fn default_deny_rules() -> Vec<String> {
     .collect()
 }
 
+#[cfg(test)]
 pub fn build_guard_settings_json(mode: &str, extra_deny: &[String]) -> serde_json::Value {
     let mut deny = default_deny_rules();
     deny.extend(extra_deny.iter().cloned());

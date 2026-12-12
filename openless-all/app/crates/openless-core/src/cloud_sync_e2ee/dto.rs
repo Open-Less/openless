@@ -6,6 +6,17 @@ use serde::{Deserialize, Serialize};
 
 pub const CONSENT_VERSION: &str = "encrypted-full-snapshot-v2";
 
+pub const MOBILE_PRODUCT_SYNC_DOCUMENTS: &[&str] = &[
+    "stylePacks",
+    "dictionary",
+    "vocabularyPresets",
+    "corrections",
+    "channels",
+    "providerCredentials",
+    "history",
+    "activity",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthState {

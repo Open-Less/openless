@@ -1,5 +1,6 @@
 #include "edit_session.h"
 
+#include <new>
 #include <utility>
 
 #include "display_attribute.h"
@@ -8,43 +9,43 @@ extern LONG g_object_count;
 
 namespace {
 constexpr HRESULT kStatusCompositionConflict = static_cast<HRESULT>(0x4F4C0007);
+constexpr size_t kMaxRangeChars = 16 * 1024 * 1024;
+constexpr ULONG kRangeReadChunkChars = 4096;
 }
 
 HRESULT ReadOpenLessRangeText(TfEditCookie edit_cookie, ITfRange *range, std::wstring *text) {
   if (range == nullptr || text == nullptr) {
     return E_INVALIDARG;
   }
+  text->clear();
 
-  LONG range_start = 0;
-  LONG range_length = 0;
-  ITfRangeACP *range_acp = nullptr;
-  HRESULT hr = range->QueryInterface(IID_ITfRangeACP,
-                                     reinterpret_cast<void **>(&range_acp));
-  if (FAILED(hr)) {
-    return hr;
-  }
-  hr = range_acp->GetExtent(&range_start, &range_length);
-  range_acp->Release();
-  if (FAILED(hr)) {
-    return hr;
-  }
-  UNREFERENCED_PARAMETER(range_start);
-  if (range_length < 0 || range_length > 16 * 1024 * 1024) {
-    return E_INVALIDARG;
+  ITfRange *cursor = nullptr;
+  HRESULT hr = range->Clone(&cursor);
+  if (FAILED(hr) || cursor == nullptr) {
+    return FAILED(hr) ? hr : E_FAIL;
   }
 
-  text->assign(static_cast<size_t>(range_length), L'\0');
-  if (range_length == 0) {
-    return S_OK;
+  std::wstring result;
+  wchar_t chunk[kRangeReadChunkChars];
+  for (;;) {
+    ULONG copied = 0;
+    hr = cursor->GetText(edit_cookie, TF_TF_MOVESTART, chunk, kRangeReadChunkChars, &copied);
+    if (FAILED(hr)) {
+      cursor->Release();
+      return hr;
+    }
+    if (copied == 0) {
+      break;
+    }
+    if (copied > kRangeReadChunkChars || result.size() + copied > kMaxRangeChars) {
+      cursor->Release();
+      return E_INVALIDARG;
+    }
+    result.append(chunk, copied);
   }
 
-  ULONG copied = 0;
-  hr = range->GetText(edit_cookie, 0, text->data(), static_cast<ULONG>(range_length), &copied);
-  if (FAILED(hr)) {
-    text->clear();
-    return hr;
-  }
-  text->resize(copied);
+  cursor->Release();
+  *text = std::move(result);
   return S_OK;
 }
 
@@ -134,23 +135,30 @@ STDMETHODIMP OpenLessEditSession::DoEditSession(TfEditCookie edit_cookie) {
   if (async_state_) {
     async_state_->started = true;
   }
-  if (async_state_ && async_state_->cancelled) {
-    hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
-  } else {
-    switch (op_) {
-    case OpenLessEditOp::kCommit:
-      hr = InsertText(edit_cookie);
-      break;
-    case OpenLessEditOp::kUpdate:
-      hr = UpdateComposition(edit_cookie);
-      break;
-    case OpenLessEditOp::kFinish:
-      hr = FinishComposition(edit_cookie);
-      break;
-    case OpenLessEditOp::kCancel:
-      hr = CancelComposition(edit_cookie);
-      break;
+  try {
+    if (async_state_ && async_state_->cancelled) {
+      hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    } else {
+      switch (op_) {
+      case OpenLessEditOp::kCommit:
+        hr = InsertText(edit_cookie);
+        break;
+      case OpenLessEditOp::kUpdate:
+        hr = UpdateComposition(edit_cookie);
+        break;
+      case OpenLessEditOp::kFinish:
+        hr = FinishComposition(edit_cookie);
+        break;
+      case OpenLessEditOp::kCancel:
+        hr = CancelComposition(edit_cookie);
+        break;
+      }
     }
+  } catch (const std::bad_alloc &) {
+    // Never let a C++ exception cross the COM boundary into the host process.
+    hr = E_OUTOFMEMORY;
+  } catch (...) {
+    hr = E_UNEXPECTED;
   }
   if (async_state_) {
     async_state_->result = hr;
@@ -269,8 +277,8 @@ HRESULT OpenLessEditSession::UpdateComposition(TfEditCookie edit_cookie) {
 
   ITfRange *range = nullptr;
   HRESULT hr = composition_->composition->GetRange(&range);
-  if (FAILED(hr)) {
-    return hr;
+  if (FAILED(hr) || range == nullptr) {
+    return FAILED(hr) ? hr : E_FAIL;
   }
   hr = range->SetText(edit_cookie, 0, text_.c_str(), static_cast<LONG>(text_.size()));
   if (SUCCEEDED(hr)) {
@@ -312,8 +320,8 @@ HRESULT OpenLessEditSession::CancelComposition(TfEditCookie edit_cookie) {
     composition_->Reset();
     return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
   }
-  if (FAILED(hr)) {
-    return hr;
+  if (FAILED(hr) || range == nullptr) {
+    return FAILED(hr) ? hr : E_FAIL;
   }
   if (!active) {
     if (!composition_->terminated_text_captured) {
@@ -403,8 +411,8 @@ HRESULT OpenLessEditSession::FinishComposition(TfEditCookie edit_cookie) {
 
   ITfRange *range = nullptr;
   HRESULT hr = composition_->composition->GetRange(&range);
-  if (FAILED(hr)) {
-    return hr;
+  if (FAILED(hr) || range == nullptr) {
+    return FAILED(hr) ? hr : E_FAIL;
   }
   hr = range->SetText(edit_cookie, 0, text_.c_str(), static_cast<LONG>(text_.size()));
   if (SUCCEEDED(hr)) {

@@ -74,12 +74,109 @@ const AX_NO_VALUE: i32 = -25212;
 const AX_MESSAGE_SECONDS: f32 = 0.065;
 const FOCUS_NOTIFICATIONS: [&str; 2] = ["AXFocusedUIElementChanged", "AXFocusedWindowChanged"];
 
+#[repr(C)]
+struct CfWakeSourceContext {
+    version: isize,
+    info: *mut c_void,
+    retain: *const c_void,
+    release: *const c_void,
+    copy_description: *const c_void,
+    equal: *const c_void,
+    hash: *const c_void,
+    schedule: *const c_void,
+    cancel: *const c_void,
+    perform: extern "C" fn(*mut c_void),
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFRunLoopGetCurrent() -> *mut c_void;
+    fn CFRunLoopSourceCreate(
+        allocator: *const c_void,
+        order: isize,
+        context: *mut CfWakeSourceContext,
+    ) -> *mut c_void;
+    fn CFRunLoopSourceSignal(source: *mut c_void);
+    fn CFRunLoopAddSource(runloop: *mut c_void, source: *mut c_void, mode: *const c_void);
+    fn CFRunLoopRemoveSource(runloop: *mut c_void, source: *mut c_void, mode: *const c_void);
+    fn CFRunLoopWakeUp(runloop: *mut c_void);
+    fn CFRunLoopStop(runloop: *mut c_void);
+    fn CFRelease(value: *const c_void);
+}
+
+extern "C" fn wake_perform(_info: *mut c_void) {
+    unsafe { CFRunLoopStop(CFRunLoopGetCurrent()) };
+}
+
+struct WakeTarget {
+    runloop: *mut c_void,
+    source: *mut c_void,
+}
+// SAFETY: CoreFoundation runloop wake/signal functions are thread-safe, and
+// Platform::drop clears this slot under lock before removing/releasing source.
+unsafe impl Send for WakeTarget {}
+
+pub(super) struct WakeHandle {
+    pending: AtomicBool,
+    target: Mutex<Option<WakeTarget>>,
+}
+
+impl WakeHandle {
+    pub(super) fn new() -> Self {
+        Self {
+            pending: AtomicBool::new(false),
+            target: Mutex::new(None),
+        }
+    }
+
+    pub(super) fn wake(&self) {
+        self.pending.store(true, Ordering::Release);
+        if let Ok(guard) = self.target.lock() {
+            if let Some(target) = guard.as_ref() {
+                unsafe {
+                    CFRunLoopSourceSignal(target.source);
+                    CFRunLoopWakeUp(target.runloop);
+                }
+            }
+        }
+    }
+
+    pub(super) fn clear_pending(&self) {
+        self.pending.store(false, Ordering::Release);
+    }
+
+    fn is_pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+
+    fn attach(&self, runloop: *mut c_void, source: *mut c_void) {
+        if let Ok(mut guard) = self.target.lock() {
+            *guard = Some(WakeTarget { runloop, source });
+        }
+        if self.pending.load(Ordering::Acquire) {
+            unsafe {
+                CFRunLoopSourceSignal(source);
+                CFRunLoopWakeUp(runloop);
+            }
+        }
+    }
+
+    fn detach(&self) {
+        if let Ok(mut guard) = self.target.lock() {
+            *guard = None;
+        }
+    }
+}
+
 pub(super) struct Platform {
     center: Retained<AnyObject>,
     token: Retained<AnyObject>,
     watch: Option<FocusWatch>,
     epoch: Arc<AtomicU64>,
     read_epoch: Arc<AtomicU64>,
+    waker: Arc<WakeHandle>,
+    wake_runloop: *mut c_void,
+    wake_source: *mut c_void,
 }
 
 #[derive(Clone)]
@@ -120,6 +217,7 @@ unsafe extern "C" fn focus_changed(
     if frontmost().is_some_and(|app| pid(&app) == context.pid) {
         context.epoch.fetch_add(1, Ordering::AcqRel);
     }
+    CFRunLoopStop(CFRunLoopGetCurrent());
 }
 
 impl FocusWatch {
@@ -192,13 +290,14 @@ fn secure_input() -> bool {
 }
 
 impl Platform {
-    pub(super) fn new(epoch: Arc<AtomicU64>) -> Option<Self> {
+    pub(super) fn new(epoch: Arc<AtomicU64>, waker: Arc<WakeHandle>) -> Option<Self> {
         autoreleasepool(|_| unsafe {
             let center: Retained<AnyObject> =
                 Retained::retain(msg_send![workspace()?, notificationCenter])?;
             let external_epoch = epoch.clone();
             let read_epoch = Arc::new(AtomicU64::new(0));
             let external_reads = read_epoch.clone();
+            let workspace_waker = waker.clone();
             let block = RcBlock::new(move |notification: *mut AnyObject| {
                 let info: *mut AnyObject = msg_send![notification, userInfo];
                 let app: *mut AnyObject = msg_send![info, objectForKey: NSWorkspaceApplicationKey];
@@ -208,20 +307,57 @@ impl Platform {
                 {
                     external_epoch.fetch_add(1, Ordering::AcqRel);
                     crate::browser_scene::observation::transition(&external_reads);
+                    workspace_waker.wake();
                 }
             });
             let token = Retained::retain(msg_send![
                 &*center, addObserverForName: NSWorkspaceDidActivateApplicationNotification,
                 object: ptr::null::<AnyObject>(), queue: ptr::null::<AnyObject>(), usingBlock: &*block
             ])?;
+            let mut wake_ctx = CfWakeSourceContext {
+                version: 0,
+                info: ptr::null_mut(),
+                retain: ptr::null(),
+                release: ptr::null(),
+                copy_description: ptr::null(),
+                equal: ptr::null(),
+                hash: ptr::null(),
+                schedule: ptr::null(),
+                cancel: ptr::null(),
+                perform: wake_perform,
+            };
+            let wake_source = CFRunLoopSourceCreate(ptr::null(), 0, &mut wake_ctx);
+            if wake_source.is_null() {
+                let _: () = msg_send![&*center, removeObserver: &*token];
+                return None;
+            }
+            let wake_runloop = CFRunLoopGetCurrent();
+            CFRunLoopAddSource(
+                wake_runloop,
+                wake_source,
+                kCFRunLoopDefaultMode.cast(),
+            );
+            waker.attach(wake_runloop, wake_source);
             Some(Self {
                 center,
                 token,
                 watch: None,
                 epoch,
                 read_epoch,
+                waker,
+                wake_runloop,
+                wake_source,
             })
         })
+    }
+
+    pub(super) fn wait_for_event(&mut self, waker: &WakeHandle, timeout: Duration) {
+        if waker.is_pending() {
+            return;
+        }
+        autoreleasepool(|_| unsafe {
+            CFRunLoop::run_in_mode(kCFRunLoopDefaultMode, timeout, true);
+        });
     }
 
     pub(super) fn poll(&mut self) {
@@ -512,8 +648,18 @@ impl Platform {
 
 impl Drop for Platform {
     fn drop(&mut self) {
+        self.waker.detach();
         unsafe {
             let _: () = msg_send![&*self.center, removeObserver: &*self.token];
+            if !self.wake_source.is_null() {
+                CFRunLoopRemoveSource(
+                    self.wake_runloop,
+                    self.wake_source,
+                    kCFRunLoopDefaultMode.cast(),
+                );
+                CFRelease(self.wake_source.cast());
+                self.wake_source = ptr::null_mut();
+            }
         }
     }
 }

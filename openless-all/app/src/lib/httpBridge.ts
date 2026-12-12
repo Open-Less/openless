@@ -1,8 +1,4 @@
-// 通用 HTTP 桥：任何 webview（Qt WebEngine / CEF / 普通浏览器）都能用。
-//
-// 与 `gtkBridge.ts` 的区别只在传输层：那边走 WebKit 的 message handler，
-// 这边就是 `fetch` + SSE，后端是同一个 Rust 进程（`/api/invoke`、`/api/events`）。
-// 命令面、参数形状、返回值约定与 Tauri/GTK 完全一致，所以页面代码不用改。
+// Qt 和 GTK 宿主共用 Linux Rust 后端的 HTTP 调用和 SSE 事件。
 // 测试里会用假的 `window`（没有 location）导入这份模块，所以这里逐层兜底，
 // 不能假设 `window.location` 一定存在。
 const bridgeSearch =
@@ -26,8 +22,6 @@ function sessionToken(): string {
   return token;
 }
 
-type Pending = { resolve: (value: string) => void; reject: (error: Error) => void };
-const pending = new Map<string, Pending>();
 let nextId = 1;
 let eventsAttached = false;
 
@@ -51,28 +45,28 @@ export async function invokeHttp<T>(command: string, args?: Record<string, unkno
   const token = sessionToken();
   attachEvents();
   const id = `r${nextId++}`;
-  const wire = await new Promise<string>((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    fetch('/api/invoke', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-OpenLess-Token': token },
-      body: JSON.stringify({ id, command, args: args ?? {} }),
-    })
-      .then((response) => response.json())
-      .then((reply: { ok: boolean; value?: unknown; error?: string; errorCode?: string; reason?: string; retryable?: boolean }) => {
-        pending.delete(id);
-        if (!reply.ok) {
-          reject(Object.assign(new Error(reply.error ?? '命令失败'), { code: reply.errorCode, reason: reply.reason, retryable: reply.retryable }));
-          return;
-        }
-        resolve(JSON.stringify(reply.value ?? null));
-      })
-      .catch((error: Error) => {
-        pending.delete(id);
-        reject(error);
-      });
+  const response = await fetch('/api/invoke', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-OpenLess-Token': token },
+    body: JSON.stringify({ id, command, args: args ?? {} }),
   });
-  const parsed = JSON.parse(wire) as T;
-  if (parsed === undefined) throw new Error(`命令 ${command} 没有返回`);
-  return parsed;
+  if (response.ok === false) {
+    throw new Error(`命令 ${command} HTTP ${response.status}`);
+  }
+  const reply = (await response.json()) as {
+    ok: boolean;
+    value?: unknown;
+    error?: string;
+    errorCode?: string;
+    reason?: string;
+    retryable?: boolean;
+  };
+  if (!reply.ok) {
+    throw Object.assign(new Error(reply.error ?? '命令失败'), {
+      code: reply.errorCode,
+      reason: reply.reason,
+      retryable: reply.retryable,
+    });
+  }
+  return (reply.value ?? null) as T;
 }

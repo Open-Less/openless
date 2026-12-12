@@ -1,17 +1,17 @@
 import { TextField } from '../../ui/controls/TextField';
 import { HeadingText } from '../../ui/layout/HeadingText';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'motion/react';
 import { useReducedMotion, type MotionPoint } from '../../lib/motion';
 import { staggerDelaySec } from '../../lib/motionStagger';
 import { motionCurve, motionDuration } from '../../lib/motionTiming';
 import { effectiveSpeed, scaledDuration, useMotionTokens } from '../../lib/motionTokens';
 import { useId, useState } from 'react';
-import { ExpandingSearch } from '../../components/ExpandingSearch';
-import { GithubLoginModal } from '../../components/GithubLoginModal';
-import { Icon } from '../../components/Icon';
+import { ExpandingSearch } from '../../ui/controls/ExpandingSearch';
+import { GithubLoginModal } from '../accounts/GithubLoginModal';
+import { Icon } from '../../ui/icons/Icon';
 import { LikeButton } from './LikeButton';
-import { ThinkingDots } from '../../components/ThinkingDots';
-import { ExitPresence, PresenceModal } from '../../components/ui/Modal';
+import { ThinkingDots } from '../../ui/feedback/ThinkingDots';
+import { ExitPresence, PresenceModal } from '../../ui/overlays/Modal';
 import {
   canStartMarketplaceInstall,
   isMarketplaceInstallActive,

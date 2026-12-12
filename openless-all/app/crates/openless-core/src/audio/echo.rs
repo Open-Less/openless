@@ -87,7 +87,12 @@ impl ReferenceAudioBuffer {
             return None;
         }
         let last_time = captured_at + sample_duration(frames - 1, rate);
-        let deadline = Instant::now() + Duration::from_millis(100);
+        // Never stall audio processing for 100ms when playback stops or Bluetooth
+        // clocks skew: wait at most 2ms only when playback is actively streaming
+        // right behind this frame, otherwise bypass AEC for this frame immediately.
+        const MAX_REFERENCE_WAIT: Duration = Duration::from_millis(2);
+        const MAX_ACTIVE_LAG: Duration = Duration::from_millis(20);
+        let deadline = Instant::now() + MAX_REFERENCE_WAIT;
         let mut state = self
             .state
             .lock()
@@ -100,12 +105,18 @@ impl ReferenceAudioBuffer {
             {
                 return None;
             }
-            if state.chunks.back().is_some_and(|last| {
-                last_time < last.captured_at + sample_duration(last.samples.len(), self.sample_rate)
-            }) {
+            let Some(last) = state.chunks.back() else {
+                state.wait_for_callback = false;
+                return None;
+            };
+            let last_end = last.captured_at + sample_duration(last.samples.len(), self.sample_rate);
+            if last_time < last_end {
                 break;
             }
-            if !state.wait_for_callback {
+            if !state.wait_for_callback
+                || last_time.saturating_duration_since(last_end) > MAX_ACTIVE_LAG
+            {
+                state.wait_for_callback = false;
                 return None;
             }
             let remaining = deadline.saturating_duration_since(Instant::now());

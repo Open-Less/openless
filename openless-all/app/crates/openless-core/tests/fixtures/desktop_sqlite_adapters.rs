@@ -1,4 +1,4 @@
-//! The three production adapter modules, with only OS path discovery injected.
+//! The shared production adapter with per-test path and platform discovery.
 use super::*;
 use std::path::Path;
 thread_local! { static DIRECTORY: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) }; }
@@ -10,46 +10,32 @@ fn ensure_dir(path: &Path) -> anyhow::Result<()> {
 }
 
 #[allow(dead_code)]
-#[path = "../../../../src-tauri/src/persistence/preferences.rs"]
-mod app;
-#[allow(dead_code)]
-#[path = "../../../../../macos/src-tauri/src/persistence/preferences.rs"]
-mod macos;
-#[allow(dead_code)]
-#[path = "../../../../../windows/src-tauri/src/persistence/preferences.rs"]
-mod windows;
+#[path = "../../../openless-tauri-shared/src/persistence/preferences.rs"]
+mod shared;
 
-trait Adapter {
-    fn core(&self) -> Arc<openless_core::PreferencesStore>;
-    fn get(&self) -> openless_core::UserPreferences;
-    fn set(&self, value: openless_core::UserPreferences);
+thread_local! {
+    static PROFILE: std::cell::RefCell<openless_core::PlatformProfile> =
+        std::cell::RefCell::new(openless_core::PlatformProfile::portable());
 }
-macro_rules! adapter {
-    ($module:ident) => {
-        impl Adapter for $module::PreferencesStore {
-            fn core(&self) -> Arc<openless_core::PreferencesStore> {
-                self.core()
-            }
-            fn get(&self) -> openless_core::UserPreferences {
-                self.get()
-            }
-            fn set(&self, value: openless_core::UserPreferences) {
-                self.set(value).unwrap();
-            }
-        }
-    };
+
+pub(crate) struct TestPaths;
+
+pub(crate) fn persistence_paths() -> TestPaths {
+    TestPaths
 }
-adapter!(app);
-adapter!(macos);
-adapter!(windows);
-fn open(kind: usize, root: &Path) -> Box<dyn Adapter> {
-    DIRECTORY.with(|path| *path.borrow_mut() = root.to_path_buf());
-    match kind {
-        0 => Box::new(app::PreferencesStore::new().unwrap()),
-        1 => Box::new(macos::PreferencesStore::new().unwrap()),
-        _ => Box::new(windows::PreferencesStore::new().unwrap()),
+
+impl TestPaths {
+    pub(crate) fn platform_profile(&self) -> openless_core::PlatformProfile {
+        PROFILE.with(|profile| profile.borrow().clone())
     }
 }
+
+fn open(profile: &openless_core::PlatformProfile, root: &Path) -> shared::PreferencesStore {
+    DIRECTORY.with(|path| *path.borrow_mut() = root.to_path_buf());
+    PROFILE.with(|current| *current.borrow_mut() = profile.clone());
+    shared::PreferencesStore::new().unwrap()
+}
+
 async fn backend(
     server: &Server,
     root: &Path,
@@ -68,7 +54,7 @@ async fn backend(
         )
         .await
         .unwrap();
-    let profile = crate::build_identity::platform_profile();
+    let profile = persistence_paths().platform_profile();
     let mut repositories =
         openless_core::BackendRepositories::open_with_profile(root, &profile).unwrap();
     repositories.preferences = preferences;
@@ -88,16 +74,20 @@ async fn backend(
 
 #[tokio::test]
 async fn real_desktop_constructors_restore_edit_and_restart_share_one_database() {
-    for kind in 0..3 {
+    for profile in [
+        openless_core::PlatformProfile::portable(),
+        host_profiles::HostProfiles::macos(false),
+        host_profiles::HostProfiles::windows(),
+    ] {
         for seed in ["fresh", "legacy", "split"] {
             let server = Server::new().await;
             let source_root = std::env::temp_dir()
                 .join(format!("desktop-sqlite-source-{}", uuid::Uuid::new_v4()));
-            let source_adapter = open(kind, &source_root);
+            let source_adapter = open(&profile, &source_root);
             let source = backend(&server, &source_root, source_adapter.core()).await;
             let mut remote = source_adapter.get();
             remote.show_capsule = false;
-            source_adapter.set(remote);
+            source_adapter.set(remote).unwrap();
             source
                 .cloud_sync_upload(0, CloudSyncUiPreferences::default())
                 .await
@@ -111,7 +101,7 @@ async fn real_desktop_constructors_restore_edit_and_restart_share_one_database()
             if seed == "split" {
                 let old = openless_core::PreferencesStore::open_with_profile(
                     root.join("preferences.json"),
-                    &crate::build_identity::platform_profile(),
+                    &persistence_paths().platform_profile(),
                 )
                 .unwrap();
                 let mut value = old.get();
@@ -123,7 +113,7 @@ async fn real_desktop_constructors_restore_edit_and_restart_share_one_database()
                 dictionary.add("keep shared rows".into(), None).unwrap();
                 drop(dictionary);
             }
-            let wrapper = open(kind, &root);
+            let wrapper = open(&profile, &root);
             assert!(wrapper.get().show_capsule);
             if seed == "split" {
                 assert_eq!(
@@ -136,11 +126,11 @@ async fn real_desktop_constructors_restore_edit_and_restart_share_one_database()
             assert!(!wrapper.get().show_capsule);
             let mut edited = wrapper.get();
             edited.microphone_device_name = "after restore".into();
-            wrapper.set(edited);
+            wrapper.set(edited).unwrap();
             assert!(!wrapper.get().show_capsule);
             drop(target);
             drop(wrapper);
-            let restarted = open(kind, &root);
+            let restarted = open(&profile, &root);
             assert!(!restarted.get().show_capsule);
             assert_eq!(restarted.get().microphone_device_name, "after restore");
             if seed != "fresh" {
@@ -180,7 +170,7 @@ async fn legacy_upload_cannot_publish_recovered_old_or_empty_data() {
             .unwrap();
         }
         {
-            let wrapper = open(0, &root);
+            let wrapper = open(&openless_core::PlatformProfile::portable(), &root);
             let device = backend(&server, &root, wrapper.core()).await;
             device
                 .add_vocabulary("newer SQL-only value".into(), None)
@@ -200,7 +190,7 @@ async fn legacy_upload_cannot_publish_recovered_old_or_empty_data() {
         )
         .unwrap();
         {
-            let wrapper = open(0, &root);
+            let wrapper = open(&openless_core::PlatformProfile::portable(), &root);
             let device = backend(&server, &root, wrapper.core()).await;
             assert!(device
                 .cloud_sync_upload(1, CloudSyncUiPreferences::default())

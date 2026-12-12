@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { CircleCheckIcon, XIcon } from 'lucide-react';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { toUserFacingError } from '../../lib/userFacingError';
 import {
@@ -55,6 +55,8 @@ export function GithubLoginModal({
   const cancelledRef = useRef(false);
   const beginGenerationRef = useRef(0);
   const activeFlowIdRef = useRef<string | undefined>(undefined);
+  const copyTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
   const onSuccessRef = useRef(onSuccess);
   const onCloseRef = useRef(onClose);
   useEffect(() => {
@@ -109,6 +111,8 @@ export function GithubLoginModal({
     return () => {
       cancelledRef.current = true;
       beginGenerationRef.current += 1;
+      if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
+      if (closeTimerRef.current != null) window.clearTimeout(closeTimerRef.current);
       void cancelActiveFlow();
     };
   }, [begin, cancelActiveFlow]);
@@ -141,8 +145,9 @@ export function GithubLoginModal({
           activeFlowIdRef.current = undefined;
           setPhase({ kind: 'success', login: res.login });
           onSuccessRef.current(res.login);
-          window.setTimeout(() => {
-            if (!cancelled) onCloseRef.current();
+          closeTimerRef.current = window.setTimeout(() => {
+            closeTimerRef.current = null;
+            if (!cancelled && !cancelledRef.current) onCloseRef.current();
           }, 1200);
         } else if (res.kind === 'slowDown') {
           interval = githubSlowDownIntervalMs(interval);
@@ -182,7 +187,11 @@ export function GithubLoginModal({
         await copyTextToClipboard(phase.userCode);
       }
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (!cancelledRef.current) setCopied(false);
+      }, 1500);
     } catch {
       /* clipboard unavailable */
     }

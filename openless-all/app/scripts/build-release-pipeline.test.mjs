@@ -259,9 +259,8 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
   const fakeNdk = join(sandbox, 'android-ndk');
   mkdirSync(join(fakeNdk, 'toolchains', 'llvm', 'prebuilt', ndkHost, 'bin'), { recursive: true });
   const ndkEnv = resolveAndroidNdkEnv({ ANDROID_NDK_HOME: fakeNdk });
-  const readTauriConfig = (file) => JSON.parse(readFileSync(join(REPO_ROOT, 'openless-all/app/src-tauri', file), 'utf8'));
-  const minSdk = readTauriConfig('tauri.android.conf.json').bundle?.android?.minSdkVersion
-    ?? readTauriConfig('tauri.conf.json').bundle.android.minSdkVersion;
+  const gradleBuild = readFileSync(join(REPO_ROOT, 'openless-all/android/app/build.gradle.kts'), 'utf8');
+  const minSdk = Number(/^\s*minSdk\s*=\s*(\d+)/m.exec(gradleBuild)[1]);
   const extension = process.platform === 'win32' ? '.cmd' : '';
   assert.ok(ndkEnv.CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER.endsWith(`aarch64-linux-android${minSdk}-clang${extension}`));
   assert.ok(ndkEnv.CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER.endsWith(`armv7a-linux-androideabi${minSdk}-clang${extension}`));

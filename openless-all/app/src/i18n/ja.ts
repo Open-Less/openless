@@ -1,13 +1,15 @@
 import { desktopGuideJa as desktopGuide } from './desktopGuide';
 import { siwcJa as siwc } from './siwc';
 import type { zhCN } from './zh-CN';
-import { en } from './en';
+import { askEntrySettingsEn as askEntrySettings } from './askEntrySettings';
+import { macDictationKeyEn as macDictationKey } from './macDictationKey';
 
 import { uiRefinementJa as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
 
 export const ja: typeof zhCN = {
-  ...en,
+  askEntrySettings,
+  macDictationKey,
   shiftTranslation: {
     title: '録音の翻訳',
     description: 'Shift 切り替えと連続押下回数',
@@ -370,15 +372,6 @@ export const ja: typeof zhCN = {
       noSelection: 'テキスト未選択',
       failed: '推敲に失敗',
     },
-  },
-  selectionPolishPreview: {
-    title: '選択範囲の推敲プレビュー',
-    subtitle: '編集可能です。確認後はじめて元の選択範囲を置き換えます。',
-    cancel: 'キャンセル',
-    resultLabel: '推敲結果',
-    sourcePrefix: '原文：',
-    applyError: '適用できません：',
-    confirmReplace: '確認して置き換え',
   },
   selectionVoiceIntent: {
     title: 'どうしますか？',
@@ -1213,28 +1206,6 @@ export const ja: typeof zhCN = {
       fallbackTitle: 'セーフティフォールバック',
       fallbackDesc: '翻訳失敗時は原文がそのまま挿入されます。',
     },
-  },
-  askAnything: {
-    shortcutBehavior: {
-      title: '質問ショートカットの動作',
-      desc: '録音ショートカットと追加キーを使用します。録音ショートカット単体ではカーソル位置に文字を入力します。',
-      record: '開いてすぐに録音',
-      open: '開くだけ（再度押して録音）',
-      draft: '開いて入力欄にフォーカス',
-      failed: 'ショートカットの動作を保存できませんでした。',
-    },
-    dictation: '音声入力',
-    translation: '翻訳',
-    question: '何でも質問',
-    dictationHint: '話した内容を文字にする',
-    translationHint: '録音中に翻訳先を選択',
-    questionHint: '文字を選択するか、そのまま質問',
-    description:
-      '組み合わせを押して質問し、もう一度押すと送信します。回答は画面下部に表示されます。',
-    auxiliaryKey: '質問の追加キー',
-    auxiliaryHint: '{{key}} と一緒に押します。録音キーの変更に追従します。',
-    selectionHint:
-      '選択した文字を質問の文脈に使います。選択は任意です。毎回、新しい質問を開始します。',
   },
   selectionAsk: {
     desktopContext: {
@@ -2672,12 +2643,6 @@ export const ja: typeof zhCN = {
         '認識結果はローカルに保存されます。設定したクラウドプロバイダーは文字起こしのため録音を受信する場合があります。',
       localFirst: 'ローカル優先',
     },
-  },
-  windowChrome: {
-    restore: '元のサイズに戻す',
-    minimize: '最小化',
-    maximize: '最大化',
-    close: '閉じる',
   },
   hotkey: {
     triggers: {

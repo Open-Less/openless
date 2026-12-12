@@ -38,17 +38,15 @@ Linux runs on a Rust host with a Qt6 WebEngine frontend (`openless-all/linux/hos
 2. Requires glibc ≥ 2.39 (Ubuntu 24.04 or equivalent).
 3. Global hotkeys are handled by the `fcitx5` plugin — enable the OpenLess addon in `fcitx5` and bind a trigger key. Linux has no AppImage and no in-app updater.
 
-### Android (8.0+)
+### Android (8.0+ · Rebuild Required, Distribution Paused)
 
-1. Download `OpenLess_<version>_arm64-v8a.apk` from [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) (use `armeabi-v7a` for older 32-bit devices).
-2. Allow installing unknown apps and install the APK.
-3. Grant microphone permission on first recording. To dictate into other apps, enable the OpenLess keyboard in system input-method settings and switch to it.
-4. Check for updates under **Settings → About & updates**.
+1. **The Android client requires a clean-slate rebuild.** All existing Android build artifacts (APKs and updater manifests) have been removed from GitHub Releases and CI artifacts, and distribution is currently paused.
+2. Distribution will resume once the rebuild is complete and verified.
 
 ### iOS (16+)
 
 1. The legacy iOS host and keyboard implementation has been cleared for a clean-slate rewrite.
-2. See [docs/design/ios-ui-architecture-redesign.md](docs/design/ios-ui-architecture-redesign.md), [openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md), and [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md) for the rewrite specification.
+2. See [docs/design/ios-spec.md](docs/design/ios-spec.md) for the consolidated architecture, frontend/backend, keyboard, and external materials specification, and [docs/design/mobile-ui-wireframe.html](docs/design/mobile-ui-wireframe.html) for the interactive prototype.
 
 ### HarmonyOS (adapting)
 

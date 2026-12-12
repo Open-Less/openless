@@ -1,6 +1,6 @@
 //! Revocation invalidates work immediately; a separate serial barrier orders
 //! irreversible commits and drains them before a synchronous forget/lock returns.
-use openless_core::CancellationToken;
+use openless_core::coding_agent::CancellationToken;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,

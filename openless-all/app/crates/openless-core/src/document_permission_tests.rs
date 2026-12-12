@@ -146,6 +146,7 @@ fn doc_permission_warm(backend: &OpenLessBackend) {
             omni: crate::ProviderInvocation::for_provider("unused"),
             llm_error: None,
         }),
+        expiry_task_active: false,
     });
 }
 

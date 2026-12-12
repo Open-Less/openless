@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { SelectLite } from '../../components/ui/SelectLite';
+import { SelectLite } from '../../ui/controls/SelectLite';
 import { getRuntimeOS } from '../../runtime/environment';
 import type { UserPreferences } from '../../api/contracts';
 import { useHotkeySettings } from '../../data/preferences';

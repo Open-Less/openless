@@ -82,7 +82,7 @@ async function exercise(scenario) {
   if (scenario.renderPreferences) {
     const { createRoot } = await import('react-dom/client');
     const { HotkeySettingsProvider, useHotkeySettings } =
-      await import('../src/state/HotkeySettingsContext.tsx');
+      await import('../src/data/preferences.tsx');
     const { useTranslation } = await import('react-i18next');
     function Probe() {
       current = useHotkeySettings();

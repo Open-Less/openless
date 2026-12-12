@@ -1,11 +1,18 @@
 use crate::{required, Host};
-use base64::Engine;
-use openless_core::{DictationSession, HistorySource, SessionId};
+use openless_core::history_retranscription::{
+    find_recording_file, read_recording_data_url, remove_recording_files, validate_session_uuid,
+};
+use openless_core::{DictationSession, HistorySource};
 use serde_json::{json, Value};
 
-fn recording(host: &Host, args: &Value) -> Result<(DictationSession, Vec<u8>), String> {
-    let id: SessionId = serde_json::from_value(json!(required(args, "sessionId")?))
-        .map_err(|_| "invalid session id")?;
+const MAX_HARMONY_RECORDING_BYTES: u64 = 64 * 1024 * 1024;
+
+fn recording_entry_and_path(
+    host: &Host,
+    args: &Value,
+) -> Result<(DictationSession, std::path::PathBuf), String> {
+    let raw_id = required(args, "sessionId")?;
+    let id = validate_session_uuid(raw_id).map_err(|_| "invalid session id".to_string())?;
     let entry = host
         .backend
         .list_history()
@@ -19,96 +26,53 @@ fn recording(host: &Host, args: &Value) -> Result<(DictationSession, Vec<u8>), S
     if entry.has_audio_recording != Some(true) {
         return Err("history entry has no archived recording".into());
     }
-    let path = host
-        .backend
-        .config()
-        .data_dir
-        .join("recordings")
-        .join(format!("{id}.wav"));
-    let size = std::fs::metadata(&path)
-        .map_err(|_| "recording not found")?
-        .len();
-    if size <= 44 || size > 64 * 1024 * 1024 {
-        return Err("recording is empty or too large".into());
-    }
-    let wav = std::fs::read(path).map_err(|e| e.to_string())?;
-    validate_wav(&wav)?;
-    Ok((entry, wav))
-}
-
-fn validate_wav(wav: &[u8]) -> Result<(), String> {
-    if wav.len() <= 44
-        || &wav[..4] != b"RIFF"
-        || &wav[8..12] != b"WAVE"
-        || &wav[12..16] != b"fmt "
-        || wav[16..20] != 16u32.to_le_bytes()
-        || wav[20..22] != 1u16.to_le_bytes()
-        || wav[22..24] != 1u16.to_le_bytes()
-        || wav[24..28] != 16000u32.to_le_bytes()
-        || wav[28..32] != 32000u32.to_le_bytes()
-        || wav[32..34] != 2u16.to_le_bytes()
-        || wav[34..36] != 16u16.to_le_bytes()
-        || &wav[36..40] != b"data"
-        || !(wav.len() - 44).is_multiple_of(2)
-        || u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize != wav.len() - 8
-        || u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize != wav.len() - 44
-    {
-        return Err("recording is corrupt or not 16 kHz mono PCM".into());
-    }
-    Ok(())
+    let path = find_recording_file(&host.backend.config().data_dir, &entry.id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "recording not found".to_string())?;
+    Ok((entry, path))
 }
 
 pub fn remove_audio(host: &Host, id: &str) -> Result<(), String> {
-    let session: SessionId = serde_json::from_value(json!(id)).map_err(|_| "invalid session id")?;
+    let session = validate_session_uuid(id).map_err(|_| "invalid session id".to_string())?;
     if host.backend.snapshot().dictation.session_id == Some(session) {
         return Err("stop the active recording before deleting it".into());
     }
-    let path = host
-        .backend
-        .config()
-        .data_dir
-        .join("recordings")
-        .join(format!("{session}.wav"));
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.to_string()),
-    }
+    remove_recording_files(&host.backend.config().data_dir, id).map_err(|e| e.to_string())
 }
 
 pub fn read(host: &Host, args: &Value) -> Result<Value, String> {
-    let (_, wav) = recording(host, args)?;
-    Ok(json!(format!(
-        "data:audio/wav;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(wav)
-    )))
+    let (_, path) = recording_entry_and_path(host, args)?;
+    let url = read_recording_data_url(&path, Some(MAX_HARMONY_RECORDING_BYTES))
+        .map_err(|e| e.to_string())?;
+    Ok(json!(url))
 }
 
 pub fn retranscribe(host: &Host, args: &Value) -> Result<Value, String> {
-    let (entry, wav) = recording(host, args)?;
+    let (entry, path) = recording_entry_and_path(host, args)?;
     if entry.pipeline_mode.as_deref() == Some("multimodal")
         && entry.source != HistorySource::QuickNote
     {
         return Err("multimodal history does not support retranscription".into());
     }
+    let metadata = std::fs::symlink_metadata(&path).map_err(|_| "recording not found")?;
+    if metadata.len() <= 44 || metadata.len() > MAX_HARMONY_RECORDING_BYTES {
+        return Err("recording is empty or too large".into());
+    }
+    let wav = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let pcm = openless_core::audio::decode_dictation_wav(&wav)
+        .ok()
+        .filter(|pcm| !pcm.is_empty())
+        .ok_or("recording is corrupt or not 16 kHz mono PCM")?
+        .to_vec();
     let started = std::time::Instant::now();
     let result = host
         .runtime
-        .block_on(
-            host.backend
-                .services()
-                .auxiliary
-                .retranscribe_pcm(wav[44..].to_vec()),
-        )
+        .block_on(host.backend.services().auxiliary.retranscribe_pcm(pcm))
         .map_err(openless_core::RetranscriptionFailure::into_message)?;
     if result.text.trim().is_empty() {
         return Err("重新转录仍未识别到语音".into());
     }
-    let updated = if matches!(
-        entry.error_code.as_deref(),
-        Some("transcribeFailed" | "emptyTranscript" | "recording")
-    ) || entry.source == HistorySource::QuickNote
-    {
+    let updated = if entry.can_apply_retranscription() {
         Some(
             host.backend
                 .apply_history_retranscription(
@@ -122,5 +86,5 @@ pub fn retranscribe(host: &Host, args: &Value) -> Result<Value, String> {
     } else {
         None
     };
-    Ok(json!({"text":result.text,"updatedEntry":updated}))
+    Ok(json!({ "text": result.text, "updatedEntry": updated }))
 }

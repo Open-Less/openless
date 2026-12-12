@@ -184,9 +184,7 @@ export function useSettingsNavigation({
 
   useEffect(() => {
     if (!supportsShortcuts && section === 'shortcuts') setSection('general');
-    if (platformCaps && platformCaps.platform !== 'android' && section === 'inputMethod')
-      setSection('general');
-  }, [supportsShortcuts, platformCaps, section]);
+  }, [supportsShortcuts, section]);
 
   useLayoutEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;

@@ -869,10 +869,10 @@ pub fn build_agent_command(request: &CodingAgentRequest) -> Result<AgentCommand,
             let approved = request
                 .approved_patterns
                 .iter()
-                .flat_map(|pattern| crate::risk_equivalent_patterns(pattern))
-                .filter_map(crate::deny_rule_for_pattern)
+                .flat_map(|pattern| crate::coding_agent_guard::risk_equivalent_patterns(pattern))
+                .filter_map(crate::coding_agent_guard::deny_rule_for_pattern)
                 .collect::<std::collections::HashSet<_>>();
-            let mut deny = crate::default_deny_rules();
+            let mut deny = crate::coding_agent_guard::default_deny_rules();
             deny.retain(|rule| !approved.contains(rule.as_str()));
             let settings_name = "claude-settings.json";
             temporary_files.push(AgentTemporaryFile {
@@ -908,7 +908,7 @@ pub fn build_agent_command(request: &CodingAgentRequest) -> Result<AgentCommand,
         CodingAgentProvider::OpenCodeCli => {
             env.insert(
                 "OPENCODE_CONFIG_CONTENT".into(),
-                serde_json::to_string(&crate::build_opencode_guard_config(
+                serde_json::to_string(&crate::coding_agent_guard::build_opencode_guard_config(
                     &request.approved_patterns,
                 ))
                 .map_err(|error| {

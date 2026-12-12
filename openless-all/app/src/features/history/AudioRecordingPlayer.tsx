@@ -24,38 +24,52 @@ export function AudioRecordingPlayer({
   const [errorText, setErrorText] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const blobUrlRef = useRef<string | null>(null);
+  const requestSeqRef = useRef(0);
+  const onLoadingChangeRef = useRef(onLoadingChange);
+  const onMissingRef = useRef(onMissing);
+  onLoadingChangeRef.current = onLoadingChange;
+  onMissingRef.current = onMissing;
   const initialPlayRequestRef = useRef(playRequest);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      onLoadingChange?.(false);
-      if (blobUrlRef.current) {
-        URL.revokeObjectURL(blobUrlRef.current);
-        blobUrlRef.current = null;
-      }
-    };
-  }, [onLoadingChange]);
-
-  const clearBlobUrl = () => {
+  const clearBlobUrl = useCallback(() => {
     if (blobUrlRef.current) {
       URL.revokeObjectURL(blobUrlRef.current);
       blobUrlRef.current = null;
     }
     setBlobUrl(null);
-  };
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestSeqRef.current += 1;
+      onLoadingChangeRef.current?.(false);
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    requestSeqRef.current += 1;
+    clearBlobUrl();
+    setStatus('idle');
+    setErrorText(null);
+  }, [clearBlobUrl, sessionId]);
 
   const load = useCallback(async () => {
+    const req = ++requestSeqRef.current;
     setStatus('loading');
     setErrorText(null);
-    onLoadingChange?.(true);
+    onLoadingChangeRef.current?.(true);
     try {
       const dataUrl = await readAudioRecording(sessionId);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || requestSeqRef.current !== req) return;
       const blob = new Blob([audioBytes(dataUrl)], { type: 'audio/wav' });
       const url = URL.createObjectURL(blob);
-      if (!mountedRef.current) {
+      if (!mountedRef.current || requestSeqRef.current !== req) {
         URL.revokeObjectURL(url);
         return;
       }
@@ -64,19 +78,21 @@ export function AudioRecordingPlayer({
       setBlobUrl(url);
       setStatus('ready');
     } catch (error) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || requestSeqRef.current !== req) return;
       console.error('[history] load recording failed', error);
       const msg = errorMessage(error);
       if (msg.includes('recording not found') || msg.includes('not found')) {
-        onMissing?.();
+        onMissingRef.current?.();
         return;
       }
       setStatus('error');
       setErrorText(msg);
     } finally {
-      if (mountedRef.current) onLoadingChange?.(false);
+      if (mountedRef.current && requestSeqRef.current === req) {
+        onLoadingChangeRef.current?.(false);
+      }
     }
-  }, [onLoadingChange, onMissing, sessionId]);
+  }, [sessionId]);
 
   useEffect(() => {
     if (playRequest <= initialPlayRequestRef.current) return;

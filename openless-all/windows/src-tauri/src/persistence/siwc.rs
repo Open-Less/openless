@@ -27,6 +27,13 @@ fn entry(key: &str) -> Result<keyring::Entry, SiwcError> {
 }
 impl SiwcVault for NativeSiwcVault {
     fn read(&self, key: &str) -> Result<Option<SecretValue>, SiwcError> {
+        #[cfg(feature = "qa-harness")]
+        if openless_core::qa_harness::is_enabled() {
+            let dir = super::data_dir().map_err(|_| error("storage_failed"))?;
+            return openless_core::qa_harness::QaFileVault::read(&dir, "siwc", key)
+                .map(|opt| opt.map(SecretValue::new))
+                .map_err(|_| error("storage_unavailable"));
+        }
         {
             match entry(key)?.get_password() {
                 Ok(value) => Ok(Some(SecretValue::new(value))),
@@ -36,6 +43,12 @@ impl SiwcVault for NativeSiwcVault {
         }
     }
     fn write(&self, key: &str, value: &str) -> Result<(), SiwcError> {
+        #[cfg(feature = "qa-harness")]
+        if openless_core::qa_harness::is_enabled() {
+            let dir = super::data_dir().map_err(|_| error("storage_failed"))?;
+            return openless_core::qa_harness::QaFileVault::write(&dir, "siwc", key, value)
+                .map_err(|_| error("storage_failed"));
+        }
         {
             entry(key)?
                 .set_password(value)
@@ -43,6 +56,12 @@ impl SiwcVault for NativeSiwcVault {
         }
     }
     fn remove(&self, key: &str) -> Result<(), SiwcError> {
+        #[cfg(feature = "qa-harness")]
+        if openless_core::qa_harness::is_enabled() {
+            let dir = super::data_dir().map_err(|_| error("storage_failed"))?;
+            return openless_core::qa_harness::QaFileVault::remove(&dir, "siwc", key)
+                .map_err(|_| error("storage_failed"));
+        }
         {
             match entry(key)?.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -51,6 +70,14 @@ impl SiwcVault for NativeSiwcVault {
         }
     }
     fn compare_head(&self, expected: Option<&str>, next: &str) -> Result<bool, SiwcError> {
+        #[cfg(feature = "qa-harness")]
+        if openless_core::qa_harness::is_enabled() {
+            let dir = super::data_dir().map_err(|_| error("storage_failed"))?;
+            return openless_core::qa_harness::QaFileVault::compare_and_swap(
+                &dir, "siwc", "head", expected, next,
+            )
+            .map_err(|_| error("storage_failed"));
+        }
         {
             let lock = super::data_dir()
                 .map_err(|_| error("storage_failed"))?

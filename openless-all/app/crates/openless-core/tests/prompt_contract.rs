@@ -258,3 +258,32 @@ fn clean_slate_injection_timing_guards_seam_history_hotwords_and_modalities() {
     );
     assert_eq!(matched, vec!["Magpie".to_string(), "Prompt".to_string()]);
 }
+
+#[test]
+fn voice_edit_json_prompt_example_parses_with_edit_plan_parser() {
+    use openless_core::edit_plan::{parse_edit_plan_json, EditOperation};
+
+    let prompt = prompts::voice_edit_system_prompt_json();
+    let (_, example) = prompt
+        .split_once("## Example\n")
+        .expect("JSON voice edit prompt must contain ## Example");
+    let plan = parse_edit_plan_json(example)
+        .expect("JSON voice edit prompt example must parse with parse_edit_plan_json");
+
+    assert_eq!(plan.operations.len(), 4);
+    assert!(matches!(
+        &plan.operations[0],
+        EditOperation::LiteralReplace { find, replace } if find == "old" && replace == "new"
+    ));
+    assert!(matches!(
+        &plan.operations[1],
+        EditOperation::RegexReplace { pattern, replace, flags }
+            if pattern == "foo+" && replace == "bar" && flags.case_insensitive
+    ));
+    assert!(matches!(
+        &plan.operations[2],
+        EditOperation::RangeReplace { start: 0, end: 5, .. }
+    ));
+    assert!(matches!(&plan.operations[3], EditOperation::FullRewrite { .. }));
+    assert_eq!(plan.summary.as_deref(), Some("optional"));
+}

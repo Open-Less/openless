@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../icons/Icon';
 import { PasswordEye } from './PasswordEye';
 import '../styles/text-field.css';
 

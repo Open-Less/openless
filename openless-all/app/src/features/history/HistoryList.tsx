@@ -1,9 +1,9 @@
 import { TextField } from '../../ui/controls/TextField';
-import { memo, useId, type RefObject } from 'react';
+import { memo, useId, useMemo, useRef, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DictationSession } from '../../api/contracts';
 import { formatHistoryTime } from '../../lib/localeFormat';
-import { useInitialListRows } from '../../lib/useInitialListRows';
+import { useProgressiveListRows } from '../../lib/useInitialListRows';
 import { Button as Btn } from '../../ui/controls/Button';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { toUserFacingError } from '../../lib/userFacingError';
@@ -50,7 +50,22 @@ export function HistoryList({
 }: Props) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage || i18n.language;
-  const rows = useInitialListRows(filtered);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const selectedIndex = useMemo(
+    () => (selectedId ? filtered.findIndex((session) => session.id === selectedId) : -1),
+    [filtered, selectedId],
+  );
+  const {
+    visibleRows: rows,
+    hasMore,
+    sentinelRef,
+  } = useProgressiveListRows(filtered, {
+    initialCount: 60,
+    batchSize: 60,
+    resetKey: `${quickNotesOnly ? 'qn' : 'all'}\0${debouncedQuery}`,
+    ensureIncludedIndex: selectedIndex,
+    scrollRootRef: scrollRef,
+  });
   return (
     <Card padding={0} className="ol-history-list ol-col-4">
       <TextField
@@ -95,7 +110,7 @@ export function HistoryList({
           )}
         </div>
       )}
-      <div className="ol-thinscroll ol-history-list-scroll">
+      <div ref={scrollRef} className="ol-thinscroll ol-history-list-scroll">
         <div className="ol-history-list-records">
           {loading && (
             <div
@@ -180,6 +195,7 @@ export function HistoryList({
               copyingOriginals={originals.copying}
             />
           ))}
+          {hasMore && <div ref={sentinelRef} aria-hidden="true" style={{ height: 1, flexShrink: 0 }} />}
         </div>
       </div>
     </Card>

@@ -14,7 +14,12 @@ data class ClipboardEntry(val text: String, val timestamp: Long, val favorite: B
 object OpenLessClipboardHistory {
     private const val FILE_NAME = "openless_clipboard_history.json"
     private const val MAX_ENTRIES = 200
+    private const val MAX_ENTRY_CHARS = 32_768
     private var unsavedEntries: List<ClipboardEntry>? = null
+    private var cachedPath: String? = null
+    private var cachedLastModified: Long = -1L
+    private var cachedLength: Long = -1L
+    private var cachedEntries: List<ClipboardEntry>? = null
 
     enum class Category { ALL, RECENT, TEXT, NUMBER, LINK }
 
@@ -43,12 +48,29 @@ object OpenLessClipboardHistory {
         unsavedEntries?.let { return it }
         return try {
             val target = file(context)
-            if (!target.exists()) return emptyList()
+            val path = target.absolutePath
+            if (!target.exists()) {
+                cachedPath = path
+                cachedLastModified = -1L
+                cachedLength = -1L
+                cachedEntries = emptyList()
+                return emptyList()
+            }
+            val modified = target.lastModified()
+            val length = target.length()
+            if (cachedPath == path && cachedLastModified == modified && cachedLength == length) {
+                cachedEntries?.let { return it }
+            }
             val array = JSONArray(target.readText())
-            (0 until array.length()).map { index ->
+            val parsed = (0 until array.length()).map { index ->
                 val obj = array.getJSONObject(index)
                 ClipboardEntry(obj.getString("text"), obj.optLong("ts"), obj.optBoolean("favorite", false))
             }
+            cachedPath = path
+            cachedLastModified = modified
+            cachedLength = length
+            cachedEntries = parsed
+            parsed
         } catch (error: Exception) {
             android.util.Log.w("OpenLessClipboardHistory", "failed to load history", error)
             emptyList()
@@ -76,6 +98,10 @@ object OpenLessClipboardHistory {
             }
             Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             unsavedEntries = null
+            cachedPath = target.absolutePath
+            cachedLastModified = target.lastModified()
+            cachedLength = target.length()
+            cachedEntries = entries
             true
         } catch (error: Exception) {
             unsavedEntries = entries
@@ -90,10 +116,11 @@ object OpenLessClipboardHistory {
     @Synchronized
     fun recordCopy(context: Context, text: String): Boolean {
         if (text.isBlank()) return false
+        val bounded = if (text.length > MAX_ENTRY_CHARS) text.substring(0, MAX_ENTRY_CHARS) else text
         val current = load(context).toMutableList()
-        val wasFavorite = current.any { it.text == text && it.favorite }
-        current.removeAll { it.text == text }
-        current.add(0, ClipboardEntry(text, System.currentTimeMillis(), wasFavorite))
+        val wasFavorite = current.any { it.text == bounded && it.favorite }
+        current.removeAll { it.text == bounded }
+        current.add(0, ClipboardEntry(bounded, System.currentTimeMillis(), wasFavorite))
         while (current.size > MAX_ENTRIES) current.removeAt(current.lastIndex)
         return save(context, current)
     }

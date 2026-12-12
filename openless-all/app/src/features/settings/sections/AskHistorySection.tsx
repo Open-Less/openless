@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { PageSkeleton } from '../../../components/ui/PageSkeleton';
+import { PageSkeleton } from '../../../ui/feedback/PageSkeleton';
 import type { AskReadPermissions } from '../../../api/ask-turn-reference';
 import { useHotkeySettings } from '../../../data/preferences';
 import { isDesktop } from '../../../lib/platform';

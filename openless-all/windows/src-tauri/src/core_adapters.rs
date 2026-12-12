@@ -204,6 +204,21 @@ pub(crate) fn backend_dependencies(
             Arc::clone(&credential_store),
             Arc::clone(&polisher),
         ));
+    #[cfg(feature = "qa-harness")]
+    let host_recorder: Arc<dyn AudioRecorder> = if openless_core::qa_harness::is_enabled() {
+        let qa = openless_core::qa_harness::global();
+        if let Ok(dir) = crate::persistence::data_dir() {
+            qa.set_data_dir(dir);
+        }
+        qa.recorder()
+    } else {
+        Arc::new(TauriAudioRecorder {
+            app: Arc::clone(&app),
+            backend: Arc::clone(&backend),
+            warm_hub,
+        })
+    };
+    #[cfg(not(feature = "qa-harness"))]
     let host_recorder: Arc<dyn AudioRecorder> = Arc::new(TauriAudioRecorder {
         app: Arc::clone(&app),
         backend: Arc::clone(&backend),
@@ -292,7 +307,16 @@ pub(crate) fn backend_dependencies(
             Some(Arc::new(TauriSelectionRuntime::new(Arc::clone(&app))));
         dependencies.selection_polisher = Some(polisher);
     }
-    dependencies.text_inserter = Arc::new(TauriTextInserter::new(Arc::clone(&app), backend));
+    #[cfg(feature = "qa-harness")]
+    let text_inserter: Arc<dyn openless_core::TextInserter> = if openless_core::qa_harness::is_enabled() {
+        openless_core::qa_harness::global().inserter()
+    } else {
+        Arc::new(TauriTextInserter::new(Arc::clone(&app), backend))
+    };
+    #[cfg(not(feature = "qa-harness"))]
+    let text_inserter: Arc<dyn openless_core::TextInserter> =
+        Arc::new(TauriTextInserter::new(Arc::clone(&app), backend));
+    dependencies.text_inserter = text_inserter;
     dependencies.host_actions = Arc::new(TauriHostActions::new(app, qa_host_context));
     dependencies.dictation_engine = dictation;
     dependencies.credential_store = credential_store;
@@ -1792,16 +1816,6 @@ impl VoiceActivationEmitter {
             }
             let text = state.text.clone();
             let matched = state.recognizer.observe(&text, self.command);
-            // [DEBUG-VOICE-1003] P4 / H2,H3: no transcript content or phrases.
-            crate::recorder::voice_diagnostic(
-                "P4",
-                &["H2", "H3"],
-                "command_match",
-                "observed",
-                serde_json::json!({"matched": matched.is_some(), "bound": bound_session_id.is_some(),
-                    "mode": if self.command == VoiceActivationCommand::Wake { "wake" } else { "finish" },
-                    "count": text.chars().count(), "new_segment": is_new_segment, "delta": is_delta}),
-            );
             if self.command == VoiceActivationCommand::Finish && bound_session_id.is_none() {
                 state.pending_finish = true;
                 state.pending_finish_match |= matched.is_some();
@@ -1830,24 +1844,7 @@ impl VoiceActivationEmitter {
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
         {
-            // [DEBUG-VOICE-1003] P6 / H3: dispatch guard facts, without identifiers.
-            crate::recorder::voice_diagnostic(
-                "P6",
-                &["H3"],
-                "command_dispatch",
-                "entered",
-                serde_json::json!({"current": backend.voice_activation_generation_is_current(self.generation),
-                    "present": backend.snapshot().dictation.session_id.is_some(),
-                    "mode": if self.command == VoiceActivationCommand::Wake { "wake" } else { "finish" }}),
-            );
             backend.handle_voice_activation_signal(signal);
-            crate::recorder::voice_diagnostic(
-                "P6",
-                &["H3"],
-                "command_dispatch",
-                "returned",
-                serde_json::json!({}),
-            );
         }
     }
 
@@ -1886,24 +1883,7 @@ impl VoiceActivationEmitter {
                 .as_ref()
                 .and_then(std::sync::Weak::upgrade)
             {
-                // [DEBUG-VOICE-1003] P6 / H3: dispatch guard facts, without identifiers.
-                crate::recorder::voice_diagnostic(
-                    "P6",
-                    &["H3"],
-                    "command_dispatch",
-                    "entered",
-                    serde_json::json!({"current": backend.voice_activation_generation_is_current(self.generation),
-                        "present": backend.snapshot().dictation.session_id.is_some(),
-                        "mode": if self.command == VoiceActivationCommand::Wake { "wake" } else { "finish" }}),
-                );
                 backend.handle_voice_activation_signal(signal);
-                crate::recorder::voice_diagnostic(
-                    "P6",
-                    &["H3"],
-                    "command_dispatch",
-                    "returned",
-                    serde_json::json!({}),
-                );
             }
         } else if !text.is_empty() {
             self.observe(text, false, false);
@@ -2584,6 +2564,17 @@ impl CoreAudioConsumer for TauriNativeTranscriptionSession {
             }
         }
     }
+
+    fn finish_segment(&self) {
+        match &self.kind {
+            TauriNativeTranscriptionSessionKind::Foundry { provider, .. } => {
+                LegacyAudioConsumer::finish_segment(provider.as_ref());
+            }
+            TauriNativeTranscriptionSessionKind::Sherpa { provider, .. } => {
+                LegacyAudioConsumer::finish_segment(provider.as_ref());
+            }
+        }
+    }
 }
 
 impl TranscriptionSession for TauriNativeTranscriptionSession {
@@ -2837,6 +2828,10 @@ struct AudioConsumerBridge {
 impl LegacyAudioConsumer for AudioConsumerBridge {
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
         self.inner.consume_pcm_chunk(pcm);
+    }
+
+    fn finish_segment(&self) {
+        self.inner.finish_segment();
     }
 }
 
@@ -3586,6 +3581,45 @@ impl RecordingArchive for TauriRecordingArchive {
     }
 }
 
+impl Drop for TauriActiveRecording {
+    fn drop(&mut self) {
+        let references = self.reference_lease.take().and_then(|lease| lease.stop());
+        let recorder = self.recorder.take();
+        let warm_capture = self.warm_capture.take();
+        let cold_capture_hub = self.cold_capture_hub.take();
+        let resume_warm_hub = self.resume_warm_hub.take();
+        if recorder.is_none()
+            && warm_capture.is_none()
+            && cold_capture_hub.is_none()
+            && resume_warm_hub.is_none()
+            && references.is_none()
+        {
+            return;
+        }
+        let has_warm_capture = warm_capture.is_some();
+        if let Some(recorder) = recorder {
+            recorder.stop();
+        }
+        if let Some(warm_capture) = warm_capture {
+            warm_capture.stop();
+        }
+        if let Some(archive) = self.archive.as_ref() {
+            archive.invalidate_if_empty();
+        }
+        if let Some(cold_capture_hub) = cold_capture_hub {
+            cold_capture_hub.end_cold_capture();
+        }
+        if !has_warm_capture {
+            if let Some(warm_hub) = resume_warm_hub {
+                warm_hub.resume_after_cold_capture();
+            }
+        }
+        if let Some(references) = references {
+            references.finish();
+        }
+    }
+}
+
 impl ActiveRecording for TauriActiveRecording {
     fn archive(&self) -> Option<Arc<dyn RecordingArchive>> {
         self.archive
@@ -3596,17 +3630,6 @@ impl ActiveRecording for TauriActiveRecording {
     fn stop(mut self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
         Box::pin(async move {
             let references = self.reference_lease.take().and_then(|lease| lease.stop());
-            use crate::issue1266_debug::{Event, Facts, Kind, Operation, Outcome, Probe};
-            let operation = Operation::new(Probe::P5);
-            let _scope = operation.scope();
-            operation.record(
-                Event::Requested,
-                Outcome::Observed,
-                Facts {
-                    kind: Kind::ActiveRecording,
-                    ..Facts::default()
-                },
-            );
             let recorder = self.recorder.take();
             let warm_capture = self.warm_capture.take();
             let archive = self.archive.clone();
@@ -3621,7 +3644,6 @@ impl ActiveRecording for TauriActiveRecording {
                 ));
             }
             let stop_result = tauri::async_runtime::spawn_blocking(move || {
-                operation.mark(Event::Entered);
                 if let Some(recorder) = recorder {
                     recorder.stop();
                 }
@@ -3641,7 +3663,6 @@ impl ActiveRecording for TauriActiveRecording {
                     }
                 }
                 if let Some(references) = references { references.finish(); }
-                operation.record(Event::Returned, Outcome::Returned, Facts::default());
                 Ok(())
             })
             .await
@@ -3651,7 +3672,6 @@ impl ActiveRecording for TauriActiveRecording {
                     format!("join Tauri recorder stop task: {error}"),
                 )
             })?;
-            operation.mark(Event::AckReceived);
             if reconfigure_voice_activation {
                 let backend = {
                     let slot = backend.lock();

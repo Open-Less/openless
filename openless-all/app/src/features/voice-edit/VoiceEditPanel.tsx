@@ -14,7 +14,7 @@ import {
   startVoiceEditSession,
   type VoiceEditSnapshot,
 } from '../../api/voice-edit';
-import { ToolWindowHeader } from '../../components/ui/ToolWindowHeader';
+import { ToolWindowHeader } from '../../ui/layout/ToolWindowHeader';
 import { useModalActive } from '../../ui/layout/AppViewport';
 import { isLinuxHost } from '../../runtime/environment';
 import { listenHostEvent } from '../../lib/hostEventBus';

@@ -21,6 +21,7 @@ use archive::ExternalRecordingArchive;
 pub struct ExternalAudioRecorder {
     sessions: Arc<Mutex<HashMap<SessionId, Arc<ExternalRecordingSession>>>>,
     recordings_dir: Option<PathBuf>,
+    memory_first_ephemeral: bool,
 }
 
 struct ExternalRecordingSession {
@@ -55,6 +56,14 @@ impl ExternalAudioRecorder {
             recordings_dir: Some(directory),
             ..Self::default()
         }
+    }
+
+    /// Buffers ephemeral short dictations purely in RAM (zero disk syscalls on
+    /// normal speech), spilling to disk only when exceeding 4 MiB (~128s) or
+    /// when explicitly retained on failure / debug recording.
+    pub fn with_memory_first_ephemeral_archive(mut self, enabled: bool) -> Self {
+        self.memory_first_ephemeral = enabled;
+        self
     }
 
     fn release(
@@ -140,7 +149,15 @@ impl AudioRecorder for ExternalAudioRecorder {
             .as_ref()
             .filter(|_| wants_archive)
             .map(|directory| {
-                let primary = if archive_processed {
+                let memory_first = self.memory_first_ephemeral;
+                let primary = if memory_first {
+                    ExternalRecordingArchive::create_memory_first(
+                        directory,
+                        session_id,
+                        &context.recording,
+                        !archive_processed,
+                    )
+                } else if archive_processed {
                     ExternalRecordingArchive::create(directory, session_id, &context.recording)
                 } else {
                     ExternalRecordingArchive::create_raw(directory, session_id, &context.recording)
@@ -150,7 +167,22 @@ impl AudioRecorder for ExternalAudioRecorder {
                     .map_err(|error| log::warn!("[remote-input] 录音归档不可用：{error}"))
                     .ok();
                 let raw_archive = (archive_processed && archive_raw)
-                    .then(|| ExternalRecordingArchive::create_raw(directory, session_id, &context.recording))
+                    .then(|| {
+                        if memory_first {
+                            ExternalRecordingArchive::create_memory_first(
+                                directory,
+                                session_id,
+                                &context.recording,
+                                true,
+                            )
+                        } else {
+                            ExternalRecordingArchive::create_raw(
+                                directory,
+                                session_id,
+                                &context.recording,
+                            )
+                        }
+                    })
                     .and_then(|result| {
                         result
                             .map(Arc::new)

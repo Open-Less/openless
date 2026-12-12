@@ -1,7 +1,7 @@
 use super::*;
 use crate::host_document::{is_blocked_process_name, uia_runtime_id};
 use std::{cell::RefCell, mem, thread};
-use windows::core::{implement, Interface, Result as WinResult, PWSTR};
+use windows::core::{implement, Interface, Result as WinResult, PCWSTR, PWSTR};
 use windows::Win32::{
     Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WAIT_TIMEOUT, WPARAM},
     System::{
@@ -10,8 +10,8 @@ use windows::Win32::{
             COINIT_MULTITHREADED,
         },
         Threading::{
-            OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_WIN32,
-            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            CreateEventW, OpenProcess, QueryFullProcessImageNameW, SetEvent, WaitForSingleObject,
+            PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
         },
     },
     UI::{Accessibility::*, Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::*},
@@ -118,8 +118,34 @@ unsafe extern "system" fn foreground_changed(
     });
 }
 
+pub(super) struct WakeHandle(HANDLE);
+// SAFETY: Win32 Event HANDLE + SetEvent is thread-safe and closed on Drop.
+unsafe impl Send for WakeHandle {}
+unsafe impl Sync for WakeHandle {}
+
+impl WakeHandle {
+    pub(super) fn new() -> io::Result<Self> {
+        unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
+            .map(Self)
+            .map_err(|err| io::Error::other(err.to_string()))
+    }
+
+    pub(super) fn wake(&self) {
+        let _ = unsafe { SetEvent(self.0) };
+    }
+}
+
+impl Drop for WakeHandle {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
 #[implement(IUIAutomationFocusChangedEventHandler)]
-struct FocusChanged(Arc<AtomicU64>);
+struct FocusChanged {
+    epoch: Arc<AtomicU64>,
+    waker: Arc<WakeHandle>,
+}
 
 impl IUIAutomationFocusChangedEventHandler_Impl for FocusChanged_Impl {
     fn HandleFocusChangedEvent(&self, element: Option<&IUIAutomationElement>) -> WinResult<()> {
@@ -130,14 +156,15 @@ impl IUIAutomationFocusChangedEventHandler_Impl for FocusChanged_Impl {
         }
         let pid = element.and_then(|element| unsafe { element.CachedProcessId().ok() });
         if pid != Some(std::process::id() as i32) {
-            self.0.fetch_add(1, Ordering::AcqRel);
+            self.epoch.fetch_add(1, Ordering::AcqRel);
+            self.waker.wake();
         }
         Ok(())
     }
 }
 
 impl Platform {
-    pub(super) fn new(epoch: Arc<AtomicU64>) -> Option<Self> {
+    pub(super) fn new(epoch: Arc<AtomicU64>, waker: Arc<WakeHandle>) -> Option<Self> {
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
             let apartment = Apartment;
@@ -148,8 +175,11 @@ impl Platform {
             timeouts.SetTransactionTimeout(MESSAGE_MS).ok()?;
             let cache = uia.CreateCacheRequest().ok()?;
             cache.AddProperty(UIA_ProcessIdPropertyId).ok()?;
-            let focus_handler: IUIAutomationFocusChangedEventHandler =
-                FocusChanged(epoch.clone()).into();
+            let focus_handler: IUIAutomationFocusChangedEventHandler = FocusChanged {
+                epoch: epoch.clone(),
+                waker,
+            }
+            .into();
             uia.AddFocusChangedEventHandler(&cache, &focus_handler)
                 .ok()?;
             let foreground_hook = SetWinEventHook(
@@ -172,6 +202,18 @@ impl Platform {
                 foreground_hook,
                 _apartment: apartment,
             })
+        }
+    }
+
+    pub(super) fn wait_for_event(&self, waker: &WakeHandle, timeout: Duration) {
+        let timeout_ms = timeout.as_millis().min(u32::MAX as u128 - 1) as u32;
+        unsafe {
+            let _ = MsgWaitForMultipleObjectsEx(
+                Some(&[waker.0]),
+                timeout_ms,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            );
         }
     }
 

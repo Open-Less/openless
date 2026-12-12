@@ -58,7 +58,7 @@ for symbol in symbols:
 
 output = '// Generated from k2-fsa/sherpa-onnx v1.13.8 by scripts/generate-sherpa-bindings.py.\nuse std::ffi::c_char;\n\n'
 output += '\n\n'.join(declarations.values()) + '\n\nsymbols! {\n' + '\n'.join(functions) + '\n}\n'
-path = Path(__file__).resolve().parents[1] / 'shared/local-asr/sherpa_engine/ffi.rs'
+path = Path(__file__).resolve().parents[1] / 'crates/openless-sherpa-engine/src/ffi.rs'
 if '--check' in sys.argv:
     if path.read_text() != output:
         sys.exit('Desktop Sherpa ABI differs from the pinned header')

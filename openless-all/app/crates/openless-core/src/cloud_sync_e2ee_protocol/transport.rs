@@ -340,10 +340,14 @@ impl Transport {
         expected_github_client_id: &str,
         proxy_policy: ProxyPolicy,
     ) -> Result<Self> {
-        let origin = parse_origin(origin, false)?;
+        #[cfg(feature = "qa-harness")]
+        let allow_qa_loopback = crate::qa_harness::is_enabled();
+        #[cfg(not(feature = "qa-harness"))]
+        let allow_qa_loopback = false;
+        let origin = parse_origin(origin, allow_qa_loopback)?;
         let proxy_policy = ProxyPolicy::for_origin(origin.as_str(), proxy_policy.use_system_proxy);
         let client = client_builder(proxy_policy)
-            .https_only(true)
+            .https_only(!allow_qa_loopback)
             .build()
             .map_err(|err| {
                 log::warn!(
@@ -792,7 +796,11 @@ fn parse_origin(input: &str, test_loopback: bool) -> Result<Url> {
     }
     let url = Url::parse(input).map_err(|_| Error::InvalidEndpoint)?;
     let https = url.scheme() == "https";
-    let loopback = cfg!(test)
+    #[cfg(feature = "qa-harness")]
+    let qa_loopback = crate::qa_harness::is_enabled();
+    #[cfg(not(feature = "qa-harness"))]
+    let qa_loopback = false;
+    let loopback = (cfg!(test) || qa_loopback)
         && test_loopback
         && url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1");
@@ -846,7 +854,8 @@ async fn send_idempotent_get(mut make_request: impl FnMut() -> RequestBuilder) -
                 if transient {
                     if let Some(&delay_ms) = delays.get(attempt) {
                         attempt += 1;
-                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        let jittered = crate::net::jittered_backoff_ms(delay_ms);
+                        tokio::time::sleep(Duration::from_millis(jittered)).await;
                         continue;
                     }
                 }
@@ -892,7 +901,24 @@ fn response_etag(headers: &HeaderMap) -> Result<StrongEtag> {
 }
 
 fn private_response_headers(headers: &HeaderMap, json: bool) -> Result<()> {
-    if !single_header(headers, CACHE_CONTROL.as_str())?.eq_ignore_ascii_case("no-store") {
+    let cache_control = single_header(headers, CACHE_CONTROL.as_str())?;
+    let directives: Vec<&str> = cache_control
+        .split(',')
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .collect();
+    let has_no_store = directives
+        .iter()
+        .any(|token| token.eq_ignore_ascii_case("no-store"));
+    let all_private_non_cacheable = !directives.is_empty()
+        && directives.iter().all(|token| {
+            token.eq_ignore_ascii_case("no-store")
+                || token.eq_ignore_ascii_case("no-cache")
+                || token.eq_ignore_ascii_case("private")
+                || token.eq_ignore_ascii_case("must-revalidate")
+                || token.eq_ignore_ascii_case("max-age=0")
+        });
+    if !has_no_store || !all_private_non_cacheable {
         return Err(Error::InvalidResponse("response must be no-store"));
     }
     if headers.contains_key(CONTENT_ENCODING)

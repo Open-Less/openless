@@ -14,7 +14,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { copyTextToClipboard } from '../../api/files';
 import { readCredential, setCredential } from '../../api/providers';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { emitSaved } from '../../lib/savedEvent';
 import { dismissNotification } from '../../lib/notifications';
 import { inputStyle } from '../../ui/controls/settingsFieldStyles';

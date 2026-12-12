@@ -25,6 +25,7 @@ pub const CLOUD_SYNC_BASE_URL: &str = "https://apic.openless.top:9443";
 #[derive(Debug, Clone)]
 pub struct MarketplaceConfig {
     pub(crate) encrypted_sync_config: Option<crate::cloud_sync_e2ee::EncryptedSyncConfig>,
+    pub(crate) mobile_product_whitelist: bool,
     pub base_url: reqwest::Url,
     pub cloud_sync_base_url: reqwest::Url,
     pub github_client_id: String,
@@ -56,6 +57,7 @@ impl MarketplaceConfig {
             .unwrap_or_else(|| "Ov23liyv3nEucG7oMHNE".into());
         Ok(Self {
             encrypted_sync_config: None,
+            mobile_product_whitelist: false,
             base_url: parse(base_url.as_ref(), "marketplace")?,
             cloud_sync_base_url: match cloud_sync_base_url {
                 Some(value) => parse(value, "cloud sync")?,
@@ -84,6 +86,11 @@ impl MarketplaceConfig {
         config: crate::cloud_sync_e2ee::EncryptedSyncConfig,
     ) -> Self {
         self.encrypted_sync_config = Some(config);
+        self
+    }
+
+    pub fn with_mobile_product_whitelist(mut self, enabled: bool) -> Self {
+        self.mobile_product_whitelist = enabled;
         self
     }
 }
@@ -456,6 +463,24 @@ impl MarketplaceService {
         &self,
     ) -> Result<(SecretValue, crate::cloud_sync_e2ee_protocol::types::Account), BackendError> {
         use crate::cloud_sync_e2ee_protocol::types::{Account, GithubId};
+        let (token, identity) = self
+            .fetch_github_identity()
+            .await
+            .map_err(|_| Self::authentication_required())?;
+        let github_id = GithubId::parse(&identity.github_id.to_string())
+            .map_err(|_| Self::authentication_required())?;
+        Ok((
+            token,
+            Account {
+                github_id,
+                login: identity.login,
+            },
+        ))
+    }
+
+    async fn fetch_github_identity(
+        &self,
+    ) -> Result<(SecretValue, crate::domains::VerifiedGithubIdentity), BackendError> {
         use futures_util::StreamExt;
         let token = self.read_access_token().await?;
         let response = crate::net::credential_http_for_url(self.config.github_user_url.as_str())
@@ -466,16 +491,36 @@ impl MarketplaceService {
             .bearer_auth(token.expose_secret())
             .send()
             .await
-            .map_err(|_| Self::authentication_required())?;
-        if !response.status().is_success() {
+            .map_err(|_| {
+                BackendError::new(
+                    BackendErrorCode::Provider,
+                    "github_verification_unreachable",
+                )
+            })?;
+        let status = response.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
             return Err(Self::authentication_required());
+        }
+        if !status.is_success() {
+            return Err(BackendError::new(
+                BackendErrorCode::Provider,
+                format!("github_verification_http_{status}"),
+            ));
         }
         let mut bytes = Vec::new();
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| Self::authentication_required())?;
+            let chunk = chunk.map_err(|_| {
+                BackendError::new(
+                    BackendErrorCode::Provider,
+                    "github_verification_read_failed",
+                )
+            })?;
             if bytes.len().saturating_add(chunk.len()) > 16 * 1024 {
-                return Err(Self::authentication_required());
+                return Err(BackendError::new(
+                    BackendErrorCode::Provider,
+                    "github_verification_response_too_large",
+                ));
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -484,23 +529,32 @@ impl MarketplaceService {
             id: u64,
             login: String,
         }
-        let user: User =
-            serde_json::from_slice(&bytes).map_err(|_| Self::authentication_required())?;
-        if user.login.is_empty()
+        let user: User = serde_json::from_slice(&bytes).map_err(|_| {
+            BackendError::new(
+                BackendErrorCode::Provider,
+                "github_verification_malformed_response",
+            )
+        })?;
+        if user.id == 0
+            || user.login.trim().is_empty()
             || user.login.len() > 128
             || self.read_access_token().await? != token
         {
             return Err(Self::authentication_required());
         }
-        let github_id =
-            GithubId::parse(&user.id.to_string()).map_err(|_| Self::authentication_required())?;
         Ok((
             token,
-            Account {
-                github_id,
+            crate::domains::VerifiedGithubIdentity {
+                github_id: user.id,
                 login: user.login,
             },
         ))
+    }
+
+    async fn verify_github_identity_impl(
+        &self,
+    ) -> Result<crate::domains::VerifiedGithubIdentity, BackendError> {
+        Ok(self.fetch_github_identity().await?.1)
     }
 
     async fn clear_authentication(&self) -> Result<(), BackendError> {
@@ -1140,6 +1194,13 @@ impl MarketplaceApi for MarketplaceService {
     fn logout(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         let this = self.clone();
         Box::pin(async move { this.clear_authentication().await })
+    }
+
+    fn verify_github_identity(
+        &self,
+    ) -> BoxFuture<'static, Result<crate::domains::VerifiedGithubIdentity, BackendError>> {
+        let this = self.clone();
+        Box::pin(async move { this.verify_github_identity_impl().await })
     }
 }
 

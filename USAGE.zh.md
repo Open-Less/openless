@@ -38,17 +38,15 @@ Linux 使用 Rust 常驻宿主配合 Qt6 WebEngine 前端（`openless-all/linux/
 2. 需 glibc ≥ 2.39（如 Ubuntu 24.04 及同等发行版）。
 3. 全局快捷键由 `fcitx5` 插件提供：在 `fcitx5` 中启用 OpenLess 插件并绑定按键。Linux 不提供 AppImage 或应用内自动更新。
 
-### Android（8.0 及以上）
+### Android（8.0 及以上 · 需回炉重造，已暂停分发）
 
-1. 前往 [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) 下载 `OpenLess_<version>_arm64-v8a.apk`（老款 32 位设备选择 `armeabi-v7a`）。
-2. 允许安装未知来源应用并完成安装。
-3. 首次录音时授予麦克风权限；如需在其他应用中输入文字，请在系统「语言与输入法」中启用 OpenLess 键盘并设为当前输入法。
-4. 应用内更新位于「设置 → 关于与更新」。
+1. **Android 端需要回炉重造**，所有历史 Android 构建产物（APK 及更新清单）已从 GitHub Releases 与 CI 产物中全部删除，当前暂不提供下载。
+2. 待后续完成重构并重新验证后恢复分发。
 
 ### iOS（16 及以上）
 
 1. 旧版 iOS 宿主与键盘代码已清空，当前正基于新架构从零重写。
-2. 重写规格与设计真源见 [iOS 新架构设计](docs/design/ios-ui-architecture-redesign.md)、[openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md) 与 [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md)。
+2. 架构、前后端、键盘与外部物料权威规格见 [docs/design/ios-spec.md](docs/design/ios-spec.md)，交互原型真源见 [docs/design/mobile-ui-wireframe.html](docs/design/mobile-ui-wireframe.html)。
 
 ### HarmonyOS（适配中）
 

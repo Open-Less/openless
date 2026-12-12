@@ -4,7 +4,7 @@ import type { AudioDspConfig, AudioDspStage } from '../../api/contracts';
 import { audioEqualizerPresets, defaultAudioDsp, equalizerFrequencies } from '../../lib/audioDsp';
 import { isAndroid } from '../../runtime/platform';
 import { AndroidAudioEffects } from './AndroidAudioEffects';
-import { SelectLite } from '../../components/ui/SelectLite';
+import { SelectLite } from '../../ui/controls/SelectLite';
 import { SettingRow, Toggle } from '../../ui/controls/SettingRow';
 import { SolidSlider } from '../../ui/controls/Slider';
 import { Button } from '../../ui/controls/Button';

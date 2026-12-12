@@ -1,8 +1,8 @@
 import { useId, useRef, useState, useSyncExternalStore } from 'react';
 import { HeadingText } from '../layout/HeadingText';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
-import { KubaiLineIcon } from '../../components/KubaiLineIcon';
+import { Icon } from '../icons/Icon';
+import { KubaiLineIcon } from '../icons/KubaiLineIcon';
 import { Dialog, DialogAction, DialogBody, DialogFooter, DialogHeader } from './Dialog';
 import { ExitPresence } from './Modal';
 import { REQUEST_LAYER } from './modalStack';

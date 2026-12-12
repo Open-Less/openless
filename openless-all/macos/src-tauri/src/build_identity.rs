@@ -60,7 +60,10 @@ mod tests {
     fn shipped_profile_can_use_left_control_without_clearing_retired_bindings() {
         let profile = super::platform_profile();
         let mut prefs = openless_core::UserPreferences::default_for_profile(&profile);
-        let left = openless_core::binding_from_legacy_trigger(openless_core::shared_types::HotkeyTrigger::LeftControl);
+        let left = openless_core::ShortcutBinding {
+            primary: "LeftControl".into(),
+            modifiers: Vec::new(),
+        };
         prefs.dictation_hotkey = left.clone();
         assert_eq!(prefs.coding_agent_voice_hotkey.as_ref(), Some(&left));
         assert_eq!(openless_core::reject_hotkey_collisions(&prefs, &profile), Ok(()));

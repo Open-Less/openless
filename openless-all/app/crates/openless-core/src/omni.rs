@@ -12,13 +12,13 @@ use serde_json::{json, Value};
 
 use crate::polish::{
     append_utf8_sse_chunk, apply_openai_compatible_thinking_control_with_effort,
-    chat_completions_url, extract_assistant_content, finish_utf8_sse_chunks, http_client_builder,
+    chat_completions_url, extract_assistant_content, finish_utf8_sse_chunks,
     openai_model_omits_custom_temperature, openai_model_uses_max_completion_tokens, safe_str_slice,
     send_with_transient_retry, LLMError,
 };
 
 pub const OMNI_GEMINI_PROVIDER_ID: &str = "gemini";
-const OMNI_DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 90;
+pub(crate) const OMNI_DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 90;
 const BODY_PREVIEW_LIMIT: usize = 200;
 
 #[derive(Clone, Debug)]
@@ -64,15 +64,7 @@ pub struct OpenAICompatibleOmni {
 
 impl OpenAICompatibleOmni {
     pub fn new(config: OmniConfig) -> Self {
-        let timeout = OMNI_DEFAULT_REQUEST_TIMEOUT_SECS;
-        let no_proxy =
-            crate::net::should_bypass_proxy(&config.base_url, crate::net::use_system_proxy());
-        let base_url = config.base_url.clone();
-        let client = crate::net::cached_client((timeout, no_proxy), || {
-            http_client_builder(&base_url, timeout)
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new())
-        });
+        let client = crate::net::provider_http(&config.base_url, OMNI_DEFAULT_REQUEST_TIMEOUT_SECS);
         Self { config, client }
     }
 
@@ -565,9 +557,22 @@ impl OmniProvider {
                     .await
             }
             Self::Gemini { provider, .. } => {
-                let text = provider
-                    .complete_omni(system_prompt, user_text, wav_bytes)
-                    .await?;
+                if should_cancel() {
+                    return Err(LLMError::Network("cancelled".into()));
+                }
+                let cancellation = async {
+                    while !should_cancel() {
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    }
+                };
+                let text = tokio::select! {
+                    biased;
+                    _ = cancellation => return Err(LLMError::Network("cancelled".into())),
+                    result = provider.complete_omni(system_prompt, user_text, wav_bytes) => result?,
+                };
+                if should_cancel() {
+                    return Err(LLMError::Network("cancelled".into()));
+                }
                 on_delta(&text);
                 Ok(text)
             }

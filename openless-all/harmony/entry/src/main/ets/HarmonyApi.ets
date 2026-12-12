@@ -203,12 +203,27 @@ export class HarmonyApi {
     try { fs.writeSync(destination.fd, bytes.buffer); } finally { fs.closeSync(destination); }
   }
 
+  private static readonly MAX_PENDING_RESULTS: number = 256;
   private sequence: number = 0;
   private results: Map<string, string> = new Map();
 
+  private storeResult(id: string, payload: string): void {
+    this.results.set(id, payload);
+    while (this.results.size > HarmonyApi.MAX_PENDING_RESULTS) {
+      const first = this.results.keys().next();
+      if (first.done) break;
+      this.results.delete(first.value);
+    }
+  }
+
   request(command: string, args: string): string {
     const id = String(++this.sequence);
-    this.invokeAsync(command, args).then((result: string) => { this.results.set(id, result); });
+    this.invokeAsync(command, args)
+      .then((result: string) => { this.storeResult(id, result); })
+      .catch((error: Error) => {
+        const reply: Reply = { ok: false, error: error.message || String(error) };
+        this.storeResult(id, JSON.stringify(reply));
+      });
     return id;
   }
 

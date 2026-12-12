@@ -17,9 +17,9 @@ import {
   type Channel,
   type ProviderDescriptor,
 } from '../../api/providers';
-import { Icon } from '../../components/Icon';
-import { Tooltip } from '../../components/Tooltip';
-import { PageSkeleton } from '../../components/ui/PageSkeleton';
+import { Icon } from '../../ui/icons/Icon';
+import { Tooltip } from '../../ui/overlays/Tooltip';
+import { PageSkeleton } from '../../ui/feedback/PageSkeleton';
 import { useHotkeySettings } from '../../data/preferences';
 import { isExperimentalAsrProvider, isRetiredMacAsrProvider } from '../../lib/experimentalAsr';
 import { emitSaved } from '../../lib/savedEvent';
@@ -85,24 +85,47 @@ export function ChannelList({
   const draftTouchedRef = useRef(false);
   const [creatingBusy, setCreatingBusy] = useState(false);
   const autoOpenedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const refreshGenRef = useRef(0);
 
   useEffect(() => {
-    void getPlatformCapabilities().then((caps) => {
-      setSupportsQwen3Mlx(caps.supportsLocalQwen3Mlx);
-      setSupportsLocalAsr(caps.supportsLocalAsr);
-    });
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshGenRef.current += 1;
+    };
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    void getPlatformCapabilities().then((caps) => {
+      if (cancelled) return;
+      setSupportsQwen3Mlx(caps.supportsLocalQwen3Mlx);
+      setSupportsLocalAsr(caps.supportsLocalAsr);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
     void listProviderDescriptors(kind)
-      .then(setDescriptors)
+      .then((next) => {
+        if (!cancelled) setDescriptors(next);
+      })
       .catch((error) => console.error('[channels] failed to load provider descriptors', error));
+    return () => {
+      cancelled = true;
+    };
   }, [kind]);
 
   const refresh = useCallback(async () => {
+    const gen = ++refreshGenRef.current;
     setReloading(true);
     try {
       const list = await listChannels(kind);
+      if (!mountedRef.current || refreshGenRef.current !== gen) return;
       setChannels(list);
       setLoadError(null);
       setLoaded(true);
@@ -117,13 +140,17 @@ export function ChannelList({
           }
         }),
       );
+      if (!mountedRef.current || refreshGenRef.current !== gen) return;
       setModels(Object.fromEntries(entries));
     } catch (error) {
+      if (!mountedRef.current || refreshGenRef.current !== gen) return;
       console.error('[channels] failed to load', error);
       setLoadError(error instanceof Error ? error.message : String(error));
       setLoaded(true);
     } finally {
-      setReloading(false);
+      if (mountedRef.current && refreshGenRef.current === gen) {
+        setReloading(false);
+      }
     }
   }, [kind]);
 

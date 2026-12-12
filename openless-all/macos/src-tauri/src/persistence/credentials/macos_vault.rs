@@ -8,7 +8,9 @@ use openless_core::{credentials::SyncSecretAccount, SecretValue};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-use super::{decode_single_credentials, validate_sync_key, KEYRING_SINGLE_CREDENTIALS_ACCOUNT};
+use super::{
+    validate_single_credentials_json, validate_sync_key, KEYRING_SINGLE_CREDENTIALS_ACCOUNT,
+};
 
 const LOCAL_KEYS: &str = "_macosLocalSyncKeys";
 
@@ -23,7 +25,7 @@ type Reader<'a> = dyn FnMut(&str) -> Result<Option<String>> + 'a;
 type Writer<'a> = dyn FnMut(&str, &str) -> Result<()> + 'a;
 
 fn parse_payload(raw: &str) -> Result<Value> {
-    decode_single_credentials(raw)
+    validate_single_credentials_json(raw)
         .map_err(|_| anyhow!("could not decode macOS credential envelope"))?;
     let value: Value = serde_json::from_str(raw)
         .map_err(|_| anyhow!("could not decode macOS credential envelope"))?;
@@ -328,8 +330,8 @@ mod tests {
                 .unwrap(),
             Some(secret())
         );
-        let root = decode_single_credentials(&stored.borrow()).unwrap();
-        assert!(!serde_json::to_string(&root).unwrap().contains(LOCAL_KEYS));
+        let normalized = validate_single_credentials_json(&stored.borrow()).unwrap();
+        assert!(!normalized.contains(LOCAL_KEYS));
         assert_eq!(
             parse_payload(&stored.borrow()).unwrap()["active"]["asr"],
             "restored"

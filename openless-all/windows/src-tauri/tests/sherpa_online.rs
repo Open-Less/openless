@@ -1,46 +1,28 @@
-//! Production Sherpa queue, ownership and native recognizer tests.
-pub(crate) mod recorder {
-    #[allow(dead_code)]
-    pub trait AudioConsumer: Send + Sync {
-        fn consume_pcm_chunk(&self, pcm: &[u8]);
-        fn finish_segment(&self) {}
-    }
-    pub fn voice_diagnostic(_: &str, _: &[&str], _: &str, _: &str, _: serde_json::Value) {}
-}
+//! Integration check for Windows Sherpa-ONNX runtime & provider bindings.
 
-pub mod pcm {
-    pub use openless_core::asr::pcm::*;
-}
-pub(crate) mod persistence {
-    use anyhow::{Context, Result};
-    use std::path::PathBuf;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
-    #[allow(dead_code)]
-    pub(crate) fn data_dir() -> Result<PathBuf> {
-        let appdata = std::env::var("APPDATA").context("APPDATA not set")?;
-        Ok(PathBuf::from(appdata).join("OpenLess"))
-    }
-}
+use openless_core::AudioConsumer;
+use openless_windows_lib::{SherpaOnnxAsr, SherpaOnnxRuntime};
 
-#[allow(dead_code, unused_imports)]
-#[path = "../src/polish.rs"]
-pub(crate) mod polish;
+#[tokio::test]
+async fn windows_sherpa_provider_reports_available_and_handles_empty_buffer() {
+    let runtime = Arc::new(SherpaOnnxRuntime::new());
+    let status = runtime.status_snapshot("sense-voice-small-zh").await;
+    assert!(status.available);
+    assert!(!status.runtime_ready);
 
-#[allow(dead_code)]
-#[path = "../src/asr/local/sherpa_engine/mod.rs"]
-pub(crate) mod sherpa_engine;
-
-pub use openless_tauri_shared::asr_local::blocking_decode;
-pub use openless_tauri_shared::asr_local::sherpa;
-#[path = "../src/asr/local/sherpa_provider.rs"]
-pub mod sherpa_provider;
-#[path = "../src/asr/local/sherpa_runtime.rs"]
-pub mod sherpa_runtime;
-
-pub(crate) mod asr {
-    pub use crate::pcm;
-    pub use openless_core::asr::RawTranscript;
-    pub mod local {
-        pub use openless_tauri_shared::asr_local::sherpa;
-    }
+    let provider = SherpaOnnxAsr::new(
+        Arc::clone(&runtime),
+        "sense-voice-small-zh".into(),
+        PathBuf::from("unused"),
+        Some("  ZH  ".into()),
+    );
+    assert_eq!(provider.language_hint(), Some("zh"));
+    provider.consume_pcm_chunk(&[]);
+    let result = provider.transcribe(Duration::from_secs(5)).await.unwrap();
+    assert!(result.text.is_empty());
+    assert_eq!(result.duration_ms, 0);
 }

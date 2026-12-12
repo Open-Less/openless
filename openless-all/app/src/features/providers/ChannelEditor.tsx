@@ -19,7 +19,7 @@ import {
   setCredential,
   type Channel,
 } from '../../api/providers';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { Dialog } from '../../ui/overlays/Dialog';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { SelectLite } from '../../ui/controls/SelectLite';

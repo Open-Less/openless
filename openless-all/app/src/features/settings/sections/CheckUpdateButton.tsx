@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../../components/Icon';
+import { Icon } from '../../../ui/icons/Icon';
 import { Button } from '../../../ui/controls/Button';
 import { UpdateDialog } from '../../updates/UpdateDialog';
 import { useAutoUpdate } from '../../updates/useAutoUpdate';

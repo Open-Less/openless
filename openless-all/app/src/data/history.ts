@@ -59,6 +59,10 @@ export function createHistoryStore(source: HistorySource) {
         if (revision !== undefined) {
           if (revisions.has(revision)) return;
           revisions.add(revision);
+          if (revisions.size > 512) {
+            const oldest = revisions.values().next().value;
+            if (oldest !== undefined) revisions.delete(oldest);
+          }
         }
         invalidate();
       })

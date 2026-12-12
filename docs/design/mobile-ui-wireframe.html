@@ -4944,6 +4944,7 @@
 /* ============================================================================
  * DESIGN_SPEC — OpenLess 移动端跨平台 UI 唯一真源
  * ============================================================================ */
+const adaptivePreview = window.parent !== window && location.search === '?adaptive';
 const DESIGN_SPEC = {
   meta: {
     baselineTag: "openless-mobile-unified",
@@ -10199,6 +10200,7 @@ function tUI(zh, langLabel = BLANK_STATE.uiLang) {
 }
 
 function nav2SubpageMeta(subId) {
+  if (adaptivePreview && iosPortrait.titles[subId]) return { title: iosPortrait.titles[subId], hasSearch: false };
   const found = DESIGN_SPEC.navV2.fabMenu.find(x => x.id === subId);
   if (found) return { title: tUI(found.title), hasSearch: true, searchPlaceholder: tUI(found.searchPlaceholder) };
   if (subId === "history") return { title: tUI("历史"), hasSearch: true, searchPlaceholder: tUI("搜索历史记录…") };
@@ -10228,7 +10230,7 @@ function nav2SubpageMeta(subId) {
 
 /* ---- Official OpenLess DictusEngine Keyboard Renderer (1:1 from DictusChrome.swift + DictusModels.swift + KeyView.swift) ---- */
 function renderRealQwertyKeyboard({ voicePos = "顶栏", heightPct = 100, compact = false } = {}) {
-  const topMic = voicePos === "顶栏";
+  const topMic = voicePos === "顶栏" || voicePos === "顶部工具栏";
   const baseH = compact ? 20 : 34;
   const keyH = Math.round(baseH * (Number(heightPct || 100) / 100));
   const activeStyleObj = (typeof BLANK_STATE !== "undefined" && BLANK_STATE.stylesItems)
@@ -10262,7 +10264,7 @@ function renderRealQwertyKeyboard({ voicePos = "顶栏", heightPct = 100, compac
         <span class="real-kb-key aux" style="flex:1.05;border-radius:${kRad}">${ic("globe", compact ? 10 : 15, 1.8)}</span>
         <span class="real-kb-key aux" style="flex:1.10;border-radius:${kRad};${auxFs ? `font-size:${auxFs}` : ""}">中</span>
         <span class="real-kb-key space" style="flex:${topMic ? "4.45" : "3.5"};border-radius:${kRad};${auxFs ? `font-size:${auxFs}` : ""}">空格</span>
-        ${!topMic ? `<span class="real-kb-key mic-key" data-real-kb-botmic="1" style="flex:1.35;border-radius:${kRad}">${ic("mic", compact ? 10 : 15, 2)}</span>` : ""}
+        ${!topMic && voicePos !== '仅长按空格' ? `<span class="real-kb-key mic-key" data-real-kb-botmic="1" style="flex:1.35;border-radius:${kRad}">${ic("mic", compact ? 10 : 15, 2)}</span>` : ""}
         <span class="real-kb-key ret" data-real-kb-ret="1" style="flex:${topMic ? "2.2" : "1.95"};border-radius:${kRad};${auxFs ? `font-size:${auxFs}` : ""}">换行</span>
       </div>
     </div>
@@ -10366,7 +10368,7 @@ function renderNav2HomeBody({ slideIdx = 0, empty = false, interactive = false }
         primaryBtn: { label: "前往开启", style: "ghost", attrs: 'data-nav2-sub="installation"' },
       }) : ""}
 
-      ${empty
+      ${adaptivePreview ? '' : empty
         ? renderEmptyState({
             kind: "first-use",
             size: "card",
@@ -10463,6 +10465,9 @@ function formatHistoryFilterLabel(filterMode, startIso, endIso) {
 
 function renderNav2HistoryListHTML({ selectMode = false, interactive = false }) {
   const entries = interactive ? BLANK_STATE.historyEntries : HISTORY_SAMPLE_ENTRIES;
+  if (adaptivePreview && !entries.length && !BLANK_STATE.historySearch) {
+    return iosPortrait.emptyState('clock', '还没有识别记录', '开始说话后，历史记录会保存在本机。');
+  }
   const activeFilter = interactive ? BLANK_STATE.historyFilter : "all";
   const q = interactive ? BLANK_STATE.historySearch.trim().toLowerCase() : "";
   const showPending = interactive ? BLANK_STATE.historyShowPending : true;
@@ -10601,6 +10606,7 @@ function renderNav2HistoryBody({ selectMode = false, interactive = false }) {
 }
 
 function renderNav2VocabBody({ filter = "all", selectMode = false, interactive = false }) {
+  if (adaptivePreview) return iosPortrait.vocabulary();
   const activeFilter = interactive ? BLANK_STATE.vocabFilter : filter;
   const inSelect = selectMode;
   const allItems = interactive ? BLANK_STATE.vocabItems : DEFAULT_VOCAB_WORDS;
@@ -10681,6 +10687,7 @@ function renderNav2VocabBody({ filter = "all", selectMode = false, interactive =
 }
 
 function renderNav2StylesBody({ interactive = false }) {
+  if (adaptivePreview) return iosPortrait.styles();
   const items = interactive ? BLANK_STATE.stylesItems : STYLE_LIBRARY_ITEMS;
   const activeId = interactive ? BLANK_STATE.activeStyle : "clean";
   const editing = interactive && BLANK_STATE.stylesEditing;
@@ -10858,6 +10865,7 @@ function renderNav2SearchableBody(subpage, query = "", interactive = false) {
     </div>`;
   }
   // Settings (iOS-style live searchable settings list — supports both Root Dock Tab and Subpage)
+  if (adaptivePreview && arguments[3]) return iosPortrait.settings(q);
   const isRootTab = Boolean(arguments[3]);
   const navAttr = isRootTab ? "data-nav2-sub" : "data-nav2-push";
   const match = (k) => !q || k.toLowerCase().includes(q);
@@ -10922,6 +10930,7 @@ function renderNav2SearchableBody(subpage, query = "", interactive = false) {
 
 /* ---- Real OpenLess Voice / Keyboard / Typing Subpages (100% mapped to SwiftUI implementation) ---- */
 function renderNav2VoiceSettingsBody(interactive = false) {
+  if (adaptivePreview) return iosPortrait.voice();
   const s = BLANK_STATE;
   const engines = [
     { id: "sensevoice", title: "SenseVoice Small", sub: "本机识别 · 离线可用" },
@@ -11015,6 +11024,7 @@ function renderNav2VoiceSettingsBody(interactive = false) {
 }
 
 function renderNav2KeyboardSettingsBody(interactive = false) {
+  if (adaptivePreview) return iosPortrait.keyboard();
   const s = BLANK_STATE;
   const vibLabels = ["关", "轻", "中", "强"];
   const vibStep = Math.max(0, Math.min(3, Number(s.kbVibStep ?? 2)));
@@ -11107,6 +11117,7 @@ function renderNav2KeyboardSettingsBody(interactive = false) {
 }
 
 function renderNav2TypingSettingsBody(interactive = false) {
+  if (adaptivePreview) return iosPortrait.typing();
   const s = BLANK_STATE;
   const layoutIdx = s.typingLayout === "英文" ? 1 : 0;
   return `
@@ -11430,8 +11441,8 @@ function renderNav2DeveloperSettingsBody(interactive = false) {
 }
 
 // Enriched Voice / Keyboard / Typing / Appearance / Developer Settings
-  if (subpage === "speechMethod" || subpage === "keyboardPrefs" || subpage === "typingPrefs" || subpage === "appearance" || subpage === "developer") {
-    const body = subpage === "speechMethod"
+  if (subpage === "speechMethod" || subpage === "keyboardPrefs" || subpage === "typingPrefs" || subpage === "appearance" || subpage === "developer" || subpage === 'keyboardTrial') {
+    const body = subpage === 'keyboardTrial' ? iosPortrait.trial() : subpage === "speechMethod"
       ? renderNav2VoiceSettingsBody(interactive)
       : subpage === "keyboardPrefs"
         ? renderNav2KeyboardSettingsBody(interactive)
@@ -11557,7 +11568,7 @@ function renderNav2BottomSheet({ sheet = null, draft = "", interactive = false }
     const val = draft || "";
     const trimmed = val.trim();
     const isEdit = sheet.type === "vocabEdit";
-    const title = isEdit ? "编辑词汇" : "添加新词";
+    const title = adaptivePreview ? (isEdit ? "编辑词条" : "添加词条") : (isEdit ? "编辑词汇" : "添加新词");
     const item = isEdit ? (interactive ? BLANK_STATE.vocabItems : DEFAULT_VOCAB_WORDS).find(w => w.id === sheet.id) : null;
     // Lightweight sheet: NO top grabber bar, NO whole-page vertical float/recess!
     inner = `
@@ -12695,6 +12706,7 @@ function selectAnimSpecTag(tagId) {
 }
 
 function syncLiveAnimPins() {
+  if (adaptivePreview) return;
   if (_pinSyncRaf) cancelAnimationFrame(_pinSyncRaf);
   _pinSyncRaf = requestAnimationFrame(() => {
     _pinSyncRaf = 0;
@@ -12785,6 +12797,10 @@ function syncLiveAnimPins() {
 window._syncLiveAnimPins = syncLiveAnimPins;
 
 function renderBlankWorkspace() {
+  if (adaptivePreview) {
+    updateInteractivePhone();
+    return;
+  }
   const syncResponsivePhoneScale = () => {
     const w = document.documentElement.clientWidth || window.innerWidth || 1280;
     const s = w < 460 ? Math.max(0.66, Math.min(1, (w - 16) / 421)) : 1;
@@ -12933,6 +12949,7 @@ function updateInteractivePhone() {
     return;
   }
   phoneWrap.innerHTML = renderBlankPhone({ ...BLANK_STATE, interactive: true });
+  if (adaptivePreview) phoneWrap.dispatchEvent(new Event('previewmount', { bubbles: true }));
   bindPhoneInsideWrap(mount, phoneWrap);
   syncBlankControlStates(mount);
   syncLiveAnimPins();
@@ -13025,6 +13042,10 @@ function showNav2Undo(logMsg, restoreFn, rerenderPhone = false) {
 }
 
 function syncBlankControlStates(mount) {
+  if (adaptivePreview) {
+    mount.dispatchEvent(new Event('previewchange'));
+    return;
+  }
   const isRoot = !BLANK_STATE.subpage && !BLANK_STATE.contextBar;
   mount.querySelectorAll("[data-ctrl-tab]").forEach(btn => {
     btn.classList.toggle("active", isRoot && BLANK_STATE.tab === btn.dataset.ctrlTab);
@@ -13463,7 +13484,7 @@ function bindPhoneInsideWrap(mount, phoneWrap) {
       anchorEl: btnEl,
       align: "right",
       originMorph: true,
-      html: itemsHTML,
+      html: adaptivePreview && kind === 'vocab' ? iosPortrait.wordMenu(itemsHTML) : itemsHTML,
       log: `${kind === "history" ? "历史" : "词典"}「···」独立按钮原位直接液态变形为菜单（关闭逆向缩回圆钮）`,
       onBind: (menu) => { if (typeof _bindCornerMenuItems === "function") _bindCornerMenuItems(menu); },
     });
@@ -13720,7 +13741,7 @@ function bindPhoneInsideWrap(mount, phoneWrap) {
     const flyer = phone.querySelector("[data-lg-fab-flyer]");
     if (!flyer || !menuEl) return;
     const mw = Math.max(202, menuEl.offsetWidth || 204);
-    const mh = Math.max(156, menuEl.offsetHeight || 214);
+    const mh = adaptivePreview ? menuEl.offsetHeight : Math.max(156, menuEl.offsetHeight || 214);
     flyer.style.setProperty("--lg-fw", `${mw}px`);
     flyer.style.setProperty("--lg-fh", `${mh}px`);
   };
@@ -14251,6 +14272,7 @@ function bindPhoneInsideWrap(mount, phoneWrap) {
   };
   let _enterHistorySelectMode = null;
   const switchRootTabContinuous = (nextTab) => {
+    if (adaptivePreview) iosPortrait.leaveSelection();
     if (_activeFloatingId) closeFloatingMenuSmooth();
     if (BLANK_STATE.contextBar || BLANK_STATE.historySelectMode || BLANK_STATE.liftedContext || BLANK_STATE.subpage || BLANK_STATE.sheet || BLANK_STATE.cornerMenu) {
       BLANK_STATE.tab = nextTab;
@@ -15078,6 +15100,8 @@ function bindPhoneInsideWrap(mount, phoneWrap) {
   if (BLANK_STATE.tab === "settings") bindSettingsRootNavBar();
 
   // 5. Vocabulary interactions (Unified Zero-Flicker Select Mode with Left Checkmark + Right-Shift + Drag-Select!)
+  const visibleVocabulary = () => adaptivePreview ? iosPortrait.visibleWords() :
+    BLANK_STATE.vocabItems.filter(w => BLANK_STATE.vocabFilter === "all" || w.src === BLANK_STATE.vocabFilter);
   const syncVocabSelectBar = () => {
     const cnt = BLANK_STATE.vocabSelected.size;
     const pill = phone.querySelector("[data-nav2-photos-count]");
@@ -15086,7 +15110,7 @@ function bindPhoneInsideWrap(mount, phoneWrap) {
     const delBtn = phone.querySelector("[data-nav2-ctx-delete]");
     if (syncBtn) syncBtn.disabled = cnt === 0;
     if (delBtn) delBtn.disabled = cnt === 0;
-    const visible = BLANK_STATE.vocabItems.filter(w => BLANK_STATE.vocabFilter === "all" || w.src === BLANK_STATE.vocabFilter);
+    const visible = visibleVocabulary();
     const allSel = visible.length > 0 && visible.every(w => BLANK_STATE.vocabSelected.has(w.id));
     const allBtn = phone.querySelector("[data-nav2-vocab-all]");
     if (allBtn) {
@@ -15097,6 +15121,13 @@ function bindPhoneInsideWrap(mount, phoneWrap) {
 
   const setVocabSelectModeInPlace = (enter) => {
     const card = phone.querySelector(".nav2-vocab-card");
+    if (adaptivePreview) {
+      BLANK_STATE.vocabSelected.clear();
+      card?.querySelectorAll('.selected-row,.checked').forEach(item => {
+        item.classList.remove('selected-row', 'checked');
+        if (item.hasAttribute('data-vocab-check')) item.replaceChildren();
+      });
+    }
     const navBar = phone.querySelector("[data-nav2-root-body] [data-nav2-sticky-nav]");
     const lgTitle = phone.querySelector("[data-nav2-root-body] [data-nav2-large-title]");
     const dockPair = phone.querySelector(".nav2-dock-pair");
@@ -15112,7 +15143,7 @@ function bindPhoneInsideWrap(mount, phoneWrap) {
       }
       if (lgTitle) lgTitle.textContent = "选择词条";
       if (navBar) {
-        const visible = BLANK_STATE.vocabItems.filter(w => BLANK_STATE.vocabFilter === "all" || w.src === BLANK_STATE.vocabFilter);
+        const visible = visibleVocabulary();
         const allSel = visible.length > 0 && visible.every(w => BLANK_STATE.vocabSelected.has(w.id));
         navBar.classList.add("always-title");
         navBar.innerHTML = `<span style="width:44px"></span>
@@ -15179,7 +15210,7 @@ function bindPhoneInsideWrap(mount, phoneWrap) {
 
   function bindVocabSelectTopButtons(scope) {
     scope.querySelectorAll("[data-nav2-vocab-all]").forEach(btn => btn.addEventListener("click", () => {
-      const visible = BLANK_STATE.vocabItems.filter(w => BLANK_STATE.vocabFilter === "all" || w.src === BLANK_STATE.vocabFilter);
+      const visible = visibleVocabulary();
       const allSel = visible.every(w => BLANK_STATE.vocabSelected.has(w.id));
       if (allSel) BLANK_STATE.vocabSelected.clear();
       else visible.forEach(w => BLANK_STATE.vocabSelected.add(w.id));
@@ -15331,6 +15362,9 @@ function bindPhoneInsideWrap(mount, phoneWrap) {
   bindVocabListRows();
   bindVocabSelectTopButtons(phone);
   bindVocabSelectBottomBar(phone);
+  if (adaptivePreview && BLANK_STATE.tab === 'vocab') {
+    iosPortrait.bindWords(phone, { attachLongPress, setVocabSelectModeInPlace, syncVocabSelectBar, openConfirmDialog });
+  }
 
   // 6. Styles interactions — ZERO page reload on Edit! Smooth Liquid Morph [使用] -> circular [×] + top-bar [✎][+] -> [×]
   phone.querySelectorAll("[data-nav2-toggle-sedit]").forEach(btn => btn.addEventListener("click", () => {
@@ -15380,7 +15414,9 @@ function bindPhoneInsideWrap(mount, phoneWrap) {
   }));
   phone.querySelectorAll("[data-nav2-longpress-style]").forEach(card => {
     const id = card.dataset.nav2LongpressStyle;
-    attachLongPress(card, () => openLiftedOverlayInPlace("style", id, card));
+    attachLongPress(card, () => {
+      if (!adaptivePreview || !BLANK_STATE.stylesEditing) openLiftedOverlayInPlace("style", id, card);
+    });
   });
   phone.querySelectorAll("[data-nav2-open-style]").forEach(el => el.addEventListener("click", () => {
     const card = el.closest("[data-nav2-longpress-style]");
@@ -15469,6 +15505,7 @@ function bindPhoneInsideWrap(mount, phoneWrap) {
         });
       });
     }));
+    if (adaptivePreview) iosPortrait.bindWordMenu(scope, { closeCornerMenuSmooth, openConfirmDialog });
     scope.querySelectorAll("[data-nav2-enter-select]").forEach(btn => btn.addEventListener("click", () => {
       closeCornerMenuSmooth(() => setVocabSelectModeInPlace(true), { skipAnchorRestore: true });
     }));
@@ -15525,6 +15562,7 @@ function bindPhoneInsideWrap(mount, phoneWrap) {
       }
     }, { passive: true });
   });
+  if (adaptivePreview && BLANK_STATE.tab === 'styles') iosPortrait.bindStyleSelection(phone.querySelector('.nav2-root-body'));
   } // end bindRootBodyEvents
   bindRootBodyEvents();
 
@@ -15606,7 +15644,9 @@ function bindPhoneInsideWrap(mount, phoneWrap) {
         sheetSubmit.disabled = true;
         sheetSubmit.innerHTML = '<span class="nav2-spinner-arc"></span>';
       }
+      const editingWords = BLANK_STATE.vocabItems;
       setTimeout(() => {
+        if (adaptivePreview && (!phone.isConnected || editingWords !== BLANK_STATE.vocabItems)) return;
         BLANK_STATE.sheetSaving = false;
         if (isEdit) {
           const target = BLANK_STATE.vocabItems.find(w => w.id === editId);
@@ -15623,7 +15663,10 @@ function bindPhoneInsideWrap(mount, phoneWrap) {
         closeSheetSmooth(() => {
           // Layout Transition: Insert/update Vocab row in-place so existing words glide smoothly down (ZERO full phone flash!)
           const vocabCard = phone.querySelector(".nav2-vocab-card");
-          if (BLANK_STATE.tab === "vocab" && vocabCard) {
+          if (adaptivePreview && BLANK_STATE.tab === 'vocab') {
+            if (!isEdit) iosPortrait.resetWordFilter();
+            updateInteractivePhone();
+          } else if (BLANK_STATE.tab === "vocab" && vocabCard) {
             if (isEdit) {
               const row = vocabCard.querySelector(`[data-nav2-vocab-edit-row="${editId}"]`);
               const phraseEl = row ? row.querySelector(".nav2-vocab-phrase") : null;
@@ -15669,7 +15712,9 @@ function bindPhoneInsideWrap(mount, phoneWrap) {
         item.enabled = !item.enabled;
         closeSheetSmooth(() => {
           const row = phone.querySelector(`[data-nav2-vocab-edit-row="${item.id}"]`);
-          if (row) {
+          if (adaptivePreview) {
+            updateInteractivePhone();
+          } else if (row) {
             const p = row.querySelector(".nav2-vocab-phrase");
             if (p) p.style.color = item.enabled ? "" : "var(--ink-2)";
             const tag = row.querySelector(".vocab-off-tag");
@@ -17219,6 +17264,7 @@ function bindPhoneInsideWrap(mount, phoneWrap) {
   // Expose live phone API for workbench buttons (avoids full workspace teardown!)
   window._nav2PhoneApi = {
     switchRootTabContinuous,
+    openConfirmDialog,
     setMenuOpenSmooth,
     openSubpage,
     openVocabAddSheet,
@@ -17553,8 +17599,18 @@ function bindBlankInteractivePhone(mount) {
 }
 
 installTruncationTooltips();
-renderBlankWorkspace();
-requestAnimationFrame(syncTruncationTooltips);
+if (adaptivePreview) {
+  const style = document.createElement('link');
+  style.rel = 'stylesheet';
+  style.href = 'ios-adaptive-preview.css';
+  document.head.append(style);
+  const adapter = document.createElement('script');
+  adapter.src = 'ios-adaptive-preview.js';
+  document.body.append(adapter);
+} else {
+  renderBlankWorkspace();
+  requestAnimationFrame(syncTruncationTooltips);
+}
 </script>
 </body>
 </html>

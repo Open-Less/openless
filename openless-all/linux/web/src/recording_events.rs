@@ -110,6 +110,7 @@ mod tests {
             text_access: Default::default(), global_shortcuts: Default::default(),
             x11_hotkeys_active: Default::default(), mic_monitor: Default::default(),
             host_actions: None, action_wake_rx: Default::default(),
+            settings_write_gate: Default::default(),
         })
     }
 

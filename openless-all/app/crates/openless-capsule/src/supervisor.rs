@@ -207,8 +207,12 @@ async fn supervise(
             .borrow_and_update()
             .as_ref()
             .map(|frame| frame.session_id.clone());
+        const HEALTHY_RESET_AFTER: Duration = Duration::from_secs(10);
+        const MAX_RAPID_FAILURES: u32 = 2;
+        let mut rapid_failures: u32 = 0;
         let mut failed = true;
-        for attempt in 0..2 {
+        loop {
+            let started_at = std::time::Instant::now();
             match run_instance(
                 &mut Command::new(&executable),
                 &mut frames,
@@ -224,13 +228,23 @@ async fn supervise(
                 Err(error) => {
                     log::warn!("[native-capsule] helper failed: {error}");
                     on_health(Some(error.to_string()));
+                    // If the helper stayed healthy long enough before crashing,
+                    // reset the rapid-crash counter so a rare mid-session GPU/compositor
+                    // fault does not permanently wedge the capsule for the rest of the session.
+                    if started_at.elapsed() >= HEALTHY_RESET_AFTER {
+                        rapid_failures = 1;
+                    } else {
+                        rapid_failures += 1;
+                    }
+                    if rapid_failures >= MAX_RAPID_FAILURES {
+                        break;
+                    }
                 }
             }
-            if attempt == 0 {
-                tokio::time::sleep(Duration::from_millis(150)).await;
-                if frames.borrow().as_ref().map(|frame| &frame.session_id) != session.as_ref() {
-                    break;
-                }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            if frames.borrow().as_ref().map(|frame| &frame.session_id) != session.as_ref() {
+                failed = false;
+                break;
             }
         }
         if frames.has_changed().is_err() {

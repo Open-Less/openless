@@ -76,7 +76,7 @@ impl DictationEngine for Engine {
         context: Arc<openless_core::DictationContext>,
         _partials: Arc<dyn TextStreamSink>,
         _progress: Arc<dyn RecordingProgressSink>,
-        _cancel: openless_core::CancellationToken,
+        _cancel: openless_core::coding_agent::CancellationToken,
     ) -> BoxFuture<'static, Result<VoiceCapture, BackendError>> {
         assert!(!context.recording.archive_enabled);
         assert!(!context.recording.archive_raw && !context.recording.archive_processed);

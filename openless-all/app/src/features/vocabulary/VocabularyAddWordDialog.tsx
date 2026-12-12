@@ -3,7 +3,7 @@ import { Popover } from '@base-ui/react/popover';
 import { useTranslation } from 'react-i18next';
 import type { VocabPreset } from '../../api/contracts';
 import type { DialogActions } from '../../api/interaction';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { DEFAULT_VOCAB_PRESETS, loadVocabPresets } from '../../lib/vocabPresets';
 import { Button } from '../../ui/controls/Button';
 import { TextField } from '../../ui/controls/TextField';

@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'motion/react';
 import { useReducedMotion, useSelectionMotion } from '../../lib/motion';
 
 export type HistoryContentView = 'repolish' | 'polished' | 'raw' | 'retranscribe';

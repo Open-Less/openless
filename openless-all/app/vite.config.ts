@@ -31,15 +31,13 @@ function micyouNotices(): Plugin {
 
 const host = process.env.TAURI_DEV_HOST;
 const isHarmony = process.env.VITE_OPENLESS_PLATFORM === 'harmony';
-const isMobileDev =
-  process.env.TAURI_ENV_PLATFORM === 'android' || process.env.TAURI_ENV_PLATFORM === 'ios';
+const isMobileDev = process.env.TAURI_ENV_PLATFORM === 'ios';
 
 export default defineConfig(async () => ({
   plugins: [react(), tailwindcss(), micyouNotices()],
   resolve: {
     dedupe: ['react', 'react-dom', 'react-i18next', 'i18next'],
     alias: {
-      '@android': path.resolve(appRoot, '../android/frontend'),
       '@': path.resolve(appRoot, 'third_party/rare-ui'),
     },
   },
@@ -48,7 +46,7 @@ export default defineConfig(async () => ({
     ? { optimizeDeps: { entries: ['index.html', 'ask-window/index.html'] } }
     : {}),
   server: {
-    fs: { allow: [appRoot, path.resolve(appRoot, '../android/frontend')] },
+    fs: { allow: [appRoot] },
     port: 1420,
     strictPort: true,
     host: isMobileDev ? '0.0.0.0' : host || false,
@@ -80,6 +78,22 @@ export default defineConfig(async () => ({
               input: {
                 main: path.join(appRoot, 'index.html'),
                 askWindow: path.join(appRoot, 'ask-window/index.html'),
+              },
+              output: {
+                manualChunks(id) {
+                  if (!id.includes('node_modules')) return undefined;
+                  // Only split self-contained leaf libraries that never import React.
+                  // Splitting React-binding packages (e.g. react-i18next) into separate
+                  // manualChunks creates circular chunk edges with vendor-react and causes
+                  // `Cannot read properties of undefined (reading 'createContext')` at runtime.
+                  if (id.includes('/budoux/')) {
+                    return 'vendor-budoux';
+                  }
+                  if (id.includes('/node_modules/i18next/') || id.includes('\\node_modules\\i18next\\')) {
+                    return 'vendor-i18n';
+                  }
+                  return undefined;
+                },
               },
             },
           }

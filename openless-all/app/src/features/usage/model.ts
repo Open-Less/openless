@@ -43,9 +43,24 @@ export function buildUsageDashboard(
   const reportedRows = rows ?? [];
   rows = reportedRows;
   const displayCount = (count: number) => (historyUnavailable ? '—' : formatUsageNumber(count));
-  const asr = rows.filter((row) => row.pipelineMode !== 'multimodal' && row.asrProvider);
-  const llm = rows.filter((row) => row.pipelineMode !== 'multimodal' && row.llmProvider);
-  const omni = rows.filter((row) => row.pipelineMode === 'multimodal' && row.llmProvider);
+  let asrCount = 0;
+  let llmCount = 0;
+  let omniCount = 0;
+  let totalDurationMs = 0;
+  let hasMissingDuration = false;
+  for (const row of rows) {
+    if (row.pipelineMode === 'multimodal') {
+      if (row.llmProvider) omniCount += 1;
+    } else {
+      if (row.asrProvider) asrCount += 1;
+      if (row.llmProvider) llmCount += 1;
+    }
+    if (row.durationMs == null) {
+      hasMissingDuration = true;
+    } else {
+      totalDurationMs += row.durationMs;
+    }
+  }
   const {
     rows: reported,
     totals,
@@ -55,9 +70,9 @@ export function buildUsageDashboard(
   const cacheGroups = summarizeCacheUsageByModel(reported);
   const cachePercent = (rate: number | null) =>
     rate === null ? '—' : `${(rate * 100).toFixed(1)}%`;
-  const seconds = rows.reduce((total, row) => total + (row.durationMs ?? 0), 0) / 1000;
+  const seconds = totalDurationMs / 1000;
   const durationDisplay =
-    historyUnavailable || rows.some((row) => row.durationMs == null)
+    historyUnavailable || hasMissingDuration
       ? '—'
       : seconds > 0 && seconds < 60
         ? `${Math.round(seconds)} ${text('秒', 'sec')}`
@@ -78,24 +93,24 @@ export function buildUsageDashboard(
       id: 'asr',
       icon: 'mic',
       label: text('语音识别记录', 'ASR records'),
-      value: displayCount(asr.length),
-      exact: historyUnavailable ? undefined : String(asr.length),
+      value: displayCount(asrCount),
+      exact: historyUnavailable ? undefined : String(asrCount),
       empty: historyUnavailable,
     },
     {
       id: 'llm',
       icon: 'sparkle',
       label: text('文字处理记录', 'Text processing records'),
-      value: formatUsageNumber(llm.length),
-      exact: String(llm.length),
+      value: formatUsageNumber(llmCount),
+      exact: String(llmCount),
       empty: false,
     },
     {
       id: 'multimodal',
       icon: 'layout',
       label: text('多模态记录', 'Multimodal records'),
-      value: displayCount(omni.length),
-      exact: String(omni.length),
+      value: displayCount(omniCount),
+      exact: String(omniCount),
       empty: historyUnavailable,
     },
     {
@@ -204,20 +219,34 @@ export function buildUsageDashboard(
     }))
     .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
 
-  const daily = Array.from({ length: days }, (_, index) => {
+  // Single-pass O(days + rows) daily bucketing keyed by local calendar date so
+  // DST transitions (23h / 25h local days) match local-midnight intervals exactly.
+  const localDayKey = (d: Date) => d.getFullYear() * 10_000 + d.getMonth() * 100 + d.getDate();
+  const dailyBuckets = Array.from({ length: days }, (_, index) => {
     const date = new Date(now);
     date.setHours(0, 0, 0, 0);
     date.setDate(date.getDate() - (days - index - 1));
-    const end = new Date(date);
-    end.setDate(end.getDate() + 1);
-    return {
-      date,
-      count: rows.filter((row) => {
-        const time = new Date(row.createdAt).getTime();
-        return time >= date.getTime() && time < end.getTime();
-      }).length,
-    };
+    return { date, key: localDayKey(date), count: 0 };
   });
+  if (dailyBuckets.length > 0) {
+    const windowStart = dailyBuckets[0].date.getTime();
+    const windowEndDate = new Date(dailyBuckets[dailyBuckets.length - 1].date);
+    windowEndDate.setDate(windowEndDate.getDate() + 1);
+    const windowEnd = windowEndDate.getTime();
+    const bucketByKey = new Map<number, (typeof dailyBuckets)[number]>();
+    for (const bucket of dailyBuckets) {
+      bucketByKey.set(bucket.key, bucket);
+    }
+    for (const row of rows) {
+      const created = new Date(row.createdAt);
+      const time = created.getTime();
+      if (time >= windowStart && time < windowEnd) {
+        const bucket = bucketByKey.get(localDayKey(created));
+        if (bucket) bucket.count += 1;
+      }
+    }
+  }
+  const daily = dailyBuckets.map(({ date, count }) => ({ date, count }));
   const totalDaily = daily.reduce((sum, day) => sum + day.count, 0);
   const maxDaily = Math.max(1, ...daily.map((day) => day.count));
 

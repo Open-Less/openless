@@ -145,6 +145,7 @@ pub type ReadDir = Box<dyn Iterator<Item = io::Result<DirEntry>> + Send>;
 /// Ordinary data, not a native OpenOptions builder.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OpenOptions {
+    pub private: bool,
     pub read: bool,
     pub write: bool,
     pub append: bool,

@@ -10,7 +10,7 @@ $ErrorActionPreference = "Stop"
 $appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\app")).Path
 $windowsRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $releaseRoot = Join-Path $windowsRoot "src-tauri\target\x86_64-pc-windows-msvc\release"
-$capsuleTargetRoot = Join-Path $windowsRoot "native-capsule\target"
+$capsuleTargetRoot = Join-Path $appRoot "crates\openless-native-capsule\target"
 $capsuleExe = Join-Path $capsuleTargetRoot "x86_64-pc-windows-msvc\release\openless-native-capsule.exe"
 $imeBuildRoot = Join-Path $windowsRoot "src-tauri\target\windows-ime-msvc"
 if ([string]::IsNullOrWhiteSpace($ArtifactsRoot)) {
@@ -164,11 +164,11 @@ function Invoke-MsvcBuild {
   # environment produced by VsDevCmd intact for Cargo and Tauri.
   $capsuleConfig = Join-Path $windowsRoot "src-tauri\target\package-msvc-capsule-bundle.json"
   New-Item -ItemType Directory -Force -Path (Split-Path $capsuleConfig -Parent) | Out-Null
-  $capsuleResources = @{ "../native-capsule/target/x86_64-pc-windows-msvc/release/openless-native-capsule.exe" = "openless-native-capsule.exe" }
+  $capsuleResources = @{ "../../app/crates/openless-native-capsule/target/x86_64-pc-windows-msvc/release/openless-native-capsule.exe" = "openless-native-capsule.exe" }
   $configJson = @{ bundle = @{ resources = $capsuleResources } } | ConvertTo-Json -Depth 4
   [IO.File]::WriteAllText($capsuleConfig, $configJson, [Text.UTF8Encoding]::new($false))
   $buildEnvironment = "call `"$VsDevCmd`" -arch=x64 -host_arch=x64 && set `"PATH=$CargoBin;!PATH!`" && cd /d `"$windowsRoot`""
-  $capsuleBuild = "$buildEnvironment && cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path native-capsule\Cargo.toml --target-dir `"$capsuleTargetRoot`""
+  $capsuleBuild = "$buildEnvironment && cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path `"$appRoot\crates\openless-native-capsule\Cargo.toml`" --target-dir `"$capsuleTargetRoot`""
   & cmd.exe /V:ON /d /c $capsuleBuild
   if ($LASTEXITCODE -ne 0) { throw "Native capsule build failed with exit $LASTEXITCODE" }
   $buildCommand = "$buildEnvironment && set `"OPENLESS_IME_DLL_X64=$env:OPENLESS_IME_DLL_X64`" && set `"OPENLESS_IME_DLL_X86=$env:OPENLESS_IME_DLL_X86`" && `"$appRoot\node_modules\.bin\tauri.cmd`" build --target x86_64-pc-windows-msvc --config `"$capsuleConfig`" --bundles msi -- --locked"
