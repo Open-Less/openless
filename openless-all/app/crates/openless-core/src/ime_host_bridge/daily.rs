@@ -72,6 +72,7 @@ impl Controller {
         };
         let source = chosen.text().to_owned();
         let end = chosen.consume_range().end;
+        let external = chosen.is_external_context();
         let (before, after) = self.transaction.context().unwrap_or_default();
         // Never rewrite URL/mail tokens. This preference only adds at proven CJK/ASCII edges.
         if source.contains(['@', '/', ':']) {
@@ -111,7 +112,10 @@ impl Controller {
             .reserve_candidates(tx::CandidateSource::Local)?;
         self.transaction.publish(
             ticket,
-            vec![tx::Candidate::new(tx::CandidateId(1), text, 0..end)],
+            vec![
+                tx::Candidate::new(tx::CandidateId(1), text, 0..end)
+                    .with_external_context(external),
+            ],
         )?;
         let updated = Id(self
             .transaction
@@ -236,6 +240,9 @@ impl Controller {
             .iter()
             .find(|c| c.id().0 == candidate.0)
             .ok_or(Error::StaleScope)?;
+        if c.is_external_context() {
+            return Err(Error::PrivacyDenied);
+        }
         if self.daily.preferences.len() >= 512 {
             return Err(Error::Limit);
         }

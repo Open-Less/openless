@@ -225,6 +225,28 @@ impl LearningStore {
     pub fn frequency(&self, key: &EntryKey) -> usize {
         self.events.values().filter(|e| &e.key == key).count()
     }
+    pub(crate) fn voice_frequencies(
+        &self,
+        policy: crate::ime_transaction::PrivacyPolicy,
+        output: &mut crate::ime_context_lexicon::LearnedTerms,
+    ) {
+        if !policy.permits(DataUse::Learning) || self.is_paused(Class::FrequentWord) {
+            return;
+        }
+        let mut counts = BTreeMap::<&str, u32>::new();
+        for event in self
+            .events
+            .values()
+            .filter(|e| e.key.class() == Class::FrequentWord)
+        {
+            *counts.entry(event.key.word()).or_default() += 1;
+        }
+        for (word, count) in counts {
+            if count >= 2 {
+                output.add(word, count * 100);
+            }
+        }
+    }
     pub fn record_count(&self) -> usize {
         self.events.len() + self.undone.len() + self.deletions.len()
     }

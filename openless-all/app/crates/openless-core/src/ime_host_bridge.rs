@@ -1,12 +1,13 @@
 //! Single-writer Android JNI / HarmonyOS N-API controller. No native binding or runtime here.
 //! Only HostExecutor can execute writes; wire events never contain executable write actions.
 use crate::{
-    ime_asr as asr, ime_context_prediction as prediction, ime_learning as learning,
-    ime_mixed::MixedInput, ime_reranker as rerank, ime_spatial as spatial,
-    ime_touch_tolerance as touch, ime_transaction as tx,
+    ime_asr as asr, ime_context_lexicon as context_lexicon, ime_context_prediction as prediction,
+    ime_learning as learning, ime_mixed::MixedInput, ime_reranker as rerank,
+    ime_spatial as spatial, ime_touch_tolerance as touch, ime_transaction as tx,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
+use context::{lexicon_error, lexicon_now};
 
 /// All cross-bridge u64 identities are canonical DECIMAL STRINGS, never JS numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -209,6 +210,24 @@ pub struct Envelope {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    UpdateContextDictionary {
+        entries: Vec<crate::types::DictionaryEntry>,
+        #[serde(default)]
+        readings: BTreeMap<String, Vec<String>>,
+    },
+    UpdateContactsContext {
+        entries: Vec<context_lexicon::ContactContext>,
+    },
+    UpdateCalendarContext {
+        entries: Vec<context_lexicon::CalendarContext>,
+    },
+    ClearExternalContext {
+        #[serde(default)]
+        layer: context_lexicon::ExternalContext,
+    },
+    ExportVoiceHotwords {
+        budget: context_lexicon::VoiceBudget,
+    },
     PlanAi {
         scope: Scope,
         operation: crate::ime_twenty::AiOperation,
@@ -665,6 +684,13 @@ pub struct Snapshot {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
+    LexiconMatches {
+        revision: Id,
+        matches: Vec<context_lexicon::LexiconHit>,
+    },
+    VoiceHotwords {
+        hotwords: Vec<context_lexicon::LexiconHit>,
+    },
     ScenePolicy {
         policy: crate::ime_scene::ScenePolicy,
     },
@@ -951,6 +977,8 @@ struct RerankTicket {
 /// hatches, no runtime, locks or host tasks. JNI/N-API must queue all calls on ONE actor/thread.
 /// request IDs must increase across all producers; the actor-facing transport assigns them.
 struct Controller {
+    context_lexicon: context_lexicon::LexiconHub,
+    lexicon_exposed: bool,
     lexicon: std::sync::Arc<lexicon::Lexicon>,
     transaction: tx::ImeTransaction,
     learning: learning::LearningStore,
@@ -1114,6 +1142,8 @@ impl Controller {
             active_write: None,
             calibration: spatial::TouchCalibration::default(),
             pending_touch: None,
+            context_lexicon: Default::default(),
+            lexicon_exposed: false,
             rejection: rerank::RejectionMemory::new(dataset).map_err(|_| Error::InvalidInput)?,
             pending_rejection: None,
             daily: daily::DailyState::default(),
@@ -1162,19 +1192,33 @@ impl Controller {
         serde_json::to_string(&response).expect("wire response has no fallible serializers")
     }
     pub fn handle(&mut self, envelope: Envelope, host: &mut impl HostExecutor) -> Response {
+        let voice_export = matches!(&envelope.command, Command::ExportVoiceHotwords { .. });
+        let reject = |this: &Self, code| {
+            if voice_export {
+                Response {
+                    version: Self::VERSION,
+                    request: envelope.request,
+                    events: vec![Event::Rejected { code }],
+                }
+            } else {
+                this.rejected(envelope.request, code)
+            }
+        };
         if envelope.version != Self::VERSION {
             self.malformed(host);
-            return self.rejected(envelope.request, Error::Version);
+            return reject(self, Error::Version);
         }
         if envelope.request.0 <= self.last_request {
-            return self.rejected(envelope.request, Error::Replay);
+            return reject(self, Error::Replay);
         }
         let mut events = Vec::new();
         // A focus transition must establish its NEW privacy policy before any lazy read.
-        if !matches!(
-            &envelope.command,
-            Command::EnterEditor { .. } | Command::ConfigureScene { .. }
-        ) {
+        if !voice_export
+            && !matches!(
+                &envelope.command,
+                Command::EnterEditor { .. } | Command::ConfigureScene { .. }
+            )
+        {
             self.load_personal(&mut events);
         }
         // Optional personal recovery must never stall editor startup or ordinary writes.
@@ -1185,8 +1229,10 @@ impl Controller {
             events.push(Event::Rejected { code });
         }
         self.synchronize_correction_touches();
-        self.load_personal(&mut events);
-        if let Some(journal) = self.rank32_journal.as_mut() {
+        if !voice_export {
+            self.load_personal(&mut events);
+        }
+        if let Some(journal) = self.rank32_journal.as_mut().filter(|_| !voice_export) {
             if journal.needs_save(&self.rank32_stats) {
                 self.rank32_stats.checkpoint_age(
                     self.rank32_base_day + self.rank32_started.elapsed().as_secs_f64() / 86400.,
@@ -1204,7 +1250,9 @@ impl Controller {
                 });
             }
         }
-        events.push(self.state());
+        if !voice_export {
+            events.push(self.state());
+        }
         Response {
             version: Self::VERSION,
             request: envelope.request,
@@ -1303,6 +1351,8 @@ impl Controller {
         self.pending_touch = None;
     }
     fn malformed(&mut self, host: &mut impl HostExecutor) {
+        self.lexicon_exposed = false;
+        self.pro.originals.clear();
         self.delete_journal = None;
         self.clear_journal = None;
         self.expire(host);
@@ -1396,7 +1446,34 @@ impl Controller {
         if !matches!(&command, Command::AckHostWrite { .. }) {
             self.daily.symbols.pending = None;
         }
+        self.expire_calendar_context(host)?;
         match command {
+            Command::UpdateContextDictionary { entries, readings } => {
+                self.context_lexicon
+                    .update_dictionary(entries, readings)
+                    .map_err(lexicon_error)?;
+                self.revoke_lexicon_exposure(host)?;
+            }
+            Command::UpdateContactsContext { entries } => {
+                self.context_lexicon
+                    .update_contacts_context(entries)
+                    .map_err(lexicon_error)?;
+                self.revoke_lexicon_exposure(host)?;
+            }
+            Command::UpdateCalendarContext { entries } => {
+                self.context_lexicon
+                    .update_calendar_context(entries, lexicon_now()?)
+                    .map_err(lexicon_error)?;
+                self.revoke_lexicon_exposure(host)?;
+            }
+            Command::ClearExternalContext { layer } => {
+                self.context_lexicon.clear_external_context(layer);
+                self.revoke_lexicon_exposure(host)?;
+            }
+            Command::ExportVoiceHotwords { budget } => {
+                let hotwords = self.voice_hotwords(host, budget)?;
+                events.push(Event::VoiceHotwords { hotwords });
+            }
             Command::SymbolLayout { channel } => self.symbol_layout(channel, host, events)?,
             Command::SymbolInput {
                 channel,
@@ -1428,6 +1505,8 @@ impl Controller {
                 self.transaction
                     .restrict_scene(policy.privacy(self.transaction.policy()))?;
                 self.scene_policy = Some(policy);
+                self.lexicon_exposed = false;
+                self.pro.originals.clear();
                 self.daily.auto_space_letters = false;
                 self.daily.auto_space_digits = false;
                 events.push(Event::ScenePolicy { policy });
@@ -1439,6 +1518,7 @@ impl Controller {
                 target,
             } => {
                 self.scene_policy = None;
+                self.lexicon_exposed = false;
                 self.pro.t9_lock = None;
                 self.pro.originals.clear();
                 if field != tx::FieldKind::Normal || self.editor != Some(editor) {
@@ -1938,7 +2018,14 @@ impl Controller {
                     .map_err(|_| Error::PrivacyDenied)?;
             }
             Command::RejectRank32 { reading, word } => {
-                if !self.transaction.policy().permits(tx::DataUse::Learning) {
+                if !self.transaction.policy().permits(tx::DataUse::Learning)
+                    || self.transaction.snapshot().is_some_and(|s| {
+                        s.candidates().iter().any(|c| {
+                            c.is_external_context()
+                                && (c.text() == word || self.pro.originals.get(c.text()) == Some(&word))
+                        })
+                    })
+                {
                     return Err(Error::PrivacyDenied);
                 }
                 let key = rerank::personal::Key::new(
@@ -2160,7 +2247,11 @@ impl Controller {
                 });
             }
             Command::CaptureRejection { revision, chosen } => {
-                if !self.transaction.policy().permits(tx::DataUse::Learning) {
+                if !self.transaction.policy().permits(tx::DataUse::Learning)
+                    || self.transaction.snapshot().is_some_and(|s| {
+                        s.candidates().iter().any(|c| c.id().0 == chosen.0 && c.is_external_context())
+                    })
+                {
                     return Err(Error::PrivacyDenied);
                 }
                 let capture = self.rejection.capture(
@@ -3263,6 +3354,7 @@ fn short_text(s: &str, limit: usize) -> bool {
 }
 
 mod calculator;
+mod context;
 mod daily;
 mod delete_gesture;
 mod fifteen;

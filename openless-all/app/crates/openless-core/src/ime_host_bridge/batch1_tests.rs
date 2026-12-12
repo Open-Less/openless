@@ -484,6 +484,95 @@ fn configure_correction(d: &mut Driver) {
     }));
 }
 #[test]
+fn context_lexicon_reads_sidecar_and_never_learns_external_candidates() {
+    let mut d = Driver::new(Platform::Android);
+    enable(&mut d);
+    for _ in 0..2 {
+        d.refresh("nihao");
+        d.publish("你好");
+        ok(&select(&mut d));
+    }
+    d.refresh("nihao");
+    let export = || Command::ExportVoiceHotwords {
+        budget: context_lexicon::VoiceBudget {
+            max_words: 8,
+            max_bytes: 256,
+        },
+    };
+    let response = d.send(export());
+    assert!(response.events.iter().any(|e| matches!(e, Event::VoiceHotwords { hotwords }
+        if hotwords.len() == 1 && hotwords[0].source == context_lexicon::Source::Learned && hotwords[0].text == "你好")));
+    assert!(
+        publish_real_pro(&mut d)
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::LexiconMatches { matches, .. }
+        if matches[0].text == "你好"))
+    );
+    ok(&d.send(Command::RejectRank32 {
+        reading: "nihao".into(),
+        word: "你好".into(),
+    }));
+    assert!(
+        d.send(export())
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::VoiceHotwords { hotwords } if hotwords.is_empty()))
+    );
+    ok(&d.send(Command::UpdateContactsContext {
+        entries: vec![context_lexicon::ContactContext {
+            name: context_lexicon::ContextTerm {
+                text: "柅豪".into(),
+                readings: vec!["ni'hao".into()],
+            },
+            nickname: None,
+            note: None,
+        }],
+    }));
+    ok(&publish_real_pro(&mut d));
+    let s = d.bridge.controller.transaction.snapshot().unwrap();
+    let revision = Id(s.candidate_revision());
+    let id = Id(s
+        .candidates()
+        .iter()
+        .find(|c| c.text() == "柅豪")
+        .unwrap()
+        .id()
+        .0);
+    rejected(
+        &d.send(Command::CaptureRejection {
+            revision,
+            chosen: id,
+        }),
+        Error::PrivacyDenied,
+    );
+    let before = count(&mut d);
+    let response = d.send(Command::LockAndCommit {
+        revision,
+        candidate: Some(id),
+        learning: Some(LearningIntent::FrequentWord),
+    });
+    ok(&response);
+    assert_eq!(count(&mut d), before);
+    assert!(
+        !response
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Learned { .. }))
+    );
+    ok(&d.send(Command::ClearExternalContext {
+        layer: context_lexicon::ExternalContext::All,
+    }));
+    d.refresh("nihao");
+    assert!(
+        d.send(export())
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::VoiceHotwords { hotwords } if hotwords.is_empty()))
+    );
+}
+
+#[test]
 fn explicit_success_learns_once_and_undo_has_exact_event_identity() {
     let mut d = Driver::new(Platform::Android);
     enable(&mut d);

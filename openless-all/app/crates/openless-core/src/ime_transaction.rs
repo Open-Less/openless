@@ -103,6 +103,7 @@ pub struct Candidate {
     id: CandidateId,
     text: String,
     consume_range: Range<usize>,
+    external_context: bool,
 }
 
 impl Candidate {
@@ -111,7 +112,15 @@ impl Candidate {
             id,
             text,
             consume_range,
+            external_context: false,
         }
+    }
+    pub(crate) fn with_external_context(mut self, external_context: bool) -> Self {
+        self.external_context = external_context;
+        self
+    }
+    pub(crate) fn is_external_context(&self) -> bool {
+        self.external_context
     }
     pub fn id(&self) -> CandidateId {
         self.id
@@ -386,6 +395,9 @@ impl ImeTransaction {
     pub fn policy(&self) -> PrivacyPolicy {
         self.policy
     }
+    pub(crate) fn verified_target(&self) -> bool {
+        self.target == Target::Verified
+    }
     /// Trusted scene transitions revoke stale candidates without upgrading the target.
     pub fn restrict_scene(&mut self, policy: PrivacyPolicy) -> Result<Scope, Error> {
         self.enter_editor(policy, self.target)
@@ -610,7 +622,10 @@ impl ImeTransaction {
         if extend
             && (snapshot.candidates.len() >= candidates.len()
                 || snapshot.candidates.iter().zip(&candidates).any(|(a, b)| {
-                    a.id != b.id || a.text != b.text || a.consume_range != b.consume_range
+                    a.id != b.id
+                        || a.text != b.text
+                        || a.consume_range != b.consume_range
+                        || a.external_context != b.external_context
                 }))
         {
             return Err(Error::InvalidCandidate);
@@ -803,6 +818,7 @@ impl ImeTransaction {
                     && tx.kind == WriteKind::Commit
                     && self.policy.permits(DataUse::Learning)
                     && tx.candidate.id != CandidateId(0)
+                    && !tx.candidate.external_context
                 {
                     self.learning = Some(LearningSample {
                         scope: tx.scope,

@@ -32,9 +32,12 @@ impl Fixture {
             .contains("true"));
     }
     fn send(&mut self, command: Value) -> Value {
+        self.send_operation("dispatch", command)
+    }
+    fn send_operation(&mut self, operation: &str, command: Value) -> Value {
         self.r += 1;
         let out: Value = serde_json::from_str(&self.live.call(
-            "dispatch",
+            operation,
             &self.h,
             &json!({"version":1,"request":self.r.to_string(),"command":command}).to_string(),
         ))
@@ -78,6 +81,69 @@ fn rejected(r: &Value) -> bool {
         .iter()
         .any(|e| e["event"] == "rejected")
 }
+#[test]
+fn context_lexicon_native_routes_rerank_then_revoke_existing_press() {
+    let mut f = Fixture::new(json!({}));
+    assert!(!rejected(&f.send_operation("update_context_dictionary", json!({
+        "command":"update_context_dictionary", "entries":[{"id":"x","phrase":"欧阳"}]
+    }))));
+    assert!(!rejected(&f.send_operation("update_contacts_context", json!({
+        "command":"update_contacts_context", "entries":[
+            {"name":{"text":"欧阳","readings":["ou'yang"]}},
+            {"name":{"text":"区阳","readings":["ou'yang"]}}
+        ]
+    }))));
+    let current = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    assert!(!rejected(&f.send_operation("update_calendar_context", json!({
+        "command":"update_calendar_context", "entries":[{"title":{"text":"欧阳","readings":["ou'yang"]},"starts_at_unix_secs":current}]
+    }))));
+    let plan = f.plan("ouyang");
+    let mut results = vec![json!([]); plan["queries"].as_array().unwrap().len()];
+    results[0] = json!(["偶样", "欧阳"]);
+    let result = f.publish(&plan, json!(results));
+    let snapshot = &event(&result, "state")["snapshot"];
+    assert_eq!(snapshot["candidates"].as_array().unwrap().iter().map(|r| r["text"].as_str().unwrap()).collect::<Vec<_>>(), ["欧阳", "区阳", "偶样"]);
+    let matched = &event(&result, "lexicon_matches")["matches"];
+    assert_eq!(matched[0]["sources"], json!(["dictionary", "contacts", "calendar"]));
+    let exported = f.send_operation("export_voice_hotwords", json!({"command":"export_voice_hotwords","budget":{"max_words":1,"max_bytes":6}}));
+    assert_eq!(exported["events"].as_array().unwrap().len(), 1);
+    let words = &event(&exported, "voice_hotwords")["hotwords"];
+    assert_eq!(words.as_array().unwrap().len(), 1);
+    assert_eq!(words[0]["text"], "欧阳");
+    let pressed = f.send(json!({"command":"press","revision":snapshot["revision"],"candidate":snapshot["candidates"][1]["id"]}));
+    assert!(!rejected(&pressed));
+    let cleared = f.send_operation("clear_external_context", json!({"command":"clear_external_context"}));
+    let state = &event(&cleared, "state")["snapshot"];
+    assert_eq!(state["raw"]["text"], "ouyang");
+    assert_eq!(state["candidates"], json!([]));
+    assert!(rejected(&f.send(json!({"command":"lock_and_commit","revision":snapshot["revision"],"candidate":snapshot["candidates"][1]["id"],"learning":null}))));
+    assert!(f.grant().is_null());
+    let exported = f.send_operation("export_voice_hotwords", json!({"command":"export_voice_hotwords","budget":{"max_words":10,"max_bytes":1024}}));
+    assert_eq!(event(&exported, "voice_hotwords")["hotwords"][0]["sources"], json!(["dictionary"]));
+}
+
+#[test]
+fn context_lexicon_sensitive_native_scenes_export_no_names() {
+    let mut f = Fixture::new(json!({}));
+    f.send(json!({"command":"update_contacts_context","entries":[{"name":{"text":"欧阳","readings":["ou'yang"]}}]}));
+    // The physical field can change before the actor receives EnterEditor. Do not rely
+    // solely on the last actor-owned field for the native voice export route.
+    f.live.call("state", &f.h, &json!({"editor":"1","document_revision":"1","selection":{"start":0,"end":0},"field":"password","verified":true,"composing_region":false,"document":""}).to_string());
+    let export = json!({"command":"export_voice_hotwords","budget":{"max_words":10,"max_bytes":1024}});
+    let denied = f.send(export.clone());
+    assert!(rejected(&denied));
+    assert!(!denied.to_string().contains("欧阳"));
+    f.state("", 0, 1);
+    for scene in ["password", "otp", "payment"] {
+        f.send(json!({"command":"enter_editor","editor":"1","field":"normal","allow_learning":true,"target":"verified"}));
+        f.send(json!({"command":"configure_scene","scene":scene}));
+        let state = f.refresh("oy", 0, 1);
+        let plan = f.send(json!({"command":"plan_pro","scope":event(&state, "state")["scope"],"input":"oy","english":false}));
+        assert!(rejected(&plan));
+        assert_eq!(event(&f.send(export.clone()), "voice_hotwords")["hotwords"], json!([]));
+    }
+}
+
 #[test]
 fn wubi_table_codes_are_opaque_and_require_explicit_transaction() {
     for scheme in ["wubi86", "wubi98"] {

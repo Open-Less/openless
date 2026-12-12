@@ -285,6 +285,7 @@ fn capabilities(payload: &str, rank: Option<serde_json::Value>) -> String {
         "rank32_loader",
         "personal_async_io",
         "scene_policy_v1",
+        "context_lexicon_v1",
         "speech_draft_only",
         "mixed_protection",
     ];
@@ -574,15 +575,27 @@ impl LiveActors {
                 p.state = Some(c.state);
                 ok()
             }
-            "dispatch" | "dispatch_revoked" => {
+            "dispatch" | "dispatch_revoked" | "update_context_dictionary" | "update_contacts_context"
+            | "update_calendar_context" | "clear_external_context" | "export_voice_hotwords" => {
+                let named = !matches!(operation, "dispatch" | "dispatch_revoked");
                 // ASR/voice stays on the existing isolated service after explicit handoff.
                 let Ok(envelope) = serde_json::from_str::<bridge::Envelope>(payload) else {
+                    if named { return error("lexicon_frame"); }
                     return self
                         .registry
                         .dispatch_json(id, payload)
                         .map(|r| serde_json::json!({"ok":true,"response":r}).to_string())
                         .unwrap_or_else(|_| error("registry"));
                 };
+                if named && !matches!((operation, &envelope.command),
+                    ("update_context_dictionary", bridge::Command::UpdateContextDictionary { .. })
+                    | ("update_contacts_context", bridge::Command::UpdateContactsContext { .. })
+                    | ("update_calendar_context", bridge::Command::UpdateCalendarContext { .. })
+                    | ("clear_external_context", bridge::Command::ClearExternalContext { .. })
+                    | ("export_voice_hotwords", bridge::Command::ExportVoiceHotwords { .. })
+                ) {
+                    return error("lexicon_command");
+                }
                 if matches!(
                     envelope.command,
                     bridge::Command::BeginAsr { .. }
@@ -605,7 +618,12 @@ impl LiveActors {
                     };
                 let response = match self.registry.dispatch_json_rebased(id, payload, revoked) {
                     Ok(r) => r,
-                    Err(_) => return error("registry"),
+                    Err(_) => {
+                        if native_revoked {
+                            if let Ok(mut p) = port.lock() { p.revoked = true; }
+                        }
+                        return error("registry");
+                    }
                 };
                 if let Ok(parsed) = serde_json::from_str::<bridge::Response>(&response) {
                     for e in parsed.events {

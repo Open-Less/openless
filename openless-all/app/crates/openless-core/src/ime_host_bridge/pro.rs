@@ -15,6 +15,7 @@ pub(super) struct Pending {
     input: String,
     queries: Vec<Query>,
     initial_start: usize,
+    lexicon_enabled: bool,
     lease: Option<u64>,
     reservation: tx::CandidateRequest,
 }
@@ -50,7 +51,10 @@ impl Controller {
                     return None;
                 }
                 originals.insert(text.clone(), original.to_string());
-                Some(tx::Candidate::new(c.id(), text, c.consume_range()))
+                Some(
+                    tx::Candidate::new(c.id(), text, c.consume_range())
+                        .with_external_context(c.is_external_context()),
+                )
             })
             .collect();
         self.expire(host);
@@ -184,6 +188,9 @@ impl Controller {
             input,
             queries,
             initial_start,
+            lexicon_enabled: !english
+                && self.pro.config.scheme == features::Scheme::Full
+                && !self.pro.config.t9,
             lease: None,
             reservation,
         });
@@ -207,8 +214,13 @@ impl Controller {
         if p.queries.len() < 2 || results.len() != 1 || evidence.len() > 1 {
             return Err(Error::InvalidInput);
         }
-        let (queries, initial_start, input, scope) =
-            (p.queries.clone(), p.initial_start, p.input.clone(), p.scope);
+        let (queries, initial_start, input, scope, lexicon_enabled) = (
+            p.queries.clone(),
+            p.initial_start,
+            p.input.clone(),
+            p.scope,
+            p.lexicon_enabled,
+        );
         results.resize_with(queries.len(), Vec::new);
         if !evidence.is_empty() {
             evidence.resize_with(queries.len(), Vec::new);
@@ -224,6 +236,7 @@ impl Controller {
             input,
             queries,
             initial_start,
+            lexicon_enabled,
             lease,
             reservation,
         });
@@ -308,7 +321,30 @@ impl Controller {
                 }
             }
         }
-        let mut texts: Vec<(String, u16)> = vec![];
+        let hits: Vec<_> = if p.lexicon_enabled {
+            let decoded: Vec<_> = p
+                .queries
+                .iter()
+                .zip(&results)
+                .filter(|(query, _)| query.cost == 0 && query.text == p.input)
+                .flat_map(|(_, rows)| rows.iter().map(String::as_str))
+                .collect();
+            self.recall_lexicon(&p.input, &decoded)
+                .into_iter()
+                .filter(|hit| {
+                    !hit.text.eq_ignore_ascii_case(&p.input)
+                        && (!policy.permits(tx::DataUse::Learning)
+                            || rerank::RejectionLookup::rejection_count(
+                                &self.rejection,
+                                &p.input,
+                                &hit.text,
+                            ) == 0)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut texts: Vec<(String, u16)> = hits.iter().map(|hit| (hit.text.clone(), 0)).collect();
         // Fair round-robin: an ambiguous T9 path must not consume the entire merge budget
         // before later paths (e.g. ni'hao) contribute even their first candidate.
         for row in 0..16 {
@@ -319,7 +355,9 @@ impl Controller {
                 if text == &p.input {
                     continue;
                 }
-                if let Some((_, cost)) = texts.iter_mut().find(|(s, _)| s == text) {
+                if let Some((_, (_, cost))) = texts.iter_mut().enumerate().find(|(i, (s, _))| {
+                    s == text || (*i < hits.len() && s.eq_ignore_ascii_case(text))
+                }) {
                     *cost = (*cost).min(query.cost);
                 } else if texts.len() < 28 {
                     texts.push((text.clone(), query.cost));
@@ -346,7 +384,8 @@ impl Controller {
             None,
             Some(&self.learning as &dyn rerank::FrequencyLookup),
             Some(&self.rejection as &dyn rerank::RejectionLookup),
-        );
+        )
+        .with_context_lexicon(&hits);
         let result = rerank::WeightedReranker::new(self.rerank_weights)?.rerank_with_scores(
             &rerank::RerankRequest {
                 input: &p.input,
@@ -430,6 +469,19 @@ impl Controller {
         let mut seen = std::collections::HashSet::new();
         output.retain(|s| s != &p.input && seen.insert(s.clone()));
         output.truncate(32);
+        let display_hits: BTreeMap<_, _> = hits
+            .into_iter()
+            .rev()
+            .map(|mut hit| {
+                hit.text = crate::ime_fourteen::script(&hit.text, self.pro.config.traditional);
+                (hit.text.clone(), hit)
+            })
+            .collect();
+        let external = |text: &str| {
+            display_hits
+                .get(text)
+                .is_some_and(context_lexicon::LexiconHit::external_only)
+        };
         let mut supplemental = None;
         if let Some(revision) = p.lease {
             let snapshot = self
@@ -446,11 +498,11 @@ impl Controller {
                 }
                 if !leased.iter().any(|c| c.text() == text) {
                     id = id.checked_add(1).ok_or(Error::CounterExhausted)?;
-                    leased.push(tx::Candidate::new(
-                        tx::CandidateId(id),
-                        text,
-                        0..p.input.chars().count(),
-                    ));
+                    let is_external = external(&text);
+                    leased.push(
+                        tx::Candidate::new(tx::CandidateId(id), text, 0..p.input.chars().count())
+                            .with_external_context(is_external),
+                    );
                 }
             }
             if leased.len() == snapshot.candidates().len() || !self.daily.preferences.is_empty() {
@@ -462,11 +514,13 @@ impl Controller {
                 .into_iter()
                 .enumerate()
                 .map(|(i, text)| {
+                    let is_external = external(&text);
                     tx::Candidate::new(
                         tx::CandidateId(i as u64 + 1),
                         text,
                         0..p.input.chars().count(),
                     )
+                    .with_external_context(is_external)
                 })
                 .collect();
             if no_words || (prefer_raw && !snippet) {
@@ -475,6 +529,7 @@ impl Controller {
             } else {
                 self.transaction.publish(p.reservation, converted)?
             }
+            self.lexicon_exposed |= !display_hits.is_empty();
             // Apply explicit blocks/pins before ranking, never bypass them in treatment.
             if !self.daily.preferences.is_empty() {
                 self.daily_reorder()?;
@@ -493,6 +548,7 @@ impl Controller {
             if let Some((reservation, _, leased)) = supplemental {
                 self.transaction.extend_exposure(reservation, leased)?;
             }
+            self.emit_lexicon_matches(display_hits, events);
             return Ok(());
         }
         if self.rank32_enabled || self.rank32_shadow {
@@ -549,7 +605,10 @@ impl Controller {
                 self.rank32_mode,
                 self.rank32_base_day + self.rank32_started.elapsed().as_secs_f64() / 86400.,
             );
+            // Preserve layer priority from the deterministic score when lexicon rows are
+            // present; Rank32 has no contextual-lexicon features and cannot rescore them.
             let fallback = snippet
+                || !display_hits.is_empty()
                 || !self.daily.preferences.is_empty()
                 || self.rank32_models.active().is_none()
                 || result.is_err();
@@ -592,6 +651,7 @@ impl Controller {
         } else if let Some((reservation, _, leased)) = supplemental {
             self.transaction.extend_exposure(reservation, leased)?;
         }
+        self.emit_lexicon_matches(display_hits, events);
         Ok(())
     }
 }

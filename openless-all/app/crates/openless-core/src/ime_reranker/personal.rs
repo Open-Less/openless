@@ -225,6 +225,54 @@ impl Store {
             .map(|(key, _)| (key.reading.clone(), key.word.clone()))
             .collect()
     }
+    /// Read-only L2 view. Keyboard recall uses the active full-pinyin namespace; voice
+    /// needs no pronunciation and requires repeated recent selections. A latest rejection
+    /// suppresses that semantic key until the user explicitly selects it again.
+    pub(crate) fn lexicon_terms(
+        &self,
+        policy: PrivacyPolicy,
+        day: f64,
+        reading: Option<(&str, u64)>,
+        output: &mut crate::ime_context_lexicon::LearnedTerms,
+    ) {
+        if Self::gate(policy).is_err() || !day.is_finite() {
+            return;
+        }
+        let mut groups = BTreeMap::<&Key, (u32, f64, bool)>::new();
+        for event in self.events.values().filter(|e| {
+            e.key.namespace == Namespace::Learned
+                && e.key.context.is_none()
+                && (0. ..=30.).contains(&(day - e.day))
+                && reading.is_none_or(|(reading, schema)| {
+                    e.key.schema == schema
+                        && e.key.mode == 0
+                        && e.key.reading.bytes().filter(|b| *b != b'\'').eq(reading.bytes())
+                })
+        }) {
+            let row = groups.entry(&event.key).or_default();
+            match event.kind {
+                Kind::Select { .. } => {
+                    row.0 += 1;
+                    row.1 += decayed(1., event.day, day, 7., 1.);
+                    row.2 = false;
+                }
+                Kind::Reject { .. } => row.2 = true,
+            }
+        }
+        if reading.is_none() {
+            for (key, (_, _, rejected)) in &groups {
+                if *rejected {
+                    output.remove(&key.word);
+                }
+            }
+        }
+        for (key, (count, weight, rejected)) in groups {
+            if !rejected && (reading.is_some() || count >= 2) {
+                output.add(&key.word, (weight * 100.).ceil() as u32);
+            }
+        }
+    }
+
     pub(crate) fn resume_day(&mut self) -> f64 {
         let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
             return self.latest_day();

@@ -108,6 +108,7 @@ pub struct Signals<'a> {
     context: Option<&'a str>,
     learning: Option<&'a dyn FrequencyLookup>,
     rejection: Option<&'a dyn RejectionLookup>,
+    lexicon: &'a [crate::ime_context_lexicon::LexiconHit],
 }
 impl<'a> Signals<'a> {
     pub fn new(
@@ -127,10 +128,17 @@ impl<'a> Signals<'a> {
                 .permits(DataUse::Learning)
                 .then_some(())
                 .and(rejection),
+            lexicon: &[],
         }
     }
     pub fn restricted(policy: PrivacyPolicy) -> Self {
         Self::new(policy, None, None, None)
+    }
+    pub(crate) fn with_context_lexicon(mut self, hits: &'a [crate::ime_context_lexicon::LexiconHit]) -> Self {
+        if self.policy.permits(DataUse::LocalCandidates) {
+            self.lexicon = hits;
+        }
+        self
     }
     pub fn allows_external_model(&self) -> bool {
         self.policy.field == FieldKind::Normal
@@ -157,6 +165,7 @@ pub enum Feature {
     Rank32Personal,
     Rank32Rejection,
     MixedLiteral,
+    ContextLexicon,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeatureContribution {
@@ -441,6 +450,21 @@ impl WeightedReranker {
                 }
                 if c.lexicon_hit {
                     push(Feature::Lexicon, 1, w.lexicon);
+                }
+                if c.origin != Origin::Raw {
+                    use crate::ime_context_lexicon::Source;
+                    if let Some(hit) = request.signals.lexicon.iter().find(|hit| {
+                        hit.text.eq_ignore_ascii_case(&c.text)
+                            && (hit.source == Source::Dictionary || request.signals.policy.permits(DataUse::Learning))
+                    }) {
+                        let layer = match hit.source {
+                            Source::Dictionary => 4,
+                            Source::Learned => 3,
+                            Source::Contacts => 2,
+                            Source::Calendar => 1,
+                        };
+                        push(Feature::ContextLexicon, 2048 * layer + hit.strength.min(255) as i32, 1);
+                    }
                 }
                 if c.context_match && request.signals.context.is_some() {
                     push(Feature::Context, 1, w.context);
