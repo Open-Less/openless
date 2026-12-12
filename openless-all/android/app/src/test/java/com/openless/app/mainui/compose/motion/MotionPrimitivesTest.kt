@@ -68,16 +68,26 @@ class MotionPrimitivesTest {
     }
 
     @Test
-    fun flipAndContainerTransformsReachIdentityAtTheTerminalPose() {
+    fun flipUsesCenterOriginToRestoreSourceBoundsAndReachesIdentity() {
         val from = MotionBounds(left = 20f, top = 30f, width = 100f, height = 50f)
         val to = MotionBounds(left = 0f, top = 0f, width = 200f, height = 100f)
         val first = flipTransform(from, to, 0f)
         val last = flipTransform(from, to, 1f)
 
-        assertEquals(20f, first.translationX, 0.0001f)
-        assertEquals(30f, first.translationY, 0.0001f)
+        assertEquals(-30f, first.translationX, 0.0001f)
+        assertEquals(5f, first.translationY, 0.0001f)
         assertEquals(0.5f, first.scaleX, 0.0001f)
         assertEquals(0.5f, first.scaleY, 0.0001f)
+        val transformedCenterX = to.left + to.width / 2f + first.translationX
+        val transformedCenterY = to.top + to.height / 2f + first.translationY
+        val restoredLeft = transformedCenterX - to.width * first.scaleX / 2f
+        val restoredTop = transformedCenterY - to.height * first.scaleY / 2f
+        val restoredRight = transformedCenterX + to.width * first.scaleX / 2f
+        val restoredBottom = transformedCenterY + to.height * first.scaleY / 2f
+        assertEquals(from.left, restoredLeft, 0.0001f)
+        assertEquals(from.top, restoredTop, 0.0001f)
+        assertEquals(from.left + from.width, restoredRight, 0.0001f)
+        assertEquals(from.top + from.height, restoredBottom, 0.0001f)
         assertEquals(0f, last.translationX, 0.0001f)
         assertEquals(0f, last.translationY, 0.0001f)
         assertEquals(1f, last.scaleX, 0.0001f)

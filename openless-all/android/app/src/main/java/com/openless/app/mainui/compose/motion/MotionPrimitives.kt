@@ -111,8 +111,10 @@ fun containerTransformProgress(
 ): Float = policy.resolveProgress(rawProgress)
 
 /**
- * Computes the inverse transform for a FLIP transition. At progress 0 the
- * target is drawn at its old bounds; at progress 1 it is at identity.
+ * Computes the inverse transform for a FLIP transition using the default
+ * center transform origin used by Compose graphicsLayer. At progress 0 the
+ * target is drawn at its old bounds; at progress 1 it is at identity. Callers
+ * must apply this translation with the same center-origin contract.
  */
 fun flipTransform(
     from: MotionBounds,
@@ -121,8 +123,8 @@ fun flipTransform(
     policy: MotionPolicy = MotionPolicy(),
 ): FlipTransform {
     val progress = containerTransformProgress(rawProgress, policy)
-    val inverseX = from.left - to.left
-    val inverseY = from.top - to.top
+    val inverseX = from.left + from.width / 2f - (to.left + to.width / 2f)
+    val inverseY = from.top + from.height / 2f - (to.top + to.height / 2f)
     val inverseScaleX = if (to.width == 0f) 1f else from.width / to.width
     val inverseScaleY = if (to.height == 0f) 1f else from.height / to.height
     return FlipTransform(
