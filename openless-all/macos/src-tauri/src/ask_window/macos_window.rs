@@ -8,10 +8,8 @@ use objc2::{
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use tauri::WebviewWindow;
 
-use super::{COMPOSER_HEIGHT, COMPOSER_WIDTH, CONVERSATION_HEIGHT, CONVERSATION_WIDTH, WINDOW_GAP};
+use super::{COMPOSER_HEIGHT, COMPOSER_WIDTH, WINDOW_GAP};
 
-const COMPOSER_BOTTOM_PIXELS: f64 = 200.0;
-const COMPOSER_CONTENT_INSET_POINTS: f64 = 18.0;
 const MOVE_TO_ACTIVE_SPACE: usize = 1 << 1;
 const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
 static SPACE_EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -107,16 +105,11 @@ pub(super) fn position_with_height(
         if selected.is_null() {
             return Err("No screen available for Ask.".into());
         }
-        let frame: NSRect = msg_send![selected, frame];
         let work: NSRect = msg_send![selected, visibleFrame];
-        let scale: f64 = msg_send![selected, backingScaleFactor];
         let max_width = (work.size.width - WINDOW_GAP * 2.0).max(320.0);
         let max_height = (work.size.height - WINDOW_GAP * 2.0)
             .min(MAX_DYNAMIC_HEIGHT)
             .max(MIN_DYNAMIC_HEIGHT);
-        let preferred_bottom = (frame.origin.y + COMPOSER_BOTTOM_PIXELS / scale.max(1.0)
-            - COMPOSER_CONTENT_INSET_POINTS)
-            .max(work.origin.y + WINDOW_GAP);
         let (width, height) = if let Some(requested_height) = target_height {
             let nominal_width = if expanded {
                 DYNAMIC_EXPANDED_WIDTH
@@ -132,14 +125,13 @@ pub(super) fn position_with_height(
             (width, height)
         } else {
             let fit = ((work.size.width - WINDOW_GAP * 2.0) / COMPOSER_WIDTH)
-                .min((work.origin.y + work.size.height - preferred_bottom - WINDOW_GAP) / COMPOSER_HEIGHT)
+                .min((work.size.height - WINDOW_GAP * 2.0) / COMPOSER_HEIGHT)
                 .clamp(0.01, 1.0);
             (COMPOSER_WIDTH * fit, COMPOSER_HEIGHT * fit)
         };
-        let top_limit = work.origin.y + work.size.height - WINDOW_GAP;
-        let bottom = preferred_bottom
-            .min((top_limit - height).max(work.origin.y + WINDOW_GAP))
-            .max(work.origin.y + WINDOW_GAP);
+        let min_y = work.origin.y + WINDOW_GAP;
+        let max_y = (work.origin.y + work.size.height - height - WINDOW_GAP).max(min_y);
+        let bottom = (work.origin.y + (work.size.height - height) / 2.0).clamp(min_y, max_y);
         let ask = NSRect::new(
             NSPoint::new(work.origin.x + (work.size.width - width) / 2.0, bottom),
             NSSize::new(width, height),
