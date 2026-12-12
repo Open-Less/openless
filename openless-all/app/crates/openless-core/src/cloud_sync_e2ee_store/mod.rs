@@ -378,7 +378,11 @@ impl CoreSyncStore {
                 Some(field) => field.class == PreferenceClass::Portable,
                 None => {
                     !excluded_extension_key(id)
-                        && self.inner.repositories.preferences.platform_profile()
+                        && self
+                            .inner
+                            .repositories
+                            .preferences
+                            .platform_profile()
                             .preference_extension(id)
                             .is_none_or(crate::PreferenceExtensionSpec::permits_sync)
                 }
@@ -912,7 +916,10 @@ impl CoreSyncStore {
                 .or(options.portable_android_preferences),
             ..options
         };
-        export_validated_bundle(&captured.documents, options)
+        let documents = captured.documents;
+        tokio::task::spawn_blocking(move || export_validated_bundle(&documents, options))
+            .await
+            .map_err(|_| BundleError::BackupFailed)?
     }
 
     pub fn inspect_local_bundle(bytes: &[u8]) -> Result<BundleInspection, BundleError> {
@@ -958,10 +965,21 @@ impl CoreSyncStore {
         let (captured, observed_android_revision) = self.capture_local_bundle().await?;
         let generation = captured.generation;
         let current = captured.documents;
-        let decoded = decode_bundle(bytes, password.as_ref(), generation)?;
+        let owned_bytes = bytes.to_vec();
+        let decoded = tokio::task::spawn_blocking(move || {
+            decode_bundle(&owned_bytes, password.as_ref(), generation)
+        })
+        .await
+        .map_err(|_| BundleError::MalformedContainer)??;
         let inspection = decoded.inspection.clone();
         let incoming = self.prepare_bundle_documents(&current, decoded)?;
         let removed_documents = if mode == RestoreMode::Replace {
+            let incoming_keys: std::collections::HashSet<(DocumentKind, &str)> = incoming
+                .documents()
+                .documents
+                .iter()
+                .map(|other| (other.kind, other.id.as_str()))
+                .collect();
             current
                 .documents()
                 .documents
@@ -973,13 +991,7 @@ impl CoreSyncStore {
                     ) && !(doc.kind == DocumentKind::StylePacks
                         && doc.value["pack"]["kind"] == "builtin")
                 })
-                .filter(|doc| {
-                    !incoming
-                        .documents()
-                        .documents
-                        .iter()
-                        .any(|other| other.kind == doc.kind && other.id == doc.id)
-                })
+                .filter(|doc| !incoming_keys.contains(&(doc.kind, doc.id.as_str())))
                 .map(|doc| crate::cloud_sync_e2ee_documents::DocumentKey {
                     kind: doc.kind,
                     id: doc.id.clone(),
@@ -1018,7 +1030,13 @@ impl CoreSyncStore {
         if expected_generation.is_some_and(|expected| expected != generation) {
             return Err(BundleError::StalePreview);
         }
-        let decoded = decode_bundle(bytes, password.as_ref(), generation)?;
+        let owned_bytes = bytes.to_vec();
+        let password_for_decode = password.clone();
+        let decoded = tokio::task::spawn_blocking(move || {
+            decode_bundle(&owned_bytes, password_for_decode.as_ref(), generation)
+        })
+        .await
+        .map_err(|_| BundleError::MalformedContainer)??;
         let inspection = decoded.inspection.clone();
         let bundle_documents = self.prepare_bundle_documents(&current, decoded)?;
         let mut desired = local_bundle_diff(&current, &bundle_documents, mode)?.resolve(choices)?;
@@ -1041,8 +1059,14 @@ impl CoreSyncStore {
                 ..BundleExportOptions::default()
             }
         };
-        let backup = export_validated_bundle(&captured.documents, backup_options)?;
-        self.write_local_bundle_backup(&backup)?;
+        let captured_documents = captured.documents;
+        let backup_dir = self.inner.data_dir.join("local-migration-backups");
+        tokio::task::spawn_blocking(move || -> Result<(), BundleError> {
+            let backup = export_validated_bundle(&captured_documents, backup_options)?;
+            write_local_bundle_backup_to_dir(&backup_dir, &backup)
+        })
+        .await
+        .map_err(|_| BundleError::BackupFailed)??;
         let context = RestoreContext {
             scope,
             operation_id: uuid::Uuid::new_v4().to_string(),
@@ -1319,28 +1343,63 @@ impl CoreSyncStore {
             device_id: self.inner.device.id.clone(),
         }
     }
+}
 
-    fn write_local_bundle_backup(&self, artifact: &BundleArtifact) -> Result<(), BundleError> {
-        let directory = self.inner.data_dir.join("local-migration-backups");
-        crate::fs_ops::create_dir_all(&directory).map_err(|_| BundleError::BackupFailed)?;
-        let id = uuid::Uuid::new_v4().to_string();
-        let temporary = directory.join(format!("{id}.tmp"));
-        let target = directory.join(format!("{id}.omb"));
-        let result = (|| -> Result<(), BundleError> {
-            let mut file = crate::fs_ops::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&temporary)
-                .map_err(|_| BundleError::BackupFailed)?;
-            std::io::Write::write_all(&mut file, &artifact.bytes)
-                .map_err(|_| BundleError::BackupFailed)?;
-            file.sync_all().map_err(|_| BundleError::BackupFailed)?;
-            crate::fs_ops::rename(&temporary, &target).map_err(|_| BundleError::BackupFailed)
-        })();
-        if result.is_err() {
-            let _ = crate::fs_ops::remove_file(&temporary);
-        }
-        result
+const MAX_LOCAL_MIGRATION_BACKUPS: usize = 5;
+
+fn write_local_bundle_backup_to_dir(
+    directory: &std::path::Path,
+    artifact: &BundleArtifact,
+) -> Result<(), BundleError> {
+    crate::fs_ops::create_dir_all(directory).map_err(|_| BundleError::BackupFailed)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let temporary = directory.join(format!("{id}.tmp"));
+    let target = directory.join(format!("{id}.omb"));
+    let result = (|| -> Result<(), BundleError> {
+        let mut file = crate::fs_ops::create_private_file(&temporary)
+            .map_err(|_| BundleError::BackupFailed)?;
+        std::io::Write::write_all(&mut file, &artifact.bytes)
+            .map_err(|_| BundleError::BackupFailed)?;
+        file.sync_all().map_err(|_| BundleError::BackupFailed)?;
+        drop(file);
+        crate::fs_ops::rename(&temporary, &target).map_err(|_| BundleError::BackupFailed)?;
+        let _ = crate::fs_ops::sync_directory(directory);
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = crate::fs_ops::remove_file(&temporary);
+    } else {
+        prune_local_bundle_backups(directory, &target);
+    }
+    result
+}
+
+fn prune_local_bundle_backups(directory: &std::path::Path, published: &std::path::Path) {
+    // Never prune this restore's backup, even on coarse timestamp filesystems.
+    let keep = MAX_LOCAL_MIGRATION_BACKUPS - 1;
+    let Ok(entries) = crate::fs_ops::read_dir(directory) else {
+        return;
+    };
+    let mut backups: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("omb"))
+        .filter(|path| path.as_path() != published)
+        .filter_map(|path| {
+            uuid::Uuid::parse_str(path.file_stem()?.to_str()?).ok()?;
+            let metadata = crate::fs_ops::symlink_metadata(&path).ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            Some((metadata.modified().ok()?, path))
+        })
+        .collect();
+    if backups.len() <= keep {
+        return;
+    }
+    backups.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    for (_, stale) in backups.into_iter().skip(keep) {
+        let _ = crate::fs_ops::remove_file(stale);
     }
 }
 

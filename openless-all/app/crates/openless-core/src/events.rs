@@ -1,7 +1,8 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
+use parking_lot::Mutex;
 use tokio::sync::broadcast;
 
 use crate::domains::{
@@ -459,11 +460,40 @@ pub struct EventReplay {
 
 const EVENT_REPLAY_CAPACITY: usize = 2048;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LevelCoalescingKey {
+    Dictation(Option<SessionId>),
+    Qa(String),
+    SelectionVoice(String),
+}
+
+#[derive(Debug, Clone)]
+struct BacklogEntry {
+    event: BackendEvent,
+    coalescing_key: Option<LevelCoalescingKey>,
+}
+
+#[derive(Debug)]
+struct EventBacklog {
+    events: VecDeque<BacklogEntry>,
+    evicted_through: u64,
+}
+
+fn default_coalescing_key(kind: &BackendEventKind) -> Option<LevelCoalescingKey> {
+    match kind {
+        BackendEventKind::QaLevel(level) => Some(LevelCoalescingKey::Qa(level.session_id.clone())),
+        BackendEventKind::SelectionVoiceLevel(level) => {
+            Some(LevelCoalescingKey::SelectionVoice(level.session_id.clone()))
+        }
+        _ => None,
+    }
+}
+
 #[derive(Debug)]
 pub struct EventBus {
     sequence: AtomicU64,
     sender: broadcast::Sender<BackendEvent>,
-    backlog: Mutex<VecDeque<BackendEvent>>,
+    backlog: Mutex<EventBacklog>,
     latest_voice_activation: Mutex<Option<VoiceActivationStateSnapshot>>,
     latest_less_voice: Mutex<Option<LessComputerEvent>>,
 }
@@ -474,14 +504,41 @@ impl EventBus {
         Self {
             sequence: AtomicU64::new(0),
             sender,
-            backlog: Mutex::new(VecDeque::with_capacity(EVENT_REPLAY_CAPACITY)),
+            backlog: Mutex::new(EventBacklog {
+                events: VecDeque::with_capacity(EVENT_REPLAY_CAPACITY),
+                evicted_through: 0,
+            }),
             latest_voice_activation: Mutex::new(None),
             latest_less_voice: Mutex::new(None),
         }
     }
 
-    pub fn publish(&self, session_id: Option<SessionId>, mut kind: BackendEventKind) {
-        let mut backlog = self.backlog.lock().expect("event backlog lock poisoned");
+    pub fn publish(&self, session_id: Option<SessionId>, kind: BackendEventKind) {
+        let coalescing_key = default_coalescing_key(&kind);
+        self.publish_with_coalescing(session_id, kind, coalescing_key);
+    }
+
+    /// Publishes high-frequency ephemeral dictation level updates without letting
+    /// them evict durable state transitions from the bounded replay backlog.
+    pub fn publish_coalesced_dictation_level(
+        &self,
+        session_id: Option<SessionId>,
+        kind: BackendEventKind,
+    ) {
+        self.publish_with_coalescing(
+            session_id,
+            kind,
+            Some(LevelCoalescingKey::Dictation(session_id)),
+        );
+    }
+
+    fn publish_with_coalescing(
+        &self,
+        session_id: Option<SessionId>,
+        mut kind: BackendEventKind,
+        coalescing_key: Option<LevelCoalescingKey>,
+    ) {
+        let mut backlog = self.backlog.lock();
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
         if let BackendEventKind::LessComputerEvent(event) = &mut kind {
             event.seq = Some(sequence);
@@ -492,10 +549,7 @@ impl EventBus {
             kind,
         };
         if let BackendEventKind::VoiceActivationStateChanged(state) = &event.kind {
-            let mut latest = self
-                .latest_voice_activation
-                .lock()
-                .expect("voice activation projection lock poisoned");
+            let mut latest = self.latest_voice_activation.lock();
             if latest
                 .as_ref()
                 .is_none_or(|previous| state.activation_generation >= previous.activation_generation)
@@ -508,10 +562,7 @@ impl EventBus {
                 session_id, phase, ..
             } = &voice.kind
             {
-                let mut latest = self
-                    .latest_less_voice
-                    .lock()
-                    .expect("voice projection lock poisoned");
+                let mut latest = self.latest_less_voice.lock();
                 let superseded = latest.as_ref().is_some_and(|previous| {
                     if previous.seq >= voice.seq {
                         return true;
@@ -536,9 +587,23 @@ impl EventBus {
                 }
             }
         }
-        backlog.push_back(event.clone());
-        while backlog.len() > EVENT_REPLAY_CAPACITY {
-            backlog.pop_front();
+        if let Some(ref key) = coalescing_key {
+            if let Some(pos) = backlog
+                .events
+                .iter()
+                .rposition(|entry| entry.coalescing_key.as_ref() == Some(key))
+            {
+                backlog.events.remove(pos);
+            }
+        }
+        backlog.events.push_back(BacklogEntry {
+            event: event.clone(),
+            coalescing_key,
+        });
+        while backlog.events.len() > EVENT_REPLAY_CAPACITY {
+            if let Some(evicted) = backlog.events.pop_front() {
+                backlog.evicted_through = backlog.evicted_through.max(evicted.event.sequence);
+            }
         }
         let _ = self.sender.send(event);
     }
@@ -550,14 +615,15 @@ impl EventBus {
     }
 
     pub fn replay_after(&self, sequence: u64) -> EventReplay {
-        let backlog = self.backlog.lock().expect("event backlog lock poisoned");
-        let oldest_sequence = backlog.front().map(|event| event.sequence);
+        let backlog = self.backlog.lock();
+        let oldest_sequence = backlog.events.front().map(|entry| entry.event.sequence);
         let latest_sequence = self.sequence.load(Ordering::Acquire);
-        let truncated = oldest_sequence.is_some_and(|oldest| sequence.saturating_add(1) < oldest);
+        let truncated = backlog.evicted_through > sequence;
         let events = backlog
+            .events
             .iter()
-            .filter(|event| event.sequence > sequence)
-            .cloned()
+            .filter(|entry| entry.event.sequence > sequence)
+            .map(|entry| entry.event.clone())
             .collect();
         EventReplay {
             events,
@@ -568,17 +634,11 @@ impl EventBus {
     }
 
     pub fn latest_voice_activation_state(&self) -> Option<VoiceActivationStateSnapshot> {
-        self.latest_voice_activation
-            .lock()
-            .expect("voice activation projection lock poisoned")
-            .clone()
+        self.latest_voice_activation.lock().clone()
     }
 
     pub fn latest_less_computer_voice_state(&self) -> Option<LessComputerEvent> {
-        self.latest_less_voice
-            .lock()
-            .expect("voice projection lock poisoned")
-            .clone()
+        self.latest_less_voice.lock().clone()
     }
 }
 

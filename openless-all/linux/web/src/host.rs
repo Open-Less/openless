@@ -14,10 +14,23 @@ pub fn headless_mode(args: &[String], edition: Option<&str>) -> bool {
         || matches!(edition, Some("cli" | "cli-only" | "headless"))
 }
 
+#[derive(Debug)]
+struct DataDirectoryLock(File);
+
+impl Drop for DataDirectoryLock {
+    fn drop(&mut self) {
+        // Explicitly unlock the open file description before closing so a
+        // concurrent fork()-before-exec() cannot keep the flock alive after drop.
+        unsafe {
+            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
 pub struct InstanceGuard {
     _listener: UnixListener,
     _lease: Arc<crate::ctl::transport::SocketLease>,
-    _data_lock: File,
+    _data_lock: DataDirectoryLock,
 }
 
 pub fn runtime_socket_path(runtime: Option<&std::ffi::OsStr>, uid: u32) -> PathBuf {
@@ -81,7 +94,7 @@ fn repair_default_data_permissions(directory: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-fn lock_data_directory(directory: &Path) -> io::Result<File> {
+fn lock_data_directory(directory: &Path) -> io::Result<DataDirectoryLock> {
     if !directory.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -121,7 +134,7 @@ fn lock_data_directory(directory: &Path) -> io::Result<File> {
         return Err(io::Error::new(io::ErrorKind::AddrInUse,
             "Another backend owns this data directory (possibly another login session); concurrent writers are refused"));
     }
-    Ok(lock)
+    Ok(DataDirectoryLock(lock))
 }
 
 /// Runtime parents may be 0711, but must never be foreign, symlinked, or

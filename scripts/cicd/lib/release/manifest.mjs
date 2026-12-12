@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
-  ANDROID_TAURI_ROOT,
+  ANDROID_RUST_ROOT,
   DEFAULT_CDN_BASE_URL,
   MACOS_TAURI_ROOT,
   WINDOWS_TAURI_ROOT,
@@ -55,7 +55,7 @@ export function decodeMinisignCommentVersion(signatureB64) {
 function defaultBundleDirForTarget(target) {
   if (target === 'darwin') return join(MACOS_TAURI_ROOT, 'target', 'release', 'bundle');
   if (target === 'windows') return join(WINDOWS_TAURI_ROOT, 'target', 'release', 'bundle');
-  return join(ANDROID_TAURI_ROOT, 'target', 'release', 'bundle');
+  return join(ANDROID_RUST_ROOT, 'target', 'release', 'bundle');
 }
 
 export function writeUpdaterManifest({

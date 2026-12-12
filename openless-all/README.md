@@ -1,97 +1,56 @@
-# OpenLess All-Platform Build Guide
+# OpenLess All-Platform Build & CI/CD Guide
 
 [English](README.md) | [简体中文](README.zh.md)
 
-This directory contains the cross-platform OpenLess source tree. Start with the [documentation index](../docs/index.md) and [architecture & data-flow guide](../docs/architecture.md) to orient yourself before building. Official user and setup documentation lives at <https://openless.top/en/docs/>.
+This directory contains OpenLess's six-platform source tree and packaging scripts. See [docs/architecture.md](../docs/architecture.md) for the architecture and module map, and [docs/ATTRIBUTION.md](../docs/ATTRIBUTION.md) for third-party credits. Patched crates (`cpal`, `tauri-runtime-wry`) are vendored under `app/vendor/` — no Git submodules required.
 
-## Repository Layout
+## 1. Unified Build CLI (`./build`) & Single-Source Versioning
 
-| Path | Role |
-| --- | --- |
-| `app/crates/openless-core` | Framework-independent shared Rust core (dictation engine, ASR/LLM/Multimodal/DeepSeek-suite pipelines, style packs, dictionary, cloud sync, backend contract `2.0.0`). |
-| `app/crates/micyou-dsp`, `app/crates/micyou-infer` | Audio DSP preprocessing and inference crates. |
-| `app/crates/openless-capsule`, `macos/native-capsule`, `windows/native-capsule` | Shared recording capsule state and standalone desktop helpers. |
-| `app/src` | Shared React + TypeScript frontend for Tauri desktop/Android and HarmonyOS ArkWeb. |
-| `macos/src-tauri`, `windows/src-tauri` | Standalone macOS and Windows Tauri hosts and native adapters. |
-| `app/src-tauri` | Android Tauri shell and native adapters. |
-| `app/ask-window` | Standalone Ask Anything desktop window assets and bridge. |
-| `linux/host`, `linux/qt`, `linux/web` | Native Linux Rust host, Qt6 WebEngine frontend (with `linux/gtk` fallback), and `linux/fcitx5-plugin`. |
-| `android` | Android host packaging, manifest merges, and native glue. |
-| `harmony` | HarmonyOS ArkTS + ArkWeb host and `harmony/rust` Node-API bridge. |
-| `app/mobile-ime` | Shared native input-method core for Android and HarmonyOS. |
-| `windows/ime` | Windows TSF/IME integration scripts and helpers. |
-| `windows/nsis`, `windows/wix`, `windows/scripts` | Windows installer assets and build/acceptance tools. |
-| `macos/dmg`, `macos/scripts`, `macos/*.plist` | macOS installer layout, build/acceptance tools, and application permissions. |
-| `linux/fcitx5-plugin` | Fcitx5 addon used by the Linux host for text insertion. |
-| `ios/` | Native Swift iPhone app, Chinese/English keyboard extension, recording widget, and `CoreHost` Rust bridge. |
-
-> **No Git submodules required:** Patched crates under `app/vendor/` (`cpal`, `tauri-runtime-wry`) are vendored directly in the repository, so a fresh clone is ready to build.
-
-## Unified One-Command Build (`./build`)
-
-From the repository root, `./build` (or `.\build` on Windows) runs the same build, verification, and version-sync logic locally and in GitHub Actions:
+Local builds, cloud builds, and GitHub Actions share the zero-dependency Node orchestrator under `scripts/cicd/`. Prerequisites: **Node.js 22+**, **Rust 1.99+** (`1.99.0` pinned across workspaces), Xcode CLT on macOS, VS Build Tools + Windows SDK (or MinGW) on Windows.
 
 ```bash
-./build macos                       # Build & ad-hoc sign macOS DMG (strips quarantine xattr)
-.\build windows --smoke             # Build Windows TSF IME + NSIS/MSI + installer smoke check
-./build android                     # Init scaffolding, merge manifests & build Android aarch64 APK
-./build ios                         # Bootstrap/reuse Rime & Core, validate & package unsigned IPA
-./build harmony                     # Verify HarmonyOS SDK, audit IPC & build unsigned HAP
-./build linux                       # Build Linux Qt6 host + Fcitx5 addon & verify .deb/.rpm
-./build macos --cloud --ref beta    # Trigger fast cloud build on GitHub Actions
-./scripts/bump-version.sh 2.0.4     # Sync VERSION + all 5 manifest/lockfile locations
+# Platform builds (add --cloud to dispatch fast GitHub Actions builds)
+./build macos                       # macOS DMG (ad-hoc signed, quarantine stripped)
+./build macos-aarch64 --cloud --wait --download /tmp/openless-pkg
+.\build windows --smoke             # Windows x64/x86 TSF IME + NSIS/MSI + symbol/install smoke
+./build linux                       # Linux Qt6/GTK + Fcitx5 addon + verified .deb/.rpm
+./build linux --cloud --ref beta --reuse --wait
+./build android                     # Android (rebuild required; distribution paused)
+./build ios                         # iOS unsigned IPA (rewriting)
+./build harmony                     # HarmonyOS SDK/IPC verification + unsigned HAP
+
+# Single-source VERSION sync (updates VERSION + 5 manifests/lockfiles without Cargo)
+./scripts/bump-version.sh 2.0.4-Beta.1
+./scripts/bump-version.sh 2.0.4 --bump-revision
+./build version check               # Verify version parity
+./build impact                      # Pure-JS Cargo/cfg dependency-graph impact matrix
 ```
 
-See [`docs/development/cicd-and-releasing.md`](../docs/development/cicd-and-releasing.md) for CI/CD workflows, caching, and release distribution.
-
-## Prerequisites & Quick Start (Desktop Tauri)
-
-- **Node.js**: 22+
-- **Rust**: 1.99+ (`rust-version = "1.99"` across workspace crates)
-- **Platform Tauri prerequisites**: Xcode Command Line Tools on macOS; Visual Studio Build Tools + Windows SDK (or MinGW) on Windows.
-
-Install the shared frontend dependencies from the repository root:
+## 2. Desktop Dev & Packaging
 
 ```bash
 npm --prefix openless-all/app ci
-```
 
-Start the matching desktop host from its platform directory. Build the separate `native-capsule` helper before running the host in debug mode.
-
-**macOS** (from the repository root):
-
-```bash
+# macOS dev (build native-capsule helper first)
 cd openless-all/macos
 TAURI_ENV_DEBUG=true bash scripts/bundle-native-capsule.sh
 ../app/node_modules/.bin/tauri dev
-```
 
-**Windows** (from the repository root in PowerShell):
-
-```powershell
+# Windows dev (PowerShell)
 cd openless-all/windows
 cargo build --locked --manifest-path native-capsule/Cargo.toml
 ..\app\node_modules\.bin\tauri.cmd dev
+
+# Verification (run `node openless-all/app/scripts/frontend-test-runner.mjs` for non-compiling contract tests)
+cd openless-all/app && npm test && cargo test --locked -p openless-core
 ```
 
-After launch, dictate a short sentence into an empty input field to confirm both transcription and cursor insertion work before making changes.
-
-Common verification checks:
-
-```bash
-cd openless-all/app
-npm test
-npm run build
-cargo test --locked -p openless-core
-```
+- **macOS**: Use `INSTALL=0 openless-all/macos/scripts/build-mac.sh` rather than bare `tauri build`. Headless ARM DMG layout is written and verified via `macos/dmg/layout.json` and `macos/scripts/macos-dmg-layout.py` (`installer-background.tiff`). Falls back to ad-hoc signing (`APPLE_SIGNING_IDENTITY="-"` + `xattr -cr`) with `Info.plist` mic description, entitlement, and `codesign --verify --deep --strict` gates.
+- **Windows**: Run `windows/scripts/windows-preflight.ps1` first; package with `windows-package-msvc.ps1` (recommended) or `windows-build-gnu.ps1`; hotkey gate uses `windows-hotkey-injection-smoke.ps1`; releases verify `openless.exe`/`openless.pdb` RSDS symbol pairs and silent install/TSF/uninstall smoke.
 
 ## Shared backend and Linux host
 
-The root Rust workspace (`openless-all/app/Cargo.toml`) covers `openless-core`, `micyou-dsp`, `micyou-infer`, `openless-capsule`, `linux/host`, `linux/web`, and `harmony/rust`, excluding `src-tauri` so core and Linux checks run independently without Tauri.
-
-`openless-linux-host` and `openless-linux-web` talk to `openless-core` in-process, serving the Qt6 WebEngine frontend (`linux/qt`) with GTK (`linux/gtk`) and CLI fallbacks. Text insertion uses Fcitx5 (`linux/fcitx5-plugin`) and multi-protocol fallbacks (see [docs/linux-cli-and-fallbacks.md](../docs/linux-cli-and-fallbacks.md)).
-
-Run tests and local packaging on Linux:
+The root Rust workspace (`openless-all/app/Cargo.toml`) covers `openless-core`, `micyou-dsp`, `micyou-infer`, `openless-capsule`, `linux/host`, `linux/web`, and `harmony/rust`, excluding `src-tauri` for Tauri-free checks. See [docs/linux-cli-and-fallbacks.md](../docs/linux-cli-and-fallbacks.md) for Linux fallback chains, CLI-only/UI editions, and the vendored Fcitx5 Wayland protocol XML.
 
 ```bash
 cd openless-all/app
@@ -100,119 +59,20 @@ OPENLESS_LINUX_VERSION="$(node -p "require('./package.json').version.split('+')[
 bash ../linux/scripts/verify-linux-host-packages.sh
 ```
 
-> Local scripts still produce verified `.deb` / `.rpm` packages and the Fcitx5 addon (AppImage is retired).
+The Linux web host and headless daemon enable Sherpa-ONNX 1.13.8 CPU inference by default on x86-64/AArch64 (pinned SHA-256 runtime fetched on demand; omit with `--no-default-features`).
 
-### Linux local speech recognition
+## 3. Mobile Targets
 
-The Linux web host and headless daemon enable Sherpa-ONNX CPU inference by default on x86-64 and AArch64. Preparing the engine or activating a Sherpa model installs pinned, SHA-256-verified Sherpa-ONNX 1.13.8 and ONNX Runtime libraries on demand. Startup does not download or link those libraries, and there is no CUDA, Candle, whisper.cpp, or Tauri dependency. Whisper models in the Sherpa catalog use ONNX; Foundry and Apple/MLX engines remain platform-specific.
+- **Android**: Rebuild required; distribution paused. Standalone Rust JNI host contract, legacy Tauri build steps, and shared Mobile Rime core live in [android/README.md](android/README.md).
+- **iOS**: Rewriting from scratch. Architecture, PRDs, keyboard spec, and external materials live in [docs/design/ios-spec.md](../docs/design/ios-spec.md) and [mobile-ui-wireframe.html](../docs/design/mobile-ui-wireframe.html). Validated via `validate-project.py`, `validate-product.py --unsigned-device`, and `package-ipa.py`.
+- **HarmonyOS**: Requires `rustup target add aarch64-unknown-linux-ohos`; run `bash openless-all/harmony/scripts/build-harmony-frontend.sh` (verifies pinned SHA-256 SDK and IPC audit). GitHub Releases carry unsigned HAPs only.
 
-In the UI, use **Local Models** and add a **Sherpa-ONNX** ASR channel in Traditional mode. In a headless daemon, the same command arguments and results are available through `openless ctl config call`, for example:
+## 4. CI/CD Workflows & Cache Policy
 
-```bash
-printf '{}\n' | openless ctl config call sherpa_onnx_asr_catalog
-printf '{}\n' | openless ctl config call sherpa_engine_prepare
-```
-
-Build `openless-linux-web` with `--no-default-features` to omit native local inference and the X11 clipboard adapter, or enable `x11-clipboard` separately.
-
-## macOS Build
-
-Use the repository build script rather than invoking `tauri build` directly:
-
-```bash
-cd openless-all/app
-INSTALL=0 ./../macos/scripts/build-mac.sh
-```
-
-Generated macOS outputs:
-
-- `openless-all/macos/src-tauri/target/release/bundle/macos/OpenLess.app`
-- `openless-all/macos/src-tauri/target/release/bundle/dmg/OpenLess_<version>_aarch64.dmg` (Apple Silicon) or `OpenLess_<version>_x64.dmg` (Intel)
-
-To build and install locally during development, run `./../macos/scripts/build-mac.sh` without `INSTALL=0`. Local macOS builds fall back to ad-hoc signing when Apple signing credentials are absent.
-
-## Windows Build
-
-Run the preflight script first so missing MSVC, Windows SDK, or MinGW components fail with actionable guidance:
-
-```powershell
-cd openless-all/app
-powershell -ExecutionPolicy Bypass -File .\..\windows\scripts\windows-preflight.ps1
-```
-
-### MSVC Route (Recommended)
-
-Install Visual Studio Build Tools with `Microsoft.VisualStudio.Workload.VCTools`, MSVC v143 x64/x86 build tools, and a Windows 10/11 SDK providing `kernel32.lib`. From Developer PowerShell (or after calling `vcvars64.bat`):
-
-```powershell
-cd openless-all/app
-powershell -ExecutionPolicy Bypass -File .\..\windows\scripts\windows-package-msvc.ps1
-```
-
-### GNU / MinGW Route
-
-When MSVC/Windows SDK is unavailable, use the GNU helper script (the space-free `openless-all` path avoids MinGW quoting issues):
-
-```powershell
-cd openless-all/app
-scoop install rustup mingw
-rustup toolchain install stable-x86_64-pc-windows-gnu
-rustup target add x86_64-pc-windows-gnu
-powershell -ExecutionPolicy Bypass -File .\..\windows\scripts\windows-preflight.ps1 -Toolchain gnu
-powershell -ExecutionPolicy Bypass -File .\..\windows\scripts\windows-build-gnu.ps1
-```
-
-Generated GNU artifacts:
-
-- `%TEMP%\openless-windows-gnu\app\src-tauri\target\x86_64-pc-windows-gnu\release\openless.exe`
-- `%TEMP%\openless-windows-gnu\app\src-tauri\target\x86_64-pc-windows-gnu\release\bundle\msi\OpenLess_*_x64_en-US.msi`
-- `%TEMP%\openless-windows-gnu\app\src-tauri\target\x86_64-pc-windows-gnu\release\bundle\nsis\OpenLess_*_x64-setup.exe`
-
-### Hotkey Injection Gate & Runtime Notes
-
-Before/after Windows hotkey changes without a physical keyboard regression, run the dry-run injection gate:
-
-```powershell
-cd openless-all/app
-powershell -ExecutionPolicy Bypass -File .\..\windows\scripts\windows-hotkey-injection-smoke.ps1 -ExePath .\.artifacts\windows-gnu\dev\openless.exe
-```
-
-- Windows does not require macOS Accessibility permission; inspect listener health under **Settings → Permissions → Global hotkey**.
-- Microphone permission is verified by opening a short-lived input stream rather than querying device formats alone.
-- `Ctrl+V` insertion is reported as a clipboard fallback unless insertion is confirmed.
-
-## Android Build
-
-See [`android/README.md`](android/README.md#build-and-verification) for Android SDK/NDK versions, generated Tauri Android scaffolding, APK builds across ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`), and device verification.
-
-## HarmonyOS Build
-
-Requirements: HarmonyOS Command Line Tools (`../harmony/scripts/prepare-harmony-sdk.sh` fetches the pinned archive with SHA-256 verification), Python 3, Node.js 22+, and `rustup target add aarch64-unknown-linux-ohos`.
-
-```bash
-cd openless-all/app
-bash ../harmony/scripts/build-harmony-frontend.sh
-```
-
-Unsigned HAP output is placed under `${OPENLESS_CACHE_ROOT:-/data-win/openless-cache}/harmony/openless-project/entry/build/default/outputs/default/`. The packaging script stages deliverables in `app/target/harmony-packages/`.
-
-## iOS Build
-
-The legacy iOS host and keyboard implementation under `ios/` has been cleared for a clean-slate rewrite. See [docs/design/ios-ui-architecture-redesign.md](../docs/design/ios-ui-architecture-redesign.md), [ios/KEYBOARD.md](ios/KEYBOARD.md), and [ios/MATERIALS.md](ios/MATERIALS.md) for the rewrite architecture, keyboard specification, and external materials list.
-
-## Third-Party Components & Fonts
-
-OpenLess adapts components from **Rare UI** (GitHub Activity, Password Input, Toast, AI Prompt Box / Streaming Response; Copyright (c) 2026 Swami Malode, MIT + Commons Clause + Attribution) and bundles **Open Runde** fonts (SIL Open Font License 1.1). Full attribution and license files are documented in [`docs/ATTRIBUTION.md`](../docs/ATTRIBUTION.md) and visible in-app under **Settings → About and updates → Component credits**.
-
-## Ignored Local Output
-
-These build outputs are intentionally untracked:
-
-- `app/node_modules/`
-- `app/dist/`
-- `app/target/`
-- `macos/src-tauri/target/`
-- `windows/src-tauri/target/`
-- `app/src-tauri/target/`
-- `app/src-tauri/gen/`
-- `.DS_Store`
+- **`ci.yml`** (`contents: read`): Version gate, pure-JS impact matrix, single shared frontend bundle (`dist/`), full contract suite, and per-platform checks (`CI Gate`; iOS runs separately).
+- **`build.yml`** (`contents: read`): On-demand fast cloud builds, daily UTC 20:00 `release-cache` warmups, and reusable release builds without injecting production signing secrets on branch builds.
+- **`release.yml`**: Validates `v*-tauri` ancestry/secrets, builds or promotes `reuse_run_id`, and consolidates `updater-signatures.json`, `SHA256SUMS`, and CDN updater manifests into a Draft Release (`preflight`/`publish` use only official `actions/*` + Node stdlib).
+- **`distribute.yml`**: SemVer release selection, minisign + `SHA256SUMS` dual-verified Aliyun OSS mirroring, `Casks/openless.rb` sync, and 6-hourly cache pruning within an 8 GiB budget.
+- **`ios-dev-ipa.yml`**: Dedicated iOS tests and unsigned device IPA delivery sharing native/Rust caches with `build.yml`.
+- **Caching**: Node caches strip the root `version` before hashing lockfiles; Rust pins `1.99.0`; `main`/`beta` read-write, PRs/tags read-only.
+- **Untracked local outputs**: `app/node_modules/`, `app/dist/`, `app/target/`, `{macos,windows,app}/src-tauri/target/`, `app/src-tauri/gen/`.

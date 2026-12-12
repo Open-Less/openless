@@ -67,7 +67,6 @@ try {
   );
 
   const hosts = [
-    { dir: join(appDir, 'src-tauri'), crate: 'openless' },
     { dir: join(allDir, 'macos', 'src-tauri'), crate: 'openless-macos' },
     { dir: join(allDir, 'windows', 'src-tauri'), crate: 'openless-windows' },
   ];

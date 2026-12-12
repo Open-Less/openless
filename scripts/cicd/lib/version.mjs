@@ -7,7 +7,6 @@ const SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
 const TAURI_HOST_SPECS = [
-  { id: 'app', relDir: ['openless-all', 'app', 'src-tauri'], crateName: 'openless' },
   { id: 'macos', relDir: ['openless-all', 'macos', 'src-tauri'], crateName: 'openless-macos' },
   { id: 'windows', relDir: ['openless-all', 'windows', 'src-tauri'], crateName: 'openless-windows' },
 ];
@@ -36,9 +35,6 @@ export function versionPaths(repoRoot = REPO_ROOT) {
     versionFile: join(repoRoot, 'VERSION'),
     packageJson: join(appRoot, 'package.json'),
     packageLock: join(appRoot, 'package-lock.json'),
-    tauriConf: hosts.app.tauriConf,
-    cargoToml: hosts.app.cargoToml,
-    cargoLock: hosts.app.cargoLock,
     macosTauriConf: hosts.macos.tauriConf,
     macosCargoToml: hosts.macos.cargoToml,
     macosCargoLock: hosts.macos.cargoLock,
@@ -154,7 +150,6 @@ export function readAllVersions(repoRoot = REPO_ROOT) {
   const pkg = JSON.parse(readFileSync(paths.packageJson, 'utf8'));
   const lock = JSON.parse(readFileSync(paths.packageLock, 'utf8'));
   const hosts = {
-    app: readHostVersions(paths.hosts.app),
     macos: readHostVersions(paths.hosts.macos),
     windows: readHostVersions(paths.hosts.windows),
   };
@@ -176,9 +171,6 @@ export function readAllVersions(repoRoot = REPO_ROOT) {
     packageJson: pkg.version,
     packageLockRoot: lock.version,
     packageLockNested: lock.packages?.['']?.version ?? null,
-    tauriConf: hosts.app.tauriConf,
-    cargoToml: hosts.app.cargoToml,
-    cargoLock: hosts.app.cargoLock,
     macosTauriConf: hosts.macos.tauriConf,
     macosCargoToml: hosts.macos.cargoToml,
     macosCargoLock: hosts.macos.cargoLock,

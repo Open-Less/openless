@@ -1,6 +1,6 @@
 import { TextField } from '../../ui/controls/TextField';
 import { formatComboLabel } from '../../api/hotkeys';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { nativeLanguageName } from '../../lib/languageCatalog';
 import { isTranslationEnabled, isTranslationTargetRedundant } from '../../lib/translationTarget';
 import { Card } from '../../ui/layout/Card';

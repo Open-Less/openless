@@ -182,10 +182,12 @@ fn find_ci_substr(haystack: &str, needle: &str) -> Option<usize> {
         return None;
     }
     for i in 0..=hb.len() - nb.len() {
-        if hb[i..]
-            .iter()
-            .zip(nb.iter())
-            .all(|(left, right)| left.eq_ignore_ascii_case(right))
+        if haystack.is_char_boundary(i)
+            && haystack.is_char_boundary(i + nb.len())
+            && hb[i..]
+                .iter()
+                .zip(nb.iter())
+                .all(|(left, right)| left.eq_ignore_ascii_case(right))
         {
             return Some(i);
         }
@@ -832,7 +834,11 @@ fn parse_think_close_at(text: &str, start: usize) -> Option<usize> {
 
 fn parse_think_tag_end(text: &str, tag_start: usize, allow_attributes: bool) -> Option<usize> {
     let tag_end = tag_start.checked_add("think".len())?;
-    if tag_end > text.len() || !text[tag_start..tag_end].eq_ignore_ascii_case("think") {
+    if tag_end > text.len()
+        || !text.is_char_boundary(tag_start)
+        || !text.is_char_boundary(tag_end)
+        || !text[tag_start..tag_end].eq_ignore_ascii_case("think")
+    {
         return None;
     }
 

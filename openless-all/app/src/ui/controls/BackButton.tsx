@@ -1,5 +1,5 @@
 import { forwardRef } from 'react';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../icons/Icon';
 import { Button, type ButtonProps } from './Button';
 import './back-button.css';
 

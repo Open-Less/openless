@@ -158,7 +158,6 @@ pub use logging::{
     export_error_log, export_error_logs, init_file_logger, level_name, log_path, read_log_level,
     write_log_level,
 };
-pub use openless_core::contract::*;
 pub use preference_patch::patch_preferences;
 pub use recordings::{read_recording_wav, recording_path, recording_pcm, RecordingError};
 pub use resources::{

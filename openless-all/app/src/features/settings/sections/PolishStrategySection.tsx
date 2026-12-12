@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { HeadingText } from '../../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { copyTextToClipboard } from '../../../api/files';
-import { PageSkeleton } from '../../../components/ui/PageSkeleton';
+import { PageSkeleton } from '../../../ui/feedback/PageSkeleton';
 import { useHotkeySettings } from '../../../data/preferences';
 import { buildPolishStrategyAgentSkill } from '../../../lib/polishStrategyAgentSkill';
 import { Button } from '../../../ui/controls/Button';

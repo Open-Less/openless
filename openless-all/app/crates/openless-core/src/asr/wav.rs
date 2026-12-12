@@ -1,27 +1,7 @@
 //! WAV helpers for ASR providers that accept complete audio files.
 
 fn write_wav_16k_mono_header(wav: &mut Vec<u8>, data_size: u32) {
-    let sample_rate: u32 = 16_000;
-    let num_channels: u16 = 1;
-    let bits_per_sample: u16 = 16;
-    let bytes_per_sample = bits_per_sample as u32 / 8;
-    let byte_rate = sample_rate * num_channels as u32 * bytes_per_sample;
-    let block_align = num_channels * (bits_per_sample / 8);
-    let chunk_size = 36u32.saturating_add(data_size);
-
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&chunk_size.to_le_bytes());
-    wav.extend_from_slice(b"WAVE");
-    wav.extend_from_slice(b"fmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&num_channels.to_le_bytes());
-    wav.extend_from_slice(&sample_rate.to_le_bytes());
-    wav.extend_from_slice(&byte_rate.to_le_bytes());
-    wav.extend_from_slice(&block_align.to_le_bytes());
-    wav.extend_from_slice(&bits_per_sample.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_size.to_le_bytes());
+    wav.extend_from_slice(&crate::audio::dictation_wav_header(data_size));
 }
 
 pub fn encode_wav_16k_mono(samples: &[i16]) -> Vec<u8> {

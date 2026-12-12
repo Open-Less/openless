@@ -25,3 +25,13 @@ export function getGuideVideo(key: GuideVideoKey): HTMLVideoElement | null {
 export function preloadGuideVideos(pages: readonly { video: GuideVideoKey }[]): void {
   for (const { video } of pages) getGuideVideo(video);
 }
+
+/** Release decoded video decoders/buffers once onboarding or tutorial closes. */
+export function releaseGuideVideos(): void {
+  for (const video of pool.values()) {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+  }
+  pool.clear();
+}

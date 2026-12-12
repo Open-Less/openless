@@ -10,6 +10,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[cfg(test)]
+static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn failure(e: impl std::fmt::Display) -> BackendError {
     BackendError::new(BackendErrorCode::Persistence, e.to_string())
 }
@@ -37,10 +40,8 @@ impl CredentialMetadataStore for DiskMetadata {
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let path = self.path.clone();
         Box::pin(async move {
-            let temporary = path.with_extension("tmp");
-            std::fs::write(&temporary, serde_json::to_vec(&metadata).map_err(failure)?)
-                .map_err(failure)?;
-            std::fs::rename(temporary, path).map_err(failure)
+            let payload = serde_json::to_vec(&metadata).map_err(failure)?;
+            openless_core::fs_ops::write_private_atomic(&path, &payload).map_err(failure)
         })
     }
     fn channel_has_secrets(
@@ -115,9 +116,7 @@ impl CredentialStore for HarmonyCredentials {
         let values = self.values.clone();
         Box::pin(async move {
             let meta = metadata.load_metadata().await?;
-            let asr = meta.active_provider(ProviderSlot::Asr);
-            let llm = meta.active_provider(ProviderSlot::Llm);
-            let omni = meta.active_provider(ProviderSlot::Omni);
+            let active = ActiveCredentialProviders::resolve(&meta, None, false, false);
             let values = values.lock().map_err(failure)?;
             let get = |provider: &str, account: &str| {
                 values
@@ -128,71 +127,26 @@ impl CredentialStore for HarmonyCredentials {
                     })
                     .map(|(_, v)| v.expose_secret().to_owned())
             };
-            let has = |provider: &str, account: &str| {
-                get(provider, account).is_some_and(|v| !v.trim().is_empty())
-            };
-            let omni_headers_auth = openless_core::provider_rules::is_realtime_omni_provider(&omni)
-                && get(&omni, OMNI_REALTIME_OPTIONS_ACCOUNT).is_some_and(|value| {
+            let headers_auth = openless_core::provider_rules::is_realtime_omni_provider(&active.omni)
+                && get(&active.omni, OMNI_REALTIME_OPTIONS_ACCOUNT).is_some_and(|value| {
                     RealtimeOptions::parse(&value)
                         .is_ok_and(|options| options.auth_mode == RealtimeAuthMode::Headers)
                 });
-            let config = openless_core::provider_rules::CredentialConfiguration {
-                asr_api_key: has(&asr, "asr.api_key"),
-                asr_endpoint: has(&asr, "asr.endpoint"),
-                asr_model: has(&asr, "asr.model"),
-                volcengine_service: get(&asr, "volcengine.service"),
-                volcengine_auth_mode: get(&asr, "volcengine.auth_mode"),
-                volcengine_app_key: has(&asr, "volcengine.app_key"),
-                volcengine_access_key: has(&asr, "volcengine.access_key"),
-                volcengine_api_key: has(&asr, "volcengine.api_key"),
-                volcengine_resource_id: has(&asr, "volcengine.resource_id"),
-                xfyun_app_id: has(&asr, "xfyun.app_id"),
-                xfyun_api_key: has(&asr, "xfyun.api_key"),
-                tencent_cloud_app_id: has(&asr, "tencent_cloud.app_id"),
-                tencent_cloud_secret_id: has(&asr, "tencent_cloud.secret_id"),
-                tencent_cloud_secret_key: has(&asr, "tencent_cloud.secret_key"),
-                llm_api_key: has(&llm, "ark.api_key"),
-                llm_endpoint: has(&llm, "ark.endpoint"),
-                llm_model: has(&llm, "ark.model_id"),
-                llm_api_key_required: true,
-                // Core's readiness check accepts an explicitly selected headers-only mode.
-                omni_api_key: omni_headers_auth || has(&omni, OMNI_API_KEY_ACCOUNT),
-                omni_endpoint: has(&omni, "omni.endpoint"),
-                omni_model: has(&omni, "omni.model"),
-                ..Default::default()
+            let has = |ns, provider: &str, account: &str| {
+                (headers_auth && ns == CredentialNamespace::Omni && account == OMNI_API_KEY_ACCOUNT)
+                    || get(provider, account).is_some_and(|v| !v.trim().is_empty())
             };
-            let provider_type = |kind, id: &str| {
-                meta.list_channels(kind)
-                    .into_iter()
-                    .find(|c| c.id == id)
-                    .map(|c| c.provider_type)
-                    .unwrap_or_else(|| id.into())
-            };
-            let pipeline_mode = openless_core::shared_types::effective_pipeline_mode(
-                prefs.multimodal_pipeline_enabled,
-                prefs.pipeline_mode,
-            );
-            let asr_configured = openless_core::provider_rules::asr_configured(
-                &provider_type(ChannelKind::Asr, &asr),
-                &config,
+            Ok(compute_credentials_status(
+                &active,
+                &prefs,
+                has,
+                get(&active.asr, VOLCENGINE_SERVICE_ACCOUNT),
+                get(&active.asr, VOLCENGINE_AUTH_MODE_ACCOUNT),
+                None,
+                Some(true),
                 Some(false),
-            );
-            let llm_configured = openless_core::provider_rules::llm_configured(
-                &provider_type(ChannelKind::Llm, &llm),
-                &config,
-            );
-            Ok(CredentialsStatus {
-                active_asr_provider: asr,
-                active_llm_provider: llm,
-                pipeline_mode,
-                asr_configured,
-                llm_configured,
-                omni_configured: openless_core::provider_rules::omni_configured(&omni, &config),
-                volcengine_configured: openless_core::provider_rules::volcengine_configured(
-                    &config,
-                ),
-                ark_configured: llm_configured,
-            })
+                false,
+            ))
         })
     }
     fn read(
@@ -566,6 +520,46 @@ mod tests {
                 .unwrap();
             assert!(store.read(unscoped).await.unwrap().is_none());
         });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_metadata_saves_are_atomic_and_leave_no_temp_files() {
+        let root = std::env::temp_dir().join(format!(
+            "openless-harmony-atomic-meta-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("channels.json");
+        let meta = Arc::new(DiskMetadata {
+            path: path.clone(),
+            values: Arc::new(Mutex::new(HashMap::new())),
+        });
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let mut tasks = Vec::new();
+            for _ in 0..8 {
+                let meta = meta.clone();
+                tasks.push(tokio::spawn(async move {
+                    for _ in 0..8 {
+                        meta.save_metadata(CredentialMetadata::default())
+                            .await
+                            .unwrap();
+                    }
+                }));
+            }
+            for task in tasks {
+                task.await.unwrap();
+            }
+            assert!(meta.load_metadata().await.is_ok());
+        });
+        let leftover_temps: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftover_temps.is_empty(), "leftover temp files: {leftover_temps:?}");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

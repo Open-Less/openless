@@ -191,6 +191,9 @@ mod tests {
             })
             .await;
 
-        assert!(matches!(result, Err(WindowsImeSessionError::Ipc(_))));
+        assert!(matches!(
+            result,
+            Err(WindowsImeSessionError::TargetUnavailable(_))
+        ));
     }
 }

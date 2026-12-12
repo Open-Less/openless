@@ -288,6 +288,7 @@ pub struct SiwcService {
     pending: parking_lot::Mutex<BTreeMap<String, Pending>>,
     errors: parking_lot::Mutex<BTreeMap<String, SiwcError>>,
     jwks: tokio::sync::Mutex<Option<(u64, jsonwebtoken::jwk::JwkSet)>>,
+    changed: Arc<tokio::sync::Notify>,
 }
 impl SiwcService {
     pub fn new(vault: Arc<dyn SiwcVault>) -> Arc<Self> {
@@ -297,6 +298,7 @@ impl SiwcService {
             pending: Default::default(),
             errors: Default::default(),
             jwks: Default::default(),
+            changed: Arc::new(tokio::sync::Notify::new()),
         })
     }
     async fn load(&self) -> Result<store::Snapshot, SiwcError> {
@@ -310,7 +312,7 @@ impl SiwcService {
         mut f: impl FnMut(&mut Data) -> Result<T, SiwcError> + Send + 'static,
     ) -> Result<T, SiwcError> {
         let store = self.store.clone();
-        tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(move || {
             for _ in 0..16 {
                 let before = store.load()?;
                 let mut next = before.data.clone();
@@ -322,7 +324,9 @@ impl SiwcService {
             Err(error("busy"))
         })
         .await
-        .map_err(|_| error("storage_failed"))?
+        .map_err(|_| error("storage_failed"))??;
+        self.changed.notify_waiters();
+        Ok(result)
     }
     pub async fn status(&self, channel: &str) -> Result<SiwcStatus, SiwcError> {
         let data = self.load().await?.data;
@@ -1356,11 +1360,16 @@ impl SiwcAccess {
         }
     }
     pub async fn cancelled(&self) -> SiwcError {
+        // Event-driven cancellation instead of 1 Hz uncached OS Keychain polling:
+        // check once, then sleep until `SiwcService::change()` mutates registration state.
         loop {
+            let notified = self.service.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if let Err(error) = self.check().await {
                 return error;
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            notified.await;
         }
     }
     pub async fn record_error(&self, failure: SiwcError) -> Result<(), SiwcError> {

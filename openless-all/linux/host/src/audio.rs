@@ -34,7 +34,7 @@ impl LinuxCpalRecorder {
 }
 
 #[cfg(target_os = "linux")]
-const AUDIO_PROCESSING_QUEUE_CAPACITY: usize = 64;
+const AUDIO_PROCESSING_QUEUE_CAPACITY: usize = 512;
 
 #[cfg(target_os = "linux")]
 struct RawAudioFrame {
@@ -104,32 +104,39 @@ impl AudioProcessingWorker {
                 if let Some(queue) = far_end {
                     processor.attach_far_end(queue);
                 }
-                // 处理前的原始 PCM：只在需要时量化，避免常态多一次分配。
-                let write_raw =
-                    |frame: &RawAudioFrame,
-                     sink: &Option<Arc<std::sync::Mutex<LinuxWavWriter>>>| {
-                        let Some(writer) = sink.as_ref() else {
-                            return;
-                        };
-                        let pcm = openless_core::pcm_f32_to_i16_le(&frame.samples);
-                        if let Err(error) = writer
-                            .lock()
-                            .expect("Linux WAV writer lock poisoned")
-                            .append(&pcm)
-                        {
-                            log::warn!("Linux raw recording write failed: {error}");
-                        }
-                    };
+                // Raw archive must be normalized to canonical 16 kHz mono s16le to match
+                // LinuxWavWriter's header regardless of native mic sample rate / channel count.
+                let mut raw_normalizer =
+                    (raw_writer.is_some() || !write_processed).then(openless_core::PcmNormalizer::default);
                 while let Ok(frame) = receiver.recv() {
                     if crate::session_lifecycle::capture_blocked() { break; }
-                    // 「处理前」的额外档案永远拿原始帧。
-                    if raw_writer.is_some() {
-                        write_raw(&frame, &raw_writer);
-                    }
-                    // 只要了处理前、没要处理后：主档案也存原始帧，功能（回退/quick
-                    // note 播放）继续可用，且不会多出一份重复文件。
-                    if !write_processed {
-                        write_raw(&frame, &writer);
+                    if let Some(normalizer) = raw_normalizer.as_mut() {
+                        if let Some(raw_chunk) = normalizer.process(
+                            &frame.samples,
+                            frame.channels,
+                            frame.input_sample_rate,
+                        ) {
+                            if let Some(sink) = raw_writer.as_ref() {
+                                if let Err(error) = sink
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                    .append(&raw_chunk.pcm_i16_le)
+                                {
+                                    log::warn!("Linux raw recording write failed: {error}");
+                                }
+                            }
+                            if !write_processed {
+                                if let Some(sink) = writer.as_ref() {
+                                    if let Err(error) = sink
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                        .append(&raw_chunk.pcm_i16_le)
+                                    {
+                                        log::warn!("Linux raw recording write failed: {error}");
+                                    }
+                                }
+                            }
+                        }
                     }
                     let reference = reference_slot
                         .lock()
@@ -636,6 +643,14 @@ impl Drop for LinuxActiveRecording {
             thread.thread().unpark();
         }
         drop(self.reference.take());
+        if let Some(thread) = self.thread.take() {
+            if std::thread::current().id() != thread.thread().id() {
+                let _ = thread.join();
+            }
+        }
+        if let Some(processor) = self.processor.take() {
+            let _ = processor.finish();
+        }
         // Taking the guard here forces the field to be consumed (and therefore
         // restored) even if `stop()` is never reached — e.g. the handle is
         // dropped directly on an early error or during Core shutdown before it
@@ -1802,52 +1817,40 @@ impl LinuxWavWriter {
 impl Drop for LinuxWavWriter {
     fn drop(&mut self) {
         use std::io::{Seek as _, SeekFrom, Write as _};
-        let result = self
+        let header_result = self
             .file
             .seek(SeekFrom::Start(0))
-            .and_then(|_| self.file.write_all(&wav_header(self.bytes_written)))
-            .and_then(|_| self.file.sync_all());
-        if let Err(error) = result {
+            .and_then(|_| self.file.write_all(&wav_header(self.bytes_written)));
+        if let Err(error) = header_result {
             self.available
                 .store(false, std::sync::atomic::Ordering::Release);
             let _ = std::fs::remove_file(&self.path);
-            log::warn!("failed to finalize Linux recording archive: {error}");
+            log::warn!("failed to finalize Linux recording archive header: {error}");
+            return;
+        }
+        if let Err(error) = self.file.sync_data() {
+            // Header and audio payload were written cleanly; do not delete a valid
+            // recording merely because sync_data failed on a virtual/network FS.
+            log::warn!("failed to sync Linux recording archive: {error}");
         }
     }
 }
 
 pub(crate) fn wav_header(data_size: u32) -> [u8; 44] {
-    let mut header = [0u8; 44];
-    header[0..4].copy_from_slice(b"RIFF");
-    header[4..8].copy_from_slice(&data_size.saturating_add(36).to_le_bytes());
-    header[8..12].copy_from_slice(b"WAVE");
-    header[12..16].copy_from_slice(b"fmt ");
-    header[16..20].copy_from_slice(&16u32.to_le_bytes());
-    header[20..22].copy_from_slice(&1u16.to_le_bytes());
-    header[22..24].copy_from_slice(&1u16.to_le_bytes());
-    header[24..28].copy_from_slice(&16_000u32.to_le_bytes());
-    header[28..32].copy_from_slice(&32_000u32.to_le_bytes());
-    header[32..34].copy_from_slice(&2u16.to_le_bytes());
-    header[34..36].copy_from_slice(&16u16.to_le_bytes());
-    header[36..40].copy_from_slice(b"data");
-    header[40..44].copy_from_slice(&data_size.to_le_bytes());
-    header
+    openless_core::audio::dictation_wav_header(data_size)
 }
 
 #[cfg(test)]
 fn canonical_wav_pcm(wav: &[u8]) -> Result<&[u8], BackendError> {
-    if wav.len() <= 44
-        || &wav[..4] != b"RIFF"
-        || &wav[8..12] != b"WAVE"
-        || &wav[36..40] != b"data"
-        || !(wav.len() - 44).is_multiple_of(2)
-    {
-        return Err(BackendError::new(
-            BackendErrorCode::Persistence,
-            "Linux recording archive is not canonical 16 kHz mono PCM WAV",
-        ));
-    }
-    Ok(&wav[44..])
+    openless_core::audio::decode_dictation_wav(wav)
+        .ok()
+        .filter(|pcm| !pcm.is_empty())
+        .ok_or_else(|| {
+            BackendError::new(
+                BackendErrorCode::Persistence,
+                "Linux recording archive is not canonical 16 kHz mono PCM WAV",
+            )
+        })
 }
 
 #[cfg(any(target_os = "linux", test))]

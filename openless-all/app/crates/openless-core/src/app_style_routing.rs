@@ -237,7 +237,10 @@ impl AppStyleStore {
     }
 
     pub(crate) fn snapshot(&self) -> Result<AppStyleRouting, BackendError> {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        if state.is_err() && self.doc.is_persistent() {
+            *state = self.doc.load_object::<RoutingState>();
+        }
         state
             .as_ref()
             .map(|state| state.snapshot(&self.catalog.snapshot()))
@@ -249,7 +252,10 @@ impl AppStyleStore {
         app: &InputApp,
         location: Option<&str>,
     ) -> (Vec<String>, String) {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        if state.is_err() && self.doc.is_persistent() {
+            *state = self.doc.load_object::<RoutingState>();
+        }
         let Ok(state) = state.as_ref() else {
             return (
                 Vec::new(),
@@ -398,6 +404,9 @@ impl AppStyleStore {
         change: impl FnOnce(&mut RoutingState) -> Result<bool, BackendError>,
     ) -> Result<(), BackendError> {
         let mut state = self.state.lock().unwrap();
+        if state.is_err() && self.doc.is_persistent() {
+            *state = self.doc.load_object::<RoutingState>();
+        }
         let current = state.as_ref().map_err(Clone::clone)?;
         if self.doc.is_persistent() {
             let result = crate::cloud_sync_e2ee_store::gate::with_registered_mutation(

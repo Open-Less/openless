@@ -16,7 +16,7 @@ import { ensureFrontendDist, ensureNodeModules, runFrontendChecks } from './fron
 
 const PROTOCOL_REVISION = '0x4F4C0009';
 const WINDOWS_CAPSULE_RESOURCE = {
-  '../native-capsule/target/release/openless-native-capsule.exe': 'openless-native-capsule.exe',
+  '../../app/crates/openless-native-capsule/target/release/openless-native-capsule.exe': 'openless-native-capsule.exe',
 };
 
 function escapeXml(value) {
@@ -158,12 +158,12 @@ function buildWindowsNativeCapsule({ dryRun = false, env = process.env } = {}) {
       '--locked',
       '--release',
       '--manifest-path',
-      'native-capsule/Cargo.toml',
+      'crates/openless-native-capsule/Cargo.toml',
       '--target-dir',
-      'native-capsule/target',
+      'crates/openless-native-capsule/target',
     ],
     {
-      cwd: WINDOWS_ROOT,
+      cwd: APP_ROOT,
       env,
       dryRun,
       title: 'Build Windows native capsule helper',
@@ -229,7 +229,7 @@ function repairMsiWithLight({ version, env, dryRun }) {
   return msiPath;
 }
 
-function writeWindowsProvenanceAndSymbols({ version, diagnostics, dryRun, env }) {
+function writeWindowsProvenanceAndSymbols({ version, dryRun, env }) {
   if (dryRun) return;
   const bundleRoot = join(WINDOWS_TAURI_ROOT, 'target', 'release', 'bundle');
   const provDir = join(bundleRoot, 'provenance');
@@ -245,7 +245,6 @@ function writeWindowsProvenanceAndSymbols({ version, diagnostics, dryRun, env })
     app_version: version,
     platform: 'windows',
     protocol_revision: PROTOCOL_REVISION,
-    issue_1266_diagnostics: Boolean(diagnostics),
   };
   writeFileSync(
     join(provDir, 'openless-provenance.json'),
@@ -329,7 +328,6 @@ export function buildWindows({
   toolchain = 'msvc',
   mode = 'release',
   bundles = 'all',
-  diagnostics = false,
   smoke = false,
   prebuiltDist = process.env.OPENLESS_PREBUILT_DIST || '',
   dryRun = false,
@@ -381,7 +379,6 @@ export function buildWindows({
       });
 
   const tauriCli = resolveTauriCliInvocation(APP_ROOT);
-  const featureArgs = diagnostics ? ['--features', 'issue-1266-diagnostics'] : [];
   const wantNsis = bundles === 'all' || bundles.includes('nsis');
   const wantMsi =
     (bundles === 'all' || bundles.includes('msi')) &&
@@ -407,7 +404,6 @@ export function buildWindows({
         ...tauriCli.prefixArgs,
         'build',
         '--ci',
-        ...featureArgs,
         '--bundles',
         'nsis',
         '--config',
@@ -433,7 +429,6 @@ export function buildWindows({
           ...tauriCli.prefixArgs,
           'build',
           '--ci',
-          ...featureArgs,
           '--bundles',
           'msi',
           '--config',
@@ -453,7 +448,7 @@ export function buildWindows({
     } else {
       runCommand(
         tauriCli.command,
-        [...tauriCli.prefixArgs, 'bundle', ...featureArgs, '--bundles', 'msi', '--config', overlayPath],
+        [...tauriCli.prefixArgs, 'bundle', '--bundles', 'msi', '--config', overlayPath],
         {
           cwd: WINDOWS_ROOT,
           env: buildEnv,
@@ -468,7 +463,6 @@ export function buildWindows({
 
   writeWindowsProvenanceAndSymbols({
     version: parsed.version,
-    diagnostics,
     dryRun,
     env: buildEnv,
   });
@@ -527,37 +521,13 @@ export function checkWindows({
       '--lib',
       '--bins',
       '--tests',
-      '--no-run',
       '--timings',
     ],
     {
       cwd: APP_ROOT,
       env: cargoEnv,
       dryRun,
-      title: 'Compile Windows Tauri backend unit & host integration tests',
-    },
-  );
-
-  runCommand(
-    'cargo',
-    [
-      'build',
-      '--locked',
-      '--manifest-path',
-      '../windows/src-tauri/Cargo.toml',
-      '--profile',
-      'test',
-      '--lib',
-      '--bins',
-      '--features',
-      'issue-1266-diagnostics',
-      '--timings',
-    ],
-    {
-      cwd: APP_ROOT,
-      env: cargoEnv,
-      dryRun,
-      title: 'Compile Windows hang diagnostics feature configuration',
+      title: 'Run Windows Tauri backend unit & host integration tests',
     },
   );
 
@@ -585,18 +555,8 @@ export function checkWindows({
 
   runCommand(
     py.command,
-    [...py.prefixArgs, join(WINDOWS_ROOT, 'scripts', 'test-windows-hang-diagnostics.py')],
-    { cwd: APP_ROOT, env: pyEnv, dryRun, title: 'Run Windows hang diagnostics tests' },
-  );
-  runCommand(
-    py.command,
     [...py.prefixArgs, join(WINDOWS_ROOT, 'scripts', 'test-windows-runtime-target.py'), '--runtime'],
     { cwd: APP_ROOT, env: pyEnv, dryRun, title: 'Run Windows runtime target ownership tests' },
-  );
-  runCommand(
-    py.command,
-    [...py.prefixArgs, join(APP_ROOT, 'scripts', 'test-recorder-module.py')],
-    { cwd: APP_ROOT, env: pyEnv, dryRun, title: 'Run Windows native recorder module tests' },
   );
 
   runCommand(

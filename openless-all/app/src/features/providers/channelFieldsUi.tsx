@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { HeadingText } from '../../ui/layout/HeadingText';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { useLayoutStack, useConservativeLayout } from '../../lib/useMobileLayout';
 
 export function ChannelFormRow({

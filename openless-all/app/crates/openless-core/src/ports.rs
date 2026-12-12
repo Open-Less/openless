@@ -644,37 +644,82 @@ pub struct AudioCapture {
     pub pcm: Arc<CapturedPcm>,
 }
 
+/// Hard upper bound for in-memory captured PCM (~30 minutes @ 16 kHz mono s16le).
+/// Prevents unbounded RAM growth if a hotkey sticks or a recording is left running.
+pub const MAX_CAPTURED_PCM_BYTES: usize = crate::DICTATION_SAMPLE_RATE as usize * 2 * 60 * 30;
+
 #[derive(Default)]
 pub struct CapturedPcm {
     bytes: std::sync::Mutex<Vec<u8>>,
+    truncated: std::sync::atomic::AtomicBool,
 }
 
 impl CapturedPcm {
     pub fn snapshot(&self) -> Vec<u8> {
         self.bytes
             .lock()
-            .expect("captured PCM lock poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
 
+    /// Take ownership of the buffered PCM bytes without copying (avoids 2x peak RAM).
+    pub fn take(&self) -> Vec<u8> {
+        std::mem::take(
+            &mut *self
+                .bytes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
+
+    pub fn was_truncated(&self) -> bool {
+        self.truncated.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn duration_ms(&self) -> u64 {
-        (self.bytes.lock().expect("captured PCM lock poisoned").len() as u64).saturating_mul(1_000)
+        (self
+            .bytes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len() as u64)
+            .saturating_mul(1_000)
             / (u64::from(crate::DICTATION_SAMPLE_RATE) * 2)
     }
 }
 
 impl AudioConsumer for CapturedPcm {
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
-        self.bytes
+        if pcm.is_empty() {
+            return;
+        }
+        let mut guard = self
+            .bytes
             .lock()
-            .expect("captured PCM lock poisoned")
-            .extend_from_slice(pcm);
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let remaining = MAX_CAPTURED_PCM_BYTES.saturating_sub(guard.len());
+        // Preserve 2-byte s16le sample alignment.
+        let allowed = (remaining / 2) * 2;
+        if allowed == 0 {
+            self.truncated
+                .store(true, std::sync::atomic::Ordering::Release);
+            return;
+        }
+        let take = pcm.len().min(allowed);
+        guard.extend_from_slice(&pcm[..take]);
+        if take < pcm.len() {
+            self.truncated
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
     }
 }
 
 /// Sink for canonical 16 kHz / mono / signed 16-bit little-endian PCM chunks.
 pub trait AudioConsumer: Send + Sync {
     fn consume_pcm_chunk(&self, pcm: &[u8]);
+
+    /// Mark the end of the current VAD-gated segment without stopping the consumer.
+    /// Consumers that do not maintain streaming endpoint state can ignore this boundary.
+    fn finish_segment(&self) {}
 }
 
 /// Recording-time progress. Implementations must keep callbacks non-blocking.

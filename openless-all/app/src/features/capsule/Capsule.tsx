@@ -1,4 +1,4 @@
-import { motion } from 'framer-motion';
+import { motion } from 'motion/react';
 import { collectCapsuleInputRegions } from '../../lib/capsuleInputRegions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -347,6 +347,8 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
   const [referenceBadge, setReferenceBadge] = useState<ReferenceBadgeState | null>(null);
   const [, setReferenceNoticeExpiry] = useState(0);
   const [level, setLevel] = useState<number>(preview.level);
+  const pendingLevelRef = useRef<number>(preview.level);
+  const levelRafRef = useRef<number | null>(null);
   const [message, setMessage] = useState<string | undefined>(preview.message);
   const [localAsrText, setLocalAsrText] = useState(() =>
     isTauri ? '' : (new URLSearchParams(window.location.search).get('text') ?? ''),
@@ -452,7 +454,23 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
           const now = performance.now();
           setReferenceBadge((current) => updateReferenceBadge(current, p, now));
         }
-        setLevel(p.level ?? 0);
+        const nextLevel = p.level ?? 0;
+        if (p.state === 'recording') {
+          pendingLevelRef.current = nextLevel;
+          if (levelRafRef.current === null) {
+            levelRafRef.current = window.requestAnimationFrame(() => {
+              levelRafRef.current = null;
+              setLevel(pendingLevelRef.current);
+            });
+          }
+        } else {
+          if (levelRafRef.current !== null) {
+            window.cancelAnimationFrame(levelRafRef.current);
+            levelRafRef.current = null;
+          }
+          pendingLevelRef.current = nextLevel;
+          setLevel(nextLevel);
+        }
         setMessage(p.message ?? undefined);
         const previous = capsuleStateRef.current;
         capsuleStateRef.current = p.state;
@@ -567,6 +585,10 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
     });
     return () => {
       cancelled = true;
+      if (levelRafRef.current !== null) {
+        window.cancelAnimationFrame(levelRafRef.current);
+        levelRafRef.current = null;
+      }
       events.dispose();
     };
   }, [canShowReferences]);

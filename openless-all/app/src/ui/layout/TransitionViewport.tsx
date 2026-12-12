@@ -12,7 +12,7 @@ import { useReducedMotion } from '../../lib/motion';
 import { motionDuration, motionEasing } from '../../lib/motionTiming';
 import { getMotionTokens, scaledDuration } from '../../lib/motionTokens';
 import { useSmoothWheelScroll } from '../../lib/useSmoothWheelScroll';
-import { PageSkeleton } from '../../components/ui/PageSkeleton';
+import { PageSkeleton } from '../feedback/PageSkeleton';
 import './viewport.css';
 
 const PAGE_READY_WAIT_MS = 16;

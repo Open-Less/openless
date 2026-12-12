@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createDeletionBatch, IncompleteDeletion } from '../../../api/deletion-batch';
 import { useInteraction } from '../../../ui/overlays/InteractionProvider';
-import { SelectLite } from '../../../components/ui/SelectLite';
+import { SelectLite } from '../../../ui/controls/SelectLite';
 import { Button as Btn } from '../../../ui/controls/Button';
 import { SettingRow } from '../../../ui/controls/SettingRow';
 import { inputStyle } from '../../../ui/controls/settingsFieldStyles';

@@ -794,16 +794,7 @@ struct CapsuleLayoutState {
     topology: u64,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CapsuleSnapshot {
-    #[serde(flatten)]
-    pub(crate) payload: CapsulePayload,
-    pub(crate) transcript: String,
-    pub(crate) sequence: u64,
-    pub(crate) revision: u64,
-    pub(crate) payload_revision: u64,
-}
+pub(crate) use openless_desktop_tauri::hooks::CapsuleSnapshot;
 
 struct CapsuleMenuFrame {
     label: String,
@@ -1116,30 +1107,9 @@ impl TauriCapsuleWindow {
     where
         F: FnOnce(Self) + Send + 'static,
     {
-        self.run_on_main_thread_observed(crate::issue1266_debug::Kind::CapsuleDispatch, task)
-    }
-
-    fn run_on_main_thread_observed<F>(&self, kind: crate::issue1266_debug::Kind, task: F)
-        -> Result<(), String>
-    where
-        F: FnOnce(Self) + Send + 'static,
-    {
-        #[cfg(feature = "issue-1266-diagnostics")]
-        {
-            let dispatch = crate::issue1266_debug::MainDispatch::new(kind);
-            let capsule = dispatch.clone_handle(|| self.clone());
-            let result = self.app.run_on_main_thread(dispatch.wrap(move || task(capsule)))
-                .map_err(|error| error.to_string());
-            dispatch.dispatched(result.is_ok());
-            result
-        }
-        #[cfg(not(feature = "issue-1266-diagnostics"))]
-        {
-            let _ = kind;
-            let capsule = self.clone();
-            self.app.run_on_main_thread(move || task(capsule))
-                .map_err(|error| error.to_string())
-        }
+        let capsule = self.clone();
+        self.app.run_on_main_thread(move || task(capsule))
+            .map_err(|error| error.to_string())
     }
 
     fn restore_translation_menu(&self, owner: Option<(&str, openless_core::SessionId)>) -> Result<bool, String> {
@@ -1410,8 +1380,7 @@ impl TauriCapsuleWindow {
 
     /// Apply the user's display-target choice on the native main thread.
     pub(crate) fn sync_capsule_mirrors(&self) {
-        let _ = self.run_on_main_thread_observed(crate::issue1266_debug::Kind::MirrorDispatch,
-            |capsule| capsule.apply_capsule_mirrors());
+        let _ = self.run_on_main_thread(|capsule| capsule.apply_capsule_mirrors());
     }
 
     fn apply_capsule_mirrors(&self) {
@@ -1986,7 +1955,7 @@ impl TauriCapsuleWindow {
                 }
                 {
                     let host_for_main = host.clone();
-                    host.on_main_thread_observed(crate::issue1266_debug::Kind::LayoutDispatch, move || {
+                    host.on_main_thread(move || {
                         if let Some(capsule) = host_for_main.capsule_window() {
                             capsule.refresh_watched_layout(epoch);
                         }
@@ -2320,37 +2289,15 @@ impl TauriCoordinatorHost {
     where
         F: FnOnce() + Send + 'static,
     {
-        self.on_main_thread_observed(crate::issue1266_debug::Kind::HostDispatch, task);
-    }
-
-    fn on_main_thread_observed<F>(&self, kind: crate::issue1266_debug::Kind, task: F)
-    where
-        F: FnOnce() + Send + 'static,
-    {
-        #[cfg(feature = "issue-1266-diagnostics")]
-        let dispatch = crate::issue1266_debug::MainDispatch::new(kind);
-        #[cfg(feature = "issue-1266-diagnostics")]
-        let task = dispatch.wrap(task);
-        #[cfg(not(feature = "issue-1266-diagnostics"))]
-        let _ = kind;
-
         if MAIN_THREAD.get() == Some(&std::thread::current().id()) {
             task();
-            #[cfg(feature = "issue-1266-diagnostics")]
-            dispatch.dispatched(true);
             return;
         }
         // Borrow, never clone, the bound handle. On a worker this only queues;
         // the slot lock cannot re-enter on the same thread.
-        let queued = if let Some(app) = self.app.lock().as_ref() {
-            app.run_on_main_thread(task).is_ok()
-        } else {
-            false
-        };
-        #[cfg(feature = "issue-1266-diagnostics")]
-        dispatch.dispatched(queued);
-        #[cfg(not(feature = "issue-1266-diagnostics"))]
-        let _ = queued;
+        if let Some(app) = self.app.lock().as_ref() {
+            let _ = app.run_on_main_thread(task);
+        }
     }
 
     pub(crate) fn present_native_capsule(
@@ -2567,23 +2514,9 @@ impl TauriCoordinatorHost {
     where
         F: FnOnce() + Send + 'static,
     {
-        #[cfg(feature = "issue-1266-diagnostics")]
-        {
-            use crate::issue1266_debug::{Kind, MainDispatch};
-            let dispatch = MainDispatch::new(Kind::HostDispatch);
-            let app = dispatch.clone_handle(|| self.app());
-            let result = app.ok_or_else(|| "Tauri AppHandle is not bound".to_string())
-                .and_then(|app| app.run_on_main_thread(dispatch.wrap(task))
-                    .map_err(|error| error.to_string()));
-            dispatch.dispatched(result.is_ok());
-            result
-        }
-        #[cfg(not(feature = "issue-1266-diagnostics"))]
-        {
-            let app = self.app()
-                .ok_or_else(|| "Tauri AppHandle is not bound".to_string())?;
-            app.run_on_main_thread(task).map_err(|error| error.to_string())
-        }
+        let app = self.app()
+            .ok_or_else(|| "Tauri AppHandle is not bound".to_string())?;
+        app.run_on_main_thread(task).map_err(|error| error.to_string())
     }
 
     pub(crate) fn spawn<F>(&self, future: F) -> tauri::async_runtime::JoinHandle<F::Output>

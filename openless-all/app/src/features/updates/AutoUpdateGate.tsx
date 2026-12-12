@@ -5,7 +5,7 @@ import { useAutoUpdate } from './useAutoUpdate';
 import { getPlatformCapabilities } from '../../runtime/platform';
 import { getRuntimeEnvironment } from '../../runtime/environment';
 import type { PlatformCapabilities } from '../../api/contracts';
-import { useHotkeySettings } from '../../state/HotkeySettingsContext';
+import { useHotkeySettings } from '../../data/preferences';
 
 const AUTO_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const STARTUP_DELAY_MS = 4_000;

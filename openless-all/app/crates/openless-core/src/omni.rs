@@ -557,9 +557,22 @@ impl OmniProvider {
                     .await
             }
             Self::Gemini { provider, .. } => {
-                let text = provider
-                    .complete_omni(system_prompt, user_text, wav_bytes)
-                    .await?;
+                if should_cancel() {
+                    return Err(LLMError::Network("cancelled".into()));
+                }
+                let cancellation = async {
+                    while !should_cancel() {
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    }
+                };
+                let text = tokio::select! {
+                    biased;
+                    _ = cancellation => return Err(LLMError::Network("cancelled".into())),
+                    result = provider.complete_omni(system_prompt, user_text, wav_bytes) => result?,
+                };
+                if should_cancel() {
+                    return Err(LLMError::Network("cancelled".into()));
+                }
                 on_delta(&text);
                 Ok(text)
             }

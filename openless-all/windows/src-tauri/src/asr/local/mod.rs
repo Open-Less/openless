@@ -1,5 +1,4 @@
 //! Foundry and Sherpa native speech recognition runtimes.
-use openless_tauri_shared::asr_local::blocking_decode;
 pub mod foundry;
 pub mod foundry_native;
 pub mod foundry_provider;

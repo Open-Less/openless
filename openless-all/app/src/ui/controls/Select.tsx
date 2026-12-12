@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { useTranslation } from 'react-i18next';
 import { useAppViewport, usePopupViewport } from '../layout/AppViewport';
 
-import { Icon } from '../../components/Icon';
+import { Icon } from '../icons/Icon';
 import { EmptyState } from '../feedback/EmptyState';
 
 interface SelectProps {

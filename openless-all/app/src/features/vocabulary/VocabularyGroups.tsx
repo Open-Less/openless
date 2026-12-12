@@ -17,10 +17,11 @@ import {
   writeVocabGroup,
 } from '../../api/vocabulary';
 import { listenVocabularyChanges } from '../../api/vocabulary-events';
-import { ExpandingSearch } from '../../components/ExpandingSearch';
-import { Icon } from '../../components/Icon';
-import { KubaiLineIcon } from '../../components/KubaiLineIcon';
+import { ExpandingSearch } from '../../ui/controls/ExpandingSearch';
+import { Icon } from '../../ui/icons/Icon';
+import { KubaiLineIcon } from '../../ui/icons/KubaiLineIcon';
 import { toUserFacingError } from '../../lib/userFacingError';
+import { useProgressiveListRows } from '../../lib/useInitialListRows';
 import { Button } from '../../ui/controls/Button';
 import { Segmented } from '../../ui/controls/Segmented';
 import { FieldFrame, TextField } from '../../ui/controls/TextField';
@@ -508,6 +509,17 @@ function CustomGroupVocabulary({
   const isBusy = busy || mutating;
   const selectedCount = selectedIds.size;
   const canSelectMore = visibleEntries.some((entry) => !selectedIds.has(entry.id));
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const {
+    visibleRows: renderedEntries,
+    hasMore,
+    sentinelRef,
+  } = useProgressiveListRows(visibleEntries, {
+    initialCount: 80,
+    batchSize: 80,
+    resetKey: `${group.id}\0${filter}\0${needle}`,
+    scrollRootRef: scrollRef,
+  });
 
   return (
     <>
@@ -590,7 +602,7 @@ function CustomGroupVocabulary({
         );
       })()}
 
-      <div className="ol-thinscroll ol-scroll-fade ol-vocab-scroll" style={{ flex: 1, minHeight: 0 }}>
+      <div ref={scrollRef} className="ol-thinscroll ol-scroll-fade ol-vocab-scroll" style={{ flex: 1, minHeight: 0 }}>
         {group.phrases.length === 0 ? (
           <EmptyState
             size="page"
@@ -635,7 +647,7 @@ function CustomGroupVocabulary({
           />
         ) : (
           <div className="ol-grid-12 ol-vocab-grid">
-            {visibleEntries.map((entry) => (
+            {renderedEntries.map((entry) => (
               <VocabularyWordCard
                 key={entry.id}
                 entry={entry}
@@ -654,6 +666,13 @@ function CustomGroupVocabulary({
                 onRemove={() => void removeEntries([entry.id], entry)}
               />
             ))}
+            {hasMore && (
+              <div
+                ref={sentinelRef}
+                aria-hidden="true"
+                style={{ gridColumn: '1 / -1', height: 1 }}
+              />
+            )}
           </div>
         )}
       </div>

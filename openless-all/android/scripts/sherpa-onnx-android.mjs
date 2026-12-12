@@ -17,13 +17,13 @@ export const SHERPA_ONNX_ANDROID_ARCHIVE = {
 export const SHERPA_ONNX_ANDROID_ABI = 'arm64-v8a';
 export const SHERPA_ONNX_ANDROID_LIBS = ['libsherpa-onnx-c-api.so', 'libonnxruntime.so'];
 
-const appRoot = fileURLToPath(new URL('../../app/', import.meta.url));
+const androidRustRoot = fileURLToPath(new URL('../rust/', import.meta.url));
 
-export function sherpaOnnxAndroidCacheDir(root = appRoot) {
-  return join(root, 'src-tauri', 'target', 'sherpa-onnx-android', `v${SHERPA_ONNX_VERSION}`);
+export function sherpaOnnxAndroidCacheDir(root = androidRustRoot) {
+  return join(root, 'target', 'sherpa-onnx-android', `v${SHERPA_ONNX_VERSION}`);
 }
 
-export function sherpaOnnxAndroidLibDir(root = appRoot) {
+export function sherpaOnnxAndroidLibDir(root = androidRustRoot) {
   return join(sherpaOnnxAndroidCacheDir(root), 'jniLibs', SHERPA_ONNX_ANDROID_ABI);
 }
 
@@ -33,7 +33,7 @@ async function sha256Of(path) {
   return hash.digest('hex');
 }
 
-export async function ensureSherpaOnnxAndroidLibs({ root = appRoot, log = console.log } = {}) {
+export async function ensureSherpaOnnxAndroidLibs({ root = androidRustRoot, log = console.log } = {}) {
   const libDir = sherpaOnnxAndroidLibDir(root);
   if (SHERPA_ONNX_ANDROID_LIBS.every((lib) => existsSync(join(libDir, lib)))) return libDir;
 

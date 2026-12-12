@@ -233,7 +233,7 @@ impl UsageRecord {
 
 pub struct UsageLedger {
     doc: DocHandle,
-    records: Mutex<Option<Vec<UsageRecord>>>,
+    lock: Mutex<()>,
     generation: AtomicU64,
 }
 
@@ -379,17 +379,16 @@ impl UsageLedger {
 
     fn at_scope(scope: Scope) -> Result<Self, BackendError> {
         let doc = DocHandle::open(&scope, "service-usage.json");
-        let mut records = doc.load_usage_records()?;
+        let records = doc.load_usage_records()?;
         if records.len() > MAX_RECORDS {
             return Err(persistence_error("invalid service usage"));
         }
         if records.iter().any(|record| !record.valid()) {
             return Err(persistence_error("invalid service usage record"));
         }
-        records.sort_unstable_by_key(retention_key);
         Ok(Self {
             doc,
-            records: Mutex::new(Some(records)),
+            lock: Mutex::new(()),
             generation: AtomicU64::new(0),
         })
     }
@@ -411,57 +410,35 @@ impl UsageLedger {
         expected_generation: u64,
         records: impl IntoIterator<Item = UsageRecord>,
     ) -> Result<bool, BackendError> {
-        let mut state = self
-            .records
+        let _guard = self
+            .lock
             .lock()
             .map_err(|_| persistence_error("lock service usage"))?;
         if self.generation.load(Ordering::Acquire) != expected_generation {
             return Ok(false);
         }
-        if state.is_none() {
-            return Err(persistence_error("service usage needs reload"));
-        }
         let records: Vec<_> = records.into_iter().collect();
-        let result = self
-            .doc
-            .store(|tx| crate::store::usage_rows::merge_retained(tx, &records));
-        if let Err(error) = &result {
-            if error.code == crate::BackendErrorCode::OutcomeUnknown {
-                *state = None;
-            }
-        }
-        result
+        self.doc
+            .store(|tx| crate::store::usage_rows::merge_retained(tx, &records))
     }
 
     pub fn list(&self) -> Result<Vec<UsageRecord>, BackendError> {
-        let mut state = self
-            .records
+        let _guard = self
+            .lock
             .lock()
             .map_err(|_| persistence_error("lock service usage"))?;
-        if state.is_none() {
-            return Err(persistence_error("service usage needs reload"));
-        }
         let mut records = self.doc.load_usage_records()?;
         records.sort_unstable_by_key(retention_key);
-        *state = Some(records.clone());
         Ok(records)
     }
 
     pub fn clear(&self) -> Result<(), BackendError> {
-        let mut state = self
-            .records
+        let _guard = self
+            .lock
             .lock()
             .map_err(|_| persistence_error("lock service usage"))?;
         self.generation.fetch_add(1, Ordering::AcqRel);
-        if state.is_none() {
-            return Err(persistence_error("service usage needs reload"));
-        }
-        if let Err(error) = self.doc.store(|tx| crate::store::usage_rows::clear(tx)) {
-            *state = None;
-            return Err(error);
-        }
-        *state = Some(Vec::new());
-        Ok(())
+        self.doc.store(|tx| crate::store::usage_rows::clear(tx))
     }
 }
 

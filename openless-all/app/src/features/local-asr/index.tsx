@@ -77,7 +77,7 @@ import {
 } from '../../api/local-asr';
 import { restartApp } from '../../api/permissions';
 import { getCredentials, listenCredentialStatusChanges } from '../../api/providers';
-import { SelectLite } from '../../components/ui/SelectLite';
+import { SelectLite } from '../../ui/controls/SelectLite';
 import { listenModelProgress } from '../../data/model-progress';
 import { useHotkeySettings } from '../../data/preferences';
 import { useLayoutStack } from '../../lib/useMobileLayout';

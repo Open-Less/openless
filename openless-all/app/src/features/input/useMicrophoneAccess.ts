@@ -5,11 +5,6 @@ import {
   requestMicrophonePermission,
 } from '../../api/permissions';
 import type { PermissionStatus } from '../../api/contracts';
-import { getPlatformCapabilities } from '../../runtime/platform';
-import {
-  checkAndroidMicrophoneAccess,
-  requestAndroidMicrophoneAccess,
-} from '@android/lib/androidMicrophonePermission';
 
 /** Entry reads are passive. Only an explicit action can request access or open Settings. */
 export function useMicrophoneAccess(enabled: boolean) {
@@ -23,12 +18,9 @@ export function useMicrophoneAccess(enabled: boolean) {
     setError(null);
     setStatus('loading');
     try {
-      const caps = await getPlatformCapabilities();
-      if (current !== revision.current) return;
-      const android = caps.platform === 'android';
       const next = requestAccess
-        ? await (android ? requestAndroidMicrophoneAccess() : requestMicrophonePermission())
-        : await (android ? checkAndroidMicrophoneAccess() : checkMicrophonePermission());
+        ? await requestMicrophonePermission()
+        : await checkMicrophonePermission();
       if (current !== revision.current) return;
       setStatus(next);
       if (requestAccess && (next === 'denied' || next === 'restricted')) {

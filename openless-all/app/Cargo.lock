@@ -3228,7 +3228,6 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.23.1",
- "bzip2",
  "chrono",
  "cpal",
  "dbus",
@@ -3238,12 +3237,11 @@ dependencies = [
  "image",
  "keyring",
  "libc",
- "libloading",
  "local-ip-address",
  "log",
  "oo7",
  "openless-core",
- "parking_lot",
+ "openless-sherpa-engine",
  "rcgen",
  "reqwest",
  "roxmltree",
@@ -3252,7 +3250,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "simplelog",
- "tar",
  "tempfile",
  "time",
  "tokio",
@@ -3283,6 +3280,24 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "openless-sherpa-engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bzip2",
+ "libloading",
+ "openless-core",
+ "parking_lot",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tar",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

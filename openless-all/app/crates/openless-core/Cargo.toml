@@ -11,6 +11,8 @@ publish = false
 # Local filesystem adapter for standalone integration-test binaries only.
 test-filesystem = []
 ask-attachments = ["dep:image", "dep:lopdf"]
+qa-harness = []
+test-support = []
 
 [dependencies]
 micyou-dsp = { path = "../micyou-dsp" }
@@ -64,3 +66,71 @@ zip = "9.0.0"
 openless-core = { path = ".", features = ["test-filesystem"] }
 rsa = "0.9.10"
 rand = "0.8.8"
+
+[[example]]
+name = "dictation_latency"
+required-features = ["test-support"]
+
+[[example]]
+name = "gemini_transcribe_smoke"
+required-features = ["test-support"]
+
+[[test]]
+name = "auxiliary_voice_lifecycle"
+required-features = ["test-support"]
+
+[[test]]
+name = "contract_2"
+required-features = ["test-support"]
+
+[[test]]
+name = "dictation_target_capture"
+required-features = ["test-support"]
+
+[[test]]
+name = "gemini_live_dictation"
+required-features = ["test-support"]
+
+[[test]]
+name = "history_retranscription"
+required-features = ["test-support"]
+
+[[test]]
+name = "preferences_profile_and_extensions"
+required-features = ["test-support"]
+
+[[test]]
+name = "qa_answer_replacement"
+required-features = ["test-support"]
+
+[[test]]
+name = "qa_contract"
+required-features = ["test-support"]
+
+[[test]]
+name = "qa_edit_voice_lease"
+required-features = ["test-support"]
+
+[[test]]
+name = "remote_input_contract"
+required-features = ["test-support"]
+
+[[test]]
+name = "selection_contract"
+required-features = ["test-support"]
+
+[[test]]
+name = "selection_voice_contract"
+required-features = ["test-support"]
+
+[[test]]
+name = "settings_field_updates"
+required-features = ["test-support"]
+
+[[test]]
+name = "style_icon_contract"
+required-features = ["test-support"]
+
+[[test]]
+name = "voice_activation_linked"
+required-features = ["test-support"]

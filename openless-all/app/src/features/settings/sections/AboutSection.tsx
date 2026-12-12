@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Row } from '../../../components/ui/Row';
+import { Row } from '../../../ui/controls/Row';
 import { getPlatformCapabilities } from '../../../runtime/platform';
 import { openExternal } from '../../../api/files';
 import type { PlatformCapabilities } from '../../../api/contracts';

@@ -47,6 +47,11 @@ fn matching_key(cert: &[u8], key: &[u8]) -> Result<(), String> {
 }
 
 fn parse_cert(cert: &[u8]) -> Result<CertificateParams, String> {
+    let (remaining, _) = x509_parser::parse_x509_certificate(cert)
+        .map_err(|error| format!("invalid remote TLS certificate: {error}"))?;
+    if !remaining.is_empty() {
+        return Err("remote TLS certificate has trailing bytes".into());
+    }
     CertificateParams::from_ca_cert_der(&CertificateDer::from(cert))
         .map_err(|error| format!("invalid remote TLS certificate: {error}"))
 }
@@ -154,26 +159,26 @@ fn valid_leaf(identity: &StoredIdentity, sans: &[String], now: OffsetDateTime) -
     .build() else {
         return false;
     };
-    let Some(name) = sans
-        .first()
-        .and_then(|name| rustls::pki_types::ServerName::try_from(name.clone()).ok())
-    else {
-        return false;
-    };
     let Ok(timestamp) = u64::try_from(now.unix_timestamp()) else {
         return false;
     };
-    verifier
-        .verify_server_cert(
-            &CertificateDer::from(identity.leaf_cert.as_slice()),
-            &[],
-            &name,
-            &[],
-            rustls::pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_secs(
-                timestamp,
-            )),
-        )
-        .is_ok()
+    !sans.is_empty()
+        && sans.iter().all(|name| {
+            let Ok(name) = rustls::pki_types::ServerName::try_from(name.clone()) else {
+                return false;
+            };
+            verifier
+                .verify_server_cert(
+                    &CertificateDer::from(identity.leaf_cert.as_slice()),
+                    &[],
+                    &name,
+                    &[],
+                    rustls::pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_secs(
+                        timestamp,
+                    )),
+                )
+                .is_ok()
+        })
 }
 
 pub fn load_or_create(directory: &Path, sans: &[String]) -> Result<TlsIdentity, String> {

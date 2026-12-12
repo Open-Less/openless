@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { Button } from '../../ui/controls/Button';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { TextField } from '../../ui/controls/TextField';

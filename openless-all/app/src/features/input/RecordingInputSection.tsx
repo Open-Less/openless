@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CapsuleStylePreview } from '../../components/OpenLessCapsule';
+import { CapsuleStylePreview } from '../capsule/OpenLessCapsule';
 import { parseCapsuleStyle } from '../../lib/capsuleLayout';
-import { ShortcutRecorder } from '../../components/ShortcutRecorder';
+import { ShortcutRecorder } from './ShortcutRecorder';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { toUserFacingError } from '../../lib/userFacingError';
 import { playRecordStartCue } from '../../lib/audioCue';
@@ -43,12 +43,12 @@ import type {
   MacosNewlineMode,
 } from '../../api/contracts';
 import { useHotkeySettings } from '../../data/preferences';
-import { SelectLite } from '../../components/ui/SelectLite';
+import { SelectLite } from '../../ui/controls/SelectLite';
 
 import { Card } from '../../ui/layout/Card';
 import { SettingsRowsSkeleton } from '../../ui/feedback/LoadingSkeleton';
 import { Button as Btn } from '../../ui/controls/Button';
-import { Segmented } from '../../components/ui/Segmented';
+import { Segmented } from '../../ui/controls/Segmented';
 import { SectionTitle } from '../../ui/layout/SectionTitle';
 import { SettingRow, Toggle } from '../../ui/controls/SettingRow';
 import { TextField } from '../../ui/controls/TextField';

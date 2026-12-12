@@ -5,6 +5,8 @@ compile_error!("openless-windows only supports Windows");
 
 mod activity_app_icons;
 mod asr;
+#[doc(hidden)]
+pub use asr::local::{sherpa_runtime::WindowsSherpaBackend, SherpaOnnxAsr, SherpaOnnxRuntime};
 mod audio_mute;
 
 mod cli;
@@ -18,6 +20,8 @@ mod desktop_resources;
 use openless_tauri_shared::native_audio_cue;
 mod native_capsule;
 mod qa_adapter;
+#[cfg(feature = "qa-harness")]
+use openless_desktop_tauri::qa_harness_server;
 mod tauri_coordinator_host;
 // MMDevice notifies the tray when microphones change.
 mod device_watch;
@@ -29,9 +33,7 @@ mod host_document;
 mod hotkey;
 mod insertion;
 mod dictation_references;
-mod issue1266_debug;
 mod llm_gemini;
-mod macos_mic_mode;
 mod mouse_dictation;
 mod net;
 mod omni;
@@ -44,7 +46,7 @@ mod remote_server;
 mod selection;
 mod shortcut_binding;
 mod side_aware_combo;
-mod tauri_events;
+use openless_desktop_tauri::tauri_events;
 use openless_tauri_shared::remote_server::tls_crypto;
 mod types;
 mod unicode_keystroke;
@@ -69,6 +71,47 @@ static LESS_COMPUTER_PANEL_EPOCH: std::sync::atomic::AtomicU64 =
 static VOICE_EDIT_PANEL_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 static TRAY_MICROPHONE_WATCHER_STOPPING: AtomicBool = AtomicBool::new(false);
+
+fn tray_microphone_stop_signal() -> &'static (std::sync::Mutex<bool>, std::sync::Condvar) {
+    static SIGNAL: std::sync::OnceLock<(std::sync::Mutex<bool>, std::sync::Condvar)> =
+        std::sync::OnceLock::new();
+    SIGNAL.get_or_init(|| (std::sync::Mutex::new(false), std::sync::Condvar::new()))
+}
+
+fn reset_tray_microphone_watcher_stop() {
+    TRAY_MICROPHONE_WATCHER_STOPPING.store(false, Ordering::Release);
+    let (lock, _) = tray_microphone_stop_signal();
+    let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *stopped = false;
+}
+
+fn signal_tray_microphone_watcher_stop() {
+    TRAY_MICROPHONE_WATCHER_STOPPING.store(true, Ordering::Release);
+    let (lock, cv) = tray_microphone_stop_signal();
+    let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *stopped = true;
+    cv.notify_all();
+}
+
+fn wait_tray_microphone_stop(timeout: Duration) -> bool {
+    let (lock, cv) = tray_microphone_stop_signal();
+    let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let deadline = std::time::Instant::now() + timeout;
+    while !*stopped && !TRAY_MICROPHONE_WATCHER_STOPPING.load(Ordering::Acquire) {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        let (next, res) = cv
+            .wait_timeout(stopped, remaining)
+            .unwrap_or_else(|e| e.into_inner());
+        stopped = next;
+        if res.timed_out() {
+            break;
+        }
+    }
+    *stopped || TRAY_MICROPHONE_WATCHER_STOPPING.load(Ordering::Acquire)
+}
 struct TrayMicrophoneDeviceCache(parking_lot::Mutex<Vec<recorder::MicrophoneDevice>>);
 use tauri::menu::{
     CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder, Submenu, SubmenuBuilder,
@@ -99,13 +142,232 @@ pub(crate) fn set_backend_preferences_for_test(
 #[path = "../../../app/hosts/filesystem.rs"]
 mod filesystem;
 
+struct WindowsDesktopHostHooks;
+
+impl openless_desktop_tauri::hooks::DesktopHostHooks for WindowsDesktopHostHooks {
+    fn app_version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    fn is_unsupported_asr_provider(&self, provider: &str) -> bool {
+        build_identity::is_unsupported_legacy_asr_provider(provider)
+    }
+
+    fn shortcut_policy(&self) -> openless_tauri_shared::shortcut_binding::ShortcutPlatformPolicy {
+        openless_tauri_shared::shortcut_binding::ShortcutPlatformPolicy::windows()
+    }
+
+    fn open_path_in_file_manager(&self, path: &std::path::Path) -> Result<(), String> {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        fn wide_null(value: &str) -> Vec<u16> {
+            value.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+
+        let operation = wide_null("open");
+        let target = wide_null(&path.display().to_string());
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(operation.as_ptr()),
+                PCWSTR(target.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result.0 as isize <= 32 {
+            Err(format!("ShellExecuteW failed: {}", result.0 as isize))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn refresh_tray_microphone_menu(&self, app: &AppHandle) -> Result<(), String> {
+        refresh_tray_microphone_menu(app).map_err(|e| e.to_string())
+    }
+
+    fn log_dir_path(&self) -> std::path::PathBuf {
+        log_dir_path()
+    }
+
+    fn capture_frontmost_app(&self) -> Option<String> {
+        coordinator::capture_frontmost_app()
+    }
+
+    fn copy_text_to_clipboard(&self, text: &str) -> Result<(), String> {
+        insertion::copy_text_to_clipboard(text)
+    }
+
+    fn retire_dictation_references(&self, session_id: openless_core::SessionId) {
+        dictation_references::retire(session_id);
+    }
+
+    fn hide_less_computer_surface(&self, app: &AppHandle) {
+        hide_less_computer_window(app);
+        hide_less_computer_glow(app);
+    }
+
+    fn show_main_window(&self, app: &AppHandle) {
+        show_main_window(app);
+    }
+
+    fn on_startup_preferences(&self, preferences: &openless_core::UserPreferences) {
+        let target = openless_core::WindowsKeyboardRuntimeTarget::from(preferences);
+        if let Err(error) = windows_ime_profile::apply_windows_openless_keyboard_list(
+            target.openless_language_profile_enabled,
+        ) {
+            log::warn!("[windows-ime] startup keyboard visibility failed: {error}");
+        }
+    }
+
+    fn apply_windows_keyboard(
+        &self,
+        target: &openless_core::WindowsKeyboardRuntimeTarget,
+    ) -> Result<(), String> {
+        windows_ime_profile::apply_windows_openless_keyboard_list(
+            target.openless_language_profile_enabled,
+        )
+    }
+
+    fn sync_low_latency_capture(&self, prefs: &openless_core::UserPreferences) {
+        let warm_hub = recorder::warm_capture_hub();
+        warm_hub.configure(
+            recorder::warm_capture_enabled(
+                prefs.low_latency_dictation_enabled,
+                warm_hub.activation_is_active(),
+            ),
+            (!prefs.microphone_device_name.trim().is_empty())
+                .then(|| prefs.microphone_device_name.clone()),
+            openless_core::AudioProcessingConfig {
+                enhancement_enabled: prefs.audio_enhancement_enabled,
+                echo_cancellation_enabled: prefs.echo_cancellation_enabled,
+                dsp: prefs.audio_dsp,
+            },
+        );
+    }
+
+    fn windows_ime_status(&self) -> openless_core::shared_types::WindowsImeStatus {
+        windows_ime_profile::get_windows_ime_status()
+    }
+
+    fn voice_edit_open_on_blocking_pool(&self) -> bool {
+        true
+    }
+
+    fn refresh_voice_activation_after_sherpa_download(&self) -> bool {
+        true
+    }
+
+    fn ask_capsule_action(
+        &self,
+        window: &tauri::WebviewWindow,
+        session_id: Option<&str>,
+        cancel: bool,
+    ) -> bool {
+        window.label() == "capsule"
+            && session_id.is_some_and(|id| {
+                window
+                    .try_state::<Arc<ask_window::Desktop>>()
+                    .is_some_and(|ask| {
+                        (if cancel {
+                            ask.capsule_cancel(id)
+                        } else {
+                            ask.capsule_stop(id)
+                        }) || ask.recognizes_capsule(id)
+                    })
+            })
+    }
+
+    fn activity_app_icons(
+        &self,
+        _app: AppHandle,
+        names: Vec<String>,
+        _recorded_apps: Vec<(String, String)>,
+    ) -> futures_util::future::BoxFuture<'static, std::collections::BTreeMap<String, String>> {
+        Box::pin(async move { activity_app_icons::windows_icons(names).await })
+    }
+
+    fn input_app_icons(
+        &self,
+        _app: AppHandle,
+        apps: Vec<openless_core::app_style_routing::InputApp>,
+    ) -> futures_util::future::BoxFuture<'static, std::collections::BTreeMap<String, String>> {
+        let ids: Vec<String> = apps.into_iter().map(|app| app.id).collect();
+        Box::pin(async move { activity_app_icons::windows_icons(ids).await })
+    }
+
+    fn siwc_service(&self) -> Option<Arc<openless_core::siwc::SiwcService>> {
+        Some(persistence::siwc::siwc_service())
+    }
+
+    fn foundry_local_supported(&self) -> bool {
+        true
+    }
+
+    fn sherpa_local_supported(&self) -> bool {
+        true
+    }
+
+    fn open_external_url(&self, url: &str) -> Result<(), String> {
+        external_url::open_external_url(url)
+    }
+
+    fn open_system_settings(&self, pane: &str) -> Result<(), String> {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        fn wide_null(value: &str) -> Vec<u16> {
+            value.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+
+        let uri = match pane {
+            "microphone" => "ms-settings:privacy-microphone",
+            "sound" => "ms-settings:sound",
+            "accessibility" => "ms-settings:easeofaccess",
+            _ => "ms-settings:",
+        };
+
+        let operation = wide_null("open");
+        let target = wide_null(uri);
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(operation.as_ptr()),
+                PCWSTR(target.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+
+        if result.0 as isize <= 32 {
+            Err(format!("ShellExecuteW failed: {}", result.0 as isize))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub(crate) fn init_desktop_hooks() {
+    persistence::init_platform_hooks();
+    recorder::init_platform_hooks();
+    openless_desktop_tauri::hooks::install_desktop_hooks(
+        Arc::new(WindowsDesktopHostHooks),
+        Arc::new(remote_server::PlatformPinPersistence),
+    );
+}
+
 pub fn run() {
     filesystem::install();
     if let Some(code) = ask_window::attachment_files::run_pdf_worker_if_requested() {
         std::process::exit(code);
     }
-    issue1266_debug::initialize();
     tls_crypto::install_tls_crypto_provider();
+    init_desktop_hooks();
     // Explicit acceptance in a debug bundle bypasses UI, microphone and the
     // system credential vault, but exercises the actual shared/native engines.
     // This entry point does not exist in production release builds.
@@ -156,8 +418,6 @@ macro_rules! app_invoke_handler_desktop {
             commands::get_hotkey_capability,
             commands::set_shortcut_recording_active,
             commands::get_windows_ime_status,
-            commands::get_macos_microphone_mode,
-            commands::open_macos_microphone_mode_picker,
             commands::get_platform_capabilities,
             commands::get_dictation_references_status,
             commands::open_external_url,
@@ -420,17 +680,9 @@ macro_rules! app_invoke_handler_desktop {
             restart_app,
             reset_accessibility_permission_and_restart_app,
             log_client_error,
-            #[cfg(feature = "issue-1266-diagnostics")]
-            issue1266_health,
             set_windows_caption_theme,
         ]
     };
-}
-
-#[cfg(feature = "issue-1266-diagnostics")]
-#[tauri::command]
-fn issue1266_health() -> issue1266_debug::Health {
-    issue1266_debug::health()
 }
 
 fn single_instance_callback<R: Runtime>(app: &AppHandle<R>, argv: Vec<String>, _cwd: String) {
@@ -494,6 +746,13 @@ fn run_desktop() {
     desktop_resources::configure(&mut context, false);
     let builder = tauri::Builder::default();
     // Keep one instance across installed and development copies sharing the same app identifier.
+    #[cfg(feature = "qa-harness")]
+    let builder = if openless_core::qa_harness::is_enabled() {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(single_instance_callback))
+    };
+    #[cfg(not(feature = "qa-harness"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(single_instance_callback));
     let builder = builder.plugin(tauri_plugin_shell::init());
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
@@ -506,6 +765,10 @@ fn run_desktop() {
         .manage(desktop_resources::MainWindowLifecycle::default())
         .manage(core_adapters::VocabPlacementState::default())
         .manage(coordinator.clone())
+        .manage(
+            Arc::clone(&coordinator)
+                as Arc<dyn openless_desktop_tauri::hooks::DesktopCoordinatorOps>,
+        )
         .manage(core_backend.clone())
         .manage(foundry_local_runtime.clone())
         .manage(sherpa_onnx_runtime.clone())
@@ -570,7 +833,11 @@ fn run_desktop() {
             let onboarding_state = persistence::desktop_onboarding_state().ok();
             let onboarding_finished = onboarding_state.as_ref().is_some_and(|state| state.finished);
             if let Some(state) = onboarding_state.as_ref() {
-                if !state.autostart_initialized {
+                #[cfg(feature = "qa-harness")]
+                let skip_autostart_init = openless_core::qa_harness::is_enabled();
+                #[cfg(not(feature = "qa-harness"))]
+                let skip_autostart_init = false;
+                if !state.autostart_initialized && !skip_autostart_init {
                     if coordinator.backend().get_preferences().launch_at_login {
                         use tauri_plugin_autostart::ManagerExt;
                         let autolaunch = app.autolaunch();
@@ -696,11 +963,21 @@ fn run_desktop() {
                 dispatch_cli_intent(app.handle(), intent);
             }
 
+            #[cfg(feature = "qa-harness")]
+            qa_harness_server::start(app.handle().clone(), Arc::clone(&core_backend), "windows");
+
             Ok(())
         })
         .invoke_handler({
             let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = app_invoke_handler_desktop!();
+            #[cfg(feature = "qa-harness")]
+            let qa_dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool =
+                tauri::generate_handler![qa_harness_server::qa_harness_eval_reply];
             move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+                #[cfg(feature = "qa-harness")]
+                if invoke.message.command() == "qa_harness_eval_reply" {
+                    return qa_dispatch(invoke);
+                }
                 if invoke.message.webview().label() == ask_window::LABEL
                     && !openless_tauri_shared::ask_window::allowlist::restricted_command_allowed(invoke.message.command())
                 {
@@ -713,8 +990,6 @@ fn run_desktop() {
         .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
-            #[cfg(feature = "issue-1266-diagnostics")]
-            observe_issue1266_lifecycle(&event);
             match event {
             RunEvent::Ready => {
                 let coordinator = app.state::<Arc<coordinator::Coordinator>>();
@@ -750,7 +1025,7 @@ fn run_desktop() {
             }
             RunEvent::Exit => {
                 stop_ask_desktop(app);
-                TRAY_MICROPHONE_WATCHER_STOPPING.store(true, Ordering::Relaxed);
+                signal_tray_microphone_watcher_stop();
                 crate::recorder::warm_capture_hub().stop();
                 let coordinator = app.state::<Arc<coordinator::Coordinator>>();
                 coordinator.tauri_host().stop_native_capsule();
@@ -772,39 +1047,6 @@ fn run_desktop() {
             _ => {}
             }
         });
-}
-
-#[cfg(feature = "issue-1266-diagnostics")]
-fn observe_issue1266_lifecycle(event: &RunEvent) {
-    use issue1266_debug::{Event, Facts, Kind, Operation, Outcome, Probe};
-    let (event, kind) = match event {
-        RunEvent::Ready => (Event::Ready, Kind::None),
-        RunEvent::ExitRequested { .. } => (Event::ExitRequested, Kind::None),
-        RunEvent::Exit => (Event::Exit, Kind::None),
-        RunEvent::WindowEvent { label, event, .. } => {
-            let event = match event {
-                tauri::WindowEvent::CloseRequested { .. } => Event::CloseRequested,
-                tauri::WindowEvent::Destroyed => Event::Destroyed,
-                _ => return,
-            };
-            let kind = match label.as_str() {
-                "main" => Kind::MainWindow,
-                "capsule" => Kind::CapsuleWindow,
-                "less-computer" => Kind::LessWindow,
-                _ => Kind::OtherWindow,
-            };
-            (event, kind)
-        }
-        _ => return,
-    };
-    Operation::new(Probe::P6).record(
-        event,
-        Outcome::Observed,
-        Facts {
-            kind,
-            ..Facts::default()
-        },
-    );
 }
 
 struct MicrophoneTrayMenu {
@@ -1240,7 +1482,7 @@ fn make_microphone_change_handler(app: AppHandle) -> impl Fn() + Send + Sync + '
 }
 
 fn start_tray_microphone_watcher(app: AppHandle) {
-    TRAY_MICROPHONE_WATCHER_STOPPING.store(false, Ordering::Relaxed);
+    reset_tray_microphone_watcher_stop();
 
     // 1) OS 原生设备变更通知（issue #470 的最优方案）：空闲零唤醒。
     //    macOS → CoreAudio AudioObjectAddPropertyListener；Windows → IMMNotificationClient。
@@ -1269,19 +1511,10 @@ fn start_tray_microphone_watcher(app: AppHandle) {
             let last_signature = parking_lot::Mutex::new(None);
             // Populate the initially empty tray cache without blocking AppKit startup.
             refresh_microphone_cache_if_changed(&app, &last_signature);
-            while !TRAY_MICROPHONE_WATCHER_STOPPING.load(Ordering::Relaxed) {
-                // 60s (not 10s): native notifications do real-time detection, this thread
-                // is only a fallback, so push it to 60s to further cut idle wakeups.
-                // Sleeping in 1s slices lets the exit flag take effect within 1s, avoiding
-                // a long thread hang on exit.
-                for _ in 0..60 {
-                    if TRAY_MICROPHONE_WATCHER_STOPPING.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_secs(1));
-                }
-                if TRAY_MICROPHONE_WATCHER_STOPPING.load(Ordering::Relaxed) {
-                    break;
+            while !TRAY_MICROPHONE_WATCHER_STOPPING.load(Ordering::Acquire) {
+                // Single 60s condvar sleep instead of 1 Hz polling; exits in <1ms on shutdown.
+                if wait_tray_microphone_stop(Duration::from_secs(60)) {
+                    return;
                 }
                 refresh_microphone_cache_if_changed(&app, &last_signature);
             }
@@ -1338,7 +1571,7 @@ fn handle_style_tray_menu_event(app: &AppHandle, id: &str) -> bool {
         log::warn!("[tray] ignore stale or disabled style pack tray item id={pack_id}");
         return true;
     }
-    if let Err(err) = commands::activate_style_pack_by_id(&coord, app, pack_id) {
+    if let Err(err) = commands::activate_style_pack_by_id(coord.as_ref(), app, pack_id) {
         log::warn!("[tray] activate style pack from tray failed: {err}");
         return true;
     }

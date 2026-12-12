@@ -25,16 +25,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 anyhow = "1"
-libloading = { version = "0.8", optional = true }
-parking_lot = { version = "0.12", optional = true }
-bzip2 = { version = "0.6", optional = true }
-tar = { version = "0.4", optional = true }
+openless-sherpa-engine = { path = "../../app/crates/openless-sherpa-engine", optional = true }
 
 [features]
 default = ["x11-clipboard", "local-asr"]
 # Dynamic CPU inference; no GUI, GPU SDK or link-time ONNX dependency.
-local-asr = ["dep:libloading", "dep:parking_lot", "dep:bzip2", "dep:tar"]
+local-asr = ["dep:openless-sherpa-engine"]
 x11-clipboard = ["dep:x11rb"]
+qa-harness = ["openless-core/qa-harness"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9"
@@ -65,3 +63,6 @@ time = "0.3"
 tempfile = "3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+
+[dev-dependencies]
+openless-core = { path = "../../app/crates/openless-core", features = ["test-support"] }

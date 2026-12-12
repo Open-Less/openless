@@ -1,7 +1,7 @@
 //! Newest-first dictation history with retention and count caps.
 
-use std::collections::HashMap;
 use crate::fs_ops as fs;
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -225,6 +225,33 @@ pub fn remove_history_materials(data_dir: &Path, session_id: &str) {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPage {
+    pub items: Vec<DictationSession>,
+    pub total_count: usize,
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
+}
+
+impl HistoryPage {
+    pub(crate) fn new(mut items: Vec<DictationSession>, total_count: usize, limit: usize) -> Self {
+        let has_more = items.len() > limit;
+        items.truncate(limit);
+        let next_cursor = if has_more {
+            items.last().map(|row| row.id.clone())
+        } else {
+            None
+        };
+        Self {
+            items,
+            total_count,
+            next_cursor,
+            has_more,
+        }
+    }
+}
+
 pub struct HistoryStore {
     doc: crate::store::DocHandle,
     lock: Mutex<()>,
@@ -306,6 +333,49 @@ impl HistoryStore {
         self.read_locked()
     }
 
+    pub fn list_page(
+        &self,
+        before_id: Option<&str>,
+        limit: usize,
+    ) -> Result<HistoryPage, BackendError> {
+        let _guard = self.lock_store()?;
+        let cursor = before_id.filter(|id| !id.is_empty());
+        let limit = limit.max(1);
+        if !self.doc.is_legacy_fallback() {
+            return self
+                .doc
+                .read(|conn| crate::store::history_rows::page(conn, cursor, limit));
+        }
+        let rows = self.read_locked()?;
+        let total = rows.len();
+        let start = cursor.map_or(0, |id| {
+            rows.iter()
+                .position(|row| row.id == id)
+                .map_or(total, |i| i + 1)
+        });
+        Ok(HistoryPage::new(
+            rows.into_iter().skip(start).collect(),
+            total,
+            limit,
+        ))
+    }
+
+    /// Flush the database WAL without rewriting legacy migration evidence.
+    pub fn compact(&self) -> Result<(), BackendError> {
+        let _guard = self.lock_store()?;
+        self.doc.read(|conn| {
+            let busy: i64 = conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+                .map_err(|_| crate::persistence::persistence_error("checkpoint history"))?;
+            if busy != 0 {
+                return Err(crate::persistence::persistence_error(
+                    "history checkpoint busy",
+                ));
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn sync_snapshot(
         &self,
         permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
@@ -341,7 +411,15 @@ impl HistoryStore {
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let (before_ids, kept) = self.write_locked(|tx| {
+                let removed = self.write_locked(|tx| {
+                    if session.source == HistorySource::QuickNote
+                        && retention_days == 0
+                        && max_entries.is_none()
+                        && !crate::store::history_rows::ordinary_over_cap(tx, HISTORY_CAP)?
+                    {
+                        crate::store::history_rows::insert_front(tx, &session)?;
+                        return Ok(Vec::new());
+                    }
                     let mut meta = crate::store::history_rows::load_meta(tx)?;
                     let before_ids: Vec<String> = meta.iter().map(|row| row.id.clone()).collect();
                     let ask = session.source == HistorySource::Qa;
@@ -351,20 +429,21 @@ impl HistoryStore {
                     } else {
                         retain_with_policy(&mut meta, retention_days, max_entries, self.now_utc());
                     }
-                    let kept: Vec<String> = meta.iter().map(|row| row.id.clone()).collect();
+                    let kept: std::collections::HashSet<_> =
+                        meta.iter().map(|row| &row.id).collect();
                     let removed: Vec<String> = before_ids
                         .iter()
-                        .filter(|id| !kept.iter().any(|kept_id| kept_id == *id))
+                        .filter(|id| !kept.contains(*id))
                         .cloned()
                         .collect();
-                    let keep_new = kept.iter().any(|id| id == &session.id);
+                    let keep_new = kept.contains(&session.id);
                     crate::store::history_rows::delete_many(tx, &removed)?;
                     if keep_new {
                         crate::store::history_rows::insert_front(tx, &session)?;
                     }
-                    Ok((before_ids, kept))
+                    Ok(removed)
                 })?;
-                self.cleanup_pruned_materials(&before_ids, &kept);
+                self.cleanup_pruned_materials(&removed, &[]);
                 Ok(())
             },
         )
@@ -417,20 +496,20 @@ impl HistoryStore {
     ) -> Result<bool, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
             self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::LocalOnly,
             || {
                 let _guard = self.lock_store()?;
                 let (saved, removed) = self.write_locked(|tx| {
                     let mut removed = Vec::new();
-                    let mut rows = crate::store::history_rows::load_all(tx)?;
-                    if let Some(row) = rows.iter_mut().find(|row| row.id == entry.id) {
+                    if let Some(mut row) = crate::store::history_rows::by_id(tx, &entry.id)? {
                         if row.error_code.as_deref() != Some("recording") {
                             return Ok((false, removed));
                         }
                         row.raw_transcript = entry.raw_transcript;
                         row.duration_ms = entry.duration_ms;
-                        crate::store::history_rows::update(tx, row)?;
+                        crate::store::history_rows::update(tx, &row)?;
                     } else {
+                        let mut rows = crate::store::history_rows::load_all(tx)?;
                         let before = rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
                         rows.insert(0, entry);
                         retain_with_policy(&mut rows, days, cap, self.now_utc());
@@ -448,11 +527,20 @@ impl HistoryStore {
 
     pub fn contains(&self, id: &str) -> Result<bool, BackendError> {
         let _guard = self.lock_store()?;
-        Ok(self.read_locked()?.iter().any(|session| session.id == id))
+        if self.doc.is_legacy_fallback() {
+            return Ok(self.read_locked()?.iter().any(|session| session.id == id));
+        }
+        self.doc
+            .read(|conn| crate::store::history_rows::contains(conn, id))
     }
 
     pub fn read_entry(&self, id: &str) -> Result<Option<DictationSession>, BackendError> {
         let _guard = self.lock_store()?;
+        if !self.doc.is_legacy_fallback() {
+            return self
+                .doc
+                .read(|conn| crate::store::history_rows::by_id(conn, id));
+        }
         Ok(self
             .read_locked()?
             .into_iter()
@@ -760,6 +848,163 @@ fn retain_ask_history<T: RetentionRow>(
     });
 }
 
+// Read-only compatibility for snapshots written by the pre-SQLite history store.
+const WAL_HEADER_MAGIC: &[u8; 4] = b"OLW1";
+const WAL_VERSION: u32 = 1;
+const WAL_HEADER_LEN: usize = 20;
+const WAL_FRAME_MAGIC: &[u8; 2] = b"OP";
+const WAL_FRAME_HEADER_LEN: usize = 10;
+const WAL_MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum HistoryWalOp {
+    Append {
+        session: Box<DictationSession>,
+        retention_days: u32,
+        max_entries: Option<u32>,
+        now: String,
+    },
+    Upsert {
+        session: Box<DictationSession>,
+        retention_days: u32,
+        max_entries: Option<u32>,
+        now: String,
+    },
+    Checkpoint {
+        entry: Box<DictationSession>,
+        retention_days: u32,
+        max_entries: Option<u32>,
+        now: String,
+    },
+    Update {
+        session: Box<DictationSession>,
+    },
+    Delete {
+        id: String,
+    },
+    ClearOrdinary,
+}
+
+fn decode_wal_header(bytes: &[u8]) -> Option<(u64, u32)> {
+    if bytes.len() < WAL_HEADER_LEN || &bytes[0..4] != WAL_HEADER_MAGIC {
+        return None;
+    }
+    let version = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+    if version != WAL_VERSION {
+        return None;
+    }
+    let snapshot_len = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
+    let snapshot_crc32 = u32::from_le_bytes(bytes[16..20].try_into().ok()?);
+    Some((snapshot_len, snapshot_crc32))
+}
+
+pub(crate) fn replay_legacy_wal(
+    rows: &mut Vec<DictationSession>,
+    snapshot: &[u8],
+    bytes: &[u8],
+) -> Result<(), BackendError> {
+    use crate::persistence::{crc32, persistence_error};
+    if bytes.len() < WAL_HEADER_LEN {
+        return Ok(());
+    }
+    let base =
+        decode_wal_header(bytes).ok_or_else(|| persistence_error("invalid history WAL header"))?;
+    if base != (snapshot.len() as u64, crc32(snapshot)) {
+        return Ok(());
+    }
+    let parse_now = |stamp: &str| {
+        chrono::DateTime::parse_from_rfc3339(stamp)
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .map_err(|_| persistence_error("invalid history WAL timestamp"))
+    };
+    let mut offset = WAL_HEADER_LEN;
+    while offset + WAL_FRAME_HEADER_LEN <= bytes.len() {
+        if &bytes[offset..offset + 2] != WAL_FRAME_MAGIC {
+            break;
+        }
+        let len =
+            u32::from_le_bytes(bytes[offset + 2..offset + 6].try_into().unwrap_or([0; 4])) as usize;
+        let expected_crc =
+            u32::from_le_bytes(bytes[offset + 6..offset + 10].try_into().unwrap_or([0; 4]));
+        let payload_start = offset + WAL_FRAME_HEADER_LEN;
+        let Some(payload_end) = payload_start.checked_add(len) else {
+            break;
+        };
+        if len > WAL_MAX_FRAME_BYTES || payload_end > bytes.len() {
+            // Torn write at crash boundary: stop cleanly at last valid frame.
+            break;
+        }
+        let payload = &bytes[payload_start..payload_end];
+        if crc32(payload) != expected_crc {
+            break;
+        }
+        let op: HistoryWalOp = serde_json::from_slice(payload)
+            .map_err(|_| persistence_error("decode history WAL operation"))?;
+        match op {
+            HistoryWalOp::Append {
+                session,
+                retention_days,
+                max_entries,
+                now,
+            } => {
+                let ask = session.source == HistorySource::Qa;
+                rows.insert(0, *session);
+                if ask {
+                    retain_ask_history(rows, retention_days, max_entries, parse_now(&now)?);
+                } else {
+                    retain_with_policy(rows, retention_days, max_entries, parse_now(&now)?);
+                }
+            }
+            HistoryWalOp::Upsert {
+                mut session,
+                retention_days,
+                max_entries,
+                now,
+            } => {
+                if let Some(row) = rows.iter_mut().find(|row| row.id == session.id) {
+                    if session.has_audio_recording.is_none() {
+                        session.has_audio_recording = row.has_audio_recording;
+                    }
+                    if session.references.is_empty() {
+                        session.references = std::mem::take(&mut row.references);
+                    }
+                    *row = *session;
+                } else {
+                    rows.insert(0, *session);
+                }
+                retain_with_policy(rows, retention_days, max_entries, parse_now(&now)?);
+            }
+            HistoryWalOp::Checkpoint {
+                entry,
+                retention_days,
+                max_entries,
+                now,
+            } => {
+                if let Some(row) = rows.iter_mut().find(|row| row.id == entry.id) {
+                    if row.error_code.as_deref() == Some("recording") {
+                        row.raw_transcript = entry.raw_transcript;
+                        row.duration_ms = entry.duration_ms;
+                    }
+                } else {
+                    rows.insert(0, *entry);
+                    retain_with_policy(rows, retention_days, max_entries, parse_now(&now)?);
+                }
+            }
+            HistoryWalOp::Update { session } => {
+                if let Some(row) = rows.iter_mut().find(|row| row.id == session.id) {
+                    *row = *session;
+                }
+            }
+            HistoryWalOp::Delete { id } => rows.retain(|row| row.id != id),
+            HistoryWalOp::ClearOrdinary => {
+                rows.retain(|row| row.source == HistorySource::QuickNote)
+            }
+        }
+        offset = payload_end;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -820,6 +1065,48 @@ mod tests {
             polish_ms: None,
             references: Vec::new(),
         }
+    }
+
+    #[test]
+    fn legacy_wal_import_recovers_complete_frames_once_and_keeps_snapshot_evidence() {
+        use crate::persistence::crc32;
+        let temp = Temp::new("wal-import");
+        let now = chrono::Utc::now().to_rfc3339();
+        let snapshot = serde_json::to_vec(&[session("old", now.clone())]).unwrap();
+        temp.write("history.json", &snapshot);
+        let payload = serde_json::to_vec(&HistoryWalOp::Append {
+            session: Box::new(session("new", now.clone())),
+            retention_days: 0,
+            max_entries: None,
+            now,
+        })
+        .unwrap();
+        let mut wal = b"OLW1".to_vec();
+        wal.extend_from_slice(&1u32.to_le_bytes());
+        wal.extend_from_slice(&(snapshot.len() as u64).to_le_bytes());
+        wal.extend_from_slice(&crc32(&snapshot).to_le_bytes());
+        wal.extend_from_slice(b"OP");
+        wal.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        wal.extend_from_slice(&crc32(&payload).to_le_bytes());
+        wal.extend_from_slice(&payload);
+        wal.extend_from_slice(b"OPpartial");
+        temp.write("history.json.wal", &wal);
+        let store = temp.store();
+        let first = store.list_page(None, 1).unwrap();
+        assert_eq!(first.total_count, 2);
+        assert_eq!(first.next_cursor.as_deref(), Some("new"));
+        let last = store.list_page(first.next_cursor.as_deref(), 1).unwrap();
+        assert_eq!(last.items[0].id, "old");
+        assert!(!last.has_more);
+        store.delete("new").unwrap();
+        store.compact().unwrap();
+        drop(store);
+        assert!(!temp.store().contains("new").unwrap());
+        assert_eq!(
+            fs::read(temp.0.join("history.json.migrated.bak")).unwrap(),
+            snapshot
+        );
+        assert_eq!(fs::read(temp.0.join("history.json.wal")).unwrap(), wal);
     }
 
     #[test]

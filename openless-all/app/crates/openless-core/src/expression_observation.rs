@@ -197,19 +197,21 @@ impl ExpressionProfileStore {
     fn at_scope(scope: crate::store::Scope) -> Result<Self, crate::errors::BackendError> {
         use crate::store::DocHandle;
         let doc = DocHandle::open(&scope, "expression-profile.json");
-        let mut profile = ExpressionProfile::default();
-        match doc.document_bytes() {
-            Ok(Some(data)) => {
-                profile = decode_profile(&data)?;
-            }
-            Ok(None) => {}
-            Err(error) => return Err(error),
-        }
+        let profile = Self::load_profile(&doc)?;
         Ok(Self {
             doc,
             profile: Mutex::new(Some(profile)),
             generation: AtomicU64::new(0),
         })
+    }
+
+    fn load_profile(
+        doc: &crate::store::DocHandle,
+    ) -> Result<ExpressionProfile, crate::errors::BackendError> {
+        match doc.document_bytes()? {
+            Some(bytes) => decode_profile(&bytes),
+            None => Ok(ExpressionProfile::default()),
+        }
     }
 
     pub fn generation(&self) -> u64 {
@@ -248,11 +250,6 @@ impl ExpressionProfileStore {
         if self.generation.load(Ordering::Acquire) != expected_generation {
             return Ok(false);
         }
-        if profile.is_none() {
-            return Err(crate::persistence::persistence_error(
-                "expression profile needs reload",
-            ));
-        }
         let result = self.doc.update_document(|text| {
             let mut next = match text {
                 Some(text) => decode_profile(text.as_bytes())?,
@@ -281,10 +278,13 @@ impl ExpressionProfileStore {
     pub fn stable_directions(
         &self,
     ) -> Result<Vec<StableExpressionDirection>, crate::errors::BackendError> {
-        let profile = self
+        let mut profile = self
             .profile
             .lock()
             .map_err(|_| crate::persistence::persistence_error("lock expression profile"))?;
+        if profile.is_none() {
+            *profile = Some(Self::load_profile(&self.doc)?);
+        }
         Ok(profile
             .as_ref()
             .ok_or_else(|| {
@@ -299,11 +299,6 @@ impl ExpressionProfileStore {
             .lock()
             .map_err(|_| crate::persistence::persistence_error("lock expression profile"))?;
         self.generation.fetch_add(1, Ordering::AcqRel);
-        if profile.is_none() {
-            return Err(crate::persistence::persistence_error(
-                "expression profile needs reload",
-            ));
-        }
         let next = ExpressionProfile::default();
         if let Err(error) = self.persist(&next) {
             *profile = None;

@@ -6,8 +6,8 @@ import {
   disableLinuxTextAccess,
   type LinuxTextAccessStatus,
 } from '../../api/permissions';
-import { Icon } from '../../components/Icon';
 import { LinuxPortalInputSection } from './LinuxPortalInputSection';
+import { Icon } from '../../ui/icons/Icon';
 import { Button } from '../../ui/controls/Button';
 import { Pill } from '../../ui/controls/Pill';
 import { SettingRow } from '../../ui/controls/SettingRow';

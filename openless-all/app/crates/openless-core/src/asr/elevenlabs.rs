@@ -89,7 +89,7 @@ impl ElevenLabsBatchASR {
                 .tcp_keepalive(Duration::from_secs(30))
                 .timeout(request_timeout)
                 .resolve_to_addrs(&resolved.host, &resolved.addrs);
-            if !crate::net::use_system_proxy() {
+            if crate::net::should_bypass_proxy(&url, crate::net::use_system_proxy()) {
                 client_builder = client_builder.no_proxy();
             }
             client_builder

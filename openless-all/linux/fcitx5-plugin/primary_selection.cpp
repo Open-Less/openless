@@ -171,6 +171,8 @@ std::string joinMimes(const std::vector<std::string> *mimes) {
     return joined;
 }
 
+constexpr size_t kMaxPrimarySelectionBytes = 512 * 1024;
+
 /// 从管道读到 EOF；`timeoutMs` 是等待第一份数据和后续每次可读的上限。
 bool readPipe(int readFd, int timeoutMs, std::string &out) {
     std::string data;
@@ -186,18 +188,30 @@ bool readPipe(int readFd, int timeoutMs, std::string &out) {
         }
         pollfd pollFd{readFd, POLLIN, 0};
         const int ready = ::poll(&pollFd, 1, static_cast<int>(remaining));
-        if (ready <= 0) {
+        if (ready < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (ready == 0) {
+            return false;
+        }
+        if ((pollFd.revents & (POLLERR | POLLNVAL)) != 0) {
             return false;
         }
         const ssize_t count = ::read(readFd, chunk, sizeof(chunk));
         if (count > 0) {
+            if (data.size() + static_cast<size_t>(count) > kMaxPrimarySelectionBytes) {
+                return false;
+            }
             data.append(chunk, static_cast<size_t>(count));
             continue;
         }
         if (count == 0) {
             break;
         }
-        if (errno == EINTR) {
+        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
             continue;
         }
         return false;
@@ -211,6 +225,10 @@ bool readOfferData(ext_data_control_offer_v1 *offer, wl_display *display,
     int fds[2];
     if (::pipe2(fds, O_CLOEXEC) != 0) {
         return false;
+    }
+    const int flags = ::fcntl(fds[0], F_GETFL, 0);
+    if (flags >= 0) {
+        (void)::fcntl(fds[0], F_SETFL, flags | O_NONBLOCK);
     }
     ext_data_control_offer_v1_receive(offer, mime, fds[1]);
     ::close(fds[1]);

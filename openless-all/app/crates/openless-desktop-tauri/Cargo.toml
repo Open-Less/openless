@@ -1,0 +1,56 @@
+[package]
+name = "openless-desktop-tauri"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "AGPL-3.0-only"
+description = "Shared Tauri desktop layer (commands, events, remote server, QA) for OpenLess"
+publish = false
+
+[features]
+qa-harness = ["openless-core/qa-harness", "openless-tauri-shared/qa-harness"]
+
+[dependencies]
+openless-core = { path = "../openless-core", features = ["ask-attachments"] }
+openless-tauri-shared = { path = "../openless-tauri-shared" }
+openless-sherpa-engine = { path = "../openless-sherpa-engine" }
+openless-capsule = { path = "../openless-capsule", features = ["host"] }
+
+tauri = { version = "=2.12.4", features = ["tray-icon"] }
+tauri-runtime = "=2.12.2"
+tauri-runtime-wry = "=2.12.2"
+tauri-macros = "=2.7.3"
+tauri-utils = "=2.10.2"
+tauri-plugin-dialog = "2.8.3"
+tauri-plugin-shell = "2.5.0"
+tauri-plugin-updater = "=2.14.0"
+
+axum = { version = "^0.7", default-features = false, features = ["ws", "http1", "tokio", "query"] }
+hyper = { version = "^1", features = ["server", "http1"] }
+hyper-util = { version = "^0.1", features = ["tokio", "server-auto", "server", "http1"] }
+tower = { version = "^0.5", features = ["util"] }
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "^0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls = { version = "^0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+local-ip-address = "^0.6"
+futures-util = "0.3"
+
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+log = "0.4"
+once_cell = "1"
+parking_lot = "0.12"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+openless-core = { path = "../openless-core", features = ["test-support", "test-filesystem"] }
+tempfile = "3"
+
+[patch.crates-io]
+tauri-runtime-wry = { path = "../../vendor/tauri-runtime-wry" }

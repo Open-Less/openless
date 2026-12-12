@@ -2,7 +2,8 @@ import { useRef } from 'react';
 import { TextField } from '../../ui/controls/TextField';
 import { useTranslation } from 'react-i18next';
 import type { CorrectionRule } from '../../api/contracts';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
+import { useProgressiveListRows } from '../../lib/useInitialListRows';
 import { useMobileLayout } from '../../lib/useMobileLayout';
 import { toUserFacingError } from '../../lib/userFacingError';
 import { Button as Btn } from '../../ui/controls/Button';
@@ -33,6 +34,15 @@ export function Corrections() {
     learnedRuleCount,
     visibleRules,
   } = useCorrectionRules();
+  const {
+    visibleRows: renderedRules,
+    hasMore,
+    sentinelRef,
+  } = useProgressiveListRows(visibleRules, {
+    initialCount: 100,
+    batchSize: 100,
+    resetKey: onlyLearnedRules ? 'learned' : 'all',
+  });
 
   return (
     <>
@@ -150,7 +160,7 @@ export function Corrections() {
                 }}
               />
             )}
-            {visibleRules.map((rule) => (
+            {renderedRules.map((rule) => (
               <CorrectionRuleChip
                 key={rule.id}
                 rule={rule}
@@ -158,6 +168,9 @@ export function Corrections() {
                 onRemove={() => void onRemoveCorrectionRule(rule)}
               />
             ))}
+            {hasMore && (
+              <div ref={sentinelRef} aria-hidden="true" style={{ width: '100%', height: 1 }} />
+            )}
           </div>
         </div>
       </Card>

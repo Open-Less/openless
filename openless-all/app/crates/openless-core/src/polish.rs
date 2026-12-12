@@ -1252,20 +1252,41 @@ impl OpenAICompatibleLLMProvider {
             .as_deref()
             .filter(|tier| !tier.is_empty())
             .unwrap_or("absent");
-        log::info!(
-            "[llm] stream done request_id={} cancelled={} delta_count={} extracted_chars={} extracted_hash={} cleaned_chars={} cleaned_hash={} extracted_near_duplicates={} cleaned_near_duplicates={} requested_service_tier={} response_service_tier={}",
-            request_id,
-            cancelled,
-            delta_count,
-            full_text.chars().count(),
-            privacy_text_hash(&full_text),
-            cleaned.chars().count(),
-            privacy_text_hash(&cleaned),
-            find_adjacent_near_duplicates(&full_text).len(),
-            find_adjacent_near_duplicates(&cleaned).len(),
-            Self::requested_service_tier_label(&body),
-            response_tier,
-        );
+        let extracted_chars = full_text.chars().count();
+        let cleaned_chars = cleaned.chars().count();
+        if log::log_enabled!(log::Level::Debug)
+            || (log::log_enabled!(log::Level::Info)
+                && extracted_chars <= 4_000
+                && cleaned_chars <= 4_000)
+        {
+            log::info!(
+                "[llm] stream done request_id={} cancelled={} delta_count={} extracted_chars={} extracted_hash={} cleaned_chars={} cleaned_hash={} extracted_near_duplicates={} cleaned_near_duplicates={} requested_service_tier={} response_service_tier={}",
+                request_id,
+                cancelled,
+                delta_count,
+                extracted_chars,
+                privacy_text_hash(&full_text),
+                cleaned_chars,
+                privacy_text_hash(&cleaned),
+                find_adjacent_near_duplicates(&full_text).len(),
+                find_adjacent_near_duplicates(&cleaned).len(),
+                Self::requested_service_tier_label(&body),
+                response_tier,
+            );
+        } else {
+            log::info!(
+                "[llm] stream done request_id={} cancelled={} delta_count={} extracted_chars={} extracted_hash={} cleaned_chars={} cleaned_hash={} requested_service_tier={} response_service_tier={}",
+                request_id,
+                cancelled,
+                delta_count,
+                extracted_chars,
+                privacy_text_hash(&full_text),
+                cleaned_chars,
+                privacy_text_hash(&cleaned),
+                Self::requested_service_tier_label(&body),
+                response_tier,
+            );
+        }
         if full_text.is_empty() {
             return Err(LLMError::InvalidResponse {
                 status: 200,
@@ -1650,13 +1671,26 @@ impl CodexOAuthLLMProvider {
             .header("originator", "codex_cli_rs")
             .json(&body);
         check_document_dispatch()?;
-        let response = match request.send().await {
-            Ok(r) => r,
-            Err(e) => {
-                if e.is_timeout() {
-                    return Err(LLMError::Timeout);
+        if should_cancel() {
+            return Err(LLMError::Network("cancelled".into()));
+        }
+        let cancellation = async {
+            while !should_cancel() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        };
+        tokio::pin!(cancellation);
+        let response = tokio::select! {
+            biased;
+            _ = &mut cancellation => return Err(LLMError::Network("cancelled".into())),
+            result = request.send() => match result {
+                Ok(r) => r,
+                Err(e) => {
+                    if e.is_timeout() {
+                        return Err(LLMError::Timeout);
+                    }
+                    return Err(llm_error_from_reqwest(e));
                 }
-                return Err(llm_error_from_reqwest(e));
             }
         };
 
@@ -1685,7 +1719,15 @@ impl CodexOAuthLLMProvider {
                 cancelled = true;
                 break;
             }
-            let chunk_opt = response.chunk().await.map_err(llm_error_from_reqwest)?;
+            let chunk_opt = tokio::select! {
+                biased;
+                _ = &mut cancellation => {
+                    log::info!("[llm] codex stream cancelled while reading chunk");
+                    cancelled = true;
+                    break;
+                }
+                chunk = response.chunk() => chunk.map_err(llm_error_from_reqwest)?,
+            };
             let Some(chunk) = chunk_opt else { break };
             append_utf8_sse_chunk(&mut buffer, &mut utf8_pending, &chunk)?;
 
@@ -1696,15 +1738,16 @@ impl CodexOAuthLLMProvider {
                 handle_codex_sse_event(&event, &mut full_text, &mut final_text, &on_delta);
             }
         }
-        if !cancelled {
-            finish_utf8_sse_chunks(&mut buffer, &mut utf8_pending)?;
+        if cancelled {
+            return Err(LLMError::Network("cancelled".into()));
         }
+        finish_utf8_sse_chunks(&mut buffer, &mut utf8_pending)?;
         if !buffer.trim().is_empty() {
             validate_codex_completion(&buffer, &mut completed)?;
             handle_codex_sse_event(&buffer, &mut full_text, &mut final_text, &on_delta);
         }
 
-        if !completed || cancelled {
+        if !completed {
             return Err(LLMError::ParseError("llmResponseIncomplete".into()));
         }
         if full_text.is_empty() && !final_text.is_empty() {
@@ -1724,15 +1767,37 @@ impl CodexOAuthLLMProvider {
     }
 }
 
+pub(crate) const MAX_SSE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+
 pub(crate) fn append_utf8_sse_chunk(
     buffer: &mut String,
     pending: &mut Vec<u8>,
     chunk: &[u8],
 ) -> Result<(), LLMError> {
+    if buffer
+        .len()
+        .saturating_add(pending.len())
+        .saturating_add(chunk.len())
+        > MAX_SSE_BUFFER_BYTES
+    {
+        return Err(LLMError::Network(
+            "SSE response buffer exceeded size limit".to_string(),
+        ));
+    }
+    let start_len = buffer.len();
     pending.extend_from_slice(chunk);
     drain_complete_utf8(buffer, pending)?;
-    if buffer.contains("\r\n") {
-        *buffer = buffer.replace("\r\n", "\n");
+    // Normalize CRLF incrementally over only the newly appended window (plus a
+    // single trailing '\r' from the previous chunk) to guarantee O(N) total work.
+    let scan_from = if start_len > 0 && buffer.as_bytes()[start_len - 1] == b'\r' {
+        start_len - 1
+    } else {
+        start_len
+    };
+    if buffer[scan_from..].contains("\r\n") {
+        let normalized = buffer[scan_from..].replace("\r\n", "\n");
+        buffer.truncate(scan_from);
+        buffer.push_str(&normalized);
     }
     Ok(())
 }
@@ -1819,6 +1884,7 @@ pub(crate) fn chat_completions_url(base_url: &str) -> String {
 
 pub fn http_client_builder(base_url: &str, timeout_secs: u64) -> reqwest::ClientBuilder {
     let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(timeout_secs))
         .pool_idle_timeout(Duration::from_secs(90))
@@ -1831,12 +1897,13 @@ pub fn http_client_builder(base_url: &str, timeout_secs: u64) -> reqwest::Client
     }
 }
 
-/// Returns true only for non-timeout connect or request-write failures.
-fn should_retry_transient(is_connect: bool, is_request: bool, is_timeout: bool) -> bool {
-    (is_connect || is_request) && !is_timeout
+/// Returns true only for pre-transmit connection failures (not post-write request
+/// errors or timeouts) so non-idempotent billed LLM POSTs are not double-charged.
+fn should_retry_transient(is_connect: bool, _is_request: bool, is_timeout: bool) -> bool {
+    is_connect && !is_timeout
 }
 
-/// Sends a clonable RequestBuilder with one retry on non-timeout connect/request errors.
+/// Sends a clonable RequestBuilder with one jittered retry on non-timeout connect errors.
 pub(crate) async fn send_with_transient_retry(
     request: reqwest::RequestBuilder,
 ) -> Result<reqwest::Response, LLMError> {
@@ -1853,8 +1920,9 @@ pub(crate) async fn send_with_transient_retry(
         Ok(r) => Ok(r),
         Err(e) if should_retry_transient(e.is_connect(), e.is_request(), e.is_timeout()) => {
             let failure = crate::net::request_error_kind(&e);
-            log::warn!("[llm] send transient {failure} failure, retry in {RETRY_DELAY_MS}ms");
-            tokio::time::sleep(Duration::from_millis(RETRY_DELAY_MS)).await;
+            let delay_ms = crate::net::jittered_backoff_ms(RETRY_DELAY_MS);
+            log::warn!("[llm] send transient {failure} failure, retry in {delay_ms}ms");
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             check_document_dispatch()?;
             match request.send().await {
                 Ok(r) => Ok(r),
@@ -2484,7 +2552,8 @@ mod tests {
     #[test]
     fn retries_connect_or_request_only_when_not_timeout() {
         assert!(should_retry_transient(true, false, false));
-        assert!(should_retry_transient(false, true, false));
+        // Post-connect request errors must not retry non-idempotent billed POSTs.
+        assert!(!should_retry_transient(false, true, false));
         assert!(!should_retry_transient(false, true, true));
         assert!(!should_retry_transient(true, false, true));
         assert!(!should_retry_transient(false, false, true));
@@ -3150,11 +3219,9 @@ mod tests {
                         .as_array()
                         .is_some_and(|messages| !messages.is_empty()));
                     if index == 1 {
-                        assert!(messages
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .any(|m| m["role"] == "assistant" && m["content"] == "prior answer"));
+                        assert!(messages.as_array().unwrap().iter().any(|m| {
+                            m["role"] == "assistant" && m["content"] == "prior answer"
+                        }));
                     }
                     if index < 3 {
                         assert_eq!(body["stream"], false);

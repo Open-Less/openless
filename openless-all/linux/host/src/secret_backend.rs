@@ -93,11 +93,38 @@ impl SecretBackend {
         std::fs::File::open(&self.0.directory).and_then(|dir| dir.sync_all()).map_err(|_| failed())?;
         Ok(machine)
     }
+    #[cfg(feature = "qa-harness")]
+    fn qa_read(&self, namespace: &str, account: &str) -> Result<Option<SecretValue>, BackendError> {
+        openless_core::qa_harness::QaFileVault::read(&self.0.directory, namespace, account)
+            .map(|value| value.map(SecretValue::new))
+            .map_err(|message| BackendError::new(openless_core::BackendErrorCode::Persistence, message))
+    }
+
+    #[cfg(feature = "qa-harness")]
+    fn qa_write(
+        &self,
+        namespace: &str,
+        account: &str,
+        value: Option<&SecretValue>,
+    ) -> Result<(), BackendError> {
+        use openless_core::qa_harness::QaFileVault;
+        let directory = &self.0.directory;
+        match value {
+            Some(secret) => QaFileVault::write(directory, namespace, account, secret.expose_secret()),
+            None => QaFileVault::remove(directory, namespace, account),
+        }
+        .map_err(|message| BackendError::new(openless_core::BackendErrorCode::Persistence, message))
+    }
+
     pub(crate) fn read(
         &self,
         service: &str,
         account: &str,
     ) -> Result<Option<SecretValue>, BackendError> {
+        #[cfg(feature = "qa-harness")]
+        if openless_core::qa_harness::is_enabled() {
+            return self.qa_read("sync-secrets", account);
+        }
         if self.machine()? {
             self.0.machine.read(service, account)
         } else {
@@ -110,6 +137,10 @@ impl SecretBackend {
         account: &str,
         value: Option<&SecretValue>,
     ) -> Result<(), BackendError> {
+        #[cfg(feature = "qa-harness")]
+        if openless_core::qa_harness::is_enabled() {
+            return self.qa_write("sync-secrets", account, value);
+        }
         if self.machine()? {
             self.0.machine.write(service, account, value)
         } else {
@@ -120,6 +151,10 @@ impl SecretBackend {
         &self,
         key: &CredentialKey,
     ) -> Result<Option<SecretValue>, BackendError> {
+        #[cfg(feature = "qa-harness")]
+        if openless_core::qa_harness::is_enabled() {
+            return self.qa_read("credentials", &identity(key)?);
+        }
         if self.machine()? {
             self.0
                 .machine
@@ -133,6 +168,10 @@ impl SecretBackend {
         key: &CredentialKey,
         value: Option<&SecretValue>,
     ) -> Result<(), BackendError> {
+        #[cfg(feature = "qa-harness")]
+        if openless_core::qa_harness::is_enabled() {
+            return self.qa_write("credentials", &identity(key)?, value);
+        }
         if self.machine()? {
             self.0
                 .machine

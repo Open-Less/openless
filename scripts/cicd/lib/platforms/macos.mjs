@@ -259,28 +259,10 @@ export function checkMacos({
     [
       'test',
       '--locked',
-      '--manifest-path',
-      '../macos/src-tauri/Cargo.toml',
-      '--lib',
-      '--features',
-      'issue-1266-diagnostics',
-      'issue1266_debug::',
-    ],
-    {
-      cwd: APP_ROOT,
-      env: { ...cargoEnv, CARGO_TARGET_DIR: join(MACOS_TAURI_ROOT, 'target') },
-      dryRun,
-      title: 'Run macOS hang diagnostics tests (issue-1266-diagnostics)',
-    },
-  );
-
-  runCommand(
-    'cargo',
-    [
-      'test',
-      '--locked',
       '-p',
       'openless-core',
+      '--features',
+      'test-support',
       '--target-dir',
       '../macos/src-tauri/target',
       '--test',
@@ -307,6 +289,8 @@ export function checkMacos({
         '--locked',
         '-p',
         'openless-core',
+        '--features',
+        'test-support',
         '--target-dir',
         '../macos/src-tauri/target',
         '--test',
@@ -336,6 +320,7 @@ export function checkMacos({
       'crates/openless-tauri-shared/Cargo.toml',
       '--target-dir',
       '../macos/src-tauri/target',
+      '--lib',
       '--test',
       'clipboard_delivery',
       '--test',
@@ -353,7 +338,7 @@ export function checkMacos({
       cwd: APP_ROOT,
       env: cargoEnv,
       dryRun,
-      title: 'Run shared Tauri backend delivery & selection regressions',
+      title: 'Run shared Tauri unit, delivery and selection tests',
     },
   );
 }
@@ -366,8 +351,9 @@ export function checkCapsule({ dryRun = false, env = process.env } = {}) {
     mode: 'test',
   });
   const nativeManifest = join(
-    isWindows ? WINDOWS_ROOT : MACOS_ROOT,
-    'native-capsule',
+    APP_ROOT,
+    'crates',
+    'openless-native-capsule',
     'Cargo.toml',
   );
   runCommand('cargo', ['build', '--locked', '--manifest-path', nativeManifest], {

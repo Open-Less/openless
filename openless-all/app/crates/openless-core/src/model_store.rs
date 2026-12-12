@@ -1368,7 +1368,9 @@ impl ModelStore {
         expected: Option<&BTreeMap<String, u64>>,
     ) -> Result<u64, BackendError> {
         let staging = self.models_root_dir().join(staging_dir_name(target));
-        if !crate::fs_ops::is_dir(&staging) || !crate::fs_ops::is_file(staging.join(MODEL_PARTIAL_INDEX)) {
+        if !crate::fs_ops::is_dir(&staging)
+            || !crate::fs_ops::is_file(staging.join(MODEL_PARTIAL_INDEX))
+        {
             return Ok(0);
         }
         match trusted_partial_bytes(
@@ -1537,9 +1539,10 @@ impl ModelStore {
                         Err(error) => last_error = Some(error.message),
                     }
                     if attempt < self.config.max_retries {
-                        tokio::time::sleep(Duration::from_millis(
-                            50u64.saturating_mul(1u64 << attempt.min(6)),
-                        ))
+                        let base_ms = 50u64.saturating_mul(1u64 << attempt.min(6));
+                        tokio::time::sleep(Duration::from_millis(crate::net::jittered_backoff_ms(
+                            base_ms,
+                        )))
                         .await;
                     }
                 }
@@ -1556,6 +1559,7 @@ impl ModelStore {
                     return Err(cancelled_error());
                 }
                 output.write_all(&response.bytes).map_err(platform_error)?;
+                output.sync_data().map_err(platform_error)?;
                 let received = response.bytes.len() as u64;
                 offset = offset.saturating_add(received);
                 downloaded_before = downloaded_before.saturating_add(received);
@@ -1571,10 +1575,19 @@ impl ModelStore {
                 );
             }
             output.flush().map_err(platform_error)?;
+            output.sync_data().map_err(platform_error)?;
+            drop(output);
             if let Some(expected) = &file.sha256 {
-                let actual = sha256_file(&path)?;
+                let hash_path = path.clone();
+                let actual = tokio::task::spawn_blocking(move || sha256_file(&hash_path))
+                    .await
+                    .map_err(|error| {
+                        BackendError::new(BackendErrorCode::Internal, error.to_string())
+                    })??;
                 if !actual.eq_ignore_ascii_case(expected) {
                     let _ = crate::fs_ops::remove_file(&path);
+                    partial.files.remove(&file.path);
+                    let _ = write_partial_index(&staging, &partial);
                     return Err(BackendError::new(
                         BackendErrorCode::Provider,
                         format!("checksum mismatch for {}", file.path),
@@ -1584,19 +1597,38 @@ impl ModelStore {
             partial.files.insert(file.path.clone(), file.size_bytes);
             write_partial_index(&staging, &partial)?;
         }
-        if let Some(archive) = &manifest.archive {
-            expand_tar_bz2_archive(
-                &staging,
-                archive,
-                self.config.max_file_bytes,
-                self.config.max_total_bytes,
-            )?;
+        if let Some(archive) = manifest.archive.clone() {
+            let staging_for_archive = staging.clone();
+            let max_file_bytes = self.config.max_file_bytes;
+            let max_total_bytes = self.config.max_total_bytes;
+            tokio::task::spawn_blocking(move || {
+                expand_tar_bz2_archive(
+                    &staging_for_archive,
+                    &archive,
+                    max_file_bytes,
+                    max_total_bytes,
+                )
+            })
+            .await
+            .map_err(|error| BackendError::new(BackendErrorCode::Internal, error.to_string()))??;
         }
-        let sentinel = staging.join(MODEL_READY_SENTINEL);
-        crate::fs_ops::write(&sentinel, b"ready\n").map_err(platform_error)?;
-        let _ = crate::fs_ops::remove_file(staging.join(MODEL_PARTIAL_INDEX));
         let destination = self.model_dir(&manifest.target)?;
-        commit_staging(&staging, &destination)?;
+        let staging_for_commit = staging.clone();
+        let destination_for_commit = destination.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), BackendError> {
+            let sentinel = staging_for_commit.join(MODEL_READY_SENTINEL);
+            let mut sentinel_file =
+                crate::fs_ops::create_file(&sentinel).map_err(platform_error)?;
+            sentinel_file
+                .write_all(b"ready\n")
+                .map_err(platform_error)?;
+            sentinel_file.sync_all().map_err(platform_error)?;
+            let _ = crate::fs_ops::remove_file(staging_for_commit.join(MODEL_PARTIAL_INDEX));
+            let _ = crate::fs_ops::sync_directory(&staging_for_commit);
+            commit_staging(&staging_for_commit, &destination_for_commit)
+        })
+        .await
+        .map_err(|error| BackendError::new(BackendErrorCode::Internal, error.to_string()))??;
         self.emit(
             &manifest,
             "",
@@ -1796,7 +1828,9 @@ impl ModelStore {
         }
         let legacy_foundry = legacy_root.join("foundry-local");
         let foundry_destination = root.join("foundry-local");
-        if crate::fs_ops::exists(&legacy_foundry).unwrap_or(false) && legacy_foundry != foundry_destination {
+        if crate::fs_ops::exists(&legacy_foundry).unwrap_or(false)
+            && legacy_foundry != foundry_destination
+        {
             copy_dir_missing(&legacy_foundry, &foundry_destination).map_err(platform_error)?;
             if source_fully_copied(&legacy_foundry, &foundry_destination)? {
                 remove_path(&legacy_foundry)?;
@@ -1904,7 +1938,9 @@ impl ModelStore {
     pub fn retire_generic_local_models(&self, root: &Path) -> Result<(), BackendError> {
         // A symlinked root grants no authority over the directory it points at.
         // The configured/default root itself must be an owned directory.
-        if crate::fs_ops::symlink_metadata(root).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        if crate::fs_ops::symlink_metadata(root)
+            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+        {
             return Ok(());
         }
         for entry in self.catalog.entries().iter().filter(|entry| {
@@ -1916,7 +1952,8 @@ impl ModelStore {
             for path in paths {
                 let parent = path.parent().expect("known model path has a parent");
                 if parent != root
-                    && crate::fs_ops::symlink_metadata(parent).is_ok_and(|m| m.file_type().is_symlink())
+                    && crate::fs_ops::symlink_metadata(parent)
+                        .is_ok_and(|m| m.file_type().is_symlink())
                 {
                     // A user-created indirection must not grant delete authority
                     // over an arbitrary directory outside the managed root.
@@ -2154,9 +2191,25 @@ fn restore_partial_index(
         valid &= expected
             .get(path.as_str())
             .is_some_and(|size| offset <= size);
-        valid &= crate::fs_ops::metadata(staging.join(path))
-            .map(|metadata| metadata.is_file() && metadata.len() == *offset)
-            .unwrap_or(false);
+        if !valid {
+            break;
+        }
+        let file_path = staging.join(path);
+        valid &= match crate::fs_ops::symlink_metadata(&file_path) {
+            Ok(metadata) if metadata.is_file() && metadata.len() == *offset => true,
+            // Recover cleanly from ENOSPC or crash mid-chunk by truncating extra uncommitted tail bytes.
+            Ok(metadata) if metadata.is_file() && metadata.len() > *offset => {
+                crate::fs_ops::OpenOptions::new()
+                    .write(true)
+                    .open(&file_path)
+                    .and_then(|file| {
+                        file.set_len(*offset)?;
+                        file.sync_data()
+                    })
+                    .is_ok()
+            }
+            _ => false,
+        };
     }
     let mut staged_files = Vec::new();
     collect_relative_files(staging, staging, &mut staged_files).map_err(platform_error)?;
@@ -2315,6 +2368,14 @@ fn truncate_description(text: &str) -> String {
     )
 }
 
+fn atomic_replace_file(temporary: &Path, path: &Path) -> Result<(), BackendError> {
+    crate::fs_ops::rename(temporary, path).map_err(platform_error)?;
+    if let Some(parent) = path.parent() {
+        let _ = crate::fs_ops::sync_directory(parent);
+    }
+    Ok(())
+}
+
 fn write_partial_index(staging: &Path, partial: &PartialIndex) -> Result<(), BackendError> {
     let path = staging.join(MODEL_PARTIAL_INDEX);
     let temporary = staging.join(format!("{MODEL_PARTIAL_INDEX}.tmp"));
@@ -2323,10 +2384,8 @@ fn write_partial_index(staging: &Path, partial: &PartialIndex) -> Result<(), Bac
     let mut file = crate::fs_ops::create_file(&temporary).map_err(platform_error)?;
     file.write_all(&bytes).map_err(platform_error)?;
     file.sync_all().map_err(platform_error)?;
-    if crate::fs_ops::exists(&path).unwrap_or(false) {
-        crate::fs_ops::remove_file(&path).map_err(platform_error)?;
-    }
-    crate::fs_ops::rename(temporary, path).map_err(platform_error)
+    drop(file);
+    atomic_replace_file(&temporary, &path)
 }
 
 fn copy_dir_missing(source: &Path, destination: &Path) -> std::io::Result<()> {
@@ -2353,7 +2412,9 @@ fn copy_legacy_entry_missing(
             for file in files {
                 let source_file = source.join(&file.local_path);
                 let destination_file = destination.join(&file.local_path);
-                if crate::fs_ops::is_file(&source_file) && !crate::fs_ops::exists(&destination_file).unwrap_or(false) {
+                if crate::fs_ops::is_file(&source_file)
+                    && !crate::fs_ops::exists(&destination_file).unwrap_or(false)
+                {
                     if let Some(parent) = destination_file.parent() {
                         crate::fs_ops::create_dir_all(parent).map_err(platform_error)?;
                     }
@@ -2368,7 +2429,9 @@ fn copy_legacy_entry_missing(
             ] {
                 let source_file = source.join(sentinel);
                 let destination_file = destination.join(sentinel);
-                if crate::fs_ops::is_file(&source_file) && !crate::fs_ops::exists(&destination_file).unwrap_or(false) {
+                if crate::fs_ops::is_file(&source_file)
+                    && !crate::fs_ops::exists(&destination_file).unwrap_or(false)
+                {
                     crate::fs_ops::copy(source_file, destination_file).map_err(platform_error)?;
                 }
             }
@@ -2385,7 +2448,9 @@ fn copy_legacy_entry_missing(
 
 fn copy_dir_verified(source: &Path, destination: &Path) -> Result<(), BackendError> {
     if crate::fs_ops::is_dir(source) {
-        if crate::fs_ops::exists(destination).unwrap_or(false) && !crate::fs_ops::is_dir(destination) {
+        if crate::fs_ops::exists(destination).unwrap_or(false)
+            && !crate::fs_ops::is_dir(destination)
+        {
             return Err(invalid(format!(
                 "model relocation conflicts with file {}",
                 destination.display()
@@ -2398,7 +2463,9 @@ fn copy_dir_verified(source: &Path, destination: &Path) -> Result<(), BackendErr
         }
     } else if crate::fs_ops::exists(destination).unwrap_or(false) {
         if !crate::fs_ops::is_file(destination)
-            || crate::fs_ops::metadata(source).map_err(platform_error)?.len()
+            || crate::fs_ops::metadata(source)
+                .map_err(platform_error)?
+                .len()
                 != crate::fs_ops::metadata(destination)
                     .map_err(platform_error)?
                     .len()
@@ -2445,7 +2512,9 @@ fn source_fully_copied(source: &Path, destination: &Path) -> Result<bool, Backen
     if !crate::fs_ops::is_file(destination) {
         return Ok(false);
     }
-    Ok(crate::fs_ops::metadata(source).map_err(platform_error)?.len()
+    Ok(crate::fs_ops::metadata(source)
+        .map_err(platform_error)?
+        .len()
         == crate::fs_ops::metadata(destination)
             .map_err(platform_error)?
             .len()
@@ -2495,10 +2564,8 @@ fn write_relocation_journal(root: &Path, source: &Path) -> Result<(), BackendErr
     let mut file = crate::fs_ops::create_file(&temporary).map_err(platform_error)?;
     file.write_all(&bytes).map_err(platform_error)?;
     file.sync_all().map_err(platform_error)?;
-    if crate::fs_ops::exists(&path).unwrap_or(false) {
-        crate::fs_ops::remove_file(&path).map_err(platform_error)?;
-    }
-    crate::fs_ops::rename(temporary, path).map_err(platform_error)
+    drop(file);
+    atomic_replace_file(&temporary, &path)
 }
 
 fn commit_staging(staging: &Path, destination: &Path) -> Result<(), BackendError> {
@@ -2523,8 +2590,17 @@ fn commit_staging(staging: &Path, destination: &Path) -> Result<(), BackendError
         }
         return Err(platform_error(error));
     }
+    if let Some(parent) = destination.parent() {
+        let _ = crate::fs_ops::sync_directory(parent);
+    }
     if had_previous {
-        crate::fs_ops::remove_dir_all(backup).map_err(platform_error)?;
+        if let Err(error) = crate::fs_ops::remove_dir_all(&backup) {
+            log::warn!(
+                "[model-store] committed {} but could not remove previous backup {}: {error}",
+                destination.display(),
+                backup.display()
+            );
+        }
     }
     Ok(())
 }
@@ -3011,7 +3087,8 @@ fn expand_tar_bz2_archive(
         }
         let mode = entry.header().mode().map_err(platform_error)?;
         let modified = entry.header().mtime().ok();
-        crate::fs_ops::write_archive_file(&output, &mut entry, mode, modified).map_err(platform_error)?;
+        crate::fs_ops::write_archive_file(&output, &mut entry, mode, modified)
+            .map_err(platform_error)?;
     }
     for required in &spec.required_paths {
         validate_model_path(required)?;
@@ -3021,12 +3098,13 @@ fn expand_tar_bz2_archive(
             )));
         }
     }
-    crate::fs_ops::remove_file(staging.join(&spec.file_path)).map_err(platform_error)?;
     for entry in crate::fs_ops::read_dir(&extraction).map_err(platform_error)? {
         let entry = entry.map_err(platform_error)?;
-        crate::fs_ops::rename(entry.path(), staging.join(entry.file_name())).map_err(platform_error)?;
+        crate::fs_ops::rename(entry.path(), staging.join(entry.file_name()))
+            .map_err(platform_error)?;
     }
     crate::fs_ops::remove_dir(&extraction).map_err(platform_error)?;
+    let _ = crate::fs_ops::remove_file(staging.join(&spec.file_path));
     extraction_guard.committed = true;
     Ok(())
 }
@@ -3084,18 +3162,23 @@ pub fn extract_archive_safely(
         if entry.size() > max_file_bytes {
             return Err(invalid("archive entry exceeds the configured size limit"));
         }
-        total = total
-            .checked_add(entry.size())
-            .ok_or_else(|| invalid("archive size overflowed"))?;
-        if total > DEFAULT_MODEL_MAX_TOTAL_BYTES {
-            return Err(invalid("archive exceeds the configured total size limit"));
-        }
         let output = staging.join(name);
         if let Some(parent) = output.parent() {
             crate::fs_ops::create_dir_all(parent).map_err(platform_error)?;
         }
         let mut file = crate::fs_ops::create_file(output).map_err(platform_error)?;
-        std::io::copy(&mut entry, &mut file).map_err(platform_error)?;
+        // Enforce actual decompressed byte limits rather than trusting ZIP header sizes.
+        let mut limited = std::io::Read::take(&mut entry, max_file_bytes.saturating_add(1));
+        let written = std::io::copy(&mut limited, &mut file).map_err(platform_error)?;
+        if written > max_file_bytes {
+            return Err(invalid("archive entry exceeds the configured size limit"));
+        }
+        total = total
+            .checked_add(written)
+            .ok_or_else(|| invalid("archive size overflowed"))?;
+        if total > DEFAULT_MODEL_MAX_TOTAL_BYTES {
+            return Err(invalid("archive exceeds the configured total size limit"));
+        }
     }
     commit_staging(&staging, destination)?;
     staging_guard.committed = true;
@@ -3501,8 +3584,10 @@ mod tests {
 
     #[tokio::test]
     async fn sherpa_download_creates_runtime_parent_before_commit() {
-        let root =
-            std::env::temp_dir().join(format!("openless-sherpa-model-store-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "openless-sherpa-model-store-{}",
+            uuid::Uuid::new_v4()
+        ));
         let body = b"0123456789".to_vec();
         let transport = Arc::new(FakeTransport {
             calls: Arc::new(AtomicUsize::new(0)),
@@ -3902,7 +3987,10 @@ mod tests {
 
         expand_tar_bz2_archive(&staging, &spec, 1024, 2048).unwrap();
 
-        assert_eq!(crate::fs_ops::read(staging.join("model.onnx")).unwrap(), b"model");
+        assert_eq!(
+            crate::fs_ops::read(staging.join("model.onnx")).unwrap(),
+            b"model"
+        );
         assert!(!staging.join("model.tar.bz2").exists());
         let _ = crate::fs_ops::remove_dir_all(staging);
     }
@@ -4049,8 +4137,10 @@ mod tests {
             .is_file());
         assert!(store.is_installed(&qwen_sherpa).unwrap());
         assert_eq!(
-            crate::fs_ops::read(current.join("whisper-large-v3-turbo-q5/ggml-large-v3-turbo-q5_0.bin"))
-                .unwrap(),
+            crate::fs_ops::read(
+                current.join("whisper-large-v3-turbo-q5/ggml-large-v3-turbo-q5_0.bin")
+            )
+            .unwrap(),
             b"q5"
         );
         assert!(!legacy.join("qwen3-asr/qwen3-asr-0.6b").exists());

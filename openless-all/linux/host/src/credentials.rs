@@ -1,17 +1,14 @@
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(target_os = "linux")]
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use openless_core::credentials::{
-    ASR_API_KEY_ACCOUNT, ASR_ENDPOINT_ACCOUNT, ASR_MODEL_ACCOUNT, LLM_API_KEY_ACCOUNT,
-    LLM_ENDPOINT_ACCOUNT, LLM_MODEL_ACCOUNT, OMNI_API_KEY_ACCOUNT, OMNI_ENDPOINT_ACCOUNT,
-    OMNI_MODEL_ACCOUNT, TENCENT_CLOUD_APP_ID_ACCOUNT, TENCENT_CLOUD_SECRET_ID_ACCOUNT,
-    TENCENT_CLOUD_SECRET_KEY_ACCOUNT, VOLCENGINE_ACCESS_KEY_ACCOUNT, VOLCENGINE_API_KEY_ACCOUNT,
-    VOLCENGINE_APP_KEY_ACCOUNT, VOLCENGINE_AUTH_MODE_ACCOUNT, VOLCENGINE_RESOURCE_ID_ACCOUNT,
-    XFYUN_API_KEY_ACCOUNT, XFYUN_APP_ID_ACCOUNT,
-};
+use openless_core::credentials::{LLM_ENDPOINT_ACCOUNT, VOLCENGINE_AUTH_MODE_ACCOUNT};
+#[cfg(test)]
+use openless_core::credentials::{ASR_API_KEY_ACCOUNT, ASR_ENDPOINT_ACCOUNT, LLM_API_KEY_ACCOUNT};
 #[cfg(any(target_os = "linux", test))]
 use openless_core::credentials_legacy::LegacyCredentials;
 use openless_core::{
@@ -79,6 +76,10 @@ impl LinuxCredentialStore {
             ));
         }
         let metadata_path = data_dir.join("credential-metadata.json");
+        #[cfg(feature = "qa-harness")]
+        if openless_core::qa_harness::is_enabled() {
+            openless_core::qa_harness::global().set_data_dir(data_dir.to_path_buf());
+        }
         let state = read_metadata(&metadata_path)?;
         Ok(Self {
             siwc: crate::siwc::service(data_dir.to_path_buf()),
@@ -184,6 +185,10 @@ impl LinuxCredentialStore {
     /// separate from committing, so locked/missing chunks never look like an
     /// empty successful migration. Old sources remain available for rollback.
     pub(crate) fn migrate_legacy(&self, home_dir: &Path) -> Result<(), BackendError> {
+        #[cfg(feature = "qa-harness")]
+        if openless_core::qa_harness::is_enabled() {
+            return Ok(());
+        }
         // Historical keys and ~/.openless belong only to the official installation.
         if env!("OPENLESS_BUILD_LEGACY_DIR") != ".openless" { return Ok(()); }
         #[cfg(target_os = "linux")]
@@ -612,38 +617,12 @@ impl CredentialStore for LinuxCredentialStore {
             .clone();
         let secrets = self.secrets.clone();
         Box::pin(async move {
-            let active_channel = |kind, slot, fallback: String| {
-                let active = state.metadata.selected_provider(slot);
-                if state.metadata.list_channels(kind).is_empty() {
-                    non_empty(active).unwrap_or(fallback)
-                } else {
-                    active
-                }
-            };
-            let active_asr_provider = active_channel(
-                ChannelKind::Asr,
-                ProviderSlot::Asr,
-                preferences.active_asr_provider,
+            let active = openless_core::credentials::ActiveCredentialProviders::resolve(
+                &state.metadata,
+                Some(&preferences),
+                true,
+                true,
             );
-            let active_llm_provider = active_channel(
-                ChannelKind::Llm,
-                ProviderSlot::Llm,
-                preferences.active_llm_provider,
-            );
-            let active_omni_provider =
-                non_empty(state.metadata.active_provider(ProviderSlot::Omni))
-                    .unwrap_or(preferences.active_omni_provider);
-            let provider_type = |kind, active: &str| {
-                state
-                    .metadata
-                    .list_channels(kind)
-                    .into_iter()
-                    .find(|channel| channel.id == active)
-                    .map(|channel| channel.provider_type)
-                    .unwrap_or_else(|| active.to_string())
-            };
-            let asr_provider_type = provider_type(ChannelKind::Asr, &active_asr_provider);
-            let llm_provider_type = provider_type(ChannelKind::Llm, &active_llm_provider);
             let has = |namespace, provider: &str, account: &str| {
                 state.keys.iter().any(|key| {
                     key.namespace == namespace
@@ -651,20 +630,15 @@ impl CredentialStore for LinuxCredentialStore {
                         && key.account == account
                 })
             };
-            let volcengine_provider = if asr_provider_type == "volcengine" {
-                active_asr_provider.as_str()
-            } else {
-                "volcengine"
-            };
             let endpoint_key = CredentialKey::new(
                 CredentialNamespace::Llm,
-                Some(active_llm_provider.clone()),
+                Some(active.llm.clone()),
                 LLM_ENDPOINT_ACCOUNT,
             )?;
             #[cfg(target_os = "linux")]
             let llm_endpoint = if has(
                 CredentialNamespace::Llm,
-                &active_llm_provider,
+                &active.llm,
                 LLM_ENDPOINT_ACCOUNT,
             ) {
                 let secrets = secrets.clone();
@@ -682,13 +656,13 @@ impl CredentialStore for LinuxCredentialStore {
             };
             let auth_mode_key = CredentialKey::new(
                 CredentialNamespace::Asr,
-                Some(volcengine_provider.to_string()),
+                Some(active.volcengine_provider.clone()),
                 VOLCENGINE_AUTH_MODE_ACCOUNT,
             )?;
             #[cfg(target_os = "linux")]
             let volcengine_auth_mode = if has(
                 CredentialNamespace::Asr,
-                volcengine_provider,
+                &active.volcengine_provider,
                 VOLCENGINE_AUTH_MODE_ACCOUNT,
             ) {
                 let secrets = secrets.clone();
@@ -706,13 +680,13 @@ impl CredentialStore for LinuxCredentialStore {
             };
             let service_key = CredentialKey::new(
                 CredentialNamespace::Asr,
-                Some(volcengine_provider.to_string()),
+                Some(active.volcengine_provider.clone()),
                 openless_core::credentials::VOLCENGINE_SERVICE_ACCOUNT,
             )?;
             #[cfg(target_os = "linux")]
             let volcengine_service = if has(
                 CredentialNamespace::Asr,
-                volcengine_provider,
+                &active.volcengine_provider,
                 openless_core::credentials::VOLCENGINE_SERVICE_ACCOUNT,
             ) {
                 let secrets = secrets.clone();
@@ -729,9 +703,9 @@ impl CredentialStore for LinuxCredentialStore {
                 None
             };
             #[cfg(target_os = "linux")]
-            let headers_auth = if openless_core::provider_rules::is_realtime_omni_provider(&active_omni_provider)
-                && has(CredentialNamespace::Omni, &active_omni_provider, openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT) {
-                let key = CredentialKey::new(CredentialNamespace::Omni, Some(active_omni_provider.clone()), openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT)?;
+            let headers_auth = if openless_core::provider_rules::is_realtime_omni_provider(&active.omni)
+                && has(CredentialNamespace::Omni, &active.omni, openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT) {
+                let key = CredentialKey::new(CredentialNamespace::Omni, Some(active.omni.clone()), openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT)?;
                 let store = secrets.clone();
                 tokio::task::spawn_blocking(move || store.read_key(&key)).await.map_err(join_error)??
                     .is_some_and(|raw| openless_core::omni::realtime_options::RealtimeOptions::parse(raw.expose_secret())
@@ -739,108 +713,10 @@ impl CredentialStore for LinuxCredentialStore {
             } else { false };
             #[cfg(not(target_os = "linux"))]
             let headers_auth = false;
-            let configuration = openless_core::provider_rules::CredentialConfiguration {
-                asr_api_key: has(
-                    CredentialNamespace::Asr,
-                    &active_asr_provider,
-                    ASR_API_KEY_ACCOUNT,
-                ),
-                asr_endpoint: has(
-                    CredentialNamespace::Asr,
-                    &active_asr_provider,
-                    ASR_ENDPOINT_ACCOUNT,
-                ),
-                asr_model: has(
-                    CredentialNamespace::Asr,
-                    &active_asr_provider,
-                    ASR_MODEL_ACCOUNT,
-                ),
-                volcengine_service,
-                volcengine_auth_mode,
-                volcengine_app_key: has(
-                    CredentialNamespace::Asr,
-                    volcengine_provider,
-                    VOLCENGINE_APP_KEY_ACCOUNT,
-                ),
-                volcengine_access_key: has(
-                    CredentialNamespace::Asr,
-                    volcengine_provider,
-                    VOLCENGINE_ACCESS_KEY_ACCOUNT,
-                ),
-                volcengine_api_key: has(
-                    CredentialNamespace::Asr,
-                    volcengine_provider,
-                    VOLCENGINE_API_KEY_ACCOUNT,
-                ),
-                volcengine_resource_id: has(
-                    CredentialNamespace::Asr,
-                    volcengine_provider,
-                    VOLCENGINE_RESOURCE_ID_ACCOUNT,
-                ),
-                xfyun_app_id: has(
-                    CredentialNamespace::Asr,
-                    &active_asr_provider,
-                    XFYUN_APP_ID_ACCOUNT,
-                ),
-                xfyun_api_key: has(
-                    CredentialNamespace::Asr,
-                    &active_asr_provider,
-                    XFYUN_API_KEY_ACCOUNT,
-                ),
-                tencent_cloud_app_id: has(
-                    CredentialNamespace::Asr,
-                    &active_asr_provider,
-                    TENCENT_CLOUD_APP_ID_ACCOUNT,
-                ),
-                tencent_cloud_secret_id: has(
-                    CredentialNamespace::Asr,
-                    &active_asr_provider,
-                    TENCENT_CLOUD_SECRET_ID_ACCOUNT,
-                ),
-                tencent_cloud_secret_key: has(
-                    CredentialNamespace::Asr,
-                    &active_asr_provider,
-                    TENCENT_CLOUD_SECRET_KEY_ACCOUNT,
-                ),
-                llm_api_key: has(
-                    CredentialNamespace::Llm,
-                    &active_llm_provider,
-                    LLM_API_KEY_ACCOUNT,
-                ),
-                llm_endpoint: llm_endpoint
-                    .as_deref()
-                    .is_some_and(|value| !value.trim().is_empty()),
-                llm_api_key_required: openless_core::provider_rules::api_key_required(
-                    openless_core::ProviderKind::Llm,
-                    &llm_provider_type,
-                    llm_endpoint.as_deref(),
-                ),
-                llm_model: has(
-                    CredentialNamespace::Llm,
-                    &active_llm_provider,
-                    LLM_MODEL_ACCOUNT,
-                ),
-                codex_oauth: false,
-                omni_api_key: headers_auth || has(
-                    CredentialNamespace::Omni,
-                    &active_omni_provider,
-                    OMNI_API_KEY_ACCOUNT,
-                ),
-                omni_endpoint: has(
-                    CredentialNamespace::Omni,
-                    &active_omni_provider,
-                    OMNI_ENDPOINT_ACCOUNT,
-                ),
-                omni_model: has(
-                    CredentialNamespace::Omni,
-                    &active_omni_provider,
-                    OMNI_MODEL_ACCOUNT,
-                ),
-            };
             // Linux ships no local inference engine, so every native/local ASR
             // provider id is reported unconfigured rather than gated on a Qwen
             // runtime that is never present.
-            let local_asr_configured = match asr_provider_type.as_str() {
+            let local_asr_configured = match active.asr_provider_type.as_str() {
                 "local-qwen3"
                 | "local-qwen3-c"
                 | "local-qwen3-mlx"
@@ -850,31 +726,21 @@ impl CredentialStore for LinuxCredentialStore {
                 | "sherpa-onnx-local" => Some(false),
                 _ => None,
             };
-            let asr_configured = openless_core::provider_rules::asr_configured(
-                &asr_provider_type,
-                &configuration,
+            Ok(openless_core::credentials::compute_credentials_status(
+                &active,
+                &preferences,
+                |namespace, provider, account| {
+                    (headers_auth && namespace == CredentialNamespace::Omni
+                        && account == openless_core::credentials::OMNI_API_KEY_ACCOUNT)
+                        || has(namespace, provider, account)
+                },
+                volcengine_service,
+                volcengine_auth_mode,
+                llm_endpoint.as_deref(),
+                None,
                 local_asr_configured,
-            );
-            let llm_configured =
-                openless_core::provider_rules::llm_configured(&llm_provider_type, &configuration);
-            Ok(CredentialsStatus {
-                active_asr_provider,
-                active_llm_provider,
-                pipeline_mode: openless_core::shared_types::effective_pipeline_mode(
-                    preferences.multimodal_pipeline_enabled,
-                    preferences.pipeline_mode,
-                ),
-                asr_configured,
-                llm_configured,
-                omni_configured: openless_core::provider_rules::omni_configured(
-                    &active_omni_provider,
-                    &configuration,
-                ),
-                volcengine_configured: openless_core::provider_rules::volcengine_configured(
-                    &configuration,
-                ),
-                ark_configured: llm_configured,
-            })
+                false,
+            ))
         })
     }
 
@@ -1065,42 +931,19 @@ fn read_metadata(path: &Path) -> Result<PersistedCredentialMetadata, BackendErro
 }
 
 fn persist_metadata(path: &Path, state: &PersistedCredentialMetadata) -> Result<(), BackendError> {
-    let parent = path.parent().ok_or_else(|| {
-        BackendError::new(
+    if path.parent().is_none() {
+        return Err(BackendError::new(
             BackendErrorCode::Persistence,
             "Linux credential metadata has no parent directory",
-        )
-    })?;
-    std::fs::create_dir_all(parent).map_err(|error| {
-        BackendError::new(
-            BackendErrorCode::Persistence,
-            format!("failed to create Linux credential directory: {error}"),
-        )
-    })?;
+        ));
+    }
     let bytes = serde_json::to_vec_pretty(state).map_err(|error| {
         BackendError::new(
             BackendErrorCode::Persistence,
             format!("failed to serialize Linux credential metadata: {error}"),
         )
     })?;
-    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    std::fs::write(&temporary, bytes).map_err(|error| {
-        BackendError::new(
-            BackendErrorCode::Persistence,
-            format!("failed to stage Linux credential metadata: {error}"),
-        )
-    })?;
-    #[cfg(windows)]
-    if path.exists() {
-        std::fs::remove_file(path).map_err(|error| {
-            BackendError::new(
-                BackendErrorCode::Persistence,
-                format!("failed to replace test credential metadata: {error}"),
-            )
-        })?;
-    }
-    std::fs::rename(&temporary, path).map_err(|error| {
-        let _ = std::fs::remove_file(&temporary);
+    openless_core::fs_ops::write_private_atomic(path, &bytes).map_err(|error| {
         BackendError::new(
             BackendErrorCode::Persistence,
             format!("failed to commit Linux credential metadata: {error}"),
@@ -1175,6 +1018,20 @@ where
 }
 
 #[cfg(target_os = "linux")]
+const MAX_ACTIVE_VAULT_THREADS: usize = 4;
+#[cfg(target_os = "linux")]
+static ACTIVE_VAULT_THREADS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_os = "linux")]
+struct VaultThreadGuard;
+
+#[cfg(target_os = "linux")]
+impl Drop for VaultThreadGuard {
+    fn drop(&mut self) {
+        ACTIVE_VAULT_THREADS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn run_with_vault_timeout_for<T, F>(
     label: &'static str,
     timeout: Duration,
@@ -1185,17 +1042,27 @@ where
     T: Send + 'static,
 {
     let mutation = label.contains("write") || label.contains("remove");
+    let previous = ACTIVE_VAULT_THREADS.fetch_add(1, Ordering::AcqRel);
+    if previous >= MAX_ACTIVE_VAULT_THREADS {
+        ACTIVE_VAULT_THREADS.fetch_sub(1, Ordering::AcqRel);
+        log::warn!(
+            "Secret Service worker limit ({MAX_ACTIVE_VAULT_THREADS}) reached; failing fast instead of leaking OS threads"
+        );
+        return Err(crate::linux_access::vault_locked_error());
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     let cancelled=Arc::new(std::sync::atomic::AtomicBool::new(false));let worker_cancelled=cancelled.clone();
     let spawned = std::thread::Builder::new()
         .name(format!("openless-vault-{label}"))
         .spawn(move || {
+            let _guard = VaultThreadGuard;
             // Hold the physical worker, not the timed-out caller, inside the
             // mutation barrier. Newer writes/deletes cannot overtake it.
             let result=if mutation { mutation_barrier().execute(&worker_cancelled,work) } else { work() };
             if !worker_cancelled.load(std::sync::atomic::Ordering::Acquire){let _=tx.send(result);}
         });
     if spawned.is_err() {
+        ACTIVE_VAULT_THREADS.fetch_sub(1, Ordering::AcqRel);
         return Err(BackendError::new(
             BackendErrorCode::Internal,
             "failed to start the credential vault worker",
@@ -1225,6 +1092,11 @@ fn mutation_barrier()->&'static MutationBarrier{static BARRIER:std::sync::OnceLo
 #[cfg(target_os = "linux")]
 fn read_legacy_secret(account: &str) -> Result<Option<SecretValue>, BackendError> {
     if crate::sandbox_secret::sandboxed() { return Ok(None); }
+    #[cfg(feature = "qa-harness")]
+    if openless_core::qa_harness::is_enabled() {
+        let _ = account;
+        return Ok(None);
+    }
     let account = account.to_owned();
     run_with_vault_timeout("legacy-read", move || crate::passive_secret::read(
         openless_core::credentials_legacy::LEGACY_CREDENTIAL_SERVICE, &account))

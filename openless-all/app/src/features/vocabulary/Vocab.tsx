@@ -1,11 +1,13 @@
+import { useRef } from 'react';
 import { TextField } from '../../ui/controls/TextField';
 import { useTranslation } from 'react-i18next';
-import { ExpandingSearch } from '../../components/ExpandingSearch';
-import { Icon } from '../../components/Icon';
-import { KubaiLineIcon } from '../../components/KubaiLineIcon';
+import { ExpandingSearch } from '../../ui/controls/ExpandingSearch';
+import { Icon } from '../../ui/icons/Icon';
+import { KubaiLineIcon } from '../../ui/icons/KubaiLineIcon';
 import { Button as Btn } from '../../ui/controls/Button';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Segmented } from '../../ui/controls/Segmented';
+import { useProgressiveListRows } from '../../lib/useInitialListRows';
 import { toUserFacingError } from '../../lib/userFacingError';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { getRuntimeEnvironment } from '../../runtime/environment';
@@ -113,6 +115,17 @@ function DefaultVocabulary({
   };
   const selectedCount = selectedIds.size;
   const canSelectMore = visibleEntries.some((entry) => !selectedIds.has(entry.id));
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const {
+    visibleRows: renderedEntries,
+    hasMore,
+    sentinelRef,
+  } = useProgressiveListRows(visibleEntries, {
+    initialCount: 80,
+    batchSize: 80,
+    resetKey: `${filter}\0${needle}`,
+    scrollRootRef: scrollRef,
+  });
   return (
     <>
       {renderPageHeader(
@@ -221,6 +234,7 @@ function DefaultVocabulary({
           the previous glitch where the grid, as a page-root flex item, got squashed and its
           content overflowed behind the section below. */}
       <div
+        ref={scrollRef}
         className="ol-thinscroll ol-vocab-scroll"
         style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}
       >
@@ -324,7 +338,7 @@ function DefaultVocabulary({
               )}
             </div>
           )}
-          {visibleEntries.map((entry) => (
+          {renderedEntries.map((entry) => (
             <VocabularyWordCard
               key={entry.id}
               entry={entry}
@@ -342,6 +356,13 @@ function DefaultVocabulary({
               onRemove={() => void removeEntries([entry.id], entry)}
             />
           ))}
+          {hasMore && (
+            <div
+              ref={sentinelRef}
+              aria-hidden="true"
+              style={{ gridColumn: '1 / -1', height: 1 }}
+            />
+          )}
         </div>
       </div>
 

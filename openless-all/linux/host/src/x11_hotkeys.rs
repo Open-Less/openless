@@ -5,6 +5,7 @@
 //! link-time X11 dependencies and degrade cleanly if `libX11` is absent.
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -60,6 +61,7 @@ type XFlushFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 type XPendingFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 type XNextEventFn = unsafe extern "C" fn(*mut c_void, *mut XEvent) -> c_int;
 type XPeekEventFn = unsafe extern "C" fn(*mut c_void, *mut XEvent) -> c_int;
+type XConnectionNumberFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 type XSetErrorHandlerFn = unsafe extern "C" fn(
     Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int>,
 ) -> Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int>;
@@ -81,6 +83,7 @@ struct X11Api {
     pending: XPendingFn,
     next_event: XNextEventFn,
     peek_event: XPeekEventFn,
+    connection_number: XConnectionNumberFn,
     set_error_handler: XSetErrorHandlerFn,
 }
 
@@ -117,6 +120,7 @@ impl X11Api {
                 pending: sym!(c"XPending", XPendingFn),
                 next_event: sym!(c"XNextEvent", XNextEventFn),
                 peek_event: sym!(c"XPeekEvent", XPeekEventFn),
+                connection_number: sym!(c"XConnectionNumber", XConnectionNumberFn),
                 set_error_handler: sym!(c"XSetErrorHandler", XSetErrorHandlerFn),
             })
         }
@@ -254,7 +258,32 @@ pub struct X11HotkeyListener {
     desired: Arc<Mutex<HotkeyRuntimeTarget>>,
     active: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    wake_tx: OwnedFd,
     worker: Option<std::thread::JoinHandle<()>>,
+}
+
+fn create_wakeup_pipe() -> Option<(OwnedFd, OwnedFd)> {
+    let mut fds = [-1 as c_int; 2];
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
+        return None;
+    }
+    // SAFETY: pipe2 initialized both descriptors on success.
+    unsafe { Some((OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))) }
+}
+
+fn signal_wakeup(fd: &OwnedFd) {
+    let byte = [1u8; 1];
+    let _ = unsafe { libc::write(fd.as_raw_fd(), byte.as_ptr().cast(), 1) };
+}
+
+fn drain_wakeup(fd: &OwnedFd) {
+    let mut buf = [0u8; 64];
+    loop {
+        let n = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+        if n <= 0 {
+            break;
+        }
+    }
 }
 
 impl X11HotkeyListener {
@@ -270,6 +299,7 @@ impl X11HotkeyListener {
             return None;
         }
         let api = X11Api::load()?;
+        let (wake_rx, wake_tx) = create_wakeup_pipe()?;
         let queue = Arc::new(Mutex::new(VecDeque::new()));
         let waker: Arc<Mutex<Option<std::thread::Thread>>> = Arc::new(Mutex::new(None));
         let desired = Arc::new(Mutex::new(HotkeyRuntimeTarget::from_preferences(
@@ -296,6 +326,7 @@ impl X11HotkeyListener {
                     worker_desired,
                     worker_active,
                     worker_stop,
+                    wake_rx,
                     ready_tx,
                 );
             })
@@ -303,6 +334,8 @@ impl X11HotkeyListener {
 
         if ready_rx.recv_timeout(Duration::from_secs(2)).ok() != Some(true) {
             stop.store(true, Ordering::Release);
+            signal_wakeup(&wake_tx);
+            let _ = worker.join();
             return None;
         }
         Some(Self {
@@ -311,6 +344,7 @@ impl X11HotkeyListener {
             desired,
             active,
             stop,
+            wake_tx,
             worker: Some(worker),
         })
     }
@@ -331,6 +365,8 @@ impl X11HotkeyListener {
         let mut guard = self.desired.lock().unwrap();
         if *guard != next {
             *guard = next;
+            drop(guard);
+            signal_wakeup(&self.wake_tx);
         }
     }
 
@@ -342,6 +378,7 @@ impl X11HotkeyListener {
 impl Drop for X11HotkeyListener {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        signal_wakeup(&self.wake_tx);
         if let Some(worker) = self.worker.take() { let _ = worker.join(); }
     }
 }
@@ -352,6 +389,7 @@ fn wake_thread(waker: &Mutex<Option<std::thread::Thread>>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_x11_loop(
     api: X11Api,
     queue: Arc<Mutex<VecDeque<LinuxHotkeyEvent>>>,
@@ -359,6 +397,7 @@ fn run_x11_loop(
     desired: Arc<Mutex<HotkeyRuntimeTarget>>,
     active: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    wake_rx: OwnedFd,
     ready_tx: std::sync::mpsc::SyncSender<bool>,
 ) {
     unsafe {
@@ -368,6 +407,7 @@ fn run_x11_loop(
             let _ = ready_tx.send(false);
             return;
         }
+        let x11_fd = (api.connection_number)(display);
         let root = (api.default_root_window)(display);
         active.store(true, Ordering::Release);
         let _ = ready_tx.send(true);
@@ -474,7 +514,28 @@ fn run_x11_loop(
             }
 
             if !processed {
-                std::thread::sleep(Duration::from_millis(16));
+                // Event-driven wait on both the X11 socket and our wakeup pipe (0 Hz idle).
+                let mut fds = [
+                    libc::pollfd {
+                        fd: x11_fd,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                    libc::pollfd {
+                        fd: wake_rx.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                ];
+                let ready = libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1);
+                if ready > 0 {
+                    if (fds[1].revents & libc::POLLIN) != 0 {
+                        drain_wakeup(&wake_rx);
+                    }
+                    if (fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+                        break;
+                    }
+                }
             }
         }
 

@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import { KubaiLineIcon } from '../../components/KubaiLineIcon';
+import { KubaiLineIcon } from '../icons/KubaiLineIcon';
 import { Button } from './Button';
 
 export function CopyIconButton({

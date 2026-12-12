@@ -1,4 +1,4 @@
-//! Filesystem dispatch only. Native implementations belong to the host.
+//! Filesystem dispatch for host-backed repositories and archive writers.
 pub use crate::filesystem::{File, Metadata, ReadDir};
 use crate::ports::FileSystemPort;
 use std::{
@@ -41,6 +41,38 @@ pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> 
 pub fn atomic_write(temporary: &Path, destination: &Path, bytes: &[u8]) -> io::Result<()> {
     filesystem()?.atomic_write(temporary, destination, bytes)
 }
+/// Publish private host state through the installed filesystem adapter.
+pub fn write_private_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    create_dir_all(parent)?;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let seq = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temporary = parent.join(format!(".openless-{}-{seq}.tmp", std::process::id()));
+    if let Err(error) = atomic_write(&temporary, path, contents) {
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            let _ = remove_file(&temporary);
+        }
+        return Err(error);
+    }
+    sync_directory(parent)
+}
+
+/// StreamingWavWriter exposes native file handles to the host recorder.
+pub fn create_private_rw_file(path: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
 pub fn create_private_file(path: &Path) -> io::Result<File> {
     filesystem()?.create_private_file(path)
 }

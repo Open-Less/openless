@@ -638,12 +638,16 @@ impl<'g> Session<'g> {
             self.bound.push(Bound { ptr: inp.as_ptr() });
         }
         let n_ops = self.g.ops.len();
+        let mut result = Ok(());
         for oi in 0..n_ops {
-            self.exec(oi)?;
+            if let Err(err) = self.exec(oi) {
+                result = Err(err);
+                break;
+            }
         }
-        // Do not let caller pointers outlive the call.
+        // Always clear caller input pointers before returning, even on error.
         self.bound.clear();
-        Ok(())
+        result
     }
 
     /// Output `i` of the last [`Session::run`]. Valid until the next run.

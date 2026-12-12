@@ -210,7 +210,7 @@ impl ExternalRecordingArchive {
         let path = directory.join(file_name);
         prune_recordings_directory(directory, &path, plan.retention_days, plan.max_entries)?;
         let mut file = crate::fs_ops::create_private_file(&path)?;
-        file.write_all(&crate::audio::encode_dictation_wav(&[]).expect("empty PCM is valid"))?;
+        file.write_all(&crate::audio::dictation_wav_header(0))?;
         Ok(Self {
             path,
             writer: Mutex::new((ArchiveBackend::LiveDisk(file), 0)),
@@ -504,17 +504,19 @@ impl RecordingArchive for ExternalRecordingArchive {
             let wav = crate::fs_ops::read(path).map_err(|error| {
                 BackendError::new(BackendErrorCode::Persistence, error.to_string())
             })?;
-            if wav.len() <= 44
-                || &wav[..4] != b"RIFF"
-                || &wav[8..12] != b"WAVE"
-                || !(wav.len() - 44).is_multiple_of(2)
-            {
+            let pcm = crate::audio::decode_dictation_wav(&wav).map_err(|_| {
+                BackendError::new(
+                    BackendErrorCode::Persistence,
+                    "remote recording WAV is empty or invalid",
+                )
+            })?;
+            if pcm.is_empty() {
                 return Err(BackendError::new(
                     BackendErrorCode::Persistence,
                     "remote recording WAV is empty or invalid",
                 ));
             }
-            Ok(wav[44..].to_vec())
+            Ok(pcm.to_vec())
         })
     }
 

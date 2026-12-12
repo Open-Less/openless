@@ -3,8 +3,8 @@ import { HeadingText } from '../../../ui/layout/HeadingText';
 import { TextField } from '../../../ui/controls/TextField';
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../../components/Icon';
-import { KubaiLineIcon } from '../../../components/KubaiLineIcon';
+import { Icon } from '../../../ui/icons/Icon';
+import { KubaiLineIcon } from '../../../ui/icons/KubaiLineIcon';
 import { sherpaEngine } from '../../../api/local-asr';
 import type { SherpaEngineStatus } from '../../../lib/sherpaEngine';
 import { useInteraction } from '../../../ui/overlays/InteractionProvider';
@@ -15,7 +15,6 @@ import type { OS } from '../../../runtime/environment';
 import {
   AboutTab,
   GeneralTab,
-  InputMethodTab,
   ServicesTab,
   CloudServicesTab,
   PrivacyTab,
@@ -616,7 +615,6 @@ export function SettingsModal({
                                 onPageChange={onGeneralPageChange}
                               />
                             )}
-                            {section === 'inputMethod' && <InputMethodTab />}
                             {section === 'shortcuts' && <ShortcutsTab />}
                             {section === 'appearance' && <AppearanceTab />}
                             {section === 'services' && (

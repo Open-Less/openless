@@ -5,14 +5,16 @@ members = [
     "crates/micyou-dsp",
     "crates/micyou-infer",
     "crates/openless-capsule",
+    "crates/openless-sherpa-engine",
     "../linux/host",
     "../harmony/rust",
     "../linux/web",
 ]
 exclude = [
+    "crates/openless-desktop-tauri",
+    "crates/openless-native-capsule",
     "crates/openless-tauri-shared",
     "vendor/cpal",
     "vendor/cpal-linux",
     "vendor/tauri-runtime-wry",
-    "src-tauri",
 ]

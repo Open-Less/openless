@@ -180,12 +180,12 @@ pub(crate) async fn query_sources(
     ) {
         return public_sources::query(config, query, on_request).await;
     }
-    let client = match policy {
-        RequestPolicy::Legacy => crate::net::http(),
-        RequestPolicy::Ask => crate::net::credential_http_for_url(match config.provider {
-            SearchProvider::Searxng => &config.endpoint,
-            _ => "",
-        }),
+    let client = match (policy, &config.provider) {
+        (RequestPolicy::Legacy, SearchProvider::Bing) => crate::net::http(),
+        (RequestPolicy::Legacy | RequestPolicy::Ask, SearchProvider::Searxng) => {
+            crate::net::credential_http_for_url(&config.endpoint)
+        }
+        (RequestPolicy::Legacy | RequestPolicy::Ask, _) => crate::net::credential_http_for_url(""),
     };
     let request = match config.provider {
         SearchProvider::Bing => client
@@ -486,6 +486,8 @@ pub(crate) async fn fetch_public_page(
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(8))
+            .timeout(std::time::Duration::from_secs(20))
             .resolve_to_addrs(host, &addrs)
             .build()
             .map_err(|_| Failed)?;

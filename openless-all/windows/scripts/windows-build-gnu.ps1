@@ -37,7 +37,7 @@ if ($appRoot -match "\s") {
         throw "Mirror input escapes mirror root: $relative"
       }
       $normalized = $relative -replace '\\', '/'
-      if ($normalized -match '(^|/)node_modules(/|$)|^(?:app/)?(?:target|dist|\.artifacts)(?:/|$)|^(?:macos|windows)/(?:src-tauri|native-capsule)/target(?:/|$)|^(?:ios/CoreHost|linux/egui|harmony/rust)/target(?:/|$)') {
+      if ($normalized -match '(^|/)node_modules(/|$)|^(?:app/)?(?:target|dist|\.artifacts)(?:/|$)|^app/crates/openless-native-capsule/target(?:/|$)|^(?:macos|windows)/src-tauri/target(?:/|$)|^(?:ios/CoreHost|linux/egui|harmony/rust)/target(?:/|$)') {
         throw "Mirror input points to a protected cache: $relative"
       }
       $ancestor = $destination
@@ -104,7 +104,7 @@ try {
     npm --prefix $frontendRoot ci
     if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit $LASTEXITCODE" }
   }
-  cargo build --locked --manifest-path native-capsule/Cargo.toml --target-dir native-capsule/target --release --target x86_64-pc-windows-gnu
+  cargo build --locked --manifest-path ..\app\crates\openless-native-capsule\Cargo.toml --target-dir ..\app\crates\openless-native-capsule\target --release --target x86_64-pc-windows-gnu
   if ($LASTEXITCODE -ne 0) { throw "Native capsule build failed with exit $LASTEXITCODE" }
   & $tauriCli build --target x86_64-pc-windows-gnu --no-bundle -- --locked
   if ($LASTEXITCODE -ne 0) { throw "Windows host build failed with exit $LASTEXITCODE" }
@@ -112,7 +112,7 @@ try {
   $artifactDevRoot = Join-Path $ArtifactsRoot "dev"
   New-Item -ItemType Directory -Force -Path $artifactDevRoot | Out-Null
   Copy-Item -LiteralPath (Join-Path $releaseRoot "openless.exe") -Destination (Join-Path $artifactDevRoot "openless.exe") -Force
-  Copy-Item -LiteralPath (Join-Path $buildRoot "native-capsule\target\x86_64-pc-windows-gnu\release\openless-native-capsule.exe") -Destination $artifactDevRoot -Force
+  Copy-Item -LiteralPath (Join-Path $frontendRoot "crates\openless-native-capsule\target\x86_64-pc-windows-gnu\release\openless-native-capsule.exe") -Destination $artifactDevRoot -Force
   Copy-Item -LiteralPath (Resolve-WebView2Loader) -Destination (Join-Path $artifactDevRoot "WebView2Loader.dll") -Force
 
   # Build OpenLessIme.dll (x64 + x86) and export OPENLESS_IME_DLL_X64 / _X86 for NSIS/WiX.
@@ -136,7 +136,7 @@ try {
 
   $capsuleConfig = Join-Path $buildRoot "src-tauri\target\build-gnu-capsule-bundle.json"
   New-Item -ItemType Directory -Force -Path (Split-Path $capsuleConfig -Parent) | Out-Null
-  $capsuleResources = @{ "../native-capsule/target/x86_64-pc-windows-gnu/release/openless-native-capsule.exe" = "openless-native-capsule.exe" }
+  $capsuleResources = @{ "../../app/crates/openless-native-capsule/target/x86_64-pc-windows-gnu/release/openless-native-capsule.exe" = "openless-native-capsule.exe" }
   $configJson = @{ bundle = @{ resources = $capsuleResources } } | ConvertTo-Json -Depth 4
   [IO.File]::WriteAllText($capsuleConfig, $configJson, [Text.UTF8Encoding]::new($false))
   & $tauriCli build --target x86_64-pc-windows-gnu --config $capsuleConfig --bundles msi,nsis -- --locked

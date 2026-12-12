@@ -392,7 +392,13 @@ async fn websocket_upgrade(
     axum::Extension(lease):axum::Extension<Arc<ConnectionLease>>,
     websocket: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    websocket.max_message_size(1024*1024).on_upgrade(move |socket| async move {let _lease=lease;websocket_session(socket,state,peer).await})
+    websocket
+        .max_message_size(128 * 1024)
+        .max_frame_size(128 * 1024)
+        .on_upgrade(move |socket| async move {
+            let _lease = lease;
+            websocket_session(socket, state, peer).await
+        })
 }
 
 #[cfg(target_os = "linux")]
@@ -436,9 +442,11 @@ async fn start_server(
         connections_shutdown: receiver.clone(),
     });
     let app = router(state);
+    const MAX_CONCURRENT_CONNECTIONS: usize = 32;
     let (shutdown, mut shutdown_rx) = tokio::sync::oneshot::channel();
     let join = tokio::spawn(async move {
-        let total=Arc::new(tokio::sync::Semaphore::new(64));let limits=ConnectionLimits::default();
+        let total = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
+        let limits = ConnectionLimits::default();
         let mut connections=tokio::task::JoinSet::new();
         loop {
             tokio::select! {

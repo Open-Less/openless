@@ -387,16 +387,6 @@ export const de: typeof zhCN = {
       failed: 'Fehlgeschlagen',
     },
   },
-  selectionPolishPreview: {
-    title: 'Vorschau der Textüberarbeitung',
-    subtitle:
-      'Das Ergebnis lässt sich bearbeiten. Die ursprüngliche Auswahl wird erst nach deiner Bestätigung ersetzt.',
-    cancel: 'Abbrechen',
-    resultLabel: 'Überarbeitetes Ergebnis',
-    sourcePrefix: 'Original: ',
-    applyError: 'Anwenden fehlgeschlagen: ',
-    confirmReplace: 'Bestätigen und ersetzen',
-  },
   selectionVoiceIntent: {
     title: 'Was möchtest du tun?',
     subtitle: 'Deine gesprochene Anweisung wurde erkannt. Wähle den nächsten Schritt.',
@@ -1254,28 +1244,6 @@ export const de: typeof zhCN = {
       fallbackDesc:
         'Schlägt die Übersetzung fehl, wird stattdessen das ursprüngliche Transkript eingefügt.',
     },
-  },
-  askAnything: {
-    shortcutBehavior: {
-      title: 'Verhalten des Fragen-Kürzels',
-      desc: 'Verwendet das Aufnahme-Kürzel und die Zusatztaste. Das Aufnahme-Kürzel allein diktiert weiterhin am Cursor.',
-      record: 'Öffnen und sofort aufnehmen',
-      open: 'Öffnen, erneut drücken zum Aufnehmen',
-      draft: 'Öffnen und Textfeld fokussieren',
-      failed: 'Das Verhalten konnte nicht gespeichert werden.',
-    },
-    dictation: 'Diktieren',
-    translation: 'Übersetzen',
-    question: 'Alles fragen',
-    dictationHint: 'Gedanken als Text eingeben',
-    translationHint: 'Sprache während der Aufnahme wählen',
-    questionHint: 'Text auswählen oder direkt fragen',
-    description:
-      'Kombination drücken, Frage sprechen und erneut drücken. Die Antwort erscheint unten auf dem Bildschirm.',
-    auxiliaryKey: 'Zusatztaste für Fragen',
-    auxiliaryHint: 'Zusammen mit {{key}} drücken. Änderungen der Aufnahmetaste werden übernommen.',
-    selectionHint:
-      'Ausgewählter Text dient als Kontext. Eine Auswahl ist optional. Jede Kombination beginnt eine neue Frage.',
   },
   selectionAsk: {
     desktopContext: {
@@ -2791,12 +2759,6 @@ export const de: typeof zhCN = {
         'Transkripte bleiben auf diesem Gerät. Eingerichtete Cloud-Anbieter können Audioaufnahmen zur Transkription erhalten.',
       localFirst: 'Lokal orientiert',
     },
-  },
-  windowChrome: {
-    restore: 'Wiederherstellen',
-    minimize: 'Minimieren',
-    maximize: 'Maximieren',
-    close: 'Schließen',
   },
   hotkey: {
     triggers: {

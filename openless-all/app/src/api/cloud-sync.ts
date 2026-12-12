@@ -14,7 +14,6 @@ const SETUP_ELIGIBILITY_EVENTS = new Set([
   'preferences_changed',
   'credentials_changed',
   'dictation_completed',
-  'dictation_state_changed',
   'qa_state',
   'selection_state_changed',
   'selection_voice_state_changed',

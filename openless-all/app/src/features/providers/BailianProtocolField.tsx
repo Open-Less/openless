@@ -8,7 +8,7 @@ import {
   type BailianProtocol,
 } from '../../lib/bailianProtocol';
 import { ProviderFormContext } from './ProviderForm';
-import { SelectLite } from '../../components/ui/SelectLite';
+import { SelectLite } from '../../ui/controls/SelectLite';
 import { emitSaved } from '../../lib/savedEvent';
 
 const account = 'asr.advanced_config';

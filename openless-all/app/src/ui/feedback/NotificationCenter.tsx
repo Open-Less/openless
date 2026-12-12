@@ -4,10 +4,10 @@ import {
   motion,
   useIsPresent,
   usePresence,
-} from 'framer-motion';
+} from 'motion/react';
 import { forwardRef, useSyncExternalStore, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../icons/Icon';
 import { useReducedMotion } from '../../lib/motion';
 import { springToFramerTransition } from '../../lib/motionSpring';
 import { motionCurve, motionDuration } from '../../lib/motionTiming';

@@ -460,3 +460,9 @@ mkdir -p ~/.config/systemd/user
 openless ctl init systemd > ~/.config/systemd/user/openless-headless.service
 systemctl --user enable --now openless-headless.service
 ```
+
+---
+
+## 4. Bundled Fcitx5 Wayland Protocol XML
+
+`openless-all/linux/fcitx5-plugin/protocols/ext-data-control-v1.xml` is copied verbatim from `staging/ext-data-control/ext-data-control-v1.xml` in **wayland-protocols 1.49** (MIT; md5 `dbce6a71086f0a2eb675db5b84d9fd43`). It is vendored so `wayland-scanner` can generate `ext_data_control_manager_v1` glue for compositor-side PRIMARY selection inspection without requiring the host system to install `wayland-protocols` (only `wayland-scanner` and `wayland-client` headers/libs are required). When upgrading, replace the XML from a newer `wayland-protocols` release, update the version/md5 above, and re-run `openless-all/linux/fcitx5-plugin/build.sh` and the contract tests.

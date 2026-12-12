@@ -1029,6 +1029,211 @@ impl CredentialMetadata {
     }
 }
 
+/// Active channel/provider snapshot resolved from [`CredentialMetadata`] for status evaluation.
+#[derive(Debug, Clone)]
+pub struct ActiveCredentialProviders {
+    pub asr: String,
+    pub llm: String,
+    pub omni: String,
+    pub asr_provider_type: String,
+    pub llm_provider_type: String,
+    pub volcengine_provider: String,
+}
+
+impl ActiveCredentialProviders {
+    /// Resolve active ASR/LLM/Omni channel ids and provider types from metadata.
+    ///
+    /// When `fallback_preferences` is `Some`, empty channel lists fall back to the corresponding
+    /// preference fields (used by Linux hosts before channels are created). When `use_selected` is
+    /// `true`, `selected_provider` is used for ASR/LLM; otherwise `active_provider`.
+    pub fn resolve(
+        metadata: &CredentialMetadata,
+        fallback_preferences: Option<&UserPreferences>,
+        use_selected: bool,
+        fallback_volcengine_channel: bool,
+    ) -> Self {
+        let non_empty = |value: String| {
+            let trimmed = value.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        };
+        let resolve_slot = |kind, slot, pref_fallback: Option<&str>| {
+            let active = if use_selected {
+                metadata.selected_provider(slot)
+            } else {
+                metadata.active_provider(slot)
+            };
+            if let Some(fallback) = pref_fallback {
+                if metadata.list_channels(kind).is_empty() {
+                    return non_empty(active).unwrap_or_else(|| fallback.to_string());
+                }
+            }
+            active
+        };
+        let asr = resolve_slot(
+            ChannelKind::Asr,
+            ProviderSlot::Asr,
+            fallback_preferences.map(|prefs| prefs.active_asr_provider.as_str()),
+        );
+        let llm = resolve_slot(
+            ChannelKind::Llm,
+            ProviderSlot::Llm,
+            fallback_preferences.map(|prefs| prefs.active_llm_provider.as_str()),
+        );
+        let omni = match fallback_preferences {
+            Some(prefs) => non_empty(metadata.active_provider(ProviderSlot::Omni))
+                .unwrap_or_else(|| prefs.active_omni_provider.clone()),
+            None => metadata.active_provider(ProviderSlot::Omni),
+        };
+        let provider_type = |kind, id: &str| {
+            metadata
+                .list_channels(kind)
+                .into_iter()
+                .find(|channel| channel.id == id)
+                .map(|channel| channel.provider_type)
+                .unwrap_or_else(|| id.to_string())
+        };
+        let asr_provider_type = provider_type(ChannelKind::Asr, &asr);
+        let llm_provider_type = provider_type(ChannelKind::Llm, &llm);
+        let volcengine_provider = if !fallback_volcengine_channel
+            || asr_provider_type == "volcengine"
+        {
+            asr.clone()
+        } else {
+            "volcengine".to_string()
+        };
+        Self {
+            asr,
+            llm,
+            omni,
+            asr_provider_type,
+            llm_provider_type,
+            volcengine_provider,
+        }
+    }
+}
+
+/// Fill an omitted `provider_id` on an unscoped [`CredentialKey`] from `metadata`'s active slot.
+pub fn resolve_unscoped_key(
+    key: &mut CredentialKey,
+    metadata: &CredentialMetadata,
+    include_asr_llm: bool,
+) {
+    if key.provider_id.is_some() {
+        return;
+    }
+    let slot = match key.namespace {
+        CredentialNamespace::Omni => Some(ProviderSlot::Omni),
+        CredentialNamespace::Asr if include_asr_llm => Some(ProviderSlot::Asr),
+        CredentialNamespace::Llm if include_asr_llm => Some(ProviderSlot::Llm),
+        _ => None,
+    };
+    if let Some(slot) = slot {
+        key.provider_id = Some(metadata.active_provider(slot));
+    }
+}
+
+/// Evaluate [`CredentialsStatus`] from active channel info and key presence/value lookups.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_credentials_status(
+    active: &ActiveCredentialProviders,
+    preferences: &UserPreferences,
+    has: impl Fn(CredentialNamespace, &str, &str) -> bool,
+    volcengine_service: Option<String>,
+    volcengine_auth_mode: Option<String>,
+    llm_endpoint_value: Option<&str>,
+    llm_api_key_required_override: Option<bool>,
+    local_asr_configured: Option<bool>,
+    codex_oauth: bool,
+) -> CredentialsStatus {
+    let llm_endpoint = match llm_endpoint_value {
+        Some(value) => !value.trim().is_empty(),
+        None => has(CredentialNamespace::Llm, &active.llm, LLM_ENDPOINT_ACCOUNT),
+    };
+    let llm_api_key_required = llm_api_key_required_override.unwrap_or_else(|| {
+        crate::provider_rules::api_key_required(
+            crate::ProviderKind::Llm,
+            &active.llm_provider_type,
+            llm_endpoint_value,
+        )
+    });
+    let config = crate::provider_rules::CredentialConfiguration {
+        asr_api_key: has(CredentialNamespace::Asr, &active.asr, ASR_API_KEY_ACCOUNT),
+        asr_endpoint: has(CredentialNamespace::Asr, &active.asr, ASR_ENDPOINT_ACCOUNT),
+        asr_model: has(CredentialNamespace::Asr, &active.asr, ASR_MODEL_ACCOUNT),
+        volcengine_service,
+        volcengine_auth_mode,
+        volcengine_app_key: has(
+            CredentialNamespace::Asr,
+            &active.volcengine_provider,
+            VOLCENGINE_APP_KEY_ACCOUNT,
+        ),
+        volcengine_access_key: has(
+            CredentialNamespace::Asr,
+            &active.volcengine_provider,
+            VOLCENGINE_ACCESS_KEY_ACCOUNT,
+        ),
+        volcengine_api_key: has(
+            CredentialNamespace::Asr,
+            &active.volcengine_provider,
+            VOLCENGINE_API_KEY_ACCOUNT,
+        ),
+        volcengine_resource_id: has(
+            CredentialNamespace::Asr,
+            &active.volcengine_provider,
+            VOLCENGINE_RESOURCE_ID_ACCOUNT,
+        ),
+        xfyun_app_id: has(CredentialNamespace::Asr, &active.asr, XFYUN_APP_ID_ACCOUNT),
+        xfyun_api_key: has(CredentialNamespace::Asr, &active.asr, XFYUN_API_KEY_ACCOUNT),
+        tencent_cloud_app_id: has(
+            CredentialNamespace::Asr,
+            &active.asr,
+            TENCENT_CLOUD_APP_ID_ACCOUNT,
+        ),
+        tencent_cloud_secret_id: has(
+            CredentialNamespace::Asr,
+            &active.asr,
+            TENCENT_CLOUD_SECRET_ID_ACCOUNT,
+        ),
+        tencent_cloud_secret_key: has(
+            CredentialNamespace::Asr,
+            &active.asr,
+            TENCENT_CLOUD_SECRET_KEY_ACCOUNT,
+        ),
+        llm_api_key: has(CredentialNamespace::Llm, &active.llm, LLM_API_KEY_ACCOUNT),
+        llm_endpoint,
+        llm_api_key_required,
+        llm_model: has(CredentialNamespace::Llm, &active.llm, LLM_MODEL_ACCOUNT),
+        codex_oauth,
+        omni_api_key: has(CredentialNamespace::Omni, &active.omni, OMNI_API_KEY_ACCOUNT),
+        omni_endpoint: has(
+            CredentialNamespace::Omni,
+            &active.omni,
+            OMNI_ENDPOINT_ACCOUNT,
+        ),
+        omni_model: has(CredentialNamespace::Omni, &active.omni, OMNI_MODEL_ACCOUNT),
+    };
+    let asr_configured = crate::provider_rules::asr_configured(
+        &active.asr_provider_type,
+        &config,
+        local_asr_configured,
+    );
+    let llm_configured =
+        crate::provider_rules::llm_configured(&active.llm_provider_type, &config);
+    CredentialsStatus {
+        active_asr_provider: active.asr.clone(),
+        active_llm_provider: active.llm.clone(),
+        pipeline_mode: crate::shared_types::effective_pipeline_mode(
+            preferences.multimodal_pipeline_enabled,
+            preferences.pipeline_mode,
+        ),
+        asr_configured,
+        llm_configured,
+        omni_configured: crate::provider_rules::omni_configured(&active.omni, &config),
+        volcengine_configured: crate::provider_rules::volcengine_configured(&config),
+        ark_configured: llm_configured,
+    }
+}
+
 /// Shared selection rule for status, channel UI and new request contexts.
 /// Use the channel id for credentials and its provider_type for protocol routing.
 pub(crate) fn first_enabled_channel(channels: &[ChannelSummary]) -> Option<&ChannelSummary> {

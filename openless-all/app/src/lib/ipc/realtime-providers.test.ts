@@ -1,5 +1,5 @@
 import { listProviderDescriptors } from './providers';
-import generated from './provider-descriptors.generated.json';
+import generated from './mock-provider-descriptors.json';
 import { listProviderModels } from './asr-credentials';
 
 const omniDescriptors = await listProviderDescriptors('omni');
@@ -29,8 +29,8 @@ const realtimeProfiles = [
 ];
 for (const profile of realtimeProfiles) {
   const realtime = omniDescriptors.find((descriptor) => descriptor.providerType === profile.id);
-  const generatedRealtime = generated.omni.find(
-    (descriptor) => descriptor.providerType === profile.id,
+  const generatedRealtime = generated.find(
+    (descriptor) => descriptor.kind === 'omni' && descriptor.providerType === profile.id,
   );
   if (!realtime || !generatedRealtime)
     throw new Error(`${profile.id}: native Realtime Omni preset is missing`);

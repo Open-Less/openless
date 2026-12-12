@@ -2020,6 +2020,8 @@ dependencies = [
  "futures-util",
  "global-hotkey",
  "log",
+ "micyou-dsp",
+ "micyou-infer",
  "once_cell",
  "openless-capsule",
  "openless-core",
@@ -2027,15 +2029,18 @@ dependencies = [
  "rcgen",
  "reqwest",
  "rustls",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "thiserror 1.0.69",
  "time",
  "tokio",
  "url",
  "uuid",
  "x509-parser",
+ "zeroize",
 ]
 
 [[package]]

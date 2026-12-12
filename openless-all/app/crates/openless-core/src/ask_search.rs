@@ -73,10 +73,6 @@ pub struct SearchAttempt {
 }
 
 impl SearchAttempt {
-    pub fn scope(&self) -> SearchScope {
-        self.scope
-    }
-
     pub fn public_query(&self) -> &str {
         &self.public_query
     }
@@ -125,17 +121,6 @@ pub struct SearchSource {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<String>,
     pub read_status: ReadStatus,
-}
-
-impl SearchSource {
-    pub fn browser_url(&self) -> Option<url::Url> {
-        let url = url::Url::parse(&self.url).ok()?;
-        (matches!(url.scheme(), "http" | "https")
-            && url.has_host()
-            && url.username().is_empty()
-            && url.password().is_none())
-        .then_some(url)
-    }
 }
 
 pub struct SearchProgress {

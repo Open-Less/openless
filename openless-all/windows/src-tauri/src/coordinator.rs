@@ -46,7 +46,9 @@ use style_menu::*;
 use dictation_binding::try_install_mouse_dictation;
 
 // Instance-local Less Computer replay source used by the compatibility command.
-pub(crate) use dictation::{less_computer_event_replay_after, LessComputerEventReplay};
+pub(crate) use openless_desktop_tauri::commands::qa::{
+    less_computer_event_replay_after, LessComputerEventReplay,
+};
 
 pub(super) fn qa_event_target() -> &'static str {
     {
@@ -1440,8 +1442,8 @@ impl Coordinator {
         Ok(())
     }
 
-    pub(crate) fn lock_settings_host(&self) -> crate::issue1266_debug::HostGuard<'_> {
-        crate::issue1266_debug::lock_host(&self.inner.settings_host_gate, crate::issue1266_debug::Kind::Settings)
+    pub(crate) fn lock_settings_host(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.inner.settings_host_gate.lock()
     }
 
     pub(crate) async fn dismiss_less_computer(&self) -> Result<(), String> {
@@ -1609,6 +1611,281 @@ fn schedule_capsule_idle(inner: &Arc<Inner>, delay_ms: u64) {
         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
         hide_capsule_if_all_sessions_idle(&inner, expected_epoch);
     });
+}
+
+impl openless_desktop_tauri::hooks::DesktopCoordinatorOps for Coordinator {
+    fn backend(&self) -> Arc<openless_core::OpenLessBackend> {
+        Coordinator::backend(self)
+    }
+
+    fn lock_settings_host(&self) -> parking_lot::MutexGuard<'_, ()> {
+        Coordinator::lock_settings_host(self)
+    }
+
+    fn apply_hotkey_runtime_change(
+        &self,
+        change: &openless_core::SettingsValueChange<openless_core::HotkeyRuntimeTarget>,
+    ) -> Result<(), String> {
+        Coordinator::apply_hotkey_runtime_change(self, change)
+    }
+
+    fn try_update_native_dictation_binding(&self) -> Result<(), String> {
+        Coordinator::try_update_native_dictation_binding(self)
+    }
+
+    fn hotkey_capability(&self) -> HotkeyCapability {
+        Coordinator::hotkey_capability(self)
+    }
+
+    fn set_shortcut_recording_active(&self, active: bool) {
+        Coordinator::set_shortcut_recording_active(self, active);
+    }
+
+    fn record_backend_event(&self, event: &openless_core::BackendEvent) {
+        self.tauri_host().record_backend_event(event);
+    }
+
+    fn present_core_capsule(&self, payload: CapsulePayload) {
+        Coordinator::present_core_capsule(self, payload);
+    }
+
+    fn present_core_capsule_if_current(
+        &self,
+        payload: CapsulePayload,
+        expected_epoch: Option<u64>,
+    ) -> Option<u64> {
+        Coordinator::present_core_capsule_if_current(self, payload, expected_epoch)
+    }
+
+    fn present_voice_activation_feedback(&self, state: &openless_core::VoiceActivationStateSnapshot) {
+        Coordinator::present_voice_activation_feedback(self, state);
+    }
+
+    fn reset_voice_activation_feedback(&self) {
+        Coordinator::reset_voice_activation_feedback(self);
+    }
+
+    fn refresh_vocab_suggestion_presentation(&self, has_pending: bool) {
+        Coordinator::refresh_vocab_suggestion_presentation(self, has_pending);
+    }
+
+    fn show_core_insert_fallback(&self, text: String, reason: &str) {
+        Coordinator::show_core_insert_fallback(self, text, reason);
+    }
+
+    fn selection_voice_accepts_level(&self, session_id: &str) -> bool {
+        Coordinator::selection_voice_accepts_level(self, session_id)
+    }
+
+    fn selection_voice_owns_capsule(&self) -> bool {
+        Coordinator::selection_voice_owns_capsule(self)
+    }
+
+    fn sync_capsule_style_from_preferences(&self) {
+        Coordinator::sync_capsule_style_from_preferences(self);
+    }
+
+    fn refresh_native_capsule_theme(&self) {
+        self.tauri_host().refresh_native_capsule_theme();
+    }
+
+    fn set_qa_voice_active(&self, active: bool) {
+        self.tauri_host().set_qa_voice_active(active);
+    }
+
+    fn capsule_snapshot(&self) -> Option<openless_desktop_tauri::hooks::CapsuleSnapshot> {
+        self.tauri_host().capsule_snapshot()
+    }
+
+    fn set_capsule_transcript_visible(&self, visible: bool) -> Result<(), String> {
+        let host = self.tauri_host();
+        let Some(capsule) = host.capsule_window() else {
+            return Ok(());
+        };
+        host.run_on_main_thread(move || {
+            if let Err(error) = capsule.set_transcript_visible(visible) {
+                log::warn!("[capsule] transcript visibility layout failed: {error}");
+            }
+        })
+    }
+
+    fn set_capsule_picker_menu(
+        &self,
+        label: String,
+        session_id: openless_core::SessionId,
+        open: bool,
+        style: bool,
+        request_id: Option<String>,
+        menu_id: Option<String>,
+    ) -> futures_util::future::BoxFuture<
+        '_,
+        Result<Option<openless_tauri_shared::capsule::capsule_style_menu::Owner>, String>,
+    > {
+        let core = Coordinator::backend(self);
+        let capsule = self.tauri_host().capsule_window();
+        Box::pin(async move {
+            let capsule = capsule.ok_or("capsule_window_unavailable")?;
+            let (send, receive) = tokio::sync::oneshot::channel();
+            capsule.run_on_main_thread(move |capsule| {
+                let result = openless_tauri_shared::capsule::capsule_picker::dispatch(
+                    &core,
+                    session_id,
+                    open,
+                    style,
+                    || {
+                        if style {
+                            capsule.set_style_menu_open(label, session_id, open, request_id, menu_id)
+                        } else {
+                            capsule
+                                .set_translation_menu_open(label, session_id, open)
+                                .map(|_| None)
+                        }
+                    },
+                );
+                let _ = send.send(result);
+            })?;
+            receive
+                .await
+                .map_err(|_| "capsule_menu_cancelled".to_string())?
+        })
+    }
+
+    fn stop_less_computer_recording(&self) -> futures_util::future::BoxFuture<'_, Result<bool, String>> {
+        Box::pin(Coordinator::stop_less_computer_recording(self))
+    }
+
+    fn cancel_active_voice(&self) -> futures_util::future::BoxFuture<'_, ()> {
+        Box::pin(Coordinator::cancel_active_voice(self))
+    }
+
+    fn handle_window_hotkey_event(
+        &self,
+        event_type: String,
+        key: String,
+        code: String,
+        repeat: bool,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(Coordinator::handle_window_hotkey_event(
+            self, event_type, key, code, repeat,
+        ))
+    }
+
+    #[cfg(debug_assertions)]
+    fn inject_hotkey_click_for_dev(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(Coordinator::inject_hotkey_click_for_dev(self))
+    }
+
+    fn dismiss_less_computer(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(Coordinator::dismiss_less_computer(self))
+    }
+
+    fn spawn_host_task(&self, fut: futures_util::future::BoxFuture<'static, ()>) {
+        self.tauri_host().spawn(fut);
+    }
+
+    fn start_less_computer_voice_from_panel(
+        &self,
+        mode: openless_core::LessComputerVoiceMode,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(Coordinator::start_less_computer_voice_from_panel(self, mode))
+    }
+
+    fn stop_less_computer_voice_from_panel(
+        &self,
+        session_id: openless_core::SessionId,
+    ) -> Result<(), String> {
+        Coordinator::stop_less_computer_voice_from_panel(self, session_id)
+    }
+
+    fn cancel_less_computer_voice_from_panel(
+        &self,
+        session_id: openless_core::SessionId,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(Coordinator::cancel_less_computer_voice_from_panel(
+            self, session_id,
+        ))
+    }
+
+    fn cancel_less_computer_task(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(Coordinator::cancel_less_computer_task(self))
+    }
+
+    fn show_less_computer(&self) -> Result<(), String> {
+        self.tauri_host().show_less_computer()
+    }
+
+    fn dismiss_insert_fallback_card(&self) {
+        Coordinator::dismiss_insert_fallback_card(self);
+    }
+
+    fn report_insert_fallback_card_height(
+        &self,
+        presentation_id: u64,
+        height: f64,
+    ) -> Result<(), String> {
+        Coordinator::report_insert_fallback_card_height(self, presentation_id, height)
+    }
+
+    fn show_voice_edit(&self) -> Result<(), String> {
+        self.tauri_host().show_voice_edit()
+    }
+
+    fn hide_voice_edit(&self) {
+        self.tauri_host().hide_voice_edit();
+    }
+
+    fn voice_edit_session_can_close(
+        &self,
+        id: Option<openless_core::SessionId>,
+    ) -> Result<(), String> {
+        Coordinator::voice_edit_session_can_close(self, id)
+    }
+
+    fn voice_edit_session_snapshot(&self) -> Option<openless_core::VoiceEditSnapshot> {
+        Coordinator::voice_edit_session_snapshot(self)
+    }
+
+    fn start_voice_edit_session(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<openless_core::VoiceEditSnapshot, String>> {
+        Box::pin(Coordinator::start_voice_edit_session(self))
+    }
+
+    fn finish_voice_edit_dictation(
+        &self,
+        id: openless_core::SessionId,
+    ) -> futures_util::future::BoxFuture<'_, Result<openless_core::VoiceEditSnapshot, String>> {
+        Box::pin(Coordinator::finish_voice_edit_dictation(self, id))
+    }
+
+    fn start_voice_edit_instruction(
+        &self,
+        id: openless_core::SessionId,
+    ) -> futures_util::future::BoxFuture<'_, Result<openless_core::VoiceEditSnapshot, String>> {
+        Box::pin(Coordinator::start_voice_edit_instruction(self, id))
+    }
+
+    fn finish_voice_edit_instruction(
+        &self,
+        id: openless_core::SessionId,
+    ) -> futures_util::future::BoxFuture<'_, Result<openless_core::VoiceEditSnapshot, String>> {
+        Box::pin(Coordinator::finish_voice_edit_instruction(self, id))
+    }
+
+    fn commit_voice_edit_session(
+        &self,
+        id: openless_core::SessionId,
+    ) -> futures_util::future::BoxFuture<'_, Result<openless_core::VoiceEditSnapshot, String>> {
+        Box::pin(Coordinator::commit_voice_edit_session(self, id))
+    }
+
+    fn cancel_voice_edit_session(
+        &self,
+        id: Option<openless_core::SessionId>,
+    ) -> futures_util::future::BoxFuture<'_, Result<Option<openless_core::VoiceEditSnapshot>, String>>
+    {
+        Box::pin(Coordinator::cancel_voice_edit_session(self, id))
+    }
 }
 
 #[cfg(test)]

@@ -530,9 +530,9 @@ mod platform {
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
-        TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
-        MSG, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
+        CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
+        SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK,
+        KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
     };
 
     use super::{
@@ -562,6 +562,31 @@ mod platform {
     const VK_RWIN: u32 = 0x5C;
     const VK_LWIN: u32 = 0x5B;
     const VK_MEDIA_PLAY_PAUSE: u32 = 0xB3;
+    static LEFT_MOUSE_DOWN: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    static RIGHT_MOUSE_DOWN: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    fn trigger_selection_prefetch_async() {
+        static PREFETCH_TX: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<()>>> =
+            std::sync::OnceLock::new();
+        let tx = PREFETCH_TX.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+            std::thread::Builder::new()
+                .name("openless-selection-prefetch".into())
+                .spawn(move || {
+                    while rx.recv().is_ok() {
+                        crate::selection::prefetch_selection_workspace_capture();
+                    }
+                })
+                .ok()
+                .map(|_| tx)
+        });
+        if let Some(tx) = tx {
+            let _ = tx.try_send(());
+        }
+    }
+
     thread_local! {
         // The WH_KEYBOARD_LL callback runs on the thread that installed the hook. Main dictation
         // and Less Computer each have their own listener thread; a process-global pointer would be
@@ -702,6 +727,11 @@ mod platform {
                         }
                     }
 
+                    // Materialize the thread message queue before publishing thread_id so
+                    // an immediate PostThreadMessageW(WM_QUIT) from shutdown() never fails.
+                    let mut init_msg = MSG::default();
+                    let _ = PeekMessageW(&mut init_msg, None, 0, 0, PM_NOREMOVE);
+
                     log::info!("[hotkey] Windows low-level keyboard hook 已启动");
                     if status_tx.send(Ok(thread_id)).is_err() {
                         // After the starter timed out and gave up, nobody holds the monitor; do
@@ -752,6 +782,8 @@ mod platform {
             // shutdown, or an abnormal end of the hook message loop). Clear the internal latches
             // first so the next listener does not inherit stale pressed state when reusing the
             // shared state.
+            LEFT_MOUSE_DOWN.store(false, Ordering::Relaxed);
+            RIGHT_MOUSE_DOWN.store(false, Ordering::Relaxed);
             super::reset_shared_held_state(&(*context).shared);
             HOOK_CONTEXT.set(std::ptr::null_mut());
             let _ = Box::from_raw(context);
@@ -764,8 +796,17 @@ mod platform {
         lparam: LPARAM,
     ) -> LRESULT {
         if code == HC_ACTION as i32 && lparam.0 != 0 {
+            match wparam.0 {
+                0x0201 => LEFT_MOUSE_DOWN.store(true, Ordering::Relaxed),
+                0x0202 => LEFT_MOUSE_DOWN.store(false, Ordering::Relaxed),
+                0x0204 => RIGHT_MOUSE_DOWN.store(true, Ordering::Relaxed),
+                0x0205 => RIGHT_MOUSE_DOWN.store(false, Ordering::Relaxed),
+                _ => {}
+            }
             let mouse = &*(lparam.0 as *const windows::Win32::UI::WindowsAndMessaging::MSLLHOOKSTRUCT);
-            let dragging = wparam.0 == 0x0200 && [0x01, 0x02].iter().any(|key| windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(*key) < 0);
+            let dragging = wparam.0 == 0x0200
+                && (LEFT_MOUSE_DOWN.load(Ordering::Relaxed)
+                    || RIGHT_MOUSE_DOWN.load(Ordering::Relaxed));
             if mouse.flags & 1 == 0 && (dragging || matches!(wparam.0, 0x0201 | 0x0204 | 0x0207 | 0x020B)) {
                 openless_core::dictation_references::note_input_activity();
             }
@@ -1100,7 +1141,7 @@ mod platform {
                 let was_held = held.swap(true, Ordering::SeqCst);
                 if !was_held {
                     if matches!(press_event, HotkeyEvent::SelectionPolishShortcutPressed) {
-                        crate::selection::prefetch_selection_workspace_capture();
+                        trigger_selection_prefetch_async();
                     }
                     send_or_log(&ctx.tx, press_event);
                 }

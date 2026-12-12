@@ -73,6 +73,10 @@ mod native {
     const VERSION: u32 = 0x30000034;
     const RETURN: u32 = 0x20000040;
     const CONFLICT: u32 = 0x20000044;
+    // OpenHarmony asset_type.h Asset_ConflictResolution enum:
+    // ASSET_CONFLICT_OVERWRITE = 0, ASSET_CONFLICT_THROW_ERROR = 1.
+    const CONFLICT_OVERWRITE: u32 = 0;
+    const CONFLICT_THROW_ERROR: u32 = 1;
     const MISSING: i32 = 24000002;
     const DUPLICATE: i32 = 24000003;
     fn blob(tag: u32, value: &str) -> Attr {
@@ -150,7 +154,7 @@ mod native {
                 blob(LABEL, "openless.siwc"),
                 number(ACCESSIBILITY, 2),
                 number(SYNC, 0),
-                number(CONFLICT, 1),
+                number(CONFLICT, CONFLICT_OVERWRITE),
             ];
             if unsafe { OH_Asset_Add(attrs.as_ptr(), attrs.len() as u32) } != 0 {
                 return Err(error("storage_failed"));
@@ -179,7 +183,7 @@ mod native {
                     blob(LABEL, "openless.siwc"),
                     number(ACCESSIBILITY, 2),
                     number(SYNC, 0),
-                    number(CONFLICT, 1),
+                    number(CONFLICT, CONFLICT_THROW_ERROR),
                 ];
                 unsafe { OH_Asset_Add(attrs.as_ptr(), attrs.len() as u32) }
             };

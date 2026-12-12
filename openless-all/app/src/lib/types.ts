@@ -1,30 +1,21 @@
-// TypeScript mirror of src-tauri/src/types.rs.
+// TypeScript mirror of openless-core shared types.
 // All keys are camelCase (Rust serializes with #[serde(rename_all = "camelCase")]).
 // PolishMode is an exception — Rust uses lowercase serialization.
 
-import type {
-  AndroidAccessibilityStatus,
-  AndroidInsertStrategy,
-  AndroidOverlayActivationMode,
-  AndroidOverlayCancelSwipeDirection,
-  AndroidOverlayGestureAction,
-  AndroidOverlayGestureActions,
-  AndroidOverlayLeftSwipeAction,
-  AndroidOverlayStatus,
-  AndroidOverlayTrigger,
-} from '../../../android/frontend/lib/androidTypes';
+export type AndroidInsertStrategy = 'accessibility' | 'clipboard';
+export type AndroidOverlayTrigger = 'background' | 'keyboard' | 'always' | 'never';
+export type AndroidOverlayActivationMode = 'tap' | 'long_press';
+export type AndroidOverlayLeftSwipeAction = 'translation' | 'style_pack';
+export type AndroidOverlayCancelSwipeDirection = 'up' | 'down';
+export type AndroidOverlayGestureAction =
+  'none' | 'quick_note' | 'translation' | 'style_pack' | 'cancel' | 'voice_edit';
 
-export type {
-  AndroidAccessibilityStatus,
-  AndroidInsertStrategy,
-  AndroidOverlayActivationMode,
-  AndroidOverlayCancelSwipeDirection,
-  AndroidOverlayGestureAction,
-  AndroidOverlayGestureActions,
-  AndroidOverlayLeftSwipeAction,
-  AndroidOverlayStatus,
-  AndroidOverlayTrigger,
-};
+export interface AndroidOverlayGestureActions {
+  up: AndroidOverlayGestureAction;
+  down: AndroidOverlayGestureAction;
+  left: AndroidOverlayGestureAction;
+  right: AndroidOverlayGestureAction;
+}
 
 export type PolishMode = 'raw' | 'light' | 'structured' | 'formal';
 

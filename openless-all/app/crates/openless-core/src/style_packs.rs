@@ -1,5 +1,7 @@
 //! Shared style-pack DTOs, builtin definitions, and prompt selection rules.
 
+use std::sync::OnceLock;
+
 use serde::{Deserialize, Serialize};
 
 use crate::prompt_compose::assemble_polish_system_prompt;
@@ -480,11 +482,17 @@ pub(crate) fn released_intent_v1_4_pack() -> StylePack {
 }
 
 pub fn builtin_intent_pack() -> StylePack {
-    let mut pack: StylePack =
-        serde_json::from_str(include_str!("builtin_styles/intent-reconstruction-v1.json"))
+    static CACHE: OnceLock<StylePack> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let mut pack: StylePack = serde_json::from_str(include_str!(
+                "builtin_styles/intent-reconstruction-v1.json"
+            ))
             .expect("bundled current style pack");
-    pack.kind = StylePackKind::Builtin;
-    pack
+            pack.kind = StylePackKind::Builtin;
+            pack
+        })
+        .clone()
 }
 
 pub(crate) fn released_intent_v1_5_pack() -> StylePack {
@@ -574,7 +582,7 @@ const INTENT_PRESERVATION_RULES: &str = "# 任务边界与整体意图（优先�
 完整原意优先于下方字数比例、压缩和格式示例；不得为长度指标丢失信息。重组不是摘要：保留所有有效细节、例外、专名、术语、立场、语气、强制程度和表达目的。问题仍是问题，讨论仍是讨论；不把可能写成确定，不把咨询写成实施。未知冲突保持未决，不替用户决定。简单表达自然写，不强制套层级或五段模板。只输出最终整理正文，不解释修改。";
 
 pub fn is_shipped_dictation_style(pack: &StylePack) -> bool {
-    builtin_style_packs().iter().any(|builtin| {
+    builtin_style_packs_ref().iter().any(|builtin| {
         pack.kind == StylePackKind::Builtin
             && (pack.id == builtin.id || same_style_origin(pack, builtin))
             && pack.prompt == builtin.prompt
@@ -597,21 +605,28 @@ pub(crate) fn normalize_synced_builtin_pack(pack: &mut StylePack) {
     }
 }
 
+fn known_intent_releases() -> &'static [StylePack] {
+    static CACHE: OnceLock<Vec<StylePack>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            vec![
+                original_intent_pack(),
+                released_intent_v1_1_pack(),
+                released_intent_v1_2_pack(),
+                released_intent_v1_3_pack(),
+                released_intent_v1_4_pack(),
+                released_intent_v1_5_pack(),
+                released_intent_v1_6_pack(),
+                released_intent_v1_7_pack(),
+                released_intent_v2_0_pack(),
+                builtin_intent_pack(),
+            ]
+        })
+        .as_slice()
+}
+
 pub(crate) fn is_known_intent_release(pack: &StylePack) -> bool {
-    [
-        original_intent_pack(),
-        released_intent_v1_1_pack(),
-        released_intent_v1_2_pack(),
-        released_intent_v1_3_pack(),
-        released_intent_v1_4_pack(),
-        released_intent_v1_5_pack(),
-        released_intent_v1_6_pack(),
-        released_intent_v1_7_pack(),
-        released_intent_v2_0_pack(),
-        builtin_intent_pack(),
-    ]
-    .iter()
-    .any(|release| {
+    known_intent_releases().iter().any(|release| {
         same_style_origin(pack, release)
             && pack.version == release.version
             && equivalent_style_payload(pack, release)
@@ -733,14 +748,23 @@ pub(crate) fn upgrade_shipped_builtin_metadata(local: &mut StylePack, builtin: &
     }
 }
 
+pub(crate) fn builtin_style_packs_ref() -> &'static [StylePack] {
+    static CACHE: OnceLock<Vec<StylePack>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            vec![
+                builtin_style_pack_for_mode(PolishMode::Raw),
+                builtin_style_pack_for_mode(PolishMode::Light),
+                builtin_style_pack_for_mode(PolishMode::Structured),
+                builtin_style_pack_for_mode(PolishMode::Formal),
+                builtin_intent_pack(),
+            ]
+        })
+        .as_slice()
+}
+
 pub fn builtin_style_packs() -> Vec<StylePack> {
-    vec![
-        builtin_style_pack_for_mode(PolishMode::Raw),
-        builtin_style_pack_for_mode(PolishMode::Light),
-        builtin_style_pack_for_mode(PolishMode::Structured),
-        builtin_style_pack_for_mode(PolishMode::Formal),
-        builtin_intent_pack(),
-    ]
+    builtin_style_packs_ref().to_vec()
 }
 
 const ROLE_BLOCK: &str = "# 角色\n\

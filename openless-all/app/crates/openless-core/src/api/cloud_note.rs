@@ -32,25 +32,46 @@ impl OpenLessBackend {
     ) -> Result<(), BackendError> {
         let gate = self.history.recording_io(id);
         let _io = gate.lock().expect("recording IO poisoned");
-        let mut state = self.state.write().expect("backend state lock poisoned");
-        ensure_active_session(&state, id)?;
-        if !matches!(
-            state.dictation.phase,
-            DictationPhase::Starting | DictationPhase::Recording
-        ) {
-            return Err(BackendError::new(
-                BackendErrorCode::Busy,
-                "dictation destination is already frozen",
-            ));
+        {
+            let state = self.state.read().expect("backend state lock poisoned");
+            ensure_active_session(&state, id)?;
+            if !matches!(
+                state.dictation.phase,
+                DictationPhase::Starting | DictationPhase::Recording
+            ) {
+                return Err(BackendError::new(
+                    BackendErrorCode::Busy,
+                    "dictation destination is already frozen",
+                ));
+            }
         }
         let marker = self.cloud_note_marker(id);
+        let marker_existed = crate::fs_ops::is_file(&marker);
         if enabled {
-            crate::fs_ops::create_dir_all(marker.parent().unwrap()).map_err(io_error)?;
+            if let Some(parent) = marker.parent() {
+                crate::fs_ops::create_dir_all(parent).map_err(io_error)?;
+            }
             crate::fs_ops::create_file(&marker)
                 .and_then(|file| file.sync_all())
                 .map_err(io_error)?;
         } else {
             remove_if_present(&marker)?;
+        }
+        let mut state = self.state.write().expect("backend state lock poisoned");
+        if ensure_active_session(&state, id).is_err()
+            || !matches!(
+                state.dictation.phase,
+                DictationPhase::Starting | DictationPhase::Recording
+            )
+        {
+            drop(state);
+            if enabled && !marker_existed {
+                let _ = remove_if_present(&marker);
+            }
+            return Err(BackendError::new(
+                BackendErrorCode::Busy,
+                "dictation destination is already frozen",
+            ));
         }
         state.dictation_destination_changed = true;
         let target = if enabled {

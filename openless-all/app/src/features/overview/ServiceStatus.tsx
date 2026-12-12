@@ -17,7 +17,7 @@ import { useHotkeySettings } from '../../data/preferences';
 import { isDesktop } from '../../runtime/platform';
 import { isPreviewHost } from '../../runtime/environment';
 import { readOverviewStatusCache, rememberOverviewStatus } from '../../lib/overviewStatusCache';
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { Button } from '../../ui/controls/Button';
 import { Tooltip, TooltipGroup } from '../../ui/overlays/Tooltip';
 

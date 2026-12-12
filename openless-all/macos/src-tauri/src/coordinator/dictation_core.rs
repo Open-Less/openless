@@ -2,48 +2,6 @@ use std::sync::Arc;
 
 use super::Inner;
 
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct LessComputerEventReplay {
-    pub(crate) events: Vec<serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) oldest_sequence: Option<u64>,
-    pub(crate) latest_sequence: u64,
-    pub(crate) truncated: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) voice_state: Option<openless_core::LessComputerEvent>,
-}
-
-pub(crate) fn less_computer_event_replay_after(
-    backend: &openless_core::OpenLessBackend,
-    sequence: u64,
-) -> LessComputerEventReplay {
-    let replay = backend.replay_events_after(sequence);
-    let mut events: Vec<serde_json::Value> = replay
-        .events
-        .into_iter()
-        .filter_map(|event| match event.kind {
-            openless_core::BackendEventKind::LessComputerEvent(event) => {
-                serde_json::to_value(event).ok()
-            }
-            _ => None,
-        })
-        .collect();
-    if let Some(index) = events.iter().rposition(|event| {
-        event.get("kind").and_then(serde_json::Value::as_str) == Some("user")
-            && event.get("fresh").and_then(serde_json::Value::as_bool) == Some(true)
-    }) {
-        events.drain(0..index);
-    }
-    LessComputerEventReplay {
-        events,
-        oldest_sequence: replay.oldest_sequence,
-        latest_sequence: replay.latest_sequence,
-        truncated: replay.truncated,
-        voice_state: backend.event_publisher().latest_less_computer_voice_state(),
-    }
-}
-
 pub(super) async fn dispatch(
     inner: &Arc<Inner>,
     edge: openless_core::DictationHotkeyEdge,

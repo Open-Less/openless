@@ -1,6 +1,6 @@
 // Floating per-item vocabulary suggestion card shown at bottom-right.
 
-import { Icon } from '../../components/Icon';
+import { Icon } from '../../ui/icons/Icon';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { acceptPendingCorrection, rejectPendingCorrection } from '../../api/vocabulary';
