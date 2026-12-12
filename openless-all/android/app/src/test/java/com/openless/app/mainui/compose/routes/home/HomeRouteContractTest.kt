@@ -6,6 +6,7 @@ import com.openless.app.mainui.compose.overview.OverviewBackendState
 import com.openless.app.mainui.compose.overview.OverviewCaptureState
 import com.openless.app.mainui.compose.overview.OverviewDistributionState
 import com.openless.app.mainui.compose.overview.OverviewHistoryState
+import com.openless.app.mainui.compose.overview.OverviewIntent
 import com.openless.app.mainui.compose.overview.OverviewPermissionState
 import com.openless.app.mainui.compose.overview.OverviewUiState
 import org.junit.Assert.assertEquals
@@ -42,5 +43,16 @@ class HomeRouteContractTest {
         assertEquals("home.recording.card", HomeRouteSemantics.RECORDING_CARD)
         assertEquals("home.history.card", HomeRouteSemantics.HISTORY_CARD)
         assertEquals("home.activity.card", HomeRouteSemantics.ACTIVITY_CARD)
+    }
+
+    @Test fun recoverableBackendErrorUsesTypedStartupRetryOnlyWhenAllowed() {
+        assertEquals(
+            OverviewIntent.RetryStartup,
+            homeStartupRetryIntent(OverviewBackendState.Error("startup failed", canRetry = true)),
+        )
+        assertEquals(
+            null,
+            homeStartupRetryIntent(OverviewBackendState.Error("native unavailable", canRetry = false)),
+        )
     }
 }

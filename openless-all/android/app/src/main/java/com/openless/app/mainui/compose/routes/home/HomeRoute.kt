@@ -95,7 +95,7 @@ fun HomeRoute(
                         .semantics { heading() },
                     style = tokens.typography.largeTitle,
                 )
-                HomeStatusCard(state)
+                HomeStatusCard(state, onIntent)
                 OverviewRecordingCard(
                     state = state,
                     onIntent = onIntent,
@@ -113,8 +113,16 @@ fun HomeRoute(
     }
 }
 
+internal fun homeStartupRetryIntent(backend: OverviewBackendState): OverviewIntent? =
+    (backend as? OverviewBackendState.Error)
+        ?.takeIf { it.canRetry }
+        ?.let { OverviewIntent.RetryStartup }
+
 @Composable
-private fun HomeStatusCard(state: OverviewUiState) {
+private fun HomeStatusCard(
+    state: OverviewUiState,
+    onIntent: (OverviewIntent) -> Unit,
+) {
     val tokens = OpenLessTheme.tokens
     val status = when (val backend = state.backend) {
         OverviewBackendState.Connecting -> "Connecting to native data service…"
@@ -135,6 +143,7 @@ private fun HomeStatusCard(state: OverviewUiState) {
             "Recording controller unavailable.",
         )
     }
+    val retryIntent = homeStartupRetryIntent(state.backend)
     HomeCard(
         tag = HomeRouteSemantics.STATUS_CARD,
         contentDescription = "Native status",
@@ -142,6 +151,14 @@ private fun HomeStatusCard(state: OverviewUiState) {
         BasicText("Status", style = tokens.typography.headline)
         BasicText(status, style = tokens.typography.body)
         BasicText(capture, style = tokens.typography.secondary)
+        if (retryIntent != null) {
+            OpenLessSemanticButton(
+                label = "Retry startup",
+                state = OpenLessComponentState(contentDescription = HomeRouteSemantics.RETRY_STARTUP),
+                modifier = Modifier.testTag(HomeRouteSemantics.RETRY_STARTUP),
+                onClick = { onIntent(retryIntent) },
+            )
+        }
     }
 }
 

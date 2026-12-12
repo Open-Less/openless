@@ -73,8 +73,25 @@ object VocabularyRouteSemantics {
     const val LOADING = "vocabulary.loading"
     const val EMPTY = "vocabulary.empty"
     const val ERROR = "vocabulary.error"
+    const val RETRY = "vocabulary.retry"
     fun row(id: String) = "vocabulary.row.$id"
     fun toggle(id: String) = "vocabulary.toggle.$id"
+}
+
+internal fun vocabularyRecoveryIntent(state: Issue14UiState): Issue14UiIntent? = when {
+    state.vocabularyLoading -> null
+    state.connection == ConnectionState.FAILED -> Issue14UiIntent.RetryStartup
+    state.connection == ConnectionState.READY && state.error != null -> Issue14UiIntent.RefreshVocabulary
+    else -> null
+}
+
+internal fun applyVocabularyFilterSelection(
+    candidate: VocabularyFilter,
+    setActiveFilter: (VocabularyFilter) -> Unit,
+    onIntent: (VocabularyRouteIntent) -> Unit,
+) {
+    setActiveFilter(candidate)
+    onIntent(VocabularyRouteIntent.SetFilter(candidate))
 }
 
 @Composable
@@ -86,7 +103,10 @@ fun VocabularyRoute(
     modifier: Modifier = Modifier,
 ) {
     val tokens = OpenLessTheme.tokens
-    var activeFilter by remember { mutableStateOf(filter) }
+    var activeFilter by remember(filter) { mutableStateOf(filter) }
+    val selectFilter: (VocabularyFilter) -> Unit = { candidate ->
+        applyVocabularyFilterSelection(candidate, { activeFilter = it }, onIntent)
+    }
     val listState = rememberLazyListState()
     val compactTitle by remember {
         derivedStateOf {
@@ -158,10 +178,7 @@ fun VocabularyRoute(
             item {
                 VocabularyFilters(
                     activeFilter = activeFilter,
-                    onFilterSelected = { candidate ->
-                        activeFilter = candidate
-                        onIntent(VocabularyRouteIntent.SetFilter(candidate))
-                    },
+                    onFilterSelected = selectFilter,
                 )
             }
             vocabularyContentItems(
@@ -170,6 +187,7 @@ fun VocabularyRoute(
                 filter = activeFilter,
                 onIntent = onIntent,
                 onBridgeIntent = onBridgeIntent,
+                onFilterSelected = selectFilter,
             )
         }
     }
@@ -181,8 +199,10 @@ private fun LazyListScope.vocabularyContentItems(
     filter: VocabularyFilter,
     onIntent: (VocabularyRouteIntent) -> Unit,
     onBridgeIntent: (Issue14UiIntent) -> Unit,
+    onFilterSelected: (VocabularyFilter) -> Unit,
 ) {
     val tokens = OpenLessTheme.tokens
+    val recoveryIntent = vocabularyRecoveryIntent(state)
     when {
         state.connection == ConnectionState.CONNECTING || state.vocabularyLoading -> {
             item {
@@ -195,7 +215,7 @@ private fun LazyListScope.vocabularyContentItems(
                 )
             }
         }
-        state.connection == ConnectionState.FAILED && rows.isEmpty() -> {
+        recoveryIntent != null -> {
             item {
                 Column(
                     modifier = Modifier
@@ -209,11 +229,15 @@ private fun LazyListScope.vocabularyContentItems(
                     )
                     OpenLessSemanticButton(
                         label = "Retry",
-                        state = OpenLessComponentState(),
-                        onClick = { onBridgeIntent(Issue14UiIntent.RetryStartup) },
+                        state = OpenLessComponentState(
+                            contentDescription = VocabularyRouteSemantics.RETRY,
+                        ),
+                        modifier = Modifier.testTag(VocabularyRouteSemantics.RETRY),
+                        onClick = { onBridgeIntent(recoveryIntent) },
                     )
                 }
             }
+            if (rows.isNotEmpty()) vocabularyRows(rows, state, onIntent)
         }
         rows.isEmpty() -> {
             item {
@@ -231,21 +255,29 @@ private fun LazyListScope.vocabularyContentItems(
                         OpenLessSemanticButton(
                             label = "Show all",
                             state = OpenLessComponentState(),
-                            onClick = { onIntent(VocabularyRouteIntent.SetFilter(VocabularyFilter.ALL)) },
+                            onClick = { onFilterSelected(VocabularyFilter.ALL) },
                         )
                     }
                 }
             }
         }
         else -> {
-            items(rows, key = { it.id }) { row ->
-                VocabularyCard(
-                    row = row,
-                    busy = state.mutation == MutationState.IN_FLIGHT,
-                    onToggle = { onIntent(VocabularyRouteIntent.ToggleEnabled(row)) },
-                )
-            }
+            vocabularyRows(rows, state, onIntent)
         }
+    }
+}
+
+private fun LazyListScope.vocabularyRows(
+    rows: List<NativeVocabulary>,
+    state: Issue14UiState,
+    onIntent: (VocabularyRouteIntent) -> Unit,
+) {
+    items(rows, key = { it.id }) { row ->
+        VocabularyCard(
+            row = row,
+            busy = state.mutation == MutationState.IN_FLIGHT,
+            onToggle = { onIntent(VocabularyRouteIntent.ToggleEnabled(row)) },
+        )
     }
 }
 
