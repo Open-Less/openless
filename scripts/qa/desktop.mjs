@@ -71,6 +71,7 @@ const firstLaunch = [
   capture('Juniper 61', '04-search'),
   { key: 'A', command: true },
   { key: 'Backspace' },
+  click('把本周的设计评审移到周四，给大家留一天准备。'),
   click('nav.vocab'),
   capture('vocab.newWord', '05-vocabulary'),
   click('vocab.newWord'),
@@ -313,13 +314,37 @@ async function compareWebView(app) {
     `);
     writeFileSync(join(app.dirs.dumps, 'web-navigation.json'), JSON.stringify(timings, null, 2));
     assert.equal(timings.length, 10, JSON.stringify(timings));
-    for (const [name, pattern] of [['history', '历史|History'], ['settings', '设置|Settings']]) {
-      await app.webviewEval(`
-        const button = Array.from(document.querySelectorAll('aside button')).find(node => /^(${pattern})$/i.test(node.textContent.trim()));
+    for (const [name, pattern, selector] of [
+      ['history', '历史|History', '.ol-history-detail-card .ol-history-content-scroll'],
+      ['settings', '设置|Settings', '[data-ol-general-entry="recording"]'],
+    ]) {
+      const result = await app.webviewEval(`
+        const button = Array.from(document.querySelectorAll('.ol-sidebar-nav-btn')).find(node => /^(${pattern})$/i.test(node.innerText.trim()));
+        if (!button) return { error: 'Sidebar action unavailable' };
         button.click();
-        return true;
+        const deadline = performance.now() + 10000;
+        while (performance.now() < deadline) {
+          const node = document.querySelector(${JSON.stringify(selector)});
+          if (node && node.innerText.trim() && node.getBoundingClientRect().height > 0 && !node.closest('[inert]')) {
+            let visible = true;
+            for (let parent = node; parent; parent = parent.parentElement) {
+              const style = getComputedStyle(parent);
+              if (Number(style.opacity) < 0.98 || style.visibility === 'hidden') visible = false;
+            }
+            if (visible) {
+              await new Promise(requestAnimationFrame);
+              await new Promise(requestAnimationFrame);
+              const rect = node.getBoundingClientRect();
+              return { width: rect.width, height: rect.height, text: node.innerText.trim().slice(0, 120) };
+            }
+          }
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        return { error: 'View did not settle' };
       `);
-      await delay(700);
+      writeFileSync(join(app.dirs.dumps, `web-${name}.json`), JSON.stringify(result, null, 2));
+      assert.ok(result.width > 0 && result.height > 0, `Missing ${name} content ${JSON.stringify(result)}`);
+      if (name === 'history') assert.ok(result.text.includes('把本周的设计评审移到周四'));
       await app.screenshot(`web-${name}`);
     }
   } finally {
