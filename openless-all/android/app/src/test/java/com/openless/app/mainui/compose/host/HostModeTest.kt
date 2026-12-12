@@ -126,6 +126,26 @@ class HostModeTest {
         assertEquals(current, ledger.current)
     }
 
+    @Test fun restoredPresentationIsReadyForTheFirstComposeFrame() {
+        val firstFrame = composeHostStateForInitialFrame(
+            Issue14Restoration(
+                "SETTINGS",
+                "TRANSLATION",
+                mapOf("SETTINGS:TRANSLATION" to 18),
+                listOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES"),
+                true,
+            ),
+            migrationNotice = null,
+        )
+
+        assertEquals("settings", firstFrame.bridge.route)
+        assertEquals("translation", firstFrame.bridge.section)
+        assertEquals(mapOf("settings:translation" to 18), firstFrame.bridge.scrollPositions)
+        assertEquals(listOf("overview:my-styles", "history:my-styles"), firstFrame.bridge.backStack)
+        assertEquals(true, firstFrame.bridge.uncertainMutation)
+        assertEquals(com.openless.app.mainui.compose.bridge.LifecycleState.STOPPED, firstFrame.bridge.lifecycle)
+    }
+
     @Test fun startFailureDoesNotReplaceLastTrustedRestoration() {
         val trusted = Issue14Restoration(
             "settings", "translation", mapOf("settings" to 18),

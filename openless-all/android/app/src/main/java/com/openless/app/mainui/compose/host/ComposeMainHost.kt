@@ -35,15 +35,16 @@ class ComposeMainHost(
     initialMigrationNotice: String? = null,
     private val onReturnToViews: (String) -> Unit,
 ) : AutoCloseable {
+    private val normalizedInitialRestoration = ComposeActivityRestoration.toCompose(initialRestoration)
     private val stateHolder: MutableState<ComposeHostState> = mutableStateOf(
-        ComposeHostState(migrationNotice = initialMigrationNotice),
+        composeHostStateForInitialFrame(normalizedInitialRestoration, initialMigrationNotice),
     )
     private val adapter = Issue14LifecycleAdapter(
         context = context.applicationContext,
         port = GatewayIssue14NativePort(gateway),
         stateSink = { next -> stateHolder.value = stateHolder.value.copy(bridge = next) },
     )
-    private val restorationLedger = ComposeHostRestorationLedger(initialRestoration)
+    private val restorationLedger = ComposeHostRestorationLedger(normalizedInitialRestoration)
     private var started = false
     private var closed = false
 
@@ -272,6 +273,31 @@ internal fun closeOutcome(wasStarted: Boolean, closeSucceeded: Boolean): Compose
     ComposeHostCloseOutcome(started = false, closed = true, captureSnapshot = wasStarted && closeSucceeded)
 
 internal fun ComposeHostState.afterSuccessfulStart(): ComposeHostState = copy(hostError = null)
+
+/**
+ * The Activity creates the Compose tree before onStart(). Seed the presentation
+ * state from the restored snapshot so the first frame already has the restored
+ * route, section, scroll positions, and back stack. The lifecycle adapter may
+ * refresh that state later, but it must not introduce a visible overview frame.
+ */
+internal fun composeHostStateForInitialFrame(
+    restoration: Issue14Restoration,
+    migrationNotice: String?,
+): ComposeHostState {
+    val normalized = ComposeActivityRestoration.toCompose(restoration)
+    return ComposeHostState(
+        bridge = Issue14UiState(
+            lifecycle = LifecycleState.STOPPED,
+            connection = com.openless.app.mainui.compose.bridge.ConnectionState.IDLE,
+            uncertainMutation = normalized.uncertainMutation,
+            route = normalized.route,
+            section = normalized.section,
+            scrollPositions = normalized.scrollPositions.toMap(),
+            backStack = normalized.backStack.toList(),
+        ),
+        migrationNotice = migrationNotice,
+    )
+}
 
 /** Latest presentation snapshot across Activity stop/start; not a backend or UI state owner. */
 internal class ComposeHostRestorationLedger(initial: Issue14Restoration) {
