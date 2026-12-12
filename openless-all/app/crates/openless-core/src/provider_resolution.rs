@@ -93,21 +93,11 @@ pub(crate) async fn resolve_selection_text_provider(
     match mode {
         PipelineMode::Deepseek => Ok(crate::deepseek_suite::invocation(false)),
         PipelineMode::Multimodal => {
-            let mut invocation = resolve_session_provider(
+            resolve_active_omni_provider_invocation(
                 credential_store,
-                ProviderSlot::Omni,
                 &preferences.active_omni_provider,
             )
-            .await?;
-            if invocation
-                .model
-                .as_deref()
-                .is_none_or(|model| model.trim().is_empty())
-            {
-                invocation.model =
-                    read_scoped_omni_model(credential_store, &invocation.provider_id).await?;
-            }
-            Ok(invocation)
+            .await
         }
         PipelineMode::Traditional => {
             resolve_session_provider(
@@ -118,6 +108,46 @@ pub(crate) async fn resolve_selection_text_provider(
             .await
         }
     }
+}
+
+pub(crate) async fn resolve_active_omni_provider_invocation(
+    credential_store: &Arc<dyn CredentialStore>,
+    preference_fallback: &str,
+) -> Result<ProviderInvocation, BackendError> {
+    let mut invocation = resolve_session_provider(
+        credential_store,
+        ProviderSlot::Omni,
+        preference_fallback,
+    )
+    .await?;
+    if invocation
+        .model
+        .as_deref()
+        .is_none_or(|model| model.trim().is_empty())
+    {
+        invocation.model = read_scoped_omni_model(credential_store, &invocation.provider_id).await?;
+    }
+    Ok(invocation)
+}
+
+pub(crate) async fn resolve_omni_provider_invocation(
+    credential_store: &Arc<dyn CredentialStore>,
+    provider_id: &str,
+) -> Result<ProviderInvocation, BackendError> {
+    let channel_id = ProviderChannelId::new(provider_id)?;
+    let provider_type = ProviderType::new(provider_id)?;
+    // An unscoped read targets the active channel. Leave the recorded channel's
+    // model unset so the provider builder can apply its own default.
+    let model = read_scoped_omni_model(credential_store, channel_id.as_str()).await?;
+    Ok(ProviderInvocation {
+        provider_id: channel_id.into_inner(),
+        provider_type: provider_type.into_inner(),
+        model,
+        language: None,
+        prompt: None,
+        runtime: None,
+        keep_loaded_secs: None,
+    })
 }
 
 async fn read_scoped_omni_model(

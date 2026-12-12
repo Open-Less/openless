@@ -94,7 +94,8 @@ pub mod deepseek_tts;
 mod provider_service;
 pub mod provider_transport;
 pub mod providers;
-mod qa_service;
+pub mod qa_service;
+pub mod recording_retention;
 pub mod assistant_api;
 pub mod assistant;
 mod remote_input_service;
@@ -149,7 +150,8 @@ pub mod contract {
         AndroidOverlayLeftSwipeAction, AndroidOverlayTrigger,
     };
     pub use crate::auxiliary::{
-        AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionFailure, RetranscriptionResult,
+        AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionChannel,
+        RetranscriptionFailure, RetranscriptionRequest, RetranscriptionResult,
     };
     pub use crate::coding_agent::{
         CodingAgentAvailability, CodingAgentDetectRequest, CodingAgentModelsRequest,
@@ -260,7 +262,8 @@ pub use audio::{
     NormalizedPcmChunk, PcmNormalizer, ReferenceAudioBuffer, DICTATION_SAMPLE_RATE,
 };
 pub use auxiliary::{
-    AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionFailure, RetranscriptionResult,
+    AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionChannel, RetranscriptionFailure,
+    RetranscriptionRequest, RetranscriptionResult,
 };
 pub use cli::{
     decode_launch_intent, encode_launch_intent, parse_cli_intent, CliIntent, LaunchIntent,
