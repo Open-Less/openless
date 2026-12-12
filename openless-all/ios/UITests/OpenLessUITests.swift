@@ -220,29 +220,41 @@ final class OpenLessUITests: XCTestCase {
       format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "添加新键盘", "Add New Keyboard"
     )).firstMatch
     func tapRow(_ row: XCUIElement, name: String) {
+      let ready = XCTNSPredicateExpectation(
+        predicate: NSPredicate(format: "exists == true AND hittable == true"), object: row)
+      if XCTWaiter.wait(for: [ready], timeout: 6) == .completed {
+        row.tap()
+        return
+      }
       for _ in 0..<8 {
-        if row.exists && row.isHittable && row.frame.midY < settings.frame.maxY - 90 {
+        if row.exists && row.isHittable {
           row.tap()
           return
         }
-        settings.swipeUp()
+        if row.exists && row.frame.midY < settings.frame.midY {
+          settings.swipeDown()
+        } else {
+          settings.swipeUp()
+        }
       }
       capture("keyboard-setup-\(name)")
       XCTFail("Missing \(name) in Settings: \(settings.debugDescription)")
     }
-    for labels in [["通用", "General"], ["键盘", "Keyboard"], ["键盘", "Keyboards"]] {
+    for labels in [["通用", "General"], ["键盘", "Keyboard"]] {
       let row = settings.cells.containing(NSPredicate(format: "label IN %@", labels)).firstMatch
       tapRow(row, name: labels[1])
     }
+    tapRow(settings.cells["KEYBOARDS"], name: "Keyboards")
     let installed = settings.cells["app.openless.ios.keyboard"]
-    if !installed.exists {
-      XCTAssertTrue(add.waitForExistence(timeout: 8), settings.debugDescription)
-      add.tap()
-      let available = settings.cells["app.openless.ios"]
+    if !installed.waitForExistence(timeout: 3) {
+      tapRow(add, name: "AddKeyboard")
+      let available = settings.cells.matching(NSPredicate(
+        format: "identifier == %@ OR label BEGINSWITH %@", "app.openless.ios", "OpenLess"
+      )).firstMatch
       tapRow(available, name: "OpenLess")
     }
-    capture("07c-system-keyboards")
     XCTAssertTrue(installed.waitForExistence(timeout: 12), settings.debugDescription)
+    capture("07c-system-keyboards")
   }
 
   @MainActor
