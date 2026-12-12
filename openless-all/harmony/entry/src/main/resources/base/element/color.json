@@ -273,7 +273,7 @@
     },
     {
       "name": "c_bg",
-      "value": "#FAFAFA"
+      "value": "#F0F2F6"
     },
     {
       "name": "c_bg_elev",
@@ -285,7 +285,7 @@
     },
     {
       "name": "c_card_alt",
-      "value": "#F4F4F5"
+      "value": "#E3E6EC"
     },
     {
       "name": "c_card_pressed",

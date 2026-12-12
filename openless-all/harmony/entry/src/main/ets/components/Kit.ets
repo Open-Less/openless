@@ -116,7 +116,7 @@ export struct SectionTitle {
   }
 }
 
-/** White card container. `tone`: card | alt | plain. */
+/** Semantic card container. `tone`: card | alt | plain. */
 @Component
 export struct Surface {
   @Prop tone: string = 'card';
@@ -138,7 +138,7 @@ export struct Surface {
     .padding(this.inset)
     .backgroundColor(this.fill())
     .borderRadius(Radius.card)
-    .border({ width: 0.5, color: Palette.line() })
+    .border({ width: '1px', color: Palette.surfaceEdge() })
     .shadow(cardShadow())
   }
 }
@@ -160,7 +160,7 @@ export struct Group {
     .alignItems(HorizontalAlign.Start)
     .backgroundColor(this.fill === 'alt' ? Palette.cardAlt() : Palette.card())
     .borderRadius(this.radius)
-    .border({ width: 0.5, color: Palette.line() })
+    .border({ width: '1px', color: Palette.surfaceEdge() })
     .clip(true)
     .shadow(this.flat ? { radius: 0, color: Color.Transparent } : cardShadow())
   }

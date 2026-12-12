@@ -80,8 +80,9 @@ test('settings card surfaces follow HTML radius, canvas variants and flat dark r
   assert.match(html, /--r-card: 24px/);
   assert.match(section, /radius: number = 24/);
   assert.match(section, /Column\(\{ space: 8 \}\)/);
-  assert.match(section, /SubHeader\(\{ secondaryTitle: I18n\.t\(this\.title, this\.uiLanguage\) \}\)/);
-  assert.match(section, /radius: this\.canvasStyle === 'sky' \? 0 : 10/);
+  assert.match(section, /SubHeader\(\{ primaryTitle: I18n\.t\(this\.title, this\.uiLanguage\) \}\)/);
+  assert.match(section, /shadow\(\{ radius: 10, offsetX: 0, offsetY: 2/);
+  assert.match(section, /color: \$r\('app\.color\.c_settings_plain_shadow'\)/);
   assert.doesNotMatch(settings, /radius: section === '账户' \? 24 : 16/);
   const resources = (variant, file) => JSON.parse(readFileSync(new URL(`../../harmony/entry/src/main/resources/${variant}/element/${file}.json`, import.meta.url), 'utf8'))[file];
   for (const variant of ['base', 'dark']) {

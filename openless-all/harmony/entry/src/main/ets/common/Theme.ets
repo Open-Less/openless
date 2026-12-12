@@ -6,8 +6,8 @@
  *     light and dark stay in step and pages never hard-code a hex value.
  *   - Spacing is an 8vp grid with a 4vp step for tight pairs.
  *   - Type is a closed scale: pages may only use these sizes.
- *   - Elevation is nearly flat: cards use a hairline, only floating layers get a
- *     shadow.
+ *   - Solid cards use a fine edge and restrained elevation; floating layers
+ *     retain their own stronger shadow. Dark cards rely on tonal separation.
  */
 
 /** Semantic color roles. Every getter resolves through the resource manager. */
@@ -39,6 +39,11 @@ export class Palette {
   /** Hairline border and separators. */
   static line(): Resource {
     return $r('app.color.c_line');
+  }
+
+  /** HTML card edge: 8% ink in light, 8% white in dark; not a row divider. */
+  static surfaceEdge(): Resource {
+    return $r('app.color.c_settings_plain_border');
   }
 
   /** A border that must stay visible on dark (selected cards, focused inputs). */

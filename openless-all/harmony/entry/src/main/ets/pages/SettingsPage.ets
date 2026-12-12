@@ -1367,7 +1367,7 @@ export struct SettingsPage {
   @Builder
   rootBody() {
     Scroll(this.rootScroller) {
-      Column({ space: 14 }) {
+      Column({ space: Space.lg }) {
         if (!this.settingsSearchOpen) {
           Text(I18n.t('设置', this.uiLanguage)).fontSize(Type.pageTitle).fontWeight(FontWeight.Bold).fontColor(Palette.text1()).width('100%')
         }

@@ -73,7 +73,8 @@ test('ArkUI resources use alpha FIRST, never CSS RRGGBBAA (including white and a
 test('canvas and card roles stay neutral/sky, independent of user accent injection', () => {
   const light = load('base'); const dark = load('dark');
   assert.equal(light.get('c_canvas_sky'), '#DCEBFF');
-  assert.equal(light.get('c_bg'), '#FAFAFA');
+  assert.equal(light.get('c_bg'), '#F0F2F6');
+  assert.equal(light.get('c_card_alt'), '#E3E6EC');
   assert.equal(light.get('c_card'), '#FFFFFF');
   assert.equal(dark.get('c_canvas_sky'), '#000000');
   assert.equal(dark.get('c_bg'), '#000000');

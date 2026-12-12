@@ -142,7 +142,8 @@ export struct OverviewPage {
         }
         .id('home-hero-' + index.toString())
         .width('100%').height('100%').padding(0).borderRadius(HomeDesign.heroRadius)
-        .backgroundColor(Palette.card()).clip(true).shadow(cardShadow())
+        .backgroundColor(Palette.card()).border({ width: '1px', color: Palette.surfaceEdge() })
+        .clip(true).shadow(cardShadow())
         .scale({ x: this.press.value(hero.title), y: this.press.value(hero.title) })
         .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, hero.title, 0.985))
         .accessibilityText(hero.title + '，打开' + Nav.label(hero.route))
@@ -204,7 +205,8 @@ export struct OverviewPage {
         this.statistic('节省时间', this.savedMinutes, '分钟')
       }
       .width('100%').padding({ left: 14, right: 14, top: 18, bottom: 18 })
-      .backgroundColor(Palette.card()).borderRadius(HomeDesign.surfaceRadius).shadow(cardShadow())
+      .backgroundColor(Palette.card()).borderRadius(HomeDesign.surfaceRadius)
+      .border({ width: '1px', color: Palette.surfaceEdge() }).shadow(cardShadow())
     }.width('100%')
   }
 
@@ -245,7 +247,8 @@ export struct OverviewPage {
           }
           .id('home-shortcut-' + shortcut.title)
           .width('100%').constraintSize({ minHeight: HomeDesign.shortcutHeight }).padding(0)
-          .borderRadius(HomeDesign.surfaceRadius).backgroundColor(Palette.card()).shadow(cardShadow())
+          .borderRadius(HomeDesign.surfaceRadius).backgroundColor(Palette.card())
+          .border({ width: '1px', color: Palette.surfaceEdge() }).shadow(cardShadow())
           .scale({ x: this.press.value(shortcut.title), y: this.press.value(shortcut.title) })
           .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, shortcut.title, 0.985))
           .accessibilityText(shortcut.title).onClick(() => Nav.go(shortcut.route))

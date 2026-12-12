@@ -5,8 +5,8 @@ import { Leading, Palette, Type } from '../../common/Theme';
 @Builder
 function emptySection() {}
 
-/** HTML .inset-group / .group-list. Sky is translucent and flat; plain keeps
- * the prototype's restrained shadow. Dark resources remove blur tint/elevation.
+/** HTML .inset-group / .group-list. Both canvas variants use a restrained
+ * contact shadow; dark resources remove it and retain the translucent edge.
  * This surface is shared by L1, L2 and provider forms, not a system list style.
  */
 @Component
@@ -21,7 +21,7 @@ export struct SettingsSection {
   build() {
     Column({ space: 8 }) {
       if (this.title.length > 0) {
-        SubHeader({ secondaryTitle: I18n.t(this.title, this.uiLanguage) })
+        SubHeader({ primaryTitle: I18n.t(this.title, this.uiLanguage) })
       }
 
       Column() {
@@ -34,8 +34,8 @@ export struct SettingsSection {
       .border({ width: this.canvasStyle === 'sky' ? $r('app.float.settings_sky_border_width') : $r('app.float.settings_plain_border_width'),
         color: this.canvasStyle === 'sky' ? $r('app.color.c_settings_sky_border') : $r('app.color.c_settings_plain_border') })
       .clip(true)
-      .shadow({ radius: this.canvasStyle === 'sky' ? 0 : 10, offsetX: 0, offsetY: this.canvasStyle === 'sky' ? 0 : 2,
-        color: this.canvasStyle === 'sky' ? Color.Transparent : $r('app.color.c_settings_plain_shadow') })
+      .shadow({ radius: 10, offsetX: 0, offsetY: 2,
+        color: $r('app.color.c_settings_plain_shadow') })
 
       if (this.footer.length > 0) {
         Text(I18n.t(this.footer, this.uiLanguage))
