@@ -21,11 +21,7 @@ use tokio::{
 mod types {
     pub use openless_core::UserPreferences;
 }
-mod build_identity {
-    pub fn platform_profile() -> openless_core::PlatformProfile {
-        openless_core::PlatformProfile::portable()
-    }
-}
+use desktop_sqlite_adapters as persistence;
 fn set_backend_preferences_for_test(
     backend: &OpenLessBackend,
     preferences: types::UserPreferences,
