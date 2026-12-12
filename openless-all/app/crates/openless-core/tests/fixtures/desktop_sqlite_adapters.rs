@@ -76,8 +76,8 @@ async fn backend(
 async fn real_desktop_constructors_restore_edit_and_restart_share_one_database() {
     for profile in [
         openless_core::PlatformProfile::portable(),
-        openless_core::PlatformProfile::macos(false),
-        openless_core::PlatformProfile::windows(),
+        host_profiles::HostProfiles::macos(false),
+        host_profiles::HostProfiles::windows(),
     ] {
         for seed in ["fresh", "legacy", "split"] {
             let server = Server::new().await;

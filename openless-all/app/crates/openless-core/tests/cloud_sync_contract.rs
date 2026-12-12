@@ -1,3 +1,5 @@
+#[path = "../../../hosts/profiles/mod.rs"]
+mod host_profiles;
 use openless_core::{
     BackendConfig, BackendDependencies, BackendErrorCode, CapsuleDisplayMode, OpenLessBackend,
 };
