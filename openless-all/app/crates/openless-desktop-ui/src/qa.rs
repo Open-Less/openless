@@ -1,0 +1,166 @@
+use eframe::icon_data::IconDataExt;
+use egui::{Context, Event, LayerId, Modifiers, PointerButton, Pos2, RawInput, Shape};
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub(super) struct Journey {
+    root: PathBuf,
+    steps: VecDeque<Value>,
+    events: VecDeque<Event>,
+    started: Instant,
+    changed: Instant,
+    completed: Vec<Value>,
+    finished: bool,
+}
+
+impl Journey {
+    pub(super) fn start() -> Option<Self> {
+        if std::env::var("OPENLESS_QA_HARNESS").as_deref() != Ok("1") {
+            return None;
+        }
+        let root = PathBuf::from(std::env::var_os("OPENLESS_DATA_DIR")?).join("native-qa");
+        let plan = std::fs::read(root.join("steps.json")).ok()?;
+        let steps = serde_json::from_slice(&plan).expect("invalid native QA steps");
+        let started = Instant::now();
+        Some(Self {
+            root,
+            steps,
+            events: VecDeque::new(),
+            started,
+            changed: started,
+            completed: Vec::new(),
+            finished: false,
+        })
+    }
+
+    pub(super) fn input(&mut self, context: &Context, input: &mut RawInput) {
+        if let Some(event) = self.events.pop_front() {
+            input.events.push(event);
+            self.changed = Instant::now();
+            context.request_repaint();
+        }
+    }
+
+    pub(super) fn observe(&mut self, context: &Context, strings: &Value, error: Option<&str>) {
+        if self.finished {
+            return;
+        }
+        context.request_repaint_after(Duration::from_millis(40));
+        if !self.events.is_empty() || self.changed.elapsed() < Duration::from_millis(350) {
+            return;
+        }
+        let Some(step) = self.steps.front() else {
+            self.finish(None);
+            return;
+        };
+        let labels = visible_text(context);
+        let key = step["target"].as_str().unwrap_or_default();
+        let label = strings[key].as_str().unwrap_or(key);
+        let point = labels.iter().find(|(text, _)| text == label);
+        let missing = !key.is_empty() && point.is_none();
+        if error.is_some() || self.changed.elapsed() > Duration::from_secs(12) {
+            capture(context, &self.root, "failure");
+            let failure = json!({
+                "step":step, "error":error, "visible":labels.iter().map(|(text,_)| text).collect::<Vec<_>>()
+            });
+            self.finish(Some(failure));
+            return;
+        }
+        if missing && !(step["optional"] == true && self.changed.elapsed() > Duration::from_secs(2))
+        {
+            return;
+        }
+        if !missing {
+            if let Some(name) = step["capture"].as_str() {
+                capture(context, &self.root, name);
+            }
+            if step["click"] == true {
+                let position = point.expect("native QA target").1;
+                self.events.push_back(Event::PointerMoved(position));
+                for pressed in [true, false] {
+                    self.events.push_back(Event::PointerButton {
+                        pos: position,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+            }
+            if let Some(text) = step["type"].as_str() {
+                self.events.push_back(Event::Text(text.into()));
+            }
+            if let Some(width) = step["width"].as_f64() {
+                context.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                    width as f32,
+                    step["height"].as_f64().expect("native QA height") as f32,
+                )));
+            }
+        }
+        self.completed.push(json!({
+            "step":step, "skipped":missing, "elapsedMs":self.started.elapsed().as_millis(),
+            "width":context.content_rect().width(), "height":context.content_rect().height()
+        }));
+        self.steps.pop_front();
+        self.changed = Instant::now();
+        context.request_repaint();
+    }
+
+    fn finish(&mut self, failure: Option<Value>) {
+        let result = json!({
+            "pid":std::process::id(), "completed":self.completed, "failure":failure
+        });
+        let temp = self.root.join("result.tmp");
+        std::fs::write(&temp, result.to_string()).expect("write native QA report");
+        std::fs::rename(temp, self.root.join("result.json")).expect("finish native QA report");
+        self.finished = true;
+    }
+}
+
+fn visible_text(context: &Context) -> Vec<(String, Pos2)> {
+    let mut layers = context.memory(|memory| memory.layer_ids().collect::<Vec<_>>());
+    if !layers.contains(&LayerId::background()) {
+        layers.insert(0, LayerId::background());
+    }
+    let bounds = context.content_rect();
+    let mut labels = Vec::new();
+    for layer in layers.into_iter().rev() {
+        let transform = context.layer_transform_to_global(layer).unwrap_or_default();
+        context.graphics(|graphics| {
+            if let Some(list) = graphics.get(layer) {
+                for entry in list.all_entries() {
+                    if let Shape::Text(shape) = &entry.shape {
+                        let rect = shape.galley.rect.translate(shape.pos.to_vec2());
+                        let visible =
+                            (transform * rect.intersect(entry.clip_rect)).intersect(bounds);
+                        if visible.is_positive() {
+                            labels.push((shape.galley.text().to_owned(), visible.center()));
+                        }
+                    }
+                }
+            }
+        });
+    }
+    labels
+}
+
+fn capture(context: &Context, root: &Path, name: &str) {
+    assert!(name
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'));
+    let destination = root.join(format!("{name}.png"));
+    context.request_screenshot(move |image| {
+        let icon = egui::IconData {
+            width: image.width() as u32,
+            height: image.height() as u32,
+            rgba: image
+                .pixels
+                .iter()
+                .flat_map(|pixel| pixel.to_array())
+                .collect(),
+        };
+        let bytes = icon.to_png_bytes().expect("encode native QA screenshot");
+        std::fs::write(destination, bytes).expect("write native QA screenshot");
+    });
+}

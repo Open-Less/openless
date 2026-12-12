@@ -3,6 +3,8 @@ mod guide;
 mod history;
 mod navigation;
 mod overview;
+#[cfg(feature = "desktop-qa")]
+mod qa;
 mod services;
 mod settings;
 mod state;
@@ -72,6 +74,8 @@ pub fn run(install_fonts: fn(&Context), reduce_motion: bool) -> eframe::Result<(
                 confirm: None,
                 reduce_motion,
                 ready: false,
+                #[cfg(feature = "desktop-qa")]
+                journey: qa::Journey::start(),
             }))
         }),
     )
@@ -157,6 +161,8 @@ struct Desktop {
     confirm: Option<state::Confirmation>,
     reduce_motion: bool,
     ready: bool,
+    #[cfg(feature = "desktop-qa")]
+    journey: Option<qa::Journey>,
 }
 
 #[derive(Default)]
@@ -177,6 +183,13 @@ struct Workspace {
 }
 
 impl eframe::App for Desktop {
+    #[cfg(feature = "desktop-qa")]
+    fn raw_input_hook(&mut self, context: &Context, input: &mut egui::RawInput) {
+        if let Some(journey) = &mut self.journey {
+            journey.input(context, input);
+        }
+    }
+
     fn logic(&mut self, context: &Context, _: &mut eframe::Frame) {
         loop {
             match self.replies.try_recv() {
@@ -272,6 +285,10 @@ impl eframe::App for Desktop {
         }
         self.store.submit(&self.requests, actions);
         self.dialogs(ui.ctx());
+        #[cfg(feature = "desktop-qa")]
+        if let Some(journey) = &mut self.journey {
+            journey.observe(ui.ctx(), &self.strings, self.store.error.as_deref());
+        }
         if !self.ready {
             self.ready = self
                 .requests

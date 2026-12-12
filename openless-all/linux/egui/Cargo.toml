@@ -7,6 +7,9 @@ publish = false
 
 [workspace]
 
+[features]
+desktop-qa = ["openless-desktop-ui/desktop-qa"]
+
 [dependencies]
 eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 openless-desktop-ui = { path = "../../app/crates/openless-desktop-ui" }

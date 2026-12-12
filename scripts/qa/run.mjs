@@ -171,7 +171,7 @@ class RealAppHarness {
     const text = chunk.toString('utf8');
     for (const line of text.split(/\r?\n/)) {
       if (!line) continue;
-      this.logStream.write(`[${prefix}] ${line}\n`);
+      this.logStream.write(`[${prefix}] ${line.replace(/(OPENLESS_(?:QA_)?READY=\d+)\s+\S+/g, '$1 [redacted]')}\n`);
       if (/panicked at |fatal runtime error:|RUST_BACKTRACE|SIGSEGV|STATUS_ACCESS_VIOLATION/i.test(line)) {
         this.rustPanics.push(line);
       }
@@ -191,10 +191,16 @@ class RealAppHarness {
       OPENLESS_NO_TRANSITION: '1',
       RUST_LOG: 'info',
     };
+    const native = this.opts.suite === 'egui';
+    if (native) {
+      env.OPENLESS_DESKTOP_UI = 'egui';
+      env.OPENLESS_QT_DESKTOP_CONTROL = '1';
+      delete env.OPENLESS_NO_TRANSITION;
+    }
 
     if (this.opts.platform === 'linux') {
       env.OPENLESS_DIST = this.opts.dist;
-    } else if (this.opts.platform === 'windows') {
+    } else if (this.opts.platform === 'windows' && !native) {
       this.cdpPort = await getFreePort();
       env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${this.cdpPort}`;
     }
@@ -202,7 +208,7 @@ class RealAppHarness {
     this.log(`launching ${this.opts.platform} binary=${this.opts.bin} dataDir=${this.dataDir} launch=#${this.launchCount}`);
     const proc = spawn(this.opts.bin, [], {
       env,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [native ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       windowsHide: false,
     });
     this.proc = proc;
@@ -275,7 +281,11 @@ class RealAppHarness {
     this.token = ready.token;
     this.log(`app ready on 127.0.0.1:${this.port} pid=${proc.pid}`);
 
-    await this.attachUi();
+    if (native) {
+      if (this.opts.platform === 'linux') proc.stdin.write('OPENLESS_DESKTOP_SHOW\n');
+    } else {
+      await this.attachUi();
+    }
     this.sampleRss();
   }
 
@@ -444,7 +454,7 @@ class RealAppHarness {
   }
 
   async drainWebviewErrors() {
-    if (this.opts.platform === 'linux') return;
+    if (this.opts.platform === 'linux' || this.opts.suite === 'egui') return;
     try {
       const res = await this.webviewEval(`
         const c = (window.__openlessQaConsoleErrors || []).splice(0);
@@ -808,6 +818,11 @@ async function main() {
     logs: join(opts.out, 'logs'),
   };
   for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
+
+  if (opts.suite === 'egui') {
+    const { runDesktop } = await import('./desktop.mjs');
+    return runDesktop(new RealAppHarness(opts, dirs));
+  }
 
   const mock = await startMockCloudServer();
   const app = new RealAppHarness(opts, dirs);

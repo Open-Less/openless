@@ -6,6 +6,9 @@ rust-version = "1.99"
 license = "AGPL-3.0-only"
 publish = false
 
+[features]
+desktop-qa = ["openless-desktop-ui/desktop-qa"]
+
 [dependencies]
 openless-capsule = { path = "../openless-capsule", features = ["ui"] }
 openless-desktop-ui = { path = "../openless-desktop-ui" }

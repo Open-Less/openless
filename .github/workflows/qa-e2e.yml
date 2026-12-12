@@ -8,12 +8,12 @@ on:
       platform:
         description: Platform(s) to launch and verify end-to-end
         type: choice
-        options: [all, linux, windows, macos, android, harmony, egui]
+        options: [all, desktop, linux, windows, macos, android, harmony]
         default: all
       suite:
         description: Real-app journey suite depth
         type: choice
-        options: [smoke, full, soak]
+        options: [smoke, full, soak, egui]
         default: full
       macos_runner:
         description: macOS runner label
@@ -29,57 +29,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  egui:
-    name: Linux native desktop
-    if: inputs.platform == 'egui'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '22'
-      - uses: ./.github/actions/setup-rust
-        with:
-          components: clippy
-          cache-key: linux-host-checks
-          profile: check
-          workspaces: openless-all/app -> target
-      - name: Resolve native desktop workspace locks
-        run: |
-          set -euo pipefail
-          for workspace in linux/egui app app/crates/openless-native-capsule windows/src-tauri macos/src-tauri; do
-            cargo metadata --manifest-path "openless-all/$workspace/Cargo.toml" --format-version 1 --filter-platform x86_64-unknown-linux-gnu >/dev/null
-          done
-      - name: Save resolved Cargo locks
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: desktop-locks
-          path: |
-            openless-all/linux/egui/Cargo.lock
-            openless-all/app/Cargo.lock
-            openless-all/app/crates/openless-native-capsule/Cargo.lock
-            openless-all/windows/src-tauri/Cargo.lock
-            openless-all/macos/src-tauri/Cargo.lock
-          retention-days: 1
-      - uses: ./.github/actions/setup-linux-deps
-        with:
-          profile: linux-checks
-      - name: Build native renderer
-        run: cargo build --locked --manifest-path openless-all/linux/egui/Cargo.toml --target-dir "$RUNNER_TEMP/desktop-target"
-      - name: Build desktop host
-        if: ${{ !cancelled() }}
-        run: cargo build --locked --manifest-path openless-all/app/Cargo.toml -p openless-linux-web
-      - name: Clean native build outputs
-        if: always()
-        run: rm -rf -- "${RUNNER_TEMP:?}/desktop-target" "${GITHUB_WORKSPACE:?}/openless-all/app/target"
-
   frontend:
     name: Build Frontend Dist
-    if: inputs.platform != 'egui'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -96,7 +47,7 @@ jobs:
   linux:
     name: Linux Real-App E2E
     needs: [frontend]
-    if: (inputs.platform || 'all') == 'all' || inputs.platform == 'linux'
+    if: (inputs.platform || 'all') == 'all' || inputs.platform == 'desktop' || inputs.platform == 'linux'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -112,7 +63,7 @@ jobs:
 
       - uses: ./.github/actions/setup-linux-deps
         with:
-          profile: linux-host
+          profile: ${{ inputs.suite == 'egui' && 'linux-checks' || 'linux-host' }}
 
       - uses: ./.github/actions/setup-node-deps
         with:
@@ -125,10 +76,20 @@ jobs:
           workspaces: openless-all/app -> target
 
       - name: Install Playwright Chromium for real-app E2E
+        if: inputs.suite != 'egui'
         run: |
           set -euo pipefail
           cd openless-all/app
           npx playwright install --with-deps chromium
+
+      - name: Build native Linux desktop and prepare X11
+        if: inputs.suite == 'egui'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool imagemagick fonts-noto-cjk libgl1-mesa-dri dbus-x11
+          cargo build --locked --manifest-path openless-all/linux/egui/Cargo.toml --features desktop-qa --target-dir "$RUNNER_TEMP/desktop-target"
+          mkdir -p openless-all/app/target/debug
+          cp "$RUNNER_TEMP/desktop-target/debug/openless-egui" openless-all/app/target/debug/
 
       - name: Build openless-linux-web with qa-harness
         run: |
@@ -141,7 +102,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p qa-evidence-linux
-          node scripts/qa/run.mjs \
+          launcher=()
+          if [[ "$QA_SUITE" == egui ]]; then
+            export LIBGL_ALWAYS_SOFTWARE=1
+            export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop-xdg"
+            mkdir -m 700 "$XDG_RUNTIME_DIR"
+            launcher=(dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24 +extension GLX -noreset')
+          fi
+          "${launcher[@]}" node scripts/qa/run.mjs \
             --platform linux \
             --suite "$QA_SUITE" \
             --bin openless-all/app/target/debug/openless-linux-web \
@@ -157,10 +125,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Clean native Linux test outputs
+        if: always() && inputs.suite == 'egui'
+        run: rm -rf -- "${RUNNER_TEMP:?}/desktop-target" "${RUNNER_TEMP:?}/desktop-xdg" "${GITHUB_WORKSPACE:?}/openless-all/app/target"
+
   windows:
     name: Windows Real-App E2E
     needs: [frontend]
-    if: (inputs.platform || 'all') == 'all' || inputs.platform == 'windows'
+    if: (inputs.platform || 'all') == 'all' || inputs.platform == 'desktop' || inputs.platform == 'windows'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -188,12 +160,20 @@ jobs:
 
       - name: Build Windows Tauri app & native capsule with qa-harness
         shell: pwsh
+        env:
+          QA_SUITE: ${{ inputs.suite || 'full' }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $desktopArgs = @()
+          if ($env:QA_SUITE -eq 'egui') { $desktopArgs = @('--features', 'desktop-qa') }
+          cargo build --locked --manifest-path openless-all/app/crates/openless-native-capsule/Cargo.toml --bin openless-native-capsule @desktopArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked --manifest-path openless-all/windows/src-tauri/Cargo.toml --bin openless --features qa-harness
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --locked --manifest-path openless-all/app/crates/openless-native-capsule/Cargo.toml --bin openless-native-capsule
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:QA_SUITE -eq 'egui') {
+            New-Item -ItemType Directory -Force -Path openless-all/windows/src-tauri/target/debug/resources | Out-Null
+            Copy-Item openless-all/app/crates/openless-native-capsule/target/debug/openless-native-capsule.exe openless-all/windows/src-tauri/target/debug/resources/
+          }
 
       - name: Run Windows real-app E2E journeys
         shell: pwsh
@@ -218,10 +198,18 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Clean native Windows test outputs
+        if: always() && inputs.suite == 'egui'
+        shell: pwsh
+        run: |
+          foreach ($target in @('openless-all/windows/src-tauri/target', 'openless-all/app/crates/openless-native-capsule/target')) {
+            if (Test-Path $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+          }
+
   macos:
     name: macOS Real-App E2E
     needs: [frontend]
-    if: (inputs.platform || 'all') == 'all' || inputs.platform == 'macos'
+    if: (inputs.platform || 'all') == 'all' || inputs.platform == 'desktop' || inputs.platform == 'macos'
     runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
     timeout-minutes: 45
     steps:
@@ -248,14 +236,21 @@ jobs:
             openless-all/app/crates/openless-native-capsule -> target
 
       - name: Build macOS native capsule & Tauri app with qa-harness
+        env:
+          QA_SUITE: ${{ inputs.suite || 'full' }}
         run: |
           set -euo pipefail
-          cargo build --locked --manifest-path openless-all/app/crates/openless-native-capsule/Cargo.toml --bin openless-native-capsule
+          desktop_args=()
+          if [[ "$QA_SUITE" == egui ]]; then desktop_args=(--features desktop-qa); fi
+          cargo build --locked --manifest-path openless-all/app/crates/openless-native-capsule/Cargo.toml --bin openless-native-capsule ${desktop_args[@]+"${desktop_args[@]}"}
           host_triple=$(rustc -vV | awk '/^host:/ { print $2 }')
           mkdir -p openless-all/app/crates/openless-native-capsule/target/bundle
           cp openless-all/app/crates/openless-native-capsule/target/debug/openless-native-capsule \
             "openless-all/app/crates/openless-native-capsule/target/bundle/openless-native-capsule-${host_triple}"
           cargo build --locked --manifest-path openless-all/macos/src-tauri/Cargo.toml --bin openless --features qa-harness
+          if [[ "$QA_SUITE" == egui ]]; then
+            cp openless-all/app/crates/openless-native-capsule/target/debug/openless-native-capsule openless-all/macos/src-tauri/target/debug/
+          fi
 
       - name: Run macOS real-app E2E journeys
         env:
@@ -278,6 +273,10 @@ jobs:
           path: qa-evidence-macos
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Clean native macOS test outputs
+        if: always() && inputs.suite == 'egui'
+        run: rm -rf -- "${GITHUB_WORKSPACE:?}/openless-all/macos/src-tauri/target" "${GITHUB_WORKSPACE:?}/openless-all/app/crates/openless-native-capsule/target"
 
   harmony:
     name: HarmonyOS Host Runtime & IPC Verification
