@@ -52,8 +52,12 @@ pub(crate) fn install_style(context: &Context, reduce_motion: bool) {
         style.spacing.button_padding = vec2(12.0, 6.0);
         style.text_styles.insert(TextStyle::Heading, semibold(25.0));
         style.text_styles.insert(TextStyle::Button, medium(14.0));
-        style.text_styles.insert(TextStyle::Body, FontId::proportional(14.0));
-        style.text_styles.insert(TextStyle::Small, FontId::proportional(12.0));
+        style
+            .text_styles
+            .insert(TextStyle::Body, FontId::proportional(14.0));
+        style
+            .text_styles
+            .insert(TextStyle::Small, FontId::proportional(12.0));
         let visuals = &mut style.visuals;
         visuals.panel_fill = pair(Color32::WHITE, rgb(29, 29, 32));
         visuals.window_fill = pair(rgb(248, 248, 250), rgb(35, 35, 38));
@@ -71,8 +75,14 @@ pub(crate) fn install_style(context: &Context, reduce_motion: bool) {
         visuals.widgets.noninteractive.fg_stroke.color = ink;
         for (widget, fill) in [
             (&mut visuals.widgets.inactive, active),
-            (&mut visuals.widgets.hovered, pair(rgb(213, 213, 217), rgb(54, 54, 59))),
-            (&mut visuals.widgets.active, pair(rgb(207, 207, 212), rgb(63, 63, 70))),
+            (
+                &mut visuals.widgets.hovered,
+                pair(rgb(213, 213, 217), rgb(54, 54, 59)),
+            ),
+            (
+                &mut visuals.widgets.active,
+                pair(rgb(207, 207, 212), rgb(63, 63, 70)),
+            ),
             (&mut visuals.widgets.open, active),
         ] {
             widget.bg_stroke = Stroke::NONE;
@@ -95,7 +105,8 @@ pub(crate) fn title_bar(ui: &Ui) {
     let area = ui.interact(rect, ui.id().with("title-bar"), Sense::click_and_drag());
     if area.double_clicked() {
         let maximized = ui.input(|input| input.viewport().maximized.unwrap_or_default());
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
     } else if area.drag_started() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
@@ -106,6 +117,97 @@ pub(crate) fn panel(ui: &Ui) -> Frame {
         .fill(ui.visuals().window_fill())
         .inner_margin(16)
         .corner_radius(23)
+}
+
+pub(crate) fn toggle(ui: &mut Ui, label: &str, hint: Option<&str>, checked: &mut bool) -> bool {
+    let available = ui.available_width();
+    let width = (available - 60.0).max(20.0);
+    let color = ui.visuals().text_color();
+    let muted = ui.visuals().weak_text_color();
+    let title = ui
+        .painter()
+        .layout(label.to_owned(), medium(13.0), color, width);
+    let subtitle = hint.map(|text| {
+        ui.painter()
+            .layout(text.to_owned(), FontId::proportional(12.0), muted, width)
+    });
+    let height = title.size().y + subtitle.as_ref().map_or(0.0, |text| text.size().y + 5.0);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(available, (height + 16.0).max(40.0)), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *checked, label)
+    });
+    let origin = rect.left_center() - vec2(0.0, height / 2.0);
+    let below = origin + vec2(0.0, title.size().y + 5.0);
+    ui.painter().galley(origin, title, color);
+    if let Some(subtitle) = subtitle {
+        ui.painter().galley(below, subtitle, muted);
+    }
+    if response.clicked() {
+        *checked = !*checked;
+    }
+    let progress = ui.ctx().animate_bool(response.id, *checked);
+    let track = Rect::from_center_size(rect.right_center() - vec2(19.0, 0.0), vec2(38.0, 22.0));
+    let off = if ui.visuals().dark_mode {
+        Color32::from_rgb(67, 67, 73)
+    } else {
+        Color32::from_rgb(207, 207, 213)
+    };
+    let fill = off.lerp_to_gamma(ui.visuals().hyperlink_color, progress);
+    ui.painter().rect_filled(track, 11, fill);
+    if response.has_focus() && !response.hovered() {
+        ui.painter().rect_stroke(
+            track.expand(2.0),
+            13,
+            Stroke::new(1.0, ui.visuals().hyperlink_color),
+            egui::StrokeKind::Outside,
+        );
+    }
+    let knob = track.left_center() + vec2(11.0 + 16.0 * progress, 0.0);
+    ui.painter().circle_filled(knob, 8.5, Color32::WHITE);
+    response.clicked()
+}
+
+pub(crate) fn icon_button(
+    ui: &mut Ui,
+    name: &str,
+    label: &str,
+    size: f32,
+    enabled: bool,
+) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if enabled {
+        hover(ui, &response, false, 9);
+    }
+    let color = if enabled {
+        ui.visuals().weak_text_color()
+    } else {
+        dim(ui)
+    };
+    icons::paint(ui, name, rect.center(), 15.0, color);
+    response.on_hover_text(label)
+}
+
+pub(crate) fn segments(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .fill(ui.visuals().panel_fill)
+        .stroke(Stroke::new(0.8, ui.visuals().widgets.hovered.weak_bg_fill))
+        .corner_radius(13)
+        .inner_margin(3)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+            ui.spacing_mut().interact_size.y = 26.0;
+            ui.spacing_mut().button_padding = vec2(8.0, 3.0);
+            ui.visuals_mut().selection.bg_fill = ui.visuals().faint_bg_color;
+            ui.visuals_mut().selection.stroke.color = ui.visuals().text_color();
+            ui.horizontal_wrapped(contents);
+        });
 }
 
 pub(crate) fn child(ui: &mut Ui, rect: Rect, salt: impl std::hash::Hash + std::fmt::Debug) -> Ui {
@@ -135,7 +237,9 @@ pub(crate) fn line(ui: &Ui, rect: Rect, text: &str, font: FontId, color: Color32
 
 pub(crate) fn hover(ui: &Ui, response: &Response, selected: bool, radius: u8) {
     let bg = ui.visuals().widgets.inactive.weak_bg_fill;
-    let hover = ui.ctx().animate_bool(response.id.with("hover"), response.hovered());
+    let hover = ui
+        .ctx()
+        .animate_bool(response.id.with("hover"), response.hovered());
     let fill = if selected || response.is_pointer_button_down_on() {
         bg
     } else {
@@ -188,15 +292,27 @@ pub(crate) fn search(
         background,
         egui::Shape::rect_filled(rect, 11, ui.visuals().extreme_bg_color),
     );
-    ui.painter().rect_stroke(rect, 11, stroke, egui::StrokeKind::Inside);
+    ui.painter()
+        .rect_stroke(rect, 11, stroke, egui::StrokeKind::Inside);
     let glass = rect.left_center() + vec2(20.0, 0.0);
     icons::paint(ui, "search", glass, 15.0, color);
-    if ui.interact(Rect::from_center_size(glass, Vec2::splat(28.0)), id.with("focus"), Sense::click()).clicked() {
+    if ui
+        .interact(
+            Rect::from_center_size(glass, Vec2::splat(28.0)),
+            id.with("focus"),
+            Sense::click(),
+        )
+        .clicked()
+    {
         edit.request_focus();
     }
     if !value.is_empty() {
         let center = rect.right_center() - vec2(16.0, 0.0);
-        let button = ui.interact(Rect::from_center_size(center, Vec2::splat(26.0)), id.with("clear"), Sense::click());
+        let button = ui.interact(
+            Rect::from_center_size(center, Vec2::splat(26.0)),
+            id.with("clear"),
+            Sense::click(),
+        );
         button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, clear));
         icons::paint(ui, "close", center, 14.0, color);
         if button.on_hover_text(clear).clicked() {

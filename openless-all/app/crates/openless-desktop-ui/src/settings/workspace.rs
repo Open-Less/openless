@@ -1,6 +1,8 @@
 use super::Settings;
 use crate::{icons, ui as design, View};
-use egui::{vec2, Align2, FontId, Frame, Key, Margin, Modifiers, Panel, Rect, Response, Sense, Ui, Vec2};
+use egui::{
+    vec2, Align2, FontId, Frame, Key, Margin, Modifiers, Panel, Rect, Response, Sense, Ui, Vec2,
+};
 
 #[derive(Clone, Copy)]
 struct Entry {
@@ -77,13 +79,23 @@ impl Navigation {
                 .frame(frame)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    close = rail_row(ui, view.t("uiRefinement.back"), "chevLeft", false, false, 36.0).clicked();
+                    close = rail_row(
+                        ui,
+                        view.t("uiRefinement.back"),
+                        "chevLeft",
+                        false,
+                        false,
+                        36.0,
+                    )
+                    .clicked();
                     ui.add_space(18.0);
                     self.search_box(ui, view);
                     ui.add_space(12.0);
-                    egui::ScrollArea::vertical().id_salt("settings-links").show(ui, |ui| {
-                        self.sections(ui, view, false);
-                    });
+                    egui::ScrollArea::vertical()
+                        .id_salt("settings-links")
+                        .show(ui, |ui| {
+                            self.sections(ui, view, false);
+                        });
                 });
         }
         close
@@ -116,7 +128,11 @@ impl Navigation {
         };
         for (key, icon, link) in [
             ("modal.sections.helpCenter", "help", docs),
-            ("modal.sections.releaseNotes", "doc", "https://github.com/Open-Less/openless/releases"),
+            (
+                "modal.sections.releaseNotes",
+                "doc",
+                "https://github.com/Open-Less/openless/releases",
+            ),
         ] {
             if rail_row(ui, view.t(key), icon, false, true, 34.0).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(link));
@@ -138,30 +154,58 @@ impl Navigation {
     }
 }
 
-fn rail_row(ui: &mut Ui, label: &str, icon: &str, selected: bool, link: bool, height: f32) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+fn rail_row(
+    ui: &mut Ui,
+    label: &str,
+    icon: &str,
+    selected: bool,
+    link: bool,
+    height: f32,
+) -> Response {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
     design::hover(ui, &response, selected, 9);
-    let ink = if selected || response.hovered() { ui.visuals().text_color() } else { design::dim(ui) };
+    let ink = if selected || response.hovered() {
+        ui.visuals().text_color()
+    } else {
+        design::dim(ui)
+    };
     let large = height > 36.0;
     let center = rect.left_center() + vec2(if large { 20.0 } else { 16.0 }, 0.0);
     icons::paint(ui, icon, center, if large { 16.0 } else { 14.0 }, ink);
     let mut text = rect;
     text.min.x = center.x + if large { 18.0 } else { 16.0 };
     text.max.x -= if link { 28.0 } else { 6.0 };
-    let font = if selected { design::semibold(14.0) } else { design::medium(13.5) };
+    let font = if selected {
+        design::semibold(14.0)
+    } else {
+        design::medium(13.5)
+    };
     let clipped = design::line(ui, text, label, font, ink);
     if link {
-        icons::paint(ui, "external", rect.right_center() - vec2(15.0, 0.0), 11.0, ink);
+        icons::paint(
+            ui,
+            "external",
+            rect.right_center() - vec2(15.0, 0.0),
+            11.0,
+            ink,
+        );
     }
-    if clipped { response.on_hover_text(label) } else { response }
+    if clipped {
+        response.on_hover_text(label)
+    } else {
+        response
+    }
 }
 
 fn available(entry: &Entry, view: &View<'_>) -> bool {
     match entry.id {
         "shortcuts" => view.data("get_platform_capabilities")["supportsDesktopHotkey"] != false,
-        "dictationReferences" => cfg!(any(target_os = "macos", target_os = "windows"))
-            && view.prefs()["dictationReferencesEnabled"].is_boolean(),
+        "dictationReferences" => {
+            cfg!(any(target_os = "macos", target_os = "windows"))
+                && view.prefs()["dictationReferencesEnabled"].is_boolean()
+        }
         "liveInput" => cfg!(target_os = "windows"),
         _ => true,
     }
@@ -171,15 +215,32 @@ fn search(view: &View<'_>, query: &str) -> Vec<&'static Entry> {
     let query = query.trim().to_lowercase();
     let terms = query.split_whitespace().collect::<Vec<_>>();
     let mut results = Vec::new();
-    for entry in SECTIONS.iter().chain(PAGES).filter(|entry| available(entry, view)) {
+    for entry in SECTIONS
+        .iter()
+        .chain(PAGES)
+        .filter(|entry| available(entry, view))
+    {
         let title = view.t(entry.title).to_lowercase();
-        let parent = SECTIONS.iter().find(|parent| parent.id == entry.section)
+        let parent = SECTIONS
+            .iter()
+            .find(|parent| parent.id == entry.section)
             .map_or("", |parent| view.t(parent.title));
-        let text = format!("{title} {parent} {} {}", view.t(entry.description), entry.keywords).to_lowercase();
+        let text = format!(
+            "{title} {parent} {} {}",
+            view.t(entry.description),
+            entry.keywords
+        )
+        .to_lowercase();
         if terms.iter().all(|term| text.contains(term)) {
-            let score = if title == query { 100 } else if title.starts_with(&query) {
+            let score = if title == query {
+                100
+            } else if title.starts_with(&query) {
                 60
-            } else if terms.iter().all(|term| title.contains(term)) { 40 } else { 0 };
+            } else if terms.iter().all(|term| title.contains(term)) {
+                40
+            } else {
+                0
+            };
             results.push((score + if parent.is_empty() { 0 } else { 5 }, entry));
         }
     }
@@ -199,7 +260,8 @@ impl Settings {
     pub(crate) fn show_workspace(&mut self, ui: &mut Ui, view: &mut View<'_>) -> bool {
         view.read("get_platform_capabilities");
         let compact = ui.available_width() < 760.0;
-        let accept_keys = !self.capturing() && !egui::Popup::is_any_open(ui.ctx())
+        let accept_keys = !self.capturing()
+            && !egui::Popup::is_any_open(ui.ctx())
             && ui.memory(|memory| memory.allows_interaction(ui.layer_id()));
         if accept_keys && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.navigation.back() {
@@ -218,16 +280,24 @@ impl Settings {
         if section != "services" || searching {
             self.services.clear_sensitive();
         }
-        if (section != "cloudServices" && self.navigation.page != Some("customSyncServer")) || searching {
+        if (section != "cloudServices" && self.navigation.page != Some("customSyncServer"))
+            || searching
+        {
             self.cloud.clear_sensitive();
         }
         let page = self.navigation.page;
-        let active = PAGES.iter().find(|entry| Some(entry.id) == page && entry.section == section)
-            .or_else(|| SECTIONS.iter().find(|entry| entry.id == section)).unwrap_or(&SECTIONS[0]);
+        let active = PAGES
+            .iter()
+            .find(|entry| Some(entry.id) == page && entry.section == section)
+            .or_else(|| SECTIONS.iter().find(|entry| entry.id == section))
+            .unwrap_or(&SECTIONS[0]);
         let entries: Vec<_> = if searching {
             search(view, &self.navigation.query)
         } else if page.is_none() && matches!(section, "general" | "advanced") {
-            PAGES.iter().filter(|entry| entry.section == section && available(entry, view)).collect()
+            PAGES
+                .iter()
+                .filter(|entry| entry.section == section && available(entry, view))
+                .collect()
         } else {
             Vec::new()
         };
@@ -255,7 +325,9 @@ impl Settings {
         if !compact && cfg!(target_os = "macos") {
             margin.top = 48;
         }
-        let frame = Frame::new().fill(ui.visuals().panel_fill).inner_margin(margin);
+        let frame = Frame::new()
+            .fill(ui.visuals().panel_fill)
+            .inner_margin(margin);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             let mut area = ui.available_rect_before_wrap();
             if area.width() > 1000.0 {
@@ -264,9 +336,14 @@ impl Settings {
                 area.max.x = center + 500.0;
             }
             let ui = &mut design::child(ui, area, "settings-page");
-            let title = if searching { view.t("modal.searchResults") } else { view.t(active.title) };
+            let title = if searching {
+                view.t("modal.searchResults")
+            } else {
+                view.t(active.title)
+            };
             let description = if searching {
-                view.t("modal.searchCount").replace("{{count}}", &entries.len().to_string())
+                view.t("modal.searchCount")
+                    .replace("{{count}}", &entries.len().to_string())
             } else {
                 view.t(active.description).to_owned()
             };
@@ -281,22 +358,26 @@ impl Settings {
                 .show(ui, |ui| {
                     if !entries.is_empty() {
                         let focus = self.navigation.return_to.take();
-                        Frame::new().fill(ui.visuals().window_fill()).corner_radius(23).inner_margin(4).show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            for (index, entry) in entries.iter().enumerate() {
-                                let highlighted = searching && index == self.navigation.cursor;
-                                let result = page_row(ui, view, entry, highlighted);
-                                if result.clicked() {
-                                    chosen = Some(*entry);
+                        Frame::new()
+                            .fill(ui.visuals().window_fill())
+                            .corner_radius(23)
+                            .inner_margin(4)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                for (index, entry) in entries.iter().enumerate() {
+                                    let highlighted = searching && index == self.navigation.cursor;
+                                    let result = page_row(ui, view, entry, highlighted);
+                                    if result.clicked() {
+                                        chosen = Some(*entry);
+                                    }
+                                    if focus == Some(entry.id) {
+                                        result.request_focus();
+                                        result.scroll_to_me(None);
+                                    } else if highlighted && moved {
+                                        result.scroll_to_me(None);
+                                    }
                                 }
-                                if focus == Some(entry.id) {
-                                    result.request_focus();
-                                    result.scroll_to_me(None);
-                                } else if highlighted && moved {
-                                    result.scroll_to_me(None);
-                                }
-                            }
-                        });
+                            });
                     } else if searching {
                         ui.weak(view.t("modal.noResults"));
                     } else if !view.prefs().is_object() {
@@ -309,7 +390,11 @@ impl Settings {
         if let Some(entry) = chosen {
             self.navigation.query.clear();
             self.navigation.return_to = None;
-            self.navigation.section = if entry.section.is_empty() { entry.id } else { entry.section };
+            self.navigation.section = if entry.section.is_empty() {
+                entry.id
+            } else {
+                entry.section
+            };
             self.navigation.page = (!entry.section.is_empty()).then_some(entry.id);
             if let Some(kind) = ["asr", "llm", "omni"].iter().position(|id| *id == entry.id) {
                 self.services.select(kind);
@@ -341,12 +426,22 @@ impl Settings {
             "voiceEnhancement" => self.audio(ui, view),
             "polishStrategy" => self.polish_strategy(ui, view),
             "askEntry" | "askHistory" | "intentRouting" => self.ask(ui, view),
-            "dictationReferences" => self.toggle(ui, view, "/dictationReferencesEnabled",
-                "settings.dictationReferences.enabledLabel", Some("settings.dictationReferences.enabledDesc")),
+            "dictationReferences" => self.toggle(
+                ui,
+                view,
+                "/dictationReferencesEnabled",
+                "settings.dictationReferences.enabledLabel",
+                Some("settings.dictationReferences.enabledDesc"),
+            ),
             "liveInput" => {
                 ui.add_enabled_ui(view.prefs()["windowsInsertionMode"] == "tsf", |ui| {
-                    self.toggle(ui, view, "/windowsCompositionInput", "settings.advanced.windowsCompositionInputLabel",
-                        Some("settings.advanced.windowsCompositionInputDesc"));
+                    self.toggle(
+                        ui,
+                        view,
+                        "/windowsCompositionInput",
+                        "settings.advanced.windowsCompositionInputLabel",
+                        Some("settings.advanced.windowsCompositionInputDesc"),
+                    );
                 });
             }
             "about" => self.about(ui, view),
@@ -360,14 +455,28 @@ fn heading(ui: &mut Ui, view: &View<'_>, title: &str, description: &str, back: b
     let mut clicked = false;
     let hint = view.t("modal.autoSaveHint");
     let color = ui.visuals().weak_text_color();
-    let hint_width = ui.painter().layout_no_wrap(hint.to_owned(), FontId::proportional(12.0), color).size().x;
-    let title_width = ui.painter().layout_no_wrap(title.to_owned(), design::semibold(21.0), color).size().x;
+    let hint_width = ui
+        .painter()
+        .layout_no_wrap(hint.to_owned(), FontId::proportional(12.0), color)
+        .size()
+        .x;
+    let title_width = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), design::semibold(21.0), color)
+        .size()
+        .x;
     let stacked = hint_width + title_width + 60.0 > ui.available_width();
     ui.horizontal_wrapped(|ui| {
         if back {
             let (rect, button) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
             design::hover(ui, &button, false, 8);
-            icons::paint(ui, "chevLeft", rect.center(), 17.0, ui.visuals().text_color());
+            icons::paint(
+                ui,
+                "chevLeft",
+                rect.center(),
+                17.0,
+                ui.visuals().text_color(),
+            );
             clicked = button.on_hover_text(view.t("modal.back")).clicked();
         }
         ui.label(egui::RichText::new(title).font(design::semibold(21.0)));
@@ -393,15 +502,35 @@ fn page_row(ui: &mut Ui, view: &View<'_>, entry: &Entry, selected: bool) -> Resp
     let text_width = (ui.available_width() - 100.0).max(40.0);
     let muted = ui.visuals().weak_text_color();
     let ink = ui.visuals().text_color();
-    let title_galley = ui.painter().layout(title.to_owned(), design::semibold(14.0), ink, text_width);
-    let subtitle = ui.painter().layout(description.to_owned(), FontId::proportional(12.0), muted, text_width);
-    let height = title_galley.size().y + if description.is_empty() { 0.0 } else { subtitle.size().y + 6.0 };
+    let title_galley =
+        ui.painter()
+            .layout(title.to_owned(), design::semibold(14.0), ink, text_width);
+    let subtitle = ui.painter().layout(
+        description.to_owned(),
+        FontId::proportional(12.0),
+        muted,
+        text_width,
+    );
+    let height = title_galley.size().y
+        + if description.is_empty() {
+            0.0
+        } else {
+            subtitle.size().y + 6.0
+        };
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), (height + 28.0).max(75.0)));
-    let response = ui.interact(rect, ui.id().with(("target", entry.section, entry.id)), Sense::click());
+    let response = ui.interact(
+        rect,
+        ui.id().with(("target", entry.section, entry.id)),
+        Sense::click(),
+    );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     design::hover(ui, &response, selected, 18);
     let center = rect.left_center() + vec2(33.0, 0.0);
-    ui.painter().rect_filled(Rect::from_center_size(center, Vec2::splat(34.0)), 8, ui.visuals().faint_bg_color);
+    ui.painter().rect_filled(
+        Rect::from_center_size(center, Vec2::splat(34.0)),
+        8,
+        ui.visuals().faint_bg_color,
+    );
     icons::paint(ui, entry.icon, center, 18.0, design::secondary(ui));
     let top = rect.left_center() + vec2(62.0, -height / 2.0);
     let second = top + vec2(0.0, title_galley.size().y + 6.0);
@@ -409,6 +538,12 @@ fn page_row(ui: &mut Ui, view: &View<'_>, entry: &Entry, selected: bool) -> Resp
     if !description.is_empty() {
         ui.painter().galley(second, subtitle, muted);
     }
-    icons::paint(ui, "chevRight", Align2::RIGHT_CENTER.pos_in_rect(&rect) - vec2(24.0, 0.0), 16.0, ink);
+    icons::paint(
+        ui,
+        "chevRight",
+        Align2::RIGHT_CENTER.pos_in_rect(&rect) - vec2(24.0, 0.0),
+        16.0,
+        ink,
+    );
     response
 }

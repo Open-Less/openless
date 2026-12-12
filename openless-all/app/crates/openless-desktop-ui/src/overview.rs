@@ -1,5 +1,5 @@
-use crate::{Page, View};
-use egui::{RichText, Stroke, Vec2};
+use crate::{ui as design, Page, View};
+use egui::{RichText, Vec2};
 use serde_json::Value;
 
 pub(crate) struct Overview {
@@ -58,12 +58,7 @@ impl Overview {
         }
         let seconds = milliseconds / 1000;
         if seconds < 60 {
-            return Self::translated(
-                view,
-                "common.durationSeconds",
-                "{{value}}",
-                &format!("{}.{:01}", seconds, milliseconds % 1000 / 100),
-            );
+            return crate::history::presentation::format_duration(view, milliseconds);
         }
         format!("{}:{:02}", seconds / 60, seconds % 60)
     }
@@ -104,22 +99,14 @@ impl Overview {
         ui: &mut egui::Ui,
         add_contents: impl FnOnce(&mut egui::Ui) -> R,
     ) -> egui::InnerResponse<R> {
-        egui::Frame::group(ui.style())
-            .fill(ui.visuals().window_fill())
-            .stroke(Stroke::new(
-                1.0,
-                ui.visuals().widgets.noninteractive.bg_stroke.color,
-            ))
-            .inner_margin(16.0)
-            .corner_radius(egui::CornerRadius::same(22))
-            .show(ui, |ui| {
-                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    add_contents(ui)
-                })
-                .inner
+        design::panel(ui).show(ui, |ui| {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 6.0;
+                add_contents(ui)
             })
+            .inner
+        })
     }
 
     fn field<'a>(value: &'a Value, camel: &str, snake: &str) -> Option<&'a Value> {
@@ -197,55 +184,55 @@ impl Overview {
     ) -> f32 {
         Self::card_frame(ui, |ui| {
             let content_top = ui.next_widget_position().y;
-            let content_height = (panel_height - 34.0).max(220.0);
+            let content_height = (panel_height - 32.0).max(198.0);
             ui.set_min_height(content_height);
+            let period = [
+                (7, "overview.period.last7Days"),
+                (30, "overview.period.last30Days"),
+            ];
+            let metric = [
+                (0, "overview.metricName.count"),
+                (1, "overview.metricName.chars"),
+                (2, "overview.metricName.duration"),
+            ];
+            let width = |keys: &[(usize, &'static str)]| {
+                keys.iter()
+                    .map(|(_, key)| {
+                        ui.painter()
+                            .layout_no_wrap(
+                                view.t(key).to_owned(),
+                                design::medium(12.0),
+                                ui.visuals().text_color(),
+                            )
+                            .size()
+                            .x
+                            + 19.0
+                    })
+                    .sum::<f32>()
+                    + 10.0
+            };
+            let needed = width(&period) + width(&metric);
+            let gap = ui.available_width() - needed;
             ui.horizontal_wrapped(|ui| {
-                egui::Frame::group(ui.style())
-                    .inner_margin(3.0)
-                    .corner_radius(10)
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            for (days, key) in [
-                                (7, "overview.period.last7Days"),
-                                (30, "overview.period.last30Days"),
-                            ] {
-                                if ui
-                                    .selectable_label(
-                                        self.period_days == days,
-                                        RichText::new(Self::text(view, key)).size(13.0),
-                                    )
-                                    .clicked()
-                                {
-                                    self.period_days = days;
-                                }
-                            }
-                        });
-                    });
-                egui::Frame::group(ui.style())
-                    .inner_margin(3.0)
-                    .corner_radius(10)
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            for (index, key) in [
-                                "overview.metricName.count",
-                                "overview.metricName.chars",
-                                "overview.metricName.duration",
-                            ]
-                            .into_iter()
-                            .enumerate()
+                ui.spacing_mut().item_spacing.x = gap.max(6.0);
+                for (current, choices) in [
+                    (&mut self.period_days, period.as_slice()),
+                    (&mut self.metric, metric.as_slice()),
+                ] {
+                    design::segments(ui, |ui| {
+                        for &(value, key) in choices {
+                            if ui
+                                .selectable_label(
+                                    *current == value,
+                                    RichText::new(view.t(key)).size(12.0),
+                                )
+                                .clicked()
                             {
-                                if ui
-                                    .selectable_label(
-                                        self.metric == index,
-                                        RichText::new(Self::text(view, key)).size(13.0),
-                                    )
-                                    .clicked()
-                                {
-                                    self.metric = index;
-                                }
+                                *current = value;
                             }
-                        });
+                        }
                     });
+                }
             });
 
             if self.activity_cache.is_none() {
@@ -326,7 +313,7 @@ impl Overview {
                     egui::pos2(left + bar_width, baseline),
                 );
                 let color = if index + 1 == bars.len() {
-                    ui.visuals().selection.bg_fill
+                    ui.visuals().hyperlink_color
                 } else {
                     ui.visuals().weak_text_color().gamma_multiply(0.75)
                 };
@@ -336,7 +323,7 @@ impl Overview {
                         egui::pos2(left + bar_width / 2.0, bar.top() - 6.0),
                         egui::Align2::CENTER_BOTTOM,
                         Self::period_value(view, *value, self.metric),
-                        egui::FontId::proportional(12.0),
+                        egui::FontId::proportional(10.0),
                         color,
                     );
                 }
@@ -404,8 +391,8 @@ impl Overview {
             return;
         };
         Self::card_frame(ui, |ui| {
-            if ui.available_width() >= 760.0 {
-                let summary_width = 140.0;
+            if ui.available_width() >= 924.0 {
+                let summary_width = 150.0;
                 let grid_width = ui.available_width() - summary_width - 24.0;
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 24.0;
@@ -453,7 +440,7 @@ impl Overview {
             .show(ui, |ui| {
                 let start_weekday = weekday(activity.year, 1, 1) as usize;
                 let columns = (start_weekday + days_in_year(activity.year)).div_ceil(7);
-                let stride = (ui.available_width() / columns as f32).clamp(8.0, 20.0);
+                let stride = (ui.available_width() / columns as f32).clamp(7.0, 14.0);
                 let side = stride - 2.0;
                 let (bounds, response) = ui.allocate_exact_size(
                     Vec2::new(stride * columns as f32, stride * 7.0 + 22.0),
@@ -463,13 +450,17 @@ impl Overview {
                     return;
                 }
                 let origin = bounds.min + egui::vec2(0.0, 22.0);
-                let accent = ui.visuals().selection.bg_fill;
-                let neutral = ui.visuals().widgets.noninteractive.bg_fill;
+                let accent = egui::Color32::from_rgb(59, 130, 246);
+                let neutral = if ui.visuals().dark_mode {
+                    egui::Color32::from_rgb(51, 51, 54)
+                } else {
+                    egui::Color32::from_rgb(235, 235, 238)
+                };
                 let palette = [
                     neutral,
-                    accent.gamma_multiply(0.3),
-                    accent.gamma_multiply(0.52),
-                    accent.gamma_multiply(0.76),
+                    neutral.lerp_to_gamma(accent, 0.28),
+                    neutral.lerp_to_gamma(accent, 0.52),
+                    neutral.lerp_to_gamma(accent, 0.76),
                     accent,
                 ];
                 let mut ordinal = 0;
@@ -478,16 +469,19 @@ impl Overview {
                     ui.painter().text(
                         bounds.min + egui::vec2(column as f32 * stride, 6.0),
                         egui::Align2::LEFT_CENTER,
-                        month.to_string(),
-                        egui::FontId::proportional(12.0),
+                        view.localized(&format!("months.{month}")).unwrap_or(""),
+                        egui::FontId::proportional(10.0),
                         ui.visuals().weak_text_color(),
                     );
                     ordinal += days_in_month(activity.year, month) as usize;
                 }
                 let pointer = response.hover_pos();
                 let mut hovered = None;
-                for (day, &count) in activity.year_counts.iter().enumerate() {
-                    let index = day + start_weekday;
+                for index in 0..columns * 7 {
+                    let day = index.checked_sub(start_weekday);
+                    let count = day
+                        .and_then(|day| activity.year_counts.get(day).copied())
+                        .unwrap_or(0);
                     let position =
                         origin + egui::vec2((index / 7) as f32, (index % 7) as f32) * stride;
                     let cell = egui::Rect::from_min_size(position, Vec2::splat(side));
@@ -496,7 +490,9 @@ impl Overview {
                         .min(4) as usize;
                     ui.painter().rect_filled(cell, 2.0, palette[level]);
                     if pointer.is_some_and(|point| cell.contains(point)) {
-                        hovered = Some((day, count));
+                        hovered = day
+                            .filter(|day| *day < activity.year_dates.len())
+                            .map(|day| (day, count));
                     }
                 }
                 if let Some((day, count)) = hovered {
@@ -662,34 +658,94 @@ impl Overview {
         let credentials = view.data("get_credentials");
         if !credentials.is_object() {
             if view.loading("get_credentials") {
-                ui.label(RichText::new(Self::text(view, "overview.statusLoading")).size(13.0).weak());
-            } else if ui.button(Self::text(view, "emptyStates.tryAgain")).on_hover_text(Self::text(view, "overview.credentialsLoadError")).clicked() {
+                ui.label(
+                    RichText::new(Self::text(view, "overview.statusLoading"))
+                        .size(13.0)
+                        .weak(),
+                );
+            } else if ui
+                .button(Self::text(view, "emptyStates.tryAgain"))
+                .on_hover_text(Self::text(view, "overview.credentialsLoadError"))
+                .clicked()
+            {
                 view.actions.invalidate.push("get_credentials");
                 ui.ctx().request_repaint();
             }
             return;
         }
         let multimodal = Self::field(credentials, "pipelineMode", "pipeline_mode")
-            .and_then(Value::as_str) == Some("multimodal");
+            .and_then(Value::as_str)
+            == Some("multimodal");
         let providers = if multimodal {
-            vec![("sparkle", "overview.omniKind", "overview.serviceHint.omni", "omniConfigured", "omni_configured", "omniConfigured")]
+            vec![(
+                "sparkle",
+                "overview.omniKind",
+                "overview.serviceHint.omni",
+                "omniConfigured",
+                "omni_configured",
+                "omniConfigured",
+            )]
         } else {
             vec![
-                ("mic", "overview.asrKind", "overview.serviceHint.asr", "asrConfigured", "asr_configured", "volcengineConfigured"),
-                ("text", "overview.llmKind", "overview.serviceHint.llm", "llmConfigured", "llm_configured", "arkConfigured"),
+                (
+                    "mic",
+                    "overview.asrKind",
+                    "overview.serviceHint.asr",
+                    "asrConfigured",
+                    "asr_configured",
+                    "volcengineConfigured",
+                ),
+                (
+                    "text",
+                    "overview.llmKind",
+                    "overview.serviceHint.llm",
+                    "llmConfigured",
+                    "llm_configured",
+                    "arkConfigured",
+                ),
             ]
         };
-        for (icon, label, hint, camel, snake, fallback) in providers {
-            let configured = Self::field(credentials, camel, snake).or_else(|| credentials.get(fallback)).and_then(Value::as_bool).unwrap_or(false);
+        for (icon, label, hint, camel, snake, fallback) in providers.into_iter().rev() {
+            let configured = Self::field(credentials, camel, snake)
+                .or_else(|| credentials.get(fallback))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let color = if configured {
-                if ui.visuals().dark_mode { egui::Color32::from_rgb(74, 222, 128) } else { egui::Color32::from_rgb(22, 163, 74) }
-            } else { ui.visuals().warn_fg_color };
-            let response = ui.add(egui::Button::new("").min_size(Vec2::splat(28.0)).frame(false));
+                if ui.visuals().dark_mode {
+                    egui::Color32::from_rgb(74, 222, 128)
+                } else {
+                    egui::Color32::from_rgb(22, 163, 74)
+                }
+            } else {
+                ui.visuals().warn_fg_color
+            };
+            let response = ui.add(
+                egui::Button::new("")
+                    .min_size(Vec2::splat(28.0))
+                    .frame(false),
+            );
             crate::icons::paint(ui, icon, response.rect.center(), 16.0, color);
-            ui.painter().circle_filled(response.rect.center() + egui::vec2(8.0, -8.0), 3.0, color);
-            let tooltip = format!("{} · {}\n{}", Self::text(view, label), Self::text(view, if configured { "overview.statusConfigured" } else { "overview.statusNotConfigured" }), Self::text(view, hint));
+            ui.painter()
+                .circle_filled(response.rect.center() + egui::vec2(8.0, -8.0), 3.0, color);
+            let tooltip = format!(
+                "{} · {}\n{}",
+                Self::text(view, label),
+                Self::text(
+                    view,
+                    if configured {
+                        "overview.statusConfigured"
+                    } else {
+                        "overview.statusNotConfigured"
+                    }
+                ),
+                Self::text(view, hint)
+            );
             if response.on_hover_text(tooltip).clicked() {
-                view.actions.service = Some(match icon { "mic" => 0, "text" => 1, _ => 2 });
+                view.actions.service = Some(match icon {
+                    "mic" => 0,
+                    "text" => 1,
+                    _ => 2,
+                });
                 view.navigate(Page::Settings);
             }
         }
@@ -697,228 +753,160 @@ impl Overview {
 
     fn recent(&mut self, ui: &mut egui::Ui, view: &mut View<'_>, panel_height: f32) {
         let history = view.data("history");
-        let items = history.get("items").and_then(Value::as_array);
-        let loading = view.loading("history");
-        Self::card_frame(ui, |ui| {
-            let content_height = (panel_height - 34.0).max(140.0);
-            let content_top = ui.next_widget_position().y;
-            ui.set_min_height(content_height);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(Self::text(view, "overview.recentTitle"))
-                        .size(14.0)
-                        .strong(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(Self::text(view, "overview.recentAll")).size(13.0),
-                            )
+        let items = history["items"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let (_, area) = ui.allocate_space(Vec2::new(ui.available_width(), panel_height));
+        ui.painter()
+            .rect_filled(area, 23, ui.visuals().window_fill());
+        let mut panel = design::child(ui, area.shrink2(egui::vec2(16.0, 10.0)), "recent");
+        let ui = &mut panel;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(view.t("overview.recentTitle")).font(design::medium(13.0)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new(view.t("overview.recentAll")).size(12.0))
                             .frame(false),
-                        )
+                    )
+                    .clicked()
+                {
+                    view.navigate(Page::History);
+                }
+            });
+        });
+        if items.is_empty() {
+            ui.centered_and_justified(|ui| {
+                ui.weak(view.t(if view.loading("history") {
+                    "common.loading"
+                } else if history.is_object() {
+                    "emptyStates.firstUse.recentTitle"
+                } else {
+                    "overview.recentLoadFailed"
+                }));
+            });
+            return;
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical()
+            .id_salt("overview-recent")
+            .auto_shrink([false, false])
+            .show_rows(ui, 74.0, items.len(), |ui, rows| {
+                if rows.end == items.len() {
+                    view.more_history();
+                }
+                for index in rows {
+                    let item = &items[index];
+                    let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), 74.0));
+                    let muted = ui.visuals().weak_text_color();
+                    let ink = design::secondary(ui);
+                    let stamp = item["createdAt"]
+                        .as_str()
+                        .and_then(|stamp| stamp.get(11..16))
+                        .unwrap_or("—");
+                    let origin = row.min + egui::vec2(0.0, 13.0);
+                    ui.painter()
+                        .hline(row.x_range(), row.top(), ui.visuals().window_stroke);
+                    ui.painter().text(
+                        origin,
+                        egui::Align2::LEFT_TOP,
+                        stamp,
+                        egui::FontId::monospace(12.0),
+                        muted,
+                    );
+                    let mode = super::history::presentation::mode_label(
+                        item["mode"].as_str().unwrap_or_default(),
+                        view,
+                    );
+                    let meta_width = if row.width() < 340.0 { 60.0 } else { 72.0 };
+                    let badge = egui::Rect::from_min_size(
+                        origin + egui::vec2(0.0, 21.0),
+                        egui::vec2(meta_width - 9.0, 23.0),
+                    );
+                    ui.painter()
+                        .rect_filled(badge, 11, ui.visuals().widgets.inactive.weak_bg_fill);
+                    design::line(
+                        ui,
+                        badge.shrink2(egui::vec2(6.0, 0.0)),
+                        &mode,
+                        design::medium(10.0),
+                        ink,
+                    );
+                    let value =
+                        Self::duration(view, item["durationMs"].as_u64().unwrap_or_default());
+                    let duration = ui.painter().text(
+                        row.right_top() + egui::vec2(0.0, 13.0),
+                        egui::Align2::RIGHT_TOP,
+                        value,
+                        egui::FontId::monospace(12.0),
+                        design::dim(ui),
+                    );
+                    let text = item["finalText"]
+                        .as_str()
+                        .filter(|text| !text.is_empty())
+                        .or_else(|| item["rawTranscript"].as_str())
+                        .unwrap_or_default();
+                    let max_width =
+                        (row.width() - meta_width - duration.width().max(50.0) - 8.0).max(12.0);
+                    let mut preview = egui::text::LayoutJob::simple(
+                        text.to_owned(),
+                        egui::FontId::proportional(13.5),
+                        ink,
+                        max_width,
+                    );
+                    preview.wrap.max_rows = 2;
+                    for section in &mut preview.sections {
+                        section.format.line_height = Some(22.0);
+                    }
+                    let start = origin + egui::vec2(meta_width, 0.0);
+                    ui.painter_at(row)
+                        .galley(start, ui.painter().layout_job(preview), ink);
+                    let id = item["id"].as_str().unwrap_or_default();
+                    let copied = self
+                        .copied_record
+                        .as_ref()
+                        .is_some_and(|(session, end)| session == id && ui.ctx().time() < *end);
+                    let button = egui::Rect::from_min_size(
+                        row.right_bottom() - egui::vec2(27.0, 39.0),
+                        Vec2::splat(26.0),
+                    );
+                    let mut child = design::child(ui, button, id);
+                    let icon = if copied {
+                        "line-clipboard-check"
+                    } else {
+                        "line-copy"
+                    };
+                    let label = view.t(if copied {
+                        "common.copied"
+                    } else {
+                        "common.copy"
+                    });
+                    if design::icon_button(&mut child, icon, label, 26.0, !text.is_empty())
                         .clicked()
                     {
-                        view.navigate(Page::History);
+                        ui.ctx().copy_text(text.to_owned());
+                        self.copied_record = Some((id.to_owned(), ui.ctx().time() + 1.8));
+                        ui.ctx().request_repaint_after_secs(1.8);
                     }
-                });
+                }
             });
-            ui.add_space(8.0);
-            if loading && items.is_none() {
-                ui.label(Self::text(view, "common.loading"));
-                return;
-            }
-            let Some(items) = items else {
-                ui.label(Self::text(view, "overview.recentLoadFailed"));
-                return;
-            };
-            if items.is_empty() {
-                ui.add_space(20.0);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(Self::text(view, "emptyStates.firstUse.recentTitle"))
-                            .size(14.0)
-                            .weak(),
-                    )
-                    .wrap(),
-                );
-                return;
-            }
-            let modes = ["raw", "light", "structured", "formal"];
-            egui::ScrollArea::vertical()
-                .id_salt("overview_recent")
-                .auto_shrink([false, false])
-                .max_height(
-                    (content_height - (ui.next_widget_position().y - content_top)).max(80.0),
-                )
-                .show_rows(ui, 74.0, items.len(), |ui, visible_rows| {
-                    for index in visible_rows {
-                        let item = &items[index];
-                        let timestamp = Self::field(item, "createdAt", "created_at")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let time = timestamp.get(11..16).unwrap_or(timestamp);
-                        let text = Self::field(item, "finalText", "final_text")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let copy_text = if text.trim().is_empty() {
-                            Self::field(item, "rawTranscript", "raw_transcript")
-                                .and_then(Value::as_str)
-                                .unwrap_or(text)
-                        } else {
-                            text
-                        };
-                        let duration = Self::field(item, "durationMs", "duration_ms")
-                            .and_then(Value::as_u64)
-                            .map(|value| Self::duration(view, value))
-                            .unwrap_or_else(|| "—".to_owned());
-                        let mode = Self::field(item, "mode", "mode")
-                            .and_then(Value::as_str)
-                            .and_then(|mode| modes.iter().find(|candidate| **candidate == mode))
-                            .copied()
-                            .unwrap_or("raw");
-                        let record_id = item
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| format!("{timestamp}:{index}"));
-                        let row_width = ui.available_width();
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(row_width, 74.0),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                ui.set_min_height(74.0);
-                                ui.horizontal_top(|ui| {
-                                    let metadata_width =
-                                        if row_width >= 400.0 { 76.0 } else { 64.0 };
-                                    let trailing_width = 66.0;
-                                    let preview_width = (row_width
-                                        - metadata_width
-                                        - trailing_width
-                                        - ui.spacing().item_spacing.x * 2.0)
-                                        .max(24.0);
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(metadata_width, 0.0),
-                                        egui::Layout::top_down(egui::Align::Min),
-                                        |ui| {
-                                            ui.label(RichText::new(time).size(13.0).weak());
-                                            let mode_label = Self::text(
-                                                view,
-                                                match mode {
-                                                    "raw" => "style.modes.raw.name",
-                                                    "light" => "style.modes.light.name",
-                                                    "structured" => "style.modes.structured.name",
-                                                    _ => "style.modes.formal.name",
-                                                },
-                                            );
-                                            egui::Frame::new()
-                                                .fill(ui.visuals().faint_bg_color)
-                                                .inner_margin(4.0)
-                                                .corner_radius(8)
-                                                .show(ui, |ui| {
-                                                    ui.set_max_width(
-                                                        (metadata_width - 8.0).max(1.0),
-                                                    );
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(&mode_label).size(12.0),
-                                                        )
-                                                        .truncate(),
-                                                    )
-                                                    .on_hover_text(mode_label);
-                                                });
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(preview_width, 0.0),
-                                        egui::Layout::top_down(egui::Align::Min),
-                                        |ui| {
-                                            ui.set_width(preview_width);
-                                            let mut preview = egui::text::LayoutJob::simple(
-                                                copy_text
-                                                    .lines()
-                                                    .next()
-                                                    .unwrap_or(copy_text)
-                                                    .to_owned(),
-                                                egui::FontId::proportional(14.0),
-                                                ui.visuals().text_color(),
-                                                preview_width,
-                                            );
-                                            preview.wrap.max_rows = 2;
-                                            preview.wrap.break_anywhere = true;
-                                            ui.add(egui::Label::new(preview))
-                                                .on_hover_text(copy_text);
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(trailing_width, 0.0),
-                                        egui::Layout::top_down(egui::Align::Max),
-                                        |ui| {
-                                            ui.set_width(trailing_width);
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(duration).size(12.0).weak(),
-                                                )
-                                                .truncate(),
-                                            );
-                                            let copied = self.copied_record.as_ref().is_some_and(
-                                                |(identifier, until)| {
-                                                    identifier == &record_id
-                                                        && ui.ctx().time() < *until
-                                                },
-                                            );
-                                            let response = ui.add_enabled(
-                                                !copy_text.trim().is_empty(),
-                                                egui::Button::new("")
-                                                    .min_size(Vec2::splat(26.0))
-                                                    .frame(false),
-                                            );
-                                            crate::icons::paint(
-                                                ui,
-                                                if copied { "line-clipboard-check" } else { "line-copy" },
-                                                response.rect.center(),
-                                                15.0,
-                                                ui.visuals().weak_text_color(),
-                                            );
-                                            if response
-                                                .on_hover_text(Self::text(
-                                                    view,
-                                                    if copied {
-                                                        "common.copied"
-                                                    } else {
-                                                        "common.copy"
-                                                    },
-                                                ))
-                                                .clicked()
-                                            {
-                                                ui.ctx().copy_text(copy_text.to_owned());
-                                                self.copied_record =
-                                                    Some((record_id, ui.ctx().time() + 1.8));
-                                                ui.ctx().request_repaint_after(
-                                                    std::time::Duration::from_millis(1800),
-                                                );
-                                            }
-                                        },
-                                    );
-                                });
-                                ui.separator();
-                            },
-                        );
-                    }
-                });
-        });
     }
 }
 
 impl Overview {
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, view: &mut View<'_>) {
         if ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::R)) {
-            view.actions.invalidate.extend(["history", "get_activity_stats", "get_activity_apps", "get_credentials"]);
+            view.actions.invalidate.extend([
+                "history",
+                "get_activity_stats",
+                "get_activity_apps",
+                "get_credentials",
+            ]);
             ui.ctx().request_repaint();
         }
         view.read("get_credentials");
         view.read("get_activity_stats");
-        view.more_history();
         let today = view.data("today").as_str().unwrap_or("");
         let activity_data = view.data("get_activity_stats");
         if let Some((year, _, _)) = parse_date(today) {
@@ -926,33 +914,76 @@ impl Overview {
         } else {
             self.activity_cache = None;
         }
-        let panel_height = (ui.available_height() * 0.44).clamp(280.0, 340.0);
+        let heatmap = view.prefs()["showOverviewActivityHeatmap"] != false;
+        let compact = ui.available_height() < 600.0
+            || (ui.available_width() < 956.0 && ui.available_height() < 740.0);
+        let metric_height = if compact { 86.0 } else { 110.0 };
+        let chart_space = ui.available_height()
+            - metric_height
+            - 51.0
+            - if heatmap {
+                if compact {
+                    192.0
+                } else {
+                    264.0
+                }
+            } else {
+                0.0
+            };
+        let panel_height = chart_space.max(230.0);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.spacing_mut().item_spacing = Vec2::new(12.0, 8.0);
+                ui.spacing_mut().item_spacing = Vec2::new(16.0, 8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.heading(Self::text(view, "overview.title"));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| Self::service_status(ui, view));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        Self::service_status(ui, view)
+                    });
                 });
-                ui.add_space(8.0);
                 let history = view.data("history");
                 let history_items = history.get("items").and_then(Value::as_array);
-                let history_ready = history_items.is_some() && history.get("nextCursor").and_then(Value::as_str).is_none();
+                let reaches_today = history_items
+                    .and_then(|items| items.last())
+                    .and_then(|item| item["createdAt"].as_str())
+                    .and_then(|stamp| stamp.get(..10))
+                    .is_some_and(|date| date >= today);
+                let history_ready =
+                    history_items.is_some() && (!reaches_today || history["hasMore"] != true);
+                if reaches_today && !history_ready {
+                    view.more_history();
+                }
                 let history_status = if view.loading("history") {
                     Self::text(view, "common.loading")
                 } else {
                     Self::text(view, "overview.historyLoadError")
                 };
-                let daily = history_items.into_iter().flatten().filter(|item| {
-                    Self::field(item, "createdAt", "created_at").and_then(Value::as_str)
-                        .and_then(|timestamp| timestamp.get(..10)).is_some_and(|date| date >= today)
-                }).fold((0_u64, 0_u64, 0_u64), |(segments, characters, duration), item| {
-                    let text = Self::field(item, "finalText", "final_text").and_then(Value::as_str).unwrap_or("");
-                    let milliseconds = Self::field(item, "durationMs", "duration_ms").and_then(Value::as_u64).unwrap_or(0);
-                    (segments + 1, characters + text.chars().count() as u64, duration + milliseconds)
-                });
+                let daily = history_items
+                    .into_iter()
+                    .flatten()
+                    .filter(|item| {
+                        Self::field(item, "createdAt", "created_at")
+                            .and_then(Value::as_str)
+                            .and_then(|timestamp| timestamp.get(..10))
+                            .is_some_and(|date| date >= today)
+                    })
+                    .fold(
+                        (0_u64, 0_u64, 0_u64),
+                        |(segments, characters, duration), item| {
+                            let text = Self::field(item, "finalText", "final_text")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let milliseconds = Self::field(item, "durationMs", "duration_ms")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            (
+                                segments + 1,
+                                characters + text.chars().count() as u64,
+                                duration + milliseconds,
+                            )
+                        },
+                    );
                 let total_count = history
                     .get("totalCount")
                     .and_then(Value::as_u64)
@@ -984,7 +1015,11 @@ impl Overview {
                         } else {
                             "—".to_owned()
                         },
-                        if history_ready { String::new() } else { history_status.clone() },
+                        if history_ready {
+                            String::new()
+                        } else {
+                            history_status.clone()
+                        },
                     ),
                     (
                         "overview.metricAvg",
@@ -1015,56 +1050,78 @@ impl Overview {
                         },
                     ),
                 ];
-                let columns = if ui.available_width() >= 800.0 {
-                    4
-                } else if ui.available_width() >= 380.0 {
-                    2
-                } else {
-                    1
-                };
+                let columns = if ui.available_width() >= 600.0 { 4 } else { 2 };
+                let gap = if compact { 10.0 } else { 16.0 };
+                let width = (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
                 for (row_index, group) in metrics.chunks(columns).enumerate() {
-                    ui.columns(columns, |panels| {
-                        for (column_index, (panel, (label, value, hint))) in
-                            panels.iter_mut().zip(group).enumerate()
-                        {
-                            Self::card_frame(panel, |ui| {
-                                ui.set_min_height(76.0);
-                                ui.horizontal(|ui| {
-                                    let color = ui.visuals().weak_text_color();
-                                    let icon = ["hash", "mic", "clock", "bolt"]
-                                        [row_index * columns + column_index];
-                                    crate::icons::icon(ui, icon, 14.0, color);
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(Self::text(view, label))
-                                                .size(13.0)
-                                                .weak(),
-                                        )
-                                        .wrap(),
-                                    );
-                                });
-                                ui.label(RichText::new(value).size(25.0).strong());
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(if hint.is_empty() { " " } else { hint })
-                                            .size(13.0)
-                                            .weak(),
-                                    )
-                                    .wrap(),
-                                );
-                            });
+                    let (_, row) =
+                        ui.allocate_space(egui::vec2(ui.available_width(), metric_height));
+                    for (column, (label, value, hint)) in group.iter().enumerate() {
+                        let area = egui::Rect::from_min_size(
+                            row.min + egui::vec2(column as f32 * (width + gap), 0.0),
+                            egui::vec2(width, metric_height),
+                        );
+                        ui.painter().rect_filled(
+                            area,
+                            if compact { 18 } else { 23 },
+                            ui.visuals().window_fill(),
+                        );
+                        let inset = if compact { 11.0 } else { 16.0 };
+                        let inner = area.shrink2(egui::vec2(inset, 0.0));
+                        let top = if compact { 17.0 } else { 25.0 };
+                        let icon = ["hash", "mic", "clock", "bolt"][row_index * columns + column];
+                        let muted = ui.visuals().weak_text_color();
+                        crate::icons::paint(
+                            ui,
+                            icon,
+                            inner.min + egui::vec2(6.5, top),
+                            13.0,
+                            muted,
+                        );
+                        let mut name = egui::Rect::from_min_size(
+                            inner.min + egui::vec2(19.0, top - 10.0),
+                            egui::vec2(inner.width() - 19.0, 20.0),
+                        );
+                        let clipped = design::line(
+                            ui,
+                            name,
+                            view.t(label),
+                            egui::FontId::proportional(if compact { 12.0 } else { 13.0 }),
+                            muted,
+                        );
+                        name = egui::Rect::from_center_size(
+                            inner.center(),
+                            egui::vec2(inner.width(), 30.0),
+                        );
+                        let clipped_value = design::line(
+                            ui,
+                            name,
+                            value,
+                            design::semibold(22.0),
+                            ui.visuals().text_color(),
+                        );
+                        let bottom = egui::Rect::from_center_size(
+                            inner.center_bottom() - egui::vec2(0.0, top),
+                            egui::vec2(inner.width(), 20.0),
+                        );
+                        let clipped_hint = design::line(
+                            ui,
+                            bottom,
+                            hint,
+                            egui::FontId::proportional(if compact { 11.0 } else { 12.0 }),
+                            design::dim(ui),
+                        );
+                        if clipped || clipped_value || clipped_hint {
+                            ui.interact(area, ui.id().with(label), egui::Sense::hover())
+                                .on_hover_text(format!("{}\n{value}\n{hint}", view.t(label)));
                         }
-                    });
-                    if row_index + 1 < metrics.len().div_ceil(columns) {
-                        ui.add_space(4.0);
                     }
                 }
-                ui.add_space(8.0);
                 let content_width = ui.available_width();
-                let wide_layout = content_width >= 780.0;
+                let wide_layout = content_width >= 600.0;
                 if wide_layout {
                     let gap = ui.spacing().item_spacing.x;
-                    let left_width = (content_width - gap) * 5.0 / 12.0;
+                    let left_width = (content_width + gap) * 5.0 / 12.0 - gap;
                     let right_width = content_width - gap - left_width;
                     ui.horizontal_top(|row| {
                         let chart_height = row
@@ -1085,8 +1142,7 @@ impl Overview {
                     ui.add_space(8.0);
                     self.recent(ui, view, 250.0);
                 }
-                ui.add_space(8.0);
-                if view.prefs()["showOverviewActivityHeatmap"] != false {
+                if heatmap {
                     self.heatmap(ui, view, today);
                 }
             });

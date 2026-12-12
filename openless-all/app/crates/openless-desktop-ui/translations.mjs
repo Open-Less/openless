@@ -61,6 +61,10 @@ for (const locale of SUPPORTED_LOCALES) {
   for (const name of Object.keys(messages.settings.providers.presets)) literals.add(`settings.providers.presets.${name}`);
   for (const state of Object.keys(messages.siwc.states)) literals.add(`siwc.states.${state}`);
   const selected = {};
+  const month = new Intl.DateTimeFormat(locale, { month: 'short', timeZone: 'UTC' });
+  for (let index = 1; index <= 12; index++) {
+    selected[`months.${index}`] = month.format(new Date(Date.UTC(2024, index - 1, 1)));
+  }
   for (const key of literals) {
     const value = key.split('.').reduce((node, part) => node?.[part], messages);
     if (typeof value === 'string') selected[key] = value;

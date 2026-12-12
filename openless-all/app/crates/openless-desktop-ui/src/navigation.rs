@@ -57,34 +57,41 @@ impl Navigation {
         }
         let frame = Frame::new().fill(design::sidebar(ui)).inner_margin(margin);
         if compact {
-            Panel::top("compact-navigation").frame(frame).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.menu_button("OpenLess", |ui| {
-                        let destinations = MAIN.iter().map(|&(page, label, _)| (page, label))
-                            .chain(STYLES.iter().chain(TOOLS).copied());
-                        for (page, key) in destinations {
-                            if page == Page::Ask && !crate::ASK_AVAILABLE {
-                                continue;
+            Panel::top("compact-navigation")
+                .frame(frame)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.menu_button("OpenLess", |ui| {
+                            let destinations = MAIN
+                                .iter()
+                                .map(|&(page, label, _)| (page, label))
+                                .chain(STYLES.iter().chain(TOOLS).copied());
+                            for (page, key) in destinations {
+                                if page == Page::Ask && !crate::ASK_AVAILABLE {
+                                    continue;
+                                }
+                                if ui
+                                    .selectable_label(page == self.page, view.t(key))
+                                    .clicked()
+                                {
+                                    self.styles |= STYLES.iter().any(|entry| entry.0 == page);
+                                    self.tools |= TOOLS.iter().any(|entry| entry.0 == page);
+                                    view.navigate(page);
+                                    ui.close();
+                                }
                             }
-                            if ui.selectable_label(page == self.page, view.t(key)).clicked() {
-                                self.styles |= STYLES.iter().any(|entry| entry.0 == page);
-                                self.tools |= TOOLS.iter().any(|entry| entry.0 == page);
+                        });
+                        for &(page, key, _) in FOOTER {
+                            let item = ui.selectable_label(self.page == page, view.t(key));
+                            if page == Page::Settings && self.restore_focus {
+                                item.request_focus();
+                            }
+                            if item.clicked() {
                                 view.navigate(page);
-                                ui.close();
                             }
                         }
                     });
-                    for &(page, key, _) in FOOTER {
-                        let item = ui.selectable_label(self.page == page, view.t(key));
-                        if page == Page::Settings && self.restore_focus {
-                            item.request_focus();
-                        }
-                        if item.clicked() {
-                            view.navigate(page);
-                        }
-                    }
                 });
-            });
         } else {
             Panel::left("desktop-sidebar")
                 .exact_size(226.0)
@@ -106,14 +113,38 @@ impl Navigation {
                                     view.navigate(page);
                                 }
                             }
-                            group(ui, view, "nav.group.style", "style", STYLES, self.page, &mut self.styles);
-                            group(ui, view, "nav.group.tools", "selectionAsk", TOOLS, self.page, &mut self.tools);
+                            group(
+                                ui,
+                                view,
+                                "nav.group.style",
+                                "style",
+                                STYLES,
+                                self.page,
+                                &mut self.styles,
+                            );
+                            group(
+                                ui,
+                                view,
+                                "nav.group.tools",
+                                "selectionAsk",
+                                TOOLS,
+                                self.page,
+                                &mut self.tools,
+                            );
                         });
                     ui.add_space(10.0);
                     let (_, footer) = ui.allocate_space(vec2(ui.available_width(), ROW));
                     for &(page, key, icon) in FOOTER {
                         let label = view.t(key);
-                        let width = ui.painter().layout_no_wrap(label.to_owned(), design::medium(15.0), ui.visuals().text_color()).size().x;
+                        let width = ui
+                            .painter()
+                            .layout_no_wrap(
+                                label.to_owned(),
+                                design::medium(15.0),
+                                ui.visuals().text_color(),
+                            )
+                            .size()
+                            .x;
                         let width = (width + 50.0).min(footer.width() / 2.0 - 2.0);
                         let mut area = footer;
                         if page == Page::Settings {
@@ -121,7 +152,13 @@ impl Navigation {
                         } else {
                             area.min.x = area.max.x - width;
                         }
-                        let item = row(&mut design::child(ui, area, page), label, icon, self.page == page, None);
+                        let item = row(
+                            &mut design::child(ui, area, page),
+                            label,
+                            icon,
+                            self.page == page,
+                            None,
+                        );
                         if page == Page::Settings && self.restore_focus {
                             item.request_focus();
                         }
@@ -137,17 +174,29 @@ impl Navigation {
 
 fn brand(ui: &mut Ui, view: &View<'_>) -> Response {
     let (area, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, view.t("shell.homeLabel")));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, view.t("shell.homeLabel"))
+    });
     let center = area.left_top() + vec2(10.0, 9.0);
-    let bounds = ui.painter().text(center, Align2::LEFT_CENTER, "OpenLess", design::semibold(15.0), ui.visuals().text_color());
+    let bounds = ui.painter().text(
+        center,
+        Align2::LEFT_CENTER,
+        "OpenLess",
+        design::semibold(15.0),
+        ui.visuals().text_color(),
+    );
     if include_str!("../../../../../VERSION").contains('-') {
         let color = ui.visuals().hyperlink_color;
         let text = view.t("shell.betaTag").to_uppercase();
-        let galley = ui.painter().layout_no_wrap(text, design::medium(10.0), color);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text, design::medium(10.0), color);
         let start = bounds.right_center() + vec2(14.0, 0.0);
         let rect = Rect::from_min_size(start - vec2(6.0, 8.5), vec2(galley.size().x + 12.0, 17.0));
-        ui.painter().rect_filled(rect, 5, color.gamma_multiply(0.15));
-        ui.painter().galley(start - vec2(0.0, galley.size().y / 2.0), galley, color);
+        ui.painter()
+            .rect_filled(rect, 5, color.gamma_multiply(0.15));
+        ui.painter()
+            .galley(start - vec2(0.0, galley.size().y / 2.0), galley, color);
     }
     response
 }
@@ -168,7 +217,9 @@ fn group(
     }
     let progress = transition(ui, header.id.with("height"), *expanded, 0.26);
     if progress > 0.0 {
-        let visible = children.iter().filter(|entry| entry.0 != Page::Ask || crate::ASK_AVAILABLE);
+        let visible = children
+            .iter()
+            .filter(|entry| entry.0 != Page::Ask || crate::ASK_AVAILABLE);
         let height = (visible.clone().count() as f32 * (ROW + 1.0) + 2.0) * progress;
         let (_, area) = ui.allocate_space(vec2(ui.available_width(), height));
         let mut nested = design::child(ui, area, key);
@@ -187,9 +238,10 @@ fn transition(ui: &Ui, id: egui::Id, expanded: bool, duration: f32) -> f32 {
     if ui.style().animation_time == 0.0 {
         return if expanded { 1.0 } else { 0.0 };
     }
-    ui.ctx().animate_bool_with_time_and_easing(id, expanded, duration, |progress| {
-        progress * progress * (3.0 - 2.0 * progress)
-    })
+    ui.ctx()
+        .animate_bool_with_time_and_easing(id, expanded, duration, |progress| {
+            progress * progress * (3.0 - 2.0 * progress)
+        })
 }
 
 fn row(ui: &mut Ui, label: &str, icon: &str, active: bool, expanded: Option<bool>) -> Response {
@@ -208,10 +260,22 @@ fn row(ui: &mut Ui, label: &str, icon: &str, active: bool, expanded: Option<bool
         icons::paint(ui, icon, rect.left_center() + vec2(18.0, 0.0), 16.0, ink);
     }
     if let Some(open) = expanded {
-        let angle = transition(ui, response.id.with("arrow"), open, 0.2) * std::f32::consts::FRAC_PI_2;
-        icons::rotated(ui, "chevRight", rect.right_center() - vec2(15.0, 0.0), 12.0, ink, angle);
+        let angle =
+            transition(ui, response.id.with("arrow"), open, 0.2) * std::f32::consts::FRAC_PI_2;
+        icons::rotated(
+            ui,
+            "chevRight",
+            rect.right_center() - vec2(15.0, 0.0),
+            12.0,
+            ink,
+            angle,
+        );
     }
-    let font = if active { design::semibold(15.0) } else { design::medium(15.0) };
+    let font = if active {
+        design::semibold(15.0)
+    } else {
+        design::medium(15.0)
+    };
     if design::line(ui, title, label, font, ink) {
         response.on_hover_text(label)
     } else {

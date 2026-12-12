@@ -8,16 +8,12 @@ pub(super) struct Draft {
 }
 
 pub(super) fn card(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::group(ui.style())
-        .fill(ui.visuals().window_fill())
-        .inner_margin(12.0)
-        .corner_radius(egui::CornerRadius::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(title).strong());
-            ui.add_space(6.0);
-            content(ui);
-        });
+    crate::ui::panel(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(egui::RichText::new(title).font(crate::ui::semibold(15.0)));
+        ui.add_space(6.0);
+        content(ui);
+    });
     ui.add_space(10.0);
 }
 
@@ -62,16 +58,12 @@ impl Settings {
             return;
         };
         ui.push_id(pointer, |ui| {
-            let response = ui.add_enabled(
-                !view.busy("update_setting_fields"),
-                egui::Checkbox::new(&mut enabled, view.t(label)),
-            );
-            let response = if let Some(hint) = hint {
-                response.on_hover_text(view.t(hint))
-            } else {
-                response
-            };
-            if response.changed() {
+            let changed = ui
+                .add_enabled_ui(!view.busy("update_setting_fields"), |ui| {
+                    crate::ui::toggle(ui, view.t(label), hint.map(|key| view.t(key)), &mut enabled)
+                })
+                .inner;
+            if changed {
                 view.edit(pointer, Value::Bool(enabled));
                 if pointer == "/recordAudioForDebug"
                     && enabled

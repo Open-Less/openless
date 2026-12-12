@@ -184,11 +184,17 @@ impl Settings {
 
     pub(super) fn recording_translation(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         card(ui, view.t("shiftTranslation.title"), |ui| {
-            let previous = view.prefs()["translationShiftTapCount"].as_u64().unwrap_or(1);
+            let previous = view.prefs()["translationShiftTapCount"]
+                .as_u64()
+                .unwrap_or(1);
             let mut selected = previous;
             let count_label = |count: u64| {
-                view.t(if count == 1 { "shiftTranslation.times_one" } else { "shiftTranslation.times_other" })
-                    .replace("{{count}}", &count.to_string())
+                view.t(if count == 1 {
+                    "shiftTranslation.times_one"
+                } else {
+                    "shiftTranslation.times_other"
+                })
+                .replace("{{count}}", &count.to_string())
             };
             ui.label(view.t("shiftTranslation.count"));
             ui.add_enabled_ui(!view.busy("update_setting_fields"), |ui| {

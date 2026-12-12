@@ -7,15 +7,70 @@ import { setTimeout as delay } from 'node:timers/promises';
 const click = (target) => ({ target, click: true });
 const capture = (target, name) => ({ target, capture: name });
 const word = 'OpenLess QA 书签';
+const navigation = Array.from({ length: 5 }, () => [
+  { ...click('nav.history'), measure: 'history.desc' },
+  { target: 'history.desc' },
+  { ...click('nav.overview'), measure: 'overview.metricTotal' },
+  { target: 'overview.metricTotal' },
+]).flat();
+
+function seedWorkspace(directory) {
+  const now = Date.now();
+  const entries = Array.from({ length: 65 }, (_, index) => {
+    const text = [
+      '把本周的设计评审移到周四，给大家留一天准备。',
+      '请把会议记录整理为三个部分，分别列出已决定的事项、待确认的问题和下次会议的安排。',
+      '今天先核对配色和间距。',
+      'Please review the draft with the design team and send an updated agenda before our next meeting.',
+    ][index % 4];
+    const mode = ['structured', 'light', 'formal', 'raw'][index % 4];
+    return {
+      id: `desktop-qa-${index}`,
+      createdAt: new Date(now - index * 360000).toISOString(),
+      source: index === 1 ? 'selection_polish' : index % 8 === 4 ? 'quick_note' : 'voice',
+      rawTranscript: `原文 ${index + 1} ${text}`,
+      finalText: index === 60 ? 'Juniper 61' : text,
+      mode, stylePackId: `builtin.${mode}`, insertStatus: 'inserted',
+      asrProvider: 'Speech', asrModel: 'streaming-transcription-model-with-a-long-name',
+      llmProvider: 'Editor', llmModel: 'draft', asrMs: 182, polishMs: 417,
+      durationMs: [8750, 12500, 3100, 14200][index % 4],
+    };
+  });
+  const activity = {};
+  for (let offset = 0; offset < 149; offset++) {
+    const date = new Date(now - offset * 86400000);
+    const key = [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
+    const count = 1 + (offset * 13 + 40) % 97;
+    activity[key] = { count, chars: count * 56, durationMs: count * 6150 };
+  }
+  for (const [file, value] of Object.entries({ history: entries, activity, preferences: { themeMode: 'dark' } })) {
+    writeFileSync(join(directory, `${file}.json`), JSON.stringify(value), { flag: 'wx' });
+  }
+}
+
 const firstLaunch = [
   capture('desktopGuide.skipAll', '01-welcome'),
   click('desktopGuide.start'),
   capture('desktopGuide.microphoneTitle', '02-microphone'),
   click('desktopGuide.back'),
   click('desktopGuide.skipAll'),
+  { width: 1400, height: 900 },
   capture('overview.metricTotal', '03-overview'),
+  click('overview.period.last30Days'),
+  click('overview.metricName.chars'),
+  capture('overview.metricName.duration', '03-month'),
+  click('overview.period.last7Days'),
+  click('overview.metricName.count'),
   click('nav.history'),
+  click('把本周的设计评审移到周四，给大家留一天准备。'),
   capture('history.desc', '04-history'),
+  click('history.rawLabel'),
+  capture('history.rawLabel', '04-original'),
+  { key: 'K', command: true },
+  { type: 'Juniper' },
+  capture('Juniper 61', '04-search'),
+  { key: 'A', command: true },
+  { key: 'Backspace' },
   click('nav.vocab'),
   capture('vocab.searchPlaceholder', '05-vocabulary'),
   click('common.add'),
@@ -49,8 +104,11 @@ const firstLaunch = [
   click('uiRefinement.back'),
   { target: 'desktopUsage.description' },
   click('nav.overview'),
+  ...navigation,
   { width: 620, height: 540 },
   capture('overview.metricTotal', '16-compact'),
+  { width: 1024, height: 677 },
+  { target: 'overview.metricTotal' },
 ];
 const restart = [
   { ...click('desktopGuide.skipAll'), optional: true },
@@ -92,7 +150,13 @@ async function runJourney(app, name, steps) {
       assert.ok(image.length > 2048 && image.readUInt32BE(0) === 0x89504e47, `empty image ${screenshot}`);
     }
     if (name === 'first-launch') {
-      assert.ok(result.completed.at(-1).width < 760, 'compact navigation did not activate');
+      assert.ok(result.completed.find(({ step }) => step.capture === '16-compact').width < 760, 'compact navigation did not activate');
+      assert.equal(result.navigation.length, 10, 'incomplete page transitions');
+      if (app.opts.platform === 'macos') {
+        await delay(1600);
+        const native = measure(app.proc.pid, result.pid);
+        writeFileSync(join(app.dirs.dumps, 'native-idle.json'), JSON.stringify(native, null, 2));
+      }
     }
     if (app.opts.platform === 'linux') {
       const words = await app.invoke('list_vocab');
@@ -117,8 +181,10 @@ export async function runDesktop(app) {
   const journeys = [];
   const summary = { platform: app.opts.platform, suite: 'egui', journeys, passed: false };
   try {
+    seedWorkspace(app.dataDir);
     journeys.push(await runJourney(app, 'first-launch', firstLaunch));
     journeys.push(await runJourney(app, 'restart', restart));
+    if (app.opts.platform === 'macos') await compareWebView(app);
     assert.equal(app.rustPanics.length, 0, app.rustPanics.join('\n'));
     summary.passed = true;
   } catch (error) {
@@ -128,5 +194,65 @@ export async function runDesktop(app) {
     await app.stop();
     writeFileSync(join(app.dirs.root, 'summary.json'), JSON.stringify(summary, null, 2));
     app.cleanup();
+  }
+}
+
+function measure(pid, renderer) {
+  const args = ['-B', 'scripts/qa/desktop-footprint.py', String(pid)];
+  if (renderer) args.push('--renderer', String(renderer));
+  return JSON.parse(execFileSync('python3', args, { encoding: 'utf8', timeout: 35000 }));
+}
+
+async function compareWebView(app) {
+  app.opts.suite = 'smoke';
+  try {
+    await app.start();
+    const history = await app.invoke('list_history');
+    assert.equal(history.length, 65);
+    assert.equal(history[60].finalText, 'Juniper 61');
+    await app.webviewEval(`
+      for (const button of document.querySelectorAll('button')) {
+        if (/^(Skip all|全部跳过|跳过全部)$/i.test(button.textContent.trim())) button.click();
+      }
+      return true;
+    `);
+    await delay(1200);
+    await app.screenshot('web-overview');
+    const timings = await app.webviewEval(`
+      const samples = [];
+      const open = async (name, selector) => {
+        const button = Array.from(document.querySelectorAll('aside button')).find(node => name.test(node.textContent.trim()));
+        if (!button) throw new Error('No sidebar ' + name);
+        const start = performance.now();
+        button.click();
+        while (!document.querySelector(selector)?.getBoundingClientRect().width) {
+          if (performance.now() - start > 3000) throw new Error('No destination ' + selector);
+          await new Promise(requestAnimationFrame);
+        }
+        samples.push({ selector, clickToLayoutMs: performance.now() - start });
+        await new Promise(resolve => setTimeout(resolve, 350));
+      };
+      for (let cycle = 0; cycle < 5; cycle++) {
+        await open(/^(历史|History)$/i, '.ol-history-list-scroll');
+        await open(/^(概览|Overview)$/i, '.ol-overview-metric');
+      }
+      return samples;
+    `);
+    writeFileSync(join(app.dirs.dumps, 'web-navigation.json'), JSON.stringify(timings, null, 2));
+    await delay(1600);
+    const web = measure(app.proc.pid);
+    writeFileSync(join(app.dirs.dumps, 'web-idle.json'), JSON.stringify(web, null, 2));
+    for (const [name, pattern] of [['history', '历史|History'], ['settings', '设置|Settings']]) {
+      await app.webviewEval(`
+        const button = Array.from(document.querySelectorAll('aside button')).find(node => /^(${pattern})$/i.test(node.textContent.trim()));
+        button.click();
+        return true;
+      `);
+      await delay(700);
+      await app.screenshot(`web-${name}`);
+    }
+  } finally {
+    await app.stop();
+    app.opts.suite = 'egui';
   }
 }

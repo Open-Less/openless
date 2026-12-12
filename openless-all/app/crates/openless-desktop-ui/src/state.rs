@@ -49,6 +49,7 @@ enum Pending {
         command: Key,
         invalidate: &'static [Key],
         session: Option<String>,
+        style: Option<String>,
     },
 }
 
@@ -281,6 +282,10 @@ impl Store {
         } = mutation;
         if !self.busy(command) {
             let session = args["sessionId"].as_str().map(str::to_owned);
+            let style = args["stylePackId"].as_str().map(str::to_owned);
+            if matches!(command, "repolish" | "retranscribe_recording") {
+                self.entries.remove(command);
+            }
             self.send(
                 sender,
                 command,
@@ -289,6 +294,7 @@ impl Store {
                     command,
                     invalidate,
                     session,
+                    style,
                 },
             );
         }
@@ -405,6 +411,7 @@ impl Store {
                 command,
                 invalidate,
                 session,
+                style,
             } => match result {
                 Ok(mut data) => {
                     *self.success.entry(command).or_default() += 1;
@@ -416,7 +423,9 @@ impl Store {
                         "repolish" | "retranscribe_recording" | crate::history::PLAYBACK
                     ) || command.starts_with("cloud_sync_e2ee_")
                     {
-                        if command == "retranscribe_recording" && data.is_object() {
+                        if command == "repolish" {
+                            data = json!({"sessionId":session, "stylePackId":style, "text":data});
+                        } else if command == "retranscribe_recording" && data.is_object() {
                             data["sessionId"] = Value::from(session);
                         }
                         let entry = self.entries.entry(command).or_default();

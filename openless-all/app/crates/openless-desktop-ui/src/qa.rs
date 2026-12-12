@@ -11,6 +11,8 @@ pub(super) struct Journey {
     events: VecDeque<Event>,
     started: Instant,
     changed: Instant,
+    pending_target: Option<(String, Instant)>,
+    measured: Vec<Value>,
     completed: Vec<Value>,
     finished: bool,
 }
@@ -30,6 +32,8 @@ impl Journey {
             events: VecDeque::new(),
             started,
             changed: started,
+            pending_target: None,
+            measured: Vec::new(),
             completed: Vec::new(),
             finished: false,
         })
@@ -37,8 +41,16 @@ impl Journey {
 
     pub(super) fn input(&mut self, context: &Context, input: &mut RawInput) {
         if let Some(event) = self.events.pop_front() {
-            input.events.push(event);
             self.changed = Instant::now();
+            if let Event::Key { modifiers, .. } = &event {
+                input.modifiers = *modifiers;
+            }
+            if matches!(event, Event::PointerButton { pressed: false, .. }) {
+                if let Some((_, started)) = self.pending_target.as_mut() {
+                    *started = self.changed;
+                }
+            }
+            input.events.push(event);
             context.request_repaint();
         }
     }
@@ -46,6 +58,18 @@ impl Journey {
     pub(super) fn observe(&mut self, context: &Context, strings: &Value, error: Option<&str>) {
         if self.finished {
             return;
+        }
+        if let Some((key, start)) = &self.pending_target {
+            if self.events.is_empty() {
+                let expected = strings[key.as_str()].as_str().unwrap_or(key);
+                if visible_text(context)
+                    .iter()
+                    .any(|(label, _)| label == expected)
+                {
+                    self.measured.push(json!({"target":key, "releaseToLayoutMs":start.elapsed().as_secs_f64()*1000.0}));
+                    self.pending_target = None;
+                }
+            }
         }
         context.request_repaint_after(Duration::from_millis(40));
         if !self.events.is_empty() || self.changed.elapsed() < Duration::from_millis(350) {
@@ -77,6 +101,9 @@ impl Journey {
                 capture(context, &self.root, name);
             }
             if step["click"] == true {
+                if let Some(target) = step["measure"].as_str() {
+                    self.pending_target = Some((target.to_owned(), Instant::now()));
+                }
                 let position = point.expect("native QA target").1;
                 self.events.push_back(Event::PointerMoved(position));
                 for pressed in [true, false] {
@@ -93,13 +120,19 @@ impl Journey {
             }
             if let Some(name) = step["key"].as_str() {
                 let key = egui::Key::from_name(name).expect("unknown QA key");
+                let command = step["command"] == true;
                 for pressed in [true, false] {
                     self.events.push_back(Event::Key {
                         key,
                         physical_key: Some(key),
                         pressed,
                         repeat: false,
-                        modifiers: Modifiers::NONE,
+                        modifiers: Modifiers {
+                            command: pressed && command,
+                            mac_cmd: pressed && command && cfg!(target_os = "macos"),
+                            ctrl: pressed && command && !cfg!(target_os = "macos"),
+                            ..Modifiers::NONE
+                        },
                     });
                 }
             }
@@ -121,7 +154,7 @@ impl Journey {
 
     fn finish(&mut self, failure: Option<Value>) {
         let result = json!({
-            "pid":std::process::id(), "completed":self.completed, "failure":failure
+            "pid":std::process::id(), "completed":self.completed, "failure":failure, "navigation":self.measured
         });
         let temp = self.root.join("result.tmp");
         std::fs::write(&temp, result.to_string()).expect("write native QA report");

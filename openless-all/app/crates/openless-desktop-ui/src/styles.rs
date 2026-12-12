@@ -246,7 +246,7 @@ fn interpolate(template: &str, values: &[(&str, &str)]) -> String {
     result
 }
 
-fn pack_name(pack: &Value, view: &crate::View<'_>) -> String {
+pub(crate) fn pack_name(pack: &Value, view: &crate::View<'_>) -> String {
     let name = text(pack, "name");
     let localized = match (text(pack, "id"), name.trim()) {
         ("builtin.raw", "原文") => Some("style.modes.raw.name"),
