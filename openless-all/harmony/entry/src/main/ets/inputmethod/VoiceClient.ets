@@ -253,6 +253,10 @@ export class VoiceClient {
       this.check(run);
       if (!reply.ok) throw new Error(reply.error || '识别失败，请检查渠道设置');
       if (run.speech) {
+        if (reply.value.rawText.length > 4096) {
+          run.speech.close();
+          return { rawText: reply.value.rawText, polishedText: '' };
+        }
         const frame = await run.speech.finalText(reply.value.rawText,reply.value.wordAlternatives||[]);
         this.check(run);
         this.retainedSpeech = run.speech;

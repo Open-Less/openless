@@ -575,7 +575,8 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             status
         }
         "get_settings_snapshot" => {
-            json!({"preferences":b.get_preferences(),"revision":b.snapshot().preferences_revision})
+            let (preferences, revision) = b.settings_snapshot();
+            json!({"preferences": preferences, "revision": revision})
         }
         "list_history" => json!(b.list_history().map_err(|e| e.to_string())?),
         "delete_history_entry" => {
@@ -766,17 +767,17 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             let catalog: Value =
                 serde_json::from_str(include_str!("../../../app/contract/language-catalog.json"))
                     .map_err(|e| e.to_string())?;
-            let prefs = b.get_preferences();
+            let (prefs, revision) = b.settings_snapshot();
             json!({"catalog": catalog, "targetLanguage": prefs.translation_target_language,
                 "effective": openless_core::style_packs::translation_effective(true,
                     &prefs.translation_target_language, &prefs.working_languages),
-                "revision": b.snapshot().preferences_revision, "writable": true})
+                "revision": revision, "writable": true})
         }
         "update_setting_fields" => {
             let _guard = PREFERENCES_CONTROL
                 .lock()
                 .map_err(|_| "preference gate poisoned")?;
-            let revision = b.snapshot().preferences_revision;
+            let (base, revision) = b.settings_snapshot();
             if let Some(expected) = args.get("expectedRevision") {
                 if expected.as_u64() != Some(revision) {
                     return Err("设置已在其他页面更新，请重新读取后重试".into());
@@ -793,7 +794,7 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             }
             let edits = serde_json::from_value(args["edits"].clone()).map_err(|e| e.to_string())?;
             let mut preferences = openless_core::preference_patch::patch_preferences_with_profile(
-                &b.get_preferences(),
+                &base,
                 &edits,
                 b.platform_profile(),
             )
@@ -806,14 +807,14 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 preferences.harmony_system_speech_enabled = false;
             }
             let _entered = host.runtime.enter();
-            let outcome = b
-                .update_settings(
-                    preferences,
-                    openless_core::SettingsUpdateOptions::STRICT.at_revision(revision),
-                    &openless_core::settings::NoopSettingsRuntime,
-                )
-                .map_err(|e| e.to_string())?;
-            json!({"preferences":outcome.preferences,"revision":b.snapshot().preferences_revision})
+            b.update_settings(
+                preferences,
+                openless_core::SettingsUpdateOptions::STRICT.at_revision(revision),
+                &openless_core::settings::NoopSettingsRuntime,
+            )
+            .map_err(|e| e.to_string())?;
+            let (preferences, revision) = b.settings_snapshot();
+            json!({"preferences": preferences, "revision": revision})
         }
         "get_default_style_system_prompts" => json!(openless_core::StyleSystemPrompts::default()),
         "list_provider_models" | "validate_provider_credentials" => {
@@ -1084,13 +1085,12 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .block_on(b.set_active_provider(slot, required(&args, "provider")?.into()))
                 .map_err(|e| e.to_string())?;
             if slot == openless_core::ProviderSlot::Omni {
-                let mut preferences = b.get_preferences();
+                let (mut preferences, revision) = b.settings_snapshot();
                 preferences.harmony_system_speech_enabled = false;
                 let _entered = host.runtime.enter();
                 if let Err(error) = b.update_settings(
                     preferences,
-                    openless_core::SettingsUpdateOptions::STRICT
-                        .at_revision(b.snapshot().preferences_revision),
+                    openless_core::SettingsUpdateOptions::STRICT.at_revision(revision),
                     &openless_core::settings::NoopSettingsRuntime,
                 ) {
                     if let Some(previous) = previous {

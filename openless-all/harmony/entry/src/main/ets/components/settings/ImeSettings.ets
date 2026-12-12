@@ -24,6 +24,7 @@ export struct ImeSettings {
   @State private config: LiveProConfig = {};
   @State private actorEnabled: boolean = false;
   @State private ready: boolean = false;
+  @State private failed: boolean = false;
   @State private busy: boolean = false;
   @State private values: Map<string, preferences.ValueType> = new Map();
   @State @Watch('syncOverlay') private sheet: boolean = false;
@@ -54,6 +55,9 @@ export struct ImeSettings {
   aboutToDisappear(): void { this.alive = false; this.epoch++; this.sheet = false; this.overlayOpen = false; }
   private async load(): Promise<void> {
     const epoch = ++this.epoch;
+    this.ready = false;
+    this.failed = false;
+    this.status = '加载输入法本机设置…';
     try {
       await preferences.removePreferencesFromCache(this.context(), 'ime_cloud_candidates');
       await preferences.removePreferencesFromCache(this.context(), 'ime_panel_layout');
@@ -70,10 +74,10 @@ export struct ImeSettings {
       if (!this.alive || epoch !== this.epoch) return;
       this.store = store; this.layout = layout; this.config = config; this.values = values;
       this.actorEnabled = values.get('actorEnabled') === true; this.ready = true;
-      this.status = '设置保存在本机；下一次聚焦输入框时加载。BASIC / 密码框及未知写入状态仍受安全屏障限制；编辑器缺少原生语义证明时事务能力不可用。';
+      this.status = '已读取本机设置。修改后下次聚焦加载；BASIC / 密码框及未知写入状态仍受安全屏障限制。';
       const files = this.context().resourceManager.getRawFileListSync('rime');
       this.model = files.includes('wanxiang-lts-zh-hans.gram') ? '已随包安装 · 离线可用' : '未安装 · 按需构建资产';
-    } catch (_) { if (this.alive && epoch === this.epoch) { this.status = '无法加载输入法设置，请返回重试；不显示假保存状态。'; } }
+    } catch (_) { if (this.alive && epoch === this.epoch) { this.ready = false; this.failed = true; this.status = '无法加载输入法设置，请重试。'; } }
   }
   private flag(key: string, fallback: boolean = false): boolean { return this.values.has(key) ? this.values.get(key) === true : fallback; }
   private num(key: string, fallback: number): number { const value = this.values.get(key); return typeof value === 'number' ? value : fallback; }
@@ -87,8 +91,13 @@ export struct ImeSettings {
       const values = new Map(this.values); values.set(key, value); this.values = values;
       if (key === 'actorEnabled') this.actorEnabled = value === true;
       if (key === 'actorPro' && typeof value === 'string') this.config = JSON.parse(value) as LiveProConfig;
-      this.status = '已保存 · 下一次聚焦输入框时生效，不改写正在输入的文本。';
-    } catch (_) { if (this.alive && epoch === this.epoch) { this.status = '保存失败，请重试；未确认生效。'; } }
+      this.failed = false;
+      const reserved = ['actorPro', 'actorLearning', 'actorCalibration', 'letterGestureMode', 'autoSpaceDigits',
+        'autoSpaceLetters', 'doubleSpace', 'inkColor', 'inkWidth', 'inkFade'].includes(key);
+      this.status = reserved ? '仅保存配置 · 当前版本未提供事务执行能力。' : '已保存 · 下一次聚焦输入框时加载，不改写正在输入的文本。';
+    } catch (_) { if (this.alive && epoch === this.epoch) {
+      this.failed = true; this.ready = false; this.status = '保存失败，未确认生效。请重新读取后再修改。';
+    } }
     finally { if (this.alive && epoch === this.epoch) this.busy = false; }
   }
   private pro(flag: string, value: boolean): void {
@@ -202,16 +211,28 @@ export struct ImeSettings {
     }
   }
   build() {
+    Column({ space: 12 }) {
+      Text(this.status).fontSize(14).fontColor(Palette.text1()).width('100%')
+      if (this.failed) { Button('重新读取设置').onClick(() => { this.load(); }) }
+      Text('可用：Rime 拼音、布局与按键反馈。普通语音插入需 FULL 和可确认的普通光标，其他位置仅预览。')
+        .fontSize(13).fontColor(Palette.text2()).width('100%')
+      Text('本版本未提供事务执行能力：双拼、五笔、模糊音、繁体、T9、手写、滑行、推荐与学习、自动空格与句号、常用语、AI、翻译及撤销仅保存配置，不会启用。')
+        .fontSize(13).fontColor(Palette.text2()).width('100%')
+      this.controls()
+    }.width('100%')
+  }
+  @Builder
+  private controls() {
     Column({ space: 20 }) {
       if (this.group === 'experimental') {
-        SettingsSection({ title: '实验输入与安全', footer: this.status }) {
+        SettingsSection({ title: '实验输入与安全', footer: '总开关仅可配合实验语音草稿使用，不能开启事务编辑。' }) {
           SettingSwitch({ label: '实验灰度总开关', hint: '默认关闭；不绕过 FULL / 密码框 / 写入所有权屏障', checked: this.actorEnabled, onToggle: (value: boolean) => { this.save('actorEnabled', value); } })
           SettingSwitch({ label: '实验语音草稿', hint: '词级替代仅修改本次识别草稿', checked: this.flag('speechDraftEnabled'), onToggle: (value: boolean) => { this.save('speechDraftEnabled', value); } })
           RowItem({ title: '主输入模式', value: this.values.get('mainInputMode') === 'voice' ? '语音' : '文字', showChevron: true, onTap: () => this.open('mainInputMode', '主输入模式', ['文字', '语音']) })
         }
       }
       if (this.group === 'layout') {
-        SettingsSection({ title: '外观与布局', footer: '主字母手势互斥；实验功能仅在支持安全事务的编辑器可用。' }) {
+        SettingsSection({ title: '外观与布局', footer: '主字母手势互斥；本版本实验手势仅保存配置。' }) {
           RowItem({ title: '键盘形态', value: ['自动适配', '拇指分离', '悬浮', '单手'][Math.max(0, ['standard', 'split', 'floating', 'onehand'].indexOf(String(this.values.get('mode') || 'standard')))], showChevron: true, onTap: () => this.open('mode', '键盘形态', ['自动适配', '拇指分离', '悬浮', '单手']) })
           SettingSwitch({ label: '单手键盘靠左', hint: '关闭为右单手；仅在单手形态生效', checked: this.flag('actorLeftHand'), onToggle: (value: boolean) => { this.save('actorLeftHand', value); } })
         }
@@ -241,12 +262,12 @@ export struct ImeSettings {
         }
       }
       if (this.group === 'schemes') {
-        SettingsSection({ title: '方案与本地资产', footer: this.status }) {
+        SettingsSection({ title: '方案与本地资产', footer: '实验方案仅保存配置，当前使用 Rime 拼音。' }) {
           RowItem({ title: '中文输入方案', value: SCHEME_NAMES[Math.max(0, SCHEMES.indexOf(this.config.scheme || 'full'))], showChevron: true, onTap: () => this.open('scheme', '输入方案', SCHEME_NAMES) })
           SettingSwitch({ label: '繁体输出', checked: this.config.traditional === true, onToggle: (value: boolean) => this.pro('traditional', value) })
           SettingSwitch({ label: '九宫格 T9', checked: this.config.t9 === true, onToggle: (value: boolean) => this.pro('t9', value) })
           RowItem({ title: '万象 LTS 模型', value: this.model, subtitle: '可选 382 MB 已验证资产；未随包安装时不假装下载成功，继续使用本地基础词库。' })
-          RowItem({ title: '公式计算器', value: '实验输入内可用', subtitle: '输入数字与 + - * / ()，以 = 请求本地结果；选择候选才写入。' })
+          RowItem({ title: '公式计算器', value: '当前版本不可用', subtitle: '输入数字与 + - * / ()，以 = 请求本地结果；选择候选才写入。' })
         }
         SettingsSection({ title: '模糊音 · 10 组' }) {
           ForEach(FUZZY, (name: string, bit: number) => {
@@ -284,7 +305,7 @@ export struct ImeSettings {
         }
       }
       if (this.group === 'experimental') {
-        SettingsSection({ title: '跨端连接', footer: this.status }) {
+        SettingsSection({ title: '跨端连接' }) {
           RowItem({ title: 'LAN 远程麦克风配对', subtitle: '原生 TLS 配对，必须校验对端，不自动连接', showChevron: true, onTap: () => { this.getUIContext().getRouter().pushUrl({ url: 'pages/RemoteMicrophonePage' }).catch(() => notify('配对页面不可用')); } })
         }
       }

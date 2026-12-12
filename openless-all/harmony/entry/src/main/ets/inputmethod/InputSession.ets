@@ -108,6 +108,9 @@ interface RestrictedEditGrant {
 class InputSession {
   private voiceStreaming: boolean = false;
   private voiceWriteConsumed: boolean = false;
+  private voiceGrant: RestrictedEditGrant | null = null;
+  private voiceCaret: number = -1;
+  private plainBundle: string = '';
   private client?: inputMethodEngine.InputClient;
   private live?: ImeLiveController;
   private livePort?: HarmonyImeLivePort;
@@ -679,6 +682,7 @@ class InputSession {
     this.action = inputMethodEngine.ENTER_KEY_TYPE_UNSPECIFIED;
     this.resetObservation();
     this.compatibilityEditor = false;
+    this.plainBundle = '';
     imeStorage.setOrCreate('connected', true);
     imeStorage.setOrCreate('status', '可输入');
     imeStorage.setOrCreate('enterLabel', '换行');
@@ -695,6 +699,9 @@ class InputSession {
       imeStorage.setOrCreate('editorVerified', true);
       if (!password) this.watchClipboard();
       this.compatibilityEditor = !attribute.bundleName || attribute.bundleName === 'com.droi.tong';
+      if (!this.compatibilityEditor && attribute.inputPattern === inputMethodEngine.PATTERN_TEXT) {
+        this.plainBundle = attribute.bundleName || '';
+      }
       console.info('[OpenLess IME] editor transport=async-observed' +
         ' bundle=' + (attribute.bundleName || 'unknown'));
       if (!password) this.prepareRime(context, generation, true);
@@ -856,10 +863,10 @@ class InputSession {
   }
 
   observeSelection(begin: number, end: number): void {
-    if (!this.client || imeStorage.get<boolean>('password')) return;
+    if (!this.client || (imeStorage.get<boolean>('editorVerified') && imeStorage.get<boolean>('password'))) return;
     // Position metadata may arrive before attributes; retain it but never read text or admit
     // a live actor until the Normal-field verification below has completed.
-    if (this.selectionBegin !== Math.min(begin,end) || this.selectionEnd !== Math.max(begin,end)) this.voice.revokeDraft();
+    if (this.selectionBegin !== Math.min(begin,end) || this.selectionEnd !== Math.max(begin,end)) this.invalidateVoiceTarget();
     this.selectionBegin = Math.min(begin, end);
     this.selectionEnd = Math.max(begin, end);
     if (!imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
@@ -870,7 +877,7 @@ class InputSession {
   observeText(text: string): void {
     if (!this.client || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
     if (this.expectedText !== undefined && text === this.expectedText) this.confirmWrite?.();
-    if (this.observedText !== text) this.voice.revokeDraft();
+    if (this.observedText !== text) this.invalidateVoiceTarget();
     this.observedText = text.length <= 4096 ? text : undefined;
     if(this.livePort?.observeMetadata(this.selectionBegin,this.selectionEnd,this.observedText))this.live?.observe();
     this.observeLive();this.maybeStartLive();
@@ -1722,6 +1729,8 @@ class InputSession {
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration ||
         client !== this.client || queueEpoch !== this.queueEpoch || session !== this.rimeSession) return;
       if (!this.requireFullAccess('语音输入')) { this.cancelVoice(); return; }
+      this.voiceGrant = this.restrictedGrant();
+      this.voiceCaret = this.selectionBegin;
       await this.voice.start(context, (level: number) => {
         if (generation === this.generation && voiceGeneration === this.voiceGeneration) imeStorage.setOrCreate('voiceLevel', level);
       }, (message: string) => {
@@ -1731,8 +1740,11 @@ class InputSession {
           imeStorage.setOrCreate('status', message);
         }
       }, this.voiceStreaming ? (frame: SpeechFrame): void => {
-        if (generation !== this.generation || voiceGeneration !== this.voiceGeneration || imeStorage.get<string>('voicePhase') === 'idle') return;
+        const phase = imeStorage.get<string>('voicePhase') || 'idle';
+        if (generation !== this.generation || voiceGeneration !== this.voiceGeneration || frame.revoked ||
+          !['starting', 'recording', 'processing', 'review'].includes(phase)) return;
         imeStorage.setOrCreate('voiceText',frame.text);
+        if (phase === 'review' && !this.canInsertVoice(frame.text)) this.previewVoice();
         imeStorage.setOrCreate('speechSuggestion',frame.suggestion || '');
         imeStorage.setOrCreate('speechWords',frame.revoked?[]:(frame.words||[]));
         imeStorage.setOrCreate('speechWordRevision',frame.revision);
@@ -1780,6 +1792,7 @@ class InputSession {
       if(!this.voiceAllowed()){this.cancelVoice();return;}
       const text = result.polishedText || result.rawText;
       imeStorage.setOrCreate('voiceText', text);
+      if (text && !this.canInsertVoice(text)) { this.previewVoice(); return; }
       imeStorage.setOrCreate('voicePhase', text ? 'review' : 'idle');
       imeStorage.setOrCreate('status', text ? '正在写入识别结果' : '未识别到文字，请重新录音');
       if (text && !this.voiceStreaming) this.confirmVoice();
@@ -1792,60 +1805,86 @@ class InputSession {
     }
   }
 
-  confirmVoice(): void {
-    if (imeStorage.get<string>('voicePhase') !== 'review') return;
-    if (!this.requireFullAccess('语音输入')) {
-      imeStorage.setOrCreate('voicePhase', 'idle');
-      imeStorage.setOrCreate('voiceText', '');
-      return;
-    }
-    if(!this.voiceAllowed()){this.cancelVoice();return;}
-    if (this.voiceWriteConsumed || imeStorage.get<string>('voicePhase') !== 'review') return;
-    // Consume before queuing, not after acknowledgement. Unknown is never retryable.
-    this.voiceWriteConsumed = true;
-    const text = imeStorage.get<string>('voiceText') || '';
-    if(!text||text.length>4096){imeStorage.setOrCreate('voicePhase','idle');return;}
+  private invalidateVoiceTarget(): void {
     this.voice.revokeDraft();
-    const generation = this.generation;
-    const voiceGeneration = this.voiceGeneration;
+    this.voiceGrant = null;
+    if (imeStorage.get<string>('voicePhase') === 'review') this.previewVoice();
+  }
+
+  // Plain keyboard insertion only. Never grants selection replacement, undo or
+  // semantic evidence to HarmonyImeLivePort. No observed collapsed caret => preview.
+  private canInsertVoice(text: string): boolean {
+    const grant = this.voiceGrant;
+    if (!grant || !this.grantValid(grant) || !this.voiceAllowed() || this.live || this.compatibilityEditor ||
+      !this.plainBundle || !text || text.length > 4096 || this.voiceCaret < 0 || this.selectionBegin !== this.voiceCaret ||
+      this.selectionEnd !== this.voiceCaret || this.encoding || imeStorage.get<string>('preedit') ||
+      imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('writeInFlight')) return false;
+    try {
+      const attr = grant.client.getEditorAttributeSync();
+      return attr.inputPattern === inputMethodEngine.PATTERN_TEXT && attr.bundleName === this.plainBundle &&
+        grant.client.getTextIndexAtCursorSync() === this.voiceCaret;
+    } catch (_) { return false; }
+  }
+
+  private previewVoice(): void {
+    imeStorage.setOrCreate('voicePhase', 'preview_only');
+    imeStorage.setOrCreate('status', '仅预览：内容过长或无法确认普通输入位置，可复制全文');
+  }
+
+  async copyVoice(): Promise<void> {
+    const phase = imeStorage.get<string>('voicePhase');
+    const text = imeStorage.get<string>('voiceText') || '';
+    if ((phase !== 'preview_only' && phase !== 'outcome_unknown') || !text || !this.fullAccess() ||
+      this.privacyRestricted() || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
+    const id = this.voiceGeneration;
+    try {
+      await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text));
+      if (id === this.voiceGeneration) imeStorage.setOrCreate('status', '已复制全文');
+    } catch (_) { if (id === this.voiceGeneration) imeStorage.setOrCreate('status', '复制失败，草稿已保留'); }
+  }
+
+  confirmVoice(): void {
+    if (this.voiceWriteConsumed || imeStorage.get<string>('voicePhase') !== 'review') return;
+    if (!this.voiceAllowed() || !this.fullAccess()) { this.cancelVoice(); return; }
+    const text = imeStorage.get<string>('voiceText') || '';
+    const grant = this.voiceGrant;
+    if (!grant || !this.canInsertVoice(text) || !this.reserveEdit()) { this.previewVoice(); return; }
+    const id = this.voiceGeneration;
     imeStorage.setOrCreate('voicePhase', 'inserting');
-    this.perform('voice insert', async (client: inputMethodEngine.InputClient): Promise<boolean> => {
-      if (!this.voiceAllowed() || voiceGeneration !== this.voiceGeneration || imeStorage.get<string>('voicePhase') !== 'inserting') return false;
-      const port=new HarmonyImeLivePort(client,String(generation),()=>this.client===client&&generation===this.generation&&voiceGeneration===this.voiceGeneration,()=>this.voiceAllowed(),()=>({begin:this.selectionBegin,end:this.selectionEnd,text:this.observedText}));
-      const before=port.readNow();
-      if(!before){imeStorage.setOrCreate('voicePhase','review');imeStorage.setOrCreate('status','仅预览：编辑器未提供富文本/组合区证明，未写入');return false;}
+    this.voice.revokeDraft();
+    this.queue = this.queue.then(async (): Promise<void> => {
+      if (id !== this.voiceGeneration || imeStorage.get<string>('voicePhase') !== 'inserting') return;
+      if (grant !== this.voiceGrant || !this.canInsertVoice(text)) { this.previewVoice(); return; }
+      let timer = -1;
       let ok = false;
-      let timer:number=-1;
       try {
-        // A transport true is not an independent readback. Even a lost Promise is
-        // bounded; its late completion cannot reopen this consumed delivery.
-        const sent=Promise.resolve().then(()=>{
-          if(!this.voiceAllowed()||voiceGeneration!==this.voiceGeneration)return false;
-          const current=port.readNow();
-          if(!current||current.state.document!==before.state.document||current.state.selection.start!==before.state.selection.start||current.state.selection.end!==before.state.selection.end)return false;
-          return client.insertText(text);
-        });
-        await Promise.race([sent.catch(()=>false),new Promise<boolean>((resolve)=>{timer=setTimeout(()=>resolve(false),800);})]);
-        const after=port.readNow();
-        const doc=before.state.document;const range=before.state.selection;
-        const points=Array.from(doc);const expected=points.slice(0,range.start).join('')+text+points.slice(range.end).join('');
-        const caret=range.start+Array.from(text).length;
-        ok=after!==undefined&&after.state.document===expected&&after.state.selection.start===caret&&after.state.selection.end===caret;
-        return ok;
-      } finally {
-        clearTimeout(timer);
-        if (generation === this.generation && voiceGeneration === this.voiceGeneration) {
-          if(!ok){this.liveQuarantined=true;this.queueEpoch++;imeStorage.setOrCreate('actorBlocked',true);imeStorage.setOrCreate('status','语音写入结果未知，请检查文本并重新聚焦；不会再次提交');}
-          imeStorage.setOrCreate('voicePhase', ok ? 'idle' : 'outcome_unknown');
-          imeStorage.setOrCreate('voiceText', '');this.voice.cancel().catch(()=>{});
-        }
+        // Consume at dispatch. API 23 acknowledgement is not transaction proof.
+        this.voiceWriteConsumed = true;
+        const sent = grant.client.insertText(text);
+        ok = await Promise.race([sent, new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 800); })]);
+      } catch (_) { ok = false; }
+      finally { clearTimeout(timer); }
+      if (id !== this.voiceGeneration || grant.generation !== this.generation) return;
+      if (ok === true) {
+        imeStorage.setOrCreate('voiceText', '');
+        imeStorage.setOrCreate('status', '可输入');
+        imeStorage.setOrCreate('voicePhase', 'idle');
+      } else {
+        this.liveQuarantined = true;
+        this.queueEpoch++;
+        imeStorage.setOrCreate('actorBlocked', true);
+        imeStorage.setOrCreate('status', '写入结果未知，请检查文本并重新聚焦，不会重试');
+        imeStorage.setOrCreate('voicePhase', 'outcome_unknown');
       }
-    });
+      this.voice.cancel().catch(() => {});
+    }).catch(() => { if (id === this.voiceGeneration && !this.voiceWriteConsumed) this.previewVoice(); })
+      .finally(() => { this.pendingEdits--; });
   }
 
   cancelVoice(): void {
     const phase = imeStorage.get<string>('voicePhase');
     this.voiceGeneration++;
+    this.voiceGrant = null;
     this.voiceReleaseRequested = false;
     this.voice.cancel().catch(() => {});
     imeStorage.setOrCreate('voicePhase', 'idle');

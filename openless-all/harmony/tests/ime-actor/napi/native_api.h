@@ -7,6 +7,17 @@ using napi_deferred = Value*; using napi_async_work = Work*;
 enum napi_status { napi_ok, napi_generic_failure };
 constexpr size_t NAPI_AUTO_LENGTH = static_cast<size_t>(-1);
 constexpr int napi_default = 0;
+struct napi_module {
+ int version, flags; const char* filename; napi_value (*init)(napi_env,napi_value);
+ const char* name; void* data; void* reserved[4];
+};
+void napi_module_register(napi_module*);
+napi_status napi_get_arraybuffer_info(napi_env,napi_value,void**,size_t*);
+napi_status napi_throw_error(napi_env,const char*,const char*);
+napi_status napi_create_error(napi_env,napi_value,napi_value,napi_value*);
+napi_status napi_is_exception_pending(napi_env,bool*);
+napi_status napi_get_and_clear_last_exception(napi_env,napi_value*);
+napi_status napi_get_undefined(napi_env,napi_value*);
 using Callback = napi_value (*)(napi_env, napi_callback_info);
 struct napi_property_descriptor {
  const char* utf8name; napi_value name; Callback method; void* getter; void* setter;

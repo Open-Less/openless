@@ -73,7 +73,7 @@ test('scheme sheet maps 7 double-pinyin schemes and Wubi86/98 without changing t
   assert.equal(p.sheet, false);
   assert.equal(p.busy, false);
   assert.deepEqual(writes[1], ['flush']);
-  assert.match(p.status, /下一次聚焦/);
+  assert.match(p.status, /仅保存配置.*未提供事务执行能力/);
 });
 test('settings publish only after flush; failed or stale completions do not claim success', async () => {
   const { p, store, settle } = harness();
@@ -81,7 +81,9 @@ test('settings publish only after flush; failed or stale completions do not clai
   await p.save('actorEnabled', true);
   assert.equal(p.actorEnabled, undefined);
   assert.match(p.status, /保存失败/);
+  assert.equal(p.failed, true); assert.equal(p.ready, false);
   assert.equal(p.busy, false);
+  p.ready = true; // simulate a successful reload before the next save
   let release;
   store.flush = () => new Promise(resolve => { release = resolve; });
   const pending = p.save('actorEnabled', true);

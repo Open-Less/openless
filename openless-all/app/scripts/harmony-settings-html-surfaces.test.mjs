@@ -122,7 +122,7 @@ test('option sheets use the shared form header, never the default Harmony close/
 test('developer mode is the real pipeline/provider editor within the retained settings shell', () => {
   const nav = read('components/Nav.ets');
   assert.match(nav, /id: 'settings-advanced', title: '开发者模式'[\s\S]*?groups: \[\]/);
-  assert.match(settings, /this\.route === 'settings-advanced'\) \{\s*CredentialsPage\(\)/);
+  assert.match(settings, /this\.route === 'settings-advanced'\) \{\s*CredentialsPage\(\{ onPreferencesChanged: \(\) => this\.onModelChange\(\)/);
   const editor = read('pages/CredentialsPage.ets');
   for (const text of ['处理管线', '传统模式', '多模态模型', '自动润色', '多模态音频直出', '端到端音频理解与润色']) {
     assert.ok(html.includes(text), `${text} has HTML evidence`);

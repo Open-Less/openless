@@ -170,7 +170,7 @@ struct Index {
       const wire: string = nativeHost.initBackend(context.filesDir + '/openless', context.cacheDir + '/openless');
       const reply: BootReply = JSON.parse(wire) as BootReply;
       if (!reply.ok) {
-        this.startupError = reply.error ?? '后端启动失败';
+        this.startupError = reply.error || '后端启动失败';
         return;
       }
       try {
@@ -188,9 +188,10 @@ struct Index {
       }
       await this.applySavedAppearance(context);
       this.ready = true;
+      Api.bridgeOf().retryVoiceMirror();
       console.info('[OpenLess Native] core ready');
     } catch (error) {
-      this.startupError = (error as NativeError).message;
+      this.startupError = (error as NativeError)?.message || (typeof error === 'string' ? error : '') || '后端启动失败';
     }
   }
 

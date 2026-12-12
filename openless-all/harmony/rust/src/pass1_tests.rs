@@ -15,6 +15,43 @@ fn fixture() -> (Host, PathBuf) {
 }
 
 #[test]
+fn concurrent_settings_reads_and_acks_pair_the_document_with_its_revision() {
+    let (host, root) = fixture();
+    let (initial, base) = host.backend.settings_snapshot();
+    let original = initial.harmony_system_speech_enabled;
+    let check = |snapshot: &Value| {
+        let step = snapshot["revision"].as_u64().unwrap() - base;
+        assert_eq!(
+            snapshot["preferences"]["harmonySystemSpeechEnabled"],
+            original ^ (step % 2 == 1)
+        );
+    };
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            for _ in 0..100 {
+                check(&dispatch(&host, "get_settings_snapshot", json!({})).unwrap());
+            }
+        });
+        for step in 0..12 {
+            let saved = dispatch(
+                &host,
+                "update_setting_fields",
+                json!({
+                    "expectedRevision": base + step,
+                    "edits": {"/harmonySystemSpeechEnabled": original ^ (step % 2 == 0)}
+                }),
+            )
+            .unwrap();
+            assert_eq!(saved["revision"], base + step + 1);
+            check(&saved);
+        }
+        reader.join().unwrap();
+    });
+    drop(host);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn multimodal_patch_disables_system_speech_in_the_same_revision_and_survives_restart() {
     let (host, root) = fixture();
     let before = host.backend.snapshot().preferences_revision;

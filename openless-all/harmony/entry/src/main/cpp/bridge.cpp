@@ -1,6 +1,7 @@
 #include <napi/native_api.h>
 #include <string>
 #include <vector>
+#include <memory>
 #include <cstdint>
 #include "rime_engine.h"
 extern "C" char* openless_init(const char*, const char*);
@@ -16,14 +17,17 @@ static bool Read(napi_env env, napi_value value, std::string& out) {
 }
 static napi_value Call(napi_env env, napi_callback_info info, bool init) {
     size_t argc = 2; napi_value args[2];
-    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     std::string first, second;
-    if (argc != 2 || !Read(env, args[0], first) || !Read(env, args[1], second)) {
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 2 || !Read(env, args[0], first) || !Read(env, args[1], second)) {
         napi_throw_type_error(env, nullptr, "Expected two string arguments"); return nullptr;
     }
     char* response = init ? openless_init(first.c_str(), second.c_str()) : openless_invoke(first.c_str(), second.c_str());
-    napi_value result; napi_create_string_utf8(env, response, NAPI_AUTO_LENGTH, &result);
-    openless_free(response); return result;
+    std::unique_ptr<char, decltype(&openless_free)> owned(response, openless_free);
+    napi_value result = nullptr;
+    if (!response || napi_create_string_utf8(env, response, NAPI_AUTO_LENGTH, &result) != napi_ok) {
+        napi_throw_error(env, nullptr, "native response unavailable"); return nullptr;
+    }
+    return result;
 }
 static napi_value InitBackend(napi_env env, napi_callback_info info) { return Call(env, info, true); }
 static napi_value Invoke(napi_env env, napi_callback_info info) { return Call(env, info, false); }
@@ -52,72 +56,84 @@ struct AsyncCall {
     bool audio = false;
     std::vector<uint8_t> pcm;
     char* response = nullptr;
-    napi_deferred deferred;
-    napi_async_work work;
+    napi_deferred deferred = nullptr;
+    napi_async_work work = nullptr;
+    ~AsyncCall() {
+        if (!response) return;
+        if (rime) openless_rime_free(response); else openless_free(response);
+    }
 };
-static void ExecuteAsync(napi_env env, void* data) {
+static void ExecuteAsync(napi_env, void* data) {
     auto call = static_cast<AsyncCall*>(data);
     call->response = call->audio ? openless_feed_pcm(call->command.c_str(), call->pcm.data(), call->pcm.size())
         : call->rime ? openless_rime_request(call->command.c_str(), call->args.c_str(), call->third.c_str())
         : openless_invoke(call->command.c_str(), call->args.c_str());
 }
-static void CompleteAsync(napi_env env, napi_status status, void* data) {
-    auto call = static_cast<AsyncCall*>(data);
-    napi_value value;
-    if (status == napi_ok && call->response) {
-        napi_create_string_utf8(env, call->response, NAPI_AUTO_LENGTH, &value);
-        napi_resolve_deferred(env, call->deferred, value);
-    } else {
-        napi_create_string_utf8(env, "native async command failed", NAPI_AUTO_LENGTH, &value);
-        napi_reject_deferred(env, call->deferred, value);
+static void Reject(napi_env env, napi_deferred deferred) {
+    napi_value reason = nullptr, message = nullptr;
+    bool pending = false;
+    if (napi_is_exception_pending(env, &pending) == napi_ok && pending) {
+        napi_get_and_clear_last_exception(env, &reason);
+    } else if (napi_create_string_utf8(env, "native async command failed", NAPI_AUTO_LENGTH, &message) == napi_ok) {
+        napi_create_error(env, nullptr, message, &reason);
     }
-    if (call->rime) openless_rime_free(call->response); else openless_free(call->response);
+    if (!reason) napi_get_undefined(env, &reason);
+    napi_reject_deferred(env, deferred, reason);
+}
+static void CompleteAsync(napi_env env, napi_status status, void* data) {
+    std::unique_ptr<AsyncCall> call(static_cast<AsyncCall*>(data));
+    napi_value value = nullptr;
+    if (status != napi_ok || !call->response ||
+        napi_create_string_utf8(env, call->response, NAPI_AUTO_LENGTH, &value) != napi_ok) {
+        Reject(env, call->deferred);
+    } else {
+        napi_resolve_deferred(env, call->deferred, value);
+    }
     napi_delete_async_work(env, call->work);
-    delete call;
+}
+static napi_value Submit(napi_env env, std::unique_ptr<AsyncCall> call, const char* label) {
+    napi_value promise = nullptr, name = nullptr;
+    if (napi_create_promise(env, &call->deferred, &promise) != napi_ok) {
+        napi_throw_error(env, nullptr, "native promise creation failed"); return nullptr;
+    }
+    if (napi_create_string_utf8(env, label, NAPI_AUTO_LENGTH, &name) != napi_ok ||
+        napi_create_async_work(env, nullptr, name, ExecuteAsync, CompleteAsync, call.get(), &call->work) != napi_ok) {
+        Reject(env, call->deferred);
+    } else if (napi_queue_async_work(env, call->work) != napi_ok) {
+        napi_delete_async_work(env, call->work);
+        Reject(env, call->deferred);
+    } else {
+        call.release(); // CompleteAsync owns the response, PCM and work from here.
+    }
+    return promise;
 }
 static napi_value InvokeAsync(napi_env env, napi_callback_info info) {
     size_t argc = 2; napi_value args[2];
-    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-    auto call = new AsyncCall();
-    if (argc != 2 || !Read(env, args[0], call->command) || !Read(env, args[1], call->args)) {
-        delete call; napi_throw_type_error(env, nullptr, "Expected two string arguments"); return nullptr;
+    auto call = std::make_unique<AsyncCall>();
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 2 ||
+        !Read(env, args[0], call->command) || !Read(env, args[1], call->args)) {
+        napi_throw_type_error(env, nullptr, "Expected two string arguments"); return nullptr;
     }
-    napi_value promise, name;
-    napi_create_promise(env, &call->deferred, &promise);
-    napi_create_string_utf8(env, "OpenLessCommand", NAPI_AUTO_LENGTH, &name);
-    napi_create_async_work(env, nullptr, name, ExecuteAsync, CompleteAsync, call, &call->work);
-    napi_queue_async_work(env, call->work);
-    return promise;
+    return Submit(env, std::move(call), "OpenLessCommand");
 }
 static napi_value RimeAsync(napi_env env, napi_callback_info info) {
     size_t argc = 3; napi_value args[3];
-    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-    auto call = new AsyncCall(); call->rime = true;
-    if (argc != 3 || !Read(env, args[0], call->command) || !Read(env, args[1], call->args) || !Read(env, args[2], call->third)) {
-        delete call; napi_throw_type_error(env, nullptr, "Expected three string arguments"); return nullptr;
+    auto call = std::make_unique<AsyncCall>(); call->rime = true;
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 3 ||
+        !Read(env, args[0], call->command) || !Read(env, args[1], call->args) || !Read(env, args[2], call->third)) {
+        napi_throw_type_error(env, nullptr, "Expected three string arguments"); return nullptr;
     }
-    napi_value promise, name;
-    napi_create_promise(env, &call->deferred, &promise);
-    napi_create_string_utf8(env, "OpenLessRime", NAPI_AUTO_LENGTH, &name);
-    napi_create_async_work(env, nullptr, name, ExecuteAsync, CompleteAsync, call, &call->work);
-    napi_queue_async_work(env, call->work);
-    return promise;
+    return Submit(env, std::move(call), "OpenLessRime");
 }
 static napi_value FeedPcm(napi_env env, napi_callback_info info) {
     size_t argc = 2; napi_value args[2]; void* bytes = nullptr; size_t length = 0;
-    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-    auto call = new AsyncCall(); call->audio = true;
-    if (argc != 2 || !Read(env, args[0], call->command) ||
+    auto call = std::make_unique<AsyncCall>(); call->audio = true;
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 2 || !Read(env, args[0], call->command) ||
         napi_get_arraybuffer_info(env, args[1], &bytes, &length) != napi_ok || !bytes ||
         !length || length > 32768 || length % 2) {
-        delete call; napi_throw_type_error(env, nullptr, "Expected session and PCM16 ArrayBuffer"); return nullptr;
+        napi_throw_type_error(env, nullptr, "Expected session and PCM16 ArrayBuffer"); return nullptr;
     }
     auto first = static_cast<uint8_t*>(bytes);
     call->pcm.assign(first, first + length);
-    napi_value promise, name;
-    napi_create_promise(env, &call->deferred, &promise);
-    napi_create_string_utf8(env, "OpenLessPcm", NAPI_AUTO_LENGTH, &name);
-    napi_create_async_work(env, nullptr, name, ExecuteAsync, CompleteAsync, call, &call->work);
-    napi_queue_async_work(env, call->work);
-    return promise;
+    return Submit(env, std::move(call), "OpenLessPcm");
 }

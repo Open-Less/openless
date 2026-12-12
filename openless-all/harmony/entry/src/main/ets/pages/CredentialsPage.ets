@@ -78,6 +78,7 @@ struct CredentialInput {
 
 @Component
 export struct CredentialsPage {
+  onPreferencesChanged: () => void = () => {};
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @StorageLink('reduceMotion') reduceMotion: boolean = false;
   @State private draftRevision: number = 0;
@@ -221,6 +222,7 @@ export struct CredentialsPage {
     this.pageBusy = true;
     try {
       const snapshot: SettingsSnapshot = await Api.writePipelineMode(mode);
+      this.onPreferencesChanged();
       this.prefs = snapshot.preferences;
       this.status = await Api.credentialStatus();
       this.error = '';
@@ -243,6 +245,7 @@ export struct CredentialsPage {
     try {
       // Raw bypasses the polisher; light is the built-in default when re-enabling.
       const snapshot: SettingsSnapshot = await Api.setDefaultPolishMode(enabled ? 'light' : 'raw');
+      this.onPreferencesChanged();
       this.prefs = snapshot.preferences;
       this.error = '';
     } catch (error) {
@@ -595,6 +598,7 @@ export struct CredentialsPage {
       }
       else if (kind === 'omni') await Api.activateOmniProvider(channel.id);
       else await Api.activateLlmProvider(channel.id);
+      this.onPreferencesChanged();
       notify(this.t('已设为当前使用'));
       await this.reload();
     } catch (error) {
@@ -853,6 +857,7 @@ export struct CredentialsPage {
     this.pageBusy = true;
     try {
       this.prefs = (await Api.writeBool('/harmonySystemSpeechEnabled', true)).preferences;
+      this.onPreferencesChanged();
       this.error = '';
     } catch (error) { this.error = (error as Error).message; }
     finally { this.pageBusy = false; }

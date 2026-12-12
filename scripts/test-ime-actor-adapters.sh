@@ -32,6 +32,7 @@ cp openless-all/harmony/entry/src/main/cpp/types/libopenless_harmony/index.d.ts 
   "$OUT/ts-src/ImeActorController.ts" "$OUT/ts-src/ImeActorBridge.ts" "$OUT/ts-src/ImeBackendExecutor.ts" "$OUT/ts-src/ImeBackendAsrRelay.ts" "$OUT/ts-src/ImeInputSessionAdapter.ts"
 node openless-all/harmony/scripts/test-ime-actor-controller.cjs "$OUT/ts/ImeActorController.js"
 node openless-all/harmony/scripts/test-ime-backend-parity.cjs "$OUT/ts/ImeBackendExecutor.js"
-${CXX:-g++} -std=c++17 -Wall -Wextra -Werror -Iopenless-all/harmony/tests/ime-actor \
+${CXX:-g++} -std=c++17 -Wall -Wextra -Werror -DTEST_GENERIC_BRIDGE -Iopenless-all/harmony/tests/ime-actor \
+  -Iopenless-all/app/mobile-ime openless-all/harmony/entry/src/main/cpp/bridge.cpp \
   openless-all/harmony/entry/src/main/cpp/ime_actor_napi.cpp openless-all/harmony/tests/ime-actor/napi_contract_test.cpp -o "$OUT/napi"
 "$OUT/napi"

@@ -75,8 +75,11 @@ test('audio discrete choices commit explicit selections and Core-confirmed state
   const source = read('pages/SettingsPage.ets');
   let calls = [], fail = false;
   const snapshot = { preferences: { confirmed: true }, revision: 12 };
-  const { Page } = compile('export class Page {' + method(source, 'selectAudioLeveler') + method(source, 'writeAudioNumber') + '}', {
-    Api: {
+  const original = {};
+  const methods = ['selectAudioLeveler', 'writeAudioNumber', 'acceptSnapshot', 'reconcileFailure', 'refreshPreferences', 'refreshRouting', 'readThemeMode'];
+  const { Page } = compile('export class Page { settingsGeneration=0; ' + methods.map(name => method(source, name)).join('\n') + '}', {
+    THEME_IDS: ['system'], Api: {
+      settings: async () => ({preferences:original,revision:7}), activeDictation: async () => ({}),
       saveAudioLeveler: async (...args) => { calls.push(args); if (fail) throw Error('denied'); return snapshot; },
       writeNumber: async (...args) => { calls.push(args); if (fail) throw Error('denied'); return snapshot; },
     }, notify() {},
@@ -87,14 +90,15 @@ test('audio discrete choices commit explicit selections and Core-confirmed state
     assert.deepEqual(calls.at(-1), [index > 0, index === 1 ? 20 : index === 2 ? 35 : 50, 7]);
     assert.equal(page.prefs, snapshot.preferences); assert.equal(page.settingsRevision, 12); assert.equal(page.busy, false);
   }
-  const page = new Page(); const original = {};
+  const page = new Page();
   Object.assign(page, { busy: false, prefs: original, settingsRevision: 7 }); fail = true;
   await page.writeAudioNumber('/audioDsp/gainDb', 8);
   assert.equal(page.prefs, original); assert.equal(page.settingsRevision, 7); assert.equal(page.busy, false);
   page.busy = true; const count = calls.length;
   await page.selectAudioLeveler(1); await page.writeAudioNumber('/audioDsp/gainDb', 8);
   assert.equal(calls.length, count);
-  assert.match(source, /Select\(\[\{ value: '关闭' \}, \{ value: '轻度' \}, \{ value: '中等' \}, \{ value: '强' \}\]\)/);
+  assert.match(source, /SettingsChoiceRow\(\{ title: '音量均衡', items: \['关闭', '轻度', '中等', '强'\]/);
+  assert.match(source, /SettingsChoiceRow\(\{ title: '去混响'/);
   assert.match(source, /audioSlider\('增益', '\/audioDsp\/gainDb', this.prefs.audioDsp\?\.gainDb \?\? 0, -50, 50\)/);
   assert.match(source, /audioSlider\('VAD 阈值', '\/audioDsp\/vadThresholdDb', this.prefs.audioDsp\?\.vadThresholdDb \?\? -50, -100, 0\)/);
   assert.match(source, /mode === SliderChangeMode.End \|\| mode === SliderChangeMode.Click/);

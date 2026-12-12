@@ -186,14 +186,14 @@ pub fn get_channel(host: &Host) -> Value {
 pub fn set_channel(host: &Host, args: &Value) -> Result<Value, String> {
     let channel: UpdateChannel = serde_json::from_value(args["channel"].clone())
         .map_err(|_| "channel must be 'stable' or 'beta'".to_string())?;
-    let mut prefs = host.backend.get_preferences();
+    let (mut prefs, revision) = host.backend.settings_snapshot();
     prefs.update_channel = channel;
     prefs.update_channel_explicit = true;
     let _entered = host.runtime.enter();
     host.backend
         .update_settings(
             prefs,
-            openless_core::SettingsUpdateOptions::SETTINGS_DOCUMENT,
+            openless_core::SettingsUpdateOptions::SETTINGS_DOCUMENT.at_revision(revision),
             &openless_core::settings::NoopSettingsRuntime,
         )
         .map_err(|e| e.to_string())?;

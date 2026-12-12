@@ -130,6 +130,27 @@ export class HarmonyApi {
   // unavailable. Core preview tokens are single-use after a committed restore.
   private pendingRestoreArgs: string = '';
   private pendingRestoreReply: string = '';
+  private pendingChannelArgs: string = '';
+  private pendingChannelReply: string = '';
+
+  private async syncVoiceMirror(): Promise<void> {
+    let pending = false;
+    try { await publishVoiceConfiguration(); }
+    catch (_) {
+      pending = true;
+      console.warn('[OpenLess Voice Config] publication deferred');
+    }
+    AppStorage.setOrCreate<boolean>('voiceMirrorPending', pending);
+  }
+
+  retryVoiceMirror(): Promise<void> {
+    const task = this.nativeQueue.then(async (): Promise<void> => {
+      await this.flushCredentialWrites();
+      await this.syncVoiceMirror();
+    });
+    this.nativeQueue = task.catch(() => { AppStorage.setOrCreate<boolean>('voiceMirrorPending', true); });
+    return this.nativeQueue;
+  }
 
   private async notifyBackendChange(): Promise<void> {
     const snapshot: RevisionReply = JSON.parse(await nativeHost.invokeAsync('__revision_snapshot', '{}'));
@@ -142,7 +163,7 @@ export class HarmonyApi {
   }
   private async siwcNative(command: string, args: string): Promise<string> {
     const wire = await nativeHost.invokeAsync(command, args);
-    await this.notifyBackendChange();
+    await this.notifyBackendChange().catch(() => { console.warn('[OpenLess] revision notification deferred'); });
     return wire;
   }
 
@@ -184,7 +205,9 @@ export class HarmonyApi {
         this.pendingRestoreReply = '';
       }
       let wire: string;
-      if (command === 'cloud_sync_e2ee_apply_restore' && this.pendingRestoreReply.length > 0) {
+      if (command === 'create_channel' && this.pendingChannelReply && args === this.pendingChannelArgs) {
+        wire = this.pendingChannelReply;
+      } else if (command === 'cloud_sync_e2ee_apply_restore' && this.pendingRestoreReply.length > 0) {
         if (args !== this.pendingRestoreArgs) return '{"ok":false,"error":"e2ee:stale_preview"}';
         wire = this.pendingRestoreReply;
       } else {
@@ -197,24 +220,30 @@ export class HarmonyApi {
           }
         }
       }
+      // Only channel metadata and its returned id are retained, never credentials.
+      if (command === 'create_channel' && (JSON.parse(wire) as Reply).ok) {
+        this.pendingChannelArgs = args;
+        this.pendingChannelReply = wire;
+      }
       await this.flushCredentialWrites();
-      await this.notifyBackendChange();
+      if (command === 'create_channel') {
+        this.pendingChannelArgs = '';
+        this.pendingChannelReply = '';
+      }
+      await this.notifyBackendChange().catch(() => { console.warn('[OpenLess] revision notification deferred'); });
       if (command === 'cloud_sync_e2ee_apply_restore') {
         this.pendingRestoreArgs = '';
         this.pendingRestoreReply = '';
       }
       // Login has no voice configuration mutation. An unrelated voice snapshot
       // must not turn an already-durable authorization into a reported failure.
-      if (!command.startsWith('github_device_flow_') && !command.startsWith('cloud_sync_e2ee_')) await publishVoiceConfiguration();
+      if (!command.startsWith('github_device_flow_') && !command.startsWith('cloud_sync_e2ee_')) await this.syncVoiceMirror();
       // A cloud restore changes provider settings too. Refresh the IME mirror
       // after credentials are durable; mirror failure must not misreport an
       // already committed restore as failed (its preview is now consumed).
       if (command === 'cloud_sync_e2ee_apply_restore' || command === 'cloud_sync_e2ee_set_enabled') {
         const reply: Reply = JSON.parse(wire);
-        if (reply.ok) {
-          try { await publishVoiceConfiguration(); }
-          catch (_) { console.warn('[OpenLess Voice Config] restored snapshot publication deferred'); }
-        }
+        if (reply.ok) await this.syncVoiceMirror();
       }
       return wire;
     });
@@ -452,11 +481,7 @@ export class HarmonyApi {
   private alias(args: CommandArgs): Uint8Array { return this.bytes(JSON.stringify({account: args.account, provider: args.provider})); }
 
   async restoreCredentials(): Promise<void> {
-    const restored = await restoreHarmonyCredentials();
-    await publishVoiceConfiguration();
-    const status: VoiceCredentialReply = JSON.parse(await nativeHost.invokeAsync('get_credentials', '{}'));
-    if (status.ok) console.info('[OpenLess Main Voice] restored=' + restored + ' mode=' + status.value.pipelineMode +
-      ' asrConfigured=' + status.value.asrConfigured + ' omniConfigured=' + status.value.omniConfigured);
+    await restoreHarmonyCredentials();
   }
 
   private async persistCredential(args: CommandArgs): Promise<void> {

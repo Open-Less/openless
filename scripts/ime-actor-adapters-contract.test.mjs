@@ -12,7 +12,9 @@ test('phase fifteen providers stay native-only and handwriting uses staged nativ
   assert.match(asyncRoute,/command === 'ime_translate'/);assert.match(asyncRoute,/Native-only IME operation/);
   assert.ok(read('openless-all/android/scripts/copy-android-scaffolding.mjs').includes("'ImeHandwritingView.kt'"));
   assert.match(read('openless-all/android/kotlin/ImeHandwritingView.kt'),/override fun onDraw\(canvas:Canvas\)/);
-  assert.match(read('openless-all/harmony/entry/src/main/ets/pages/InputMethodPanel.ets'),/Canvas\(this.inkContext\)/);
+  const panel=read('openless-all/harmony/entry/src/main/ets/pages/InputMethodPanel.ets');
+  assert.match(panel,/Canvas\(this\.handwritingContext\(\)\)/);
+  assert.match(panel,/private handwritingContext\(\)[^{]+\{[^}]*this\.inkContext = new CanvasRenderingContext2D[^}]*return this\.inkContext/);
   const core=read('openless-all/app/crates/openless-core/src/ime_live_host.rs');assert.ok(core.includes('bridge::Command::ClaimTranslation'));
 });
 

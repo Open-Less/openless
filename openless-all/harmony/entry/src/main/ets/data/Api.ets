@@ -300,7 +300,8 @@ export class Api {
         ',"name":' + JSON.stringify(name) + '}');
     if (wire.startsWith('"')) {
       const id: string = JSON.parse(wire) as string;
-      const channels: Channel[] = await Api.channels(kind);
+      // A failed optional list refresh must not lose the committed identity.
+      const channels: Channel[] = await Api.channels(kind).catch((): Channel[] => []);
       for (let index = 0; index < channels.length; index++) {
         if (channels[index].id === id) return channels[index];
       }

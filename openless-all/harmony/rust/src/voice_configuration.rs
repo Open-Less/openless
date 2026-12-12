@@ -80,7 +80,8 @@ pub(super) fn import(host: &Host, snapshot: Value) -> Result<Value, String> {
     {
         return Ok(json!(false));
     }
-    let mut preferences = json!(host.backend.get_preferences());
+    let (base, revision) = host.backend.settings_snapshot();
+    let mut preferences = json!(base);
     for (key, value) in fields {
         preferences[key] = value.clone();
     }
@@ -105,7 +106,7 @@ pub(super) fn import(host: &Host, snapshot: Value) -> Result<Value, String> {
     host.backend
         .update_settings(
             preferences,
-            openless_core::SettingsUpdateOptions::SETTINGS_DOCUMENT,
+            openless_core::SettingsUpdateOptions::SETTINGS_DOCUMENT.at_revision(revision),
             &openless_core::settings::NoopSettingsRuntime,
         )
         .map_err(|e| e.to_string())?;

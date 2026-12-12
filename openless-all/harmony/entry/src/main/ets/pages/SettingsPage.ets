@@ -134,7 +134,13 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
 export struct SettingsPage {
   @StorageLink('bp') bp: string = 'md';
   @StorageLink('route') @Watch('onSettingsRoute') route: string = 'settings';
-  @StorageLink('backendRevision') revision: number = 0;
+  @StorageLink('backendRevision') @Watch('onBackendRevision') revision: number = 0;
+  @StorageLink('voiceMirrorPending') voiceMirrorPending: boolean = false;
+  private settingsGeneration: number = 0;
+  private advancedOpen: boolean = false;
+  @State private audioPointer: string = '';
+  @State private audioPreview: number = 0;
+  @State private audioReset: number = 0;
   @StorageLink('micLevel') micLevel: number = 0;
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('pcShortcutSettings') shortcuts: ShortcutPreferences = PcShortcuts.defaults();
@@ -235,6 +241,7 @@ export struct SettingsPage {
 
   aboutToAppear(): void {
     this.viewActive = true;
+    this.advancedOpen = this.route === 'settings-advanced';
     this.onLoginSnapshot();
     LoginSession.resume();
     this.reload();
@@ -242,6 +249,7 @@ export struct SettingsPage {
 
   aboutToDisappear(): void {
     this.viewActive = false;
+    this.settingsGeneration++;
     this.themeGeneration++;
     if (this.themeChanging || this.themePersisting) {
       this.reconcileTheme(this.getUIContext().getHostContext() as common.UIAbilityContext);
@@ -305,6 +313,10 @@ export struct SettingsPage {
   }
 
   private onSettingsRoute(): void {
+    const leavingModels = this.advancedOpen && this.route !== 'settings-advanced';
+    this.advancedOpen = this.route === 'settings-advanced';
+    this.audioPointer = '';
+    if (leavingModels) this.onModelChange();
     this.themeGeneration++;
     if (this.themeChanging || this.themePersisting) {
       this.reconcileTheme(this.getUIContext().getHostContext() as common.UIAbilityContext);
@@ -348,19 +360,68 @@ export struct SettingsPage {
 
   // ── Data ────────────────────────────────────────────────────────────────────
 
+  private onBackendRevision(): void {
+    if (this.viewActive && !this.busy) this.refreshPreferences();
+  }
+
+  private onModelChange(): void {
+    if (!this.viewActive) return;
+    this.settingsRevision = -1;
+    this.dictation = { pipelineMode: '', speech: '读取中…' };
+    this.refreshPreferences();
+  }
+
+  private acceptSnapshot(snapshot: SettingsSnapshot): void {
+    if (snapshot.revision < this.settingsRevision) return;
+    this.settingsGeneration++;
+    this.prefs = snapshot.preferences;
+    this.settingsRevision = snapshot.revision;
+    this.updateChannel = this.prefs.updateChannel === 'beta' ? 'beta' : 'stable';
+    if (!this.themeChanging && !this.themePersisting) this.themeMode = this.readThemeMode(snapshot);
+  }
+
+  private async refreshRouting(): Promise<void> {
+    const generation = this.settingsGeneration;
+    try {
+      const routing = await Api.activeDictation();
+      if (generation === this.settingsGeneration) this.dictation = routing;
+    } catch (_) {
+      if (generation === this.settingsGeneration) this.dictation = { pipelineMode: '', speech: '路由读取失败' };
+    }
+  }
+
+  private async refreshPreferences(): Promise<void> {
+    const generation = ++this.settingsGeneration;
+    try {
+      const snapshot = await Api.settings();
+      if (generation !== this.settingsGeneration || snapshot.revision < this.settingsRevision) return;
+      this.acceptSnapshot(snapshot);
+      await this.refreshRouting();
+    } catch (_) {
+      if (generation !== this.settingsGeneration) return;
+      this.settingsRevision = -1;
+      this.error = '设置读取失败，请重新加载';
+    }
+  }
+
+  private async reconcileFailure(message: string): Promise<void> {
+    this.audioPointer = '';
+    this.audioReset++;
+    this.error = message || '保存失败，请核对当前设置';
+    notify(this.error);
+    await this.refreshPreferences();
+  }
+
   private async reload(): Promise<void> {
     try {
-      const snapshot: SettingsSnapshot = await Api.settings();
-      this.prefs = snapshot.preferences;
-      this.settingsRevision = snapshot.revision;
-      this.themeMode = this.readThemeMode(snapshot);
+      await this.refreshPreferences();
+      if (this.settingsRevision < 0) return;
       const startup: StartupSnapshot = await Api.startupSnapshot();
       this.contract = startup.contractVersion ?? '';
       this.capabilities = await Api.platformCapabilities();
       const network: NetworkState = await Api.network();
       this.network = network.online ? '已连接' : '未连接';
       this.microphones = await Api.microphoneDevices();
-      this.dictation = await Api.activeDictation();
       const history: HistoryEntry[] = await Api.history();
       this.historyCount = history.length;
       await this.loadSyncStatus();
@@ -376,12 +437,11 @@ export struct SettingsPage {
   }
 
   private async loadUpdateChannel(): Promise<void> {
+    const generation = this.settingsGeneration;
     try {
       const channel: string = await Api.getUpdateChannel();
-      this.updateChannel = channel === 'beta' ? 'beta' : 'stable';
-    } catch (error) {
-      this.updateChannel = 'stable';
-    }
+      if (generation === this.settingsGeneration) this.updateChannel = channel === 'beta' ? 'beta' : 'stable';
+    } catch (_) { /* Keep the last confirmed snapshot. */ }
   }
 
   private updateChannelIndex(): number {
@@ -395,16 +455,13 @@ export struct SettingsPage {
     this.busy = true;
     try {
       const saved: SettingsSnapshot = await Api.saveUpdateChannel(next, this.settingsRevision);
-      this.prefs = saved.preferences;
-      this.settingsRevision = saved.revision;
-      this.updateChannel = this.prefs.updateChannel === 'beta' ? 'beta' : 'stable';
+      this.acceptSnapshot(saved);
       this.updateNote = '';
       this.updateReleaseUrl = '';
       this.updateAvailable = false;
       notify('更新渠道已切换为' + (this.updateChannel === 'beta' ? ' Beta' : '正式版'));
     } catch (error) {
-      this.error = (error as Error).message;
-      notify('切换更新渠道失败');
+      await this.reconcileFailure((error as Error).message || '切换更新渠道失败');
     } finally {
       this.busy = false;
     }
@@ -515,15 +572,16 @@ export struct SettingsPage {
   /** Writes one boolean preference; the snapshot comes back so the UI never guesses. */
   private async writeBool(pointer: string, value: boolean): Promise<boolean> {
     if (this.busy || this.settingsRevision < 0) return false;
+    if (pointer === '/harmonySystemSpeechEnabled' && this.dictation.pipelineMode !== 'traditional') return false;
     this.busy = true;
     try {
       const snapshot: SettingsSnapshot = await Api.writeBool(pointer, value, this.settingsRevision);
-      this.prefs = snapshot.preferences;
-      this.settingsRevision = snapshot.revision;
+      this.acceptSnapshot(snapshot);
+      if (pointer === '/harmonySystemSpeechEnabled') await this.refreshRouting();
       this.error = '';
       return true;
     } catch (error) {
-      this.error = (error as Error).message;
+      await this.reconcileFailure((error as Error).message);
       return false;
     } finally {
       this.busy = false;
@@ -535,12 +593,11 @@ export struct SettingsPage {
     this.busy = true;
     try {
       const snapshot: SettingsSnapshot = await Api.writeString(pointer, value, this.settingsRevision);
-      this.prefs = snapshot.preferences;
-      this.settingsRevision = snapshot.revision;
+      this.acceptSnapshot(snapshot);
       this.error = '';
       return true;
     } catch (error) {
-      this.error = (error as Error).message;
+      await this.reconcileFailure((error as Error).message);
       return false;
     } finally {
       this.busy = false;
@@ -1182,11 +1239,10 @@ export struct SettingsPage {
     this.busy = true;
     try {
       const saved: SettingsSnapshot = await Api.writeNumber('/historyRetentionDays', days[index], this.settingsRevision);
-      this.prefs = saved.preferences;
-      this.settingsRevision = saved.revision;
+      this.acceptSnapshot(saved);
       this.error = '';
     } catch (error) {
-      this.error = (error as Error).message;
+      await this.reconcileFailure((error as Error).message);
     } finally {
       this.busy = false;
     }
@@ -1234,7 +1290,7 @@ export struct SettingsPage {
 
             Column({ space: Space.sm }) {
               if (this.route === 'settings-advanced') {
-                CredentialsPage()
+                CredentialsPage({ onPreferencesChanged: () => this.onModelChange() })
               } else {
                 this.detailBody()
               }
@@ -1530,9 +1586,12 @@ export struct SettingsPage {
       }
     }
     SettingsSection({ title: '语音识别引擎', footer: '默认优先使用鸿蒙本机语音；自定义 API 在开发者模式配置。' }) {
-      SettingSwitch({ label: '本机语音输入', hint: '使用系统离线中文识别，不需要下载应用本地模型',
+      SettingSwitch({ label: '本机语音输入', hint: this.dictation.pipelineMode === 'multimodal' ?
+        '全模态管线不支持本机识别，请先在自定义 API 切换为两段式' : this.dictation.pipelineMode === 'traditional' ?
+        '使用系统离线中文识别，不需要下载应用本地模型' : '仅在两段式管线就绪后可用',
         checked: usesSystemDictation(this.prefs.harmonySystemSpeechEnabled, this.dictation.pipelineMode),
-        onToggle: (value: boolean) => { this.writeBool('/harmonySystemSpeechEnabled', value); } }).enabled(!this.busy)
+        onToggle: (value: boolean) => { this.writeBool('/harmonySystemSpeechEnabled', value); } })
+        .enabled(!this.busy && this.settingsRevision >= 0 && this.dictation.pipelineMode === 'traditional')
       RowItem({ title: '本机语音输入', value: '系统提供', showChevron: true,
         onTap: () => Nav.go(Nav.LOCALASR) })
       RowItem({ title: '自定义 API', value: this.dictation.speech,
@@ -1602,14 +1661,16 @@ export struct SettingsPage {
         symbol: 'square_grid_2x2',
         title: 'OpenLess 鸿蒙输入法',
         value: this.capabilities.supportsImeInput === true ? '已内置' : '未接入',
-        subtitle: '内置 Rime 中文拼音与语音输入，长按空格或点麦克风即可在其他应用内直接落字',
+        subtitle: '内置 Rime 中文拼音与语音输入；普通文本框可在已确认的光标处插入，选区或位置不明时仅预览',
         showDivider: true
       })
       RowItem({
         symbol: 'mic',
         title: '跨沙箱语音配置',
-        value: '自动同步',
-        subtitle: '主应用内保存的大模型密钥、润色模式与翻译目标会自动同步给输入法扩展使用',
+        value: this.voiceMirrorPending ? '待同步 · 点击重试' : '自动同步',
+        subtitle: this.voiceMirrorPending ? '主应用已保存，输入法配置同步失败，请检查模型配置后重试' :
+          '主应用内保存的大模型密钥、润色模式与翻译目标会自动同步给输入法扩展使用',
+        onTap: () => { Api.bridgeOf().retryVoiceMirror(); },
         showDivider: true
       })
       RowItem({
@@ -1643,13 +1704,13 @@ export struct SettingsPage {
   }
 
   private async writeAudioNumber(pointer: string, value: number): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || this.settingsRevision < 0) return;
     this.busy = true;
     try {
-      const snapshot = await Api.writeNumber(pointer, value, this.settingsRevision);
-      this.prefs = snapshot.preferences; this.settingsRevision = snapshot.revision;
-    } catch (error) { notify((error as Error).message); }
-    finally { this.busy = false; }
+      this.acceptSnapshot(await Api.writeNumber(pointer, value, this.settingsRevision));
+      this.error = '';
+    } catch (error) { await this.reconcileFailure((error as Error).message); }
+    finally { this.audioPointer = ''; this.busy = false; }
   }
 
   private audioLevelerLabel(): string {
@@ -1659,71 +1720,69 @@ export struct SettingsPage {
   }
 
   private async selectAudioLeveler(index: number): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || this.settingsRevision < 0) return;
     this.busy = true;
     try {
-      const snapshot = await Api.saveAudioLeveler(index > 0, index === 1 ? 20 : index === 2 ? 35 : 50, this.settingsRevision);
-      this.prefs = snapshot.preferences; this.settingsRevision = snapshot.revision;
-    } catch (error) { notify((error as Error).message); }
+      this.acceptSnapshot(await Api.saveAudioLeveler(index > 0, index === 1 ? 20 : index === 2 ? 35 : 50, this.settingsRevision));
+      this.error = '';
+    } catch (error) { await this.reconcileFailure((error as Error).message); }
     finally { this.busy = false; }
   }
 
   private async resetAudio(): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || this.settingsRevision < 0) return;
     this.busy = true;
     try {
-      const snapshot = await Api.resetAudioEnhancement(this.settingsRevision);
-      this.prefs = snapshot.preferences; this.settingsRevision = snapshot.revision;
-    } catch (error) { notify((error as Error).message); }
+      this.acceptSnapshot(await Api.resetAudioEnhancement(this.settingsRevision));
+      this.error = '';
+    } catch (error) { await this.reconcileFailure((error as Error).message); }
     finally { this.busy = false; }
   }
 
   @Builder
   audioSlider(title: string, pointer: string, value: number, minimum: number, maximum: number) {
     Column({ space: Space.xs }) {
-      Text(title + ' · ' + value.toString() + ' dB').fontSize(Type.body).fontColor(Palette.text1()).width('100%')
-      Slider({ value: value, min: minimum, max: maximum, step: 1 })
+      Text(title + ' · ' + (this.audioPointer === pointer ? this.audioPreview : value).toString() + ' dB')
+        .fontSize(Type.body).fontColor(Palette.text1()).width('100%')
+      ForEach([this.audioReset], (reset: number) => {
+        Slider({ value: this.audioPointer === pointer ? this.audioPreview : value, min: minimum, max: maximum, step: 1 })
         .showTips(true).width('100%')
         .accessibilityText(title + '，' + minimum.toString() + ' 至 ' + maximum.toString() + ' dB')
         .onChange((next: number, mode: SliderChangeMode) => {
-          // Commit only completed interactions, not every intermediate drag frame.
+          if (this.busy || this.settingsRevision < 0 || reset !== this.audioReset) return;
+          this.audioPointer = pointer;
+          this.audioPreview = Math.round(Math.max(minimum, Math.min(maximum, next)));
           if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-            this.writeAudioNumber(pointer, Math.round(Math.max(minimum, Math.min(maximum, next))));
+            this.writeAudioNumber(pointer, this.audioPreview);
           }
         })
+      }, (reset: number) => pointer + ':' + value.toString() + ':' + reset.toString())
       Text(minimum.toString() + ' dB — ' + maximum.toString() + ' dB')
         .fontSize(Type.caption2).fontColor(Palette.text2()).width('100%')
-    }.width('100%').padding(Space.md).enabled(!this.busy)
+    }.width('100%').padding(Space.md).enabled(!this.busy && this.settingsRevision >= 0)
   }
 
   @Builder
   audioGroup() {
     SettingsSection({ footer: '修改后自动保存，下一次 Core 音频采集生效。系统语音由系统管理音频处理。' }) {
       SettingSwitch({ label: '语音增强', checked: this.prefs.audioEnhancementEnabled === true,
-        onToggle: (value: boolean) => { this.writeBool('/audioEnhancementEnabled', value); } }).enabled(!this.busy)
+        onToggle: (value: boolean) => { this.writeBool('/audioEnhancementEnabled', value); } }).enabled(!this.busy && this.settingsRevision >= 0)
       SettingSwitch({ label: '背景降噪', checked: (this.prefs.audioDsp?.noiseReduction ?? 'rnnoise') !== 'off',
-        onToggle: (value: boolean) => { this.writeString('/audioDsp/noiseReduction', value ? 'rnnoise' : 'off'); } }).enabled(!this.busy)
-      Row({ space: Space.sm }) {
-        Text('音量均衡').fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
-        Select([{ value: '关闭' }, { value: '轻度' }, { value: '中等' }, { value: '强' }])
-          .selected(['关闭', '轻度', '中等', '强'].indexOf(this.audioLevelerLabel()))
-          .value(this.audioLevelerLabel()).accessibilityText('音量均衡')
-          .onSelect((index: number) => { this.selectAudioLeveler(index); })
-      }.width('100%').padding(Space.md).enabled(!this.busy)
-      Row({ space: Space.sm }) {
-        Text('去混响').fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
-        Select([{ value: '关闭' }, { value: '轻度' }])
-          .selected((this.prefs.audioDsp?.dereverbLevel ?? 0) > 0 ? 1 : 0)
-          .value((this.prefs.audioDsp?.dereverbLevel ?? 0) > 0 ? '轻度' : '关闭').accessibilityText('去混响')
-          .onSelect((index: number) => { this.writeAudioNumber('/audioDsp/dereverbLevel', index === 1 ? 30 : 0); })
-      }.width('100%').padding(Space.md).enabled(!this.busy)
+        onToggle: (value: boolean) => { this.writeString('/audioDsp/noiseReduction', value ? 'rnnoise' : 'off'); } }).enabled(!this.busy && this.settingsRevision >= 0)
+      SettingsChoiceRow({ title: '音量均衡', items: ['关闭', '轻度', '中等', '强'],
+        selected: ['关闭', '轻度', '中等', '强'].indexOf(this.audioLevelerLabel()),
+        onSelect: (index: number) => this.selectAudioLeveler(index) }).enabled(!this.busy && this.settingsRevision >= 0)
+      SettingsChoiceRow({ title: '去混响', items: ['关闭', '轻度'],
+        selected: (this.prefs.audioDsp?.dereverbLevel ?? 0) > 0 ? 1 : 0,
+        onSelect: (index: number) => this.writeAudioNumber('/audioDsp/dereverbLevel', index === 1 ? 30 : 0) })
+        .enabled(!this.busy && this.settingsRevision >= 0)
       this.audioSlider('增益', '/audioDsp/gainDb', this.prefs.audioDsp?.gainDb ?? 0, -50, 50)
       SettingSwitch({ label: '语音活动检测（VAD）', hint: '抑制非语音的低电平片段', checked: this.prefs.audioDsp?.vadEnabled === true,
-        onToggle: (value: boolean) => { this.writeBool('/audioDsp/vadEnabled', value); } }).enabled(!this.busy)
+        onToggle: (value: boolean) => { this.writeBool('/audioDsp/vadEnabled', value); } }).enabled(!this.busy && this.settingsRevision >= 0)
       this.audioSlider('VAD 阈值', '/audioDsp/vadThresholdDb', this.prefs.audioDsp?.vadThresholdDb ?? -50, -100, 0)
     }
     SettingsSection() {
-      SettingsActionRow({ label: '恢复默认', usable: !this.busy, showDivider: false, onTap: () => this.resetAudio() })
+      SettingsActionRow({ label: '恢复默认', usable: !this.busy && this.settingsRevision >= 0, showDivider: false, onTap: () => this.resetAudio() })
     }
   }
 

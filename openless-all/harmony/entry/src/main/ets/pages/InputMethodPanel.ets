@@ -1263,11 +1263,11 @@ struct InputMethodPanel {
         Button(this.dictionaryStatus).width('100%').height(40).backgroundColor(KEY).fontColor(INK)
           .pressMotion().focusable(false).enabled(this.fullAccess).onClick(() => { inputSession.checkPublicDictionary(); })
         Text('公共词库每周检查；学习词仅保存在本机。按键音跟随媒体音量。').fontSize(12).fontColor(MUTED)
-        Text('事务输入实验（默认关闭）：空格/候选/回车确认草稿；空草稿回车执行编辑器动作。仅可验证普通字段启用。').fontSize(12).fontColor(MUTED)
+        Text(this.actorActive ? '事务输入已生效' : '当前版本未提供事务执行能力；以下实验配置仅保存，仍使用普通键盘。').fontSize(12).fontColor(MUTED)
         Text('为核验写入，实验模式临时读回普通短字段有界全文，不上传/记录；不支持的编辑器保持旧路径。').fontSize(12).fontColor(MUTED)
         Button(this.speechDraftEnabled?'语音实时草稿：开（确认写入）':'语音实时草稿：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
           .onClick(()=>{inputSession.toggleActorOption('speechDraftEnabled');})
-        Button(this.actorEnabled?'事务输入：开':'事务输入：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+        Button(this.actorEnabled?'实验配置：已开启（不代表事务生效）':'实验配置：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
           .onClick(()=>{inputSession.toggleActorOption('actorEnabled');})
         Button(this.actorLearning?'本地实验会话学习：开':'本地实验会话学习：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
           .onClick(()=>{inputSession.toggleActorOption('actorLearning');})
@@ -2388,7 +2388,12 @@ struct InputMethodPanel {
       if (this.speechSuggestion) {
         Text('迟到润色建议（未采用）：' + this.speechSuggestion).fontSize(14).fontColor(MUTED).maxLines(3)
       }
-      if (this.voicePhase === 'review' || this.voicePhase === 'inserting') {
+      if (this.voicePhase === 'preview_only' || this.voicePhase === 'outcome_unknown') {
+        Text(this.voicePhase === 'outcome_unknown' ? '写入结果未知，请先检查输入框，勿重复粘贴' : '仅预览，未写入').fontColor(INK)
+        Text(this.status).fontSize(12).fontColor(MUTED).maxLines(2)
+        Scroll() { Text(this.voiceText).fontSize(18).fontColor(INK).width('100%') }.layoutWeight(1)
+        this.voiceRecovery()
+      } else if (this.voicePhase === 'review' || this.voicePhase === 'inserting') {
         Scroll() { Text(this.voiceText).fontSize(22).fontColor(INK).width('100%') }
           .width('100%').layoutWeight(1)
         Row({ space: 6 }) {
@@ -2435,6 +2440,15 @@ struct InputMethodPanel {
           .onClick(() => { inputSession.cancelVoice(); this.utility = 0; })
       }.width('100%').height(voiceFooterHeight(this.voiceBody()))
     }.width('100%').layoutWeight(1)
+  }
+
+  @Builder
+  voiceRecovery() {
+    Row({ space: 6 }) {
+      Button('丢弃草稿').layoutWeight(1).focusable(false).onClick(() => { inputSession.cancelVoice(); })
+      Button('复制全文').layoutWeight(1).focusable(false).enabled(this.fullAccess && this.editorVerified && !this.password)
+        .onClick(() => { inputSession.copyVoice(); })
+    }.width('100%')
   }
 
   private voiceCanConfirm(): boolean {
@@ -2597,6 +2611,7 @@ struct InputMethodPanel {
         Column({ space: Math.min(4, capsuleControlHeight(this.keyboardPanelActualHeight) * 0.1) }) {
           Text(this.voicePhase === 'recording' ? '正在听你说' :
             this.voicePhase === 'processing' ? '正在识别…' :
+              this.voicePhase === 'preview_only' ? '仅预览，未写入' : this.voicePhase === 'outcome_unknown' ? '结果未知，请先检查输入框' :
               this.voicePhase === 'review' ? '确认写入' : this.voicePhase === 'starting' ? '正在准备…' : '点击说话')
             .height(capsuleControlHeight(this.keyboardPanelActualHeight) * 0.45)
             .fontSize(Math.min(14, capsuleControlHeight(this.keyboardPanelActualHeight) * 0.35)).fontColor(INK).maxLines(1)
@@ -2610,7 +2625,9 @@ struct InputMethodPanel {
           .fontSize(Math.min(12, capsuleControlHeight(this.keyboardPanelActualHeight) * 0.4)).fontColor(INK).panelAction()
           .onClick(() => { this.selectLayout('standard'); })
       }.width('100%')
-      if (this.voicePhase === 'review' || this.voicePhase === 'inserting') {
+      if (this.voicePhase === 'preview_only' || this.voicePhase === 'outcome_unknown') {
+        this.voiceRecovery()
+      } else if (this.voicePhase === 'review' || this.voicePhase === 'inserting') {
         Row({ space: 6 }) {
           Button('重新输入').focusable(false).layoutWeight(1).height(capsuleReviewHeight(this.keyboardPanelActualHeight))
             .fontSize(Math.min(13, capsuleControlHeight(this.keyboardPanelActualHeight) * 0.4)).fontColor(INK).panelAction().enabled(this.voicePhase === 'review')

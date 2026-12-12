@@ -229,7 +229,7 @@ test('cloud/dictionary settings preserve FULL gating and visible real toggle sta
   const settings = member('keyboardSettings');
   // The four legacy cloud/settings actions retain FULL gates; actor controls
   // below this boundary have their own editor/transaction capability guards.
-  const legacy = settings.slice(settings.indexOf("Button('打开应用设置')"), settings.indexOf("Text('事务输入实验"));
+  const legacy = settings.slice(settings.indexOf("Button('打开应用设置')"), settings.indexOf("Text(this.actorActive ? '事务输入已生效'"));
   const guards = expressions(legacy);
   assert.equal(guards.length, 4);
   for (const guard of guards) {

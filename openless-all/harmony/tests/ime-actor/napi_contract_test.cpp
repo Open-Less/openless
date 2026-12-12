@@ -1,5 +1,6 @@
 #include "napi/native_api.h"
 #include <cassert>
+#include <cstdint>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -13,7 +14,8 @@ struct Env {
  std::vector<std::unique_ptr<Value>> values;
  std::vector<Work*> queued;
  std::map<std::string,Callback> exports;
- bool thrown = false, fail_queue = false, fail_create = false;
+ bool thrown = false, fail_queue = false, fail_create = false, fail_string = false, fail_promise = false;
+ int works = 0;
  napi_value value(std::string text) { values.emplace_back(new Value{std::move(text)}); return values.back().get(); }
  void pump(napi_status status = napi_ok) {
   auto work = queued; queued.clear();
@@ -28,16 +30,16 @@ napi_status napi_get_cb_info(napi_env,napi_callback_info info,size_t* argc,napi_
  size_t n = std::min(*argc,info->args.size()); for(size_t i=0;i<n;i++) args[i]=info->args[i]; *argc=info->args.size(); return napi_ok;
 }
 napi_status napi_throw_type_error(napi_env e,const char*,const char*) { e->thrown=true; return napi_ok; }
-napi_status napi_create_string_utf8(napi_env e,const char* p,size_t n,napi_value* out) { *out=e->value(std::string(p,n==NAPI_AUTO_LENGTH?std::strlen(p):n)); return napi_ok; }
-napi_status napi_create_promise(napi_env e,napi_deferred* d,napi_value* p) { *d=*p=e->value(""); return napi_ok; }
+napi_status napi_create_string_utf8(napi_env e,const char* p,size_t n,napi_value* out) { if(e->fail_string) return napi_generic_failure; *out=e->value(std::string(p,n==NAPI_AUTO_LENGTH?std::strlen(p):n)); return napi_ok; }
+napi_status napi_create_promise(napi_env e,napi_deferred* d,napi_value* p) { if(e->fail_promise) return napi_generic_failure; *d=*p=e->value(""); return napi_ok; }
 napi_status napi_resolve_deferred(napi_env,napi_deferred d,napi_value v) { d->resolved=true; d->text=v->text; return napi_ok; }
 napi_status napi_reject_deferred(napi_env,napi_deferred d,napi_value v) { d->rejected=true; d->text=v->text; return napi_ok; }
 napi_status napi_create_async_work(napi_env e,napi_value,napi_value,void(*run)(napi_env,void*),void(*done)(napi_env,napi_status,void*),void* data,napi_async_work* w) {
  if(e->fail_create) { return napi_generic_failure; }
- *w=new Work{run,done,data}; return napi_ok;
+ ++e->works; *w=new Work{run,done,data}; return napi_ok;
 }
 napi_status napi_queue_async_work(napi_env e,napi_async_work w) { if(e->fail_queue) return napi_generic_failure; e->queued.push_back(w); return napi_ok; }
-napi_status napi_delete_async_work(napi_env,napi_async_work w) { delete w; return napi_ok; }
+napi_status napi_delete_async_work(napi_env e,napi_async_work w) { --e->works; delete w; return napi_ok; }
 napi_status napi_define_properties(napi_env e,napi_value,size_t n,const napi_property_descriptor* p) { for(size_t i=0;i<n;i++) e->exports[p[i].utf8name]=p[i].method; return napi_ok; }
 static int created=0, dispatched=0, destroyed=0, freed=0, allocated=0;
 static std::string last_frame;
@@ -49,7 +51,44 @@ extern "C" char* openless_ime_actor_live_call(const char* op,const char* h,const
 extern "C" void openless_free(char* p) { if(p) { ++freed; delete[] p; } }
 void RegisterImeActors(napi_env,napi_value);
 static napi_value invoke(Env& env,const char* name,std::vector<napi_value> args) { Info info{std::move(args)}; return env.exports.at(name)(&env,&info); }
+#ifdef TEST_GENERIC_BRIDGE
+static napi_module* registered;
+void napi_module_register(napi_module* m) { registered = m; }
+napi_status napi_throw_error(napi_env e,const char*,const char*) { e->thrown=true; return napi_ok; }
+napi_status napi_create_error(napi_env,napi_value,napi_value msg,napi_value* out) { *out=msg; return napi_ok; }
+napi_status napi_get_undefined(napi_env e,napi_value* out) { *out=e->value(""); return napi_ok; }
+napi_status napi_is_exception_pending(napi_env,bool* out) { *out=false; return napi_ok; }
+napi_status napi_get_and_clear_last_exception(napi_env,napi_value*) { return napi_generic_failure; }
+napi_status napi_get_arraybuffer_info(napi_env,napi_value v,void** out,size_t* n) {
+ *out=v->text.data(); *n=v->text.size(); return napi_ok;
+}
+extern "C" char* openless_init(const char*,const char*) { return result("ok"); }
+extern "C" char* openless_invoke(const char*,const char*) { return result("ok"); }
+extern "C" char* openless_rime_request(const char*,const char*,const char*) { return result("ok"); }
+extern "C" void openless_rime_free(char* p) { openless_free(p); }
+extern "C" char* openless_feed_pcm(const char*,const uint8_t*,size_t) { return result("ok"); }
+static void testBridge() {
+ for (auto name : {"invokeAsync", "rimeAsync", "feedPcm"}) {
+  Env e; registered->init(&e,nullptr);
+  std::vector<napi_value> args{e.value("session"),e.value("ab")};
+  if (std::string(name)=="rimeAsync") args.push_back(e.value("arg"));
+  e.fail_promise=true; assert(!invoke(e,name,args) && e.thrown); e.fail_promise=false;
+  for (bool* failure : {&e.fail_create,&e.fail_queue,&e.fail_string}) {
+   *failure=true; assert(invoke(e,name,args)->rejected); *failure=false;
+   assert(e.queued.empty() && e.works==0);
+  }
+  auto p=invoke(e,name,args); e.fail_string=true; e.pump(); e.fail_string=false;
+  assert(p->rejected && e.works==0 && allocated==freed);
+  p=invoke(e,name,args); e.pump(napi_generic_failure); assert(p->rejected && e.works==0);
+  p=invoke(e,name,args); e.pump(); assert(p->resolved && e.works==0 && allocated==freed);
+ }
+ std::cout << "Generic N-API: promise, string, work creation, queue and completion faults PASS\n";
+}
+#endif
 int main() {
+#ifdef TEST_GENERIC_BRIDGE
+ testBridge();
+#endif
  Env env; RegisterImeActors(&env,nullptr); assert(env.exports.size()==4);
  auto promise=invoke(env,"imeActorCreate",{env.value("{}")});
  assert(created==0 && !promise->resolved); env.pump(); assert(created==1 && promise->resolved && allocated==freed);

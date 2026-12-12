@@ -63,23 +63,32 @@ test('audio L3 numeric edits and reset use the current revision and reload Core-
   const calls = [], notices = [];
   let fail = false;
   const snapshot = { revision: 8, preferences: { audioDsp: { gainDb: 6 } } };
-  const { Probe } = moduleOf('export class Probe { busy=false; settingsRevision=7; prefs={};\n' + methods + '\n}', {
+  const sync = settings.slice(settings.indexOf('  private acceptSnapshot('), settings.indexOf('  private async reload('));
+  const { Probe } = moduleOf('export class Probe { busy=false; settingsGeneration=0; audioReset=0; settingsRevision=7; prefs={};\n' + sync + methods + '\n}', {
     notify: message => notices.push(message),
     Api: {
+      settings: async () => snapshot, activeDictation: async () => ({}),
       writeNumber: async (...args) => { calls.push(args); if (fail) throw new Error('conflict'); return snapshot; },
       resetAudioEnhancement: async revision => { calls.push(['reset', revision]); return { revision: 9, preferences: { audioEnhancementEnabled: false, audioDsp: { gainDb: 0 } } }; },
     },
   });
   const page = new Probe();
+  page.readThemeMode = () => 'system';
+  page.settingsRevision = -1;
+  await page.writeAudioNumber('/audioDsp/gainDb', 7); await page.selectAudioLeveler(1); await page.resetAudio();
+  assert.deepEqual(calls, []);
+  page.settingsRevision = 7;
   await page.writeAudioNumber('/audioDsp/gainDb', 6);
   assert.deepEqual(calls[0], ['/audioDsp/gainDb', 6, 7]);
   assert.equal(page.settingsRevision, 8);
   assert.equal(page.prefs.audioDsp.gainDb, 6);
   fail = true;
+  page.audioPointer = '/audioDsp/gainDb'; page.audioPreview = 9;
   await page.writeAudioNumber('/audioDsp/gainDb', 9);
   assert.equal(page.prefs.audioDsp.gainDb, 6, 'failed writes never fake success');
   assert.equal(page.busy, false);
   assert.deepEqual(notices, ['conflict']);
+  assert.equal(page.audioPointer, ''); assert.equal(page.audioReset, 1);
   await page.resetAudio();
   assert.deepEqual(calls.at(-1), ['reset', 8]);
   assert.equal(page.prefs.audioEnhancementEnabled, false);

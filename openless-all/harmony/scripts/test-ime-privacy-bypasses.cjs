@@ -11,7 +11,7 @@ function fixture(){
  const native={invoke(){network++;throw Error('Web reached native');},invokeAsync(){network++;throw Error('Web reached native');}};
  const mocks={
   '@kit.BasicServicesKit':{pasteboard:{getSystemPasteboard:()=>({getData:async()=>({getTag:()=> 'sensitive',getPrimaryText:()=>{clipReads++;return 'must-not-read';}})})}},
-  '@kit.IMEKit':{inputMethodEngine:{SecurityMode:{FULL:1},getInputMethodAbility:()=>({getSecurityMode:()=>security})}},
+  '@kit.IMEKit':{inputMethodEngine:{PATTERN_TEXT:1,SecurityMode:{FULL:1},getInputMethodAbility:()=>({getSecurityMode:()=>security})}},
   './VoiceClient':{VoiceClient:Empty},'./inputmethod/VoiceClient':{VoiceClient:Empty},'./KeySound':{KeySound:Empty},
   '../imeactor/HarmonyImeLivePort':{HarmonyImeLivePort:Port},'libopenless_harmony.so':{default:native}
  };
@@ -22,8 +22,9 @@ function fixture(){
  mocks['../imeactor/ImeWriterOwner']=load('imeactor/ImeWriterOwner.ts');
  const {inputSession:s,imeStorage:store}=load('inputmethod/InputSession.ets');
  s.setSecurityMode(1);
- s.client={insertText:()=>{writes++;doc+='voice';cursor=doc.length;if(lose)return new Promise(()=>{});return Promise.resolve(true);}};
+ s.client={getEditorAttributeSync:()=>({inputPattern:1,bundleName:'editor'}),getTextIndexAtCursorSync:()=>readbackMissing?-1:cursor,insertText:()=>{writes++;doc+='voice';cursor=doc.length;if(lose)return new Promise(()=>{});return Promise.resolve(true);}};
  s.context={};s.generation=1;s.selectionBegin=4;s.selectionEnd=4;s.observedText='base';
+ s.plainBundle='editor';s.voiceGrant=s.restrictedGrant();s.voiceCaret=4;
  store.setOrCreate('editorVerified',true);store.setOrCreate('voicePhase','review');store.setOrCreate('voiceText','voice');
  return {s,store,load,lose:()=>{lose=true;},missing:()=>{readbackMissing=true;},restrict:()=>{security=0;},timeout:()=>timer?.(),counts:()=>({reads,writes,network,clipReads}),doc:()=>doc};
 }
@@ -45,17 +46,17 @@ function fixture(){
   assert.equal(f.s.liveQuarantined,unknown);assert.equal(starts,unknown?0:1);
   if(unknown){f.s.resumeActor();assert.equal(starts,0);f.s.liveQuarantined=false;assert.equal(f.s.liveQuarantined,false);}
  }
- // Missing semantic capability is preview-only, including voice confirmation.
+ // No verified plain caret => no authorization, even if review was forced.
  let f=fixture();f.missing();f.s.confirmVoice();await flush();
- assert.equal(f.counts().writes,0);assert.equal(f.store.get('voicePhase'),'review');assert.equal(f.store.get('voiceText'),'voice');assert.equal(f.s.liveQuarantined,false);
- // Host has applied the insert but never resolves the Promise / sends a notice.
- f=fixture();f.lose();f.s.confirmVoice();f.s.confirmVoice();await flush();assert.equal(f.counts().writes,1);f.timeout();await flush();
- assert.equal(f.doc(),'basevoice'); // complete independent readback can establish success
+ assert.equal(f.counts().writes,0);assert.equal(f.store.get('voicePhase'),'preview_only');assert.equal(f.store.get('voiceText'),'voice');assert.equal(f.s.liveQuarantined,false);
+ // The ordinary grant does not require or synthesize transactional readback.
+ f=fixture();f.s.confirmVoice();f.s.confirmVoice();await flush();assert.equal(f.counts().writes,1);
+ assert.equal(f.doc(),'basevoice');assert.equal(f.counts().reads,0);
  assert.equal(f.store.get('voicePhase'),'idle');
  f.store.setOrCreate('voicePhase','review');f.store.setOrCreate('voiceText','voice');f.s.confirmVoice();await flush();assert.equal(f.counts().writes,1,'same result never reauthorized');
- // A stale/missing observation must quarantine, rather than restore review.
+ // Even if the editor applied the text, lost ACK must quarantine and retain the draft.
  f=fixture();f.lose();f.s.confirmVoice();await flush();let queuedWrites=0;f.s.perform('queued legacy write',async()=>{queuedWrites++;return true;});f.missing();f.timeout();await flush();
- assert.equal(f.store.get('voicePhase'),'outcome_unknown');assert.equal(f.s.liveQuarantined,true);assert.equal(queuedWrites,0);assert.equal(f.s.queueEpoch,1);
+ assert.equal(f.store.get('voicePhase'),'outcome_unknown');assert.equal(f.store.get('voiceText'),'voice');assert.equal(f.s.liveQuarantined,true);assert.equal(queuedWrites,0);assert.equal(f.s.queueEpoch,1);
  f.s.cancelVoice();f.store.setOrCreate('voicePhase','review');f.s.confirmVoice();await flush();assert.equal(f.counts().writes,1);
  for(const mode of ['security','password','unknown']){
   f=fixture();if(mode==='security')f.restrict();else f.store.setOrCreate(mode==='password'?'password':'editorVerified',mode==='password');

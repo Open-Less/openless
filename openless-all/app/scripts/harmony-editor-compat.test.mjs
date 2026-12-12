@@ -117,17 +117,8 @@ function host(
     LocalStorage: Storage,
     VoiceClient: Voice,
     ImeWriterOwner: ownerExports.ImeWriterOwner,
-    // Dedicated speech delivery requires independent complete-document readback.
-    // This OS fixture exposes the host-applied document, not insertText's receipt.
-    HarmonyImeLivePort: class {
-      constructor(client, editor, alive, normal) { this.alive = alive; this.normal = normal; }
-      readNow() {
-        if (!this.alive() || !this.normal()) return undefined;
-        const document = inserted.join('');
-        const caret = Array.from(document).length;
-        return { state: { document, selection: { start: caret, end: caret } } };
-      }
-    },
+    // No transaction proof provider is installed on this ordinary API 23 editor.
+    HarmonyImeLivePort: class { readNow() { return undefined; } },
     ClipboardHistory: clipboardExports.ClipboardHistory,
     pasteboard: {
       getSystemPasteboard: () => board,
@@ -167,6 +158,7 @@ function host(
       ENTER_KEY_TYPE_NEXT: 4,
       ENTER_KEY_TYPE_GO: 5,
       ENTER_KEY_TYPE_NEWLINE: 6,
+      PATTERN_TEXT: 1,
       PATTERN_PASSWORD: 10,
       PATTERN_PASSWORD_NUMBER: 11,
       PATTERN_PASSWORD_SCREEN_LOCK: 12,
@@ -1070,8 +1062,31 @@ assert.equal(
   'editor feedback must not leak across bindings',
 );
 
-const voiceEditor = () =>
-  host(async () => ({ inputPattern: 0, enterKeyType: 2, bundleName: 'com.huawei.hmos.settings' }));
+const voiceEditor = (overrides = {}) => {
+  const attr = { inputPattern: 1, enterKeyType: 2, bundleName: 'com.huawei.hmos.settings' };
+  const editor = host(async () => attr, {
+    getEditorAttributeSync: () => attr, getTextIndexAtCursorSync: () => 0, ...overrides,
+  });
+  editor.session.observeSelection(0, 0);
+  return editor;
+};
+for (const reason of ['selection', 'unverified', 'moved', 'long', 'switched']) {
+  const editor = voiceEditor(reason === 'unverified' ? {getTextIndexAtCursorSync: undefined} :
+    reason === 'switched' ? {getEditorAttributeSync: () => ({inputPattern:1, bundleName:'other'})} : {});
+  await editor.drain();
+  if (reason === 'selection') editor.session.observeSelection(0, 2);
+  const text = reason === 'long' ? '字'.repeat(4097) : '必须保留';
+  editor.voiceStopWith(Promise.resolve({rawText: text, polishedText: ''}));
+  await editor.session.startVoice();
+  if (reason === 'moved') editor.session.observeSelection(1, 1);
+  await editor.session.stopVoice();
+  editor.session.confirmVoice();
+  await editor.drain();
+  assert.equal(editor.state.get('voicePhase'), 'preview_only', reason);
+  assert.equal(editor.state.get('voiceText'), text);
+  assert.equal(editor.session.voiceWriteConsumed, false);
+  assert.deepEqual(editor.inserted, []);
+}
 for (const boundary of ['editor', 'cancel', 'security', 'recovery']) {
   const delayed = voiceEditor();
   await delayed.drain();
@@ -1110,6 +1125,27 @@ for (const boundary of ['editor', 'cancel', 'security', 'recovery']) {
   );
 }
 
+for (const outcome of ['ack', 'reject', 'timeout', 'moved-before-dispatch']) {
+  let calls = 0;
+  const editor = voiceEditor({insertText: async text => {
+    calls++; assert.equal(text, '语音结果');
+    if (outcome === 'reject') throw new Error('transport');
+    if (outcome === 'timeout') return new Promise(() => {});
+    return true;
+  }});
+  await editor.drain();
+  editor.state.setOrCreate('actorEnabled', true); editor.state.setOrCreate('speechDraftEnabled', true);
+  await editor.session.startVoice(); await editor.session.stopVoice();
+  assert.equal(editor.state.get('voicePhase'), 'review');
+  editor.session.confirmVoice(); editor.session.confirmVoice();
+  assert.equal(editor.state.get('voicePhase'), 'inserting');
+  if (outcome === 'moved-before-dispatch') editor.session.observeSelection(1,1);
+  await editor.drain();
+  assert.equal(editor.state.get('voicePhase'), outcome === 'moved-before-dispatch' ? 'preview_only' : outcome === 'ack' ? 'idle' : 'outcome_unknown');
+  assert.equal(editor.state.get('voiceText'), outcome === 'ack' ? '' : '语音结果');
+  editor.session.confirmVoice(); await editor.drain();
+  assert.equal(calls, outcome === 'moved-before-dispatch' ? 0 : 1);
+}
 const held = voiceEditor();
 await held.drain();
 await held.session.startVoice(true);

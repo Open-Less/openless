@@ -231,10 +231,43 @@ test('category changes release microphone but preserve process-owned login, whil
   assert.equal(page.settingsRevision, 6);
 });
 
+test('embedded pipeline changes and route exit refresh both owners; late reads cannot undo an ACK', async () => {
+  const reads = [], writes = [];
+  let route = 'multimodal';
+  const {page,go} = harness({
+    settings: () => new Promise(resolve => reads.push(resolve)),
+    activeDictation: async () => ({ pipelineMode: route, speech: route === 'multimodal' ? 'Omni' : '本机语音输入' }),
+    writeBool: async (key,value,revision) => {
+      writes.push([key,value,revision]);
+      return {revision:revision+1,preferences:{[key.slice(1)]:value}};
+    },
+  });
+  page.viewActive = true; page.settingsRevision = 1;
+  go('settings-models'); go('settings-advanced'); page.onModelChange();
+  go('settings-models');
+  assert.equal(page.settingsRevision,-1);
+  assert.equal(reads.length,2);
+  reads[1]({revision:3, preferences:{harmonySystemSpeechEnabled:false}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(page.dictation.speech,'Omni');
+  assert.equal(await page.writeBool('/harmonySystemSpeechEnabled',true),false);
+  assert.equal(await page.writeBool('/audioEnhancementEnabled',true),true);
+  assert.deepEqual(writes,[['/audioEnhancementEnabled',true,3]]);
+  reads[0]({revision:2,preferences:{harmonySystemSpeechEnabled:true}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(page.settingsRevision,4); assert.equal(page.prefs.audioEnhancementEnabled,true);
+  route='traditional'; page.onBackendRevision();
+  reads[2]({revision:5,preferences:{harmonySystemSpeechEnabled:false}});
+  await new Promise(resolve=>setImmediate(resolve));
+  await page.writeBool('/harmonySystemSpeechEnabled',true);
+  assert.equal(page.dictation.speech,'本机语音输入');assert.equal(page.settingsRevision,6);
+});
+
 test('preference save rejects duplicates, forwards revision, and retains confirmed state on conflict', async () => {
   let finish;
   const calls = [];
-  const { page } = harness({ writeString: (pointer, value, revision) => {
+  const { page } = harness({ settings: async () => ({revision:13,preferences:{themeMode:'system'}}),
+    activeDictation: async () => ({pipelineMode:'multimodal',speech:'Omni'}), writeString: (pointer, value, revision) => {
     calls.push({ pointer, value, revision });
     return new Promise((resolve, reject) => { finish = { resolve, reject }; });
   } });
@@ -246,8 +279,10 @@ test('preference save rejects duplicates, forwards revision, and retains confirm
   assert.deepEqual(calls, [{ pointer: '/themeMode', value: 'dark', revision: 12 }]);
   finish.reject(new Error('设置已在其他页面更新，请重新读取后重试'));
   assert.equal(await pending, false);
-  assert.equal(page.settingsRevision, 12);
-  assert.equal(page.prefs.themeMode, 'light');
+  assert.equal(page.settingsRevision, 13);
+  assert.equal(page.prefs.themeMode, 'system');
+  assert.equal(page.dictation.speech, 'Omni');
+  assert.equal(calls.length, 1, 'no replay after conflict');
   assert.match(page.error, /重新读取/);
   assert.equal(page.busy, false);
 });
