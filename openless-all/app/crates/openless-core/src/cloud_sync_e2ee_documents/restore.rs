@@ -533,12 +533,21 @@ async fn replace_and_verify(
     lease: &mut dyn RestoreLease,
     expected: ValidatedSyncDocuments,
 ) -> DocumentResult<()> {
-    lease.replace(expected.clone()).await?;
-    lease.reload().await?;
-    let actual = export_snapshot(lease.capture().await?)?.documents;
+    lease.replace(expected.clone()).await.inspect_err(|error| {
+        log::warn!(target: "openless_sync_restore", "stage=replace error={error}");
+    })?;
+    lease.reload().await.inspect_err(|error| {
+        log::warn!(target: "openless_sync_restore", "stage=reload error={error}");
+    })?;
+    let actual = export_snapshot(lease.capture().await.inspect_err(|error| {
+        log::warn!(target: "openless_sync_restore", "stage=capture error={error}");
+    })?).inspect_err(|error| {
+        log::warn!(target: "openless_sync_restore", "stage=export error={error}");
+    })?.documents;
     if actual.set.documents != expected.set.documents
         || actual.set.tombstones != expected.set.tombstones
     {
+        super::restore_diagnostics::report(&expected.set, &actual.set);
         return Err(DocumentError::RecoveryRequired);
     }
     Ok(())

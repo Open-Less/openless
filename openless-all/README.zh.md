@@ -178,7 +178,7 @@ Android SDK/NDK 依赖、脚手架生成、多架构 APK（`arm64-v8a`、`armeab
 
 ```bash
 cd openless-all/app
-bash ../harmony/scripts/build-harmony-frontend.sh
+bash ../harmony/scripts/build-harmony-app.sh
 ```
 
 未签名 HAP 输出到 `${OPENLESS_CACHE_ROOT:-/data-win/openless-cache}/harmony/openless-project/entry/build/default/outputs/default/`；打包脚本将交付文件暂存到 `app/target/harmony-packages/`。

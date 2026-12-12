@@ -42,6 +42,8 @@ pub struct ProviderService {
     credentials: Arc<dyn CredentialStore>,
     task_spawner: Arc<dyn TaskSpawner>,
     transport: Arc<dyn ProviderTransport>,
+    /// Host-owned native engines (e.g. Apple Speech). Only consulted by the
+    /// [`ValidationProbe::AsrNativeSilence`] probe; cloud probes ignore it.
     native_transcription: Option<Arc<dyn TranscriptionEngine>>,
 }
 
@@ -72,6 +74,11 @@ impl ProviderService {
         native_transcription: Arc<dyn TranscriptionEngine>,
     ) -> Self {
         self.native_transcription = Some(native_transcription);
+        self
+    }
+
+    /// Compatibility builder: scoped Omni management is now supported by all hosts.
+    pub fn with_scoped_omni_providers(self) -> Self {
         self
     }
 
@@ -1761,6 +1768,48 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, BackendErrorCode::InvalidArgument);
+    }
+
+    #[tokio::test]
+    async fn scoped_omni_probe_resolves_the_requested_provider_without_selecting_it() {
+        let credentials = Arc::new(InMemoryCredentialStore::default());
+        credentials
+            .set_active_provider(ProviderSlot::Omni, "openai".into())
+            .await
+            .unwrap();
+        for provider in ["openai", "gemini"] {
+            credentials
+                .write(
+                    CredentialKey::new(
+                        CredentialNamespace::Omni,
+                        Some(provider.into()),
+                        OMNI_MODEL_ACCOUNT,
+                    )
+                    .unwrap(),
+                    SecretValue::new(format!("model-for-{provider}")),
+                )
+                .await
+                .unwrap();
+        }
+        let service = ProviderService::new(credentials.clone(), Arc::new(crate::TokioTaskSpawner))
+            .with_scoped_omni_providers();
+        let resolved = service
+            .resolve(ProviderRequest {
+                kind: ProviderKind::Omni,
+                channel_id: Some("gemini".into()),
+                thinking_enabled: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(resolved.provider_type, "gemini");
+        assert_eq!(resolved.model.as_deref(), Some("model-for-gemini"));
+        assert_eq!(
+            credentials
+                .active_provider(ProviderSlot::Omni)
+                .await
+                .unwrap(),
+            "openai"
+        );
     }
 
     #[tokio::test]

@@ -1,0 +1,792 @@
+import { common } from '@kit.AbilityKit';
+import { LengthMetrics } from '@kit.ArkUI';
+import { DictationInbox } from '../common/DictationInbox';
+import { TranslationTargets } from '../common/TranslationTargets';
+import { Fmt } from '../common/Format';
+import { Labels } from '../common/Labels';
+import { Layout, Leading, Palette, Size, Space, Type } from '../common/Theme';
+import {
+  Banner,
+  CardPressModifier,
+  EmptyHint,
+  ErrorNote,
+  Group,
+  InputField,
+  PageScaffold,
+  PrimaryButton,
+  RowItem,
+  SectionTitle,
+  Segmented,
+  SettingSwitch,
+  SheetTitle,
+  Skeleton,
+  Surface,
+  Tag,
+  TextButton,
+  TonalButton,
+  notify
+} from '../components/Kit';
+import { Nav } from '../components/Nav';
+import { symbolOf } from '../components/Icons';
+import { MarketSearchBar } from '../components/library/MarketSearchBar';
+import { Api } from '../data/Api';
+import { Channel, PlatformCapabilities, SettingsSnapshot, TranslationConfig, TranslationLanguage, UserPreferences } from '../data/Types';
+
+/** One dictation result kept on the 问答 page for the current session. */
+interface QaTurn {
+  key: string;
+  text: string;
+  at: string;
+}
+
+/**
+ * Tools v2: 翻译 / 问答 / 速记 / 模型设置.
+ *
+ * The four share one shape: a PageScaffold title, one primary action, an editable
+ * draft, and a card that states what the host can actually do. Everything is
+ * composed from Kit (Surface / Group / RowItem / Segmented / InputField / ...) so
+ * the tool pages look like the rest of the app; the business wiring is the same
+ * as v1 (settings pointers, repolish, dictation, clipboard).
+ */
+@Component
+export struct TranslationPage {
+  @StorageLink('bp') bp: string = 'md';
+  @StorageLink('phoneLayout') phoneLayout: boolean = true;
+  @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
+
+  @State private prefs: UserPreferences = {};
+  @State private config: TranslationConfig = { catalog: [], targetLanguage: '', effective: false, revision: 0, writable: false };
+  @State private pickerOpen: boolean = false;
+  @StorageLink('overlayBackRequest') @Watch('onPickerBack') private overlayBackRequest: number = 0;
+  @State private draftTarget: string = '';
+  @State private targets: string[] = [];
+  @State private outputOpen: boolean = false;
+  @State private pickerError: string = '';
+  @State private loaded: boolean = false;
+  @State private modelStatus: string = '加载中…';
+  private viewActive: boolean = false;
+  private generation: number = 0;
+  @State private error: string = '';
+  @State private busy: boolean = false;
+  @State private query: string = '';
+  @State private searchExpanded: boolean = false;
+  @State private pickerQuery: string = '';
+  @State private pickerSearchExpanded: boolean = false;
+  @State private editing: boolean = false;
+
+  aboutToAppear(): void {
+    this.viewActive = true;
+    this.reload();
+  }
+
+  aboutToDisappear(): void {
+    this.viewActive = false;
+    this.generation++;
+    this.pickerOpen = false;
+    this.outputOpen = false;
+  }
+
+  private async reload(): Promise<void> {
+    const generation: number = ++this.generation;
+    try {
+      const config: TranslationConfig = await Api.translationConfig();
+      const snapshot: SettingsSnapshot = await Api.settings();
+      if (!this.viewActive || generation !== this.generation) return;
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const targets: string[] = await TranslationTargets.load(context, config);
+      if (!this.viewActive || generation !== this.generation) return;
+      this.targets = targets;
+      this.config = config;
+      this.prefs = snapshot.preferences;
+      this.loaded = true;
+      this.error = '';
+      try {
+        const active = (await Api.credentialStatus()).activeLlmProvider ?? '';
+        const channels: Channel[] = active ? await Api.channels('llm') : [];
+        if (!this.viewActive || generation !== this.generation) return;
+        const channel: Channel | undefined = channels.find((item: Channel) => item.id === active && item.enabled);
+        this.modelStatus = channel?.name || (active ? '激活渠道不可用' : '尚未配置');
+        if (channel !== undefined) {
+          try {
+            const model: string = (await Api.readCredential('ark.model_id', channel.id)) ?? '';
+            if (this.viewActive && generation === this.generation && model.trim().length > 0) this.modelStatus = model;
+          } catch (_) { /* Retain the real channel name if its optional model id cannot be read. */ }
+        }
+      } catch (_) {
+        if (this.viewActive && generation === this.generation) this.modelStatus = '暂时无法读取';
+      }
+    } catch (error) {
+      if (this.viewActive && generation === this.generation) this.error = (error as Error).message;
+    }
+  }
+
+  private translationOn(): boolean {
+    return this.config.targetLanguage.length > 0;
+  }
+
+  private targetName(): string {
+    return this.config.targetLanguage || '尚未设置目标语言';
+  }
+
+  private toggleEditing(): void {
+    if (this.busy || !this.loaded || !this.config.writable) return;
+    this.editing = !this.editing;
+  }
+
+  private widePicker(): boolean { return !this.phoneLayout && (this.bp === Layout.LG || this.bp === Layout.XL); }
+
+  private onPickerDisappear(): void {
+    this.pickerOpen = false;
+    this.pickerQuery = '';
+    this.pickerSearchExpanded = false;
+    Nav.releaseOverlay('translation-picker');
+  }
+
+  private onPickerBack(): void {
+    if (this.pickerOpen && Nav.ownsOverlay('translation-picker')) this.cancelPicker();
+  }
+
+  private openPicker(clear: boolean = false): void {
+    if (this.busy || !this.loaded || !this.config.writable || this.pickerOpen || Nav.ownsOverlay('translation-picker')) return;
+    this.draftTarget = clear ? '' : this.config.targetLanguage;
+    this.outputOpen = false;
+    this.getUIContext().getFocusController().clearFocus();
+    this.pickerError = '';
+    Nav.acquireOverlay('translation-picker');
+    this.pickerOpen = true;
+  }
+
+  private cancelPicker(): void {
+    if (this.busy) return;
+    this.pickerOpen = false;
+    this.draftTarget = this.config.targetLanguage;
+    this.pickerError = '';
+  }
+
+  private validDraft(): boolean {
+    return this.draftTarget === '' || this.config.catalog.some((language: TranslationLanguage) => language.nativeName === this.draftTarget);
+  }
+
+  private async saveTarget(after: string[] = this.targets, keepSheet: boolean = false): Promise<void> {
+    if (this.busy || !this.config.writable || !this.validDraft()) return;
+    const target: string = this.draftTarget;
+    if (target === this.config.targetLanguage) {
+      this.outputOpen = false;
+      return;
+    }
+    const revision: number = this.config.revision;
+    const generation: number = this.generation;
+    this.busy = true;
+    try {
+      const snapshot: SettingsSnapshot = await Api.saveTranslationTarget(target, revision);
+      if (snapshot.revision <= revision || snapshot.preferences.translationTargetLanguage !== target) {
+        throw new Error('目标语言保存结果不一致，请重新加载后核对');
+      }
+      const config: TranslationConfig = await Api.translationConfig();
+      if (!this.viewActive || generation !== this.generation) return;
+      this.prefs = snapshot.preferences;
+      this.config = config;
+      await this.saveShortlist(after);
+      this.error = '';
+      if (!keepSheet) this.outputOpen = false;
+    } catch (error) {
+      if (!this.viewActive || generation !== this.generation) return;
+      this.pickerError = (error as Error).message;
+      // A post-commit publication failure is ambiguous: reconcile, never retry
+      // automatically or let a stale revision overwrite another page's change.
+      try {
+        const config: TranslationConfig = await Api.translationConfig();
+        if (this.viewActive && generation === this.generation) {
+          this.config = config;
+          this.draftTarget = config.targetLanguage;
+        }
+      } catch (_) { this.pickerError += '；请取消后重新加载'; }
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async saveShortlist(names: string[]): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    await TranslationTargets.save(context, names);
+    if (this.viewActive) this.targets = names;
+  }
+
+  private async toggleLanguage(name: string, removing: boolean = false): Promise<void> {
+    if (this.busy || !this.config.writable || !this.viewActive ||
+      !this.config.catalog.some((item: TranslationLanguage) => item.nativeName === name)) return;
+    const selected: boolean = this.targets.indexOf(name) >= 0;
+    if (selected && this.targets.length <= 1 && !removing) {
+      this.pickerError = '至少保留一项目标语言';
+      return;
+    }
+    const after: string[] = selected ? this.targets.filter((item: string) => item !== name) : this.targets.concat([name]);
+    this.pickerError = '';
+    if (this.config.targetLanguage === '' || (selected && this.config.targetLanguage === name)) {
+      this.draftTarget = after[0] ?? '';
+      if (this.draftTarget === this.config.targetLanguage) {
+        this.busy = true;
+        try { await this.saveShortlist(after); }
+        catch (error) { this.pickerError = (error as Error).message; }
+        finally { this.busy = false; }
+      } else { await this.saveTarget(after, true); }
+    } else {
+      this.busy = true;
+      try { await this.saveShortlist(after); }
+      catch (error) { this.pickerError = (error as Error).message; }
+      finally { this.busy = false; }
+    }
+  }
+
+  private chooseOutput(name: string): void {
+    this.draftTarget = name;
+    this.saveTarget();
+  }
+
+  private visibleLanguages(): string[] {
+    const needle: string = this.query.trim().toLowerCase();
+    return this.targets.filter((name: string) => name.toLowerCase().indexOf(needle) >= 0 ||
+      this.config.catalog.some((item: TranslationLanguage) => item.nativeName === name && item.code.toLowerCase().indexOf(needle) >= 0));
+  }
+
+  private visibleCatalog(): TranslationLanguage[] {
+    const needle: string = this.pickerQuery.trim().toLowerCase();
+    return this.config.catalog.filter((item: TranslationLanguage) =>
+      item.nativeName.toLowerCase().includes(needle) || item.code.toLowerCase().includes(needle));
+  }
+
+  private closeSearch(): void {
+    this.query = '';
+    this.searchExpanded = false;
+    this.getUIContext().getFocusController().clearFocus();
+  }
+
+  build() {
+    Column({ space: Space.sm }) {
+      Row({ space: Space.sm }) {
+        Text('翻译目标').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold)
+          .fontColor(Palette.text1()).layoutWeight(1)
+        Button({ type: ButtonType.Circle }) {
+          if (this.editing) {
+            SymbolGlyph(symbolOf('close')).fontSize(Size.icon).fontColor([Palette.icon1()])
+          } else {
+            SymbolGlyph(symbolOf('edit')).fontSize(Size.icon).fontColor([Palette.icon1()]).accessibilityLevel('no')
+          }
+        }.width(44).height(44).backgroundColor(Palette.card()).stateEffect(false)
+          .attributeModifier(new CardPressModifier(1, false))
+          .id('translation-edit').accessibilityText(this.editing ? '完成编辑' : '编辑目标语言')
+          .enabled(!this.busy && this.loaded && this.config.writable)
+          .onClick(() => this.toggleEditing())
+      }.width('100%').height(52)
+      if (this.error.length > 0) {
+        ErrorNote({ message: this.error, onRetry: () => this.reload() })
+      }
+      Scroll() {
+        Column({ space: 14 }) {
+          Column({ space: 8 }) {
+          this.translationHeading('输出语言')
+          Group({ radius: 24 }) {
+            Column() {
+              Button({ type: ButtonType.Normal }) {
+                Row() {
+                Text('默认输出语言').fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
+                Text(this.targetName()).fontSize(Type.body).fontWeight(FontWeight.Medium)
+                  .fontColor(this.translationOn() ? Palette.accent() : Palette.text3())
+                SymbolGlyph(symbolOf('chevron_down')).fontSize(Size.iconSmall).fontColor([Palette.accent()])
+                }.width('100%')
+              }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
+                .backgroundColor(Color.Transparent).borderRadius(24)
+                .id('translation-default-language').accessibilityText('默认输出语言：' + this.targetName())
+                .enabled(!this.busy && this.loaded && this.config.writable)
+                .onClick(() => { if (this.targets.length === 0) this.openPicker(); else this.outputOpen = !this.outputOpen; })
+                .bindPopup(this.outputOpen, { builder: this.outputMenu, placement: Placement.BottomRight,
+                  width: 192, radius: 22, popupColor: Palette.card(), enableArrow: false,
+                  autoCancel: true, onStateChange: (event) => { this.outputOpen = event.isVisible; } })
+            }.width('100%')
+          }
+          }.width('100%')
+          Column({ space: 8 }) {
+          this.translationHeading('目标语言')
+          Group({ radius: 24 }) {
+            Column() {
+              ForEach(this.visibleLanguages(), (language: string, index: number) => {
+                Row({ space: Space.sm }) {
+                  if (this.editing) {
+                    Button({ type: ButtonType.Circle }) {
+                      Text('−').fontSize(Type.section).fontColor(Color.White)
+                    }.width(22).height(22).backgroundColor(Palette.danger())
+                      .accessibilityText('移除' + language).enabled(!this.busy)
+                      .onClick(() => this.toggleLanguage(language, true))
+                  }
+                  Text(language).fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
+                }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
+                  .backgroundColor(Palette.card())
+                  .border({ width: { bottom: 0.5 }, color: Palette.line() })
+                  .enabled(!this.busy && this.config.writable)
+              }, (language: string) => language)
+              if (!this.editing) {
+                Button({ type: ButtonType.Normal }) {
+                  Row({ space: Space.xs }) {
+                    SymbolGlyph(symbolOf('add')).fontSize(Size.iconSmall).fontColor([Palette.accent()])
+                    Text('添加语言').fontSize(Type.body).fontWeight(FontWeight.Medium).fontColor(Palette.accent())
+                  }.width('100%')
+                }.constraintSize({ minHeight: 52 }).width('100%').padding({ left: 16, right: 16 })
+                  .backgroundColor(Color.Transparent).stateEffect(false)
+                  .attributeModifier(new CardPressModifier(1, false))
+                  .id('translation-add-language').accessibilityText('添加目标语言')
+                  .enabled(!this.busy && this.loaded && this.config.writable).onClick(() => this.openPicker())
+
+              }
+              if (this.visibleLanguages().length === 0) {
+                EmptyHint({ symbol: 'translation', title: this.query.trim() ? '未找到相关目标语言' : '暂未添加目标语言',
+                  hint: this.query.trim() ? '换个关键词试试' : '添加语言后即可用于翻译听写' })
+              }
+            }.width('100%')
+          }
+          }.width('100%')
+
+          if (this.translationOn() && !this.config.effective) {
+            Text('目标与唯一工作语言相同，不会触发翻译').fontSize(Type.caption).fontColor(Palette.text3()).width('100%')
+          }
+          Column({ space: 8 }) {
+          this.translationHeading('模型')
+          Group({ radius: 24 }) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                Text('翻译模型').fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
+                Text(this.modelStatus).fontSize(Type.body).fontColor(Palette.text2()).maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '50%' })
+                SymbolGlyph(symbolOf('chevron')).fontSize(Size.iconSmall).fontColor([Palette.text2()])
+              }.width('100%')
+            }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16 })
+              .backgroundColor(Color.Transparent).onClick(() => Nav.go(Nav.CREDENTIALS))
+          }
+          }.width('100%')
+        }.width('100%').padding({ top: Space.xs, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring).clip(true)
+      MarketSearchBar({ placeholder: '搜索目标语言…', value: $query, expanded: this.searchExpanded,
+        inputId: 'translation-search-input', closeId: 'translation-search-close',
+        onExpand: () => { this.searchExpanded = true; },
+        onInput: (value: string) => { this.query = value; },
+        onClose: () => this.closeSearch() })
+      Row().width(0).height(0).hitTestBehavior(HitTestMode.None)
+        .bindSheet($$this.pickerOpen, this.languagePicker, {
+          height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false,
+          preferType: this.widePicker() ? SheetType.CENTER : SheetType.BOTTOM, width: this.widePicker() ? 568 : '100%',
+          radius: LengthMetrics.vp(28), backgroundColor: Palette.card(),
+          onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) action.dismiss(); },
+          onDisappear: () => this.onPickerDisappear()
+        })
+    }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
+  }
+
+  @Builder
+  translationHeading(title: string) {
+    Text(title).fontSize(Type.caption).fontWeight(FontWeight.Medium).fontColor(Palette.text2())
+      .width('100%').padding({ left: 16 })
+  }
+
+  @Builder
+  outputMenu() {
+    Column({ space: 2 }) {
+      ForEach(this.targets, (name: string) => {
+        Button({ type: ButtonType.Normal }) {
+          Row() {
+            Text(name).fontSize(Type.label).fontWeight(FontWeight.Medium).layoutWeight(1)
+              .fontColor(this.config.targetLanguage === name ? Palette.accent() : Palette.text1())
+            if (this.config.targetLanguage === name) {
+              SymbolGlyph(symbolOf('check')).fontSize(Type.label).fontColor([Palette.accent()])
+            }
+          }.width('100%')
+        }.width('100%').height(40).padding({ left: 12, right: 12 }).borderRadius(14)
+          .backgroundColor(Color.Transparent).enabled(!this.busy)
+          .accessibilityText('选择' + name).onClick(() => this.chooseOutput(name))
+      }, (name: string) => name)
+      if (this.pickerError.length > 0) {
+        Text(this.pickerError).fontSize(Type.caption).fontColor(Palette.danger())
+      }
+    }.width('100%').padding(6)
+  }
+
+  @Builder
+  languagePicker() {
+    Column({ space: 16 }) {
+      Row().width(36).height(4).backgroundColor(Palette.line()).borderRadius(2)
+      Row() {
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph(symbolOf('close')).fontSize(Size.icon).fontColor([Palette.icon1()])
+        }.width(44).height(44).backgroundColor(Palette.cardAlt()).accessibilityText('关闭')
+          .enabled(!this.busy).onClick(() => this.cancelPicker())
+        Text('添加目标语言').fontSize(Type.body).fontWeight(FontWeight.Bold).fontColor(Palette.text1())
+          .layoutWeight(1).textAlign(TextAlign.Center)
+        Row().width(44).height(44)
+      }.width('100%')
+      MarketSearchBar({ value: $pickerQuery, placeholder: '搜索可添加的语言…', expanded: this.pickerSearchExpanded,
+        inputId: 'translation-picker-search-input', closeId: 'translation-picker-search-close',
+        onExpand: () => { this.pickerSearchExpanded = true; }, onClose: () => {
+          this.pickerQuery = '';
+          this.pickerSearchExpanded = false;
+          this.getUIContext().getFocusController().clearFocus();
+        } })
+      if (this.visibleCatalog().length === 0) {
+        EmptyHint({ symbol: 'search', title: '未找到相关语言', hint: '换个关键词试试' })
+      }
+      Grid() {
+        ForEach(this.visibleCatalog(), (language: TranslationLanguage) => {
+          GridItem() {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 8 }) {
+                Text(language.nativeName).fontSize(Type.languageTile).fontWeight(FontWeight.Medium)
+                  .fontColor(this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Palette.text1())
+                  .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                Row() {
+                  if (this.targets.indexOf(language.nativeName) >= 0) {
+                    SymbolGlyph(symbolOf('check')).fontSize(Type.caption).fontColor([Color.White])
+                  }
+                }.width(22).height(22).borderRadius(11).justifyContent(FlexAlign.Center)
+                  .backgroundColor(this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Color.Transparent)
+                  .border({ width: 1, radius: 11, color: this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Palette.line() })
+                  .clip(true)
+              }.width('100%')
+            }.width('100%').height(54).padding({ left: 12, right: 12 }).borderRadius(16)
+              .backgroundColor(this.targets.indexOf(language.nativeName) >= 0 ? Palette.accentSoft() : Palette.cardAlt())
+              .border({ width: 1, radius: 16, color: this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Palette.line() })
+              .clip(true)
+              .attributeModifier(new CardPressModifier(1, false, 0.95, 0.95)).stateEffect(false)
+              .enabled(!this.busy).accessibilityText(language.nativeName + (this.targets.indexOf(language.nativeName) >= 0 ? '，已勾选' : '，未勾选'))
+              .onClick(() => this.toggleLanguage(language.nativeName))
+          }.borderRadius(16).clip(true)
+        }, (language: TranslationLanguage) => language.code)
+      }.columnsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
+        .height(Math.min(Math.ceil(this.visibleCatalog().length / 2) * 64, 320)).width('100%')
+      if (this.pickerError.length > 0) {
+        Text(this.pickerError).fontSize(Type.caption).fontColor(Palette.danger()).width('100%')
+      }
+    }.width('100%').padding(16).borderRadius(28).clip(true)
+  }
+}
+
+@Component
+export struct QaPage {
+  @StorageLink('bp') bp: string = 'md';
+  @StorageLink('phoneLayout') phoneLayout: boolean = true;
+  @StorageLink('dictPhase') phase: string = 'idle';
+  @StorageLink('dictError') dictError: string = '';
+
+  @State private question: string = '';
+  @State private error: string = '';
+  @State private busy: boolean = false;
+  @State private capabilities: PlatformCapabilities = { platform: 'harmony' };
+  @State private turns: QaTurn[] = [];
+  private pageActive: boolean = false;
+  private pageGeneration: number = 0;
+  private dictationSession: string = '';
+
+  aboutToAppear(): void {
+    this.pageActive = true;
+    this.pageGeneration++;
+    this.loadCapabilities();
+    this.acceptDictation(this.pageGeneration);
+  }
+
+  aboutToDisappear(): void {
+    this.pageActive = false;
+    this.pageGeneration++;
+    if (this.dictationSession.length > 0) Api.cancelDictation(this.dictationSession).catch(() => {});
+    this.dictationSession = '';
+    this.busy = false;
+  }
+
+  private isWide(): boolean {
+    // Portrait tablets present the phone UI, so they stay single-column too.
+    return !this.phoneLayout && (this.bp === Layout.LG || this.bp === Layout.XL);
+  }
+
+  private async loadCapabilities(): Promise<void> {
+    try {
+      this.capabilities = await Api.platformCapabilities();
+      this.error = '';
+    } catch (error) {
+      this.error = (error as Error).message;
+    }
+  }
+
+  private async dictate(): Promise<void> {
+    if (this.busy || !this.pageActive) return;
+    const generation = this.pageGeneration;
+    this.busy = true;
+    this.error = '';
+    try {
+      if (this.phase === 'idle' || this.dictError.length > 0) {
+        const session = DictationInbox.session('qa');
+        this.dictationSession = session;
+        const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+        if (context === undefined) throw new Error('应用上下文未就绪');
+        const starting = Api.startDictation(session);
+        this.receiveDictation(session, generation, context);
+        await starting;
+      } else {
+        await Api.stopDictation(this.dictationSession);
+      }
+    } catch (error) {
+      if (this.pageActive && generation === this.pageGeneration) this.error = (error as Error).message;
+    } finally {
+      if (this.pageActive && generation === this.pageGeneration) this.busy = false;
+    }
+  }
+
+  private async receiveDictation(session: string, generation: number, context: common.UIAbilityContext): Promise<void> {
+    try {
+      const voice = await Api.takeDictationCompletion(session);
+      const text: string = voice.polishedText || voice.rawText;
+      if (text.length === 0) return;
+      await DictationInbox.append(context, 'qa', text);
+      if (this.pageActive && generation === this.pageGeneration && session === this.dictationSession) {
+        await this.acceptDictation(generation);
+      }
+    } catch (error) {
+      if (this.pageActive && generation === this.pageGeneration && session === this.dictationSession) this.error = (error as Error).message;
+    }
+  }
+
+  private async acceptDictation(generation: number): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    if (context === undefined) return;
+    try {
+      await DictationInbox.accept(context, 'qa', (text: string): boolean => {
+        if (!this.pageActive || generation !== this.pageGeneration) return false;
+        this.question = this.question.length > 0 ? this.question + '\n' + text : text;
+        this.pushTurn(text);
+        return true;
+      });
+    } catch (error) {
+      if (this.pageActive && generation === this.pageGeneration) this.error = (error as Error).message;
+    }
+  }
+
+  /** Newest first, capped: this is a scratch pad, not persisted history. */
+  private pushTurn(text: string): void {
+    if (text.length === 0) return;
+    const turn: QaTurn = {
+      key: 'turn-' + Date.now().toString() + '-' + this.turns.length.toString(),
+      text: text,
+      at: new Date().toISOString()
+    };
+    const next: QaTurn[] = [turn];
+    for (let index = 0; index < this.turns.length && index < 19; index++) {
+      next.push(this.turns[index]);
+    }
+    this.turns = next;
+  }
+
+  private copyQuestion(): void {
+    if (this.question.length === 0) return;
+    Api.copyText(this.question);
+    notify('已复制问题');
+  }
+
+  private phaseLabel(): string {
+    if (this.phase === 'recording') return '结束并转写';
+    if (this.phase === 'processing') return '正在转写';
+    return '开始说话';
+  }
+
+  private errorText(): string {
+    return this.error.length > 0 ? this.error : this.dictError;
+  }
+
+  build() {
+    PageScaffold({
+      title: '问答',
+      subtitle: '把问题说出来，先拿到干净的文本',
+      actionLabel: '设置模型',
+      actionSymbol: 'settings',
+      onAction: () => Nav.go(Nav.SETTINGS)
+    }) {
+      if (this.capabilities.supportsOverlay !== true) {
+        this.answerBanner()
+      }
+      if (this.errorText().length > 0 && this.phase === 'idle') {
+        ErrorNote({
+          message: this.errorText(),
+          onRetry: () => {
+            this.loadCapabilities();
+          }
+        })
+      }
+      if (this.isWide()) {
+        Row({ space: Space.md }) {
+          Column({ space: Space.md }) {
+            this.askCard()
+            this.turnsCard()
+          }
+          .layoutWeight(5)
+          .alignItems(HorizontalAlign.Start)
+
+          Column({ space: Space.md }) {
+            this.capabilityCard()
+            this.usageCard()
+          }
+          .layoutWeight(4)
+          .alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+      } else {
+        Column({ space: Space.md }) {
+          this.askCard()
+          this.turnsCard()
+          this.capabilityCard()
+          this.usageCard()
+        }
+        .width('100%')
+      }
+    }
+  }
+
+  @Builder
+  answerBanner() {
+    Banner({
+      title: '回答不在这台设备上',
+      text: '鸿蒙端不提供跨应用问答浮窗或选区读取。这一页负责把问题转成干净文本，回答交给桌面端或你常用的模型客户端。',
+      tone: 'accent',
+      action: '去设置模型',
+      actionSymbol: 'settings',
+      onAction: () => Nav.go(Nav.SETTINGS)
+    })
+  }
+
+  @Builder
+  askCard() {
+    Surface({ inset: Space.md }) {
+      Column({ space: Space.sm }) {
+        SectionTitle({ title: '语音提问', hint: '转写在本机完成后直接落到输入框' })
+        InputField({
+          label: '问题',
+          placeholder: '说一句话，或直接打字',
+          value: this.question,
+          multiline: true,
+          onInput: (value: string) => {
+            this.question = value;
+          }
+        })
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+          PrimaryButton({
+            label: this.phaseLabel(),
+            usable: !this.busy && this.phase !== 'processing',
+            onTap: () => {
+              this.dictate();
+            }
+          })
+          TonalButton({
+            label: '复制问题',
+            symbol: 'copy',
+            usable: this.question.length > 0,
+            onTap: () => {
+              this.copyQuestion();
+            }
+          })
+          TextButton({
+            label: '清空',
+            tone: 'quiet',
+            usable: this.question.length > 0 && !this.busy,
+            onTap: () => {
+              this.question = '';
+            }
+          })
+        }
+        .width('100%')
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  turnsCard() {
+    Group() {
+      Column() {
+        Row() {
+          SectionTitle({ title: '本次会话', hint: '只留在这一页，离开就清空' })
+        }
+        .width('100%')
+        .padding({ left: Space.md, right: Space.md, top: Space.sm, bottom: Space.xxs })
+
+        if (this.turns.length === 0) {
+          EmptyHint({ symbol: 'qa', title: '还没有提问记录', hint: '点「开始说话」，转写结果会留在这里' })
+        } else {
+          ForEach(this.turns, (turn: QaTurn, index: number) => {
+            RowItem({
+              title: Fmt.preview(turn.text, 44),
+              subtitle: Fmt.relative(turn.at),
+              value: '复制',
+              showDivider: index < this.turns.length - 1,
+              onTap: () => {
+                this.question = turn.text;
+                Api.copyText(turn.text);
+                notify('已复制');
+              }
+            })
+          }, (turn: QaTurn) => turn.key)
+        }
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  capabilityCard() {
+    Group() {
+      Column() {
+        Row() {
+          SectionTitle({ title: '平台能力', hint: '能力表来自 Rust Core' })
+        }
+        .width('100%')
+        .padding({ left: Space.md, right: Space.md, top: Space.sm, bottom: Space.xxs })
+
+        RowItem({
+          title: '平台',
+          value: this.capabilities.platform,
+          showDivider: true
+        })
+        RowItem({
+          title: '跨应用浮窗与选区',
+          subtitle: '桌面端的「问任何问题」面板依赖的能力',
+          value: this.capabilities.supportsOverlay === true ? '支持' : '不支持',
+          showDivider: true
+        })
+        RowItem({
+          title: '语音编辑',
+          value: this.capabilities.supportsVoiceEdit === true ? '支持' : '不支持',
+          showDivider: true
+        })
+        RowItem({
+          title: '应用内听写',
+          value: this.capabilities.supportsInAppDictation === true ? '可用' : '不可用',
+          showDivider: true
+        })
+        RowItem({
+          title: '回答来源',
+          subtitle: '这一页只负责提问文本',
+          value: '桌面端 / 外部模型',
+          showDivider: false
+        })
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  usageCard() {
+    Surface({ tone: 'alt', inset: Space.md }) {
+      Column({ space: Space.xs }) {
+        SectionTitle({ title: '推荐流程' })
+        Text('说一句话 → 转写结果落进输入框 → 复制，粘到你常用的模型客户端；也可以回桌面端用浮窗直接提问。')
+          .fontSize(Type.label)
+          .lineHeight(Leading.body)
+          .fontColor(Palette.text2())
+          .width('100%')
+      }
+      .width('100%')
+    }
+  }
+}

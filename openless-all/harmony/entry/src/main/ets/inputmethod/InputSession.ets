@@ -1,13 +1,43 @@
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { initializeRime, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo } from './RimeClient';
+import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, candidateAuthorized, actorSlotKey, ClipboardSuggestion, containsOtp, structuredClipboard, tunedFeedbackDuration, feedbackGain, clipboardNeedsPreview } from './FrontendPolicy';
+import { vibrator } from '@kit.SensorServiceKit';
+import { initializeRime, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo } from './RimeClient';
 import { preferences } from '@kit.ArkData';
 import { VoiceClient } from './VoiceClient';
+import { SpeechFrame, SpeechWord } from '../imeactor/ImeSpeechDraft';
 import { KeySound } from './KeySound';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
+import { ImeSecurityPolicy, IME_SECURITY_UNKNOWN } from './ImeSecurityPolicy';
+
+import nativeHost from 'libopenless_harmony.so';
+import { ImeLiveController, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio, LiveHistory } from '../imeactor/ImeLiveController';
+import { ImePhraseCatalog } from '../imeactor/ImePhraseCatalog';
+import { HarmonyImeLivePort } from '../imeactor/HarmonyImeLivePort';
+import { ImeWriterOwner } from '../imeactor/ImeWriterOwner';
+import { HarmonyImeLiveDecoder } from '../imeactor/HarmonyImeLiveDecoder';
+import { HarmonyContactNames } from '../imeactor/HarmonyContactNames';
+import { systemCodeStatus } from '../imeactor/HarmonySystemCode';
+interface LiveCapability { ok: boolean; protocol?: number; }
 
 class InputPanelState {
+  actorEnabled: boolean = false;
+  speechDraftEnabled: boolean = false;
+  speechSuggestion: string = '';
+  speechWords:SpeechWord[]=[];
+  speechWordRevision:string='';
+  actorActive: boolean = false;
+  actorBlocked: boolean = false;
+  actorLearning: boolean = false;
+  actorPro: string = '{}';
+  actorCalibration: boolean = false;
+  actorGlide: boolean = false;
+  actorRows: LiveRow[] = [];
+  actorStudio:LiveStudio={raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]};
+  securityMode: number = IME_SECURITY_UNKNOWN;
+  fullAccess: boolean = false;
+  securityStatus: string = ImeSecurityPolicy.status(IME_SECURITY_UNKNOWN);
   connected: boolean = false;
   status: string = '等待输入框';
   enterLabel: string = '换行';
@@ -19,8 +49,24 @@ class InputPanelState {
   keyFontSize: number = 22;
   swipeSymbols: boolean = true;
   keySound: boolean = false;
+  keyPopup: boolean = true;
+  doubleSpace: boolean = false;
+  shiftLock: boolean = false;
+  autoSpaceLetters: boolean = false;
+  autoSpaceDigits: boolean = false;
+  preeditCandidates: boolean = false;
+  candidateSize: number = 1;
+  draftCursor: number = -1;
+  kaomojiRecent: string[] = [];
   clipboardItems: ClipboardEntry[] = [];
   clipboardStatus: string = '';
+  clipboardPreviewText: string = '';
+  clipboardPreviewLease: number = 0;
+  clipboardSuggestions: ClipboardSuggestion[] = [];
+  imeReducedMotion: boolean = false;
+  imeHighContrast: boolean = false;
+  imeHaptic: boolean = false;
+  feedbackProfile: number = 1;
   clipboardAutoRead: boolean = false;
   rimeReady: boolean = false;
   page: number = 0;
@@ -44,16 +90,424 @@ class InputPanelState {
 
 export const imeStorage: LocalStorage = new LocalStorage(new InputPanelState());
 
+/**
+ * Authority for one restricted (clipboard-sourced) edit. It pins the security
+ * mode epoch, the input connection, the session generation and the edit queue
+ * epoch captured when the user asked; every await and the final write must
+ * still match it, otherwise the edit is dropped (never retried or undone).
+ * Ordinary local typing carries no grant and keeps working in BASIC.
+ */
+interface RestrictedEditGrant {
+  modeEpoch: number;
+  generation: number;
+  queueEpoch: number;
+  client: inputMethodEngine.InputClient;
+}
+
+// Only the system-provided client may edit the target app. Never retain a
+// queued operation across inputStop/inputStart or inspect another app's text.
 class InputSession {
+  private voiceStreaming: boolean = false;
+  private voiceWriteConsumed: boolean = false;
+  private voiceGrant: RestrictedEditGrant | null = null;
+  private voiceCaret: number = -1;
+  private plainBundle: string = '';
   private client?: inputMethodEngine.InputClient;
+  private live?: ImeLiveController;
+  private livePort?: HarmonyImeLivePort;
+  private liveDecoder?: HarmonyImeLiveDecoder;
+  private writerOwner: ImeWriterOwner = new ImeWriterOwner();
+  private actorSuspended: boolean = false;
+  private get liveQuarantined(): boolean { return this.writerOwner.blocked; }
+  private set liveQuarantined(value: boolean) { if(value)this.writerOwner.quarantine();else this.writerOwner.newEditor(); }
+  private liveCapable: boolean = false;
+  private liveChecking: boolean = false;
+  private stopLive(): void {
+    const wasLive=this.live!==undefined;
+    if (wasLive) this.cancelFrontend();
+    if(this.live?.blocked === true)this.writerOwner.quarantine();
+    const controller=this.live;const decoder=this.liveDecoder;
+    this.live=undefined;this.livePort=undefined;this.liveDecoder=undefined;
+    if(controller){
+      this.writerOwner.retire(()=>controller.closeAndWait(),()=>controller.blocked).then(()=>{
+        decoder?.close();imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);
+        this.maybeStartLive();
+      });
+    }else decoder?.close();
+    imeStorage.setOrCreate('actorActive',false);imeStorage.setOrCreate('actorRows',[] as LiveRow[]);imeStorage.setOrCreate('actorStudio',{raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]} as LiveStudio);if(wasLive){imeStorage.setOrCreate('preedit','');imeStorage.setOrCreate('candidates',[] as string[]);}
+    imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);
+  }
+  suspendActor():void{this.cancelFrontend();this.actorSuspended=true;if(this.live)this.stopLive();}
+  resumeActor():void{this.actorSuspended=false;if(!this.live)this.presentCandidates(this.localCandidates.concat(this.cloudChoices));this.maybeStartLive();}
+  privacyRestricted():boolean{try{return inputMethodEngine.getInputMethodAbility().getSecurityMode()!==inputMethodEngine.SecurityMode.FULL;}catch(_){return true;}}
+  privacyChanged():void{imeStorage.setOrCreate('privacyRestricted',this.privacyRestricted());if(this.privacyRestricted()){this.stopLive();this.cancelVoice();}else this.maybeStartLive();}
+  private voiceAllowed():boolean{return !this.privacyRestricted()&&imeStorage.get<boolean>('editorVerified')===true&&!imeStorage.get<boolean>('password')&&!this.liveQuarantined;}
+  actorAiGenerate(operation:string):void{if(this.liveQuarantined||this.privacyRestricted())return;this.live?.generateAi(operation);}
+  actorAiApply(replace:boolean):void{if(!this.liveQuarantined&&!this.privacyRestricted())this.live?.applyAi(replace);}
+  actorAiCancel():void{this.live?.cancelAi();}
+  private maybeStartLive(): void {
+    imeStorage.setOrCreate('privacyRestricted',this.privacyRestricted());
+    if(!this.cloudSettings||this.actorSettingsPending||this.actorSuspended||this.privacyRestricted()||this.live||this.liveQuarantined||!this.client||!this.context||this.encoding||!imeStorage.get<boolean>('actorEnabled')||!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password')||this.compatibilityEditor||imeStorage.get<string>('voicePhase')!=='idle'||(imeStorage.get<boolean>('pendingCommit')||imeStorage.get<boolean>('writeInFlight')))return;
+    if(!this.liveCapable){if(this.liveChecking)return;this.liveChecking=true;const generation=this.generation;
+      try{nativeHost.imeActorLiveCall('capabilities','','').then((text:string)=>{const reply=JSON.parse(text) as LiveCapability;if(generation===this.generation){this.liveCapable=reply.ok&&reply.protocol===1;this.liveChecking=!this.liveCapable;if(this.liveCapable)this.maybeStartLive();}}).catch(()=>{if(generation===this.generation){this.liveChecking=true;imeStorage.setOrCreate('status','当前原生后端不可用，保持旧键盘路径');}});}catch(_){this.liveChecking=true;imeStorage.setOrCreate('status','当前原生后端未升级，保持旧键盘路径');}return;
+    }
+    const predecessor=this.queue;const generation=this.generation;const client=this.client;const context=this.context;
+    predecessor.then(async ()=>{
+      const assetDir = await prepareNativeLexicon(context.filesDir, context.resourceManager);
+      if(this.actorSettingsPending||this.actorSuspended||this.liveQuarantined||this.privacyRestricted()||this.queue!==predecessor||generation!==this.generation||client!==this.client||this.live||this.encoding||!imeStorage.get<boolean>('actorEnabled')||imeStorage.get<string>('voicePhase')!=='idle')return;
+      const contactsLease=HarmonyContactNames.lease(context);
+      const port=new HarmonyImeLivePort(client,String(generation),()=>this.client===client&&this.generation===generation&&contactsLease.valid(),()=>imeStorage.get<boolean>('editorVerified')===true&&!imeStorage.get<boolean>('password')&&!this.privacyRestricted(),()=>({begin:this.selectionBegin,end:this.selectionEnd,text:this.observedText}));
+      // API 23 strings cannot prove absence of entities/spans/composing. No semantic
+      // evidence provider is installed; refuse transaction replacement, not fabricated proof.
+      try{if(!port.readNow()){imeStorage.setOrCreate('status','编辑器未提供富文本/组合区证明，事务替换不可用');return;}}catch(_){return;}
+      this.cloudEpoch++;clearTimeout(this.cloudTimer);this.cloudChoices=[];this.queueEpoch++;
+      const decoder=new HarmonyImeLiveDecoder(context,imeStorage.get<boolean>('chinese')===true,this.actorProConfig().scheme||'full');
+      const controller=new ImeLiveController((op:string,h:string,p:string)=>nativeHost.imeActorLiveCall(op,h,p),port,(raw:string)=>decoder.decode(raw),
+        (raw:string,rows:LiveRow[],hint:string)=>{
+          if(this.live!==controller||generation!==this.generation)return;
+          if(!contactsLease.valid()){this.liveQuarantined=true;this.stopLive();imeStorage.setOrCreate('status','联系人来源或授权已变更，请重新聚焦');return;}
+          this.liveQuarantined=this.liveQuarantined||controller.blocked;
+          imeStorage.setOrCreate('draftCursor',controller.draftCursor);
+          // Revoke old click authority immediately; build presentation only once
+          // for the latest payload at the next native frame.
+          this.liveRows=[];
+          this.actorPresentation.offer(() => {
+            if (this.live !== controller || generation !== this.generation || this.actorSuspended) return;
+            const stable = this.liveRaw === raw && rows.length > 0 && this.exposedLiveRows.length > 0 && rows[0].revision === this.exposedLiveRows[0].revision;
+            const exposed: LiveRow[] = stable ? this.exposedLiveRows.slice() : [];
+            const exposedIds = new Set<string>(exposed.map((old: LiveRow) => actorSlotKey(old.id, old.text)));
+            const current = new Map<string, LiveRow>();
+            const duplicates = new Set<string>();
+            for (const row of rows) {
+              const identity = actorSlotKey(row.id, row.text);
+              if (current.has(identity)) duplicates.add(identity);
+              current.set(identity, row);
+              if (exposedIds.has(identity)) continue;
+              exposedIds.add(identity);
+              // Namespace is explicit, but native consumption evidence is not
+              // available in this protocol. Never derive it from display text.
+              const source = 'actor:' + (row.id.includes(':') ? row.id.split(':')[0] : 'candidate');
+              const contentKey = candidateContentKey(source, row.id, row.text, -1, -1);
+              exposed.push({ id: row.id, text: row.text, revision: row.revision, source, contentKey,
+                presentationId: generation + ':' + row.revision + ':' + contentKey, consumeStart: -1, consumeEnd: -1 });
+            }
+            // Missing/changed handles leave inert slots until the next input/page
+            // lease. They have no commit authority and cannot shift a neighbour.
+            this.liveRows=exposed.filter((old: LiveRow) => {
+              const identity = actorSlotKey(old.id, old.text);
+              const next = current.get(identity);
+              return !duplicates.has(identity) && next !== undefined && next.text === old.text && next.revision === old.revision;
+            });
+            this.exposedLiveRows=exposed;this.liveRaw=raw;
+            imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);
+            const visible = imeStorage.get<LiveRow[]>('actorRows') || [];
+            if (visible.length !== exposed.length || visible.some((row: LiveRow, index: number) => row !== exposed[index])) imeStorage.setOrCreate('actorRows',exposed);
+            if (imeStorage.get<string>('preedit') !== raw) imeStorage.setOrCreate('preedit',raw);
+            if ((imeStorage.get<string[]>('candidates') || []).length > 0) imeStorage.setOrCreate('candidates',[] as string[]);
+            if (imeStorage.get<string>('status') !== hint) imeStorage.setOrCreate('status',hint);
+          });
+        },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true&&HarmonyContactNames.names(context).length===0,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig(),(state:LiveStudio)=>{if(this.live===controller)imeStorage.setOrCreate('actorStudio',state);},(handle:string,frame:string):Promise<string>=>{const context=this.context;if(!context)return Promise.reject(new Error('IME context unavailable'));return nativeHost.invokeAsync('ime_translate',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'}));},(before:string):Promise<string[]>=>decoder.predict(before),(handle:string,frame:string):Promise<string>=>nativeHost.invokeAsync('ime_ai',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'})),():LiveHistory[]=>{const now=Date.now();return (this.clipboard?.list()||[]).filter((r:ClipboardEntry)=>r.usedAt>0&&r.usedAt<=now).slice(0,20).map((r:ClipboardEntry):LiveHistory=>({text:r.text,age_ms:now-r.usedAt,pinned:r.pinned}));},()=>{this.writerOwner.quarantine();imeStorage.setOrCreate('actorBlocked',true);});
+      this.live=controller;this.livePort=port;this.liveDecoder=decoder;imeStorage.setOrCreate('actorActive',true);
+      controller.doubleSpaceEnabled=imeStorage.get<boolean>('doubleSpace')===true;
+      controller.autoSpaceLetters=imeStorage.get<boolean>('autoSpaceLetters')===true;
+      controller.autoSpaceDigits=imeStorage.get<boolean>('autoSpaceDigits')===true;
+      controller.start(JSON.stringify({dataset:'11',replica:'auto',asset_dir:assetDir}));
+    }).catch(()=>{});
+  }
+  selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live||!this.liveRows.includes(row)||
+    row.consumeStart!==-1||row.consumeEnd!==-1||!row.source||
+    row.contentKey!==candidateContentKey(row.source,row.id,row.text,-1,-1))return;this.playKeySound('selection');if(row.id==='clear_recall'){this.live.clearField(true);return;}if(row.id==='delete_recall'){this.live.deleteGesture(0,true,true);return;}if(row.id.startsWith('t9:')){this.live.selectT9(row);return;}if(row.id.startsWith('clip')){this.live.clipboardAction(row);return;}if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.exposedLiveRows=[];this.liveRows=[];this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
+  actorTranslationLanguage(source:boolean):void{this.live?.cycleTranslationLanguage(source);}
+  actorTranslationSource():void{this.live?.adoptTranslationSource();}
+  actorTranslationCancel():void{this.live?.cancelTranslation();}
+  actorTranslationCommit():void{this.live?.commitTranslation();}
+  actorHandwriting(ink:LivePoint[][]):void{if(!this.liveQuarantined)this.live?.recognizeInk(ink);}
+  toggleActorScript():void{if(!this.liveQuarantined)this.live?.toggleScript();}
+  actorClipboardList():void{this.live?.showClipboard();}
+  importActorClipboard():void{
+    const actor=this.live;const generation=this.generation;
+    if(!actor||actor.blocked||actor.hasDraft()||!this.actorProConfig().clipboard||!this.livePort?.readNow()||imeStorage.get<boolean>('password')||!imeStorage.get<boolean>('editorVerified'))return;
+    pasteboard.getSystemPasteboard().getData().then((data:pasteboard.PasteData)=>{
+      if(this.live!==actor||generation!==this.generation||actor.blocked||!this.livePort?.readNow())return;
+      if(this.privacyRestricted()||/sensitive|private|secret|password|credential/i.test(data.getTag()))return;
+      const text=data.getPrimaryText();
+      if(containsOtp(text)){imeStorage.setOrCreate('status','验证码请使用安全识别入口，仅本次内存保留');return;}
+      if(text)actor.showClipboard(text,false);
+    }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
+  }
+  actorCandidateAction(row:LiveRow,action:string):void{if(this.liveRows.includes(row))this.live?.candidateAction(row,action);}
+  actorDraftCursor(position:number):void{if(!this.liveQuarantined)this.live?.setDraftCursor(position);}
+  insertKaomoji(value:string):void {
+    if(!this.live||this.liveQuarantined||this.live.hasDraft()){imeStorage.setOrCreate('status','请先启用事务输入并确认草稿');return;}
+    this.live.insertLiteral(value);
+    const recent=[value].concat(imeStorage.get<string[]>('kaomojiRecent')||[]).filter((s:string,index:number,rows:string[])=>rows.indexOf(s)===index).slice(0,24);
+    this.writeSetting('kaomojiRecent', recent.join('\n'), () => imeStorage.setOrCreate('kaomojiRecent', recent));
+  }
+  toggleUx(option:string):void {
+    if(!['inkWidth','inkColor','inkFade','numberRowEnabled','secondaryPreview','holdDelay','swipeDistance','keyPopup','doubleSpace','shiftLock','autoSpaceLetters','autoSpaceDigits','preeditCandidates','candidateSize'].includes(option))return;
+    if(['inkWidth','inkColor','holdDelay','swipeDistance'].includes(option)) {
+      const values:number[]=option==='inkWidth'?[1,3,5,8]:option==='inkColor'?[0,1,2]:option==='holdDelay'?[250,350,500,650,800]:[18,26,36,48,64];
+      const current=imeStorage.get<number>(option)??(option==='inkWidth'?3:option==='inkColor'?0:option==='holdDelay'?350:26);
+      const next=values[(values.indexOf(current)+1)%values.length];
+      this.writeSetting(option, next, () => imeStorage.setOrCreate(option, next));
+    } else if(option==='candidateSize') {
+      const next=((imeStorage.get<number>('candidateSize') ?? 1)+1)%3;
+      this.writeSetting(option, next, () => imeStorage.setOrCreate(option, next));
+    } else {
+      const next=imeStorage.get<boolean>(option)!==true;
+      this.writeSetting(option, next, () => {
+        imeStorage.setOrCreate(option, next);
+        this.live?.configureUx(imeStorage.get<boolean>('doubleSpace')===true,imeStorage.get<boolean>('autoSpaceLetters')===true,imeStorage.get<boolean>('autoSpaceDigits')===true);
+      });
+    }
+  }
+  actorMoveCursor(delta:number):void{if(!this.liveQuarantined)this.live?.moveCursor(delta);}
+  requestActorSuggestions():void{
+    const actor=this.live;const generation=this.generation;
+    if(!actor||actor.blocked||actor.hasDraft()||!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password')||!this.livePort?.readNow())return;
+    pasteboard.getSystemPasteboard().getData().then((data:pasteboard.PasteData)=>{
+      if(this.live!==actor||generation!==this.generation||actor.blocked||!this.livePort?.readNow())return;
+      if(this.privacyRestricted()||/sensitive|private|secret|password|credential/i.test(data.getTag()))return;
+      const text=data.getPrimaryText();
+      if(containsOtp(text)){imeStorage.setOrCreate('status','验证码请使用安全识别入口，仅本次内存保留');return;}
+      if(text)actor.offerSuggestions(text);
+    }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
+  }
+  setMainInputMode(mode: string): void {
+    if (!['text', 'voice'].includes(mode)) return;
+    this.writeSetting('mainInputMode', mode, () => {
+      this.cancelVoice();
+      imeStorage.setOrCreate('mainInputMode', mode);
+    });
+  }
+  cycleLetterGestureMode(): void {
+    const modes: string[] = ['NormalTap', 'Glide', 'OverlayHandwriting', 'SwipeCursor'];
+    const current = imeStorage.get<string>('letterGestureMode') || 'NormalTap';
+    const next = modes[(modes.indexOf(current) + 1) % modes.length];
+    const apply = (): void => {
+      this.writeSetting('letterGestureMode', next, () => {
+        imeStorage.setOrCreate('letterGestureMode', next);
+        imeStorage.setOrCreate('actorGlide', next === 'Glide');
+      });
+    };
+    const config = this.actorProConfig();
+    if (next === 'OverlayHandwriting' && !config.handwriting) {
+      config.handwriting = true;
+      this.saveActorPro(config, apply);
+    } else apply();
+  }
+  actorSymbolLayout(channel:string,done:(symbols:string[])=>void):void{const owner=this.live;if(!this.liveQuarantined&&owner)owner.symbolLayout(channel,(symbols:string[])=>{if(this.live===owner&&!this.liveQuarantined)done(symbols);});}
+  actorSymbolInput(channel:string,symbol:string,done:(symbols:string[])=>void):void{const owner=this.live;if(!this.liveQuarantined&&owner){owner.symbolInput(channel,symbol);owner.symbolLayout(channel,(symbols:string[])=>{if(this.live===owner&&!this.liveQuarantined)done(symbols);});}}
+  actorClearField():void{if(!this.liveQuarantined)this.live?.clearField();}
+  actorDeleteGesture(steps:number,finished:boolean,recall:boolean):boolean{if(!this.live)return false;if(!this.liveQuarantined)this.live.deleteGesture(steps,finished,recall);return true;}
+  reportActorTouch(key:string,point:LivePoint):void{this.live?.touch(key.toLowerCase(),point);}
+  submitActorGlide(points:LivePoint[]):void{if(!this.liveQuarantined&&imeStorage.get<string>('letterGestureMode')==='Glide')this.live?.glide(points);}
+  toggleActorOption(key:string):void{
+    if(key==='actorGlide'){this.cycleLetterGestureMode();return;}
+    if(!['actorEnabled','actorLearning','actorCalibration','speechDraftEnabled'].includes(key))return;
+    if(key==='actorEnabled'&&imeStorage.get<boolean>(key)===true&&this.liveQuarantined){
+      this.writeSetting(key, false, () => {
+        imeStorage.setOrCreate(key,false);
+        imeStorage.setOrCreate('status','已为后续会话关闭实验输入；当前结果仍需检查并重新聚焦');
+      });
+      return;
+    }
+    const value=imeStorage.get<boolean>(key)!==true;
+    this.writeActorSetting(key, value, () => imeStorage.setOrCreate(key, value));
+  }
+  actorCandidateLabel(row:LiveRow):string{return /^[0-9]+$/.test(row.id)?(this.liveDecoder?.label(imeStorage.get<string>('preedit')||'',row.text)||row.text):row.text;}
+  manageSystemData():void{if(!this.live?.canHandoff()&&this.live)return;this.stopLive();this.context?.startAbility({bundleName:'openless.hm.com',abilityName:'ImeSystemDataAbility'}).catch(()=>{imeStorage.setOrCreate('status','原生系统资料管理界面不可用');});}
+  voiceWord(revision:string,word:number,alternative:number):void{if(this.voiceStreaming&&!this.privacyRestricted()&&imeStorage.get<string>('voicePhase')==='review')this.voice.chooseWord(revision,word,alternative);}
+  actorTextCard():void{const actor=this.live;const context=this.context;const generation=this.generation;if(!actor||!context||this.privacyRestricted())return;actor.localCardSource((text:string)=>{if(this.live!==actor||this.generation!==generation||this.privacyRestricted())return;context.startAbility({bundleName:'openless.hm.com',abilityName:'ImeTextCardAbility',parameters:{cardText:text}}).catch(()=>{imeStorage.setOrCreate('status','本地文字卡片界面不可用');});});}
+  actorSystemCode():void{if(!this.live||this.privacyRestricted()||!this.context)return;imeStorage.setOrCreate('status',systemCodeStatus(this.context));}
+  actorProConfig():LiveProConfig{try{return JSON.parse(imeStorage.get<string>('actorPro')||'{}') as LiveProConfig;}catch(_){return {};}}
+  private writeActorSetting(key: string, value: preferences.ValueType, publish: () => void): boolean {
+    if (this.actorSettingsPending || this.liveQuarantined || (this.live && !this.live.canHandoff())) {
+      imeStorage.setOrCreate('status', '请等待设置保存或先确认草稿；结果未知时请重新聚焦');
+      return false;
+    }
+    const accepted = this.writeSetting(key, value, publish, (success: boolean) => {
+      this.actorSettingsPending = false;
+      this.maybeStartLive();
+    });
+    if (accepted) {
+      this.actorSettingsPending = true;
+      this.stopLive();
+    }
+    return accepted;
+  }
+  private saveActorPro(config: LiveProConfig, confirmed?: () => void): boolean {
+    const value = JSON.stringify(config);
+    return this.writeActorSetting('actorPro', value, () => {
+      imeStorage.setOrCreate('actorPro', value);
+      confirmed?.();
+    });
+  }
+  cycleActorScheme():void{const config=this.actorProConfig();const values:string[]=['full','flypy','natural','microsoft','sogou','wubi86','wubi98','abc','pyjj','ziguang'];config.scheme=values[(values.indexOf(config.scheme||'full')+1)%values.length];this.saveActorPro(config);}
+  toggleActorFuzzy(bit:number):void{if(bit<0||bit>9)return;const config=this.actorProConfig();config.fuzzy=(config.fuzzy||0)^(1<<bit);this.saveActorPro(config);}
+  cycleActorPenalty():void{const config=this.actorProConfig();const values:number[]=[100,800,2000,5000];config.penalty=values[(values.indexOf(config.penalty||800)+1)%values.length];this.saveActorPro(config);}
+  toggleActorProFlag(flag:string):void{const config=this.actorProConfig();if(flag==='ai_panel')config.ai_panel=!config.ai_panel;else if(flag==='clipboard_auto')config.clipboard_auto=!config.clipboard_auto;else if(flag==='emoji')config.emoji=!config.emoji;else if(flag==='templates')config.templates=!config.templates;else if(flag==='snippet_prefix')config.snippet_prefix=!config.snippet_prefix;else if(flag==='t9')config.t9=!config.t9;else if(flag==='clipboard')config.clipboard=!config.clipboard;else if(flag==='traditional')config.traditional=!config.traditional;else if(flag==='translation')config.translation=!config.translation;else if(flag==='translation_cloud')config.translation_cloud=!config.translation_cloud;else if(flag==='handwriting')config.handwriting=!config.handwriting;else return;this.saveActorPro(config);}
+  saveActorSnippet(previous:string,row:LiveSnippet):boolean{
+    if(!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password'))return false;
+    const config=this.actorProConfig();const rows=(config.snippets||[]).slice();const at=rows.findIndex((s:LiveSnippet)=>s.trigger===previous);
+    if(previous&&at<0)return false;
+    if(rows.some((s:LiveSnippet,index:number)=>index!==at&&s.trigger===row.trigger))return false;
+    if(at>=0)rows[at]=row;else rows.push(row);
+    if(!ImePhraseCatalog.validate(rows)){imeStorage.setOrCreate('status','短语格式无效、重复或超限');return false;}
+    config.snippets=rows;return this.saveActorPro(config);
+  }
+  removeActorSnippet(trigger:string):boolean{
+    if(!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password'))return false;
+    const config=this.actorProConfig();config.snippets=(config.snippets||[]).filter((s:LiveSnippet)=>s.trigger!==trigger);return this.saveActorPro(config);
+  }
+  clearActorSnippets():void{const config=this.actorProConfig();config.snippets=[];this.saveActorPro(config);}
+  importActorSnippets():void{
+    const generation=this.generation;
+    if(!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password')||this.liveQuarantined||(this.live&&!this.live.canHandoff()))return;
+    pasteboard.getSystemPasteboard().getData().then((data:pasteboard.PasteData)=>{
+      if(generation!==this.generation||!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password'))return;
+      if(this.liveQuarantined||(this.live&&!this.live.canHandoff()))return;
+      const source=data.getPrimaryText();if(!source||source.length>65536){imeStorage.setOrCreate('status','短语为空或超限');return;}
+      if(source.trim().startsWith('[')){
+        try{const rows=JSON.parse(source) as LiveSnippet[];if(!Array.isArray(rows)||!ImePhraseCatalog.validate(rows))throw new Error('invalid');
+          const config=this.actorProConfig();config.snippets=rows.map((row:LiveSnippet):LiveSnippet=>({trigger:row.trigger,template:row.template,category:row.category||'',pinned:row.pinned===true}));
+          this.saveActorPro(config, () => imeStorage.setOrCreate('status','已保存本机分类常用语'));
+        }catch(_){imeStorage.setOrCreate('status','短语 JSON 无效；保留原配置');}return;
+      }
+      const snippets:LiveSnippet[]=[];const seen:string[]=[];
+      for(const line of source.split(/\r?\n/)){if(!line.trim())continue;const at=line.indexOf('=');const trigger=line.slice(0,at);const template=line.slice(at+1).replace(/\\n/g,'\n');
+        const control=template.split('').some((char:string)=>{const n=char.charCodeAt(0);return (n<32&&char!=='\n'&&char!=='\t')||(n>=127&&n<=159);});
+        if(control||at<1||!/^[a-z0-9_]{1,24}$/.test(trigger)||seen.includes(trigger)||!template||Array.from(template).length>512||/[{}]/.test(template.replace(/\{date\}/g,'').replace(/\{time\}/g,''))||snippets.length>=64){imeStorage.setOrCreate('status','短语格式无效、重复或超限');return;}
+        seen.push(trigger);snippets.push({trigger,template});
+      }
+      const config=this.actorProConfig();config.snippets=snippets;this.saveActorPro(config, () => imeStorage.setOrCreate('status','已保存实验短语；不写入当前编辑器'));
+    }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
+  }
+  clearActorPersonal():void{this.live?.clearPersonal();imeStorage.setOrCreate('symbolResetRevision',(imeStorage.get<number>('symbolResetRevision')||0)+1);imeStorage.setOrCreate('status','清除仅作用于本地实验会话，不影响旧词库');}
   private keyboard?: inputMethodEngine.KeyboardController;
   private context?: InputMethodExtensionContext;
   private action: number = inputMethodEngine.ENTER_KEY_TYPE_UNSPECIFIED;
   private queue: Promise<void> = Promise.resolve();
+  private pendingEdits: number = 0;
+  private repeatPending: boolean = false;
+  private deletePress: number = 0;
+  private deleteHeld: boolean = false;
+  beginDeletePress(): void { this.deletePress++; this.deleteHeld = true; }
+  endDeletePress(): void { this.deletePress++; this.deleteHeld = false; }
+  private reserveEdit(): boolean {
+    if (this.pendingEdits >= 32) { imeStorage.setOrCreate('status', '输入队列已满，本次输入未接收，请稍后重试'); return false; }
+    this.pendingEdits++; return true;
+  }
+  private clipboardPreviewLease: number = 0;
+  private clipboardPreview?: RestrictedEditGrant;
+  private clipboardPreviewId: string = '';
+  private clipboardPreviewText: string = '';
   private generation: number = 0;
+  // Security mode from IME Kit (BASIC=0 / FULL=1 / UNKNOWN=-1). Every
+  // restricted capability reads this single fail-closed source.
+  private securityMode: number = IME_SECURITY_UNKNOWN;
+  // Bumped on every mode change; async results capture it so a result started
+  // under one mode cannot land after a later switch (FULL -> BASIC -> FULL).
+  private modeEpoch: number = 0;
   private rimeSession: string = '';
   private encoding: string = '';
   private candidateRevision: number = 0;
+  private presentation: PresentationBatch = new PresentationBatch();
+  private actorPresentation: PresentationBatch = new PresentationBatch();
+  private exposedCandidates: string[] = [];
+  private exposedHandles: CandidateHandle[] = [];
+  private candidateLease: number = 0;
+  private liveRows: LiveRow[] = [];
+  private exposedLiveRows: LiveRow[] = [];
+  private liveRaw: string = '';
+  bindPresentationFrame(schedule: (apply: () => void) => void): void {
+    this.presentation.setScheduler(schedule);
+    this.actorPresentation.setScheduler(schedule);
+    if (!this.live && !this.actorSuspended) this.presentCandidates(this.localCandidates.concat(this.cloudChoices));
+  }
+  unbindPresentationFrame(): void {
+    this.cancelFrontend();
+    // Drop the UIContext closure as well as pending frame payloads.
+    const schedule = (apply: () => void): void => { Promise.resolve().then(apply); };
+    this.presentation.setScheduler(schedule);
+    this.actorPresentation.setScheduler(schedule);
+  }
+  trimFrontendMemory(): void {
+    // Current exposure order/commit identities are semantic state, not an
+    // evictable cache. Do not shift visible slots or retire the editor on trim.
+    // Retain the single pending actor snapshot: it owns the next valid handles.
+    this.presentation.cancel();
+    this.cloudChoices = [];
+    this.cloudEpoch++;
+    clearTimeout(this.cloudTimer);
+    clearTimeout(this.candidateTimer);
+    imeStorage.setOrCreate('touchEpoch', (imeStorage.get<number>('touchEpoch') || 0) + 1);
+    if (!this.live && !this.actorSuspended) this.presentCandidates(this.localCandidates);
+  }
+  cancelFrontend(): void {
+    this.endDeletePress();
+    this.cancelClipboardPreview();
+    this.clearClipboardSuggestions();
+    this.candidateLease++;
+    this.presentation.cancel();
+    this.actorPresentation.cancel();
+    this.liveRows = [];
+    this.exposedLiveRows = [];
+    this.exposedCandidates = [];
+    this.cloudChoices = [];
+    this.cloudEpoch++;
+    clearTimeout(this.cloudTimer);
+    clearTimeout(this.candidateTimer);
+    imeStorage.setOrCreate('touchEpoch', (imeStorage.get<number>('touchEpoch') || 0) + 1);
+  }
+  private presentCandidates(rows: string[]): void {
+    const lease = this.candidateLease;
+    this.presentation.offer(() => {
+      if (lease !== this.candidateLease) return;
+      if (!this.exposedCandidates.length) this.exposedHandles = [];
+      const incoming: CandidateHandle[] = rows.map((text: string, index: number): CandidateHandle => {
+        const external = index >= this.localCandidates.length;
+        const source = external ? 'cloud' : 'rime';
+        const token = external ? text : String(this.candidateBase + index);
+        const contentKey = candidateContentKey(source, token, text, -1, -1);
+        return { session: this.rimeSession, generation: this.generation, lease, revision: this.candidateRevision,
+          token, text, external, source, contentKey,
+          presentationId: this.generation + ':' + lease + ':' + contentKey, consumeStart: -1, consumeEnd: -1 };
+      });
+      // Never rebind an exposed cloud slot to a later same-text local token.
+      // A withdrawn slot remains visible but the authority gate below revokes it.
+      const exposedTokens = new Set<string>(this.exposedHandles.map((old: CandidateHandle) => JSON.stringify([old.source, old.token])));
+      for (const handle of incoming) {
+        const identity = JSON.stringify([handle.source, handle.token]);
+        if (exposedTokens.has(identity)) continue;
+        exposedTokens.add(identity);
+        this.exposedHandles.push(handle);
+      }
+      const handles = this.exposedHandles.slice();
+      const values = handles.map((handle: CandidateHandle) => handle.text);
+      this.exposedCandidates = values;
+      if (!sameStrings(imeStorage.get<string[]>('candidates') || [], values)) imeStorage.setOrCreate('candidates', values);
+      const previous = imeStorage.get<CandidateHandle[]>('candidateHandles') || [];
+      if (previous.length !== handles.length || handles.some((next: CandidateHandle, index: number) => {
+        const old = previous[index];
+        return old.session !== next.session || old.generation !== next.generation || old.lease !== next.lease ||
+          old.revision !== next.revision || old.token !== next.token || old.text !== next.text || old.external !== next.external;
+      })) imeStorage.setOrCreate('candidateHandles', handles);
+    });
+  }
+  selectCandidateHandle(handle: CandidateHandle): void {
+    if (handle.lease !== this.candidateLease || handle.session !== this.rimeSession || handle.generation !== this.generation ||
+      handle.revision !== this.candidateRevision || this.actorSuspended || !this.client ||
+      !candidateAuthorized(handle, imeStorage.get<CandidateHandle[]>('candidateHandles') || [])) return;
+    if (imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('candidatesLoading') ||
+      imeStorage.get<boolean>('writeInFlight') || imeStorage.get<boolean>('commitNeedsConfirmation') ||
+      imeStorage.get<string>('voicePhase') !== 'idle') return;
+    if (handle.external && !this.cloudChoices.includes(handle.text)) return;
+    if (!handle.external && this.localCandidates[Number(handle.token) - this.candidateBase] !== handle.text) return;
+    this.playKeySound('selection');
+    this.rimeOperation(handle.external ? 'external' : 'select_absolute',
+      handle.external ? String(handle.revision) + '@' + handle.text : handle.token + '@' + String(handle.revision), false, undefined, undefined, handle);
+  }
   private voice: VoiceClient = new VoiceClient(true);
   private voiceGeneration: number = 0;
   private voiceReleaseRequested: boolean = false;
@@ -76,63 +530,307 @@ class InputSession {
   private candidateTimer: number = -1;
   private cloudChoices: string[] = [];
   private cloudSettings?: preferences.Preferences;
+  private settingsWrites: Promise<void> = Promise.resolve();
+  private settingKeysInFlight: Set<string> = new Set();
+  private actorSettingsPending: boolean = false;
+
+  private writeSetting(key: string, value: preferences.ValueType, publish: () => void,
+    settled?: (success: boolean) => void, eligible?: () => boolean): boolean {
+    const settings = this.cloudSettings;
+    const generation = this.generation;
+    if (!settings || !this.client) {
+      imeStorage.setOrCreate('settingsStatus', '设置尚未就绪，请重新聚焦后重试');
+      return false;
+    }
+    const ordinarySetting = key !== 'clipboard_history';
+    if (ordinarySetting && this.settingKeysInFlight.has(key)) return false;
+    if (ordinarySetting) this.settingKeysInFlight.add(key);
+    const current = (): boolean => this.generation === generation && this.cloudSettings === settings;
+    this.settingsWrites = this.settingsWrites.then(async () => {
+      let success = false;
+      try {
+        if (!current() || (eligible && !eligible())) return;
+        const existed = await settings.has(key);
+        const previous = await settings.get(key, value);
+        if (!current() || (eligible && !eligible())) return;
+        try {
+          await settings.put(key, value);
+          await settings.flush();
+          success = true;
+        } catch (_) {
+          // A failed flush can leave a dirty value in the Preferences instance.
+          // Restore it before any subsequent flush can commit that value.
+          try {
+            if (existed) await settings.put(key, previous);
+            else await settings.delete(key);
+            await settings.flush();
+          } catch (_) {
+            if (current()) {
+              this.cloudSettings = undefined;
+              this.resetClipboardHistory();
+            }
+          }
+          throw new Error('preference commit failed');
+        }
+        if (current() && (!eligible || eligible())) {
+          imeStorage.setOrCreate('settingsStatus', '');
+          publish();
+        }
+      } catch (_) {
+        console.warn('[OpenLess IME] preference write failed');
+        if (this.generation === generation) imeStorage.setOrCreate('settingsStatus',
+          this.cloudSettings ? '设置保存失败，已保留上次确认值' : '设置状态待核对，请重新聚焦');
+      } finally {
+        if (this.generation === generation) {
+          if (ordinarySetting) this.settingKeysInFlight.delete(key);
+          settled?.(success);
+        }
+      }
+    });
+    return true;
+  }
   private sound?: KeySound;
   private clipboard?: ClipboardHistory;
-  private clipboardSaving: Promise<void> = Promise.resolve();
+  private clipboardLoaded: boolean = false;
+  private clipboardLoading?: Promise<void>;
+  private clipboardPanelVisible: boolean = false;
+  setClipboardPanelVisible(visible: boolean): void {
+    this.clipboardPanelVisible = visible;
+    if (visible) this.prepareClipboardHistory();
+  }
+  private prepareClipboardHistory(): void { this.loadClipboardHistory().catch(() => {}); }
+  private resetClipboardHistory(): void {
+    this.clipboardRead++;
+    this.clipboardHistoryRevision++;
+    this.clipboard = new ClipboardHistory();
+    this.clipboardLoaded = false;
+    this.clipboardLoading = undefined;
+    this.cancelClipboardPreview();
+    imeStorage.setOrCreate('clipboardHistoryReady', false);
+    imeStorage.setOrCreate('clipboardItems', [] as ClipboardEntry[]);
+  }
+  private canMutateClipboard(): boolean {
+    return this.clipboardLoaded && this.cloudSettings !== undefined && this.restrictedGrant() !== undefined &&
+      imeStorage.get<boolean>('editorVerified') === true && !imeStorage.get<boolean>('password');
+  }
+  private loadClipboardHistory(): Promise<void> {
+    if (this.clipboardLoaded || !this.fullAccess() || !this.client || !imeStorage.get<boolean>('editorVerified') ||
+      imeStorage.get<boolean>('password') || !this.cloudSettings) return Promise.resolve();
+    if (this.clipboardLoading) return this.clipboardLoading;
+    const settings = this.cloudSettings;
+    const grant = this.restrictedGrant();
+    if (!grant) return Promise.resolve();
+    const read = this.clipboardRead;
+    const loading: Promise<void> = this.settingsWrites.then(() => {
+      if (!this.grantValid(grant) || settings !== this.cloudSettings || read !== this.clipboardRead || imeStorage.get<boolean>('password') ||
+        !imeStorage.get<boolean>('editorVerified')) return '[]';
+      return settings.get('clipboard_history', '[]');
+    }).then((wire: preferences.ValueType) => {
+      if (!this.grantValid(grant) || settings !== this.cloudSettings || read !== this.clipboardRead || imeStorage.get<boolean>('password') ||
+        !imeStorage.get<boolean>('editorVerified')) return;
+      if (typeof wire !== 'string') throw new Error('invalid clipboard store');
+      if (!this.clipboard) this.clipboard = new ClipboardHistory();
+      this.clipboard.load(wire);
+      this.clipboardLoaded = true;
+      imeStorage.setOrCreate('clipboardHistoryReady', true);
+      imeStorage.setOrCreate('clipboardItems', this.clipboard.list());
+      // Drop legacy persisted OTP/short-code rows, not just their UI preview.
+      if (wire !== this.clipboard.serialize()) this.saveClipboard();
+    }).catch(() => {
+      if (this.grantValid(grant) && read === this.clipboardRead) {
+        imeStorage.setOrCreate('clipboardStatus', '本地记录读取失败，请重新打开剪贴板重试');
+      }
+    }).finally(() => { if (this.clipboardLoading === loading) this.clipboardLoading = undefined; });
+    this.clipboardLoading = loading;
+    return loading;
+  }
   private clipboardBoard?: pasteboard.SystemPasteboard;
   private clipboardChanged: () => void = () => { this.refreshClipboard(); };
   private clipboardRead: number = 0;
+  private clipboardHistoryRevision: number = 0;
+  clipboardHistoryEpoch(): number { return this.clipboardHistoryRevision; }
+
+  /** Single source of capability gating; OpenLessInputMethod calls this on create and change. */
+  setSecurityMode(mode: number): void {
+    const normalized = ImeSecurityPolicy.normalize(mode);
+    const wasFullAccess = this.fullAccess();
+    this.modeEpoch++;
+    this.securityMode = normalized;
+    imeStorage.setOrCreate('securityMode', normalized);
+    imeStorage.setOrCreate('fullAccess', ImeSecurityPolicy.isFullAccess(normalized));
+    imeStorage.setOrCreate('securityStatus', ImeSecurityPolicy.status(normalized));
+    if (!this.fullAccess()) {
+      imeStorage.setOrCreate('dictionaryStatus', '公共词库：基础模式不可用');
+    } else if (imeStorage.get<boolean>('dictionaryAuto') === false) {
+      imeStorage.setOrCreate('dictionaryStatus', '公共词库：已关闭');
+    } else {
+      imeStorage.setOrCreate('dictionaryStatus', '公共词库：自动更新');
+    }
+    if (wasFullAccess && !this.fullAccess()) this.applyRestrictedMode();
+    else if (!wasFullAccess && this.fullAccess() && imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password')) {
+      this.watchClipboard();
+      if (this.clipboardPanelVisible) this.prepareClipboardHistory();
+    }
+  }
+
+  private fullAccess(): boolean {
+    return ImeSecurityPolicy.isFullAccess(this.securityMode);
+  }
+
+  /** Captures the authority for a restricted edit; null in BASIC/unknown or without a connection. */
+  private restrictedGrant(): RestrictedEditGrant | null {
+    const client = this.client;
+    if (!client || !this.fullAccess()) return null;
+    return {
+      modeEpoch: this.modeEpoch,
+      generation: this.generation,
+      queueEpoch: this.queueEpoch,
+      client: client,
+    };
+  }
+
+  /** The grant is still valid only on the same mode epoch, target, session and queue. */
+  private grantValid(grant: RestrictedEditGrant): boolean {
+    return this.fullAccess() && grant.modeEpoch === this.modeEpoch &&
+      grant.generation === this.generation && grant.queueEpoch === this.queueEpoch &&
+      grant.client === this.client;
+  }
+
+  /** User-triggered restricted action: returns false and explains why. */
+  private requireFullAccess(subject: string): boolean {
+    if (this.fullAccess()) return true;
+    imeStorage.setOrCreate('status', subject + '：基础模式不可用');
+    return false;
+  }
+
+  private releaseKeySound(): void {
+    const sound = this.sound;
+    this.sound = undefined;
+    if (sound) sound.dispose().catch(() => {});
+  }
+
+  private stopClipboardWatch(): void {
+    this.clearClipboardSuggestions();
+    this.resetClipboardHistory();
+    try { this.clipboardBoard?.off('update', this.clipboardChanged); } catch (_) {}
+    this.clipboardBoard = undefined;
+  }
+
+  /** FULL -> BASIC: stop every live restricted action without touching user prefs. */
+  private applyRestrictedMode(): void {
+    clearTimeout(this.cloudTimer);
+    this.cloudEpoch++;
+    this.cloudChoices = [];
+    imeStorage.setOrCreate('candidates', this.localCandidates);
+    this.stopClipboardWatch();
+    this.releaseKeySound();
+    // Cancelling releases recorder/ASR resources; it must never start capture.
+    this.cancelVoice();
+    imeStorage.setOrCreate('clipboardStatus', '基础模式：系统剪贴板不可用');
+  }
 
   attach(context: InputMethodExtensionContext, keyboard: inputMethodEngine.KeyboardController,
     client: inputMethodEngine.InputClient): void {
     if (this.client) this.detach();
     this.generation++;
+    this.liveQuarantined=false;this.liveCapable=false;this.liveChecking=false;
+    imeStorage.setOrCreate('actorBlocked',false);
     const generation = this.generation;
     this.context = context;
+    const storedMode = imeStorage.get<number>('securityMode');
+    this.securityMode = storedMode === undefined ? IME_SECURITY_UNKNOWN : ImeSecurityPolicy.normalize(storedMode);
+    imeStorage.setOrCreate('securityMode', this.securityMode);
+    imeStorage.setOrCreate('fullAccess', this.fullAccess());
+    imeStorage.setOrCreate('securityStatus', ImeSecurityPolicy.status(this.securityMode));
     this.keyboard = keyboard;
     this.client = client;
     this.cloudSettings = undefined;
-    this.clipboard = undefined;
+    imeStorage.setOrCreate('settingsStatus', '');
+    this.resetClipboardHistory();
     let clipboardAutoRead = false;
     try { clipboardAutoRead = context.resourceManager.getBooleanByName('ime_clipboard_auto_read'); } catch (_) {}
     imeStorage.setOrCreate('clipboardAutoRead', clipboardAutoRead);
     imeStorage.setOrCreate('clipboardStatus', clipboardAutoRead ? '' : '自动读取待权限开放；当前可主动粘贴并保存本地记录');
     imeStorage.setOrCreate('cloudEnabled', false);
-    preferences.getPreferences(context, { name: 'ime_cloud_candidates' }).then(async (settings: preferences.Preferences) => {
-      if (generation !== this.generation) return;
-      this.cloudSettings = settings;
+    this.settingsWrites.then(async (): Promise<preferences.Preferences> => {
+      // Main App and extension can live in different processes. Drain all old
+      // writes before opening the authoritative on-disk settings for this editor.
+      if (generation !== this.generation || this.client !== client) throw new Error('editor changed');
+      await preferences.removePreferencesFromCache(context, 'ime_cloud_candidates');
+      return preferences.getPreferences(context, { name: 'ime_cloud_candidates' });
+    }).then(async (settings: preferences.Preferences) => {
+      if (generation !== this.generation || this.client !== client || this.context !== context) return;
       const enabled = await settings.get('enabled', false);
       const publicUpdates = await settings.get('public_updates', true);
       const toolbar = await settings.get('toolbar_actions', 'layout,emoji,voice,settings');
       const font = Number(await settings.get('key_font_size', 22));
       const swipe = await settings.get('swipe_symbols', true);
       const sound = await settings.get('key_sound', false);
-      await this.clipboardSaving;
-      const clipboard = await settings.get('clipboard_history', '[]');
-      if (generation === this.generation) {
-        if (typeof clipboard === 'string') {
-          this.clipboard = new ClipboardHistory();
-          this.clipboard.load(clipboard);
-          imeStorage.setOrCreate('clipboardItems', this.clipboard.list());
-          this.refreshClipboard();
-        }
-        if ([20, 22, 24, 26].includes(font)) imeStorage.setOrCreate('keyFontSize', font);
+      const leftHand = await settings.get('actorLeftHand', false);
+      const mainInputMode = await settings.get('mainInputMode', 'text');
+      const letterMode = await settings.get('letterGestureMode', '');
+      const numbers = new Map<string, number>([['inkWidth', 3], ['inkColor', 0], ['holdDelay', 350], ['swipeDistance', 26]]);
+      for (const key of numbers.keys()) {
+        const fallback = numbers.get(key) ?? 0;
+        const value = await settings.get(key, fallback);
+        numbers.set(key, typeof value === 'number' ? value : fallback);
+      }
+      const flags = new Map<string, boolean>();
+      for(const option of ['inkFade','numberRowEnabled','secondaryPreview','keyPopup','doubleSpace','shiftLock','autoSpaceLetters','autoSpaceDigits','preeditCandidates']) {
+        const value=await settings.get(option,['inkFade','numberRowEnabled','secondaryPreview','keyPopup'].includes(option));
+        flags.set(option, value === true);
+      }
+      const size=Number(await settings.get('candidateSize',1));
+      const recent=String(await settings.get('kaomojiRecent',''));
+      const actorEnabled = await settings.get('actorEnabled', false);
+      const speechDraftEnabled = await settings.get('speechDraftEnabled', false);
+      const actorLearning = await settings.get('actorLearning', false);
+      const actorPro = await settings.get('actorPro', '{}');
+      const actorCalibration = await settings.get('actorCalibration', false);
+      const actorGlide = await settings.get('actorGlide', false);
+      // Personal history is intentionally absent from cold-start settings I/O.
+      if (generation === this.generation && this.client === client && this.context === context && !this.cloudSettings) {
+        this.cloudSettings = settings;
+        imeStorage.setOrCreate('actorLeftHand', leftHand === true);
+        imeStorage.setOrCreate('mainInputMode', mainInputMode === 'voice' ? 'voice' : 'text');
+        numbers.forEach((value: number, key: string) => imeStorage.setOrCreate(key, value));
+        flags.forEach((value: boolean, key: string) => imeStorage.setOrCreate(key, value));
+        imeStorage.setOrCreate('candidateSize', Number.isInteger(size) && size >= 0 && size <= 2 ? size : 1);
+        imeStorage.setOrCreate('kaomojiRecent', recent.split('\n').filter((s: string) => s.length > 0 && s.length <= 128).slice(0, 24));
+        if (this.clipboardPanelVisible) this.prepareClipboardHistory();
+        this.refreshClipboard();
+        imeStorage.setOrCreate('keyFontSize', [20, 22, 24, 26].includes(font) ? font : 22);
         imeStorage.setOrCreate('swipeSymbols', swipe !== false);
         imeStorage.setOrCreate('keySound', sound === true);
+        this.prewarmKeySound();
         if (typeof toolbar === 'string') {
           const actions = toolbar.split(',');
           if (actions.length === 4 && actions.every((action: string) => this.toolbarActionAllowed(action))) {
             imeStorage.setOrCreate('toolbarActions', actions);
           }
         }
+        imeStorage.setOrCreate('actorEnabled',actorEnabled===true);
+        imeStorage.setOrCreate('speechDraftEnabled',speechDraftEnabled===true);
+        imeStorage.setOrCreate('actorLearning',actorLearning===true);
+        imeStorage.setOrCreate('actorPro',typeof actorPro==='string'?actorPro:'{}');
+        imeStorage.setOrCreate('actorCalibration',actorCalibration===true);
+        const mode=typeof letterMode==='string'&&['NormalTap','Glide','OverlayHandwriting','SwipeCursor'].includes(letterMode)?letterMode:(actorGlide===true?'Glide':'NormalTap');
+        imeStorage.setOrCreate('letterGestureMode',mode);imeStorage.setOrCreate('actorGlide',mode==='Glide');
         imeStorage.setOrCreate('cloudEnabled', enabled === true);
+        this.maybeStartLive();
         imeStorage.setOrCreate('dictionaryAuto', publicUpdates === true);
         if (imeStorage.get<boolean>('rimeReady')) this.checkPublicDictionary(false);
       }
-    }).catch(() => {});
+    }).catch(() => {
+      if (generation === this.generation && this.client === client) {
+        console.warn('[OpenLess IME] preference snapshot failed');
+        imeStorage.setOrCreate('settingsStatus', '设置读取失败，请重新聚焦后重试');
+      }
+    });
     this.action = inputMethodEngine.ENTER_KEY_TYPE_UNSPECIFIED;
     this.resetObservation();
     this.compatibilityEditor = false;
+    this.plainBundle = '';
     imeStorage.setOrCreate('connected', true);
     imeStorage.setOrCreate('status', '可输入');
     imeStorage.setOrCreate('enterLabel', '换行');
@@ -147,11 +845,18 @@ class InputSession {
       imeStorage.setOrCreate('chinese', !password);
       imeStorage.setOrCreate('password', password);
       imeStorage.setOrCreate('editorVerified', true);
-      if (!password) this.watchClipboard();
+      if (!password) {
+        this.watchClipboard();
+        if (this.clipboardPanelVisible) this.prepareClipboardHistory();
+      }
       this.compatibilityEditor = !attribute.bundleName || attribute.bundleName === 'com.droi.tong';
+      if (!this.compatibilityEditor && attribute.inputPattern === inputMethodEngine.PATTERN_TEXT) {
+        this.plainBundle = attribute.bundleName || '';
+      }
       console.info('[OpenLess IME] editor transport=async-observed' +
         ' bundle=' + (attribute.bundleName || 'unknown'));
       if (!password) this.prepareRime(context, generation, true);
+      this.maybeStartLive();
       this.action = attribute.enterKeyType;
       let label = '换行';
       if (this.action === inputMethodEngine.ENTER_KEY_TYPE_SEND) label = '发送';
@@ -191,14 +896,17 @@ class InputSession {
       imeStorage.setOrCreate('rimeReady', true);
       this.publish(state);
       console.info('[OpenLess IME] editor ready learning=' + learning);
-      this.checkPublicDictionary(false);
+      if (this.fullAccess()) this.checkPublicDictionary(false);
     }).catch(() => { if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('status', '中文引擎加载失败，可切换英文'); });
   }
 
   detach(): void {
-    this.clipboardRead++;
-    try { this.clipboardBoard?.off('update', this.clipboardChanged); } catch (_) {}
-    this.clipboardBoard = undefined;
+    this.releaseKeySound();
+    this.stopLive();
+    this.stopClipboardWatch();
+    this.cloudSettings = undefined;
+    this.actorSettingsPending = false;
+    this.settingKeysInFlight.clear();
     clearTimeout(this.feedbackTimer);
     imeStorage.setOrCreate('symbolFeedback', '');
     this.cancelVoice();
@@ -220,29 +928,82 @@ class InputSession {
     imeStorage.setOrCreate('status', '等待输入框');
   }
 
-  private perform(kind: string, operation: (client: inputMethodEngine.InputClient) => Promise<boolean>): void {
+  private perform(kind: string,
+    operation: (client: inputMethodEngine.InputClient) => Promise<boolean>,
+    grant?: RestrictedEditGrant): void {
+    if(this.live||this.liveQuarantined){imeStorage.setOrCreate('status','请先完成事务输入');return;}
     const client = this.client;
     const generation = this.generation;
     const epoch = this.queueEpoch;
     if (!client) return;
+    if (grant && !this.grantValid(grant)) return;
+    if (!this.reserveEdit()) return;
     const task = this.queue.then(async (): Promise<void> => {
-      if (this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
+      if (this.live || this.liveQuarantined || this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
+      // A restricted edit must not run once its authority is gone.
+      if (grant && !this.grantValid(grant)) return;
       try {
         const ok = await operation(client);
         console.info('[OpenLess IME] ' + kind + ' result=' + ok);
-        if (this.client === client && this.generation === generation && epoch === this.queueEpoch) {
+        if (this.client === client && this.generation === generation && epoch === this.queueEpoch &&
+          (!grant || this.grantValid(grant))) {
           if (!ok && imeStorage.get<boolean>('pendingCommit')) imeStorage.setOrCreate('commitNeedsConfirmation', true);
           imeStorage.setOrCreate('status', ok ? '可输入' : '输入未成功，请重新选择输入框');
         }
       } catch (error) {
-        if (this.client === client && this.generation === generation && epoch === this.queueEpoch) {
+        if (this.client === client && this.generation === generation && epoch === this.queueEpoch &&
+          (!grant || this.grantValid(grant))) {
           if (imeStorage.get<boolean>('pendingCommit')) imeStorage.setOrCreate('commitNeedsConfirmation', true);
           imeStorage.setOrCreate('status', '输入未成功，请重新选择输入框');
         }
         console.error('[OpenLess IME] ' + kind + ' failed code=' + (error as BusinessError).code);
       }
     });
-    this.queue = task.catch(() => {});
+    this.queue = task.catch(() => {}).finally(() => { this.pendingEdits--; });
+  }
+
+  private editorCommand(kind: string, operation: (client: inputMethodEngine.InputClient) => Promise<void>, requiresFull: boolean = false): void {
+    if (!this.client || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
+    if (imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('commitNeedsConfirmation')) {
+      imeStorage.setOrCreate('status', '请先确认待写入的候选词');
+      return;
+    }
+    if (requiresFull && !this.requireFullAccess(kind)) return;
+    this.perform(kind, async (client: inputMethodEngine.InputClient): Promise<boolean> => {
+      await operation(client);
+      return true;
+    });
+  }
+
+  moveCursor(direction: number): void {
+    if (direction < 1 || direction > 4) return;
+    this.editorCommand('移动光标', (client: inputMethodEngine.InputClient) => client.moveCursor(direction));
+  }
+
+  selectByMovement(direction: number): void {
+    if (direction < 1 || direction > 4) return;
+    this.editorCommand('扩展选区', (client: inputMethodEngine.InputClient) =>
+      client.selectByMovement({ direction: direction }));
+  }
+
+  selectAll(): void {
+    this.editorCommand('全选', (client: inputMethodEngine.InputClient) =>
+      client.sendExtendAction(0 as inputMethodEngine.ExtendAction));
+  }
+
+  copySelection(): void {
+    this.editorCommand('复制选区', (client: inputMethodEngine.InputClient) =>
+      client.sendExtendAction(4 as inputMethodEngine.ExtendAction), true);
+  }
+
+  cutSelection(): void {
+    this.editorCommand('剪切选区', (client: inputMethodEngine.InputClient) =>
+      client.sendExtendAction(3 as inputMethodEngine.ExtendAction), true);
+  }
+
+  pasteSelection(): void {
+    this.editorCommand('粘贴选区', (client: inputMethodEngine.InputClient) =>
+      client.sendExtendAction(5 as inputMethodEngine.ExtendAction), true);
   }
 
   private resetObservation(): void {
@@ -254,20 +1015,37 @@ class InputSession {
   }
 
   observeSelection(begin: number, end: number): void {
-    if (!this.client || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
+    if (!this.client || (imeStorage.get<boolean>('editorVerified') && imeStorage.get<boolean>('password'))) return;
+    // Position metadata may arrive before attributes; retain it but never read text or admit
+    // a live actor until the Normal-field verification below has completed.
+    if (this.selectionBegin !== Math.min(begin,end) || this.selectionEnd !== Math.max(begin,end)) this.invalidateVoiceTarget();
     this.selectionBegin = Math.min(begin, end);
     this.selectionEnd = Math.max(begin, end);
+    if (!imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
+    if(this.livePort?.observeMetadata(this.selectionBegin,this.selectionEnd))this.live?.observe();
+    this.observeLive();this.maybeStartLive();
   }
 
   observeText(text: string): void {
     if (!this.client || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
     if (this.expectedText !== undefined && text === this.expectedText) this.confirmWrite?.();
+    if (this.observedText !== text) this.invalidateVoiceTarget();
     this.observedText = text.length <= 4096 ? text : undefined;
+    if(this.livePort?.observeMetadata(this.selectionBegin,this.selectionEnd,this.observedText))this.live?.observe();
+    this.observeLive();this.maybeStartLive();
   }
+  private observeLive():void{const port=this.livePort;if(!port||port.writing)return;try{const old=JSON.stringify(port.last?.state);const next=JSON.stringify(port.readNow()?.state);if(old!==next)this.live?.observe();}catch(_){this.live?.observe();}}
 
-  private async writeText(client: inputMethodEngine.InputClient, text: string): Promise<boolean> {
+  private async writeText(client: inputMethodEngine.InputClient, text: string,
+    grant?: RestrictedEditGrant): Promise<boolean> {
+    if (grant && !this.grantValid(grant)) return false;
+    if(this.live||this.liveQuarantined)throw new Error('事务输入尚未移交，未重复写入');
     if (this.compatibilityEditor &&
       imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password')) {
+      // Advancing Rime means the commit was dispatched, not that the host
+      // acknowledged it. A missing bridge reply must not lock composition.
+      // Dispatch once and never replay a late or failed operation.
+      if (grant && !this.grantValid(grant)) return false;
       this.observeDispatched(client, client.insertText(text), 'write');
       console.info('[OpenLess IME] compatibility write dispatched without acknowledgement');
       return true;
@@ -285,8 +1063,16 @@ class InputSession {
     const deadline = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 800); });
     imeStorage.setOrCreate('writeInFlight', true);
     try {
-      const sent = Promise.resolve().then(() => client.insertText(text)).then((ok: boolean) => {
-        if (ok) return true;
+      // Send once. The bridge may apply the edit without returning its IPC
+      // acknowledgement. Exact text notifications can independently confirm it.
+      const sent = Promise.resolve().then(() => {
+        // Final microtask recheck: revocation between capture and dispatch must
+        // prevent the clipboard payload from reaching the editor at all.
+        if (grant && !this.grantValid(grant)) return null;
+        return client.insertText(text);
+      }).then((dispatch: boolean | null) => {
+        if (dispatch === null) return false;
+        if (dispatch) return true;
         return observed;
       }).catch(() => observed);
       const ok = await Promise.race([sent, observed, deadline]);
@@ -309,7 +1095,8 @@ class InputSession {
     }
   }
 
-  private async deleteText(client: inputMethodEngine.InputClient): Promise<boolean> {
+  private async deleteText(client: inputMethodEngine.InputClient, valid: () => boolean = (): boolean => true): Promise<boolean> {
+    if(this.live||this.liveQuarantined||!valid())return false;
     if (this.compatibilityEditor && imeStorage.get<boolean>('editorVerified') &&
       !imeStorage.get<boolean>('password')) {
       this.observeDispatched(client, client.deleteForward(1), 'delete');
@@ -317,7 +1104,7 @@ class InputSession {
     }
     let timer: number = -1;
     const deadline = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 800); });
-    try { return await Promise.race([Promise.resolve().then(() => client.deleteForward(1)), deadline]); }
+    try { return await Promise.race([Promise.resolve().then(() => valid() ? client.deleteForward(1) : false), deadline]); }
     finally { clearTimeout(timer); }
   }
 
@@ -337,6 +1124,7 @@ class InputSession {
   }
 
   private async sendAction(client: inputMethodEngine.InputClient, action: number): Promise<boolean> {
+    if(this.live||this.liveQuarantined)return false;
     if (this.compatibilityEditor && imeStorage.get<boolean>('editorVerified') &&
       !imeStorage.get<boolean>('password')) {
       this.observeDispatched(client, client.sendKeyFunction(action), 'action');
@@ -345,8 +1133,40 @@ class InputSession {
     return client.sendKeyFunction(action);
   }
 
+  /**
+   * Clipboard payloads are opaque literal data, never pinyin keys. Chinese
+   * input first settles its existing typed composition, while the clipboard
+   * payload stays outside Rime and needs the original grant at dispatch.
+   */
+  private insertRestrictedClipboard(text: string, grant: RestrictedEditGrant): void {
+    if (!text || !this.grantValid(grant)) return;
+    if (this.live) {
+      if (this.liveQuarantined || this.live.hasDraft()) { imeStorage.setOrCreate('status', '请先确认或取消当前草稿，再粘贴'); return; }
+      // The active actor remains the sole writer; explicit literal insertion
+      // neither feeds the decoder nor falls back to the legacy host writer.
+      this.playKeySound('selection');
+      this.live.insertLiteral(text);
+      return;
+    }
+    this.playKeySound();
+    if (imeStorage.get<boolean>('chinese')) {
+      // Preserve the normal Chinese order: confirm the current typed
+      // composition, write that commit, then insert the clipboard payload as a
+      // literal. Single ASCII letters also stay literal (never a pinyin key).
+      // The bridge confirm ignores its argument, so the payload never enters
+      // the engine and cannot be revived by a later ordinary space.
+      this.rimeOperation('literal', text, false, grant);
+      return;
+    }
+    this.perform('clipboard insert',
+      (client: inputMethodEngine.InputClient) => this.writeText(client, text, grant), grant);
+  }
+
   insert(text: string): void {
     this.playKeySound();
+    if(this.liveQuarantined)return;
+    if(this.live){this.live.input(text);return;}
+    this.maybeStartLive();
     if (imeStorage.get<boolean>('chinese') && /^[a-z]$/i.test(text)) {
       this.rimeOperation('key', text.toLowerCase().charCodeAt(0).toString());
       return;
@@ -356,6 +1176,20 @@ class InputSession {
   }
 
   bindingVersion(): number { return this.generation; }
+  frontendAvailability(): string {
+    const path = this.live ? '本地事务实验路径' : imeStorage.get<boolean>('rimeReady') ? '基础 Rime' : '引擎准备中';
+    const restricted = !this.fullAccess() || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password');
+    return '当前路径：' + path + (restricted ? '；当前字段禁用智能剪贴板/个人历史' : '；智能剪贴板需系统粘贴授权') +
+      '。未知消费范围保持未知；未协商的新引擎能力不自动启用。';
+  }
+  frontendDiagnostics(): string {
+    return '匿名本机会话计数（请求/回调应用/合并/取消）：基础 ' + this.presentation.diagnostics().join('/') +
+      '；实验 ' + this.actorPresentation.diagnostics().join('/') + '。回调应用不代表实际像素呈现；真机延迟尚未测量。' +
+      ' 音效请求/派发/冷态跳过/失败：' + (this.sound?.diagnostics() || '0/0/0/0') +
+      '；仅内存数字，不含文本、不持久化、不上传；派发不等于硬件发声。' +
+      ' 首次排队至帧回调等待桶（≤4/8/16/32/100/>100ms）：基础 ' + this.presentation.timingDiagnostics().join('/') +
+      '；实验 ' + this.actorPresentation.timingDiagnostics().join('/') + '。系统时钟回退样本丢弃，非触摸到像素延迟。';
+  }
 
   private symbolMessage(message: string): void {
     clearTimeout(this.feedbackTimer);
@@ -365,6 +1199,8 @@ class InputSession {
 
   insertSymbol(text: string): void {
     this.playKeySound();
+    if(this.liveQuarantined)return;
+    if(this.live){this.live.input(text);return;}
     if (!this.client) { this.symbolMessage('请先选择输入框'); return; }
     this.symbolMessage('正在输入「' + text + '」');
     if (imeStorage.get<boolean>('chinese')) { this.rimeOperation('literal', text, true); return; }
@@ -379,12 +1215,22 @@ class InputSession {
     });
   }
 
-  backspace(): void {
-    this.playKeySound();
-    this.rimeOperation('backspace', '');
+  backspace(repeat: boolean = false): void {
+    if (repeat && (!this.deleteHeld || this.repeatPending)) return;
+    this.playKeySound('function');
+    if(this.liveQuarantined)return;
+    const press = this.deletePress;
+    const valid = (): boolean => !repeat || (this.deleteHeld && press === this.deletePress);
+    if(this.live){this.live.backspace(repeat ? valid : undefined);return;}
+    if (repeat) this.repeatPending = true;
+    this.rimeOperation('backspace', '', false, undefined, undefined, undefined, valid,
+      (): void => { if (repeat) this.repeatPending = false; });
   }
 
   private resetCandidates(): void {
+    this.cancelFrontend();
+    this.exposedCandidates = [];
+    imeStorage.setOrCreate('candidateHandles', [] as CandidateHandle[]);
     clearTimeout(this.candidateTimer);
     this.cloudEpoch++;
     clearTimeout(this.cloudTimer);
@@ -402,18 +1248,24 @@ class InputSession {
   }
 
   private publish(state: RimeState): void {
+    if(this.live||this.liveQuarantined)return;
     clearTimeout(this.candidateTimer);
     this.cloudEpoch++;
     clearTimeout(this.cloudTimer);
     this.cloudChoices = [];
     this.localCandidates = state.candidates;
     if (state.page === 0 && state.candidates.length > 0) this.candidatePageSize = state.candidates.length;
+    const previousBase = this.candidateBase;
     this.candidateBase = state.candidateOffset ?? state.page * this.candidatePageSize;
     this.candidatesAppended = false;
+    if (this.candidateRevision !== state.revision || this.encoding !== state.input || previousBase !== this.candidateBase) {
+      this.candidateLease++;
+      this.exposedCandidates = [];
+    }
     this.candidateRevision = state.revision;
     this.encoding = state.input;
     imeStorage.setOrCreate('preedit', state.preedit || state.input);
-    imeStorage.setOrCreate('candidates', state.candidates);
+    this.presentCandidates(state.candidates);
     imeStorage.setOrCreate('page', state.page);
     imeStorage.setOrCreate('hasNext', state.hasNext);
     imeStorage.setOrCreate('pendingCommit', !!state.commit);
@@ -431,114 +1283,226 @@ class InputSession {
     const generation = this.generation;
     const epoch = this.cloudEpoch;
     const input = this.encoding;
-    if (context && input.length >= 2 && this.candidateBase === 0 && !imeStorage.get<boolean>('pendingCommit') &&
+    if (context && this.fullAccess() && input.length >= 2 && this.candidateBase === 0 && !imeStorage.get<boolean>('pendingCommit') &&
       imeStorage.get<boolean>('chinese') &&
       imeStorage.get<boolean>('cloudEnabled') && imeStorage.get<boolean>('editorVerified') &&
       !imeStorage.get<boolean>('password') && /^[a-z']{2,64}$/.test(input)) {
       this.cloudTimer = setTimeout(() => {
-        if (this.cloudInFlight || epoch !== this.cloudEpoch || generation !== this.generation || !imeStorage.get<boolean>('cloudEnabled')) return;
+        if (this.cloudInFlight || !this.fullAccess() || epoch !== this.cloudEpoch || generation !== this.generation || !imeStorage.get<boolean>('cloudEnabled')) return;
         this.cloudInFlight = true;
         cloudCandidates(context.filesDir, context.cacheDir, input).then((rows: string[]) => {
           console.info('[OpenLess IME] cloud response candidates=' + rows.length);
-          if (epoch !== this.cloudEpoch || generation !== this.generation || !imeStorage.get<boolean>('cloudEnabled')) return;
+          if (!this.fullAccess() || epoch !== this.cloudEpoch || generation !== this.generation || !imeStorage.get<boolean>('cloudEnabled')) return;
           this.cloudChoices = rows.filter((text: string) => !this.localCandidates.includes(text));
-          imeStorage.setOrCreate('candidates', this.localCandidates.slice(0, 1).concat(this.cloudChoices).concat(this.localCandidates.slice(1)));
+          this.presentCandidates(this.localCandidates.concat(this.cloudChoices));
         }).catch(() => {}).finally(() => {
           this.cloudInFlight = false;
-          if (epoch !== this.cloudEpoch) this.scheduleCloud();
+          if (epoch !== this.cloudEpoch && this.fullAccess()) this.scheduleCloud();
         });
       }, 180);
     }
   }
 
   toggleCloudCandidates(): void {
-    if (!this.cloudSettings) { imeStorage.setOrCreate('status', '云候选设置暂不可用'); return; }
+    if (!this.requireFullAccess('云候选')) return;
     const enabled = !imeStorage.get<boolean>('cloudEnabled');
-    imeStorage.setOrCreate('cloudEnabled', enabled);
-    this.cloudEpoch++;
-    clearTimeout(this.cloudTimer);
-    this.cloudChoices = [];
-    imeStorage.setOrCreate('candidates', this.localCandidates);
-    if (this.cloudSettings) {
-      this.cloudSettings.put('enabled', enabled).then(() => this.cloudSettings?.flush()).catch(() => {});
-    }
+    this.writeSetting('enabled', enabled, () => {
+      imeStorage.setOrCreate('cloudEnabled', enabled);
+      this.cloudEpoch++;
+      clearTimeout(this.cloudTimer);
+      this.cloudChoices = [];
+      this.candidateLease++;
+      this.exposedCandidates = [];
+      this.presentCandidates(this.localCandidates);
+    });
   }
 
   checkPublicDictionary(force: boolean = true): void {
+    if (!this.fullAccess()) { imeStorage.setOrCreate('dictionaryStatus', '公共词库：基础模式不可用'); return; }
     if (!force && (!this.cloudSettings || !imeStorage.get<boolean>('dictionaryAuto'))) return;
     const context = this.context;
     if (!context) return;
+    const generation = this.generation;
+    const modeEpoch = this.modeEpoch;
     imeStorage.setOrCreate('dictionaryStatus', '公共词库：正在检查');
     refreshPublicDictionary(context.filesDir, context.cacheDir, force).then((info: PublicDictionaryInfo | undefined) => {
+      // A result started before a mode flip (or target change) must not claim
+      // success afterwards; the fullAccess check alone would miss FULL->BASIC->FULL.
+      if (!this.fullAccess() || this.modeEpoch !== modeEpoch || this.generation !== generation ||
+        this.context !== context) return;
       imeStorage.setOrCreate('dictionaryStatus', !info ? '公共词库：离线可用，稍后重试' : info.pending ?
         '公共词库：已更新，下次启动生效' : '公共词库：已检查');
-    }).catch(() => { imeStorage.setOrCreate('dictionaryStatus', '公共词库：离线可用，稍后重试'); });
+    }).catch(() => {
+      if (!this.fullAccess() || this.modeEpoch !== modeEpoch || this.generation !== generation ||
+        this.context !== context) return;
+      imeStorage.setOrCreate('dictionaryStatus', '公共词库：离线可用，稍后重试');
+    });
   }
 
   togglePublicDictionaryUpdates(): void {
-    const settings = this.cloudSettings;
-    if (!settings) return;
+    if (!this.requireFullAccess('公共词库更新')) return;
     const enabled = !imeStorage.get<boolean>('dictionaryAuto');
-    imeStorage.setOrCreate('dictionaryAuto', enabled);
-    settings.put('public_updates', enabled).then(() => settings.flush()).catch(() => {});
-    if (enabled) this.checkPublicDictionary(false);
+    this.writeSetting('public_updates', enabled, () => {
+      imeStorage.setOrCreate('dictionaryAuto', enabled);
+      if (enabled) this.checkPublicDictionary(false);
+    });
   }
 
   private toolbarActionAllowed(action: string): boolean {
-    return ['layout', 'emoji', 'voice', 'settings', 'symbols', 'numbers', 'language', 'inputMethods'].includes(action);
+    return ['hidden','layout', 'emoji', 'voice', 'settings', 'symbols', 'numbers', 'language', 'inputMethods'].includes(action);
   }
 
+  moveToolbarAction(slot: number, delta: number): void {
+    const to = slot + delta;
+    if (!Number.isInteger(slot) || slot < 0 || slot >= 4 || to < 0 || to >= 4) return;
+    const actions = (imeStorage.get<string[]>('toolbarActions') || ['layout', 'emoji', 'voice', 'settings']).slice();
+    const value = actions[slot];
+    actions[slot] = actions[to];
+    actions[to] = value;
+    this.saveToolbarActions(actions);
+  }
   setToolbarAction(slot: number, action: string): void {
-    const settings = this.cloudSettings;
-    if (!settings || slot < 0 || slot > 3 || !Number.isInteger(slot) || !this.toolbarActionAllowed(action)) return;
+    if (slot < 0 || slot > 3 || !Number.isInteger(slot) || !this.toolbarActionAllowed(action)) return;
     const actions = (imeStorage.get<string[]>('toolbarActions') || ['layout', 'emoji', 'voice', 'settings']).slice();
     actions[slot] = action;
-    imeStorage.setOrCreate('toolbarActions', actions);
-    settings.put('toolbar_actions', actions.join(',')).then(() => settings.flush()).catch(() => {
-      imeStorage.setOrCreate('status', '快捷入口保存失败，请重试');
-    });
+    this.saveToolbarActions(actions);
+  }
+  private saveToolbarActions(actions: string[]): void {
+    this.writeSetting('toolbar_actions', actions.join(','), () => imeStorage.setOrCreate('toolbarActions', actions));
   }
 
   setKeyFontSize(size: number): void {
     if (![20, 22, 24, 26].includes(size)) return;
-    imeStorage.setOrCreate('keyFontSize', size);
-    this.cloudSettings?.put('key_font_size', size).then(() => this.cloudSettings?.flush()).catch(() => {});
+    this.writeSetting('key_font_size', size, () => imeStorage.setOrCreate('keyFontSize', size));
   }
 
   toggleKeyOption(option: string): void {
     if (option !== 'swipeSymbols' && option !== 'keySound') return;
+    if (option === 'keySound' && !imeStorage.get<boolean>('keySound') && !this.requireFullAccess('按键音')) return;
     const enabled = !imeStorage.get<boolean>(option);
-    imeStorage.setOrCreate(option, enabled);
-    this.cloudSettings?.put(option === 'swipeSymbols' ? 'swipe_symbols' : 'key_sound', enabled)
-      .then(() => this.cloudSettings?.flush()).catch(() => {});
-    if (option === 'keySound' && enabled) this.playKeySound();
+    this.writeSetting(option === 'swipeSymbols' ? 'swipe_symbols' : 'key_sound', enabled, () => {
+      imeStorage.setOrCreate(option, enabled);
+      if (option === 'keySound' && enabled && this.fullAccess()) this.playKeySound();
+    });
   }
 
-  private playKeySound(): void {
+  private prewarmKeySound(): void {
+    if (!this.context || !this.client || !this.fullAccess() || !imeStorage.get<boolean>('keySound')) return;
+    if (!this.sound) this.sound = new KeySound();
+    const generation = this.generation;
+    this.sound.prewarm(this.context, () => this.fullAccess() && this.generation === generation &&
+      imeStorage.get<boolean>('keySound') === true && this.client !== undefined);
+  }
+
+  cycleFeedbackProfile(): void {
+    if (!this.requireFullAccess('音触舒适度')) return;
+    const current = imeStorage.get<number>('feedbackProfile') ?? 1;
+    imeStorage.setOrCreate('feedbackProfile', (current + 1) % 3);
+    // Changing comfort must not implicitly enable sound or vibration.
+  }
+
+  private lastFeedbackAt: number = 0;
+  feedback(intent: string): void { this.playKeySound(intent); }
+  private playKeySound(intent: string = 'tap'): void {
+    if (!this.fullAccess() || !this.client) return;
+    const now = Date.now();
+    const profile = imeStorage.get<number>('feedbackProfile') ?? 1;
+    const duration = tunedFeedbackDuration(intent, imeStorage.get<boolean>('imeReducedMotion') === true, profile);
+    if (imeStorage.get<boolean>('imeHaptic') && duration > 0 && now - this.lastFeedbackAt >= 45) {
+      this.lastFeedbackAt = now;
+      // API 9 time-mode vibration. Unsupported hardware/permission is visual-only.
+      try { vibrator.startVibration({ type: 'time', duration }, { usage: 'touch' }).catch(() => {}); } catch (_) {}
+    }
     if (!imeStorage.get<boolean>('keySound') || !this.context) return;
     if (!this.sound) this.sound = new KeySound();
-    this.sound.play(this.context);
+    const generation = this.generation;
+    this.sound.play(this.context, () => this.fullAccess() && this.generation === generation &&
+      imeStorage.get<boolean>('keySound') === true && this.client !== undefined,
+      feedbackGain(intent, profile));
   }
 
-  pasteClipboard(): void {
+  private clipboardSuggestions: ClipboardSuggestion[] = [];
+  private suggestionTimer: number = -1;
+  private suggestionSequence: number = 0;
+  private suggestionGrant?: RestrictedEditGrant;
+  private clearClipboardSuggestions(): void {
+    clearTimeout(this.suggestionTimer);
+    this.clipboardSuggestions = [];
+    this.suggestionGrant = undefined;
+    imeStorage.setOrCreate('clipboardSuggestions', [] as ClipboardSuggestion[]);
+  }
+  private offerClipboardSuggestions(text: string): void {
+    this.clearClipboardSuggestions();
+    this.suggestionGrant = this.restrictedGrant() || undefined;
+    const sequence = ++this.suggestionSequence;
+    this.clipboardSuggestions = structuredClipboard(text, Date.now()).map((row: ClipboardSuggestion): ClipboardSuggestion => ({
+      id: sequence + ':' + row.id, kind: row.kind, label: row.label, value: row.value, expiresAt: row.expiresAt
+    }));
+    imeStorage.setOrCreate('clipboardSuggestions', this.clipboardSuggestions.slice());
+    this.suggestionTimer = setTimeout(() => { this.clearClipboardSuggestions(); }, 120000);
+  }
+  useClipboardSuggestion(id: string): void {
+    if (!this.requireFullAccess('剪贴板建议')) return;
+    const grant = this.suggestionGrant;
+    if (!grant || !this.grantValid(grant) || imeStorage.get<boolean>('password') || !imeStorage.get<boolean>('editorVerified')) {
+      this.clearClipboardSuggestions(); return;
+    }
+    const row = this.clipboardSuggestions.find((item: ClipboardSuggestion) => item.id === id);
+    if (!row) return;
+    if (row.expiresAt <= Date.now()) { this.clearClipboardSuggestions(); return; }
+    if (this.live && (this.liveQuarantined || this.live.hasDraft())) {
+      imeStorage.setOrCreate('status', '请先确认或取消当前草稿，建议保留至到期'); return;
+    }
+    const text = row.value;
+    this.clearClipboardSuggestions();
+    this.insertRestrictedClipboard(text, grant);
+  }
+
+  toggleAccessibility(option: string): void {
+    if (!['imeReducedMotion', 'imeHighContrast', 'imeHaptic'].includes(option)) return;
+    if (option === 'imeHaptic' && !this.requireFullAccess('触觉反馈')) return;
+    const enabled = imeStorage.get<boolean>(option) !== true;
+    // These are session recipes, not an unconfirmed persistent preference.
+    imeStorage.setOrCreate(option, enabled);
+  }
+
+  pasteClipboard(previewOnly: boolean = false): void {
+    if (!this.requireFullAccess('剪贴板') || imeStorage.get<boolean>('password') ||
+      (previewOnly && !imeStorage.get<boolean>('editorVerified'))) return;
     if (!this.client || imeStorage.get<boolean>('pendingCommit')) return;
-    const generation = this.generation;
+    const grant = this.restrictedGrant();
+    if (!grant) return;
+    const lease = this.candidateLease;
     pasteboard.getSystemPasteboard().getData().then((data: pasteboard.PasteData) => {
-      if (generation !== this.generation) return;
+      // The read itself is part of the restricted action: no queueing across a
+      // mode change, field change, queue reset or frontend hide may revive it.
+      if (lease !== this.candidateLease || !this.grantValid(grant)) return;
+      if (typeof data.getTag === 'function' && /sensitive|private|secret|password|credential/i.test(data.getTag())) {
+        this.clearClipboardSuggestions();
+        imeStorage.setOrCreate('clipboardStatus', '敏感剪贴板内容不读取、不保存'); return;
+      }
       const text = data.getPrimaryText();
       if (text) {
-        if (imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password')) {
-          this.clipboard?.add(text);
-          this.saveClipboard();
+        if (previewOnly) {
+          this.offerClipboardSuggestions(text);
+          imeStorage.setOrCreate('clipboardStatus', '本次建议仅内存保留120秒；验证码不保存。链接/单号未联网核验。');
+          return;
         }
-        this.insert(text);
+        if (imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password') && !containsOtp(text)) {
+          this.loadClipboardHistory().then(() => {
+            if (lease === this.candidateLease && this.grantValid(grant) && this.canMutateClipboard()) { this.clipboard?.add(text); this.saveClipboard(); }
+          }).catch(() => {});
+        }
+        this.insertRestrictedClipboard(text, grant);
       } else imeStorage.setOrCreate('status', '剪贴板中没有文字');
     }).catch(() => {
-      if (generation === this.generation) imeStorage.setOrCreate('clipboardStatus', '无法读取剪贴板，请检查剪贴板授权后重试');
+      // A late rejection must not rewrite status after revocation either.
+      if (lease === this.candidateLease && this.grantValid(grant)) imeStorage.setOrCreate('clipboardStatus', '无法读取剪贴板，请检查剪贴板授权后重试');
     });
   }
 
   private watchClipboard(): void {
+    if (!this.fullAccess()) { this.stopClipboardWatch(); return; }
     if (!imeStorage.get<boolean>('clipboardAutoRead')) return;
     if (!this.clipboardBoard) {
       try {
@@ -550,17 +1514,28 @@ class InputSession {
   }
 
   refreshClipboard(): void {
+    if (!this.fullAccess()) return;
     if (!imeStorage.get<boolean>('clipboardAutoRead') || !this.client || !this.clipboard || !imeStorage.get<boolean>('editorVerified') ||
       imeStorage.get<boolean>('password')) return;
+    if (!this.clipboardLoaded) {
+      this.loadClipboardHistory().then(() => { if (this.clipboardLoaded) this.refreshClipboard(); }).catch(() => {});
+      return;
+    }
     const generation = this.generation;
+    const modeEpoch = this.modeEpoch;
     const read = ++this.clipboardRead;
     pasteboard.getSystemPasteboard().getData().then((data: pasteboard.PasteData) => {
-      if (generation !== this.generation || read !== this.clipboardRead) return;
+      if (!this.fullAccess() || modeEpoch !== this.modeEpoch || generation !== this.generation ||
+        read !== this.clipboardRead) return;
+      if (typeof data.getTag === 'function' && /sensitive|private|secret|password|credential/i.test(data.getTag())) {
+        imeStorage.setOrCreate('clipboardStatus', '敏感剪贴板内容不读取、不保存'); return;
+      }
       const text = data.getPrimaryText();
-      if (text) { this.clipboard?.add(text); this.saveClipboard(); }
+      if (text && this.canMutateClipboard()) { this.clipboard?.add(text); this.saveClipboard(); }
       imeStorage.setOrCreate('clipboardStatus', text ? '已读取系统剪贴板，复制新文字后自动更新' : '系统剪贴板中没有文字');
     }).catch((error: BusinessError) => {
-      if (generation !== this.generation || read !== this.clipboardRead) return;
+      if (!this.fullAccess() || modeEpoch !== this.modeEpoch || generation !== this.generation ||
+        read !== this.clipboardRead) return;
       imeStorage.setOrCreate('clipboardStatus', error.code === 201 ?
         '请先授权读取剪贴板，再返回输入框' : '暂时无法读取系统剪贴板，请刷新重试');
       console.warn('[OpenLess IME] clipboard read failed code=' + error.code);
@@ -568,6 +1543,7 @@ class InputSession {
   }
 
   authorizeClipboard(): void {
+    if (!this.requireFullAccess('剪贴板授权')) return;
     if (!imeStorage.get<boolean>('clipboardAutoRead')) return;
     this.context?.startAbility({ bundleName: 'openless.hm.com', abilityName: 'EntryAbility',
       parameters: { requestClipboardPermission: true } }).catch(() => {
@@ -576,37 +1552,85 @@ class InputSession {
   }
 
   private saveClipboard(): void {
-    if (!this.clipboard) return;
-    imeStorage.setOrCreate('clipboardItems', this.clipboard.list());
-    const settings = this.cloudSettings;
-    const generation = this.generation;
-    if (!settings) return;
-    const saved = this.clipboard.serialize();
-    this.clipboardSaving = this.clipboardSaving.then(() => settings.put('clipboard_history', saved)).then(() => settings.flush()).catch(() => {
-      if (generation === this.generation) imeStorage.setOrCreate('status', '剪贴板记录保存失败');
-    });
+    const history = this.clipboard;
+    if (!history || !this.canMutateClipboard()) return;
+    const saved = history.serialize();
+    const rows = history.list();
+    const eligible = (): boolean => this.clipboard === history && this.canMutateClipboard();
+    this.writeSetting('clipboard_history', saved, () => imeStorage.setOrCreate('clipboardItems', rows), (success: boolean) => {
+      if (!success && this.clipboard === history) {
+        this.resetClipboardHistory();
+        imeStorage.setOrCreate('clipboardStatus', '剪贴板记录保存失败，正在重新读取');
+        this.prepareClipboardHistory();
+      }
+    }, eligible);
   }
 
   pasteClipboardItem(id: string): void {
+    if (!this.requireFullAccess('剪贴板') || imeStorage.get<boolean>('password') || !imeStorage.get<boolean>('editorVerified')) return;
+    if (!this.canMutateClipboard()) return;
     const text = this.clipboard?.get(id);
     if (!text || !this.client || imeStorage.get<boolean>('pendingCommit')) return;
-    this.clipboard?.add(text); this.saveClipboard(); this.insert(text);
+    const grant = this.restrictedGrant();
+    if (!grant) return;
+    if (clipboardNeedsPreview(text)) {
+      this.clipboardPreview = grant; this.clipboardPreviewId = id; this.clipboardPreviewText = text;
+      imeStorage.setOrCreate('clipboardPreviewLease', ++this.clipboardPreviewLease);
+      imeStorage.setOrCreate('clipboardPreviewText', text);
+      return;
+    }
+    this.clipboard?.add(text); this.saveClipboard();
+    this.insertRestrictedClipboard(text, grant);
+  }
+
+  cancelClipboardPreview(expectedLease?: number): void {
+    if (expectedLease !== undefined && expectedLease !== this.clipboardPreviewLease) return;
+    this.clipboardPreviewLease++;
+    this.clipboardPreview = undefined; this.clipboardPreviewId = ''; this.clipboardPreviewText = '';
+    imeStorage.setOrCreate('clipboardPreviewText', '');
+  }
+  confirmClipboardPreview(expectedLease: number): void {
+    if (expectedLease !== this.clipboardPreviewLease) return;
+    const grant = this.clipboardPreview; const id = this.clipboardPreviewId; const text = this.clipboardPreviewText;
+    this.cancelClipboardPreview();
+    if (!grant || !this.grantValid(grant) || !this.canMutateClipboard() || this.clipboard?.get(id) !== text ||
+      imeStorage.get<boolean>('password') || !imeStorage.get<boolean>('editorVerified') ||
+      imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('commitNeedsConfirmation') ||
+      imeStorage.get<boolean>('writeInFlight')) return;
+    this.clipboard?.add(text); this.saveClipboard(); this.insertRestrictedClipboard(text, grant);
   }
 
   copyClipboardItem(id: string): void {
+    if (!this.requireFullAccess('剪贴板') || imeStorage.get<boolean>('password') || !imeStorage.get<boolean>('editorVerified')) return;
     const text = this.clipboard?.get(id);
     if (!text) return;
-    const generation = this.generation;
+    const grant = this.restrictedGrant();
+    if (!grant) return;
     pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text)).then(() => {
-      if (generation === this.generation) imeStorage.setOrCreate('status', '已复制到系统剪贴板');
+      if (this.grantValid(grant)) imeStorage.setOrCreate('status', '已复制到系统剪贴板');
     }).catch(() => {
-      if (generation === this.generation) imeStorage.setOrCreate('status', '复制失败，请重试');
+      if (this.grantValid(grant)) imeStorage.setOrCreate('status', '复制失败，请重试');
     });
   }
 
-  pinClipboardItem(id: string): void { this.clipboard?.pin(id); this.saveClipboard(); }
-  deleteClipboardItem(id: string): void { this.clipboardRead++; this.clipboard?.remove(id); this.saveClipboard(); }
-  clearClipboardHistory(): void { this.clipboardRead++; this.clipboard?.clear(); this.saveClipboard(); }
+  pinClipboardItem(id: string): void {
+    if (!this.canMutateClipboard()) return;
+    this.clipboard?.pin(id);
+    this.saveClipboard();
+  }
+  deleteClipboardItem(id: string): void {
+    if (!this.canMutateClipboard()) return;
+    this.clipboardRead++;
+    this.clipboard?.remove(id);
+    this.saveClipboard();
+  }
+  clearClipboardHistory(expectedIds?: string[]): void {
+    if (!this.canMutateClipboard()) return;
+    this.clipboardRead++;
+    if (expectedIds) { for (const id of expectedIds) this.clipboard?.remove(id); }
+    else this.clipboard?.clear();
+    this.saveClipboard();
+  }
 
   setPolishMode(mode: string): void {
     if (!this.context || !['raw', 'light', 'structured', 'formal'].includes(mode)) return;
@@ -618,62 +1642,148 @@ class InputSession {
     });
   }
 
-  private rimeOperation(operation: string, argument: string, feedback: boolean = false): void {
+  /**
+   * Presents an issued-but-unwritten typed commit for explicit recovery.
+   * The payload is never kept: only the user's original composition is shown,
+   * and its ack/clear waits for a deliberate user action.
+   */
+  private preserveRevokedTypedCommit(state: RimeState, client: inputMethodEngine.InputClient,
+    generation: number, epoch: number): void {
+    if (this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
+    this.publish(state);
+    // The panel's recovery bar keys on commitNeedsConfirmation.
+    imeStorage.setOrCreate('commitNeedsConfirmation', true);
+    imeStorage.setOrCreate('status', '原输入待确认；剪贴板粘贴已取消');
+  }
+
+  /** These are local editor actions, available in BASIC as well as FULL. */
+  clearPreedit(expectedPreedit: string): void {
+    const revision = this.preeditActionRevision(expectedPreedit);
+    if (revision < 0) return;
+    this.rimeOperation('clear', '', false, undefined, revision);
+  }
+
+  commitRawPreedit(expectedPreedit: string): void {
+    const revision = this.preeditActionRevision(expectedPreedit);
+    if (revision < 0) return;
+    // Existing external operation atomically checks revision, clears composition,
+    // and retains the exact raw input as pending until host write/ack succeeds.
+    // Never assume a schema's Return key means raw input; never use confirm,
+    // which commits the selected Chinese candidate rather than the raw encoding.
+    if (this.encoding.length > 512) {
+      imeStorage.setOrCreate('status', '编码过长，请分段输入');
+      return;
+    }
+    this.rimeOperation('external', revision.toString() + '@' + this.encoding, false, undefined, revision);
+  }
+
+  private preeditActionRevision(expectedPreedit: string): number {
+    if (!this.client || !this.rimeSession || !this.encoding || !expectedPreedit ||
+      expectedPreedit !== imeStorage.get<string>('preedit') ||
+      !imeStorage.get<boolean>('chinese') || imeStorage.get<boolean>('password') ||
+      !imeStorage.get<boolean>('rimeReady') || imeStorage.get<boolean>('pendingCommit') ||
+      imeStorage.get<boolean>('commitNeedsConfirmation') || imeStorage.get<boolean>('writeInFlight') ||
+      imeStorage.get<string>('voicePhase') !== 'idle') return -1;
+    return this.candidateRevision;
+  }
+
+  private rimeOperation(operation: string, argument: string, feedback: boolean = false,
+    grant?: RestrictedEditGrant, expectedRevision?: number, expectedCandidate?: CandidateHandle,
+    valid: () => boolean = (): boolean => true, finished: () => void = (): void => {}): void {
+    if(this.live||this.liveQuarantined){finished();return;}
     const generation = this.generation;
     const epoch = this.queueEpoch;
     const client = this.client;
-    if (!client) return;
+    if (!client || (grant && !this.grantValid(grant)) || !this.reserveEdit()) { finished(); return; }
     this.queue = this.queue.then(async (): Promise<void> => {
-      if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
+      if (!valid() || generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
+      if (expectedCandidate && (expectedCandidate.lease !== this.candidateLease ||
+        expectedCandidate.session !== this.rimeSession || expectedCandidate.revision !== this.candidateRevision || this.actorSuspended ||
+        !candidateAuthorized(expectedCandidate, imeStorage.get<CandidateHandle[]>('candidateHandles') || []) ||
+        (expectedCandidate.external && !this.cloudChoices.includes(expectedCandidate.text)) ||
+        (!expectedCandidate.external && this.localCandidates[Number(expectedCandidate.token) - this.candidateBase] !== expectedCandidate.text))) return;
+      // Explicit preedit actions only affect the encoding the user saw. Earlier
+      // queued keys/commits may already have replaced it; do not clear/replay them.
+      if (expectedRevision !== undefined &&
+        (expectedRevision !== this.candidateRevision ||
+          this.preeditActionRevision(imeStorage.get<string>('preedit') || '') < 0)) return;
+      // The grant only gates new writes; the queue itself is never cleared.
+      if (grant && !this.grantValid(grant)) return;
       if (operation === 'backspace' && (!this.rimeSession || !this.encoding)) {
-        const ok = await this.deleteText(client);
+        const ok = await this.deleteText(client, valid);
         console.info('[OpenLess IME] backspace ' + (this.compatibilityEditor ? 'dispatched=' : 'result=') + ok);
         return;
       }
       if (operation === 'space' && !this.encoding) { await this.writeText(client, ' '); return; }
       if (!this.rimeSession) throw new Error('中文引擎未就绪');
-      const delimiter = operation === 'literal' && argument === "'" && this.encoding.length > 0;
+      const delimiter = !grant && operation === 'literal' && argument === "'" && this.encoding.length > 0;
       const key = delimiter ? '39' : operation === 'backspace' ? '65288' : operation === 'space' ? '32' : argument;
       let state = await rimeRequest(operation === 'backspace' || operation === 'space' ? 'key' : delimiter ? 'key' : operation === 'literal' ? 'confirm' : operation, this.rimeSession, key);
       if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
       if (state.commit) {
         this.publish(state);
-        if (!await this.writeText(client, state.commit)) throw new Error('文字写入未确认，请重试或取消待提交');
-        if (generation !== this.generation || epoch !== this.queueEpoch) return;
+        const wrote = await this.writeText(client, state.commit, grant);
+        // A revoked grant only prevents a not-yet-dispatched write. Once the
+        // host write was issued, its result is authoritative: a late true must
+        // still settle the commit (ack is bookkeeping, not a new edit).
+        if (!wrote) {
+          if (grant && !this.grantValid(grant)) {
+            this.preserveRevokedTypedCommit(state, client, generation, epoch);
+            return;
+          }
+          throw new Error('文字写入未确认，请重试或取消待提交');
+        }
+        if (this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
         state = await rimeRequest('ack', this.rimeSession);
-        if (generation !== this.generation || epoch !== this.queueEpoch) return;
+        if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
         this.publish(state);
+        if (grant && !this.grantValid(grant)) return;
       }
-      if (operation === 'literal' && !delimiter && argument && !await this.writeText(client, argument)) {
-        throw new Error('标点写入失败，请重新选择输入框');
+      if (operation === 'literal' && !delimiter && argument) {
+        const payloadWritten = await this.writeText(client, argument, grant);
+        if (!payloadWritten) {
+          // Revoked before the payload was dispatched: drop it silently and
+          // never replay it later. Genuine failures keep the existing error.
+          if (grant && !this.grantValid(grant)) return;
+          throw new Error('标点写入失败，请重新选择输入框');
+        }
       }
-      if (generation === this.generation && client === this.client && epoch === this.queueEpoch) {
+      if ((!grant || this.grantValid(grant)) && generation === this.generation && client === this.client &&
+        epoch === this.queueEpoch) {
         this.publish(state);
         if (feedback) this.symbolMessage((delimiter ? '已加入拼音「' : this.compatibilityEditor ? '已发送「' : '已输入「') + argument + '」');
       }
     }).catch((error: Error) => {
       console.error('[OpenLess IME] operation=' + operation + ' failed code=' + (error as BusinessError).code);
+      if (grant && !this.grantValid(grant)) {
+        // Keep the original typed commit recoverable; never retry the payload.
+        if (this.client === client && this.generation === generation && epoch === this.queueEpoch &&
+          imeStorage.get<boolean>('pendingCommit')) {
+          imeStorage.setOrCreate('commitNeedsConfirmation', true);
+          imeStorage.setOrCreate('status', '原输入待确认；剪贴板粘贴已取消');
+        }
+        return;
+      }
       if (generation === this.generation && epoch === this.queueEpoch) {
         if (imeStorage.get<boolean>('pendingCommit')) imeStorage.setOrCreate('commitNeedsConfirmation', true);
         imeStorage.setOrCreate('status', error.message);
         if (feedback) this.symbolMessage('未能确认，请检查输入框');
       }
-    });
+    }).finally(() => { this.pendingEdits--; finished(); });
   }
 
   selectCandidate(index: number, expectedText: string = ''): void {
+    if(this.live||this.liveQuarantined)return;
     if (imeStorage.get<boolean>('candidatesLoading')) return;
     const displayed = imeStorage.get<string[]>('candidates') || [];
     const text = expectedText || displayed[index];
     if (text === undefined || !displayed.includes(text)) return;
-    this.playKeySound();
-    const local = this.localCandidates.indexOf(text);
-    if (local >= 0) this.rimeOperation(this.candidatesAppended ? 'select_absolute' : 'select',
-      (this.candidatesAppended ? this.candidateBase + local : local).toString() + '@' + this.candidateRevision.toString());
-    else if (this.cloudChoices.includes(text)) this.rimeOperation('external', this.candidateRevision.toString() + '@' + text);
+    const handle = (imeStorage.get<CandidateHandle[]>('candidateHandles') || [])[index];
+    if (handle && handle.text === text) this.selectCandidateHandle(handle);
   }
 
   loadMoreCandidates(): void {
+    if(this.live||this.liveQuarantined)return;
     if (!this.client || !this.rimeSession || !this.encoding || !imeStorage.get<boolean>('hasNext') ||
       imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('candidatesLoading')) return;
     const generation = this.generation;
@@ -681,6 +1791,7 @@ class InputSession {
     const revision = this.candidateRevision;
     const input = this.encoding;
     const session = this.rimeSession;
+    if (!this.reserveEdit()) return;
     imeStorage.setOrCreate('candidatesLoading', true);
     this.queue = this.queue.then(async (): Promise<void> => {
       if (generation !== this.generation || epoch !== this.queueEpoch || revision !== this.candidateRevision) return;
@@ -695,26 +1806,33 @@ class InputSession {
       this.localCandidates = this.localCandidates.concat(state.candidates);
       this.candidatesAppended = true;
       this.cloudChoices = this.cloudChoices.filter((text: string) => !this.localCandidates.includes(text));
-      imeStorage.setOrCreate('candidates', this.localCandidates.slice(0, 1).concat(this.cloudChoices).concat(this.localCandidates.slice(1)));
+      this.presentCandidates(this.localCandidates.concat(this.cloudChoices));
       imeStorage.setOrCreate('hasNext', state.candidateHasNext === true && state.candidates.length > 0);
     }).catch(() => {
       if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('status', '候选加载失败，可再次滑动重试');
     }).finally(() => {
+      this.pendingEdits--;
       if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('candidatesLoading', false);
     });
   }
-  space(): void { this.playKeySound(); this.rimeOperation('space', ''); }
+  space(): void { this.playKeySound(); if(this.liveQuarantined)return;if(this.live){this.live.space();return;}this.rimeOperation('space', ''); }
   page(next: boolean): void { this.rimeOperation('key', next ? '65366' : '65365'); }
   toggleLanguage(): void {
+    if(this.liveQuarantined)return;
+    if(this.live&&!this.live.canHandoff()){imeStorage.setOrCreate('status','请先确认事务草稿');return;}
+    this.stopLive();
     this.cloudEpoch++;
     clearTimeout(this.cloudTimer);
     const chinese = !imeStorage.get<boolean>('chinese');
     imeStorage.setOrCreate('chinese', chinese);
     if (this.rimeSession) this.rimeOperation('clear', '');
+    this.maybeStartLive();
   }
 
   enter(): void {
-    this.playKeySound();
+    this.playKeySound('function');
+    if(this.liveQuarantined)return;
+    if(this.live){const controller=this.live;if(!controller.canHandoff()){if(controller.hasDraft())controller.confirm();else imeStorage.setOrCreate('status','事务输入准备中，请稍后');return;}controller.handoff().then((ok:boolean)=>{if(ok&&this.live===controller){this.stopLive();this.enter();}}).catch(()=>{});return;}
     const action = this.action;
     const generation = this.generation;
     const epoch = this.queueEpoch;
@@ -759,24 +1877,50 @@ class InputSession {
   async startVoice(holdToTalk: boolean = false): Promise<void> {
     const context = this.context;
     const client = this.client;
-    if (!context || !client || imeStorage.get<boolean>('password') || imeStorage.get<string>('voicePhase') !== 'idle') return;
+    if (!context || !client || !this.voiceAllowed() || imeStorage.get<string>('voicePhase') !== 'idle') return;
+    this.voiceWriteConsumed = false;
     if (!imeStorage.get<boolean>('editorVerified')) {
       imeStorage.setOrCreate('status', '当前输入框不支持语音，请在系统原生应用中使用');
       return;
     }
     if (imeStorage.get<boolean>('pendingCommit')) { imeStorage.setOrCreate('status', '请先重新确认待写入的候选词'); return; }
+    if (this.encoding || imeStorage.get<string>('preedit')) {
+      imeStorage.setOrCreate('status', '请先确认当前拼音编码，再开始语音');
+      return;
+    }
+    if (!this.requireFullAccess('语音输入')) return;
     const generation = this.generation;
+    const queueEpoch = this.queueEpoch;
     const voiceGeneration = ++this.voiceGeneration;
+    this.voiceStreaming = imeStorage.get<boolean>('actorEnabled') === true && imeStorage.get<boolean>('speechDraftEnabled') === true;
     this.voiceReleaseRequested = false;
     imeStorage.setOrCreate('voiceHolding', holdToTalk);
     imeStorage.setOrCreate('voicePhase', 'starting');
     imeStorage.setOrCreate('voiceText', '');
+    imeStorage.setOrCreate('speechSuggestion', '');
+    imeStorage.setOrCreate('speechWords', []);
+    imeStorage.setOrCreate('speechWordRevision', '');
     imeStorage.setOrCreate('status', '正在准备麦克风');
     try {
+      if(this.live){const controller=this.live;if(!controller.canHandoff())throw new Error('请先确认事务草稿/检查未知结果');if(!await controller.handoff())throw new Error('事务输入未移交');if(this.live===controller)this.stopLive();}
+      if(this.liveQuarantined)throw new Error('请检查文本后重新聚焦');
       await this.queue;
-      if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
-      if (this.rimeSession) this.publish(await rimeRequest('clear', this.rimeSession));
-      if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
+      if (generation !== this.generation || voiceGeneration !== this.voiceGeneration ||
+        client !== this.client || queueEpoch !== this.queueEpoch) return;
+      const session = this.rimeSession;
+      if (session) {
+        const cleared = await rimeRequest('clear', session);
+        // Validate before publishing: a late native clear must not erase a new
+        // editor's preedit/status after detach, cancellation or mode revocation.
+        if (generation !== this.generation || voiceGeneration !== this.voiceGeneration ||
+          client !== this.client || queueEpoch !== this.queueEpoch || session !== this.rimeSession) return;
+        this.publish(cleared);
+      }
+      if (generation !== this.generation || voiceGeneration !== this.voiceGeneration ||
+        client !== this.client || queueEpoch !== this.queueEpoch || session !== this.rimeSession) return;
+      if (!this.requireFullAccess('语音输入')) { this.cancelVoice(); return; }
+      this.voiceGrant = this.restrictedGrant();
+      this.voiceCaret = this.selectionBegin;
       await this.voice.start(context, (level: number) => {
         if (generation === this.generation && voiceGeneration === this.voiceGeneration) imeStorage.setOrCreate('voiceLevel', level);
       }, (message: string) => {
@@ -785,7 +1929,16 @@ class InputSession {
           imeStorage.setOrCreate('voiceHolding', false);
           imeStorage.setOrCreate('status', message);
         }
-      });
+      }, this.voiceStreaming ? (frame: SpeechFrame): void => {
+        const phase = imeStorage.get<string>('voicePhase') || 'idle';
+        if (generation !== this.generation || voiceGeneration !== this.voiceGeneration || frame.revoked ||
+          !['starting', 'recording', 'processing', 'review'].includes(phase)) return;
+        imeStorage.setOrCreate('voiceText',frame.text);
+        if (phase === 'review' && !this.canInsertVoice(frame.text)) this.previewVoice();
+        imeStorage.setOrCreate('speechSuggestion',frame.suggestion || '');
+        imeStorage.setOrCreate('speechWords',frame.revoked?[]:(frame.words||[]));
+        imeStorage.setOrCreate('speechWordRevision',frame.revision);
+      } : undefined, generation, ():boolean => this.voiceAllowed()&&generation===this.generation&&voiceGeneration===this.voiceGeneration);
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
       imeStorage.setOrCreate('voicePhase', 'recording');
       imeStorage.setOrCreate('status', holdToTalk ? '正在录音，松开空格识别并输入' : '正在录音，点结束识别并输入');
@@ -811,6 +1964,7 @@ class InputSession {
   }
 
   async stopVoice(): Promise<void> {
+    if(!this.voiceAllowed()){this.cancelVoice();return;}
     if (imeStorage.get<string>('voicePhase') !== 'recording') return;
     const generation = this.generation;
     const voiceGeneration = this.voiceGeneration;
@@ -820,11 +1974,19 @@ class InputSession {
     try {
       const result = await this.voice.stop();
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
+      if (!this.requireFullAccess('语音输入')) {
+        imeStorage.setOrCreate('voicePhase', 'idle');
+        imeStorage.setOrCreate('voiceText', '');
+        return;
+      }
+      if(!this.voiceAllowed()){this.cancelVoice();return;}
       const text = result.polishedText || result.rawText;
       imeStorage.setOrCreate('voiceText', text);
+      if (text && !this.canInsertVoice(text)) { this.previewVoice(); return; }
       imeStorage.setOrCreate('voicePhase', text ? 'review' : 'idle');
       imeStorage.setOrCreate('status', text ? '正在写入识别结果' : '未识别到文字，请重新录音');
-      if (text) this.confirmVoice();
+      if (text && !this.voiceStreaming) this.confirmVoice();
+      else if (text) imeStorage.setOrCreate('status','草稿已落定，请确认写入；迟到建议不自动替换');
     } catch (error) {
       if (generation === this.generation && voiceGeneration === this.voiceGeneration) {
         imeStorage.setOrCreate('voicePhase', 'idle');
@@ -833,43 +1995,106 @@ class InputSession {
     }
   }
 
-  confirmVoice(): void {
-    if (imeStorage.get<string>('voicePhase') !== 'review') return;
+  private invalidateVoiceTarget(): void {
+    this.voice.revokeDraft();
+    this.voiceGrant = null;
+    if (imeStorage.get<string>('voicePhase') === 'review') this.previewVoice();
+  }
+
+  // Plain keyboard insertion only. Never grants selection replacement, undo or
+  // semantic evidence to HarmonyImeLivePort. No observed collapsed caret => preview.
+  private canInsertVoice(text: string): boolean {
+    const grant = this.voiceGrant;
+    if (!grant || !this.grantValid(grant) || !this.voiceAllowed() || this.live || this.compatibilityEditor ||
+      !this.plainBundle || !text || text.length > 4096 || this.voiceCaret < 0 || this.selectionBegin !== this.voiceCaret ||
+      this.selectionEnd !== this.voiceCaret || this.encoding || imeStorage.get<string>('preedit') ||
+      imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('writeInFlight')) return false;
+    try {
+      const attr = grant.client.getEditorAttributeSync();
+      return attr.inputPattern === inputMethodEngine.PATTERN_TEXT && attr.bundleName === this.plainBundle &&
+        grant.client.getTextIndexAtCursorSync() === this.voiceCaret;
+    } catch (_) { return false; }
+  }
+
+  private previewVoice(): void {
+    imeStorage.setOrCreate('voicePhase', 'preview_only');
+    imeStorage.setOrCreate('status', '仅预览：内容过长或无法确认普通输入位置，可复制全文');
+  }
+
+  async copyVoice(): Promise<void> {
+    const phase = imeStorage.get<string>('voicePhase');
     const text = imeStorage.get<string>('voiceText') || '';
-    const generation = this.generation;
-    const voiceGeneration = this.voiceGeneration;
+    if ((phase !== 'preview_only' && phase !== 'outcome_unknown') || !text || !this.fullAccess() ||
+      this.privacyRestricted() || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
+    const id = this.voiceGeneration;
+    try {
+      await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text));
+      if (id === this.voiceGeneration) imeStorage.setOrCreate('status', '已复制全文');
+    } catch (_) { if (id === this.voiceGeneration) imeStorage.setOrCreate('status', '复制失败，草稿已保留'); }
+  }
+
+  confirmVoice(): void {
+    if (this.voiceWriteConsumed || imeStorage.get<string>('voicePhase') !== 'review') return;
+    if (!this.voiceAllowed() || !this.fullAccess()) { this.cancelVoice(); return; }
+    const text = imeStorage.get<string>('voiceText') || '';
+    const grant = this.voiceGrant;
+    if (!grant || !this.canInsertVoice(text) || !this.reserveEdit()) { this.previewVoice(); return; }
+    const id = this.voiceGeneration;
     imeStorage.setOrCreate('voicePhase', 'inserting');
-    this.perform('voice insert', async (client: inputMethodEngine.InputClient): Promise<boolean> => {
-      if (voiceGeneration !== this.voiceGeneration || imeStorage.get<string>('voicePhase') !== 'inserting') return false;
+    this.voice.revokeDraft();
+    this.queue = this.queue.then(async (): Promise<void> => {
+      if (id !== this.voiceGeneration || imeStorage.get<string>('voicePhase') !== 'inserting') return;
+      if (grant !== this.voiceGrant || !this.canInsertVoice(text)) { this.previewVoice(); return; }
+      let timer = -1;
       let ok = false;
-      try { ok = await this.writeText(client, text); return ok; } finally {
-        if (generation === this.generation && voiceGeneration === this.voiceGeneration) {
-          imeStorage.setOrCreate('voicePhase', ok ? 'idle' : 'review');
-          if (ok) imeStorage.setOrCreate('voiceText', '');
-        }
+      try {
+        // Consume at dispatch. API 23 acknowledgement is not transaction proof.
+        this.voiceWriteConsumed = true;
+        const sent = grant.client.insertText(text);
+        ok = await Promise.race([sent, new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 800); })]);
+      } catch (_) { ok = false; }
+      finally { clearTimeout(timer); }
+      if (id !== this.voiceGeneration || grant.generation !== this.generation) return;
+      if (ok === true) {
+        imeStorage.setOrCreate('voiceText', '');
+        imeStorage.setOrCreate('status', '可输入');
+        imeStorage.setOrCreate('voicePhase', 'idle');
+      } else {
+        this.liveQuarantined = true;
+        this.queueEpoch++;
+        imeStorage.setOrCreate('actorBlocked', true);
+        imeStorage.setOrCreate('status', '写入结果未知，请检查文本并重新聚焦，不会重试');
+        imeStorage.setOrCreate('voicePhase', 'outcome_unknown');
       }
-    });
+      this.voice.cancel().catch(() => {});
+    }).catch(() => { if (id === this.voiceGeneration && !this.voiceWriteConsumed) this.previewVoice(); })
+      .finally(() => { this.pendingEdits--; });
   }
 
   cancelVoice(): void {
     const phase = imeStorage.get<string>('voicePhase');
     this.voiceGeneration++;
+    this.voiceGrant = null;
     this.voiceReleaseRequested = false;
     this.voice.cancel().catch(() => {});
     imeStorage.setOrCreate('voicePhase', 'idle');
     imeStorage.setOrCreate('voiceHolding', false);
     imeStorage.setOrCreate('voiceText', '');
+    imeStorage.setOrCreate('speechWords', []);
+    imeStorage.setOrCreate('speechWordRevision', '');
     imeStorage.setOrCreate('voiceLevel', 0);
     if (phase !== 'idle') imeStorage.setOrCreate('status', '录音已取消');
   }
 
   hide(): void {
+    this.cancelFrontend();
     this.cancelVoice();
     this.keyboard?.hide().catch(() => {});
   }
 
   settings(): void {
     this.cancelVoice();
+    if (!this.requireFullAccess('应用设置')) return;
     this.context?.startAbility({ bundleName: 'openless.hm.com', abilityName: 'EntryAbility' })
       .catch(() => { imeStorage.setOrCreate('status', '无法打开设置'); });
   }

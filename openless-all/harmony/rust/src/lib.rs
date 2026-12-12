@@ -2,9 +2,16 @@
 pub mod host_profiles;
 use host_profiles::HostProfileFactories as _;
 mod credentials;
+mod encrypted_sync;
 mod history;
+pub mod ime_actor;
+mod omni_channels;
+#[path = "../../../app/shared/remote_tls/mobile_host.rs"]
+mod remote_microphone;
 mod self_test;
 mod siwc;
+mod sync_log;
+mod update;
 mod voice_configuration;
 use openless_core::{BackendConfig, BackendDependencies, OpenLessBackend};
 use serde_json::{json, Value};
@@ -20,9 +27,12 @@ struct Host {
     runtime: Arc<tokio::runtime::Runtime>,
     backend: Arc<OpenLessBackend>,
     credentials: std::sync::Arc<credentials::HarmonyCredentials>,
+    polisher: Arc<dyn openless_core::TextPolisher>,
 }
 static HOST: OnceLock<Mutex<Host>> = OnceLock::new();
 static VOICE_CONTROL: Mutex<()> = Mutex::new(());
+// Bind translation reads and preference patches to the same revision boundary.
+static PREFERENCES_CONTROL: Mutex<()> = Mutex::new(());
 fn capabilities() -> openless_core::shared_types::PlatformCapabilities {
     openless_core::shared_types::PlatformCapabilities {
         platform: "harmony".into(),
@@ -65,33 +75,69 @@ unsafe fn text(ptr: *const c_char) -> Result<String, String> {
 #[no_mangle]
 pub unsafe extern "C" fn openless_init(data: *const c_char, cache: *const c_char) -> *mut c_char {
     filesystem::install();
+    sync_log::initialize();
     response(
         std::panic::catch_unwind(|| {
             if HOST.get().is_some() {
                 return Ok(json!(true));
             }
-            let data = PathBuf::from(text(data)?);
-            let cache = PathBuf::from(text(cache)?);
-            std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
-            std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
-            let runtime = Arc::new(tokio::runtime::Runtime::new().map_err(|e| e.to_string())?);
-            let host = build_host(data, cache, runtime)?;
-            let snapshot =
-                serde_json::to_value(host.backend.snapshot()).map_err(|e| e.to_string())?;
-            HOST.set(Mutex::new(host))
-                .map_err(|_| "backend already initialized".to_string())?;
-            Ok(snapshot)
+            initialize_backend(PathBuf::from(text(data)?), PathBuf::from(text(cache)?))
         })
         .unwrap_or_else(|_| Err("native initialization failed".into())),
     )
 }
+// Every publishing path (C init and lazy AI/translation) uses this lock. VOICE_CONTROL
+// also serializes voice/settings work, but is not the initialization authority.
+static BACKEND_INIT: Mutex<()> = Mutex::new(());
+#[cfg(test)]
+static BACKEND_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn initialize_backend(data: PathBuf, cache: PathBuf) -> Result<Value, String> {
+    let _initialization = BACKEND_INIT
+        .lock()
+        .map_err(|_| "backend initialization lock")?;
+    if HOST.get().is_some() {
+        return Ok(json!(true));
+    }
+    std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    // Retire only the temporary value-free recovery probe from diagnostic builds.
+    let _ = std::fs::remove_file(cache.join("sync-recovery.log"));
+    let runtime = Arc::new(tokio::runtime::Runtime::new().map_err(|e| e.to_string())?);
+    #[cfg(test)]
+    BACKEND_BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let host = build_unstarted_host(data, cache, runtime)?;
+    let snapshot = serde_json::to_value(host.backend.snapshot()).map_err(|e| e.to_string())?;
+    HOST.set(Mutex::new(host))
+        .map_err(|_| "backend already initialized".to_string())?;
+    Ok(snapshot)
+}
+#[cfg(test)]
 fn build_host(
     data: PathBuf,
     cache: PathBuf,
     runtime: Arc<tokio::runtime::Runtime>,
 ) -> Result<Host, String> {
+    let host = build_unstarted_host(data, cache, runtime)?;
+    host.runtime
+        .block_on(host.backend.start())
+        .map_err(|e| e.to_string())?;
+    Ok(host)
+}
+
+fn build_unstarted_host(
+    data: PathBuf,
+    cache: PathBuf,
+    runtime: Arc<tokio::runtime::Runtime>,
+) -> Result<Host, String> {
     let mut dependencies = BackendDependencies::unsupported();
-    dependencies.marketplace_config = Some(openless_core::MarketplaceConfig::production());
+    dependencies.marketplace_config = Some(
+        openless_core::MarketplaceConfig::production().with_encrypted_sync(
+            openless_core::cloud_sync_e2ee::EncryptedSyncConfig {
+                service_origin: openless_core::cloud_sync_e2ee::DEFAULT_SYNC_SERVICE_ORIGIN.into(),
+                app_version: env!("CARGO_PKG_VERSION").into(),
+            },
+        ),
+    );
     let credentials = Arc::new(credentials::HarmonyCredentials::new(
         data.join("channels.json"),
     ));
@@ -138,14 +184,20 @@ fn build_host(
     dependencies.services.configure_auxiliary_runtime(
         Arc::new(openless_core::SharedAuxiliaryTextPolisher::new(
             credentials.clone(),
-            polisher,
+            polisher.clone(),
         )),
         transcription,
     );
-    dependencies.services.provider = Arc::new(openless_core::ProviderService::new(
-        credentials.clone(),
-        dependencies.task_spawner.clone(),
-    ));
+    dependencies.services.provider = Arc::new(
+        openless_core::ProviderService::new(credentials.clone(), dependencies.task_spawner.clone())
+            .with_scoped_omni_providers(),
+    );
+    // Repository opening checks recovery state before registering mutations.
+    // Keep the gate alive across both operations: a previous backend's final
+    // background task may otherwise release the registry's last strong owner
+    // between that check and the mutation, producing spurious recovery_required.
+    let _sync_gate = openless_core::cloud_sync_e2ee_store::gate::open_for_data_dir(&data)
+        .map_err(|e| e.to_string())?;
     let backend = Arc::new(
         OpenLessBackend::new(
             BackendConfig {
@@ -158,14 +210,23 @@ fn build_host(
         )
         .map_err(|e| e.to_string())?,
     );
-    runtime
-        .block_on(backend.start())
+    // Bind before __credentials_ready starts journal recovery. A restore is
+    // deliberately rejected by Core when a host has no convergence hook.
+    backend
+        .bind_restore_runtime_effects(Arc::new(encrypted_sync::HarmonyRestoreEffects {
+            backend: Arc::downgrade(&backend),
+        }))
         .map_err(|e| e.to_string())?;
-    Ok(Host {
+    let host = Host {
         runtime,
         backend,
         credentials,
-    })
+        polisher,
+    };
+    if let Err(error) = history::purge_legacy_playback(&host) {
+        eprintln!("legacy recording cache cleanup incomplete: {error}");
+    }
+    Ok(host)
 }
 fn required<'a>(args: &'a Value, field: &str) -> Result<&'a str, String> {
     args[field]
@@ -177,10 +238,14 @@ fn channel_kind(args: &Value) -> Result<openless_core::ChannelKind, String> {
 }
 fn credential_key(args: &Value) -> Result<openless_core::CredentialKey, String> {
     let account = required(args, "account")?;
-    let namespace = if account == openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT {
+    let namespace = if account == openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT
+        || account == "github_pending_device_flow"
+    {
         openless_core::CredentialNamespace::Marketplace
     } else if account == openless_core::web_search::CONFIG_ACCOUNT
         || account == openless_core::deepseek_suite::CONFIG_ACCOUNT
+        || account == openless_core::credentials::CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT
+        || account.starts_with("cloud-sync.e2ee.")
     {
         openless_core::CredentialNamespace::Application
     } else if account.starts_with("ark.") {
@@ -209,6 +274,19 @@ fn ime_dictionary_base(host: &Host) -> PathBuf {
 
 fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
     let b = &host.backend;
+    if args["kind"] == "omni"
+        && matches!(
+            command,
+            "list_channels"
+                | "create_channel"
+                | "rename_channel"
+                | "delete_channel"
+                | "set_channel_enabled"
+                | "record_channel_test"
+        )
+    {
+        return omni_channels::dispatch(host, command, &args);
+    }
     let value = match command {
         "__export_voice_configuration" => voice_configuration::export(host)?,
         "__import_voice_configuration" => voice_configuration::import(host, args)?,
@@ -229,6 +307,26 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         "ime_cloud_candidates" => json!(host
             .runtime
             .block_on(openless_core::ime_cloud::query(required(&args, "pinyin")?))),
+        "pending_corrections" => json!(b.pending_corrections()),
+        "complete_external_transcription" => json!(host
+            .runtime
+            .block_on(b.complete_external_transcription(
+                required(&args, "text")?.into(),
+                openless_core::DictationStartOptions {
+                    insert_text: false,
+                    translation_requested: args["translationRequested"].as_bool().unwrap_or_else(
+                        || {
+                            !b.get_preferences()
+                                .translation_target_language
+                                .trim()
+                                .is_empty()
+                        }
+                    ),
+                    ..Default::default()
+                },
+                host.polisher.as_ref()
+            ))
+            .map_err(|e| e.to_string())?),
         "accept_pending_correction" => {
             b.accept_pending_correction(required(&args, "id")?)
                 .map_err(|e| e.to_string())?;
@@ -253,6 +351,9 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 ))
                 .map_err(|e| e.to_string())?;
             Value::Null
+        }
+        command if command.starts_with("cloud_sync_e2ee_") => {
+            encrypted_sync::dispatch(&host, command, &args)?
         }
         "cloud_sync_status" => json!(host
             .runtime
@@ -325,14 +426,35 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             .block_on(b.start_external_dictation_with_options(
                 openless_core::DictationStartOptions {
                     insert_text: false,
+                    skip_auto_style: args["streaming"].as_bool().unwrap_or(false),
                     ..Default::default()
                 }
             ))
             .map_err(|e| e.to_string())?),
+        "ime_speech_create" => openless_core::ime_sixteen::runtime::create_backend(
+            b,
+            args["generation"].as_u64().ok_or("generation")?,
+        )?,
+        "ime_speech_poll" => {
+            openless_core::ime_sixteen::runtime::poll_backend(b, required(&args, "handle")?)?
+        }
+        "ime_speech_polish" => {
+            let handle = required(&args, "handle")?;
+            let source = openless_core::ime_sixteen::runtime::claim_polish(handle)?;
+            let result = host
+                .runtime
+                .block_on(b.services().auxiliary.ime_speech_polish(source));
+            openless_core::ime_sixteen::runtime::finish_polish(handle, result.as_deref().ok())?
+        }
         "stop_dictation" => json!(host
             .runtime
-            .block_on(b.stop_dictation_session(
-                serde_json::from_value(args["session"].clone()).map_err(|e| e.to_string())?
+            .block_on(b.stop_dictation_session_with_options(
+                Some(serde_json::from_value(args["session"].clone()).map_err(|e| e.to_string())?),
+                openless_core::DictationStopOptions {
+                    raw_requested: args["streaming"].as_bool().filter(|v| *v),
+                    ..Default::default()
+                },
+                None
             ))
             .map_err(|e| e.to_string())?),
         "cancel_dictation" => {
@@ -450,12 +572,21 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             })?
         }
         "get_settings" => json!(b.get_preferences()),
-        "get_credentials" => json!(host
-            .runtime
-            .block_on(b.get_credentials_status())
-            .map_err(|e| e.to_string())?),
+        "get_credentials" => {
+            let mut status = json!(host
+                .runtime
+                .block_on(b.get_credentials_status())
+                .map_err(|e| e.to_string())?);
+            let legacy = host
+                .credentials
+                .legacy_omni_selection()
+                .map_err(|e| e.to_string())?;
+            status["activeOmniProvider"] = json!(host.credentials.omni.load()?.selected(&legacy));
+            status
+        }
         "get_settings_snapshot" => {
-            json!({"preferences":b.get_preferences(),"revision":b.snapshot().preferences_revision})
+            let (preferences, revision) = b.settings_snapshot();
+            json!({"preferences": preferences, "revision": revision})
         }
         "list_history" => json!(b.list_history().map_err(|e| e.to_string())?),
         "delete_history_entry" => {
@@ -468,8 +599,9 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 return Err("stop the active recording before deleting it".into());
             }
             b.delete_history(id).map_err(|e| e.to_string())?;
-            history::remove_audio(host, id)?;
-            Value::Null
+            let cleanup_failed = history::remove_audio(host, id).is_err()
+                | history::purge_legacy_playback(host).is_err();
+            json!({"cleanupFailed": cleanup_failed})
         }
         "clear_history" => {
             if b.snapshot().dictation.session_id.is_some() {
@@ -477,17 +609,22 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             }
             let entries = b.list_history().map_err(|e| e.to_string())?;
             b.clear_history().map_err(|e| e.to_string())?;
+            let remaining = b.list_history().map_err(|e| e.to_string());
+            let mut cleanup_failed = history::purge_legacy_playback(host).is_err();
             for entry in entries {
                 if entry.source != openless_core::HistorySource::QuickNote {
-                    history::remove_audio(host, &entry.id)?;
+                    cleanup_failed |= history::remove_audio(host, &entry.id).is_err();
                 }
             }
-            Value::Null
+            json!({"cleanupFailed": cleanup_failed, "remaining": remaining.ok()})
         }
         "list_vocab" => json!(b.list_vocabulary().map_err(|e| e.to_string())?),
         "get_activity_stats" => json!(b.list_activity().map_err(|e| e.to_string())?),
         "get_activity_apps" => {
-            let year = args["year"].as_u64().and_then(|value| u32::try_from(value).ok()).ok_or("invalid activity year")?;
+            let year = args["year"]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or("invalid activity year")?;
             json!(b.list_activity_apps(year).map_err(|e| e.to_string())?)
         }
         "list_correction_rules" => json!(b.list_correction_rules().map_err(|e| e.to_string())?),
@@ -636,24 +773,61 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .preferences
             )
         }
+        "get_native_translation_config" => {
+            let _guard = PREFERENCES_CONTROL
+                .lock()
+                .map_err(|_| "preference gate poisoned")?;
+            let catalog: Value =
+                serde_json::from_str(include_str!("../../../app/contract/language-catalog.json"))
+                    .map_err(|e| e.to_string())?;
+            let (prefs, revision) = b.settings_snapshot();
+            json!({"catalog": catalog, "targetLanguage": prefs.translation_target_language,
+                "effective": openless_core::style_packs::translation_effective(true,
+                    &prefs.translation_target_language, &prefs.working_languages),
+                "revision": revision, "writable": true})
+        }
         "update_setting_fields" => {
+            let _guard = PREFERENCES_CONTROL
+                .lock()
+                .map_err(|_| "preference gate poisoned")?;
+            let (base, revision) = b.settings_snapshot();
+            if let Some(expected) = args.get("expectedRevision") {
+                if expected.as_u64() != Some(revision) {
+                    return Err("设置已在其他页面更新，请重新读取后重试".into());
+                }
+            }
+            if let Some(target) = args["edits"].get("/translationTargetLanguage") {
+                let target = target.as_str().ok_or("invalid translation target")?;
+                if !target.is_empty()
+                    && openless_core::language_catalog::native_language_name(target).as_deref()
+                        != Some(target)
+                {
+                    return Err("请选择语言目录中的目标语言".into());
+                }
+            }
             let edits = serde_json::from_value(args["edits"].clone()).map_err(|e| e.to_string())?;
-            let preferences = openless_core::preference_patch::patch_preferences_with_profile(
-                &b.get_preferences(),
+            let mut preferences = openless_core::preference_patch::patch_preferences_with_profile(
+                &base,
                 &edits,
                 b.platform_profile(),
             )
             .map_err(|e| e.to_string())?;
+            if openless_core::shared_types::effective_pipeline_mode(
+                preferences.multimodal_pipeline_enabled,
+                preferences.pipeline_mode,
+            ) == openless_core::shared_types::PipelineMode::Multimodal
+            {
+                preferences.harmony_system_speech_enabled = false;
+            }
             let _entered = host.runtime.enter();
-            let outcome = b
-                .update_settings(
-                    preferences,
-                    openless_core::SettingsUpdateOptions::STRICT
-                        .at_revision(b.snapshot().preferences_revision),
-                    &openless_core::settings::NoopSettingsRuntime,
-                )
-                .map_err(|e| e.to_string())?;
-            json!({"preferences":outcome.preferences,"revision":b.snapshot().preferences_revision})
+            b.update_settings(
+                preferences,
+                openless_core::SettingsUpdateOptions::STRICT.at_revision(revision),
+                &openless_core::settings::NoopSettingsRuntime,
+            )
+            .map_err(|e| e.to_string())?;
+            let (preferences, revision) = b.settings_snapshot();
+            json!({"preferences": preferences, "revision": revision})
         }
         "get_default_style_system_prompts" => json!(openless_core::StyleSystemPrompts::default()),
         "list_provider_models" | "validate_provider_credentials" => {
@@ -680,6 +854,10 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                     .map_err(|e| e.to_string())?)
             }
         }
+        "github_device_flow_resume" => json!(host
+            .runtime
+            .block_on(b.services().marketplace.resume_device_flow())
+            .map_err(|e| e.to_string())?),
         "github_device_flow_start" => {
             let flow = host
                 .runtime
@@ -848,11 +1026,17 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .map_err(|e| e.to_string())?;
             Value::Null
         }
-        "read_credential" => json!(host
-            .runtime
-            .block_on(b.read_credential(credential_key(&args)?))
-            .map_err(|e| e.to_string())?
-            .map(|v| v.into_exposed())),
+        "read_credential" => {
+            let value = host
+                .runtime
+                .block_on(b.read_credential(credential_key(&args)?))
+                .map_err(|e| e.to_string())?;
+            if args["presenceOnly"] == true {
+                json!(value.is_some_and(|v| !v.expose_secret().trim().is_empty()))
+            } else {
+                json!(value.map(|v| v.into_exposed()))
+            }
+        }
         "set_credential" => json!(host
             .runtime
             .block_on(b.set_credential(
@@ -876,22 +1060,68 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             .credentials
             .dirty_records()
             .map_err(|e| e.to_string())?,
+        "__credentials_ready" => json!(host
+            .runtime
+            .block_on(b.start())
+            .map_err(|e| e.to_string())?),
         "__ack_credential_writes" => {
             host.credentials
-                .acknowledge_dirty()
+                .acknowledge_dirty(&args["records"])
                 .map_err(|e| e.to_string())?;
             Value::Null
         }
+        // Non-sensitive read: provider ids with saved `omni.*` fields only.
+        "list_configured_omni_providers" => json!(host
+            .credentials
+            .configured_omni_providers()
+            .map_err(|e| e.to_string())?),
+        "get_update_channel" => update::get_channel(host),
+        "set_update_channel" => update::set_channel(host, &args)?,
+        "fetch_latest_beta_release" => update::fetch_latest_beta(host)?,
+        "app_check_update_with_channel" => update::check_update(host, &args)?,
         "set_active_asr_provider" | "set_active_llm_provider" | "set_active_omni_provider" => {
             let slot = match command {
                 "set_active_asr_provider" => openless_core::ProviderSlot::Asr,
                 "set_active_llm_provider" => openless_core::ProviderSlot::Llm,
                 _ => openless_core::ProviderSlot::Omni,
             };
-            json!(host
+            let _guard = PREFERENCES_CONTROL
+                .lock()
+                .map_err(|_| "preference gate poisoned")?;
+            let previous = if slot == openless_core::ProviderSlot::Omni {
+                Some(host.credentials.omni.load()?)
+            } else {
+                None
+            };
+            let status = host
                 .runtime
                 .block_on(b.set_active_provider(slot, required(&args, "provider")?.into()))
-                .map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+            if slot == openless_core::ProviderSlot::Omni {
+                let (mut preferences, revision) = b.settings_snapshot();
+                preferences.harmony_system_speech_enabled = false;
+                let _entered = host.runtime.enter();
+                if let Err(error) = b.update_settings(
+                    preferences,
+                    openless_core::SettingsUpdateOptions::STRICT.at_revision(revision),
+                    &openless_core::settings::NoopSettingsRuntime,
+                ) {
+                    if let Some(previous) = previous {
+                        host.credentials
+                            .omni
+                            .update(|metadata| {
+                                *metadata = previous;
+                                Ok(())
+                            })
+                            .map_err(|rollback| format!("{error}; rollback: {rollback}"))?;
+                        host.runtime
+                            .block_on(b.refresh_and_publish_credentials())
+                            .map_err(|e| e.to_string())?;
+                    }
+                    return Err(error.to_string());
+                }
+            }
+            json!(status)
         }
         _ => return Err(format!("HarmonyOS command not implemented: {command}")),
     };
@@ -907,7 +1137,67 @@ pub unsafe extern "C" fn openless_invoke(
     response(
         std::panic::catch_unwind(|| {
             let command = text(command)?;
-            let args = serde_json::from_str(&text(args)?).map_err(|e| e.to_string())?;
+            let args: Value = serde_json::from_str(&text(args)?).map_err(|e| e.to_string())?;
+            if command == "remote_microphone" {
+                return remote_microphone::call(args);
+            }
+            if command == "ime_ai" {
+                let request = openless_core::ime_live_host::native_ai_work(
+                    required(&args, "handle")?,
+                    required(&args, "frame")?,
+                )?;
+                let _gate = VOICE_CONTROL
+                    .lock()
+                    .map_err(|_| "IME initialization lock")?;
+                if HOST.get().is_none() {
+                    initialize_backend(
+                        PathBuf::from(required(&args, "dataDir")?),
+                        PathBuf::from(required(&args, "cacheDir")?),
+                    )?;
+                }
+                let host = HOST
+                    .get()
+                    .ok_or("backend unavailable")?
+                    .lock()
+                    .map_err(|_| "backend lock")?
+                    .clone();
+                drop(_gate);
+                return host
+                    .runtime
+                    .block_on(host.backend.services().auxiliary.ime_ai(request))
+                    .map(|s| json!(s))
+                    .map_err(|_| "IME AI failed".into());
+            }
+            if command == "ime_translate" {
+                let request = openless_core::ime_live_host::native_translation_work(
+                    required(&args, "handle")?,
+                    required(&args, "frame")?,
+                )?;
+                if !request.cloud {
+                    return Err("IME cloud translation not enabled".into());
+                }
+                let _gate = VOICE_CONTROL
+                    .lock()
+                    .map_err(|_| "IME initialization lock")?;
+                if HOST.get().is_none() {
+                    initialize_backend(
+                        PathBuf::from(required(&args, "dataDir")?),
+                        PathBuf::from(required(&args, "cacheDir")?),
+                    )?;
+                }
+                let host = HOST
+                    .get()
+                    .ok_or("backend unavailable")?
+                    .lock()
+                    .map_err(|_| "backend lock")?
+                    .clone();
+                drop(_gate);
+                return host
+                    .runtime
+                    .block_on(host.backend.services().auxiliary.ime_translate(request))
+                    .map(|s| json!(s))
+                    .map_err(|_| "IME translation failed".into());
+            }
             let _voice_control = if matches!(
                 command.as_str(),
                 "__reload_voice_backend" | "__import_voice_configuration" | "start_dictation"
@@ -937,7 +1227,10 @@ pub unsafe extern "C" fn openless_invoke(
                     return Err("voice backend is busy".into());
                 }
                 let config = host.backend.config();
-                let refreshed = build_host(
+                host.runtime
+                    .block_on(host.backend.shutdown())
+                    .map_err(|e| e.to_string())?;
+                let refreshed = build_unstarted_host(
                     config.data_dir.clone(),
                     config.cache_dir.clone(),
                     host.runtime.clone(),
@@ -994,14 +1287,129 @@ pub unsafe extern "C" fn openless_free(ptr: *mut c_char) {
 }
 
 #[cfg(test)]
+mod channel_probe_tests;
+#[cfg(test)]
+mod pass1_tests;
+
+#[cfg(test)]
+mod translation_tests {
+    use super::*;
+
+    #[test]
+    fn target_is_revision_bound_canonical_and_persisted() {
+        let directory = std::env::temp_dir().join(format!(
+            "openless-harmony-translation-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let host = build_host(
+            directory.join("data"),
+            directory.join("cache"),
+            runtime.clone(),
+        )
+        .unwrap();
+        let config = dispatch(&host, "get_native_translation_config", json!({})).unwrap();
+        assert!(config["catalog"].as_array().unwrap().len() > 4);
+        assert_eq!(config["writable"], true);
+        let revision = config["revision"].as_u64().unwrap();
+        let write = |revision, target| {
+            dispatch(
+                &host,
+                "update_setting_fields",
+                json!({"expectedRevision": revision, "edits": {"/translationTargetLanguage": target}}),
+            )
+        };
+        assert!(write(revision, "ja").is_err());
+        let saved = write(revision, "日本語").unwrap();
+        assert_eq!(saved["preferences"]["translationTargetLanguage"], "日本語");
+        assert!(saved["revision"].as_u64().unwrap() > revision);
+        assert!(write(revision, "English").is_err());
+        let current = dispatch(&host, "get_native_translation_config", json!({})).unwrap();
+        assert_eq!(current["targetLanguage"], "日本語");
+        assert_eq!(current["revision"], saved["revision"]);
+        let reopened = build_host(
+            directory.join("data"),
+            directory.join("cache"),
+            runtime.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            dispatch(&reopened, "get_native_translation_config", json!({})).unwrap()
+                ["targetLanguage"],
+            "日本語"
+        );
+        let cleared = write(saved["revision"].as_u64().unwrap(), "").unwrap();
+        assert_eq!(cleared["preferences"]["translationTargetLanguage"], "");
+        drop(reopened);
+        drop(host);
+        drop(runtime);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod web_search_config_tests {
+    #[test]
+    fn concurrent_c_and_lazy_initialization_builds_only_once() {
+        use std::sync::{atomic::Ordering, Arc, Barrier};
+        // Isolate global HOST from unrelated tests and real provider fixtures.
+        const CHILD: &str = "OPENLESS_INIT_RACE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "web_search_config_tests::concurrent_c_and_lazy_initialization_builds_only_once", "--nocapture"])
+                .env(CHILD, "1").status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        super::filesystem::install();
+        let root = std::env::temp_dir().join(format!("openless-init-race-{}", std::process::id()));
+        let barrier = Arc::new(Barrier::new(8));
+        std::thread::scope(|scope| {
+            for index in 0..8 {
+                let barrier = barrier.clone();
+                let root = &root;
+                scope.spawn(move || {
+                    let data = root.join("data");
+                    let cache = root.join("cache");
+                    barrier.wait();
+                    if index % 2 == 0 {
+                        let data = std::ffi::CString::new(data.to_str().unwrap()).unwrap();
+                        let cache = std::ffi::CString::new(cache.to_str().unwrap()).unwrap();
+                        unsafe {
+                            let reply = super::openless_init(data.as_ptr(), cache.as_ptr());
+                            let text = std::ffi::CStr::from_ptr(reply).to_str().unwrap().to_owned();
+                            super::openless_free(reply);
+                            assert!(
+                                serde_json::from_str::<serde_json::Value>(&text).unwrap()["ok"]
+                                    .as_bool()
+                                    .unwrap(),
+                                "{text}"
+                            );
+                        }
+                    } else {
+                        let _voice = super::VOICE_CONTROL.lock().unwrap();
+                        super::initialize_backend(data, cache).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(super::BACKEND_BUILDS.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
     #[test]
     fn search_settings_share_the_core_application_namespace() {
         let key = super::credential_key(&serde_json::json!({
             "account": openless_core::web_search::CONFIG_ACCOUNT
         }))
         .unwrap();
-        assert_eq!(key.namespace, openless_core::CredentialNamespace::Application);
+        assert_eq!(
+            key.namespace,
+            openless_core::CredentialNamespace::Application
+        );
         assert!(key.provider_id.is_none());
     }
 }

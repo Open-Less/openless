@@ -10,6 +10,8 @@ class SymbolPress {
   constructor(context: string) { this.context = context; }
 }
 
+// Touch and recognizer callbacks can both finish a press. Consume it once,
+// and never carry a held key into another editor, language or layout.
 export class SymbolGesture {
   private presses: Map<string, SymbolPress> = new Map();
   begin(key: string, context: string, x: number = 0, y: number = 0): void {
@@ -101,6 +103,8 @@ export function symbolRows(page: number, chinese: boolean): string[][] {
   ];
 }
 
+// Builder event closures can retain their initial label. Resolve punctuation
+// against the live language both while rendering and when dispatching a press.
 export function localizedSymbol(text: string, chinese: boolean): string {
   const english: string[] = [',', '.', '?', '!', ':', ';', '(', ')', '[', ']', '{', '}', '<', '>', '$', '~', '...', '--', '-', '_', '"'];
   const full: string[] = ['，', '。', '？', '！', '：', '；', '（', '）', '【', '】', '｛', '｝', '《', '》', '￥', '～', '……', '——', '—', '＿', '“'];

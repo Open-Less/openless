@@ -1,0 +1,50 @@
+import { cardShadow, Palette, Space, Type } from '../../common/Theme';
+import { symbolOf } from '../Icons';
+
+/** Native editor and a separate, full-size clear/close target. */
+@Component
+export struct MarketSearchBar {
+  @Link value: string;
+  @Prop inputId: string = 'market-search-input';
+  @Prop closeId: string = 'market-search-close';
+  private controller: SearchController = new SearchController();
+  @Prop placeholder: string = '搜索风格市场…';
+  @Prop expanded: boolean = false;
+  @StorageLink('reduceMotion') private reduceMotion: boolean = false;
+  onInput: (value: string) => void = () => {};
+  onExpand: () => void = () => {};
+  onClose: () => void = () => {};
+
+  build() {
+    Row({ space: Space.xs }) {
+      Search({ value: $$this.value, placeholder: this.placeholder, controller: this.controller })
+        .id(this.inputId).layoutWeight(1).height(48)
+        .textFont({ size: Type.body }).placeholderFont({ size: Type.body })
+        .fontColor(Palette.text1()).placeholderColor(Palette.text2())
+        .searchIcon({ size: 20, color: Palette.text2() })
+        .cancelButton({ style: CancelButtonStyle.INVISIBLE })
+        .enableKeyboardOnFocus(true)
+        .backgroundColor(Palette.card()).borderRadius(24).shadow(cardShadow())
+        .accessibilityText(this.placeholder)
+        .onFocus(() => {
+          this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 180, curve: Curve.Friction }, () => {
+            this.onExpand();
+          });
+        })
+        .onChange((text: string) => this.onInput(text))
+        .onSubmit(() => this.controller.stopEditing())
+      if (this.expanded || this.value.length > 0) {
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph(symbolOf('close')).fontSize(18).fontColor([Palette.text1()])
+        }.id(this.closeId).width(48).height(48).flexShrink(0).backgroundColor(Palette.card()).shadow(cardShadow())
+          .transition(TransitionEffect.OPACITY.animation({ duration: this.reduceMotion ? 0 : 150 }))
+          .accessibilityText(this.value.length > 0 ? '清空搜索' : '关闭搜索').onClick(() => {
+            this.controller.stopEditing();
+            this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 180, curve: Curve.Friction }, () => {
+              this.onClose();
+            });
+          })
+      }
+    }.width('100%').padding({ top: Space.xs, bottom: Space.xs })
+  }
+}

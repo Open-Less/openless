@@ -47,6 +47,8 @@ struct UserPreferencesWire {
     mute_during_recording: bool,
     #[serde(default)]
     audio_enhancement_enabled: bool,
+    #[serde(default = "default_true")]
+    harmony_system_speech_enabled: bool,
     #[serde(default)]
     echo_cancellation_enabled: bool,
     #[serde(default)]
@@ -553,6 +555,7 @@ impl UserPreferencesWire {
             capsule_transcript_font_size: wire.capsule_transcript_font_size.clamp(12, 20),
             mute_during_recording: wire.mute_during_recording,
             audio_enhancement_enabled: wire.audio_enhancement_enabled,
+            harmony_system_speech_enabled: wire.harmony_system_speech_enabled,
             echo_cancellation_enabled: wire.echo_cancellation_enabled,
             audio_dsp: wire.audio_dsp.normalized(),
             stable_transcription_enabled: wire.stable_transcription_enabled,

@@ -1,19 +1,72 @@
-import { UIAbility, Want, abilityAccessCtrl } from '@kit.AbilityKit';
-import { window } from '@kit.ArkUI';
+import { Configuration, UIAbility, Want, abilityAccessCtrl } from '@kit.AbilityKit';
+import { ColorMetrics, window } from '@kit.ArkUI';
+import { Boot } from '../common/Boot';
+import { Store } from '../common/Store';
 
 export default class EntryAbility extends UIAbility {
   private clipboardRequested: boolean = false;
+  private pageLoaded: boolean = false;
+  private navWindow?: window.Window;
+  private navListener?: (options: window.AvoidAreaOptions) => void;
+
+  /**
+   * `aa start --ps route settings` (or any future notification/deep link) opens
+   * the app on that destination. The value is only a hint: `Index` falls back to
+   * the overview when the route is unknown.
+   */
+  private static routeOf(want?: Want): string {
+    const value = want?.parameters?.route;
+    return typeof value === 'string' ? value : '';
+  }
+
+  private initialRoute: string = '';
 
   onCreate(want?: Want): void {
     this.clipboardRequested = want?.parameters?.requestClipboardPermission === true;
+    this.initialRoute = EntryAbility.routeOf(want);
+    Boot.route = this.initialRoute;
   }
 
   onNewWant(want?: Want): void {
     this.clipboardRequested = want?.parameters?.requestClipboardPermission === true;
+    const route = EntryAbility.routeOf(want);
+    if (route.length > 0) Store.put<string>('deepLinkRoute', route);
+  }
+
+  onWindowStageDestroy(): void {
+    this.stopNavigationWatch();
+    Boot.mainWindow = undefined;
+    if (this.pageLoaded) Store.put<boolean>('appForeground', false);
+    this.pageLoaded = false;
+    this.initialRoute = '';
   }
 
   onForeground(): void {
+    if (this.navWindow !== undefined) {
+      this.readNavigationInset(this.navWindow);
+      if (this.pageLoaded) this.applyWindowBackground(this.navWindow);
+    }
+    if (this.pageLoaded) Store.put<boolean>('appForeground', true);
     if (this.clipboardRequested) this.requestClipboard();
+  }
+
+  onConfigurationUpdate(_config: Configuration): void {
+    if (this.pageLoaded && this.navWindow !== undefined) this.applyWindowBackground(this.navWindow);
+  }
+
+  private applyWindowBackground(mainWindow: window.Window): void {
+    try {
+      // Transparent bars also expose the window backing surface during transitions.
+      // Resolve against the ability so forced light/dark follows page resources.
+      const color: number = this.context.resourceManager.getColorByNameSync('c_bg');
+      mainWindow.setWindowBackgroundColor(ColorMetrics.numeric(color));
+    } catch (error) {
+      console.warn('[OpenLess Window] theme backing color unavailable');
+    }
+  }
+
+  onBackground(): void {
+    if (this.pageLoaded) Store.put<boolean>('appForeground', false);
   }
 
   private requestClipboard(): void {
@@ -24,9 +77,126 @@ export default class EntryAbility extends UIAbility {
       .catch(() => { console.warn('[OpenLess] clipboard permission request unavailable'); });
   }
 
+  /** Fullscreen background owns the physical window. Content insets are
+   * published separately and consumed exactly once by Index, not by the Dock.
+   */
+  private writeNavigationInset(mainWindow: window.Window, heightPx: number): void {
+    try {
+      const heightVp: number = mainWindow.getUIContext().px2vp(heightPx);
+      Store.put<number>('navBarBottomVp', Number.isFinite(heightVp) ? Math.max(0, heightVp) : 0);
+    } catch (error) {
+      // UIContext may not exist until loadContent has completed; read again then.
+    }
+  }
+
+  private readNavigationInset(mainWindow: window.Window): void {
+    try {
+      const system: window.AvoidArea = mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      const ui = mainWindow.getUIContext();
+      Store.put<number>('systemTopVp', Math.max(0, ui.px2vp(system.topRect.height)));
+      Store.put<number>('systemBottomVp', Math.max(0, ui.px2vp(system.bottomRect.height)));
+    } catch (error) {
+      // Some window modes have no system bar; navigation indicator is read below.
+    }
+    try {
+      const area: window.AvoidArea = mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      this.writeNavigationInset(mainWindow, area.bottomRect.height);
+    } catch (error) {
+      console.warn('[OpenLess Window] navigation avoid area unavailable');
+    }
+  }
+
+  private watchNavigation(mainWindow: window.Window): void {
+    this.stopNavigationWatch();
+    this.navWindow = mainWindow;
+    const listener = (options: window.AvoidAreaOptions): void => {
+      if (this.navWindow !== mainWindow || this.navListener !== listener) return;
+      if (options.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
+        this.writeNavigationInset(mainWindow, options.area.bottomRect.height);
+      } else if (options.type === window.AvoidAreaType.TYPE_SYSTEM) {
+        this.readNavigationInset(mainWindow);
+      }
+    };
+    try {
+      mainWindow.on('avoidAreaChange', listener);
+      this.navListener = listener;
+    } catch (error) {
+      console.warn('[OpenLess Window] navigation avoid-area listener unavailable');
+    }
+    this.readNavigationInset(mainWindow);
+  }
+
+  private stopNavigationWatch(): void {
+    const mainWindow = this.navWindow;
+    const listener = this.navListener;
+    this.navWindow = undefined;
+    this.navListener = undefined;
+    if (mainWindow !== undefined && listener !== undefined) {
+      try { mainWindow.off('avoidAreaChange', listener); } catch (error) {
+        console.warn('[OpenLess Window] navigation avoid-area listener detach failed');
+      }
+    }
+    Store.put<number>('navBarBottomVp', 0);
+    Store.put<number>('systemTopVp', 0);
+    Store.put<number>('systemBottomVp', 0);
+    Store.put<boolean>('immersiveLayout', false);
+  }
+
+  /** API 9 promise signatures, verified in the local API 23-compatible SDK.
+   * Stale/destroyed windows may not publish insets into a replacement stage.
+   */
+  private async configureImmersion(mainWindow: window.Window): Promise<void> {
+    try {
+      await mainWindow.setWindowLayoutFullScreen(true);
+      if (this.navWindow !== mainWindow) return;
+      Store.put<boolean>('immersiveLayout', true);
+    } catch (error) {
+      console.warn('[OpenLess Window] fullscreen layout unavailable on this window');
+    }
+    if (this.navWindow !== mainWindow) return;
+    try {
+      await mainWindow.setWindowSystemBarProperties({
+        statusBarColor: '#00000000', navigationBarColor: '#00000000',
+        enableStatusBarAnimation: false, enableNavigationBarAnimation: false
+      });
+      if (this.navWindow === mainWindow) this.readNavigationInset(mainWindow);
+    } catch (error) {
+      console.warn('[OpenLess Window] immersive bars unavailable on this window');
+    }
+  }
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
-    windowStage.loadContent('pages/Index', () => {
-      if (this.clipboardRequested) { this.clipboardRequested = false; this.requestClipboard(); }
+    // Bind before loadContent so Index observes the owning main window, never
+    // an overlay returned by getLastWindow. Huawei rotation animation guide:
+    // https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/arkts-rotation-transition-animation
+    let mainWindow: window.Window;
+    try {
+      mainWindow = windowStage.getMainWindowSync();
+    } catch (error) {
+      Boot.mainWindow = undefined;
+      console.error('[OpenLess Window] main window unavailable: ' + JSON.stringify(error));
+      this.loadPage(windowStage);
+      return;
+    }
+    Boot.mainWindow = mainWindow;
+    this.watchNavigation(mainWindow);
+    // Deliver the first layout with fullscreen and bar policy already applied.
+    this.configureImmersion(mainWindow).then(() => {
+      if (this.navWindow === mainWindow) this.loadPage(windowStage, mainWindow);
+    });
+  }
+
+  private loadPage(windowStage: window.WindowStage, mainWindow?: window.Window): void {
+    Boot.route = this.initialRoute;
+    windowStage.loadContent('pages/Index', (error) => {
+      if (this.navWindow !== mainWindow || (error && error.code !== 0)) return;
+      if (mainWindow !== undefined) {
+        // The window API only supports setting its backing color after loadContent.
+        this.applyWindowBackground(mainWindow);
+        this.readNavigationInset(mainWindow);
+      }
+      this.pageLoaded = true;
+      if (this.clipboardRequested) this.requestClipboard();
     });
   }
 }

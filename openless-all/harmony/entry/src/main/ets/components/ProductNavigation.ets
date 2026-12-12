@@ -1,0 +1,247 @@
+import { I18n } from '../common/I18n';
+import { Layout, Leading, Palette, Radius, Size, Space, Type, dockShadow } from '../common/Theme';
+import { symbolOf } from './Icons';
+import { Nav, NavItem } from './Nav';
+import { PressFeedback, SlidingSelection } from './Kit';
+
+// Final mobile design: a stable four-item dock and an independent 56vp action button.
+const DOCK_HEIGHT: number = Layout.DOCK_HEIGHT;
+const DOCK_GAP: number = 10;
+
+/** Native Button gives touch, keyboard activation and focus one shared action.
+ * Huawei multi-input guidance:
+ * https://developer.huawei.com/consumer/cn/doc/best-practices-V14/bpta-multi-interaction-V14
+ */
+/** Final mobile DESIGN_SPEC.navV2: 概览 / 词典 / 风格 / 设置 + more actions.
+ * API 23 native painted surface, with no asynchronous backdrop handoff.
+ */
+@Component
+export struct ProductDock {
+  @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
+  @State private press: PressFeedback = new PressFeedback();
+  @Prop route: string = Nav.OVERVIEW;
+  @Prop navBarBottomVp: number = 0;
+  @Link moreOpen: boolean;
+  @StorageLink('reduceMotion') reduceMotion: boolean = false;
+  @StorageLink('styleSection') section: number = 0;
+  /** Opaque stops are deterministic from the first composition frame. */
+  private pillGradient(): LinearGradientOptions {
+    return { angle: 180, colors: [[$r('app.color.c_dock_surface_hi'), 0],
+      [$r('app.color.c_dock_surface_lo'), 1]] };
+  }
+
+  /** Secondary routes must map to their owning root instead of index -1,
+   * otherwise the single indicator hides/jumps when opening a settings child.
+   */
+  private activeIndex(): number {
+    const root: string = Nav.rootOf(Nav.isSecondary(this.route) ? Nav.backTarget(this.route) : this.route);
+    return Nav.DOCK_MAIN.indexOf(root);
+  }
+
+  /** ForEach retains each item; read the live route inside its reactive
+   * attributes instead of capturing a computed Boolean when the item is created.
+   */
+  private primaryActive(id: string): boolean {
+    return Nav.rootOf(this.route) === id;
+  }
+
+  build() {
+    Row({ space: DOCK_GAP }) {
+      Stack({ alignContent: Alignment.Start }) {
+        SlidingSelection({ count: Nav.DOCK_MAIN.length, selected: this.activeIndex(),
+          heightVp: 48, accent: true, selectionKey: this.route })
+        Row() {
+          ForEach(Nav.DOCK_MAIN, (id: string) => {
+            this.item(id, Nav.label(id), id)
+          }, (id: string) => 'dock-' + id)
+        }.width('100%')
+      }
+      .id('dock-primary-platter')
+      .layoutWeight(1)
+      .constraintSize({ minHeight: DOCK_HEIGHT })
+      .padding(Space.xxs)
+      .linearGradient(this.pillGradient())
+      .backgroundColor($r('app.color.c_dock_surface_lo'))
+      .borderRadius(Radius.pill)
+      .border({ width: 0.5, color: Palette.glassEdge() })
+      .shadow(dockShadow())
+      .clip(false)
+
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph(symbolOf('add')).fontSize(Size.iconLarge).fontColor([Palette.text1()])
+          .rotate({ angle: this.moreOpen ? 45 : 0 })
+      }
+      .id('dock-more')
+      .width(DOCK_HEIGHT)
+      .height(DOCK_HEIGHT)
+      .accessibilityText(this.moreOpen ? '收起更多操作' : '展开更多操作')
+      .stateEffect(false)
+      .hoverEffect(HoverEffect.None)
+      .scale({ x: this.press.value('more'), y: this.press.value('more') })
+      .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, 'more', 0.92))
+      .onClick(() => {
+        this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 200, curve: Curve.Friction }, () => {
+          this.moreOpen = !this.moreOpen;
+        });
+      })
+      .linearGradient(this.pillGradient())
+      .backgroundColor($r('app.color.c_dock_surface_lo'))
+      .borderRadius(Radius.pill)
+      .border({ width: 0.5, color: Palette.glassEdge() })
+      .shadow(dockShadow())
+    }
+    .width('100%')
+    .padding({ left: Space.md, right: Space.md, top: 0, bottom: 0 })
+  }
+
+  @Builder
+  item(id: string, label: string, key: string) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: 2 }) {
+        SymbolGlyph(symbolOf(id)).fontSize(Size.icon)
+          .fontColor([this.primaryActive(id) ? Palette.accent() : Palette.text1()]).accessibilityLevel('no')
+        Text(I18n.t(label, this.uiLanguage)).fontSize(Type.caption2).lineHeight(Leading.caption2)
+          .fontColor(this.primaryActive(id) ? Palette.accent() : Palette.text2())
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .width('100%')
+    }
+    .id('dock-' + key)
+    .layoutWeight(1)
+    .constraintSize({ minHeight: 48 })
+    .borderRadius(Radius.pill)
+    .backgroundColor(Color.Transparent)
+    // HTML .nav2-tab: scale feedback only; never a native pressed dark layer.
+    .stateEffect(false)
+    .scale({ x: this.press.value(id), y: this.press.value(id) })
+    .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, id, 0.93))
+    .hoverEffect(HoverEffect.None)
+    .accessibilityText(label)
+    .accessibilitySelected(this.primaryActive(id))
+    .onClick(() => {
+      // Only the persistent SlidingSelection thumb animates; buttons never
+      // carry selected fills/shadows, so old and new highlights cannot overlap.
+      Nav.openPrimary(id);
+    })
+  }
+
+}
+
+/** In-tree, non-modal actions: the Settings tab remains directly tappable. */
+@Component
+export struct DockMoreMenu {
+  @Link moreOpen: boolean;
+  @StorageLink('reduceMotion') reduceMotion: boolean = false;
+
+  build() {
+    Column() {
+      this.action('风格市场', Nav.MARKET)
+      this.action('翻译', Nav.TRANSLATION)
+      this.action('历史', Nav.HISTORY)
+      this.action('选取助手（应用内）', Nav.SELECTION)
+    }
+    .id('dock-more-menu')
+    .width(224).padding(Space.xs)
+    .backgroundColor(Palette.card()).borderRadius(Radius.card)
+    .border({ width: 0.5, color: Palette.line() }).shadow(dockShadow())
+  }
+
+  @Builder
+  action(label: string, route: string) {
+    Button(label, { type: ButtonType.Normal })
+      .width('100%').height(Size.touch).borderRadius(Radius.control)
+      .fontSize(Type.label).fontColor(Palette.text1()).backgroundColor(Color.Transparent)
+      .onClick(() => {
+        this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 180, curve: Curve.Friction }, () => {
+          this.moreOpen = false;
+        });
+        // Routing is synchronous and never waits for a presentation callback.
+        Nav.go(route);
+      })
+  }
+}
+
+/** Compact desktop rail: the same five destinations and selected-detail state as the dock. */
+@Component
+export struct ProductRail {
+  @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
+  @Prop route: string = Nav.OVERVIEW;
+  @StorageLink('styleSection') section: number = 0;
+
+  private active(id: string): boolean {
+    const destination: string = this.route === Nav.HISTORY ? Nav.HISTORY : Nav.rootOf(this.route);
+    return destination === id;
+  }
+
+  build() {
+    Scroll() {
+      Column({ space: Space.xs }) {
+        ForEach(Nav.items(), (item: NavItem) => {
+          this.destination(item)
+          if (item.id === Nav.STYLE && this.active(item.id)) {
+            this.styleLink('我的风格', 0)
+            this.styleLink('风格市场', 1)
+            this.styleLink('翻译目标', 2)
+          }
+        }, (item: NavItem) => item.id)
+      }
+      .width('100%')
+      .padding({ left: Space.xs, right: Space.xs, top: Space.md, bottom: Space.md })
+    }
+    .id('shell-navigation-rail')
+    .width(Layout.RAIL_WIDTH)
+    .height('100%')
+    .align(Alignment.Top)
+    .scrollBar(BarState.Off)
+    .backgroundColor(Palette.bgElevated())
+    .border({ width: { right: 0.5 }, color: Palette.line() })
+  }
+
+  @Builder
+  destination(item: NavItem) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: Space.xxs }) {
+        SymbolGlyph(symbolOf(item.id)).fontSize(Size.icon)
+          .fontColor([this.active(item.id) ? Palette.accent() : Palette.icon1()]).accessibilityLevel('no')
+        Text(I18n.t(item.label, this.uiLanguage)).fontSize(Type.caption2).lineHeight(Leading.caption2)
+          .fontColor(this.active(item.id) ? Palette.accent() : Palette.text2())
+      }
+      .width('100%')
+    }
+    .id('rail-' + item.id)
+    .width('100%')
+    .height(Size.row)
+    .borderRadius(Radius.control)
+    .backgroundColor(this.active(item.id) ? Palette.accentSoft() : Color.Transparent)
+    .hoverEffect(HoverEffect.Highlight)
+    .accessibilityText(item.label)
+    .accessibilitySelected(this.active(item.id))
+    .onClick(() => Nav.openPrimary(item.id))
+  }
+
+  private styleSelected(section: number): boolean {
+    if (section === 2) return this.route === Nav.TRANSLATION;
+    return section === 1 ? this.route === Nav.MARKET : this.route === Nav.STYLE;
+  }
+
+  @Builder
+  styleLink(label: string, section: number) {
+    Button(label, { type: ButtonType.Normal })
+      .id('rail-style-' + section.toString())
+      .width('100%')
+      .height(Size.touch)
+      .padding(0)
+      .fontSize(Type.caption2)
+      .fontColor(this.styleSelected(section) ? Palette.accent() : Palette.text2())
+      .borderRadius(Radius.control)
+      .backgroundColor(this.styleSelected(section) ? Palette.accentSoft() : Color.Transparent)
+      .hoverEffect(HoverEffect.Highlight)
+      .accessibilitySelected(this.styleSelected(section))
+      .onClick(() => {
+        if (section === 2) Nav.go(Nav.TRANSLATION);
+        else {
+          Nav.go(section === 1 ? Nav.MARKET : Nav.STYLE);
+        }
+      })
+  }
+}

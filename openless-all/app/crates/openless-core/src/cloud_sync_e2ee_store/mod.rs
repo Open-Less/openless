@@ -17,7 +17,7 @@ use crate::cloud_sync_e2ee_documents::registry::{
     excluded_extension_key, preference_field, PreferenceClass,
 };
 use crate::cloud_sync_e2ee_documents::{
-    ConflictChoice, DocumentError, DocumentKind, DocumentResult, ExportedDocuments, RestoreBackend,
+    ConflictChoice, DeviceProfileRecord, DocumentError, DocumentKind, DocumentResult, ExportedDocuments, RestoreBackend,
     RestoreContext, RestoreLease, SecretJson, SyncScope, ValidatedSyncDocuments,
 };
 use crate::cloud_sync_e2ee_protocol::types::{
@@ -334,10 +334,43 @@ impl CoreSyncStore {
             .set
             .tombstones
             .retain(|mark| self.permits_sync_document(mark.kind, &mark.id));
-        crate::cloud_sync_e2ee_documents::validate_sync_documents(
-            desired.set.clone(),
-            desired.revision,
-        )
+        // Normalize only native receiver-owned preferences. Foreign profiles
+        // and opaque extensions stay verbatim in protected extension storage.
+        let mut raw = serde_json::Map::new();
+        for doc in &desired.set.documents {
+            if doc.kind == DocumentKind::Preferences && preference_field(&doc.id).is_some() {
+                raw.insert(doc.id.clone(), doc.value.clone());
+            }
+            if doc.kind == DocumentKind::DeviceProfile && doc.id == self.inner.device.id {
+                if let Some(preferences) = doc.value.get("preferences").and_then(serde_json::Value::as_object) {
+                    raw.extend(preferences.clone());
+                }
+            }
+        }
+        let canonical = crate::preferences::canonicalize_sync_preferences(
+            serde_json::Value::Object(raw), self.inner.repositories.preferences.platform_profile(),
+        ).map_err(|_| DocumentError::Unsupported)?;
+        for doc in &mut desired.set.documents {
+            if doc.kind == DocumentKind::Preferences && preference_field(&doc.id).is_some() {
+                if let Some(value) = canonical.get(&doc.id) { doc.value = value.clone(); }
+            }
+            if doc.kind == DocumentKind::DeviceProfile && doc.id == self.inner.device.id {
+                let original = doc.value.clone();
+                let mut record: DeviceProfileRecord = serde_json::from_value(original.clone()).map_err(|_| DocumentError::InvalidDocument)?;
+                if let Some(preferences) = record.preferences.expose_mut().as_object_mut() {
+                    for (key, value) in preferences {
+                        if let Some(normalized) = canonical.get(key) { *value = normalized.clone(); }
+                    }
+                }
+                native::canonicalize_profile_channels(&mut record)?;
+                doc.value = serde_json::to_value(record).map_err(|_| DocumentError::InvalidDocument)?;
+                crate::persistence::ensure_lossless_value(&original, &doc.value, &[]).map_err(|_| DocumentError::Unsupported)?;
+            }
+        }
+        let desired = crate::cloud_sync_e2ee_documents::validate_sync_documents(
+            desired.set.clone(), desired.revision,
+        )?;
+        native::canonicalize_native_documents(desired)
     }
 
     async fn restore_scope_with_android_revision(
@@ -349,7 +382,6 @@ impl CoreSyncStore {
         self.validate_local_scope(&context.scope)?;
         let scope = context.scope.clone();
         let desired = self.normalize_receiver_documents(desired)?;
-        let desired = native::canonicalize_native_documents(desired)?;
         let plan = crate::cloud_sync_e2ee_documents::prepare_sync_restore(desired, context)?
             .with_android_revision(android_revision);
         let store = self.clone();

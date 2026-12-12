@@ -6,6 +6,7 @@ mod limited;
 mod merge;
 pub mod registry;
 mod restore;
+mod restore_diagnostics;
 mod types;
 mod validate;
 
@@ -33,7 +34,11 @@ pub(crate) use validate::{identifier, validate_scope};
 pub use validate::{validate_credential_set, validate_icon, validate_sync_documents};
 
 pub(crate) fn is_optional_portable_preference(id: &str) -> bool {
-    id == "translationShiftTapCount"
+    // These fields have a meaningful absent state. In particular, a journal's
+    // before image may predate the first V2 capsule mode. Rebuilding that image
+    // must clear a V2 value partially written by the failed target, not retain
+    // it from the receiver's current preferences and fail strict verification.
+    matches!(id, "translationShiftTapCount" | "capsuleDisplayModeV2")
 }
 
 pub fn parse_redacted_sync_documents(

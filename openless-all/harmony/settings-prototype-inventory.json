@@ -1,0 +1,1505 @@
+{
+  "source": "docs/design/mobile-ui-wireframe.html",
+  "sha256": "ad645a4604ace6cd6903e91b483233f1709cf19f13e176592dbc2cc2c1b7b966",
+  "note": "Source evidence only. Attribute occurrences include renderers and binding sites; they are not runtime tests. See SETTINGS_DEPTH_ALIGNMENT.md for implementation gaps.",
+  "pages": [
+    {
+      "id": "root",
+      "sourceLines": [
+        10860,
+        10923
+      ],
+      "attributes": [
+        {
+          "name": "data-nav2-clear-ssearch",
+          "occurrences": [
+            10895,
+            11165,
+            14972,
+            14976,
+            15022,
+            15057,
+            15062
+          ]
+        },
+        {
+          "name": "data-nav2-push",
+          "occurrences": [
+            10846,
+            10862,
+            10979,
+            11006,
+            11522,
+            11523,
+            12354,
+            12354,
+            13780,
+            16192,
+            16596,
+            16597
+          ]
+        },
+        {
+          "name": "data-nav2-search-clear",
+          "occurrences": [
+            10782,
+            10835,
+            10895,
+            11251,
+            14706,
+            16408,
+            16437,
+            16468
+          ]
+        },
+        {
+          "name": "data-nav2-sub",
+          "occurrences": [
+            10148,
+            10366,
+            10375,
+            10377,
+            10387,
+            10532,
+            10729,
+            10862,
+            11230,
+            12354,
+            12354,
+            13129,
+            13780,
+            14281,
+            14343,
+            14404,
+            14967,
+            16412
+          ]
+        },
+        {
+          "name": "data-nav2-title",
+          "occurrences": [
+            10377,
+            10387,
+            10885,
+            10900,
+            10915,
+            10979,
+            16596
+          ]
+        }
+      ],
+      "literalTargets": []
+    },
+    {
+      "id": "speechMethod",
+      "sourceLines": [
+        10924,
+        11017
+      ],
+      "attributes": [
+        {
+          "name": "data-nav2-capture-val",
+          "occurrences": [
+            10992,
+            16685
+          ]
+        },
+        {
+          "name": "data-nav2-check-model",
+          "occurrences": [
+            10970,
+            10980,
+            16600,
+            16601,
+            16656
+          ]
+        },
+        {
+          "name": "data-nav2-grant-mic",
+          "occurrences": [
+            10944,
+            16610
+          ]
+        },
+        {
+          "name": "data-nav2-model-action",
+          "occurrences": [
+            10977,
+            16585
+          ]
+        },
+        {
+          "name": "data-nav2-model-row",
+          "occurrences": [
+            10972
+          ]
+        },
+        {
+          "name": "data-nav2-model-status",
+          "occurrences": [
+            10975,
+            16584,
+            16620
+          ]
+        },
+        {
+          "name": "data-nav2-model-title",
+          "occurrences": [
+            10974,
+            16583
+          ]
+        },
+        {
+          "name": "data-nav2-push",
+          "occurrences": [
+            10846,
+            10862,
+            10979,
+            11006,
+            11522,
+            11523,
+            12354,
+            12354,
+            13780,
+            16192,
+            16596,
+            16597
+          ]
+        },
+        {
+          "name": "data-nav2-sengine",
+          "occurrences": [
+            10952,
+            12376,
+            16577
+          ]
+        },
+        {
+          "name": "data-nav2-title",
+          "occurrences": [
+            10377,
+            10387,
+            10885,
+            10900,
+            10915,
+            10979,
+            16596
+          ]
+        },
+        {
+          "name": "data-nav2-toast",
+          "occurrences": [
+            10996,
+            11481,
+            11484,
+            16544
+          ]
+        },
+        {
+          "name": "data-nav2-toggle-capture-menu",
+          "occurrences": [
+            10989,
+            12376,
+            16658
+          ]
+        }
+      ],
+      "literalTargets": [
+        {
+          "attribute": "data-nav2-push",
+          "value": "developer",
+          "line": 10979
+        },
+        {
+          "attribute": "data-nav2-push",
+          "value": "audioEnhancement",
+          "line": 11006
+        }
+      ]
+    },
+    {
+      "id": "keyboardPrefs",
+      "sourceLines": [
+        11017,
+        11109
+      ],
+      "attributes": [
+        {
+          "name": "data-nav2-kb-preview-host",
+          "occurrences": [
+            11028,
+            16801
+          ]
+        },
+        {
+          "name": "data-nav2-kbh-val",
+          "occurrences": [
+            11049,
+            16813,
+            17007
+          ]
+        },
+        {
+          "name": "data-nav2-range",
+          "occurrences": [
+            11053,
+            16811,
+            17003
+          ]
+        },
+        {
+          "name": "data-nav2-reset-kbh",
+          "occurrences": [
+            11050,
+            16809,
+            17011
+          ]
+        },
+        {
+          "name": "data-nav2-seg",
+          "occurrences": [
+            10669,
+            10670,
+            11038,
+            11039,
+            11117,
+            11118,
+            11305,
+            11306,
+            11325,
+            11326,
+            11351,
+            11352,
+            12409,
+            15294,
+            15296,
+            16716,
+            16718,
+            16798,
+            16800,
+            16893,
+            16895,
+            16926,
+            16928,
+            16956,
+            16958
+          ]
+        },
+        {
+          "name": "data-nav2-seg-thumb",
+          "occurrences": [
+            10670,
+            11039,
+            11118,
+            11306,
+            11326,
+            11352,
+            15294,
+            16716,
+            16798,
+            16893,
+            16926,
+            16956
+          ]
+        },
+        {
+          "name": "data-nav2-snap-host",
+          "occurrences": [
+            11062,
+            11086,
+            16825,
+            16855
+          ]
+        },
+        {
+          "name": "data-nav2-sound-toggle",
+          "occurrences": [
+            11082,
+            16857
+          ]
+        },
+        {
+          "name": "data-nav2-toggle",
+          "occurrences": [
+            10582,
+            10587,
+            10693,
+            10804,
+            10989,
+            11082,
+            11132,
+            11168,
+            11173,
+            11206,
+            11477,
+            11640,
+            12343,
+            12365,
+            12376,
+            14635,
+            14841,
+            14853,
+            14889,
+            14986,
+            14999,
+            15025,
+            15336,
+            15797,
+            16373,
+            16490,
+            16529,
+            16658,
+            16994
+          ]
+        },
+        {
+          "name": "data-nav2-vib-badge",
+          "occurrences": [
+            11065,
+            16829
+          ]
+        },
+        {
+          "name": "data-nav2-vib-fill",
+          "occurrences": [
+            11069,
+            16827
+          ]
+        },
+        {
+          "name": "data-nav2-vib-pick",
+          "occurrences": [
+            11076,
+            16838,
+            16846
+          ]
+        },
+        {
+          "name": "data-nav2-vib-step",
+          "occurrences": [
+            11073,
+            16831,
+            16845
+          ]
+        },
+        {
+          "name": "data-nav2-vib-tick",
+          "occurrences": [
+            11071,
+            16833
+          ]
+        },
+        {
+          "name": "data-nav2-vol-badge",
+          "occurrences": [
+            11089,
+            16868
+          ]
+        },
+        {
+          "name": "data-nav2-vol-fill",
+          "occurrences": [
+            11093,
+            16866
+          ]
+        },
+        {
+          "name": "data-nav2-vol-pick",
+          "occurrences": [
+            11100,
+            16877,
+            16885
+          ]
+        },
+        {
+          "name": "data-nav2-vol-step",
+          "occurrences": [
+            11097,
+            16870,
+            16884
+          ]
+        },
+        {
+          "name": "data-nav2-vol-tick",
+          "occurrences": [
+            11095,
+            16872
+          ]
+        },
+        {
+          "name": "data-nav2-vpos",
+          "occurrences": [
+            11040,
+            11041,
+            16793,
+            16800
+          ]
+        }
+      ],
+      "literalTargets": []
+    },
+    {
+      "id": "typingPrefs",
+      "sourceLines": [
+        11109,
+        11157
+      ],
+      "attributes": [
+        {
+          "name": "data-nav2-jump-vocab",
+          "occurrences": [
+            11149,
+            16899
+          ]
+        },
+        {
+          "name": "data-nav2-seg",
+          "occurrences": [
+            10669,
+            10670,
+            11038,
+            11039,
+            11117,
+            11118,
+            11305,
+            11306,
+            11325,
+            11326,
+            11351,
+            11352,
+            12409,
+            15294,
+            15296,
+            16716,
+            16718,
+            16798,
+            16800,
+            16893,
+            16895,
+            16926,
+            16928,
+            16956,
+            16958
+          ]
+        },
+        {
+          "name": "data-nav2-seg-thumb",
+          "occurrences": [
+            10670,
+            11039,
+            11118,
+            11306,
+            11326,
+            11352,
+            15294,
+            16716,
+            16798,
+            16893,
+            16926,
+            16956
+          ]
+        },
+        {
+          "name": "data-nav2-tidx",
+          "occurrences": [
+            11119,
+            11120
+          ]
+        },
+        {
+          "name": "data-nav2-tlayout",
+          "occurrences": [
+            11119,
+            11120,
+            16888,
+            16895
+          ]
+        },
+        {
+          "name": "data-nav2-toggle",
+          "occurrences": [
+            10582,
+            10587,
+            10693,
+            10804,
+            10989,
+            11082,
+            11132,
+            11168,
+            11173,
+            11206,
+            11477,
+            11640,
+            12343,
+            12365,
+            12376,
+            14635,
+            14841,
+            14853,
+            14889,
+            14986,
+            14999,
+            15025,
+            15336,
+            15797,
+            16373,
+            16490,
+            16529,
+            16658,
+            16994
+          ]
+        },
+        {
+          "name": "data-nav2-typing-sync",
+          "occurrences": [
+            11140,
+            11142,
+            17064
+          ]
+        }
+      ],
+      "literalTargets": []
+    },
+    {
+      "id": "appearance",
+      "sourceLines": [
+        11285,
+        11344
+      ],
+      "attributes": [
+        {
+          "name": "data-nav2-accent",
+          "occurrences": [
+            11317,
+            11320,
+            11320,
+            16936,
+            16941,
+            16946
+          ]
+        },
+        {
+          "name": "data-nav2-accent-label",
+          "occurrences": [
+            11320
+          ]
+        },
+        {
+          "name": "data-nav2-accent-name",
+          "occurrences": [
+            11317,
+            16946
+          ]
+        },
+        {
+          "name": "data-nav2-canvas-style",
+          "occurrences": [
+            11327,
+            11328,
+            16951,
+            16958
+          ]
+        },
+        {
+          "name": "data-nav2-cycle-uilang",
+          "occurrences": [
+            11336,
+            16963
+          ]
+        },
+        {
+          "name": "data-nav2-seg",
+          "occurrences": [
+            10669,
+            10670,
+            11038,
+            11039,
+            11117,
+            11118,
+            11305,
+            11306,
+            11325,
+            11326,
+            11351,
+            11352,
+            12409,
+            15294,
+            15296,
+            16716,
+            16718,
+            16798,
+            16800,
+            16893,
+            16895,
+            16926,
+            16928,
+            16956,
+            16958
+          ]
+        },
+        {
+          "name": "data-nav2-seg-thumb",
+          "occurrences": [
+            10670,
+            11039,
+            11118,
+            11306,
+            11326,
+            11352,
+            15294,
+            16716,
+            16798,
+            16893,
+            16926,
+            16956
+          ]
+        },
+        {
+          "name": "data-nav2-theme-idx",
+          "occurrences": [
+            11307
+          ]
+        },
+        {
+          "name": "data-nav2-theme-mode",
+          "occurrences": [
+            11307,
+            12398,
+            16920,
+            16928
+          ]
+        },
+        {
+          "name": "data-nav2-uilang-val",
+          "occurrences": [
+            11338
+          ]
+        }
+      ],
+      "literalTargets": []
+    },
+    {
+      "id": "developer",
+      "sourceLines": [
+        11344,
+        11432
+      ],
+      "attributes": [
+        {
+          "name": "data-nav2-dev-del-asr",
+          "occurrences": [
+            11382,
+            16748
+          ]
+        },
+        {
+          "name": "data-nav2-dev-del-llm",
+          "occurrences": [
+            11420,
+            16764
+          ]
+        },
+        {
+          "name": "data-nav2-dev-edit-asr",
+          "occurrences": [
+            11381,
+            16780
+          ]
+        },
+        {
+          "name": "data-nav2-dev-edit-llm",
+          "occurrences": [
+            11419,
+            16784
+          ]
+        },
+        {
+          "name": "data-nav2-dev-list",
+          "occurrences": [
+            11371,
+            11409
+          ]
+        },
+        {
+          "name": "data-nav2-dev-pick-asr",
+          "occurrences": [
+            11374,
+            16732
+          ]
+        },
+        {
+          "name": "data-nav2-dev-pick-llm",
+          "occurrences": [
+            11412,
+            16740
+          ]
+        },
+        {
+          "name": "data-nav2-dev-pipe",
+          "occurrences": [
+            11353,
+            11354,
+            16711,
+            16718
+          ]
+        },
+        {
+          "name": "data-nav2-dev-polish",
+          "occurrences": [
+            11362,
+            16726
+          ]
+        },
+        {
+          "name": "data-nav2-open-dev-add",
+          "occurrences": [
+            11386,
+            11424,
+            12420,
+            16788
+          ]
+        },
+        {
+          "name": "data-nav2-seg",
+          "occurrences": [
+            10669,
+            10670,
+            11038,
+            11039,
+            11117,
+            11118,
+            11305,
+            11306,
+            11325,
+            11326,
+            11351,
+            11352,
+            12409,
+            15294,
+            15296,
+            16716,
+            16718,
+            16798,
+            16800,
+            16893,
+            16895,
+            16926,
+            16928,
+            16956,
+            16958
+          ]
+        },
+        {
+          "name": "data-nav2-seg-thumb",
+          "occurrences": [
+            10670,
+            11039,
+            11118,
+            11306,
+            11326,
+            11352,
+            15294,
+            16716,
+            16798,
+            16893,
+            16926,
+            16956
+          ]
+        }
+      ],
+      "literalTargets": []
+    },
+    {
+      "id": "installation",
+      "sourceLines": [
+        5764,
+        5813
+      ],
+      "attributes": [
+        {
+          "name": "data-action",
+          "occurrences": [
+            5728,
+            5808,
+            5836,
+            5852,
+            5876,
+            5880,
+            5883,
+            5898,
+            5901,
+            5905,
+            5909,
+            5913,
+            5918,
+            5923,
+            5928,
+            16705,
+            17115
+          ]
+        }
+      ],
+      "literalTargets": [
+        {
+          "attribute": "data-action",
+          "value": "openSysSettings",
+          "line": 5808
+        }
+      ]
+    },
+    {
+      "id": "audioEnhancement",
+      "sourceLines": [
+        5813,
+        5842
+      ],
+      "attributes": [
+        {
+          "name": "data-action",
+          "occurrences": [
+            5728,
+            5808,
+            5836,
+            5852,
+            5876,
+            5880,
+            5883,
+            5898,
+            5901,
+            5905,
+            5909,
+            5913,
+            5918,
+            5923,
+            5928,
+            16705,
+            17115
+          ]
+        },
+        {
+          "name": "data-switch",
+          "occurrences": [
+            5828,
+            5829,
+            17105
+          ]
+        }
+      ],
+      "literalTargets": [
+        {
+          "attribute": "data-action",
+          "value": "resetAudioEnhancement",
+          "line": 5836
+        }
+      ]
+    },
+    {
+      "id": "account",
+      "sourceLines": [
+        5842,
+        5942
+      ],
+      "attributes": [
+        {
+          "name": "data-action",
+          "occurrences": [
+            5728,
+            5808,
+            5836,
+            5852,
+            5876,
+            5880,
+            5883,
+            5898,
+            5901,
+            5905,
+            5909,
+            5913,
+            5918,
+            5923,
+            5928,
+            16705,
+            17115
+          ]
+        },
+        {
+          "name": "data-dialog",
+          "occurrences": [
+            5935,
+            5936,
+            17171
+          ]
+        }
+      ],
+      "literalTargets": [
+        {
+          "attribute": "data-action",
+          "value": "refreshAccount",
+          "line": 5852
+        },
+        {
+          "attribute": "data-action",
+          "value": "signInGithub",
+          "line": 5876
+        },
+        {
+          "attribute": "data-action",
+          "value": "copyAuthCode",
+          "line": 5880
+        },
+        {
+          "attribute": "data-action",
+          "value": "signInGithub",
+          "line": 5883
+        },
+        {
+          "attribute": "data-action",
+          "value": "toggleCloudSync",
+          "line": 5898
+        },
+        {
+          "attribute": "data-action",
+          "value": "syncNow",
+          "line": 5901
+        },
+        {
+          "attribute": "data-action",
+          "value": "previewSyncRestore",
+          "line": 5905
+        },
+        {
+          "attribute": "data-action",
+          "value": "lockCloudSync",
+          "line": 5909
+        },
+        {
+          "attribute": "data-action",
+          "value": "changeSyncPassword",
+          "line": 5913
+        },
+        {
+          "attribute": "data-action",
+          "value": "unlockCloudSync",
+          "line": 5918
+        },
+        {
+          "attribute": "data-action",
+          "value": "toggleCloudSync",
+          "line": 5923
+        },
+        {
+          "attribute": "data-action",
+          "value": "configureSyncServer",
+          "line": 5928
+        },
+        {
+          "attribute": "data-dialog",
+          "value": "sync.deleteRemote",
+          "line": 5935
+        },
+        {
+          "attribute": "data-dialog",
+          "value": "account.signOut",
+          "line": 5936
+        }
+      ]
+    },
+    {
+      "id": "help",
+      "sourceLines": [
+        5942,
+        5967
+      ],
+      "attributes": [],
+      "literalTargets": []
+    },
+    {
+      "id": "releaseNotes",
+      "sourceLines": [
+        5967,
+        5988
+      ],
+      "attributes": [],
+      "literalTargets": []
+    },
+    {
+      "id": "privacy",
+      "sourceLines": [
+        5988,
+        6008
+      ],
+      "attributes": [],
+      "literalTargets": []
+    },
+    {
+      "id": "license",
+      "sourceLines": [
+        6008,
+        6049
+      ],
+      "attributes": [],
+      "literalTargets": []
+    }
+  ],
+  "sheets": [
+    {
+      "id": "devAddProvider",
+      "sourceLines": [
+        11646,
+        11709
+      ],
+      "attributes": [
+        {
+          "name": "data-nav2-dev-err",
+          "occurrences": [
+            11707,
+            15884
+          ]
+        },
+        {
+          "name": "data-nav2-dev-key-eye",
+          "occurrences": [
+            11685,
+            15952
+          ]
+        },
+        {
+          "name": "data-nav2-dev-key-input",
+          "occurrences": [
+            11684,
+            15930,
+            15947
+          ]
+        },
+        {
+          "name": "data-nav2-dev-model-input",
+          "occurrences": [
+            11691,
+            15928,
+            15959
+          ]
+        },
+        {
+          "name": "data-nav2-dev-open-picker",
+          "occurrences": [
+            11670,
+            12420,
+            12582,
+            15890
+          ]
+        },
+        {
+          "name": "data-nav2-dev-stream-toggle",
+          "occurrences": [
+            11705,
+            15969
+          ]
+        },
+        {
+          "name": "data-nav2-dev-submit",
+          "occurrences": [
+            11665,
+            15883,
+            15976
+          ]
+        },
+        {
+          "name": "data-nav2-dev-url-input",
+          "occurrences": [
+            11697,
+            15929,
+            15964
+          ]
+        },
+        {
+          "name": "data-nav2-sheet-close",
+          "occurrences": [
+            11565,
+            11596,
+            11633,
+            11663,
+            11720,
+            11747,
+            11770,
+            11785,
+            11799,
+            11814,
+            11823,
+            11828,
+            15580
+          ]
+        },
+        {
+          "name": "data-nav2-sheet-drag",
+          "occurrences": [
+            11594,
+            11595,
+            11631,
+            11632,
+            11661,
+            11662,
+            11718,
+            11719,
+            11745,
+            11746,
+            11768,
+            11769,
+            11783,
+            11784,
+            11797,
+            11798,
+            15536
+          ]
+        }
+      ]
+    },
+    {
+      "id": "accountSyncPass",
+      "sourceLines": [
+        11741,
+        11766
+      ],
+      "attributes": [
+        {
+          "name": "data-nav2-acc-err",
+          "occurrences": [
+            11764,
+            11779,
+            16105,
+            16119
+          ]
+        },
+        {
+          "name": "data-nav2-acc-old-pass",
+          "occurrences": [
+            11754,
+            16104
+          ]
+        },
+        {
+          "name": "data-nav2-acc-pass",
+          "occurrences": [
+            11758,
+            11762,
+            16102,
+            16103
+          ]
+        },
+        {
+          "name": "data-nav2-acc-pass2",
+          "occurrences": [
+            11762,
+            16103
+          ]
+        },
+        {
+          "name": "data-nav2-account-pass-submit",
+          "occurrences": [
+            11749,
+            16100
+          ]
+        },
+        {
+          "name": "data-nav2-sheet-close",
+          "occurrences": [
+            11565,
+            11596,
+            11633,
+            11663,
+            11720,
+            11747,
+            11770,
+            11785,
+            11799,
+            11814,
+            11823,
+            11828,
+            15580
+          ]
+        },
+        {
+          "name": "data-nav2-sheet-drag",
+          "occurrences": [
+            11594,
+            11595,
+            11631,
+            11632,
+            11661,
+            11662,
+            11718,
+            11719,
+            11745,
+            11746,
+            11768,
+            11769,
+            11783,
+            11784,
+            11797,
+            11798,
+            15536
+          ]
+        }
+      ]
+    },
+    {
+      "id": "accountSyncServer",
+      "sourceLines": [
+        11766,
+        11781
+      ],
+      "attributes": [
+        {
+          "name": "data-nav2-acc-err",
+          "occurrences": [
+            11764,
+            11779,
+            16105,
+            16119
+          ]
+        },
+        {
+          "name": "data-nav2-acc-server-input",
+          "occurrences": [
+            11777,
+            16118
+          ]
+        },
+        {
+          "name": "data-nav2-account-server-submit",
+          "occurrences": [
+            11772,
+            16117
+          ]
+        },
+        {
+          "name": "data-nav2-sheet-close",
+          "occurrences": [
+            11565,
+            11596,
+            11633,
+            11663,
+            11720,
+            11747,
+            11770,
+            11785,
+            11799,
+            11814,
+            11823,
+            11828,
+            15580
+          ]
+        },
+        {
+          "name": "data-nav2-sheet-drag",
+          "occurrences": [
+            11594,
+            11595,
+            11631,
+            11632,
+            11661,
+            11662,
+            11718,
+            11719,
+            11745,
+            11746,
+            11768,
+            11769,
+            11783,
+            11784,
+            11797,
+            11798,
+            15536
+          ]
+        }
+      ]
+    },
+    {
+      "id": "accountSyncRestore",
+      "sourceLines": [
+        11781,
+        11795
+      ],
+      "attributes": [
+        {
+          "name": "data-nav2-account-restore-apply",
+          "occurrences": [
+            11794,
+            16129
+          ]
+        },
+        {
+          "name": "data-nav2-sheet-close",
+          "occurrences": [
+            11565,
+            11596,
+            11633,
+            11663,
+            11720,
+            11747,
+            11770,
+            11785,
+            11799,
+            11814,
+            11823,
+            11828,
+            15580
+          ]
+        },
+        {
+          "name": "data-nav2-sheet-drag",
+          "occurrences": [
+            11594,
+            11595,
+            11631,
+            11632,
+            11661,
+            11662,
+            11718,
+            11719,
+            11745,
+            11746,
+            11768,
+            11769,
+            11783,
+            11784,
+            11797,
+            11798,
+            15536
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sysKbSettings",
+      "sourceLines": [
+        11795,
+        11809
+      ],
+      "attributes": [
+        {
+          "name": "data-nav2-sheet-close",
+          "occurrences": [
+            11565,
+            11596,
+            11633,
+            11663,
+            11720,
+            11747,
+            11770,
+            11785,
+            11799,
+            11814,
+            11823,
+            11828,
+            15580
+          ]
+        },
+        {
+          "name": "data-nav2-sheet-drag",
+          "occurrences": [
+            11594,
+            11595,
+            11631,
+            11632,
+            11661,
+            11662,
+            11718,
+            11719,
+            11745,
+            11746,
+            11768,
+            11769,
+            11783,
+            11784,
+            11797,
+            11798,
+            15536
+          ]
+        },
+        {
+          "name": "data-nav2-syskb-done",
+          "occurrences": [
+            11808,
+            16143
+          ]
+        },
+        {
+          "name": "data-nav2-syskb-toggle",
+          "occurrences": [
+            11805,
+            11806,
+            16137
+          ]
+        }
+      ]
+    },
+    {
+      "id": "confirmDelete",
+      "sourceLines": [
+        11809,
+        11826
+      ],
+      "attributes": [
+        {
+          "name": "data-nav2-confirm-yes",
+          "occurrences": [
+            11821,
+            16159
+          ]
+        },
+        {
+          "name": "data-nav2-sheet-close",
+          "occurrences": [
+            11565,
+            11596,
+            11633,
+            11663,
+            11720,
+            11747,
+            11770,
+            11785,
+            11799,
+            11814,
+            11823,
+            11828,
+            15580
+          ]
+        },
+        {
+          "name": "data-nav2-sheet-panel",
+          "occurrences": [
+            11815,
+            11829,
+            12244,
+            12562,
+            12562,
+            13477,
+            13577,
+            13581,
+            13802,
+            15533
+          ]
+        }
+      ]
+    }
+  ],
+  "floatingMenus": [
+    {
+      "name": "data-nav2-toggle-capture-menu",
+      "occurrences": [
+        10989,
+        12376,
+        16658
+      ]
+    },
+    {
+      "name": "data-nav2-dev-open-picker",
+      "occurrences": [
+        11670,
+        12420,
+        12582,
+        15890
+      ]
+    }
+  ]
+}

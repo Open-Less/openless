@@ -32,6 +32,18 @@ async function write(alias: string, secret: Uint8Array): Promise<void> {
 }
 
 export async function publishVoiceConfiguration(): Promise<void> {
+  try { await publishSnapshot(); }
+  catch (error) {
+    // Never knowingly leave the old provider routable after a failed publication.
+    published = '';
+    const remove = new Map<asset.Tag, asset.Value>();
+    remove.set(asset.Tag.ALIAS, bytes(manifestAlias));
+    try { await asset.remove(remove); } catch (_) { console.warn('[OpenLess Voice Config] manifest removal unavailable'); }
+    throw new Error((error as Error)?.message || '语音配置同步失败');
+  }
+}
+
+async function publishSnapshot(): Promise<void> {
   const reply: SnapshotReply = JSON.parse(await nativeHost.invokeAsync('__export_voice_configuration', '{}'));
   if (!reply.ok) throw new Error('语音配置读取失败');
   const snapshot = JSON.stringify(reply.value);

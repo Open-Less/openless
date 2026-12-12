@@ -165,6 +165,37 @@ fn merge_unknown_disk_fields(
     merge_unknown_top_level_disk_fields(value, old)
 }
 
+/// The native sync target must include the same serde defaults as a subsequent
+/// repository read. Preserve extension members and reject any value-changing or
+/// dropping conversion before the restore journal/mutation begins.
+pub(crate) fn canonicalize_sync_preferences(
+    raw: Value,
+    profile: &PlatformProfile,
+) -> Result<Value, BackendError> {
+    // This is a validated logical snapshot, not an unmigrated legacy disk file.
+    // Seed current codec/migration defaults so absent receiver-only flags (for
+    // example streamingInsertDefaultMigrated) cannot rewrite portable values.
+    let mut input = serde_json::to_value(UserPreferences::default_for_profile(profile))
+        .map_err(|_| persistence_error("encode sync preference defaults"))?;
+    input.as_object_mut().ok_or_else(|| persistence_error("sync preference defaults required"))?
+        .extend(raw.as_object().ok_or_else(|| persistence_error("sync preference object required"))?.clone());
+    let parsed = UserPreferences::decode_value_with_profile(input, profile)
+        .map_err(|_| persistence_error("decode sync target preferences"))?;
+    let mut canonical = serde_json::to_value(parsed)
+        .map_err(|_| persistence_error("encode sync target preferences"))?;
+    let old = raw.as_object().ok_or_else(|| persistence_error("sync preference object required"))?;
+    merge_unknown_nested_builtin_fields(&mut canonical, old)?;
+    // The logical document validator owns the legacy capsule shadow. The
+    // native codec resolves it to V2 for live use; that is not the wire value.
+    if old.contains_key("capsuleDisplayModeV2") {
+        if let Some(shadow) = old.get("capsuleDisplayMode") {
+            canonical["capsuleDisplayMode"] = shadow.clone();
+        }
+    }
+    crate::persistence::ensure_lossless_value(&raw, &canonical, &[])?;
+    Ok(canonical)
+}
+
 fn merge_unknown_nested_builtin_fields(
     value: &mut Value,
     old: &Map<String, Value>,

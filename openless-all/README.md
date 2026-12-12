@@ -191,7 +191,7 @@ Requirements: HarmonyOS Command Line Tools (`../harmony/scripts/prepare-harmony-
 
 ```bash
 cd openless-all/app
-bash ../harmony/scripts/build-harmony-frontend.sh
+bash ../harmony/scripts/build-harmony-app.sh
 ```
 
 Unsigned HAP output is placed under `${OPENLESS_CACHE_ROOT:-/data-win/openless-cache}/harmony/openless-project/entry/build/default/outputs/default/`. The packaging script stages deliverables in `app/target/harmony-packages/`.

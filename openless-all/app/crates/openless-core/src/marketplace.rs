@@ -88,8 +88,21 @@ impl MarketplaceConfig {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct SecretDeviceCode(String);
+
+// Stored only in CredentialStore, never preferences, IPC or logs.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PendingDeviceFlow {
+    flow: OAuthDeviceFlow,
+    device_code: SecretDeviceCode,
+    expires_at: u64,
+}
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_secs()
+}
 
 impl std::fmt::Debug for SecretDeviceCode {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -105,6 +118,8 @@ struct ActiveDeviceFlow {
     expires_at: Instant,
     interval: Duration,
     last_poll_at: Option<Instant>,
+    display: Option<OAuthDeviceFlow>,
+    wall_expires_at: u64,
 }
 
 #[derive(Clone)]
@@ -124,6 +139,7 @@ enum PollPermit {
 struct DeviceFlowRegistry {
     generation: u64,
     active: Option<ActiveDeviceFlow>,
+    restored: bool,
 }
 
 const OAUTH_FLOW_CANCELLED: &str = "OAuth 登录已取消，请重新发起登录";
@@ -157,6 +173,8 @@ impl DeviceFlowRegistry {
             expires_at,
             interval,
             last_poll_at: None,
+            display: None,
+            wall_expires_at: 0,
         });
         Ok(())
     }
@@ -633,6 +651,61 @@ impl MarketplaceService {
         Ok(result)
     }
 
+    fn pending_key() -> Result<CredentialKey, BackendError> {
+        CredentialKey::new(CredentialNamespace::Marketplace, None, "github_pending_device_flow")
+    }
+
+    async fn restore_device_flow(&self) -> Result<Option<OAuthDeviceFlow>, BackendError> {
+        let mut registry = self.device_flows.lock().await;
+        if !registry.restored {
+            if let Some(secret) = self.credential_store.read(Self::pending_key()?).await? {
+                let pending = serde_json::from_str::<PendingDeviceFlow>(secret.expose_secret()).ok();
+                if let Some(pending) = pending.filter(|p| p.expires_at > unix_seconds()) {
+                    let remaining = pending.expires_at.saturating_sub(unix_seconds());
+                    let generation = registry.begin_start();
+                    registry.activate(generation, pending.flow.flow_id.clone(), pending.device_code,
+                        Instant::now() + Duration::from_secs(remaining), Duration::from_secs(pending.flow.interval_secs.max(1)))?;
+                    if let Some(active) = registry.active.as_mut() {
+                        active.wall_expires_at = pending.expires_at;
+                        active.display = Some(pending.flow);
+                        // A cold start must not bypass GitHub's polling rate limit.
+                        active.last_poll_at = Some(Instant::now());
+                    }
+                } else {
+                    self.credential_store.remove(Self::pending_key()?).await?;
+                }
+            }
+            registry.restored = true;
+        }
+        if registry.active.as_ref().is_some_and(|a| a.wall_expires_at <= unix_seconds()) {
+            registry.cancel(None);
+            self.credential_store.remove(Self::pending_key()?).await?;
+        }
+        Ok(registry.active.as_ref().and_then(|active| active.display.clone().map(|mut flow| {
+            flow.expires_in_secs = active.wall_expires_at.saturating_sub(unix_seconds());
+            flow.interval_secs = active.interval.as_secs();
+            flow
+        })))
+    }
+
+    async fn persist_device_flow(&self) -> Result<(), BackendError> {
+        // Keep the registry locked through the durable write: cancellation cannot
+        // race an old poll and resurrect its secret on disk.
+        let registry = self.device_flows.lock().await;
+        if let Some(active) = registry.active.as_ref() {
+            if let Some(flow) = active.display.as_ref() {
+                let mut flow = flow.clone();
+                flow.interval_secs = active.interval.as_secs();
+                let pending = PendingDeviceFlow { flow, device_code: active.device_code.clone(), expires_at: active.wall_expires_at };
+                let json = serde_json::to_string(&pending).map_err(|_| BackendError::new(BackendErrorCode::Internal, "encode pending login failed"))?;
+                self.credential_store.write(Self::pending_key()?, SecretValue::new(json)).await?;
+            }
+        } else {
+            self.credential_store.remove(Self::pending_key()?).await?;
+        }
+        Ok(())
+    }
+
     async fn start_device_flow_impl(&self) -> Result<OAuthDeviceFlow, BackendError> {
         let generation = self.device_flows.lock().await.begin_start();
         let result = async {
@@ -712,20 +785,24 @@ impl MarketplaceService {
                 ));
             }
             let flow_id = uuid::Uuid::new_v4().to_string();
-            self.device_flows.lock().await.activate(
+            let mut registry = self.device_flows.lock().await;
+            registry.activate(
                 generation,
                 flow_id.clone(),
                 device_code,
                 Instant::now() + Duration::from_secs(expires_in_secs),
                 Duration::from_secs(interval_secs),
             )?;
-            Ok(OAuthDeviceFlow {
-                flow_id,
-                user_code,
-                verification_uri,
-                expires_in_secs,
-                interval_secs,
-            })
+            let flow = OAuthDeviceFlow {
+                flow_id, user_code, verification_uri, expires_in_secs, interval_secs,
+            };
+            if let Some(active) = registry.active.as_mut().filter(|a| a.generation == generation) {
+                active.display = Some(flow.clone());
+                active.wall_expires_at = unix_seconds().saturating_add(expires_in_secs);
+            } else {
+                return Err(BackendError::new(BackendErrorCode::Cancelled, OAUTH_FLOW_CANCELLED));
+            }
+            Ok(flow)
         }
         .await;
         if result.is_err() {
@@ -1113,9 +1190,21 @@ impl MarketplaceApi for MarketplaceService {
         })
     }
 
+    fn resume_device_flow(&self) -> BoxFuture<'static, Result<Option<OAuthDeviceFlow>, BackendError>> {
+        let this = self.clone();
+        Box::pin(async move { this.restore_device_flow().await })
+    }
+
     fn start_device_flow(&self) -> BoxFuture<'static, Result<OAuthDeviceFlow, BackendError>> {
         let this = self.clone();
-        Box::pin(async move { this.start_device_flow_impl().await })
+        Box::pin(async move {
+            this.restore_device_flow().await?;
+            this.device_flows.lock().await.cancel(None);
+            this.persist_device_flow().await?;
+            let result = this.start_device_flow_impl().await;
+            this.persist_device_flow().await?;
+            result
+        })
     }
 
     fn poll_device_flow(
@@ -1123,7 +1212,15 @@ impl MarketplaceApi for MarketplaceService {
         flow_id: String,
     ) -> BoxFuture<'static, Result<OAuthPollResult, BackendError>> {
         let this = self.clone();
-        Box::pin(async move { this.poll_device_flow_impl(flow_id).await })
+        Box::pin(async move {
+            let needs_restore = !this.device_flows.lock().await.restored;
+            if needs_restore { this.restore_device_flow().await?; }
+            // Let poll_permit report monotonic expiry instead of converting an
+            // expired live flow into a misleading cancellation during restore.
+            let result = this.poll_device_flow_impl(flow_id).await;
+            this.persist_device_flow().await?;
+            result
+        })
     }
 
     fn cancel_device_flow(
@@ -1132,14 +1229,20 @@ impl MarketplaceApi for MarketplaceService {
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let this = self.clone();
         Box::pin(async move {
+            this.restore_device_flow().await?;
             this.device_flows.lock().await.cancel(flow_id.as_deref());
-            Ok(())
+            this.persist_device_flow().await
         })
     }
 
     fn logout(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         let this = self.clone();
-        Box::pin(async move { this.clear_authentication().await })
+        Box::pin(async move {
+            this.restore_device_flow().await?;
+            this.device_flows.lock().await.cancel(None);
+            this.persist_device_flow().await?;
+            this.clear_authentication().await
+        })
     }
 }
 

@@ -1,0 +1,364 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import vm from 'node:vm';
+import ts from 'typescript';
+import { readFileSync } from 'node:fs';
+import { frontendPolicy as p } from './harmony-frontend-fixture.mjs';
+const root = new URL('../../harmony/entry/src/main/', import.meta.url);
+const panel = readFileSync(new URL('ets/pages/InputMethodPanel.ets', root), 'utf8');
+const session = readFileSync(new URL('ets/inputmethod/InputSession.ets', root), 'utf8');
+const plain = value => JSON.parse(JSON.stringify(value));
+
+function loadHistory() {
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(readFileSync(new URL('ets/inputmethod/ClipboardHistory.ets', root), 'utf8'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText, { exports, require: name => { assert.equal(name, './FrontendPolicy'); return p; } });
+  return new exports.ClipboardHistory();
+}
+function member(source, name, prefix = 'private ') {
+  const start = source.indexOf(`  ${prefix}${name}(`); assert.ok(start >= 0, name);
+  const brace = source.indexOf('{', start); let end = brace + 1, depth = 1;
+  for (; depth; end++) { if (source[end] === '{') depth++; if (source[end] === '}') depth--; }
+  return source.slice(start, end);
+}
+function suggestionProbe() {
+  const exports = {}; const state = new Map([['editorVerified',true],['password',false]]); const timers = []; const writes = [];
+  const code = `export class Probe {
+    clipboardSuggestions=[]; suggestionSequence=0; suggestionTimer=-1; allowed=true; lease=1;
+    requireFullAccess(){return this.allowed;} restrictedGrant(){return this.allowed?{lease:this.lease}:undefined;}
+    grantValid(grant){return this.allowed&&grant.lease===this.lease;}
+    insertRestrictedClipboard(text,grant){writes.push(text);}
+    ${member(session, 'clearClipboardSuggestions')}
+    ${member(session, 'offerClipboardSuggestions')}
+    ${member(session, 'useClipboardSuggestion', '')}
+  }`;
+  let clock = 1000;
+  vm.runInNewContext(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText,
+    { exports, ...p, writes, Date: { now: () => clock }, setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout: () => {}, imeStorage: { get: key => state.get(key), setOrCreate: (key,value) => state.set(key,value) } });
+  return { probe: new exports.Probe(), timers, writes, state, tick: value => {clock=value;} };
+}
+
+test('semantic candidate keys distinguish source, duplicate native index and consumption evidence', () => {
+  const key = p.candidateContentKey;
+  assert.notEqual(key('rime','0','同文',-1,-1), key('cloud','0','同文',-1,-1));
+  assert.notEqual(key('rime','0','同文',-1,-1), key('rime','1','同文',-1,-1));
+  assert.notEqual(key('rime','0','同文',0,2), key('rime','0','同文',0,4));
+  assert.notEqual(key('a:b','c','d',-1,-1), key('a','b:c','d',-1,-1));
+  assert.notEqual(p.actorSlotKey('prediction','A'),p.actorSlotKey('prediction','B'),'literal predictions must not collapse');
+  assert.notEqual(p.actorSlotKey('glide','A'),p.actorSlotKey('glide','B'),'literal glide suggestions must not collapse');
+  assert.equal(p.actorSlotKey('1','A'),p.actorSlotKey('1','B'),'conflicting native IDs must be detected and revoked');
+});
+test('candidate authority rejects forged source, span, presentation and every stale credential', () => {
+  const handle = { session:'s', generation:1, lease:2, revision:3, token:'0', text:'同文', external:false,
+    source:'rime', contentKey:'key', presentationId:'slot', consumeStart:-1, consumeEnd:-1 };
+  assert.equal(p.candidateAuthorized({...handle},[handle]),true);
+  for (const [field,value] of Object.entries({session:'other',generation:2,lease:3,revision:4,token:'1',text:'异文',external:true,source:'cloud',contentKey:'other',presentationId:'other',consumeStart:0,consumeEnd:4})) {
+    assert.equal(p.candidateAuthorized({...handle,[field]:value},[handle]),false,field);
+  }
+  assert.equal(p.candidateAuthorized(handle,[]),false);
+});
+test('1/20/500/5000 candidates create bounded pages and all remain reachable', () => {
+  for(const count of [1,20,500,5000]) {
+    const rows = Array.from({length:count},(_,i)=>i); const seen=[];
+    for(let page=0;page<Math.ceil(count/24);page++) {
+      const actual=p.viewportPage(page,count); const visible=rows.slice(actual*24,actual*24+24);
+      assert.ok(visible.length<=24); seen.push(...visible);
+    }
+    assert.deepEqual(seen,rows);
+    assert.equal(p.viewportPage(-100,count),0);
+    assert.equal(p.viewportPage(Infinity,count),0);
+    assert.equal(p.viewportPage(99999,count),Math.ceil(count/24)-1);
+  }
+});
+test('production viewport helpers bound both panels and long draft without constructing hidden nodes', () => {
+  const exports={};
+  vm.runInNewContext(ts.transpileModule(`export class Probe {
+    actorActive=false; candidateHandles=Array.from({length:5000},(_,i)=>i);actorRows=this.candidateHandles;
+    candidatePage=100; preedit='字'.repeat(1000);draftCursor=500;
+    ${member(panel,'candidatePageIndex')} ${member(panel,'visibleHandles')} ${member(panel,'visibleActorRows')} ${member(panel,'visibleDraftRuns')}
+  }`, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports,...p});
+  const probe=new exports.Probe();
+  assert.equal(probe.visibleHandles(true).length,24); assert.equal(probe.visibleHandles(true)[0],2400);
+  assert.equal(probe.visibleHandles(false).length,24);
+  probe.actorActive=true; assert.equal(probe.visibleActorRows(true).length,24);
+  assert.equal(probe.visibleDraftRuns().length,32);
+  assert.ok(probe.visibleDraftRuns().some(row=>row.start===500));
+});
+test('OTP is contextual, bounded, ephemeral and never saved even from legacy history', () => {
+  assert.equal(p.containsOtp('订单 123456'),false);
+  assert.equal(p.containsOtp('验证码：001234，勿泄露'),true);
+  const rows=p.structuredClipboard('验证码：001234，勿泄露',100);
+  assert.equal(rows[0].value,'001234'); assert.equal(rows[0].expiresAt,120100);
+  assert.ok(!rows[0].label.includes('001234'));
+  const history=loadHistory(); history.add('验证码：001234，勿泄露');
+  assert.equal(history.serialize(),'[]');
+  history.add('验证码 A9B2C3');assert.equal(history.serialize(),'[]','unsupported OTP formats are still sensitive');
+  assert.deepEqual(plain(p.structuredClipboard('验证码 A9B2C3',100)),[],'unsupported codes do not leak through a misleading redacted preview');
+  history.load(JSON.stringify([{id:'legacy',text:'OTP 001234',usedAt:1,pinned:true}]));
+  assert.equal(history.serialize(),'[]');
+});
+test('bare numeric short codes use conservative ephemeral treatment, never permanent history', () => {
+  const history=loadHistory();history.add('001234');assert.equal(history.serialize(),'[]');
+  const rows=p.structuredClipboard('001234',100);
+  assert.equal(rows[0].value,'001234');assert.ok(rows[0].label.includes('请核对'));
+  assert.equal(rows[0].expiresAt,120100);
+  assert.equal(p.containsOtp('订单 123456'),false,'unrelated prose is not confidently labeled OTP');
+});
+test('URL is an opaque literal: preserve query, escapes and zeros; reject credentials and unsafe schemes', () => {
+  const url='https://example.com/a%2Fb?q=00123&x=%26#part';
+  assert.equal(p.structuredClipboard(url,0)[0].value,url);
+  for(const text of ['javascript:alert(1)','file:///private','https://user:secret@example.com/','https://example.com/\nsecret']) {
+    assert.ok(!p.structuredClipboard(text,0).some(row=>row.kind==='url'),text);
+  }
+});
+test('parcel suggestions require explicit context, preserve leading zeros, never request network', () => {
+  assert.equal(p.structuredClipboard('运单号：001234567890',10)[0].value,'001234567890');
+  assert.ok(!p.structuredClipboard('001234567890',10).some(row=>row.kind==='parcel'));
+  assert.ok(!p.structuredClipboard('快递单号：123',10).some(row=>row.kind==='parcel'));
+  assert.ok(!p.structuredClipboard('快递单号：'+ '1'.repeat(23),10).some(row=>row.kind==='parcel'));
+  assert.ok(!/fetch\(|http\.createHttp|nativeHost/.test(member(session,'offerClipboardSuggestions')));
+});
+test('redaction removes code, phone, email and URL parameter values but never mutates original', () => {
+  const original='验证码 001234 联系 13812345678 mail@example.com https://example.com/?token=secret&code=987654';
+  const redacted=p.redactClipboard(original);
+  for(const secret of ['001234','13812345678','mail@example.com','secret','987654']) assert.ok(!redacted.includes(secret));
+  assert.ok(original.includes('001234'));
+  assert.ok(p.structuredClipboard(original,0).length<=3);
+  assert.deepEqual(plain(p.structuredClipboard('x'.repeat(16385),0)),[]);
+});
+test('production suggestion consumption is one-shot and rejects expiry, revocation and old-dialog ABA', () => {
+  const {probe,timers,writes,tick}=suggestionProbe();
+  probe.offerClipboardSuggestions('验证码：001234'); const first=probe.clipboardSuggestions[0].id;
+  probe.offerClipboardSuggestions('验证码：005678'); const second=probe.clipboardSuggestions[0].id;
+  assert.notEqual(first,second); probe.useClipboardSuggestion(first); assert.deepEqual(writes,[]);
+  probe.useClipboardSuggestion(second); probe.useClipboardSuggestion(second); assert.deepEqual(writes,['005678']);
+  probe.offerClipboardSuggestions('验证码：001234'); const expired=probe.clipboardSuggestions[0].id;
+  tick(121000); probe.useClipboardSuggestion(expired); assert.deepEqual(writes,['005678']);
+  probe.offerClipboardSuggestions('验证码：001234'); probe.allowed=false;
+  probe.useClipboardSuggestion(probe.clipboardSuggestions[0].id); assert.deepEqual(writes,['005678']);
+  timers.at(-1)(); assert.equal(probe.clipboardSuggestions.length,0);
+});
+test('suggestions cannot cross a queue/editor lease change even while FULL stays enabled', () => {
+  const {probe,writes}=suggestionProbe();
+  probe.offerClipboardSuggestions('验证码 001234'); const id=probe.clipboardSuggestions[0].id;
+  probe.lease++; probe.useClipboardSuggestion(id); assert.deepEqual(writes,[]);
+  assert.equal(probe.clipboardSuggestions.length,0);
+});
+test('anonymous presentation counters measure callback application, never claim actual display', () => {
+  const batch=new p.PresentationBatch(); const frames=[];
+  batch.setScheduler(fn=>frames.push(fn));
+  batch.offer(()=>{});batch.offer(()=>{});frames.shift()();
+  batch.offer(()=>{});batch.cancel();frames.shift()();
+  assert.deepEqual(Array.from(batch.diagnostics()),[3,1,1,1]);
+  const copy=batch.diagnostics();copy[0]=99;assert.equal(batch.diagnostics()[0],3);
+  assert.ok(session.includes('回调应用不代表实际像素呈现'));
+});
+test('actor candidates require explicit unknown span and intact semantic identity before dispatch', () => {
+  const exports={}; const writes=[];
+  const code=`export class Probe {
+    liveQuarantined=false;liveRows=[];live={choose:row=>writes.push(row.text)};playKeySound(){}
+    ${member(session,'selectActorCandidate','')}
+  }`;
+  vm.runInNewContext(ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports,...p,writes});
+  const probe=new exports.Probe();
+  const row={id:'1',text:'候选',revision:'2',source:'actor:candidate',consumeStart:-1,consumeEnd:-1};
+  row.contentKey=p.candidateContentKey(row.source,row.id,row.text,-1,-1);
+  probe.liveRows=[row];probe.selectActorCandidate({...row});assert.deepEqual(writes,[],'foreign object is not authority');
+  row.consumeEnd=2;probe.selectActorCandidate(row);assert.deepEqual(writes,[],'cannot invent native span');
+  row.consumeEnd=-1;row.contentKey='forged';probe.selectActorCandidate(row);assert.deepEqual(writes,[]);
+  row.contentKey=p.candidateContentKey(row.source,row.id,row.text,-1,-1);
+  probe.selectActorCandidate(row);assert.deepEqual(writes,['候选']);
+});
+test('common emoji, supplementary Hanzi and combining marks retain actor code-point boundaries', () => {
+  const text='a\u0301👩🏽‍💻🇨🇳𠀀';
+  assert.deepEqual(plain(p.draftRuns(text)).map(row=>row.text),['a\u0301','👩🏽‍💻','🇨🇳','𠀀']);
+  const bounds=[0,...p.draftRuns(text).map(row=>row.end)]; let cursor=0;
+  for(const expected of bounds.slice(1)){cursor=p.draftStep(text,cursor,1);assert.equal(cursor,expected);}
+  assert.equal(p.draftStep(text,-1,-1),bounds.at(-2));
+  assert.equal(p.draftStep(text,0,-1),0);
+});
+test('queued draft cursor stepping uses latest actor cursor rather than a stale UI snapshot', async () => {
+  const exports={};
+  vm.runInNewContext(ts.transpileModule(readFileSync(new URL('ets/imeactor/ImeLiveController.ts',root),'utf8'),
+    {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports,console,Promise,Date,Array,JSON,Math,require: id => { assert.equal(id,'../inputmethod/FrontendPolicy'); return p; }});
+  const controller=new exports.ImeLiveController(async()=>{throw Error('no native needed');},{},async()=>[],()=>{},()=>{});
+  controller.raw='a\u0301👩🏽‍💻b';controller.draftCursor=0;controller.knownDocumentRevision='doc';
+  controller.capture=async()=>({state:{document_revision:'doc'}});controller.query=async()=>{};
+  controller.moveCursor(1);controller.moveCursor(1);await controller.tail;
+  assert.equal(controller.draftCursor,6,'both serialized operations advance, without splitting either cluster');
+});
+test('feedback recipes differentiate tap/function/selection/lock and reduced motion disables vibration', () => {
+  assert.deepEqual(['tap','function','selection','lock','error'].map(intent=>p.feedbackDuration(intent,false)),[7,12,18,24,28]);
+  for(const intent of ['tap','function','selection','lock','error'])assert.equal(p.feedbackDuration(intent,true),0);
+});
+test('clipboard delete confirmation pins IDs, rejects stale owners and never deletes on cancel', () => {
+  const exports={};const dialogs=[];const calls=[];let historyEpoch = 1;
+  vm.runInNewContext(ts.transpileModule(`export class Probe {
+    frontendEpoch=1;clipboardHistoryReady=true;clipboardItems=[{id:'a'},{id:'b'}];
+    ${member(panel,'confirmClipboardRemoval')}
+  }`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
+    {exports,AlertDialog:{show:options=>dialogs.push(options)},inputSession:{clipboardHistoryEpoch:()=>historyEpoch,deleteClipboardItem:id=>calls.push(['delete',id]),clearClipboardHistory:ids=>calls.push(['clear',Array.from(ids)])}});
+  const probe=new exports.Probe();probe.confirmClipboardRemoval();assert.deepEqual(calls,[]);
+  dialogs.at(-1).primaryButton.action();assert.deepEqual(calls,[]);
+  probe.clipboardItems.push({id:'new'});dialogs.at(-1).secondaryButton.action();assert.deepEqual(calls,[['clear',['a','b']]]);
+  probe.confirmClipboardRemoval('a');probe.frontendEpoch++;dialogs.at(-1).secondaryButton.action();assert.equal(calls.length,1);
+  probe.confirmClipboardRemoval('a');historyEpoch++;dialogs.at(-1).secondaryButton.action();assert.equal(calls.length,1);
+  probe.confirmClipboardRemoval('a');dialogs.at(-1).secondaryButton.action();assert.deepEqual(calls.at(-1),['delete','a']);
+});
+test('personal history read is gated again after queued persistence; revoke never starts the read', async () => {
+  const exports={};const state=new Map([['editorVerified',true],['password',false]]);let reads=0;let release;
+  const pending=new Promise(resolve=>{release=resolve;});
+  const code=`export class Probe {
+    clipboardLoaded=false;client={};allowed=true;clipboardRead=0;settingsWrites=pending;
+    cloudSettings={get:async()=>{read();return '[]';}};
+    fullAccess(){return this.allowed;}restrictedGrant(){return {}; }grantValid(){return this.allowed;}
+    ${member(session,'loadClipboardHistory')}
+  }`;
+  vm.runInNewContext(ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
+    {exports,pending,read:()=>reads++,ClipboardHistory:class{},imeStorage:{get:key=>state.get(key),setOrCreate:(key,value)=>state.set(key,value)}});
+  const probe=new exports.Probe();const done=probe.loadClipboardHistory();probe.allowed=false;release();await done;
+  assert.equal(reads,0);assert.equal(probe.clipboardLoaded,false);
+});
+function settingsProbe() {
+  const exports = {}; const state = new Map();
+  const ast = ts.createSourceFile('session.ts', session, ts.ScriptTarget.Latest, true);
+  const input = ast.statements.find(n => ts.isClassDeclaration(n) && n.name?.text === 'InputSession');
+  const names = ['attach', 'loadClipboardHistory', 'prepareClipboardHistory', 'saveClipboard', 'resetClipboardHistory',
+    'deleteClipboardItem', 'pinClipboardItem', 'clearClipboardHistory', 'canMutateClipboard', 'writeSetting'];
+  const code = `export class Probe {
+    generation=0; settingsWrites=Promise.resolve(); settingKeysInFlight=new Set(); clipboardRead=0; clipboardHistoryRevision=0;
+    fullAccess(){return true;} restrictedGrant(){return {generation:this.generation};}
+    grantValid(grant){return grant.generation===this.generation;}
+    detach(){this.generation++;this.client=undefined;this.cloudSettings=undefined;this.settingKeysInFlight.clear();this.resetClipboardHistory();}
+    resetObservation(){} resetCandidates(){} refreshClipboard(){} maybeStartLive(){} cancelClipboardPreview(){}
+    toolbarActionAllowed(){return true;} readAttributes(){return new Promise(()=>{});}
+    ${input.members.filter(n => names.includes(n.name?.getText(ast))).map(n => n.getText(ast)).join('\n')}
+  }`;
+  vm.runInNewContext(ts.transpileModule(code, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
+    {exports, console, ClipboardHistory:loadHistory().constructor,
+      preferences:{removePreferencesFromCache:async()=>{}, getPreferences:async context=>context.store},
+      ImeSecurityPolicy:{normalize:value=>value,status:()=>''}, IME_SECURITY_UNKNOWN:0,
+      inputMethodEngine:{ENTER_KEY_TYPE_UNSPECIFIED:0},
+      imeStorage:{get:key=>state.get(key),setOrCreate:(key,value)=>state.set(key,value)}});
+  const probe = new exports.Probe();
+  return { probe, state, attach: store => probe.attach({store, resourceManager:{getBooleanByName:()=>false}}, {}, {}) };
+}
+const tick = () => new Promise(resolve => setImmediate(resolve));
+test('settings snapshot from a previous editor cannot publish after a newer attach', async () => {
+  const { probe, state, attach } = settingsProbe();
+  let release;
+  const paused = new Promise(resolve => { release = resolve; });
+  attach({ get:async (key, fallback) => key === 'inkWidth' ? await paused : key === 'mainInputMode' ? 'voice' : fallback });
+  await tick();
+  assert.equal(state.get('mainInputMode'), undefined, 'do not partially publish before snapshot completion');
+  const fresh = { get:async (key, fallback) => key === 'inkWidth' ? 5 : fallback };
+  attach(fresh); await tick();
+  assert.equal(state.get('inkWidth'), 5);
+  release(8); await tick();
+  assert.equal(state.get('inkWidth'), 5);
+  assert.equal(state.get('mainInputMode'), 'text');
+  assert.equal(probe.cloudSettings, fresh);
+});
+
+test('previous clipboard projection clears immediately; delete/pin/clear during delayed load cannot erase disk', async () => {
+  const { probe, state, attach } = settingsProbe();
+  const disk = JSON.stringify([{id:'old',text:'retained prose',usedAt:1,pinned:false}]);
+  let release;
+  const paused = new Promise(resolve => { release = resolve; });
+  const writes = [];
+  const store = { get: async (key, fallback) => key === 'clipboard_history' ? disk : fallback,
+    has: async () => true, put: async (...args) => writes.push(args), flush: async () => {} };
+  const verify = () => { state.set('editorVerified', true); state.set('password', false); };
+  attach(store); await tick(); verify(); await probe.loadClipboardHistory();
+  assert.equal(state.get('clipboardItems')[0].text,'retained prose');
+  const next = { ...store, get: async (key, fallback) => key === 'clipboard_history' ? await paused : fallback };
+  attach(next);
+  assert.deepEqual(plain(state.get('clipboardItems')), []);
+  assert.equal(state.get('clipboardHistoryReady'), false);
+  await tick(); verify();
+  const loading = probe.loadClipboardHistory(); await tick();
+  const before = probe.clipboardRead;
+  probe.deleteClipboardItem('old'); probe.pinClipboardItem('old'); probe.clearClipboardHistory();
+  assert.equal(probe.clipboardRead, before);
+  assert.deepEqual(writes, []);
+  release(disk); await loading;
+  assert.equal(state.get('clipboardHistoryReady'), true);
+  assert.equal(state.get('clipboardItems')[0].text,'retained prose');
+  probe.deleteClipboardItem('old'); await probe.settingsWrites;
+  assert.deepEqual(writes.at(-1), ['clipboard_history', '[]']);
+});
+
+test('panel settings queue restores dirty failed writes before flushing the next key', async () => {
+  const { probe, state, attach } = settingsProbe();
+  const disk = new Map([['key_sound', false], ['key_font_size', 22]]);
+  const cached = new Map(disk);
+  let fail = true;
+  const store = { has: async key => cached.has(key), get: async (key, fallback) => cached.get(key) ?? fallback,
+    put: async (key, value) => cached.set(key, value), delete: async key => cached.delete(key),
+    flush: async () => {
+      if (fail) { fail = false; throw Error('write error'); }
+      for (const [key, value] of cached) disk.set(key, value);
+    } };
+  attach(store); await tick();
+  const publish = [];
+  probe.writeSetting('key_sound', true, () => publish.push('sound'));
+  probe.writeSetting('key_font_size', 26, () => publish.push('font'));
+  assert.deepEqual(publish, []);
+  await probe.settingsWrites;
+  assert.deepEqual(publish, ['font']);
+  assert.equal(disk.get('key_sound'), false);
+  assert.equal(disk.get('key_font_size'), 26);
+  assert.equal(state.get('keySound'), false);
+});
+test('pending clipboard read and rejection cannot recreate suggestions or status after frontend hide', async () => {
+  for (const rejected of [false,true]) {
+    const exports={}; const state=new Map([['editorVerified',true],['password',false]]);
+    const timers=[]; const writes=[]; let resolveRead; let rejectRead; let extracted=0;
+    const pending=new Promise((resolve,reject)=>{resolveRead=resolve;rejectRead=reject;});
+    const code=`export class Probe {
+      client={};candidateLease=0;clipboardSuggestions=[];suggestionSequence=0;suggestionTimer=-1;
+      cloudEpoch=0;presentation={cancel(){}};actorPresentation={cancel(){}};
+      ${member(session,'endDeletePress','')}
+      ${member(session,'cancelClipboardPreview','')}
+      requireFullAccess(){return true;}restrictedGrant(){return {};}grantValid(){return true;}
+      insertRestrictedClipboard(text){writes.push(text);}
+      ${member(session,'pasteClipboard','')}
+      ${member(session,'cancelFrontend','')}
+      ${member(session,'clearClipboardSuggestions')}
+      ${member(session,'offerClipboardSuggestions')}
+    }`;
+    vm.runInNewContext(ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
+      {exports,...p,writes,pasteboard:{getSystemPasteboard:()=>({getData:()=>pending})},
+        setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout:()=>{},
+        imeStorage:{get:key=>state.get(key),setOrCreate:(key,value)=>state.set(key,value)}});
+    const probe=new exports.Probe(); probe.pasteClipboard(true); probe.cancelFrontend();
+    state.set('clipboardStatus','hidden');
+    if(rejected) rejectRead(Error('late rejection'));
+    else resolveRead({getPrimaryText:()=>{extracted++;return '验证码 001234';}});
+    for(let i=0;i<8;i++) await Promise.resolve();
+    assert.equal(extracted,0,'revoked read must not even extract private text');
+    assert.equal(probe.clipboardSuggestions.length,0);assert.equal(probe.suggestionGrant,undefined);
+    assert.equal(timers.length,0);assert.deepEqual(writes,[]);assert.equal(state.get('clipboardStatus'),'hidden');
+  }
+});
+test('structured actor paste stays with the sole actor writer and never enters the decoder', () => {
+  const exports={};const writes=[];const state=new Map([['chinese',true]]);
+  vm.runInNewContext(ts.transpileModule(`export class Probe {
+    liveQuarantined=false;live={hasDraft:()=>false,insertLiteral:text=>writes.push(text)};
+    grantValid(){return true;}playKeySound(){}rimeOperation(){throw Error('must not call Rime');}
+    perform(){throw Error('must not use legacy host writer');}
+    ${member(session,'insertRestrictedClipboard')}
+  }`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
+    {exports,writes,imeStorage:{get:key=>state.get(key),setOrCreate:(key,value)=>state.set(key,value)}});
+  const probe=new exports.Probe();probe.insertRestrictedClipboard('001234',{});assert.deepEqual(writes,['001234']);
+  probe.live.hasDraft=()=>true;probe.insertRestrictedClipboard('blocked',{});assert.deepEqual(writes,['001234']);
+});
+test('native permission, reduced motion, privacy UI and explicit import guards remain in production', () => {
+  assert.ok(readFileSync(new URL('module.json5',root),'utf8').includes('ohos.permission.VIBRATE'));
+  assert.ok(panel.includes('result === PasteButtonOnClickResult.SUCCESS) inputSession.pasteClipboard(true)'));
+  assert.ok(panel.includes('!this.fullAccess || !this.editorVerified || this.password || this.privacyRestricted'));
+  assert.ok(member(session,'cancelFrontend','').includes('clearClipboardSuggestions()'));
+  assert.ok(member(session,'stopClipboardWatch').includes('clearClipboardSuggestions()'));
+  for(const match of panel.matchAll(/\.animation\(\{ duration: ([^,]+)/g)) assert.ok(match[1].includes('reducedMotion'));
+});

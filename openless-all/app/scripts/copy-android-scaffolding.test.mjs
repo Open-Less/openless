@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {
   copyFileSync,
   cpSync,
+  existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -133,8 +135,52 @@ try {
     assert.equal(result.status, 0, result.stderr);
     return readFileSync(manifestPath, 'utf8');
   };
+  const gradlePath = join(app, 'build.gradle.kts');
+  const originalGradle = readFileSync(gradlePath, 'utf8');
   assert.equal(run(['--dry-run']), original);
+  assert.equal(readFileSync(gradlePath, 'utf8'), originalGradle);
+  const buildSrcSettings = join(app, '../buildSrc/settings.gradle.kts');
+  assert.equal(existsSync(buildSrcSettings), false, 'dry-run must not create buildSrc settings');
   const first = run();
+  const expectedSettings = readFileSync(
+    new URL('../../android/gradle/buildsrc-settings.gradle.kts', import.meta.url), 'utf8',
+  );
+  assert.equal(readFileSync(buildSrcSettings, 'utf8'), expectedSettings);
+  const repositories = expectedSettings.slice(expectedSettings.indexOf('repositories {'));
+  assert.match(repositories, /maven-central\.storage-download\.googleapis\.com\/maven2\//);
+  assert.ok(repositories.indexOf('maven-central.') < repositories.indexOf('mavenCentral()'));
+  assert.ok(repositories.indexOf('mavenCentral()') < repositories.indexOf('gradlePluginPortal()'));
+  assert.match(repositories, /exclusiveContent\s*\{\s*forRepository\s*\{\s*gradlePluginPortal\(\)\s*\}/);
+  const groupFilter = /includeGroupByRegex\(("[^"]+")\)/.exec(repositories);
+  assert.ok(groupFilter, 'portal-only Kotlin DSL groups must bypass Central, including on 429');
+  const portalOnlyGroup = new RegExp(`^(?:${JSON.parse(groupFilter[1])})$`);
+  assert.ok(portalOnlyGroup.test('org.gradle.kotlin.kotlin-dsl'), 'route plugin marker to portal');
+  assert.ok(portalOnlyGroup.test('org.gradle.kotlin'), 'route plugin implementation to portal');
+  assert.equal(portalOnlyGroup.test('org.jetbrains.kotlin'), false, 'resolve Kotlin dependencies via Central');
+  assert.equal(portalOnlyGroup.test('com.android.tools.build'), false, 'leave Android dependencies on Google');
+  // Repair a stale generated project as well as a clean Tauri init.
+  writeFileSync(buildSrcSettings, '// stale settings\n');
+  const firstGradle = readFileSync(gradlePath, 'utf8');
+  for (const dependency of [
+    'com.google.android.gms:play-services-auth-api-phone:18.2.0',
+    'com.google.android.gms:play-services-code-scanner:16.1.0',
+  ]) {
+    assert.ok(firstGradle.includes(`implementation("${dependency}")`));
+  }
+  // Fresh CI scaffolding must contain every checked-in source, not just files
+  // that happened to exist in a developer's previously generated project.
+  for (const [sourceSet, destination] of [
+    ['', 'main'], ['test', 'test'], ['androidTest', 'androidTest'],
+  ]) {
+    const source = join(fixture, '../android/kotlin', sourceSet);
+    for (const file of readdirSync(source).filter((name) => name.endsWith('.kt'))) {
+      assert.equal(
+        readFileSync(join(app, `src/${destination}/java/com/openless/app`, file), 'utf8'),
+        readFileSync(join(source, file), 'utf8'),
+        `${sourceSet || 'main'}/${file} must reach the generated Android project`,
+      );
+    }
+  }
   assert.match(first, /android:name="com\.openless\.app\.OpenLessKeyboardSettingsActivity"/);
   assert.match(first, /android:name="com\.openless\.app\.OpenLessRuntimeService"/);
   assert.equal(
@@ -173,6 +219,10 @@ try {
   }
   assert.match(first, /android:usesCleartextTraffic="true"/);
   assert.equal(run(), first, 'repeated scaffolding copies must preserve the debug manifest');
+  assert.equal(readFileSync(gradlePath, 'utf8'), firstGradle, 'dependency injection must be idempotent');
+  assert.equal(readFileSync(buildSrcSettings, 'utf8'), expectedSettings, 'stale buildSrc settings must be repaired');
+  run();
+  assert.equal(readFileSync(buildSrcSettings, 'utf8'), expectedSettings, 'buildSrc settings must be idempotent');
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

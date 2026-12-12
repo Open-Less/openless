@@ -437,6 +437,9 @@ pub struct UserPreferences {
     /// Disabled by default until an audio-quality baseline supports changing it.
     #[serde(default)]
     pub audio_enhancement_enabled: bool,
+    /// Harmony host uses the OS recognizer by default, independently of Rust model support.
+    #[serde(default = "default_true")]
+    pub harmony_system_speech_enabled: bool,
     /// Optional local playback-reference cancellation; independent of enhancement.
     #[serde(default)]
     pub echo_cancellation_enabled: bool,
@@ -1143,6 +1146,7 @@ impl UserPreferences {
             mute_during_recording: false,
             audio_enhancement_enabled: false,
             echo_cancellation_enabled: false,
+            harmony_system_speech_enabled: true,
             audio_dsp: Default::default(),
             stable_transcription_enabled: false,
             low_latency_dictation_enabled: false,
