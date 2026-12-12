@@ -46,15 +46,16 @@ test('choice sheets cancel without writes, commit once and reject stale/out-of-r
   assert.equal(row.overlayFlag, false);
 });
 
-test('settings switches are native custom geometry and animate only Core-confirmed state', () => {
+test('native settings switches retain the palette and request-only Core-confirmed consent', () => {
   const kit = read('components/Kit.ets');
   const source = kit.slice(kit.indexOf('export struct SettingSwitch'), kit.indexOf('/** Back affordance'));
-  assert.doesNotMatch(source, /\bToggle\(/, 'never use Harmony default switch styling');
+  assert.match(source, /Toggle\(\{ type: ToggleType\.Switch, isOn: this\.checked \}\)/);
   assert.match(source, /\.width\(51\)\.height\(31\)/);
-  assert.match(source, /Circle\(\)\.width\(27\)\.height\(27\)\.foregroundColor\(Color\.White\)/);
-  assert.doesNotMatch(source, /\.fill\(/, 'avoid the Circle.fill overload marked API 26 by the current SDK');
+  assert.doesNotMatch(source, /Circle\(|thumbX|animateTo|\.fill\(/);
   assert.match(source, /accessibilityRole\(AccessibilityRoleType\.SWITCH\)/);
-  assert.match(source, /duration: 220/);
+  assert.match(source, /hitTestBehavior\(this\.requestOnly \? HitTestMode\.None : HitTestMode\.Default\)/);
+  assert.match(source, /focusable\(!this\.requestOnly\)/);
+  assert.match(source, /accessibilityLevel\(this\.requestOnly \? 'no-hide-descendants' : 'auto'\)/);
   const controller = source.slice(0, source.indexOf('  build() {'))
     .replace('export struct', 'export class')
     .replace(/@(StorageLink|Watch)\('[^']*'\)\s*|@(State|Prop)\s*/g, '') + '\n}';
@@ -62,23 +63,25 @@ test('settings switches are native custom geometry and animate only Core-confirm
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
   } });
   const exports = {};
-  const animations = [];
-  vm.runInNewContext(outputText, { exports, Curve: { EaseOut: 'ease-out' } });
+  vm.runInNewContext(outputText, { exports });
   const row = new exports.SettingSwitch();
-  row.getUIContext = () => ({ animateTo: (options, action) => { animations.push(options); action(); } });
-  row.aboutToAppear();
-  assert.equal(row.thumbX, 0);
   const requests = [];
   row.onToggle = (value) => requests.push(value);
-  row.onToggle(true);
+  row.requestOnly = true;
+  row.nativeChange(true);
+  assert.deepEqual(requests, [], 'request-only switch cannot optimistically activate');
+  row.requestChange();
   assert.equal(row.checked, false, 'a password/consent request does not turn on the switch');
-  assert.equal(row.thumbX, 0);
-  row.checked = true; row.onChecked();
-  assert.equal(row.thumbX, 20);
-  row.checked = false; row.onChecked();
-  assert.equal(row.thumbX, 0);
   assert.deepEqual(requests, [true]);
-  assert.equal(animations.length, 2);
+  row.checked = true; // Only the owning page/Core commits the visual value.
+  row.requestChange();
+  assert.equal(row.checked, true, 'disabling also waits for the owner');
+  assert.deepEqual(requests, [true, false]);
+  row.requestOnly = false;
+  row.requestChange();
+  assert.deepEqual(requests, [true, false], 'native switch click bubbling cannot duplicate a request');
+  row.nativeChange(false);
+  assert.deepEqual(requests, [true, false, false]);
 });
 
 test('settings card surfaces follow HTML radius, canvas variants and flat dark resources', () => {
@@ -107,7 +110,10 @@ test('option sheets use the shared form header, never the default Harmony close/
   assert.match(source, /dragBar: false, showClose: false/);
   assert.match(source, /backgroundColor: Palette\.bgElevated\(\), maskColor: Palette\.scrim\(\)/);
   assert.match(source, /@Watch\('onOverlayBack'\)/);
-  assert.doesNotMatch(source, /SheetTitle\(|showClose: true|HoverEffect\.Highlight/);
+  assert.doesNotMatch(source, /SheetTitle\(|showClose: true/);
+  assert.match(source, /List\(\)/);
+  assert.match(source, /ListItem\(\)/);
+  assert.match(source, /\.divider\(\{ strokeWidth: 0\.5, color: Palette\.line\(\), startMargin: 12 \}\)/);
   for (const file of ['pages/SettingsPage.ets', 'pages/CredentialsPage.ets']) {
     assert.doesNotMatch(read(file), /dragBar: true|showClose: true|AlertDialog\./, file);
   }

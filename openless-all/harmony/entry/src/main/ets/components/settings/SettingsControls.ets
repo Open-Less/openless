@@ -1,7 +1,7 @@
 import { Nav } from '../Nav';
 import { LengthMetrics } from '@kit.ArkUI';
 import { Leading, Palette, Radius, Size, Space, Type } from '../../common/Theme';
-import { activateOnKey, RowItem } from '../Kit';
+import { stopButtonKeyBubbling, RowItem } from '../Kit';
 import { SettingsSheetHeader } from './SettingsOverlays';
 import { symbolOf } from '../Icons';
 
@@ -69,16 +69,15 @@ export struct SettingsChoiceRow {
         Text(this.hint).fontSize(Type.caption).fontColor(Palette.text2()).width('100%')
           .padding({ left: 12, right: 12, bottom: 8 })
       }
-      Scroll() {
-        Column() {
-          ForEach(this.items, (item: string, index: number) => {
+      List() {
+        ForEach(this.items, (item: string, index: number) => {
+          ListItem() {
             SettingsNavRow({ title: item, selected: index === this.selected,
-              showDivider: index < this.items.length - 1,
-              onTap: () => this.choose(index) })
-          }, (item: string, index: number) => index.toString() + '-' + item)
-        }
-        .width('100%')
+              showDivider: false, onTap: () => this.choose(index) })
+          }
+        }, (item: string, index: number) => index.toString() + '-' + item)
       }
+      .divider({ strokeWidth: 0.5, color: Palette.line(), startMargin: 12 })
       .width('100%').constraintSize({ maxHeight: 400 }).scrollBar(BarState.Off)
     }
     .width('100%').padding({ left: 16, right: 16, top: 8, bottom: 24 })
@@ -96,6 +95,7 @@ export struct SettingsNavRow {
 
   build() {
     Column() {
+      Button({ type: ButtonType.Normal }) {
       Row({ space: Space.sm }) {
         if (this.symbol.length > 0) {
           SymbolGlyph(symbolOf(this.symbol))
@@ -112,11 +112,11 @@ export struct SettingsNavRow {
       }
       .width('100%').constraintSize({ minHeight: 52 })
       .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-      .backgroundColor(Color.Transparent)
-      .borderRadius(Radius.control).hoverEffect(HoverEffect.None)
-      .stateStyles({ pressed: { .opacity(0.65) }, normal: { .opacity(1) } })
-      .focusable(true).accessibilityText(this.title).accessibilitySelected(this.selected)
-      .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onTap()))
+      }
+      .width('100%').padding(0).backgroundColor(Color.Transparent)
+      .borderRadius(Radius.control).hoverEffect(HoverEffect.Highlight)
+      .accessibilityText(this.title).accessibilitySelected(this.selected)
+      .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
       .onClick(() => this.onTap())
       if (this.showDivider) {
         Divider().color(Palette.line()).strokeWidth(0.5).margin({ left: 12 })

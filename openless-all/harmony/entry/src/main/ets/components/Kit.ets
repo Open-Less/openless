@@ -4,6 +4,7 @@ import { promptAction, UIContext } from '@kit.ArkUI';
 import { accentShadow, cardShadow, Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import { symbolOf } from './Icons';
 import { Nav } from './Nav';
+import { SegmentButton, SegmentButtonOptions, SegmentButtonTextItem, ItemRestriction } from '@ohos.arkui.advanced.SegmentButton';
 
 /**
  * v2 component kit.
@@ -180,7 +181,6 @@ export struct RowItem {
   @Prop localize: boolean = true;
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @StorageLink('accentIndex') accentIndex: number = 0;
-  @State private press: PressFeedback = new PressFeedback();
   @Prop symbol: string = '';
   @Prop accentSymbol: boolean = false;
   @Prop title: string;
@@ -194,8 +194,14 @@ export struct RowItem {
   onTap: () => void = () => {
   };
 
+  private accessibilityLabel(): string {
+    return [this.title, this.subtitle, this.value].filter((text: string) => text.length > 0)
+      .map((text: string) => this.localize ? I18n.t(text, this.uiLanguage) : text).join('，');
+  }
+
   build() {
     Column() {
+      Button({ type: ButtonType.Normal }) {
       Row({ space: Space.sm }) {
         if (this.symbol.length > 0) {
           Stack() {
@@ -248,11 +254,11 @@ export struct RowItem {
       .constraintSize({ minHeight: this.subtitle.length > 0 ? 60 : Size.touch })
       .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.xs })
       .opacity(this.muted ? 0.45 : 1)
-      .scale({ x: this.press.scale, y: this.press.scale })
-      .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event))
+      }
+      .width('100%').padding(0).backgroundColor(Color.Transparent)
       .hoverEffect(HoverEffect.Highlight)
-      .focusable(true)
-      .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onTap()))
+      .accessibilityText(this.accessibilityLabel())
+      .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
       .onClick(() => this.onTap())
 
       if (this.showDivider) {
@@ -424,39 +430,61 @@ export struct IconButton {
   }
 }
 
-/** Single-select segmented control. Wraps on narrow screens instead of clipping. */
+/** Native single selection for 2–5 choices; larger sets retain wrapping. */
 @Component
 export struct Segmented {
-  @Prop items: string[] = [];
-  @Prop selected: number = 0;
-  onSelect: (index: number) => void = (index: number) => {
-  };
+  @Prop @Watch('updateOptions') items: string[] = [];
+  @Prop @Watch('syncSelection') selected: number = 0;
+  @State private options: SegmentButtonOptions = SegmentButtonOptions.tab({ buttons: [{ text: '' }, { text: '' }] });
+  @State @Watch('selectionChanged') private indexes: number[] = [];
+  onSelect: (index: number) => void = (index: number) => {};
+
+  aboutToAppear(): void { this.updateOptions(); }
+
+  private syncSelection(): void {
+    this.indexes = this.selected >= 0 && this.selected < this.items.length ? [this.selected] : [];
+  }
+
+  private updateOptions(): void {
+    if (this.items.length >= 2 && this.items.length <= 5) {
+      const buttons: ItemRestriction<SegmentButtonTextItem> = [{ text: this.items[0] }, { text: this.items[1] }];
+      for (let index = 2; index < this.items.length; index++) buttons.push({ text: this.items[index] });
+      this.options = SegmentButtonOptions.tab({ buttons: buttons,
+        fontColor: Palette.text2(), selectedFontColor: Palette.text1(),
+        fontSize: Type.caption, selectedFontSize: Type.caption,
+        backgroundColor: Palette.control(), selectedBackgroundColor: Palette.controlSelected(),
+        buttonPadding: { top: 8, bottom: 8, left: 8, right: 8 } });
+    }
+    this.syncSelection();
+  }
+
+  private selectionChanged(): void {
+    const index: number = this.indexes.length === 1 ? this.indexes[0] : -1;
+    if (index >= 0 && index < this.items.length && index !== this.selected) this.onSelect(index);
+  }
 
   build() {
-    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
-      ForEach(this.items, (item: string, index: number) => {
-        Button({ type: ButtonType.Normal }) {
-          Text(item)
+    if (this.items.length >= 2 && this.items.length <= 5) {
+      SegmentButton({ options: this.options, selectedIndexes: $indexes })
+    } else {
+      // The official component supports 2–5 options; never truncate larger dynamic sets.
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+        ForEach(this.items, (item: string, index: number) => {
+          Button(item, { type: ButtonType.Normal })
             .fontSize(Type.caption)
-            .lineHeight(Leading.caption)
             .fontColor(index === this.selected ? Palette.text1() : Palette.text2())
             .fontWeight(index === this.selected ? FontWeight.Medium : FontWeight.Normal)
-        }
-        .constraintSize({ minHeight: 30 })
-        .padding({ left: Space.sm, right: Space.sm })
-        .margin(2)
-        .backgroundColor(index === this.selected ? Palette.controlSelected() : Color.Transparent)
-        .borderRadius(Radius.control)
-        .hoverEffect(HoverEffect.Highlight)
-        .accessibilityText(item)
-        .accessibilitySelected(index === this.selected)
-        .onClick(() => this.onSelect(index))
-      }, (item: string) => item)
+            .constraintSize({ minHeight: 30 })
+            .padding({ left: Space.sm, right: Space.sm }).margin(2)
+            .backgroundColor(index === this.selected ? Palette.controlSelected() : Color.Transparent)
+            .borderRadius(Radius.control).hoverEffect(HoverEffect.Highlight)
+            .accessibilityText(item).accessibilitySelected(index === this.selected)
+            .onClick(() => this.onSelect(index))
+        }, (item: string) => item)
+      }
+      .width('100%').padding(Space.xxs)
+      .backgroundColor(Palette.control()).borderRadius(Radius.pill)
     }
-    .width('100%')
-    .padding(Space.xxs)
-    .backgroundColor(Palette.control())
-    .borderRadius(Radius.pill)
   }
 }
 
@@ -503,36 +531,15 @@ export struct SearchField {
   };
 
   build() {
-    Row({ space: Space.xs }) {
-      SymbolGlyph(symbolOf('search'))
-        .fontSize(Size.iconSmall)
-        .fontColor([Palette.text3()])
-      TextInput({ placeholder: this.placeholder, text: this.value })
-        .fontSize(Type.body)
-        .fontColor(Palette.text1())
-        .placeholderColor(Palette.text3())
-        .backgroundColor(Color.Transparent)
-        .padding(0)
-        .layoutWeight(1)
-        .onChange((text: string) => this.onInput(text))
-      if (this.value.length > 0) {
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(symbolOf('close'))
-            .fontSize(Size.iconSmall)
-            .fontColor([Palette.text3()])
-        }
-        .width(32)
-        .height(32)
-        .backgroundColor(Color.Transparent)
-        .accessibilityText('清除搜索内容')
-        .onClick(() => this.onInput(''))
-      }
-    }
-    .width('100%')
-    .constraintSize({ minHeight: 48 })
-    .padding({ left: Space.sm, right: Space.sm })
-    .backgroundColor(Palette.cardAlt())
-    .borderRadius(Radius.control)
+    Search({ placeholder: this.placeholder, value: this.value })
+      .width('100%').height(48)
+      .textFont({ size: Type.body })
+      .fontColor(Palette.text1()).placeholderColor(Palette.text3())
+      .searchIcon({ color: Palette.text3(), size: Size.iconSmall })
+      .cancelButton({ style: CancelButtonStyle.INPUT })
+      .backgroundColor(Palette.cardAlt()).borderRadius(Radius.control)
+      .accessibilityText(this.placeholder)
+      .onChange((text: string) => this.onInput(text))
   }
 }
 
@@ -738,22 +745,18 @@ export struct SettingSwitch {
   @StorageLink('accentIndex') accentIndex: number = 0;
   @Prop label: string;
   @Prop hint: string = '';
-  @Prop @Watch('onChecked') checked: boolean = false;
-  @State private thumbX: number = 0;
+  @Prop checked: boolean = false;
   /** Password/consent flows must not visually turn on before Core confirms. */
   @Prop requestOnly: boolean = false;
   @Prop showDivider: boolean = true;
-  onToggle: (value: boolean) => void = (value: boolean) => {
-  };
+  onToggle: (value: boolean) => void = (value: boolean) => {};
 
-  aboutToAppear(): void {
-    this.thumbX = this.checked ? 20 : 0;
+  private nativeChange(value: boolean): void {
+    if (!this.requestOnly) this.onToggle(value);
   }
 
-  private onChecked(): void {
-    this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseOut }, () => {
-      this.thumbX = this.checked ? 20 : 0;
-    });
+  private requestChange(): void {
+    if (this.requestOnly) this.onToggle(!this.checked);
   }
 
   build() {
@@ -774,30 +777,29 @@ export struct SettingSwitch {
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
 
-        // HTML .nav2-switch: 51 × 31 track, 27 thumb, 20 travel.
-        // Controlled by the committed prop; pressing never toggles optimistically.
-        Button({ type: ButtonType.Normal }) {
-          Stack({ alignContent: Alignment.Start }) {
-            Circle().width(27).height(27).foregroundColor(Color.White)
-              .shadow({ radius: 5, offsetY: 2, color: $r('app.color.c_settings_switch_thumb_shadow') })
-              .translate({ x: this.thumbX })
-          }.width(51).height(31).padding(2).borderRadius(999)
-            .backgroundColor(this.checked ? (this.requestOnly ? Palette.success() : $r('app.color.c_settings_switch_on')) : $r('app.color.c_settings_switch_off'))
-        }
-          .width(51).height(44).padding(0).backgroundColor(Color.Transparent)
-          .stateEffect(false).hoverEffect(HoverEffect.None)
-          .accessibilityText(this.label).accessibilityRole(AccessibilityRoleType.SWITCH)
-          .accessibilityChecked(this.checked)
+        // Consent/password requests are owned by the row. The native switch is
+        // read-only in that mode: no optimistic thumb movement before Core commits.
+        Toggle({ type: ToggleType.Switch, isOn: this.checked })
+          .width(51).height(31)
+          .selectedColor(this.requestOnly ? Palette.success() : $r('app.color.c_settings_switch_on'))
+          .switchPointColor(Color.White)
+          .switchStyle({ unselectedColor: $r('app.color.c_settings_switch_off') })
+          .accessibilityText(I18n.t(this.label, this.uiLanguage))
+          .accessibilityLevel(this.requestOnly ? 'no-hide-descendants' : 'auto')
           .hitTestBehavior(this.requestOnly ? HitTestMode.None : HitTestMode.Default)
           .focusable(!this.requestOnly)
-          .onClick(() => { if (!this.requestOnly) this.onToggle(!this.checked); })
+          .onChange((value: boolean) => this.nativeChange(value))
       }
       .width('100%')
       .padding({ left: Space.md, right: Space.md, top: Space.sm, bottom: Space.sm })
       .focusable(this.requestOnly)
-      .onClick(() => { if (this.requestOnly) this.onToggle(!this.checked); })
+      .accessibilityLevel(this.requestOnly ? 'yes' : 'no')
+      .accessibilityRole(AccessibilityRoleType.SWITCH)
+      .accessibilityText(I18n.t(this.label, this.uiLanguage))
+      .accessibilityChecked(this.checked)
+      .onClick(() => this.requestChange())
       .onKeyEvent((event: KeyEvent) => {
-        if (this.requestOnly) activateOnKey(event, () => this.onToggle(!this.checked));
+        if (this.requestOnly) activateOnKey(event, () => this.requestChange());
       })
 
       if (this.showDivider) {
@@ -995,36 +997,8 @@ export struct PinnedSearchBar {
 
   build() {
     Column() {
-      Row({ space: Space.xs }) {
-        SymbolGlyph(symbolOf('search'))
-          .fontSize(Size.iconSmall)
-          .fontColor([Palette.text3()])
-        TextInput({ placeholder: this.placeholder, text: this.value })
-          .fontSize(Type.body)
-          .fontColor(Palette.text1())
-          .placeholderColor(Palette.text3())
-          .backgroundColor(Color.Transparent)
-          .padding(0)
-          .layoutWeight(1)
-          .onChange((text: string) => this.onInput(text))
-        if (this.value.length > 0) {
-          Button({ type: ButtonType.Circle }) {
-            SymbolGlyph(symbolOf('close'))
-              .fontSize(Size.iconSmall)
-              .fontColor([Palette.text3()])
-          }
-          .width(32)
-          .height(32)
-          .backgroundColor(Color.Transparent)
-          .accessibilityText('清除搜索内容')
-          .onClick(() => this.onInput(''))
-        }
-      }
-      .width('100%')
-      .height(48)
-      .padding({ left: Space.sm, right: Space.sm })
-      .backgroundColor(Palette.cardAlt())
-      .borderRadius(Radius.control)
+      SearchField({ placeholder: this.placeholder, value: this.value,
+        onInput: (text: string) => this.onInput(text) })
     }
     .width('100%')
     .padding({

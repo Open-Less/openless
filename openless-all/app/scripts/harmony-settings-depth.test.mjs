@@ -71,5 +71,6 @@ test('HTML confirmation and form sheet primitives have distinct silhouettes and 
   assert.match(settings, /\.bindSheet\(\$\$this\.logoutOpen/);
   assert.match(settings, /\.bindSheet\(\$\$this\.restoreOpen/);
   assert.match(settings, /AppearanceSegment\(\{ items: THEME_LABELS/);
-  assert.match(read('components/settings/AppearanceSegment.ets'), /animateTo\(/);
+  assert.match(read('components/settings/AppearanceSegment.ets'), /Segmented\(\{/);
+  assert.doesNotMatch(read('components/settings/AppearanceSegment.ets'), /thumbIndex|trackWidth|animateTo/);
 });

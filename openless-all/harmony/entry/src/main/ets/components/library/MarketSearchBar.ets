@@ -14,20 +14,14 @@ export struct MarketSearchBar {
 
   build() {
     Row({ space: Space.xs }) {
-      Row({ space: Space.xs }) {
-        Image($r('app.media.market_search')).width(18).height(18).objectFit(ImageFit.Contain).accessibilityLevel('no')
-        TextInput({ text: this.value, placeholder: this.placeholder })
-          .id('market-search-input').layoutWeight(1).height(48).fontSize(Type.label)
-          .fontColor(Palette.text1()).backgroundColor(Color.Transparent).padding(0)
-          .onFocus(() => this.onExpand()).onChange((text: string) => this.onInput(text))
-        if (this.value.length > 0) {
-          Button({ type: ButtonType.Circle }) {
-            Image($r('app.media.market_close')).width(12).height(12).objectFit(ImageFit.Contain)
-          }.width(32).height(32).backgroundColor(Color.Transparent).accessibilityText('清除搜索内容')
-            .onClick(() => this.onInput(''))
-        }
-      }.layoutWeight(1).height(48).padding({ left: Space.sm, right: Space.xs })
+      Search({ value: this.value, placeholder: this.placeholder })
+        .id('market-search-input').layoutWeight(1).height(48)
+        .textFont({ size: Type.label }).fontColor(Palette.text1()).placeholderColor(Palette.text3())
+        .searchIcon({ size: 18, color: Palette.text3() })
+        .cancelButton({ style: CancelButtonStyle.INPUT })
         .backgroundColor(Palette.card()).borderRadius(24).shadow(cardShadow())
+        .accessibilityText(this.placeholder)
+        .onFocus(() => this.onExpand()).onChange((text: string) => this.onInput(text))
       if (this.expanded) {
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.market_close')).width(18).height(18).objectFit(ImageFit.Contain)

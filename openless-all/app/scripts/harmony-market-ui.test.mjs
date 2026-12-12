@@ -85,8 +85,9 @@ test('expanded search keeps distinct clear/close actions; close clears the query
   assert.match(component, /id\('market-search-close'\)\.width\(48\)\.height\(48\)/);
   assert.match(component, /app\.media\.market_close/);
   assert.match(component, /onClick\(\(\) => this\.onClose\(\)\)/);
-  assert.match(component, /if \(this\.value\.length > 0\)/);
-  assert.match(component, /onClick\(\(\) => this\.onInput\(''\)\)/);
+  assert.match(component, /Search\(\{ value: this\.value, placeholder: this\.placeholder \}\)/);
+  assert.match(component, /cancelButton\(\{ style: CancelButtonStyle\.INPUT \}\)/);
+  assert.match(component, /onChange\(\(text: string\) => this\.onInput\(text\)\)/);
 });
 
 test('market detail is a retained mobile page with summary/content cards and one full-width action', async () => {

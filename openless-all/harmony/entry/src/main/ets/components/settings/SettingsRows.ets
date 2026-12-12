@@ -1,6 +1,6 @@
-import { Leading, Motion, Palette, Radius, Size, Space, Type } from '../../common/Theme';
+import { Leading, Palette, Radius, Size, Space, Type } from '../../common/Theme';
 import { symbolOf } from '../Icons';
-import { activateOnKey } from '../Kit';
+import { stopButtonKeyBubbling } from '../Kit';
 
 /**
  * iOS settings rows that the shared kit does not cover.
@@ -26,6 +26,7 @@ export struct SettingsProfileRow {
 
   build() {
     Column() {
+      Button({ type: ButtonType.Normal }) {
       Row({ space: Space.sm }) {
         Stack() {
           SymbolGlyph(symbolOf(this.symbol))
@@ -61,9 +62,11 @@ export struct SettingsProfileRow {
       .width('100%')
       .constraintSize({ minHeight: 56 })
       .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.xs })
+      }
+      .width('100%').padding(0).backgroundColor(Color.Transparent)
       .hoverEffect(HoverEffect.Highlight)
-      .focusable(true)
-      .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onTap()))
+      .accessibilityText(this.title + (this.status.length > 0 ? '，' + this.status : ''))
+      .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
       .onClick(() => this.onTap())
 
       if (this.showDivider) {
@@ -100,35 +103,24 @@ export struct SettingsActionRow {
 
   build() {
     Column() {
-      Row({ space: Space.sm }) {
-        Text(this.label)
-          .fontSize(Type.body)
-          .lineHeight(Leading.body)
-          .fontColor(this.ink())
-          .layoutWeight(1)
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (this.value.length > 0) {
-          Text(this.value)
-            .fontSize(Type.label)
-            .lineHeight(Leading.label)
-            .fontColor(Palette.text2())
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: Space.sm }) {
+          Text(this.label)
+            .fontSize(Type.body).lineHeight(Leading.body).fontColor(this.ink())
+            .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.value.length > 0) {
+            Text(this.value).fontSize(Type.label).lineHeight(Leading.label).fontColor(Palette.text2())
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
         }
+        .width('100%').constraintSize({ minHeight: Size.touch })
+        .padding({ left: Space.md, right: Space.md })
       }
-      .width('100%')
-      .constraintSize({ minHeight: Size.touch })
-      .padding({ left: Space.md, right: Space.md })
-      .hoverEffect(HoverEffect.Highlight)
-      .focusable(true)
+      .width('100%').padding(0).backgroundColor(Color.Transparent)
+      .enabled(this.usable).hoverEffect(HoverEffect.Highlight)
       .accessibilityText(this.label)
-      .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => {
-        if (this.usable) this.onTap();
-      }))
-      .onClick(() => {
-        if (this.usable) this.onTap();
-      })
+      .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
+      .onClick(() => { if (this.usable) this.onTap(); })
 
       if (this.showDivider) {
         Divider()
@@ -155,28 +147,18 @@ export struct SettingsDangerRow {
 
   build() {
     Column() {
-      Row() {
-        Text(this.label)
-          .fontSize(Type.body)
-          .lineHeight(Leading.body)
+      Button({ type: ButtonType.Normal }) {
+        Text(this.label).fontSize(Type.body).lineHeight(Leading.body)
           .fontColor(this.usable ? Palette.danger() : Palette.text3())
-          .textAlign(TextAlign.Center)
-          .width('100%')
-          .maxLines(2)
+          .textAlign(TextAlign.Center).width('100%').maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
-      .width('100%')
-      .constraintSize({ minHeight: Size.touch })
-      .padding({ left: Space.md, right: Space.md })
-      .hoverEffect(HoverEffect.Highlight)
-      .focusable(true)
+      .width('100%').constraintSize({ minHeight: Size.touch })
+      .padding({ left: Space.md, right: Space.md }).backgroundColor(Color.Transparent)
+      .enabled(this.usable).hoverEffect(HoverEffect.Highlight)
       .accessibilityText(this.label)
-      .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => {
-        if (this.usable) this.onTap();
-      }))
-      .onClick(() => {
-        if (this.usable) this.onTap();
-      })
+      .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
+      .onClick(() => { if (this.usable) this.onTap(); })
 
       if (this.showDivider) {
         Divider()
@@ -205,13 +187,9 @@ export struct SettingsMeterRow {
   onTap: () => void = () => {
   };
 
-  private barWidth(): number {
-    const clamped: number = Math.min(1, Math.max(0, this.level));
-    return Math.round(Math.max(4, clamped * 96));
-  }
-
   build() {
     Column() {
+      Button({ type: ButtonType.Normal }) {
       Row({ space: Space.sm }) {
         Column({ space: 2 }) {
           Text(this.title)
@@ -231,21 +209,9 @@ export struct SettingsMeterRow {
         .layoutWeight(1)
 
         if (this.testing) {
-          Stack({ alignContent: Alignment.Start }) {
-            Row()
-              .width(96)
-              .height(6)
-              .backgroundColor(Palette.control())
-              .borderRadius(Radius.pill)
-            Row()
-              .width(this.barWidth())
-              .height(6)
-              .backgroundColor(Palette.accent())
-              .borderRadius(Radius.pill)
-              .animation({ duration: Motion.quick, curve: Curve.EaseOut })
-          }
-          .width(96)
-          .height(6)
+          Progress({ value: Math.min(1, Math.max(0, this.level)), total: 1, type: ProgressType.Linear })
+            .width(96).height(6).color(Palette.accent()).backgroundColor(Palette.control())
+            .style({ strokeWidth: 6 }).accessibilityText('麦克风输入电平')
         }
 
         if (this.label.length > 0) {
@@ -259,10 +225,11 @@ export struct SettingsMeterRow {
       .width('100%')
       .constraintSize({ minHeight: Size.touch })
       .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.xs })
+      }
+      .width('100%').padding(0).backgroundColor(Color.Transparent)
       .hoverEffect(HoverEffect.Highlight)
-      .focusable(true)
       .accessibilityText(this.title)
-      .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onTap()))
+      .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
       .onClick(() => this.onTap())
 
       if (this.showDivider) {
