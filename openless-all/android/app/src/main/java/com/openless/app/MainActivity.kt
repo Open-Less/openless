@@ -22,12 +22,10 @@ import androidx.core.view.WindowInsetsCompat
 import com.openless.app.mainui.components.*
 import com.openless.app.mainui.capture.MainRecordingPort
 import com.openless.app.mainui.capture.MainRecordingOwner
-import com.openless.app.mainui.compose.bridge.GatewayIssue14NativePort
 import com.openless.app.mainui.compose.bridge.Issue14Restoration
 import com.openless.app.mainui.compose.host.ComposeActivityRestoration
-import com.openless.app.mainui.compose.host.ComposeHostIntent
 import com.openless.app.mainui.compose.host.ComposeMainHost
-import com.openless.app.mainui.compose.host.ComposeMainRoot
+import com.openless.app.mainui.compose.host.ComposeMochiShell
 import com.openless.app.mainui.compose.host.HostMode
 import com.openless.app.mainui.compose.host.HostModeResolver
 import com.openless.app.mainui.core.NativeCommandQueue
@@ -299,7 +297,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             this@apply.setContent {
                 composeHost?.let { host ->
-                    ComposeMainRoot(state = host.state, onIntent = host::dispatch)
+                    ComposeMochiShell(state = host.state, onIntent = host::dispatch)
                 }
             }
         }

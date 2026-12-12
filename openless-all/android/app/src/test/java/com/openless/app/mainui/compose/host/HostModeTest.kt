@@ -2,8 +2,13 @@ package com.openless.app.mainui.compose.host
 
 import android.content.Intent
 import com.openless.app.mainui.compose.bridge.Issue14Restoration
+import com.openless.app.mainui.compose.bridge.Issue14UiIntent
+import com.openless.app.mainui.compose.bridge.Issue14UiState
+import com.openless.app.mainui.components.MainDestination
+import com.openless.app.mainui.components.MainDockModel
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.util.Locale
 
 class HostModeTest {
     @Test fun defaultsToViewsWithoutAnExplicitCandidate() {
@@ -17,6 +22,36 @@ class HostModeTest {
 
     @Test fun composeStateDeclaresNativeControlsUnavailable() {
         assertEquals(true, ComposeHostState().nativeControlsUnavailableNotice.contains("Return to Views"))
+    }
+
+    @Test fun composeDockOrderMatchesSharedCollapsedDockContract() {
+        val sharedOrder = MainDockModel.plan(MainDestination.OVERVIEW)
+            .let { it.primary + it.styles }
+            .map { entry -> requireNotNull(entry.destination).name.lowercase(Locale.ROOT) }
+        assertEquals(
+            listOf("overview", "history", "vocabulary", "settings", "style"),
+            sharedOrder,
+        )
+        assertEquals(
+            sharedOrder,
+            ComposeHostDockContract.items.map { it.route },
+        )
+        assertEquals(
+            listOf("Overview", "History", "Vocabulary", "Settings", "Styles"),
+            ComposeHostDockContract.labels,
+        )
+        assertEquals(1, ComposeHostDockContract.selectedIndex("history"))
+        assertEquals("history", ComposeHostDockContract.routeAt(1))
+    }
+
+    @Test fun composeDockNavigationPreservesActiveStyleSection() {
+        listOf("translation", "marketplace").forEach { section ->
+            val current = Issue14UiState(route = "style", section = section)
+            assertEquals(
+                Issue14UiIntent.Navigate(route = "history", section = section),
+                ComposeHostDockContract.navigationIntent(ComposeHostState(bridge = current), index = 1),
+            )
+        }
     }
 
     @Test fun successfulStartClearsStaleHostError() {
@@ -124,6 +159,26 @@ class HostModeTest {
         ledger.capture(current)
         assertEquals(current, ledger.forStart())
         assertEquals(current, ledger.current)
+    }
+
+    @Test fun restoredPresentationIsReadyForTheFirstComposeFrame() {
+        val firstFrame = composeHostStateForInitialFrame(
+            Issue14Restoration(
+                "SETTINGS",
+                "TRANSLATION",
+                mapOf("SETTINGS:TRANSLATION" to 18),
+                listOf("OVERVIEW:MY_STYLES", "HISTORY:MY_STYLES"),
+                true,
+            ),
+            migrationNotice = null,
+        )
+
+        assertEquals("settings", firstFrame.bridge.route)
+        assertEquals("translation", firstFrame.bridge.section)
+        assertEquals(mapOf("settings:translation" to 18), firstFrame.bridge.scrollPositions)
+        assertEquals(listOf("overview:my-styles", "history:my-styles"), firstFrame.bridge.backStack)
+        assertEquals(true, firstFrame.bridge.uncertainMutation)
+        assertEquals(com.openless.app.mainui.compose.bridge.LifecycleState.STOPPED, firstFrame.bridge.lifecycle)
     }
 
     @Test fun startFailureDoesNotReplaceLastTrustedRestoration() {

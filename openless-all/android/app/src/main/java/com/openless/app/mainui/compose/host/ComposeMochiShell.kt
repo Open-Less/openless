@@ -1,0 +1,235 @@
+package com.openless.app.mainui.compose.host
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.openless.app.mainui.compose.bridge.ConnectionState
+import com.openless.app.mainui.compose.bridge.Issue14UiIntent
+import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
+import com.openless.app.mainui.compose.designsystem.OpenLessDock
+import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
+import com.openless.app.mainui.compose.designsystem.OpenLessMochiAdapter
+import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
+import com.openless.app.mainui.compose.designsystem.OpenLessTheme
+import com.openless.app.mainui.components.DockLabels
+import com.openless.app.mainui.components.MainDestination
+import com.openless.app.mainui.components.MainDockModel
+import java.util.Locale
+
+internal data class ComposeHostDockItem(
+    val route: String,
+    val label: String,
+)
+
+internal object ComposeHostDockContract {
+    private val collapsedPlan = MainDockModel.plan(MainDestination.OVERVIEW)
+    private val dockLabels = DockLabels(
+        overview = "Overview",
+        history = "History",
+        vocabulary = "Vocabulary",
+        settings = "Settings",
+        style = "Styles",
+        myStyles = "My styles",
+        marketplace = "Market",
+        translation = "Translate",
+    )
+
+    val items = (collapsedPlan.primary + collapsedPlan.styles).map { entry ->
+        val destination = requireNotNull(entry.destination) {
+            "Compose host dock entries must target a destination"
+        }
+        ComposeHostDockItem(
+            route = destination.name.lowercase(Locale.ROOT),
+            label = MainDockModel.label(entry, dockLabels),
+        )
+    }
+
+    val labels = items.map { it.label }
+
+    fun selectedIndex(route: String): Int =
+        items.indexOfFirst { it.route == route }.takeIf { it >= 0 } ?: 0
+
+    fun routeAt(index: Int): String = items[index].route
+
+    fun navigationIntent(state: ComposeHostState, index: Int): Issue14UiIntent.Navigate {
+        val route = routeAt(index)
+        return Issue14UiIntent.Navigate(route = route, section = state.bridge.section)
+    }
+}
+
+/**
+ * The explicit Compose candidate shell. It owns presentation only; feature
+ * pages and Android capabilities remain on the Views/native fallback path.
+ *
+ * The shared canvas and atmosphere are siblings of the safe-area content. They
+ * therefore remain fixed when a future shell surface applies a transition.
+ */
+@Composable
+fun ComposeMochiShell(
+    state: ComposeHostState,
+    onIntent: (ComposeHostIntent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OpenLessTheme(tokens = OpenLessMochiAdapter.tokens()) {
+        val tokens = OpenLessTheme.tokens
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(tokens.colors.canvas),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp)
+                    .alpha(if (tokens.colors.isFlat) 0f else 0.72f)
+                    .background(tokens.colors.accentContainer),
+            )
+            ComposeMochiShellContent(
+                state = state,
+                onIntent = onIntent,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ComposeMochiShellContent(
+    state: ComposeHostState,
+    onIntent: (ComposeHostIntent) -> Unit,
+    modifier: Modifier,
+) {
+    val tokens = OpenLessTheme.tokens
+    val selectedIndex = ComposeHostDockContract.selectedIndex(state.bridge.route)
+    val routeLabels = ComposeHostDockContract.labels
+    val connectionCopy = when (state.bridge.connection) {
+        ConnectionState.IDLE -> "Compose host is idle."
+        ConnectionState.CONNECTING -> "Connecting native presentation bridge…"
+        ConnectionState.READY -> "Typed native bridge is ready. Feature pages remain in the Views fallback."
+        ConnectionState.FAILED -> "Native presentation bridge failed; no silent fallback was performed."
+    }
+
+    Box(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    start = tokens.spacing.page,
+                    top = tokens.spacing.section,
+                    end = tokens.spacing.page,
+                    bottom = tokens.spacing.dockClearance,
+                ),
+            verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+        ) {
+        BasicText(
+            text = "OpenLess",
+            modifier = Modifier.semantics { heading() },
+            style = tokens.typography.largeTitle,
+        )
+        BasicText(
+            text = "Compose host candidate",
+            style = tokens.typography.title,
+        )
+
+        OpenLessGlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            contentDescription = "Compose host status",
+        ) {
+            Column(
+                modifier = Modifier.padding(tokens.spacing.card),
+                verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+            ) {
+                BasicText(
+                    text = "${state.bridge.route} · ${state.bridge.section}",
+                    style = tokens.typography.headline,
+                )
+                BasicText(
+                    text = state.hostError ?: connectionCopy,
+                    style = tokens.typography.body,
+                )
+                BasicText(
+                    text = state.nativeControlsUnavailableNotice,
+                    style = tokens.typography.footnote,
+                )
+            }
+        }
+
+        state.migrationNotice?.let { notice ->
+            OpenLessGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                contentDescription = "Migration notice",
+            ) {
+                Column(
+                    modifier = Modifier.padding(tokens.spacing.card),
+                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+                ) {
+                    BasicText(notice, style = tokens.typography.body)
+                    OpenLessSemanticButton(
+                        label = "OK",
+                        state = OpenLessComponentState(),
+                        onClick = { onIntent(ComposeHostIntent.DismissMigrationNotice) },
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+        ) {
+            OpenLessSemanticButton(
+                label = "Return to Views",
+                state = OpenLessComponentState(),
+                modifier = Modifier.weight(1f),
+                onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
+            )
+            if (state.hostError != null || state.bridge.error != null) {
+                OpenLessSemanticButton(
+                    label = "Retry",
+                    state = OpenLessComponentState(),
+                    modifier = Modifier.weight(1f),
+                    onClick = { onIntent(ComposeHostIntent.Retry) },
+                )
+            }
+        }
+
+            Spacer(modifier = Modifier.weight(1f))
+        }
+
+        OpenLessDock(
+            labels = routeLabels,
+            selectedIndex = selectedIndex,
+            onSelected = { index ->
+                onIntent(ComposeHostIntent.Bridge(
+                    ComposeHostDockContract.navigationIntent(state, index),
+                ))
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(
+                    start = tokens.spacing.page,
+                    end = tokens.spacing.page,
+                    bottom = tokens.spacing.page,
+                ),
+        )
+    }
+}
