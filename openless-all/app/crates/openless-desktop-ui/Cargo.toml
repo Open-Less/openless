@@ -12,5 +12,6 @@ desktop-qa = []
 egui = "=0.37.0"
 eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts"] }
 openless-desktop-bridge = { path = "../openless-desktop-bridge" }
+openless-capsule = { path = "../openless-capsule", features = ["icons"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }

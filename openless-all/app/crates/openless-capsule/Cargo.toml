@@ -9,7 +9,8 @@ description = "Shared OpenLess capsule protocol and optional egui renderer"
 
 [features]
 default = []
-ui = ["dep:egui", "dep:resvg"]
+icons = ["dep:egui", "dep:resvg"]
+ui = ["icons"]
 host = ["dep:tokio", "dep:log"]
 
 [dependencies]

@@ -4,8 +4,8 @@ use std::io::{self, BufRead, Write};
 pub const PROTOCOL_VERSION: u16 = 2;
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 
-#[cfg(feature = "ui")]
-mod icons;
+#[cfg(feature = "icons")]
+pub mod icons;
 #[cfg(feature = "ui")]
 mod layout;
 #[cfg(feature = "ui")]

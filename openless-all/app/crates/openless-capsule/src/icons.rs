@@ -29,7 +29,28 @@ pub fn texture(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="{stroke_width}" stroke-linecap="round" stroke-linejoin="round">{}</svg>"##,
         paths(icon)
     );
-    let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
+    rasterize(ctx, id, pixels, &svg)
+}
+
+pub fn svg_texture(
+    ctx: &egui::Context,
+    name: &str,
+    svg: &str,
+    size: f32,
+) -> Option<egui::TextureHandle> {
+    let pixels = (size * ctx.pixels_per_point()).round().clamp(1.0, 512.0) as u32;
+    let id = egui::Id::unique(("desktop-svg", name, pixels));
+    ctx.data(|data| data.get_temp::<egui::TextureHandle>(id))
+        .or_else(|| rasterize(ctx, id, pixels, svg))
+}
+
+fn rasterize(
+    ctx: &egui::Context,
+    id: egui::Id,
+    pixels: u32,
+    svg: &str,
+) -> Option<egui::TextureHandle> {
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
     let mut pixmap = tiny_skia::Pixmap::new(pixels, pixels)?;
     let scale = pixels as f32 / 24.0;
     resvg::render(
@@ -44,7 +65,7 @@ pub fn texture(
     }
     let image = egui::ColorImage::from_rgba_unmultiplied([pixels as usize; 2], &rgba);
     let texture = ctx.load_texture(
-        format!("lucide-{icon:?}-{pixels}"),
+        format!("svg-{id:?}-{pixels}"),
         image,
         egui::TextureOptions::LINEAR,
     );

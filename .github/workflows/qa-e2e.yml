@@ -40,16 +40,21 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: linux-host-checks
+      - uses: ./.github/actions/setup-node-deps
       - name: Resolve native graphics dependencies
         run: |
+          node openless-all/app/crates/openless-desktop-ui/icons.mjs
           cargo metadata --manifest-path openless-all/app/crates/openless-native-capsule/Cargo.toml --format-version 1 --filter-platform x86_64-pc-windows-msvc >/dev/null
           cargo metadata --locked --manifest-path openless-all/app/Cargo.toml --format-version 1 --filter-platform x86_64-unknown-linux-gnu >/dev/null
-          cargo metadata --locked --manifest-path openless-all/linux/egui/Cargo.toml --format-version 1 --filter-platform x86_64-unknown-linux-gnu >/dev/null
+          cargo metadata --manifest-path openless-all/linux/egui/Cargo.toml --format-version 1 --filter-platform x86_64-unknown-linux-gnu >/dev/null
       - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: native-graphics-lock
-          path: openless-all/app/crates/openless-native-capsule/Cargo.lock
+          path: |
+            openless-all/app/crates/openless-native-capsule/Cargo.lock
+            openless-all/app/crates/openless-desktop-ui/icons.json
+            openless-all/linux/egui/Cargo.lock
           retention-days: 1
 
   frontend:
