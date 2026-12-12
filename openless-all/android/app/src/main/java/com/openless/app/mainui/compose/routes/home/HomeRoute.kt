@@ -150,7 +150,7 @@ private fun HomeStatusCard(
     ) {
         BasicText("Status", style = tokens.typography.headline)
         BasicText(status, style = tokens.typography.body)
-        BasicText(capture, style = tokens.typography.secondary)
+        BasicText(capture, style = tokens.typography.footnote)
         if (retryIntent != null) {
             OpenLessSemanticButton(
                 label = "Retry startup",
@@ -171,7 +171,7 @@ private fun HomeHistoryCard(
     HomeCard(tag = HomeRouteSemantics.HISTORY_CARD, contentDescription = "Retained records") {
         BasicText("Retained records", style = tokens.typography.headline)
         when (state) {
-            OverviewHistoryState.Loading -> BasicText("Loading…", style = tokens.typography.secondary)
+            OverviewHistoryState.Loading -> BasicText("Loading…", style = tokens.typography.footnote)
             is OverviewHistoryState.Loaded -> {
                 BasicText(state.count.toString(), style = tokens.typography.largeTitle)
                 OpenLessSemanticButton(
@@ -183,7 +183,7 @@ private fun HomeHistoryCard(
             is OverviewHistoryState.Error -> {
                 BasicText(
                     overviewErrorDisplay(state.message, "Retained records are unavailable."),
-                    style = tokens.typography.secondary.copy(color = tokens.colors.error),
+                    style = tokens.typography.footnote.copy(color = tokens.colors.error),
                 )
                 if (state.canRetry) {
                     OpenLessSemanticButton(
@@ -207,8 +207,8 @@ private fun HomeActivityCard(
     HomeCard(tag = HomeRouteSemantics.ACTIVITY_CARD, contentDescription = "Today's activity") {
         BasicText("Today", style = tokens.typography.headline)
         when (state) {
-            OverviewActivityState.Loading -> BasicText("Loading…", style = tokens.typography.secondary)
-            OverviewActivityState.Empty -> BasicText("No recorded activity today", style = tokens.typography.secondary)
+            OverviewActivityState.Loading -> BasicText("Loading…", style = tokens.typography.footnote)
+            OverviewActivityState.Empty -> BasicText("No recorded activity today", style = tokens.typography.footnote)
             is OverviewActivityState.Loaded -> BasicText(
                 "${state.metrics.count} records · ${state.metrics.chars} characters · ${state.metrics.durationMs / 1000}s",
                 style = tokens.typography.body,
@@ -216,7 +216,7 @@ private fun HomeActivityCard(
             is OverviewActivityState.Error -> {
                 BasicText(
                     overviewErrorDisplay(state.message, "Today's activity is unavailable."),
-                    style = tokens.typography.secondary.copy(color = tokens.colors.error),
+                    style = tokens.typography.footnote.copy(color = tokens.colors.error),
                 )
                 if (state.canRetry) {
                     OpenLessSemanticButton(

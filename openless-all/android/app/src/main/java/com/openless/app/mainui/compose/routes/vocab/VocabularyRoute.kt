@@ -163,7 +163,7 @@ fun VocabularyRoute(
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = tokens.spacing.page),
-            verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+            verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = tokens.spacing.dockClearance),
         ) {
             item {
@@ -221,7 +221,7 @@ private fun LazyListScope.vocabularyContentItems(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag(VocabularyRouteSemantics.ERROR),
-                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
                 ) {
                     BasicText(
                         text = vocabularyError(state.error),
@@ -245,7 +245,7 @@ private fun LazyListScope.vocabularyContentItems(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag(VocabularyRouteSemantics.EMPTY),
-                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
                 ) {
                     BasicText(
                         text = if (state.vocabulary.isEmpty()) "No vocabulary yet" else "No ${filter.label.lowercase()} words",
@@ -334,7 +334,7 @@ private fun VocabularyCard(
             .testTag(VocabularyRouteSemantics.row(row.id))
             .semantics { contentDescription = "Vocabulary word ${row.phrase}" }
             .padding(tokens.spacing.card),
-        horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+        horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
