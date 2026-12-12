@@ -3183,7 +3183,7 @@ impl DictationEngine for SharedOmniDictationEngine {
                     *stream_error.lock() = Some(error);
                 }
             };
-            let echo = Arc::new(PromptEcho::new(&[&system_prompt, &omni_user_prompt]));
+            let echo = Arc::new(PromptEcho::for_omni(&context, &system_prompt, &omni_user_prompt));
             let stream = Arc::new(Mutex::new(OmniDictationStream::new(
                 context.polish.translation_active,
                 Arc::clone(&echo),
@@ -3563,6 +3563,28 @@ const ECHO_MIN_CHARS: usize = 8;
 const ECHO_PREFIX_CHARS: usize = 12;
 
 impl PromptEcho {
+    fn for_omni(context: &DictationContext, system: &str, user: &str) -> Self {
+        if context.multimodal_history_turns().is_empty() {
+            return Self::new(&[system, user]);
+        }
+        // HTTP puts history in the user part, Realtime in the system part.
+        // Both renderers escape embedded envelope tags. Index each side separately
+        // so removing a reference cannot create trigrams across the gap.
+        let (prompt, other, open, close) =
+            if crate::provider_rules::is_realtime_omni_provider(&context.omni.provider_type) {
+                (system, user, "<previous_context>\n", "\n</previous_context>")
+            } else {
+                (user, system, "<recent>\n", "\n</recent>")
+            };
+        let Some((before, rest)) = prompt.rsplit_once(open) else {
+            return Self::new(&[system, user]);
+        };
+        let Some((_, after)) = rest.split_once(close) else {
+            return Self::new(&[system, user]);
+        };
+        Self::new(&[other, before, after])
+    }
+
     fn new(prompts: &[&str]) -> Self {
         let trigrams = prompts
             .iter()
@@ -5789,6 +5811,36 @@ mod tests {
             .collect::<String>();
         streamed.push_str(&stream.finish());
         (streamed, stream.live_text())
+    }
+
+    #[test]
+    fn omni_echo_allows_repeated_dictation_but_still_rejects_instructions() {
+        let repeated = "明天上午请把蓝色文件夹放回第三层书架";
+        let instruction = "始终按录音中的先后顺序整理内容";
+        let mut context = DictationContext::default();
+        context.polish.style_system_prompt = instruction.into();
+        context.polish.context_window_minutes = 5;
+        context.polish.multimodal_history_enabled = true;
+        context.polish.prior_turns = vec![crate::dictation_context::PolishHistoryTurn {
+            raw_text: String::new(),
+            polished_text: repeated.into(),
+        }];
+        for provider in [
+            "openai",
+            crate::provider_rules::OPENAI_REALTIME_OMNI_PROVIDER_ID,
+            crate::provider_rules::DASHSCOPE_REALTIME_OMNI_PROVIDER_ID,
+        ] {
+            context.omni.provider_type = provider.into();
+            let (system, user) = build_omni_prompts(&context);
+            assert!(system.contains(repeated) || user.contains(repeated));
+            let echo = Arc::new(PromptEcho::for_omni(&context, &system, &user));
+            let (streamed, live) = stream_omni(false, &echo, &["明天上午请把蓝色", "文件夹放回第三层书架"]);
+            assert_eq!(streamed, repeated, "{provider}");
+            assert_eq!(live.as_deref(), Some(repeated));
+            assert_eq!(finalize_omni_output(repeated, false, None, &echo).0, repeated);
+            assert!(stream_omni(false, &echo, &[instruction]).0.is_empty());
+            assert!(finalize_omni_output(instruction, false, None, &echo).0.is_empty());
+        }
     }
 
     #[test]
