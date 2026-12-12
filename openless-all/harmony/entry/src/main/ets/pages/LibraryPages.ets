@@ -648,11 +648,12 @@ export struct VocabPage {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 12 }) {
         if (this.selecting) {
-          Text(this.selectedIds.indexOf(entry.id) >= 0 ? '✓' : '')
-            .fontSize(Type.caption).fontColor(Palette.onAccent()).textAlign(TextAlign.Center)
-            .width(24).height(24).borderRadius(12)
-            .backgroundColor(this.selectedIds.indexOf(entry.id) >= 0 ? Palette.accent() : Color.Transparent)
-            .border({ width: 1.75, color: Palette.lineStrong() })
+          // The enclosing native Button owns the single row selection action.
+          Checkbox().select(this.selectedIds.indexOf(entry.id) >= 0)
+            .shape(CheckBoxShape.CIRCLE).selectedColor(Palette.accent())
+            .unselectedColor(Palette.lineStrong()).mark({ strokeColor: Palette.onAccent() })
+            .width(24).height(24).margin(0)
+            .hitTestBehavior(HitTestMode.None).focusable(false).accessibilityLevel('no')
         }
         Text(entry.phrase).fontSize(Type.body).fontColor(entry.enabled === true ? Palette.text1() : Palette.text2())
           .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })

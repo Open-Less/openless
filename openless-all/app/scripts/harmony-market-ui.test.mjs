@@ -86,7 +86,7 @@ test('expanded search keeps distinct clear/close actions; close clears the query
   assert.match(component, /app\.media\.market_close/);
   assert.match(component, /onClick\(\(\) => this\.onClose\(\)\)/);
   assert.match(component, /Search\(\{ value: this\.value, placeholder: this\.placeholder \}\)/);
-  assert.match(component, /cancelButton\(\{ style: CancelButtonStyle\.INPUT, icon: \{ color: Palette\.text3\(\) \} \}\)/);
+  assert.match(component, /cancelButton\(\{ style: CancelButtonStyle\.INPUT, icon: \{ size: 20, color: Palette\.text2\(\) \} \}\)/);
   assert.match(component, /onChange\(\(text: string\) => this\.onInput\(text\)\)/);
 });
 

@@ -75,13 +75,59 @@ test('shared and market searches delegate input, search glyph and clear handling
   const market = read('components/library/MarketSearchBar.ets');
   for (const source of [search, market]) {
     assert.match(source, /Search\(\{/);
-    assert.match(source, /cancelButton\(\{ style: CancelButtonStyle\.INPUT, icon: \{ color: Palette\.text3\(\) \} \}\)/);
+    assert.match(source, /cancelButton\(\{ style: CancelButtonStyle\.INPUT, icon: \{ size: 20, color: Palette\.text2\(\) \} \}\)/);
     assert.match(source, /onChange\(\(text: string\) => this\.onInput\(text\)\)/);
     assert.doesNotMatch(source, /TextInput\(|market_search|onInput\(''\)/);
   }
   assert.match(component('PinnedSearchBar'), /SearchField\(\{/);
   assert.match(market, /onFocus\(\(\) => this\.onExpand\(\)\)/);
   assert.match(market, /if \(this\.expanded\)/, 'closing the search remains independent of native clear');
+});
+
+test('native searches reset theme margins and preserve aligned, shrinkable text and clear icons', () => {
+  for (const source of [component('SearchField'), read('components/library/MarketSearchBar.ets')]) {
+    assert.match(source, /\.height\(48\)/);
+    assert.match(source, /\.borderRadius\(24\)/);
+    assert.match(source, /\.margin\(0\)\.padding\(0\)\.constraintSize\(\{ minWidth: 0 \}\)/);
+    assert.match(source, /\.textFont\(\{ size: Type\.body \}\)\.placeholderFont\(\{ size: Type\.body \}\)/);
+    assert.match(source, /placeholderColor\(Palette\.text2\(\)\)/);
+    assert.match(source, /searchIcon\(\{ (?:color: Palette\.text2\(\), size: 20|size: 20, color: Palette\.text2\(\)) \}\)/);
+  }
+  const market = read('components/library/MarketSearchBar.ets');
+  assert.match(market, /if \(this\.expanded\) \{\s*Stack\(\)/, 'collapsed search must not reserve a blank close slot');
+  assert.match(market, /width\(48\)\.height\(48\)\.flexShrink\(0\)/);
+});
+
+test('history selection uses native Checkbox without bubbling or duplicate owner writes', () => {
+  const source = read('components/history/HistoryPreviewCard.ets');
+  assert.match(source, /if \(this\.selecting\) \{\s*Checkbox\(\)/);
+  assert.match(source, /\.select\(this\.selected\)/);
+  assert.match(source, /\.enabled\(this\.usable\)/);
+  assert.match(source, /\.onClick\(\(\) => \{\}\)/, 'the child consumes clicks without a second selection write');
+  assert.match(source, /\.onKeyEvent\(stopButtonKeyBubbling\)/);
+  const body = source.match(/\.onChange\(\(checked: boolean\) => \{([\s\S]*?)\}\)/)[1];
+  const handler = new Function('checked', body);
+  for (const selected of [false, true]) {
+    for (const usable of [false, true]) {
+      let calls = 0;
+      const owner = { selected, usable, onSelect: () => calls++ };
+      handler.call(owner, selected);
+      assert.equal(calls, 0, 'synchronizing the native value must not write');
+      handler.call(owner, !selected);
+      assert.equal(calls, usable ? 1 : 0);
+      assert.equal(owner.selected, selected, 'only the page owner changes selection');
+    }
+  }
+});
+
+test('dictionary native checkbox keeps the whole-row Button as the sole selection owner', () => {
+  const page = read('pages/LibraryPages.ets');
+  const row = page.slice(page.indexOf('  wordRow(entry:'), page.indexOf('  wideBody()', page.indexOf('  wordRow(entry:')));
+  assert.match(row, /Checkbox\(\)\.select\(this\.selectedIds\.indexOf\(entry\.id\) >= 0\)/);
+  assert.match(row, /shape\(CheckBoxShape\.CIRCLE\)/);
+  assert.match(row, /hitTestBehavior\(HitTestMode\.None\)\.focusable\(false\)\.accessibilityLevel\('no'\)/);
+  assert.match(row, /accessibilitySelected\(this\.selecting && this\.selectedIds\.indexOf\(entry\.id\) >= 0\)/);
+  assert.equal((row.match(/this\.selectEntry\(entry\.id\)/g) || []).length, 1);
 });
 
 test('shared settings rows delegate activation and disabled state to native Buttons', () => {

@@ -35,7 +35,16 @@ export struct HistoryPreviewCard {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
         if (this.selecting) {
-          Text(this.selected ? '✓' : '○').fontSize(18).fontColor(Palette.accent())
+          Checkbox()
+            .select(this.selected).selectedColor(Palette.accent())
+            .width(20).height(20).margin(0).enabled(this.usable)
+            .accessibilityText('选择记录：' + this.timestamp)
+            .onKeyEvent(stopButtonKeyBubbling)
+            // Consume the child click; only onChange notifies the page owner.
+            .onClick(() => {})
+            .onChange((checked: boolean) => {
+              if (checked !== this.selected && this.usable) this.onSelect();
+            })
         }
         Text(this.timestamp).fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(Palette.text2()).fontFeature('"tnum" 1')
         if (this.styleName.length > 0) {

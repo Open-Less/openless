@@ -526,11 +526,13 @@ export struct SearchField {
   build() {
     Search({ placeholder: this.placeholder, value: this.value })
       .width('100%').height(48)
-      .textFont({ size: Type.body })
-      .fontColor(Palette.text1()).placeholderColor(Palette.text3())
-      .searchIcon({ color: Palette.text3(), size: Size.iconSmall })
-      .cancelButton({ style: CancelButtonStyle.INPUT, icon: { color: Palette.text3() } })
-      .backgroundColor(Palette.cardAlt()).borderRadius(Radius.control)
+      // Search has theme-provided outer margins; containers own our spacing.
+      .margin(0).padding(0).constraintSize({ minWidth: 0 })
+      .textFont({ size: Type.body }).placeholderFont({ size: Type.body })
+      .fontColor(Palette.text1()).placeholderColor(Palette.text2())
+      .searchIcon({ color: Palette.text2(), size: 20 })
+      .cancelButton({ style: CancelButtonStyle.INPUT, icon: { size: 20, color: Palette.text2() } })
+      .backgroundColor(Palette.cardAlt()).borderRadius(24)
       .accessibilityText(this.placeholder)
       .onChange((text: string) => this.onInput(text))
   }
