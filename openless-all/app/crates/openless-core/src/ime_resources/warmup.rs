@@ -214,6 +214,11 @@ mod tests {
         .unwrap();
         let ticket = r.optional_ticket(true, 200, false, true).unwrap();
         let dictionary = installed_asset_in(&r, &dict, Some(ticket), false).unwrap();
+        let hit = installed_asset_in(&r, &dict, Some(ticket), false).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&dictionary, &hit));
+        #[cfg(unix)]
+        assert_eq!(r.manifest.lock().len(), 1);
+        drop(hit);
         let weights = installed_asset_in(&r, &model, Some(ticket), true).unwrap();
         assert_eq!(
             r.working_set().owned_bytes,

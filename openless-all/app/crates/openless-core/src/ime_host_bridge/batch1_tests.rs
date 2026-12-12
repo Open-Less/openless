@@ -624,6 +624,43 @@ fn correction_shadow_keeps_composition_and_host_untouched_and_rejects_old_genera
     );
 }
 #[test]
+fn only_confirmed_explicit_raw_touch_is_calibrated() {
+    for (fault, expected) in [
+        (Fault::Applied, 1),
+        (Fault::NotApplied, 0),
+        (Fault::Unknown, 0),
+        (Fault::SwitchBeforeMutation, 0),
+    ] {
+        let mut d = Driver::new(Platform::Android);
+        configure_correction(&mut d);
+        d.refresh("a");
+        let scope = d.bridge.controller.transaction.scope().into();
+        ok(&d.send(Command::CorrectionTapFinal {
+            scope,
+            layout_gen: Id(1),
+            sequence: Id(1),
+            raw_offset: 0,
+            letter: b'a',
+            point: [1., 1.5],
+            pointer_count: 1,
+            cancelled: false,
+        }));
+        let policy = d.bridge.controller.transaction.policy();
+        assert_eq!(
+            d.bridge.controller.calibration.stats(policy).unwrap().count,
+            0
+        );
+        d.bridge.executor.fault = fault;
+        let _ = d.send(Command::CommitTouchRaw {
+            revision: d.revision(),
+        });
+        assert_eq!(
+            d.bridge.controller.calibration.stats(policy).unwrap().count,
+            expected
+        );
+    }
+}
+#[test]
 fn tap_terminal_runs_shadow_on_both_hosts_and_cancel_clears_without_raw_or_write_effects() {
     for platform in [Platform::Android, Platform::Harmony] {
         let mut d = Driver::new(platform);

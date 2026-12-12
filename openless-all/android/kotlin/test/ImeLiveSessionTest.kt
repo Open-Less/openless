@@ -369,8 +369,9 @@ class ImeLiveSessionTest {
                 val body=JSONObject(payload).getJSONObject("command")
                 if(body.optString("command")=="native_glide_decode") assertFalse(body.has("dictionary"))
                 if(body.optString("command")=="predict_next") assertTrue((body.optJSONArray("dictionary")?.length()?:0)<=16)
-                if(body.optString("command")=="calibrate_touch") calibrated.add(body.getString("intended_key"))
-                if(body.optString("command")=="spatial_decode") spatialSamples.add(body.getJSONObject("point").toString())
+                assertFalse(body.optString("command") in listOf("spatial_decode", "calibrate_touch"))
+                if(body.optString("command")=="commit_touch_raw") calibrated.add(body.getString("revision"))
+                if(body.optString("command")=="correction_tap_final") spatialSamples.add(body.getJSONArray("point").toString())
             }
             OpenLessNative.nativeImeActorLiveCall(op,handle,payload)
         },editor,object:ImeLiveDecoder{
@@ -441,12 +442,15 @@ class ImeLiveSessionTest {
             assertFalse(h.decoded.contains("hello"))
         }finally{h.model.close()}
     }
-    @Test fun consecutiveLetterSamplesReachBayesianDecodeAndConfirmedCalibration(){
+    @Test fun consecutiveLetterSamplesReachCorrectionShadowAndRawCommit(){
         val h=Harness(english=true,calibration=true);try{
-            h.model.input("q");h.model.touch("q",.05f,.17f);h.model.input("w");h.model.touch("w",.15f,.17f)
+            h.model.configureLetters(listOf("qwertyuiop","asdfghjkl","zxcvbnm").flatMapIndexed { y, keys ->
+                keys.mapIndexed { x, key -> ImeLetterBounds(key,x,y,x+1,y+1) }
+            })
+            h.model.input("q");h.model.touch("q",.5f,.5f);h.model.input("w");h.model.touch("w",1.5f,.5f)
             val row=h.await{it.first=="qw"&&it.second.any{r->r.id=="0"}}.second.first{it.id=="0"}
             h.model.choose(row);h.await{h.editor.writes==1}
-            assertEquals(2,h.spatialSamples.size);assertEquals(listOf("q","w"),h.calibrated)
+            assertEquals(2,h.spatialSamples.size);assertEquals(listOf(row.revision),h.calibrated)
         }finally{h.model.close()}
     }
     @Test fun pinyinGlideMustDecodeToChineseInsteadOfPublishingRawPinyin(){

@@ -537,7 +537,7 @@ impl ImeTransaction {
         request: CandidateRequest,
         candidates: Vec<Candidate>,
     ) -> Result<(), Error> {
-        self.publish_with_preference(request, candidates, false)
+        self.publish_with_preference(request, candidates, false, false)
     }
 
     /// Side-channel alternatives: Space/Enter still select the UNMODIFIED raw path.
@@ -547,7 +547,24 @@ impl ImeTransaction {
         request: CandidateRequest,
         candidates: Vec<Candidate>,
     ) -> Result<(), Error> {
-        self.publish_with_preference(request, candidates, true)
+        self.publish_with_preference(request, candidates, true, false)
+    }
+
+    /// A supplemental result may extend, but never replace, the exposed mapping.
+    /// Keep the render revision so a tap already in flight can consume its original row.
+    pub(crate) fn extend_exposure(
+        &mut self,
+        request: CandidateRequest,
+        candidates: Vec<Candidate>,
+    ) -> Result<(), Error> {
+        let raw_preferred = self
+            .snapshot
+            .as_ref()
+            .ok_or(Error::StaleScope)?
+            .preferred()
+            .id
+            == CandidateId(0);
+        self.publish_with_preference(request, candidates, raw_preferred, true)
     }
 
     fn publish_with_preference(
@@ -555,6 +572,7 @@ impl ImeTransaction {
         request: CandidateRequest,
         candidates: Vec<Candidate>,
         raw_preferred: bool,
+        extend: bool,
     ) -> Result<(), Error> {
         let CandidateRequest {
             scope,
@@ -589,11 +607,32 @@ impl ImeTransaction {
                 return Err(Error::InvalidRange);
             }
         }
-        let raw = self.snapshot.as_ref().ok_or(Error::StaleScope)?.raw.clone();
-        self.next_revision = candidate_revision;
+        if extend
+            && (snapshot.candidates.len() >= candidates.len()
+                || snapshot.candidates.iter().zip(&candidates).any(|(a, b)| {
+                    a.id != b.id || a.text != b.text || a.consume_range != b.consume_range
+                }))
+        {
+            return Err(Error::InvalidCandidate);
+        }
+        let raw = snapshot.raw.clone();
+        let displayed_revision = if extend {
+            snapshot.candidate_revision
+        } else {
+            candidate_revision
+        };
+        // The reservation counter is monotonic even if the displayed revision stays fixed.
+        // Consume it on an extension as well: other reservations cannot publish over it.
+        self.next_revision = if extend {
+            candidate_revision
+                .checked_add(1)
+                .ok_or(Error::CounterExhausted)?
+        } else {
+            candidate_revision
+        };
         self.snapshot = Some(CandidateSnapshot {
             scope,
-            candidate_revision,
+            candidate_revision: displayed_revision,
             candidates,
             raw,
             raw_preferred,

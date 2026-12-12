@@ -350,6 +350,12 @@ impl TranscriptionSession for CloudTranscriptionSession {
         crate::ports::TranscriptMetadata {
             language: self.language.clone(),
             confidence: None,
+            coverage: match &self.kind {
+                CloudTranscriptionSessionKind::Xfyun(provider) if provider.is_stream_complete() => {
+                    provider.final_coverage()
+                }
+                _ => None,
+            },
             word_alternatives: match &self.kind {
                 CloudTranscriptionSessionKind::Xfyun(provider) => provider.word_alternatives(),
                 _ => None,
@@ -1473,6 +1479,7 @@ async fn run_cloud_polish(
                     provider.complete_compiled(system, user, input_chars).await
                 }
                 CloudPolisherProvider::OpenAi(provider) => {
+                    partials.streaming_started();
                     provider
                         .complete_compiled_streaming(
                             system,

@@ -88,6 +88,7 @@ struct SyncState {
     cancel_tx: Option<watch::Sender<bool>>,
     /// Map from seg_id to finalized (type=0) segment text.
     final_segments: BTreeMap<i64, String>,
+    final_samples: BTreeMap<i64, std::ops::Range<u64>>,
     final_words: BTreeMap<i64, Vec<crate::ime_sixteen::nbest::Word>>,
     /// Map from seg_id to latest interim (type=1) segment text.
     partial_segments: BTreeMap<i64, String>,
@@ -495,6 +496,20 @@ impl XfyunStreamingASR {
         crate::ime_sixteen::nbest::Nbest::new(&source, words.clone())?;
         Some((source, words))
     }
+    pub(crate) fn final_coverage(&self) -> Option<crate::ports::TranscriptCoverage> {
+        let s = self.state.lock();
+        if s.final_segments.is_empty() || s.final_samples.len() != s.final_segments.len() {
+            return None;
+        }
+        let source = super::mimo::join_transcript_chunks(
+            &s.final_segments.values().cloned().collect::<Vec<_>>(),
+        );
+        let ranges: Vec<_> = s.final_samples.values().cloned().collect();
+        if ranges.windows(2).any(|w| w[0].end > w[1].start) {
+            return None;
+        }
+        Some(crate::ports::TranscriptCoverage { source, ranges })
+    }
     fn record_result(&self, value: &Value) {
         let Some(data_str) = value.get("data").and_then(Value::as_str) else {
             return;
@@ -528,6 +543,18 @@ impl XfyunStreamingASR {
             state.last_result_text = trimmed.to_string();
             if is_final {
                 state.final_segments.insert(seg_id, trimmed.to_string());
+                // RTASR cn.st.bg/ed are milliseconds from the beginning of this stream.
+                state.final_samples.remove(&seg_id);
+                let sample = |v: &Value| {
+                    v.as_u64()
+                        .or_else(|| v.as_str()?.parse().ok())?
+                        .checked_mul(16)
+                };
+                if let (Some(start), Some(end)) = (sample(&st["bg"]), sample(&st["ed"])) {
+                    if start < end && state.final_samples.len() < 256 {
+                        state.final_samples.insert(seg_id, start..end);
+                    }
+                }
                 state.final_words.remove(&seg_id);
                 if text == trimmed && state.final_words.len() < 32 {
                     let words = extract_word_alternatives(st);
@@ -837,6 +864,20 @@ fn classify_server_error(code: &str, desc: &str) -> XfyunASRError {
 mod tests {
     use super::*;
 
+    #[test]
+    fn final_alignment_requires_real_ordered_timestamps() {
+        let p = XfyunStreamingASR::new(XfyunCredentials {
+            app_id: String::new(),
+            api_key: String::new(),
+        });
+        for (id, bg, ed) in [(1, 10, 20), (2, 30, 40)] {
+            let data = serde_json::json!({"seg_id":id,"cn":{"st":{"type":"0","bg":bg,"ed":ed,"rt":[{"ws":[{"cw":[{"w":"字"}]}]}]}}});
+            p.record_result(&serde_json::json!({"data":data.to_string()}));
+        }
+        assert_eq!(p.final_coverage().unwrap().ranges, vec![160..320, 480..640]);
+        p.state.lock().final_samples.remove(&1);
+        assert!(p.final_coverage().is_none());
+    }
     #[test]
     fn provider_word_alternatives_are_final_exact_and_not_invented() {
         let asr = XfyunStreamingASR::new(XfyunCredentials {

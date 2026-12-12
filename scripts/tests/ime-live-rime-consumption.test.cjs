@@ -47,7 +47,7 @@ test('evidence keeps native rank after filtering and external contacts have none
     assert.deepEqual(JSON.parse(JSON.stringify(facts)), [{rank:1,consume_start:0,consume_end:5},null]);
   } finally { d.close(); }
 });
-test('only continuous single-lane append opts into native delta replay', async()=> {
+test('optional replay does not invalidate continuous primary append', async()=> {
   const calls=[];
   const d=decoder((op,_session,arg)=>{
     calls.push([op,arg]); const input=arg.split('\n').at(-1);
@@ -55,7 +55,8 @@ test('only continuous single-lane append opts into native delta replay', async()
   });
   try {
     for(const [input,enabled] of [['ni',true],['nihao',true],['niha',true],['nihaoma',false],['nihaomaa',true]]) await d.decode(input,enabled,[]);
-    assert.deepEqual(calls.map(c=>c[0]), ['decode_batch','decode_append','decode_batch','decode_batch','decode_batch']);
+    assert.deepEqual(calls.map(c=>c[0]), ['decode_batch','decode_append','decode_batch','decode_batch','decode_append']);
+    assert.equal(calls[4][1], 'niha\nnihaomaa');
     assert.equal(calls[1][1], 'ni\nnihao');
   } finally { d.close(); }
 });

@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** UI-independent integration model. NativeWrite never leaves this model/real editor port. */
+data class ImeLetterBounds(val key:Char,val left:Int,val top:Int,val right:Int,val bottom:Int)
 data class ImeLiveSnapshot(val state: JSONObject, val before: String, val after: String)
 data class ImeLiveReceipt(val outcome: String, val snapshot: ImeLiveSnapshot?, val replaced: String)
 data class ImeLiveRow(val id: String, val text: String, val revision: String)
@@ -95,6 +96,7 @@ class ImeLiveSession(
     fun setDraftCursor(position: Int) {
         if (blocked) return
         val event = invalidate()
+        cancelTouch()
         enqueue {
             lastSpaceAt=0
             val snapshot=capture()
@@ -108,6 +110,11 @@ class ImeLiveSession(
         val count = raw.codePointCount(0,raw.length)
         val pos = if(draftCursor < 0) count else draftCursor.coerceIn(0,count)
         val remove = if(delete && pos > 0) 1 else 0
+        // One revision per ordinary tail tap: a redundant refresh would revoke the
+        // collector's previous evidence before the append is observed.
+        if (!delete && pos == count && raw.length < 64 && text.length == 1 && text[0] in 'a'..'z') {
+            raw += text; draftCursor = -1; refresh(snapshot); return
+        }
         refresh(snapshot)
         draftCursor = if(pos == count) -1 else pos-remove+text.codePointCount(0,text.length)
         command(JSONObject().put("command","edit_composition").put("position",pos).put("delete_before",remove).put("text",text))
@@ -310,16 +317,11 @@ class ImeLiveSession(
             lastSpaceAt=0
             if(row.revision!=revision){render(raw,lastRows,"候选已更新，请重新选择");return@enqueue}
             call("state", capture().state.toString())
-            if (row.id == "0" && learning && calibration && ink.isEmpty()) {
-                samples.take(256).forEach { sample ->
-                    command(JSONObject().put("command", "calibrate_touch").put("scope", scope)
-                        .put("intended_key", sample.first).put("point", JSONObject().put("x", sample.second).put("y", sample.third)), tolerate = true)
-                }
-                samples.clear()
-            }
+            val touchRaw = row.id == "0" && learning && calibration && ink.isEmpty() && samples.isNotEmpty() && samples.joinToString("") { it.first } == raw
             if (event != focus.get() || closed.get()) return@enqueue
             if (row.id == "0" && learning && ink.isEmpty()) command(JSONObject().put("command", "capture_rejection").put("revision", row.revision).put("chosen", "0"), tolerate = true)
-            val response = command(JSONObject().put("command", "lock_and_commit").put("revision", row.revision).put("candidate", row.id)
+            val response = if (touchRaw) command(JSONObject().put("command","commit_touch_raw").put("revision",row.revision), tolerate=true)
+            else command(JSONObject().put("command", "lock_and_commit").put("revision", row.revision).put("candidate", row.id)
                 .put("learning", if (learning) JSONObject().put("kind", "frequent_word") else JSONObject.NULL), tolerate = true)
             if (events(response).any { it.optString("event") == "rejected" }) { render(raw,lastRows,"候选已更新，请重新选择"); return@enqueue }
             drain(event)
@@ -467,13 +469,46 @@ class ImeLiveSession(
         invalidate(true)
         enqueue { raw = ""; ink=emptyList();literalDraft=false; samples.clear(); refresh(capture());paintStudio() }
     }
+    private var layout = emptyList<ImeLetterBounds>()
+    private var layoutGen = 0L
+    private var tapSequence = 0L
+    private var geometryOrigin = 0 to 0
+    private var geometryScale = 0f to 0f
+    fun configureLetters(bounds: List<ImeLetterBounds>) {
+        if (bounds == layout || bounds.size != 26) return
+        layout = bounds
+        enqueue {
+            samples.clear()
+            val left = bounds.minOf { it.left }; val top = bounds.minOf { it.top }
+            val sx = 10f / (bounds.maxOf { it.right } - left); val sy = 3f / (bounds.maxOf { it.bottom } - top)
+            geometryOrigin = left to top
+            geometryScale = sx to sy
+            val keys = JSONArray()
+            bounds.forEach { b ->
+                val x = ((b.left+b.right)*0.5f-left)*sx; val y = ((b.top+b.bottom)*0.5f-top)*sy
+                keys.put(JSONObject().put("letter",b.key.code).put("cluster",0).put("center",JSONArray(listOf(x,y)))
+                    .put("min",JSONArray(listOf((b.left-left)*sx,(b.top-top)*sy))).put("max",JSONArray(listOf((b.right-left)*sx,(b.bottom-top)*sy))))
+            }
+            val gen = (++layoutGen).toString()
+            command(JSONObject().put("command","configure_correction").put("layout_gen",gen).put("schema_gen",gen)
+                .put("syllables",JSONArray()).put("keys",keys).put("clusters",JSONArray("[{\"min\":[0,0],\"max\":[10,3]}]")),tolerate=true,paint=false)
+        }
+    }
+    fun cancelTouch() { enqueue { samples.clear(); tap('a',0f,0f,true) } }
+    private fun tap(key: Char,x:Float,y:Float,cancelled:Boolean) {
+        if (layoutGen == 0L || raw.isEmpty()) return
+        command(JSONObject().put("command","correction_tap_final").put("scope",scope).put("layout_gen",layoutGen.toString())
+            .put("sequence",(++tapSequence).toString()).put("raw_offset",raw.lastIndex.coerceAtMost(255)).put("letter",key.code)
+            .put("point",JSONArray(listOf(x,y))).put("pointer_count",if(cancelled)0 else 1).put("cancelled",cancelled),tolerate=true,paint=false)
+    }
     fun touch(key: String, x: Float, y: Float) {
         if (blocked || key.length != 1 || key[0] !in 'a'..'z') return
         enqueue {
             if (scope.length() == 0 || raw.isEmpty()) return@enqueue
             if (samples.size < 256) samples.add(Triple(key, x, y))
-            val priors = JSONArray(); ('a'..'z').forEach { priors.put(JSONObject().put("key", it.toString()).put("probability", 1.0/26.0)) }
-            command(JSONObject().put("command", "spatial_decode").put("scope", scope).put("point", JSONObject().put("x", x).put("y", y)).put("priors", priors).put("limit", 6), tolerate = true)
+            val px = (x - geometryOrigin.first) * geometryScale.first
+            val py = (y - geometryOrigin.second) * geometryScale.second
+            tap(key[0], px, py, draftCursor in 0 until raw.length || raw.last() != key[0])
         }
     }
     fun glide(points: List<Pair<Float, Float>>) {
@@ -482,16 +517,24 @@ class ImeLiveSession(
             val trace = JSONArray(); points.forEach { trace.put(JSONObject().put("x", it.first).put("y", it.second)) }
             val response = command(JSONObject().put("command", "native_glide_decode").put("scope", scope).put("points", trace).put("english", english).put("limit", 6))
             val rows = mutableListOf<ImeLiveRow>()
+            val stamp = epoch.get(); val rev = revision; val latin = english
+            var chain = CompletableFuture.completedFuture(Unit)
             events(response).forEach { if (it.optString("event") == "glide_decoded") {
                 val candidates = it.getJSONObject("result").getJSONArray("candidates")
                 for (i in 0 until candidates.length()) {
                     val word = candidates.getJSONObject(i).getString("word")
-                    val decoded = if (english) listOf(word) else decoder.decode(word).get(5, TimeUnit.SECONDS)
-                    decoded.filter { text -> english || text.any { it in '\u3400'..'\u9fff' } }.take(3).forEach { text -> if (rows.none { it.text == text }) rows.add(ImeLiveRow("glide", text, revision)) }
+                    chain = chain.thenCompose {
+                        if (stamp != epoch.get() || closed.get()) CompletableFuture.completedFuture(Unit)
+                        else (if (latin) CompletableFuture.completedFuture(listOf(word)) else decoder.decode(word)).thenApply { decoded ->
+                            decoded.filter { text -> latin || text.any { it in '\u3400'..'\u9fff' } }.take(3).forEach { text -> if (rows.none { it.text == text }) rows.add(ImeLiveRow("glide", text, rev)) }
+                        }
+                    }
                 }
             } }
-            lastRows=rows.take(16)
-            render(raw, lastRows, "滑行建议（选择上屏，替换当前草稿）")
+            chain.thenRun { enqueue { if(stamp==epoch.get() && rev==revision) {
+                lastRows=rows.take(16)
+                render(raw, lastRows, "滑行建议（选择上屏，替换当前草稿）")
+            } } }
         }
     }
     fun chooseGlide(row: ImeLiveRow) = adopt(row, false)
@@ -582,10 +625,14 @@ class ImeLiveSession(
             val query=queries.getString(i)
             work=work.thenCompose { accumulated ->
                 if(closed.get()||event!=epoch.get())CompletableFuture.completedFuture(accumulated+listOf(emptyList<String>()))
-                else decoder.decodeIncremental(query,queries.length()==1).handle { rows,error ->
+                else decoder.decodeIncremental(query,i==0).handle { rows,error ->
                     val facts=JSONArray(); if(error==null)rows.take(16).indices.forEach { facts.put((rows as? ImeDecodedRows)?.evidence?.getOrNull(it) ?: JSONObject.NULL) }
                     evidence.put(facts)
-                    accumulated+listOf(if(error==null)rows.take(16)else emptyList())
+                    val lane = if(error==null)rows.take(16)else emptyList()
+                    if (i==0 && queries.length()>1) enqueue {
+                        if(event==epoch.get() && source==raw) publishLane("publish_primary",ticket,listOf(lane),JSONArray().put(facts))
+                    }
+                    accumulated+listOf(lane)
                 }
             }
         }
@@ -593,13 +640,16 @@ class ImeLiveSession(
             if(closed.get()||event!=epoch.get()||error!=null)return@whenComplete
             enqueue {
                 if(event!=epoch.get()||source!=raw)return@enqueue
-                call("state",capture().state.toString())
-                val clock=java.util.GregorianCalendar();val date=JSONObject().put("year",clock.get(java.util.Calendar.YEAR)).put("month",clock.get(java.util.Calendar.MONTH)+1).put("day",clock.get(java.util.Calendar.DAY_OF_MONTH)).put("hour",clock.get(java.util.Calendar.HOUR_OF_DAY)).put("minute",clock.get(java.util.Calendar.MINUTE))
-                val result=JSONArray();rows.forEach{result.put(JSONArray(it))}
-                command(JSONObject().put("command","publish_pro").put("ticket",ticket).put("results",result).put("evidence",evidence).put("clock",date),tolerate=true)
+                publishLane("publish_pro",ticket,rows,evidence)
                 if(raw==t9Source){lastRows=lastRows+t9Rows.map{it.copy(revision=revision)};render(raw,lastRows,"事务候选 · 音节筛选")}
             }
         }
+    }
+    private fun publishLane(op:String,ticket:String,rows:List<List<String>>,evidence:JSONArray) {
+        call("state",capture().state.toString())
+        val clock=java.util.GregorianCalendar();val date=JSONObject().put("year",clock.get(java.util.Calendar.YEAR)).put("month",clock.get(java.util.Calendar.MONTH)+1).put("day",clock.get(java.util.Calendar.DAY_OF_MONTH)).put("hour",clock.get(java.util.Calendar.HOUR_OF_DAY)).put("minute",clock.get(java.util.Calendar.MINUTE))
+        val result=JSONArray();rows.forEach{result.put(JSONArray(it))}
+        command(JSONObject().put("command",op).put("ticket",ticket).put("results",result).put("evidence",evidence).put("clock",date),tolerate=true)
     }
     private fun drain(event: Long) {
         val grant = call("take", "").optJSONObject("write") ?: return
@@ -673,8 +723,15 @@ class ImeLiveSession(
         paintStudio()
         if(initialPro.optBoolean("clipboard_auto",false)&&clipboardEnabled){recommendClipboard();return}
         val snapshot=capture()
+        val stamp=epoch.get()
+        if(snapshot.before.isEmpty()) { publishPrediction(snapshot,emptyList());return }
+        decoder.predict(snapshot.before).thenAccept { values -> enqueue {
+            if(stamp==epoch.get() && raw.isEmpty() && snapshot.state.getString("document_revision")==knownDocumentRevision) publishPrediction(snapshot, values)
+        } }
+    }
+    private fun publishPrediction(snapshot:ImeLiveSnapshot,values:List<String>) {
         val dictionary=JSONArray()
-        if(snapshot.before.isNotEmpty()) decoder.predict(snapshot.before).get(3,TimeUnit.SECONDS).take(16).forEachIndexed { index,text ->
+        values.take(16).forEachIndexed { index,text ->
             dictionary.put(JSONObject().put("left",snapshot.before).put("next",text).put("weight",1000-index))
         }
         val response = command(JSONObject().put("command","predict_next").put("scope",scope).put("dictionary",dictionary).put("limit",6), tolerate=true)
@@ -705,7 +762,18 @@ class ImeLiveSession(
                     for (i in 0 until candidates.length()) rows.add(ImeLiveRow(candidates.getJSONObject(i).getString("id"), candidates.getJSONObject(i).getString("text"), revision))
                     val original = ImeLiveRow("0", raw, revision)
                     if (snapshot.getString("preferred") == "0") rows.add(0, original) else rows.add(original)
-                    if (paint) { lastRows = if (raw.isEmpty() && candidates.length() == 0) emptyList() else if(candidates.length()>6)pageRows(if(snapshot.getString("preferred")=="0")listOf(original)+rows.filter{it.id!="0"}.take(6)else rows.filter{it.id!="0"}.take(6)+original,0,(candidates.length()+5)/6)else rows; if (!blocked) render(raw, lastRows, "事务候选") }
+                    if (paint) {
+                        var count = 0
+                        val firstPage = rows.filter { it.id == "0" || count++ < 6 }
+                        val prior = if (command.optString("command") == "publish_pro") lastRows.filter { it in firstPage } else emptyList()
+                        val leased = prior + firstPage.filterNot { it in prior }
+                        lastRows = when {
+                            raw.isEmpty() && candidates.length() == 0 -> emptyList()
+                            candidates.length() > 6 -> pageRows(leased,0,(candidates.length()+5)/6)
+                            else -> leased
+                        }
+                        if (!blocked) render(raw, lastRows, "事务候选")
+                    }
                 }
             }
         }

@@ -286,6 +286,13 @@ pub enum Command {
         input: String,
         english: bool,
     },
+    PublishPrimary {
+        ticket: Id,
+        results: Vec<Vec<String>>,
+        #[serde(default)]
+        evidence: Vec<Vec<Option<rerank::NativeEvidence>>>,
+        clock: crate::ime_pro::Clock,
+    },
     PublishPro {
         ticket: Id,
         results: Vec<Vec<String>>,
@@ -543,6 +550,9 @@ pub enum Command {
     CommitPress {
         press: Id,
         learning: Option<LearningIntent>,
+    },
+    CommitTouchRaw {
+        revision: Id,
     },
     LockAndCommit {
         revision: Id,
@@ -956,6 +966,7 @@ struct Controller {
     pending_explicit: bool,
     active_write: Option<(tx::Scope, tx::CandidateId, tx::WriteKind)>,
     calibration: spatial::TouchCalibration,
+    pending_touch: Option<(tx::WriteToken, Vec<(u8, spatial::Point)>)>,
     rejection: rerank::RejectionMemory,
     pending_rejection: Option<rerank::RejectionCapture>,
     daily: daily::DailyState,
@@ -1046,7 +1057,7 @@ impl<E: HostExecutor> HostBridge<E> {
                 &mut self.controller.rank32_stats,
             )?;
             if !was_loaded && j.is_loaded() {
-                self.controller.rank32_base_day = self.controller.rank32_stats.latest_day();
+                self.controller.rank32_base_day = self.controller.rank32_stats.resume_day();
                 self.controller.rank32_started = std::time::Instant::now();
             }
         }
@@ -1102,6 +1113,7 @@ impl Controller {
             pending_explicit: false,
             active_write: None,
             calibration: spatial::TouchCalibration::default(),
+            pending_touch: None,
             rejection: rerank::RejectionMemory::new(dataset).map_err(|_| Error::InvalidInput)?,
             pending_rejection: None,
             daily: daily::DailyState::default(),
@@ -1175,6 +1187,11 @@ impl Controller {
         self.synchronize_correction_touches();
         self.load_personal(&mut events);
         if let Some(journal) = self.rank32_journal.as_mut() {
+            if journal.needs_save(&self.rank32_stats) {
+                self.rank32_stats.checkpoint_age(
+                    self.rank32_base_day + self.rank32_started.elapsed().as_secs_f64() / 86400.,
+                );
+            }
             if journal.needs_save(&self.rank32_stats)
                 && journal
                     .save(self.transaction.policy(), &self.rank32_stats)
@@ -1228,7 +1245,7 @@ impl Controller {
                     total: Id(self.rank32_persistence_failures),
                 });
             } else if !was_loaded && journal.is_loaded() {
-                self.rank32_base_day = self.rank32_stats.latest_day();
+                self.rank32_base_day = self.rank32_stats.resume_day();
                 self.rank32_started = std::time::Instant::now();
             }
         }
@@ -1283,6 +1300,7 @@ impl Controller {
         self.cancel_speech(host);
         self.pending_learning = None;
         self.pending_rank32_attribution = None;
+        self.pending_touch = None;
     }
     fn malformed(&mut self, host: &mut impl HostExecutor) {
         self.delete_journal = None;
@@ -1966,7 +1984,12 @@ impl Controller {
                     return Err(Error::Limit);
                 }
                 let syllables: Vec<_> = syllables.iter().map(String::as_str).collect();
-                let trie = c::Syllables::new(&syllables).ok_or(Error::InvalidInput)?;
+                let trie = c::Syllables::new(if syllables.is_empty() {
+                    crate::ime_pro::syllables()
+                } else {
+                    &syllables
+                })
+                .ok_or(Error::InvalidInput)?;
                 let geometry = c::Geometry::new(
                     keys.into_iter()
                         .map(|k| c::KeyGeometry {
@@ -2228,6 +2251,8 @@ impl Controller {
                 });
             }
             Command::ClearTouchCalibration => {
+                self.pending_touch = None;
+                self.correction_touches.clear();
                 self.calibration.clear();
                 events.push(Event::TouchCalibrationCleared);
             }
@@ -2534,6 +2559,12 @@ impl Controller {
                 input,
                 english,
             } => self.plan_pro(scope, input, english, host, events)?,
+            Command::PublishPrimary {
+                ticket,
+                results,
+                evidence,
+                clock,
+            } => self.publish_primary(ticket, results, evidence, clock, host, events)?,
             Command::PublishPro {
                 ticket,
                 results,
@@ -2645,6 +2676,17 @@ impl Controller {
             Command::CommitPress { press, learning } => {
                 let (lock, explicit) = self.presses.remove(&press).ok_or(Error::StaleHandle)?;
                 self.commit_explicit(lock, learning, explicit, host, events)?;
+            }
+            Command::CommitTouchRaw { revision } => {
+                let lock = self.daily_spacing_press(revision, Some(Id(0)))?;
+                self.commit_mode(
+                    lock,
+                    Some(LearningIntent::FrequentWord),
+                    true,
+                    true,
+                    host,
+                    events,
+                )?;
             }
             Command::LockAndCommit {
                 revision,
@@ -2945,6 +2987,17 @@ impl Controller {
         host: &mut impl HostExecutor,
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
+        self.commit_mode(lock, intent, explicit, false, host, events)
+    }
+    fn commit_mode(
+        &mut self,
+        lock: tx::PressLock,
+        intent: Option<LearningIntent>,
+        explicit: bool,
+        calibrate: bool,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
         let intent = intent.map(LearningIntent::convert).transpose()?;
         self.cancel_speech(host);
         self.transaction.pending_commit(lock)?;
@@ -2976,6 +3029,30 @@ impl Controller {
             tx::Dispatch::Write(write) => {
                 self.pending_learning = intent;
                 self.pending_explicit = explicit;
+                self.pending_touch = None;
+                if calibrate
+                    && write.candidate_id.0 == 0
+                    && write.text() == self.composition
+                    && self.transaction.policy().permits(tx::DataUse::Learning)
+                {
+                    let observations = self.correction_touches.observations();
+                    let samples: Option<Vec<_>> = self
+                        .composition
+                        .bytes()
+                        .enumerate()
+                        .map(|(i, key)| {
+                            let point = observations.get(i)?.as_ref()?.point;
+                            Some((
+                                key,
+                                spatial::Point {
+                                    x: f64::from(point[0]) / 10.,
+                                    y: f64::from(point[1]) / 3.,
+                                },
+                            ))
+                        })
+                        .collect();
+                    self.pending_touch = samples.map(|points| (write.token, points));
+                }
                 self.pending_rank32_attribution = if self.rank32_enabled
                     && explicit
                     && write.candidate_id.0 != 0
@@ -3046,6 +3123,21 @@ impl Controller {
                 return Err(error.into());
             }
         };
+        let policy = self.transaction.policy();
+        if let Some((expected, points)) = self.pending_touch.take() {
+            if expected == token
+                && same_editor
+                && was_raw
+                && outcome == tx::WriteResult::Applied
+                && policy.permits(tx::DataUse::Learning)
+            {
+                for (key, point) in points {
+                    let _ = self
+                        .calibration
+                        .observe(policy, &char::from(key).to_string(), point);
+                }
+            }
+        }
         self.daily.symbols.ack(
             token,
             outcome == tx::WriteResult::Applied && same_editor,

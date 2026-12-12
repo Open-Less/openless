@@ -133,7 +133,7 @@ impl Row {
 
 /// Trusted adapter facts, never inferred from Rime comments/quality or candidate text.
 /// Counts are pre-event decayed counts; log probabilities are natural log, not log10.
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 pub struct Evidence {
     pub origin_rank: Option<usize>,
     pub public_count_per_million: Option<f32>,

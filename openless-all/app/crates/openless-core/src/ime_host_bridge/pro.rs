@@ -14,6 +14,8 @@ pub(super) struct Pending {
     scope: tx::Scope,
     input: String,
     queries: Vec<Query>,
+    initial_start: usize,
+    lease: Option<u64>,
     reservation: tx::CandidateRequest,
 }
 fn error(e: features::Error) -> Error {
@@ -135,6 +137,7 @@ impl Controller {
             self.pro.config.t9.then(|| self.lexicon.t9_vocabulary()),
         )
         .map_err(error)?;
+        let initial_start = queries.len();
         if !english && self.pro.config.scheme == features::Scheme::Full && !self.pro.config.t9 {
             for text in self.lexicon.initial_queries(&input) {
                 if queries.len() == 8 {
@@ -180,6 +183,48 @@ impl Controller {
             scope: self.transaction.scope(),
             input,
             queries,
+            initial_start,
+            lease: None,
+            reservation,
+        });
+        Ok(())
+    }
+    pub(super) fn publish_primary(
+        &mut self,
+        ticket: Id,
+        mut results: Vec<Vec<String>>,
+        mut evidence: Vec<Vec<Option<rerank::NativeEvidence>>>,
+        clock: Clock,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        let p = self
+            .pro
+            .pending
+            .as_ref()
+            .filter(|p| p.id == ticket && p.lease.is_none())
+            .ok_or(Error::StaleHandle)?;
+        if p.queries.len() < 2 || results.len() != 1 || evidence.len() > 1 {
+            return Err(Error::InvalidInput);
+        }
+        let (queries, initial_start, input, scope) =
+            (p.queries.clone(), p.initial_start, p.input.clone(), p.scope);
+        results.resize_with(queries.len(), Vec::new);
+        if !evidence.is_empty() {
+            evidence.resize_with(queries.len(), Vec::new);
+        }
+        self.publish_pro(ticket, results, evidence, clock, host, events)?;
+        let lease = self.transaction.snapshot().map(|s| s.candidate_revision());
+        let reservation = self
+            .transaction
+            .reserve_candidates(tx::CandidateSource::Local)?;
+        self.pro.pending = Some(Pending {
+            id: ticket,
+            scope,
+            input,
+            queries,
+            initial_start,
+            lease,
             reservation,
         });
         Ok(())
@@ -224,6 +269,26 @@ impl Controller {
             return Err(Error::InvalidInput);
         }
         let mut native_rows = BTreeMap::new();
+        let lane = |text: &str| {
+            p.queries
+                .iter()
+                .zip(&results)
+                .enumerate()
+                .filter(|(_, (_, rows))| rows.iter().any(|s| s == text))
+                .min_by_key(|(_, (q, _))| q.cost)
+                .map(|(i, (q, _))| {
+                    (
+                        if i >= p.initial_start {
+                            rerank::Origin::Initial
+                        } else if q.cost > 0 {
+                            rerank::Origin::Fuzzy
+                        } else {
+                            rerank::Origin::Local
+                        },
+                        q.cost,
+                    )
+                })
+        };
         // Only the unchanged, zero-cost full-pinyin lane carries raw coverage. Never lend
         // evidence from a repair/initial/T9/Wubi/English lane or an externally added row.
         if self.pro.config.scheme == features::Scheme::Full && self.rank32_mode == 0 {
@@ -268,8 +333,12 @@ impl Controller {
         )];
         for (i, (text, _)) in texts.iter().enumerate() {
             metadata.push(
-                rerank::RerankCandidate::new((i + 1) as u64, text.clone(), rerank::Origin::Local)
-                    .with_flags(false, false, true),
+                rerank::RerankCandidate::new(
+                    (i + 1) as u64,
+                    text.clone(),
+                    lane(text).map_or(rerank::Origin::Local, |l| l.0),
+                )
+                .with_flags(false, false, true),
             );
         }
         let signals = rerank::Signals::new(
@@ -350,7 +419,9 @@ impl Controller {
                 .filter(|(_, snippet)| !*snippet)
                 .map(|(s, _)| s),
         );
-        self.pro.originals.clear();
+        if p.lease.is_none() {
+            self.pro.originals.clear();
+        }
         for text in &mut output {
             let original = text.clone();
             *text = crate::ime_fourteen::script(&original, self.pro.config.traditional);
@@ -359,36 +430,84 @@ impl Controller {
         let mut seen = std::collections::HashSet::new();
         output.retain(|s| s != &p.input && seen.insert(s.clone()));
         output.truncate(32);
-        let converted: Vec<tx::Candidate> = output
-            .into_iter()
-            .enumerate()
-            .map(|(i, text)| {
-                tx::Candidate::new(
-                    tx::CandidateId(i as u64 + 1),
-                    text,
-                    0..p.input.chars().count(),
-                )
-            })
-            .collect();
-        if no_words || (prefer_raw && !snippet) {
-            self.transaction
-                .publish_raw_preferred(p.reservation, converted)?
+        let mut supplemental = None;
+        if let Some(revision) = p.lease {
+            let snapshot = self
+                .transaction
+                .snapshot()
+                .filter(|s| s.candidate_revision() == revision)
+                .ok_or(Error::StaleScope)?;
+            let mut leased = snapshot.candidates().to_vec();
+            let frozen = leased.len();
+            let mut id = leased.iter().map(|c| c.id().0).max().unwrap_or(0);
+            for text in output {
+                if leased.len() == 32 {
+                    break;
+                }
+                if !leased.iter().any(|c| c.text() == text) {
+                    id = id.checked_add(1).ok_or(Error::CounterExhausted)?;
+                    leased.push(tx::Candidate::new(
+                        tx::CandidateId(id),
+                        text,
+                        0..p.input.chars().count(),
+                    ));
+                }
+            }
+            if leased.len() == snapshot.candidates().len() || !self.daily.preferences.is_empty() {
+                return Ok(());
+            }
+            supplemental = Some((p.reservation, frozen, leased));
         } else {
-            self.transaction.publish(p.reservation, converted)?
+            let converted: Vec<tx::Candidate> = output
+                .into_iter()
+                .enumerate()
+                .map(|(i, text)| {
+                    tx::Candidate::new(
+                        tx::CandidateId(i as u64 + 1),
+                        text,
+                        0..p.input.chars().count(),
+                    )
+                })
+                .collect();
+            if no_words || (prefer_raw && !snippet) {
+                self.transaction
+                    .publish_raw_preferred(p.reservation, converted)?
+            } else {
+                self.transaction.publish(p.reservation, converted)?
+            }
+            // Apply explicit blocks/pins before ranking, never bypass them in treatment.
+            if !self.daily.preferences.is_empty() {
+                self.daily_reorder()?;
+            }
         }
-        // Apply explicit blocks/pins before ranking, never bypass them in treatment.
-        if !self.daily.preferences.is_empty() {
-            self.daily_reorder()?;
+        if self.rank32_models.active().is_none() {
+            if self.rank32_enabled {
+                events.push(Event::Rank32Telemetry {
+                    feature_version: rerank::rank32::SCHEMA_ID,
+                    model_gen: Id(self.rank32_models.generation),
+                    elapsed_us: 0,
+                    fallback: true,
+                    shadow: self.rank32_shadow,
+                });
+            }
+            if let Some((reservation, _, leased)) = supplemental {
+                self.transaction.extend_exposure(reservation, leased)?;
+            }
+            return Ok(());
         }
         if self.rank32_enabled || self.rank32_shadow {
             let snapshot = self.transaction.snapshot().ok_or(Error::StaleScope)?;
             let raw_preferred = snapshot.preferred().id().0 == 0;
-            let mut converted = snapshot.candidates().to_vec();
+            let (reservation, frozen, mut converted) = match supplemental.take() {
+                Some((reservation, frozen, leased)) => (Some(reservation), frozen, leased),
+                None => (None, 0, snapshot.candidates().to_vec()),
+            };
             let start = std::time::Instant::now();
             // Assign commit identities BEFORE ranking; only permute the first 20 objects.
             // The raw escape stays outside the movable prefix; unknown coverage is not guessed.
-            let n = converted.len().min(20);
-            let mut metadata: Vec<_> = converted[..n]
+            // On a second publication only the unexposed suffix is eligible for scoring.
+            let n = converted.len().min(frozen + 20);
+            let mut metadata: Vec<_> = converted[frozen..n]
                 .iter()
                 .map(|c| {
                     let mut candidate = rerank::RerankCandidate::new(
@@ -403,6 +522,12 @@ impl Controller {
                         .get(c.text())
                         .map_or(c.text(), String::as_str);
                     candidate.native = native_rows.get(original).copied();
+                    (candidate.facts.whole_phrase, candidate.facts.english_word) =
+                        self.lexicon.rank_hits(original);
+                    if let Some((origin, cost)) = lane(original) {
+                        candidate.origin = origin;
+                        candidate.facts.edit_cost = Some(f32::from(cost) / 1000.);
+                    }
                     candidate
                 })
                 .collect();
@@ -428,10 +553,12 @@ impl Controller {
                 || !self.daily.preferences.is_empty()
                 || self.rank32_models.active().is_none()
                 || result.is_err();
+            let mut applied = false;
             if self.rank32_enabled && !self.rank32_shadow && !fallback {
                 if let Ok(result) = result {
-                    let original = converted[..n].to_vec();
-                    for (slot, ranked) in converted[..n]
+                    applied = true;
+                    let original = converted[frozen..n].to_vec();
+                    for (slot, ranked) in converted[frozen..n]
                         .iter_mut()
                         .zip(result.ranked.iter().filter(|r| r.id != 0))
                     {
@@ -441,14 +568,18 @@ impl Controller {
                             .expect("validated rank identity")
                             .clone();
                     }
-                    let ticket = self
-                        .transaction
-                        .reserve_candidates(tx::CandidateSource::Local)?;
-                    if raw_preferred {
-                        self.transaction.publish_raw_preferred(ticket, converted)?;
-                    } else {
-                        self.transaction.publish(ticket, converted)?;
-                    }
+                }
+            }
+            if let Some(reservation) = reservation {
+                self.transaction.extend_exposure(reservation, converted)?;
+            } else if applied {
+                let ticket = self
+                    .transaction
+                    .reserve_candidates(tx::CandidateSource::Local)?;
+                if raw_preferred {
+                    self.transaction.publish_raw_preferred(ticket, converted)?;
+                } else {
+                    self.transaction.publish(ticket, converted)?;
                 }
             }
             events.push(Event::Rank32Telemetry {
@@ -458,6 +589,8 @@ impl Controller {
                 fallback,
                 shadow: self.rank32_shadow || !self.rank32_enabled,
             });
+        } else if let Some((reservation, _, leased)) = supplemental {
+            self.transaction.extend_exposure(reservation, leased)?;
         }
         Ok(())
     }

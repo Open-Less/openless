@@ -22,6 +22,7 @@ pub(super) struct Lexicon {
     prefixes: OnceLock<BTreeMap<String, Vec<(usize, usize)>>>,
     t9: OnceLock<crate::ime_fourteen::T9Vocabulary>,
     words: OnceLock<std::collections::BTreeSet<String>>,
+    english: OnceLock<std::collections::BTreeSet<String>>,
     // Retain actual installed mappings for the actor lifetime. Registry pressure can evict its
     // own refs but never invalidates a live actor's dictionary views.
     owners: Vec<std::sync::Arc<crate::ime_resources::ResourceOwner>>,
@@ -73,10 +74,33 @@ impl Lexicon {
             crate::ime_resources::installed_lexicon(&dir.join(name))
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
         };
+        let manifest = match crate::fs_ops::metadata(dir.join("lexicon-v1.json")) {
+            Ok(m) if m.len() <= 2048 => {
+                let file = read("lexicon-v1.json")?;
+                Some(serde_json::from_slice::<BTreeMap<String, String>>(
+                    file.bytes(0, file.len()).unwrap(),
+                )?)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            _ => return Err(std::io::Error::other("invalid IME manifest")),
+        };
         let mut owners = vec![read("zh.tsv")?, read("en.tsv")?];
         for name in ["emoji_word.txt", "emoji_category.txt"] {
-            if let Ok(owner) = read(name) {
+            if let Some(files) = &manifest {
+                if files.contains_key(name) {
+                    owners.push(read(name)?);
+                }
+            } else if let Ok(owner) = read(name) {
                 owners.push(owner);
+            }
+        }
+        if let Some(files) = manifest {
+            if files.len() != owners.len()
+                || owners
+                    .iter()
+                    .any(|o| files.get(&o.key().locale) != Some(&o.key().content_hash))
+            {
+                return Err(std::io::Error::other("incomplete IME asset generation"));
             }
         }
         let keys = owners.iter().map(|o| o.key().clone()).collect();
@@ -99,7 +123,7 @@ impl Lexicon {
             // This closure runs once on the resource loader, not on the first actor key.
             let _ = data.initial_queries("zz");
             let _ = data.glide(&[center(b'a')], false);
-            let _ = data.word_suffix("");
+            let _ = data.rank_hits("");
             let _ = data.predictions("");
             Ok(data)
         })
@@ -317,6 +341,24 @@ impl Lexicon {
             })
             .collect()
     }
+    pub(super) fn rank_hits(&self, text: &str) -> (Option<bool>, Option<bool>) {
+        let zh = (!self.zh.is_empty()).then(|| {
+            self.words
+                .get_or_init(|| self.zh.iter().map(|t| t.text.clone()).collect())
+                .contains(text)
+        });
+        let en = (!self.en.is_empty()).then(|| {
+            self.english
+                .get_or_init(|| {
+                    self.en
+                        .iter()
+                        .map(|t| t.text.to_ascii_lowercase())
+                        .collect()
+                })
+                .contains(&text.to_ascii_lowercase())
+        });
+        (zh, en)
+    }
     pub(super) fn word_suffix(&self, before: &str) -> usize {
         let words = self
             .words
@@ -389,6 +431,16 @@ mod tests {
         Lexicon::fixture().glide(points, en)
     }
     #[test]
+    fn rank_hits_use_whole_terms_and_preserve_missing_assets() {
+        let l = Lexicon::fixture();
+        assert_eq!(l.rank_hits(&l.zh[0].text).0, Some(true));
+        assert_eq!(
+            l.rank_hits(&l.en[0].text.to_ascii_uppercase()).1,
+            Some(true)
+        );
+        assert_eq!(Lexicon::default().rank_hits("hello"), (None, None));
+    }
+    #[test]
     fn initials_are_dictionary_backed_bounded_and_mix_full_syllables() {
         for (input, expected) in [
             ("zg", "zhongguo"),
@@ -457,6 +509,27 @@ mod tests {
         assert!(data.emoji("unknown").is_empty());
         data.add_emoji("恐龍\t恐龍 🦕 🦖\n");
         assert_eq!(data.emoji("恐龙").len(), 2);
+    }
+    #[test]
+    fn manifest_blocks_mixed_install_even_when_both_inputs_parse() {
+        let dir = std::env::temp_dir().join(format!("ime-manifest-{}", uuid::Uuid::new_v4()));
+        crate::fs_ops::create_dir(&dir).unwrap();
+        let mut files = BTreeMap::new();
+        for (name, body) in [("zh.tsv", "ceshi\t测试\t42\n"), ("en.tsv", "test\t42\n")] {
+            crate::fs_ops::write(dir.join(name), body).unwrap();
+            let item = crate::ime_resources::installed_lexicon(&dir.join(name)).unwrap();
+            files.insert(name, item.key().content_hash.clone());
+        }
+        crate::fs_ops::write(
+            dir.join("lexicon-v1.json"),
+            serde_json::to_vec(&files).unwrap(),
+        )
+        .unwrap();
+        let old = Lexicon::load(&dir).unwrap();
+        crate::fs_ops::write(dir.join("en.tsv"), "test\t43\n").unwrap();
+        assert!(Lexicon::load(&dir).is_err());
+        assert_eq!(old.en[0].frequency, 42);
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn local_assets_are_owned_and_malformed_data_is_rejected() {

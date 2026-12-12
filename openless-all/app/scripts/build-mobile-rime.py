@@ -527,6 +527,15 @@ def main():
     private = base_schema.replace('schema_id: pinyin_simp', 'schema_id: openless_pinyin_private')
     private = private.replace('\ntranslator:\n', '\ntranslator:\n  enable_user_dict: false\n  contextual_suggestions: false\n')
     (data / 'openless_pinyin_private.schema.yaml').write_text(private)
+    # Ship the content identity with the signed package; install this marker last.
+    lexicon_files = {}
+    for name in ('zh.tsv', 'en.tsv', 'emoji_word.txt', 'emoji_category.txt'):
+        path = data / name
+        if path.is_file():
+            with path.open('rb') as stream:
+                lexicon_files[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
+    if 'zh.tsv' in lexicon_files and 'en.tsv' in lexicon_files:
+        (data / 'lexicon-v1.json').write_text(json.dumps(lexicon_files, sort_keys=True), encoding='utf-8')
     (data / 'manifest.json').write_text(json.dumps([p.name for p in data.iterdir() if p.is_file() and p.name != 'manifest.json']))
     shutil.copy2(APP / 'third_party/rime-stroke/LICENSE', data / 'stroke-LICENSE')
     shutil.copy2(src['rime'] / 'LICENSE', data / 'librime-LICENSE')

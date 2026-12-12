@@ -11,6 +11,8 @@ use std::{
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 #[derive(Serialize, Deserialize)]
 struct Image {
+    #[serde(default)]
+    anchor: Option<(f64, f64)>,
     revision: u64,
     epoch: u64,
     next: u64,
@@ -23,6 +25,7 @@ impl Image {
         IMAGE_COPIES.with(|n| n.set(n.get() + 1));
         Self {
             revision,
+            anchor: s.anchor,
             epoch: s.epoch,
             next: s.next,
             events: s.events.clone(),
@@ -32,7 +35,9 @@ impl Image {
         }
     }
     fn valid(&self) -> bool {
-        self.events.len() <= Store::MAX_EVENTS
+        self.anchor.is_none_or(|(day, wall)| {
+            day.is_finite() && day >= 0. && wall.is_finite() && wall >= 0.
+        }) && self.events.len() <= Store::MAX_EVENTS
             && self.events.iter().all(|(id, e)| {
                 *id > 0
                     && *id <= self.next
@@ -215,6 +220,7 @@ impl Journal {
             .max_by_key(|i| (i.epoch, i.revision))
         {
             self.revision = image.revision;
+            store.anchor = image.anchor;
             store.events = image.events;
             store.next = image.next;
             store.epoch = image.epoch;
@@ -846,6 +852,29 @@ mod tests {
         j.flush().unwrap();
         assert!(!j.is_loaded());
         assert!(!dir.exists());
+    }
+    #[test]
+    fn age_anchor_survives_wal_and_offline_elapsed_decays_rejections() {
+        let dir = std::env::temp_dir().join(format!("ime-age-{}", uuid::Uuid::new_v4()));
+        let mut j = Journal::new(dir.clone());
+        let mut s = Store::default();
+        j.load(policy(), &mut s).unwrap();
+        let k = Key::new(Namespace::Learned, 1, 0, "ni", "你", None).unwrap();
+        let today = s.resume_at(20000.5);
+        s.reject(policy(), k.clone(), today, false).unwrap();
+        j.save(policy(), &s).unwrap();
+        drop(j);
+        let mut restored = Store::default();
+        Journal::new(dir.clone())
+            .load(policy(), &mut restored)
+            .unwrap();
+        let next = restored.resume_at(20007.5);
+        assert_eq!(next, today + 7.);
+        assert!(
+            restored.features(policy(), &k, next).get(22).unwrap()
+                < s.features(policy(), &k, today).get(22).unwrap()
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn ime_journal_recovers_tail_and_tombstone_blocks_old_snapshot() {

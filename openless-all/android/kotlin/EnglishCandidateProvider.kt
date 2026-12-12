@@ -107,7 +107,7 @@ internal class EnglishCandidateProvider(context: Context) {
         OpenLessRime.request("clear", session)
         for (letter in word) {
             if (letter !in 'a'..'z') return@run emptyList()
-            OpenLessRime.request("key", session, letter.code.toString())
+            OpenLessRime.request("key_light", session, letter.code.toString())
         }
         var state = OpenLessRime.request("candidates", session)
         val rows = mutableListOf<String>()

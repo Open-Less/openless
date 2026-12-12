@@ -100,6 +100,31 @@ fn wrong_stamp_and_unknown_retry_commands_do_not_publish() {
     invoke("speech_destroy", &h, json!({}));
 }
 #[test]
+fn provider_segments_keep_internal_gaps_and_bound_pcm_recovery() {
+    let h = create(705);
+    let session = crate::SessionId::new();
+    invoke("speech_bind", &h, json!({"session":session}));
+    capture_pcm(session, &vec![7; 256004]);
+    assert!(replay_pcm(session, 1, 0..2).is_none());
+    assert!(replay_pcm(session, 2, 2..3).is_none());
+    assert_eq!(replay_pcm(session, 1, 2..3), Some(vec![7, 7]));
+    provider_coverage(
+        session,
+        crate::ports::TranscriptCoverage {
+            source: "test".into(),
+            ranges: vec![2..10, 15..128002],
+        },
+    );
+    let frame = invoke("speech_final", &h, json!({"text":"test"}));
+    assert_eq!(frame["coverage_known"], true);
+    assert_eq!(
+        frame["gaps"],
+        json!([{"start":0,"end":2},{"start":10,"end":15}])
+    );
+    invoke("speech_destroy", &h, json!({}));
+    assert!(replay_pcm(session, 1, 2..3).is_none());
+}
+#[test]
 fn accepted_pcm_is_scoped_and_unaligned_provider_keeps_explicit_gap() {
     let h = create(703);
     let session = crate::SessionId::new();

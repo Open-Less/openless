@@ -24,6 +24,18 @@ class RimeEngineIntegrationTest {
         assertTrue((0 until rows.length()).any { rows.getString(it) == "预报" })
     }
 
+    @Test fun lightReadDoesNotEnumerateOrInvalidatePage() {
+        OpenLessRime.initialize(InstrumentationRegistry.getInstrumentation().targetContext)
+        val id = OpenLessRime.request("create", "", "private").getString("session")
+        try {
+            val key = typePinyin(id, "ni")
+            val light = OpenLessRime.request("state_light", id)
+            assertEquals(key.getLong("revision"), light.getLong("revision"))
+            assertFalse(light.has("structuredCandidates"))
+            assertEquals(2, light.getInt("caret"))
+            assertTrue(key.getJSONArray("structuredCandidates").length() > 0)
+        } finally { OpenLessRime.request("destroy", id) }
+    }
     @Test fun externalCandidateUsesRevisionAndPendingCommitContract() {
         OpenLessRime.initialize(InstrumentationRegistry.getInstrumentation().targetContext)
         val session = OpenLessRime.request("create", "", "private").getString("session")
@@ -427,7 +439,10 @@ class RimeEngineIntegrationTest {
         assertEquals("", committed.toString())
         drain(controller) { controller.refresh {} }
         assertEquals("xi'an", controller.currentEncoding())
-        drain(controller) { controller.selectCandidate("西安") {} }
+        drain(controller) {
+            val token = (0 until 64).mapNotNull { controller.token(it) }.first { it.text == "西安" }
+            controller.selectCandidate(token) {}
+        }
         assertEquals("西安", committed.toString())
     }
 

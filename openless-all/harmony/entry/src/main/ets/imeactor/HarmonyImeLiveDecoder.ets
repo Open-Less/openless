@@ -16,6 +16,7 @@ export class HarmonyImeLiveDecoder {
   private closed: boolean = false;
   private session: string = '';
   private previous: string = '';
+  private optional?: HarmonyImeLiveDecoder;
   private context: InputMethodExtensionContext;
   private pinyin: boolean;
   private hints: Map<string,string> = new Map<string,string>();
@@ -25,6 +26,13 @@ export class HarmonyImeLiveDecoder {
   constructor(context: InputMethodExtensionContext, pinyin: boolean = true, scheme: string = 'full') {this.context=context;this.pinyin=pinyin;this.scheme=scheme;this.isWubi=scheme==='wubi86'||scheme==='wubi98';}
   decode(raw: string, incremental:boolean=false, evidence:(NativeRowEvidence|null)[]=[]): Promise<string[]> {
     if(!this.pinyin||this.closed||!/^[a-z'][a-z']{0,127}$/.test(raw)||(this.isWubi&&!/^[a-z]{1,4}$/.test(raw)))return Promise.resolve([]);
+    if(!incremental){
+      if(!this.optional)this.optional=new HarmonyImeLiveDecoder(this.context,this.pinyin,this.scheme);
+      return this.optional.submit(raw,false,evidence);
+    }
+    return this.submit(raw,incremental,evidence);
+  }
+  private submit(raw:string,incremental:boolean,evidence:(NativeRowEvidence|null)[]):Promise<string[]>{
     return new Promise<string[]>((resolve:(rows:string[])=>void)=>{
       this.pending?.resolve([]);this.pending=new DecodeJob(raw,resolve,incremental,evidence);this.run();
     });
@@ -62,5 +70,5 @@ export class HarmonyImeLiveDecoder {
       }catch(_){this.previous='';const session=this.session;this.session='';if(session)await rimeRequest('destroy',session).catch(()=>{});job.resolve([]);}
     }}finally{this.running=false;if(this.closed&&this.session){const session=this.session;this.session='';rimeRequest('destroy',session).catch(()=>{});}if(this.pending&&!this.closed)this.run();}
   }
-  close():void{this.closed=true;this.pending?.resolve([]);this.pending=undefined;if(!this.running&&this.session){const session=this.session;this.session='';rimeRequest('destroy',session).catch(()=>{});}}
+  close():void{this.closed=true;this.optional?.close();this.pending?.resolve([]);this.pending=undefined;if(!this.running&&this.session){const session=this.session;this.session='';rimeRequest('destroy',session).catch(()=>{});}}
 }

@@ -114,6 +114,26 @@ class NativeConsumption(unittest.TestCase):
         self.call('candidates',self.exact,f'0@{old["revision"]}',ok=False)
         self.call('select_absolute',self.exact,f'0@{old["revision"]}',ok=False)
 
+    def test_light_key_and_read_keep_paging_and_ack_identity(self):
+        s = self.call('create')['session']
+        try:
+            for letter in 'niha':
+                light = self.call('key_light', s, str(ord(letter)))
+                self.assertNotIn('candidates', light)
+            page = self.call('key', s, str(ord('o')))
+            light = self.call('state_light', s)
+            self.assertNotIn('structuredCandidates', light)
+            self.assertEqual((light['revision'],light['caret']), (page['revision'],5))
+            self.assertEqual(self.call('state', s),page)
+            self.call('candidates',s,f'1@{light["revision"]-1}',ok=False)
+            self.assertEqual(self.call('candidates',s,f'1@{light["revision"]}')['candidateOffset'],1)
+            row = page['structuredCandidates'][0]
+            self.assertEqual(self.call('select_absolute',s,f'{row["index"]}@{row["revision"]}')['commit'],row['text'])
+            self.assertEqual(self.call('ack',s)['commit'],'')
+            self.assertEqual(self.call('ack',s)['commit'],'')
+        finally:
+            self.call('destroy',s)
+
     def test_identity_matches_actual_content_and_trusted_sink(self):
         identity = self.call('identity')['rime']
         self.assertEqual(identity,self.observations[-1])
@@ -130,7 +150,7 @@ class NativeConsumption(unittest.TestCase):
         digest = hashlib.sha1()
         for name,path in sorted(files.items()):
             content = path.read_bytes()
-            digest.update(name.encode()+b'\0'+len(content).to_bytes(8,'little')+content)
+            digest.update(name.encode()+b'\0'+len(content).to_bytes(8,'little')+hashlib.sha1(content).hexdigest().encode('ascii'))
         self.assertEqual(identity['resource_digest'],'sha1:'+digest.hexdigest())
 
 

@@ -11,6 +11,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     private val app = context.applicationContext
     private class Job(val raw: String, val future: CompletableFuture<List<String>>, val incremental: Boolean)
     private var previous = ""
+    private val optional = lazy { ImeLiveRimeDecoder(app, pinyin, scheme) }
     private val pending = AtomicReference<Job?>(null)
     private val running = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -20,6 +21,10 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     fun label(raw: String, text: String): String = if (isWubi) hints["$raw\u0000$text"]?.let { "$text $it" } ?: text else text
     override fun decode(raw: String): CompletableFuture<List<String>> = decodeIncremental(raw, false)
     override fun decodeIncremental(raw: String, enabled: Boolean): CompletableFuture<List<String>> {
+        if (!enabled && !closed.get()) return optional.value.submit(raw, false)
+        return submit(raw, enabled)
+    }
+    private fun submit(raw: String, enabled: Boolean): CompletableFuture<List<String>> {
         val result = CompletableFuture<List<String>>()
         if (isWubi && !Regex("[a-z]{1,4}").matches(raw)) { result.complete(emptyList()); return result }
         if (!pinyin || closed.get() || !Regex("[a-z'][a-z']{0,127}[，。！？；：、,.!?;:]?").matches(raw)) { result.complete(emptyList()); return result }
@@ -88,7 +93,9 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
         }
     }
     fun close() {
-        closed.set(true); pending.getAndSet(null)?.future?.complete(emptyList())
+        closed.set(true)
+        if (optional.isInitialized()) optional.value.close()
+        pending.getAndSet(null)?.future?.complete(emptyList())
         if (!running.get()) RimeTaskQueue.executor.execute { if (session.isNotEmpty()) { runCatching { OpenLessRime.request("destroy", session) }; session = "" } }
     }
 }

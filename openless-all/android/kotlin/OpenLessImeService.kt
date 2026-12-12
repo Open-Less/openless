@@ -1462,7 +1462,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 if(actor!=null && !actor.blocked && !actor.hasDraft()){actor.insertLiteral(value);true}
                 else {updateStatus("请先启用事务输入并确认草稿");false}
             },
+            onCandidateExpand = { if (liveIme == null && latinInputMode == LatinInputMode.PINYIN) rimePinyinController.expand(::renderPinyinCandidates) },
             onPreeditCursor = { position -> val actor=liveIme;if(actor!=null){actor.setDraftCursor(position);true}else false },
+            onTouchLayout = { liveIme?.configureLetters(it) },
+            onTouchCancelled = { liveIme?.cancelTouch() },
             onLetterTouch = { key, x, y, trace ->
                 val actor = liveIme
                 if (actor == null) false else if (dictationEditingLocked()) true else {
@@ -2278,20 +2281,22 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         syncPinyinComposingText(preedit)
         val allowForget = personalizedLearningAllowed() && preedit != null
         populateLatinCandidateRow(
-            candidates.map { char ->
+            candidates.mapIndexedNotNull { index, char ->
+                val token = rimePinyinController.token(index)?.takeIf { it.text == char } ?: return@mapIndexedNotNull null
                 LatinCandidate(
                     char,
-                    longPress = if (allowForget) ({ forgetPinyinCandidate(char) }) else null,
-                ) { selectPinyinCandidate(char) }
+                    longPress = if (allowForget && token.index >= 0) ({ forgetPinyinCandidate(token) }) else null,
+                ) { selectPinyinCandidate(token) }
             },
             leadingLabel = preedit,
             statusHint = rimePinyinController.statusHint(),
         )
     }
 
-    private fun forgetPinyinCandidate(word: String) {
+    private fun forgetPinyinCandidate(token: RimeCandidateToken) {
+        val word = token.text
         if (!personalizedLearningAllowed()) return
-        rimePinyinController.deleteCandidate(word, { renderPinyinCandidates(it) }) { deleted ->
+        rimePinyinController.deleteCandidate(token, { renderPinyinCandidates(it) }) { deleted ->
             if (deleted) {
                 performKeyHaptic()
                 OpenLessNativeNotice.makeText(this, ui("已删除「$word」", "Removed \"$word\""), Toast.LENGTH_SHORT).show()
@@ -2300,7 +2305,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     /** Candidate tap is the ONLY way a pinyin candidate reaches the field — see toggleLatinInputMode()'s doc comment on why Space deliberately never does this. */
-    private fun selectPinyinCandidate(char: String) {
+    private fun selectPinyinCandidate(char: RimeCandidateToken) {
         if (ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) return
         rimePinyinController.selectCandidate(char) { renderPinyinCandidates(it) }
     }
@@ -2456,6 +2461,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun signalImeMemory(signal: String) {
+        if (signal != "visible_idle" && OpenLessRime.isReady) {
+            RimeTaskQueue.executor.execute { runCatching { OpenLessRime.request("trim_prediction") } }
+        }
         runCatching { OpenLessNative.nativeImeActorLiveCall("memory_signal", "", org.json.JSONObject.quote(signal)) }
     }
     override fun onTrimMemory(level: Int) {

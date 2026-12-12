@@ -103,6 +103,7 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   }
 
   private memorySignal(signal: string): void {
+    if (signal !== 'visible_idle') nativeHost.rimeAsync('trim_prediction', '', '').catch(() => {});
     nativeHost.imeActorLiveCall('memory_signal', '', JSON.stringify(signal)).catch(() => {});
   }
   onMemoryLevel(level: number): void {

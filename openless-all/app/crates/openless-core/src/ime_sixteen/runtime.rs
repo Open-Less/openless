@@ -20,6 +20,9 @@ struct Owner {
     timed_out: bool,
     cleanup: Vec<String>,
     sample_end: u64,
+    pcm: std::collections::VecDeque<u8>,
+    alignment: Option<crate::ports::TranscriptCoverage>,
+    segments: Vec<std::ops::Range<u64>>,
     speech: SpeechSession,
     presenter: Presenter,
     backend_session: Option<SessionId>,
@@ -31,6 +34,7 @@ struct Owner {
     final_received: bool,
     final_source: Option<String>,
     claimed: bool,
+    cancel_polish: Option<tokio::sync::oneshot::Sender<()>>,
     revoked: bool,
     suggestion: Option<String>,
     generation: u64,
@@ -52,6 +56,9 @@ impl Owner {
     }
     fn actions(&mut self, actions: Vec<tx::Action>) {
         for action in actions {
+            if matches!(action, tx::Action::CancelPolish) {
+                self.cancel_polish.take();
+            }
             if let tx::Action::TimedOut(stage) = action {
                 self.timed_out = true;
                 self.coordinator_settled = true;
@@ -126,6 +133,50 @@ impl Owner {
         }
         self.coordinator_settled = true;
     }
+    fn final_asr(&mut self, text: String) {
+        if let Some(a) = self.alignment.take().filter(|a| {
+            a.source == text
+                && !a.ranges.is_empty()
+                && a.ranges.len() <= 256
+                && a.ranges
+                    .iter()
+                    .all(|r| r.start < r.end && r.end <= self.sample_end)
+                && a.ranges.windows(2).all(|p| p[0].end <= p[1].start)
+        }) {
+            let revision = self.coordinator.revision();
+            self.event(tx::Event::Hypothesis(tx::Hypothesis {
+                source: tx::Source::Online,
+                generation: self.stamp.online_generation,
+                segment_revision: 1,
+                base_revision: revision,
+                coverage: a.ranges[0].start..a.ranges.last().unwrap().end,
+                text: text.clone(),
+                final_result: true,
+            }));
+            if self.coordinator.revision() != revision {
+                self.segments = a.ranges;
+                return;
+            }
+        }
+        self.event(tx::Event::UnalignedHypothesis {
+            text,
+            final_result: true,
+        });
+    }
+    fn audio_gaps(&self) -> Vec<std::ops::Range<u64>> {
+        let mut gaps = Vec::new();
+        let mut end = 0;
+        for segment in &self.segments {
+            if end < segment.start {
+                gaps.push(end..segment.start);
+            }
+            end = segment.end;
+        }
+        if end < self.sample_end {
+            gaps.push(end..self.sample_end);
+        }
+        gaps
+    }
     fn nbest_text(&self) -> String {
         self.nbest
             .as_ref()
@@ -145,7 +196,8 @@ impl Owner {
                 "settled":self.coordinator_settled,"final_received":self.final_received,
                 "revoked":self.revoked,"suggestion":null,"generation":self.generation.to_string(),
                 "frame":self.frame_sequence.to_string(),"writer":"draft_only","timed_out":self.timed_out,
-                "coverage_known":false,"gaps":self.coordinator.gaps(),
+                "coverage_known":!self.segments.is_empty(),"gaps":self.audio_gaps(),
+                "coverage":self.segments,"source_generation":self.stamp.online_generation,
                 "cleanup":std::mem::take(&mut self.cleanup)});
         }
         if let Some(draft) = self.speech.timeout(self.now()) {
@@ -277,6 +329,9 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
                     timed_out: false,
                     cleanup: Vec::new(),
                     sample_end: 0,
+                    pcm: Default::default(),
+                    alignment: None,
+                    segments: Vec::new(),
                     speech,
                     presenter: Presenter::default(),
                     backend_session: None,
@@ -288,6 +343,7 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
                     final_received: false,
                     final_source: None,
                     claimed: false,
+                    cancel_polish: None,
                     revoked: false,
                     suggestion: None,
                     generation: c.generation,
@@ -349,10 +405,7 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
                     }
                     if o.draft_only {
                         let text = o.coordinator.text().to_owned();
-                        o.event(tx::Event::UnalignedHypothesis {
-                            text,
-                            final_result: true,
-                        });
+                        o.final_asr(text);
                         o.event(tx::Event::Stop);
                     }
                     o.final_received = true;
@@ -511,7 +564,13 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
 }
 /// Accepted external capture PCM is 16kHz mono signed 16-bit. Use original capture samples,
 /// never provider SDK frames or guessed transcript durations. Late/cancelled owners ignore it.
+#[cfg(test)]
 pub fn accepted_pcm(session: SessionId, byte_count: usize) {
+    capture_pcm(session, &vec![0; byte_count]);
+}
+pub(crate) fn capture_pcm(session: SessionId, pcm: &[u8]) {
+    const LIMIT: usize = 16000 * 2 * 8;
+    let byte_count = pcm.len();
     if byte_count == 0 || !byte_count.is_multiple_of(2) {
         return;
     }
@@ -520,7 +579,14 @@ pub fn accepted_pcm(session: SessionId, byte_count: usize) {
             .values_mut()
             .filter(|o| o.backend_session == Some(session) && !o.revoked)
         {
+            if o.final_received || o.coordinator_settled {
+                continue;
+            }
             let start = o.sample_end;
+            let tail = &pcm[pcm.len().saturating_sub(LIMIT)..];
+            o.pcm
+                .drain(..(o.pcm.len() + tail.len()).saturating_sub(LIMIT));
+            o.pcm.extend(tail);
             if let Some(end) = start.checked_add((byte_count / 2) as u64) {
                 o.event(tx::Event::Pcm {
                     samples: start..end,
@@ -531,6 +597,62 @@ pub fn accepted_pcm(session: SessionId, byte_count: usize) {
     }
 }
 
+pub(crate) fn provider_coverage(session: SessionId, coverage: crate::ports::TranscriptCoverage) {
+    if let Ok(mut map) = owners().lock() {
+        if let Some(o) = map.values_mut().find(|o| {
+            o.backend_session == Some(session)
+                && !o.revoked
+                && !o.final_received
+                && !o.coordinator_settled
+        }) {
+            o.alignment = Some(coverage);
+        }
+    }
+}
+/// A retry may replace the entire draft, never guess how to join a truncated tail.
+pub(crate) fn restart_pcm(session: SessionId, bytes: u64) -> Option<Vec<u8>> {
+    let mut map = owners().lock().ok()?;
+    let o = map.values_mut().find(|o| {
+        o.backend_session == Some(session)
+            && o.draft_only
+            && !o.revoked
+            && !o.final_received
+            && !o.coordinator_settled
+    })?;
+    if bytes == 0 || bytes != o.pcm.len() as u64 || bytes != o.sample_end.checked_mul(2)? {
+        return None;
+    }
+    o.stamp = o.coordinator.restart_online()?;
+    o.alignment = None;
+    o.provider_words = None;
+    o.accumulator = TranscriptAccumulator::default();
+    Some(o.pcm.iter().copied().collect())
+}
+/// Native-only recovery. Never splice guesses or return a truncated interval as complete.
+#[cfg(test)]
+pub(crate) fn replay_pcm(
+    session: SessionId,
+    generation: u64,
+    samples: std::ops::Range<u64>,
+) -> Option<Vec<u8>> {
+    let map = owners().lock().ok()?;
+    let o = map.values().find(|o| {
+        o.backend_session == Some(session)
+            && o.stamp.online_generation == generation
+            && !o.revoked
+            && !o.coordinator_settled
+    })?;
+    let base = o.sample_end.checked_sub(o.pcm.len() as u64 / 2)?;
+    if samples.start < base || samples.end > o.sample_end || samples.is_empty() {
+        return None;
+    }
+    Some(
+        o.pcm
+            .range((samples.start - base) as usize * 2..(samples.end - base) as usize * 2)
+            .copied()
+            .collect(),
+    )
+}
 /// Provider metadata side channel, scoped solely to an already-bound experimental mobile
 /// owner. No new retention, UI behavior or output changes for the legacy dictation path.
 pub fn publish_provider_words(session: SessionId, raw: &str, words: Vec<super::nbest::Word>) {
@@ -623,6 +745,70 @@ pub fn poll_backend(backend: &OpenLessBackend, handle: &str) -> Result<Value, St
 /// Provider admission consumes the only release capability. Source comes from the Core draft,
 /// not command arguments. 2500ms is a UI deadline; the bounded provider may return later as a
 /// suggestion. No retry on failed provider calls and no second generation on duplicate release.
+struct ProviderStream {
+    handle: String,
+    generation: u64,
+    base_revision: u64,
+    next: Mutex<u64>,
+}
+impl ProviderStream {
+    fn with_owner(&self, action: impl FnOnce(&mut Owner)) {
+        if let Ok(mut map) = owners().lock() {
+            if let Some(o) = map.get_mut(&self.handle) {
+                o.advance();
+                if o.generation == self.generation
+                    && o.coordinator.revision() == self.base_revision
+                    && !o.revoked
+                    && !o.coordinator_settled
+                    && o.cancel_polish.is_some()
+                {
+                    action(o);
+                }
+            }
+        }
+    }
+}
+impl crate::ports::TextStreamSink for ProviderStream {
+    fn streaming_started(&self) {
+        self.with_owner(|o| {
+            o.coordinator.provider_streaming(true);
+            o.advance();
+        });
+    }
+    fn publish(
+        &self,
+        chunk: crate::ports::TextStreamChunk,
+    ) -> Result<(), crate::errors::BackendError> {
+        let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        if chunk.offset == *next && chunk.text.len() <= 4096 {
+            *next += chunk.text.chars().count() as u64;
+            if !chunk.text.trim().is_empty() {
+                self.with_owner(|o| {
+                    o.event(tx::Event::PolishDelta {
+                        base_revision: self.base_revision,
+                        text: chunk.text,
+                    })
+                });
+            }
+        }
+        Ok(())
+    }
+}
+pub fn claim_provider(handle: &str) -> Result<(String, crate::auxiliary::SpeechControl), String> {
+    let mut map = owners().lock().map_err(|_| "lock")?;
+    let o = map.get_mut(handle).ok_or("destroyed")?;
+    let source = o.claim()?;
+    let (sender, cancel) = tokio::sync::oneshot::channel();
+    o.cancel_polish = Some(sender);
+    o.coordinator.provider_streaming(false);
+    let sink = std::sync::Arc::new(ProviderStream {
+        handle: handle.into(),
+        generation: o.generation,
+        base_revision: o.coordinator.revision(),
+        next: Mutex::new(0),
+    });
+    Ok((source, crate::auxiliary::SpeechControl { sink, cancel }))
+}
 pub fn claim_polish(handle: &str) -> Result<String, String> {
     let mut map = owners().lock().map_err(|_| "lock")?;
     let o = map.get_mut(handle).ok_or("destroyed")?;
@@ -631,6 +817,7 @@ pub fn claim_polish(handle: &str) -> Result<String, String> {
 pub fn finish_polish(handle: &str, text: Option<&str>) -> Result<Value, String> {
     let mut map = owners().lock().map_err(|_| "lock")?;
     let o = map.get_mut(handle).ok_or("destroyed")?;
+    o.cancel_polish.take();
     o.complete_coordinator_polish(text);
     match o.speech.polish(o.now(), text) {
         PolishResult::Replace(draft) => {
@@ -651,6 +838,69 @@ pub fn finish_polish(handle: &str, text: Option<&str>) -> Result<Value, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ring_retry_requires_complete_session_and_rotates_generation() {
+        let frame: Value = serde_json::from_str(&call(
+            "speech_create",
+            "",
+            &json!({"enabled":true,"generation":889}).to_string(),
+        ))
+        .unwrap();
+        let h = frame["handle"].as_str().unwrap();
+        let id = SessionId::new();
+        call("speech_bind", h, &json!({"session":id}).to_string());
+        capture_pcm(id, &[1, 2, 3, 4]);
+        assert!(restart_pcm(id, 2).is_none());
+        assert_eq!(restart_pcm(id, 4), Some(vec![1, 2, 3, 4]));
+        assert!(replay_pcm(id, 1, 0..2).is_none());
+        call("speech_revoke", h, "{}");
+        assert!(restart_pcm(id, 4).is_none());
+        call("speech_destroy", h, "{}");
+    }
+    #[test]
+    fn controlled_provider_first_delta_preserves_total_and_cancel_releases_waiter() {
+        let frame: Value = serde_json::from_str(&call(
+            "speech_create",
+            "",
+            &json!({"enabled":true,"generation":888}).to_string(),
+        ))
+        .unwrap();
+        let h = frame["handle"].as_str().unwrap();
+        call("speech_final", h, r#"{"text":"draft"}"#);
+        let (_, mut c) = claim_provider(h).unwrap();
+        let deadlines = || {
+            owners().lock().unwrap()[h]
+                .coordinator
+                .deadlines()
+                .iter()
+                .map(|d| (d.stage, d.at_ms))
+                .collect::<Vec<_>>()
+        };
+        let total = deadlines();
+        assert_eq!(total.len(), 1);
+        c.sink.streaming_started();
+        assert_eq!(deadlines().len(), 2);
+        c.sink
+            .publish(crate::ports::TextStreamChunk {
+                offset: 1,
+                text: "late".into(),
+            })
+            .unwrap();
+        assert_eq!(deadlines().len(), 2);
+        c.sink
+            .publish(crate::ports::TextStreamChunk {
+                offset: 0,
+                text: "first".into(),
+            })
+            .unwrap();
+        assert_eq!(deadlines(), total);
+        call("speech_revoke", h, "{}");
+        assert!(matches!(
+            c.cancel.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        call("speech_destroy", h, "{}");
+    }
     #[test]
     fn independent_worker_expires_all_four_stages_without_poll_or_network_events() {
         let mut handles = Vec::new();

@@ -21,6 +21,8 @@ use crate::ime_transaction::{
 pub enum Origin {
     Raw,
     Local,
+    Initial,
+    Fuzzy,
     Touch,
     Cloud,
     Learned,
@@ -47,6 +49,7 @@ pub struct RerankCandidate {
     pub context_match: bool,
     pub lexicon_hit: bool,
     pub native: Option<NativeEvidence>,
+    pub(crate) facts: rank32::Evidence,
 }
 impl RerankCandidate {
     pub fn new(id: u64, text: impl Into<String>, origin: Origin) -> Self {
@@ -58,6 +61,7 @@ impl RerankCandidate {
             context_match: false,
             lexicon_hit: false,
             native: None,
+            facts: Default::default(),
         }
     }
     pub fn raw(text: impl Into<String>) -> Self {
@@ -419,7 +423,7 @@ impl WeightedReranker {
                     Feature::Origin,
                     match c.origin {
                         Origin::Raw | Origin::Touch => 0,
-                        Origin::Local => w.origin,
+                        Origin::Local | Origin::Fuzzy | Origin::Initial => w.origin,
                         Origin::Cloud => w.origin / 4,
                         Origin::Learned => w.origin * 3 / 2,
                     },
@@ -550,12 +554,17 @@ pub fn rerank32_with_mode(
                 && e.consume_start == 0
                 && e.consume_end == request.input.len()
         });
-        rows[i] = rank32::Row::candidate(&c.text, native.map(|e| e.rank));
-        if native.is_some() {
-            rows[i].set(4, 1.);
-        }
+        let mut facts = c.facts;
+        facts.origin_rank = native.map(|e| e.rank);
+        facts.consumed_and_segment_bytes =
+            native.map(|e| (e.consume_end as u32, request.input.len() as u32));
+        facts.exact_full = match c.origin {
+            Origin::Initial | Origin::Fuzzy | Origin::Touch => Some(false),
+            _ => native.map(|_| true),
+        };
+        rows[i] = rank32::Row::extract(&c.text, &facts, allowed);
         guards[i] = rank32::Guard {
-            repair: c.origin == Origin::Touch,
+            repair: matches!(c.origin, Origin::Touch | Origin::Fuzzy),
             literal: c.raw_fidelity,
             full: native.is_some(),
             ..Default::default()
@@ -637,7 +646,7 @@ pub fn rerank32_with_mode(
     let protected = crate::ime_mixed::protected_tokens(request.input);
     if !protected.is_empty() {
         let movable: Vec<_> = (0..n)
-            .filter(|&i| ranked[i].origin != Origin::Touch)
+            .filter(|&i| !matches!(ranked[i].origin, Origin::Touch | Origin::Fuzzy))
             .collect();
         for target in 0..movable.len() {
             let Some(offset) = movable[target..]

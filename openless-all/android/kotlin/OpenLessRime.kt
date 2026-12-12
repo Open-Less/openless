@@ -35,12 +35,21 @@ internal object OpenLessRime {
         check(directory.mkdirs() || directory.isDirectory)
         val optional = listOf("emoji_word.txt", "emoji_category.txt", "rime-emoji-LICENSE", "rime-emoji-AUTHORS")
         val packaged = context.assets.list("rime")?.toSet() ?: emptySet()
+        val marker = "lexicon-v1.json"
+        val manifest = if (marker in packaged) context.assets.open("rime/$marker").use { it.readBytes() } else null
+        val installed = File(directory, marker)
+        val unchanged = manifest == null || (installed.isFile && installed.length() == manifest.size.toLong() && manifest.contentEquals(installed.readBytes()))
         for (name in listOf("zh.tsv", "en.tsv") + optional.filter { it in packaged }) {
             val target = File(directory, name)
-            if (target.isFile && target.length() > 0) continue
+            if (unchanged && target.isFile && target.length() > 0) continue
             val temporary = File(directory, "$name.tmp")
             context.assets.open("rime/$name").use { input -> temporary.outputStream().use { input.copyTo(it) } }
             check(temporary.renameTo(target)) { "Failed to stage native IME asset: $name" }
+        }
+        if (!unchanged && manifest != null) {
+            val temporary = File(directory, "$marker.tmp")
+            temporary.writeBytes(manifest)
+            check(temporary.renameTo(installed))
         }
     }
 

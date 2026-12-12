@@ -106,7 +106,7 @@ digest_files['schema/openless_pinyin_exact.schema.yaml'] = user/'openless_pinyin
 hasher = hashlib.sha1()
 for name, path in sorted(digest_files.items()):
     content = path.read_bytes()
-    hasher.update(name.encode() + b'\x00' + len(content).to_bytes(8, 'little') + content)
+    hasher.update(name.encode() + b'\x00' + len(content).to_bytes(8, 'little') + hashlib.sha1(content).hexdigest().encode('ascii'))
 assert identity['resource_digest'] == 'sha1:' + hasher.hexdigest()
 assert '你好' in decode("ni'hao"), 'explicit syllable boundary must decode full phrase'
 assert '中' not in decode('zong'), 'legacy fuzzy patch leaked into exact schema'

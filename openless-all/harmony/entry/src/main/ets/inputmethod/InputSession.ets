@@ -1,5 +1,6 @@
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { CandidateToken, leaseRows, appendCloud } from './CandidateLease';
 import { initializeRime, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo } from './RimeClient';
 import { preferences } from '@kit.ArkData';
 import { VoiceClient } from './VoiceClient';
@@ -8,7 +9,7 @@ import { KeySound } from './KeySound';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
 import nativeHost from 'libopenless_harmony.so';
-import { ImeLiveController, NativeRowEvidence, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio, LiveHistory } from '../imeactor/ImeLiveController';
+import { ImeLiveController, LiveLetter, NativeRowEvidence, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio, LiveHistory } from '../imeactor/ImeLiveController';
 import { ImePhraseCatalog } from '../imeactor/ImePhraseCatalog';
 import { HarmonyImeLivePort } from '../imeactor/HarmonyImeLivePort';
 import { ImeWriterOwner } from '../imeactor/ImeWriterOwner';
@@ -197,7 +198,11 @@ class InputSession {
   actorSymbolInput(channel:string,symbol:string,done:(symbols:string[])=>void):void{const owner=this.live;if(!this.liveQuarantined&&owner){owner.symbolInput(channel,symbol);owner.symbolLayout(channel,(symbols:string[])=>{if(this.live===owner&&!this.liveQuarantined)done(symbols);});}}
   actorClearField():void{if(!this.liveQuarantined)this.live?.clearField();}
   actorDeleteGesture(steps:number,finished:boolean,recall:boolean):boolean{if(!this.live)return false;if(!this.liveQuarantined)this.live.deleteGesture(steps,finished,recall);return true;}
-  reportActorTouch(key:string,point:LivePoint):void{this.live?.touch(key.toLowerCase(),point);}
+  reportActorTouch(key:string,point:LivePoint,bounds:LiveLetter[]):void{
+    this.live?.configureLetters(bounds);
+    this.live?.touch(key.toLowerCase(),point);
+  }
+  cancelActorTouch():void{this.live?.cancelTouch();}
   submitActorGlide(points:LivePoint[]):void{if(!this.liveQuarantined&&imeStorage.get<string>('letterGestureMode')==='Glide')this.live?.glide(points);}
   toggleActorOption(key:string):void{
     if(key==='actorGlide'){this.cycleLetterGestureMode();return;}
@@ -269,6 +274,11 @@ class InputSession {
   private rimeSession: string = '';
   private encoding: string = '';
   private candidateRevision: number = 0;
+  private lease: CandidateToken[] = [];
+  private showLease(rows: CandidateToken[]): void {
+    this.lease = rows;
+    imeStorage.setOrCreate('candidates', rows);
+  }
   private voice: VoiceClient = new VoiceClient(true);
   private voiceGeneration: number = 0;
   private voiceReleaseRequested: boolean = false;
@@ -661,13 +671,20 @@ class InputSession {
     imeStorage.setOrCreate('candidatesLoading', false);
     this.encoding = '';
     imeStorage.setOrCreate('preedit', '');
-    imeStorage.setOrCreate('candidates', [] as string[]);
+    this.showLease([]);
     imeStorage.setOrCreate('pendingCommit', false);
     imeStorage.setOrCreate('commitNeedsConfirmation', false);
   }
 
   private publish(state: RimeState): void {
     if(this.live||this.liveQuarantined)return;
+    const first = this.lease[0];
+    if (first && first.session === state.session && first.revision === state.revision && first.generation === this.generation) {
+      // A refresh is not a new exposure. Retain ordered pages and cloud rows.
+      imeStorage.setOrCreate('preedit', state.preedit || state.input);
+      imeStorage.setOrCreate('pendingCommit', !!state.commit);
+      return;
+    }
     clearTimeout(this.candidateTimer);
     this.cloudEpoch++;
     clearTimeout(this.cloudTimer);
@@ -679,7 +696,7 @@ class InputSession {
     this.candidateRevision = state.revision;
     this.encoding = state.input;
     imeStorage.setOrCreate('preedit', state.preedit || state.input);
-    imeStorage.setOrCreate('candidates', state.candidates);
+    this.showLease(leaseRows(state.structuredCandidates || [], state.session, state.revision, this.generation));
     imeStorage.setOrCreate('page', state.page);
     imeStorage.setOrCreate('hasNext', state.hasNext);
     imeStorage.setOrCreate('pendingCommit', !!state.commit);
@@ -708,7 +725,7 @@ class InputSession {
           console.info('[OpenLess IME] cloud response candidates=' + rows.length);
           if (epoch !== this.cloudEpoch || generation !== this.generation || !imeStorage.get<boolean>('cloudEnabled')) return;
           this.cloudChoices = rows.filter((text: string) => !this.localCandidates.includes(text));
-          imeStorage.setOrCreate('candidates', this.localCandidates.slice(0, 1).concat(this.cloudChoices).concat(this.localCandidates.slice(1)));
+          this.showLease(appendCloud(this.lease, this.cloudChoices, this.rimeSession, this.candidateRevision, generation));
         }).catch(() => {}).finally(() => {
           this.cloudInFlight = false;
           if (epoch !== this.cloudEpoch) this.scheduleCloud();
@@ -724,7 +741,7 @@ class InputSession {
     this.cloudEpoch++;
     clearTimeout(this.cloudTimer);
     this.cloudChoices = [];
-    imeStorage.setOrCreate('candidates', this.localCandidates);
+    this.showLease(this.lease.filter((row: CandidateToken) => row.index >= 0));
     if (this.cloudSettings) {
       this.cloudSettings.put('enabled', enabled).then(() => this.cloudSettings?.flush()).catch(() => {});
     }
@@ -929,17 +946,13 @@ class InputSession {
     });
   }
 
-  selectCandidate(index: number, expectedText: string = ''): void {
-    if(this.live||this.liveQuarantined)return;
-    if (imeStorage.get<boolean>('candidatesLoading')) return;
-    const displayed = imeStorage.get<string[]>('candidates') || [];
-    const text = expectedText || displayed[index];
-    if (text === undefined || !displayed.includes(text)) return;
+  selectCandidate(row: CandidateToken): void {
+    if (this.live || this.liveQuarantined || imeStorage.get<boolean>('candidatesLoading')) return;
+    if (row.generation !== this.generation || row.session !== this.rimeSession || row.revision !== this.candidateRevision ||
+      !this.lease.some((item: CandidateToken) => item.index === row.index && item.text === row.text)) return;
     this.playKeySound();
-    const local = this.localCandidates.indexOf(text);
-    if (local >= 0) this.rimeOperation(this.candidatesAppended ? 'select_absolute' : 'select',
-      (this.candidatesAppended ? this.candidateBase + local : local).toString() + '@' + this.candidateRevision.toString());
-    else if (this.cloudChoices.includes(text)) this.rimeOperation('external', this.candidateRevision.toString() + '@' + text);
+    if (row.index >= 0) this.rimeOperation('select_absolute', row.index.toString() + '@' + row.revision.toString());
+    else this.rimeOperation('external', row.revision.toString() + '@' + row.text);
   }
 
   loadMoreCandidates(): void {
@@ -964,8 +977,7 @@ class InputSession {
       if (state.revision !== revision || state.candidateOffset !== offset) throw new Error('候选版本已变化');
       this.localCandidates = this.localCandidates.concat(state.candidates);
       this.candidatesAppended = true;
-      this.cloudChoices = this.cloudChoices.filter((text: string) => !this.localCandidates.includes(text));
-      imeStorage.setOrCreate('candidates', this.localCandidates.slice(0, 1).concat(this.cloudChoices).concat(this.localCandidates.slice(1)));
+      this.showLease(this.lease.concat(leaseRows(state.structuredCandidates || [], session, revision, generation)));
       imeStorage.setOrCreate('hasNext', state.candidateHasNext === true && state.candidates.length > 0);
     }).catch(() => {
       if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('status', '候选加载失败，可再次滑动重试');

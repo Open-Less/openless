@@ -244,6 +244,20 @@ impl SpeechCoordinator {
         self.postprocess = options;
         self
     }
+    pub(crate) fn restart_online(&mut self) -> Option<Stamp> {
+        if !self.publishing || self.user_edited || self.selected_final || self.asr == Asr::Ready {
+            return None;
+        }
+        self.stamp.online_generation = self.stamp.online_generation.checked_add(1)?;
+        for deadline in &mut self.timers {
+            deadline.stamp = self.stamp;
+        }
+        self.source_revisions[0] = 0;
+        self.source_coverage_end[0] = 0;
+        self.source_final[0] = false;
+        self.hypotheses[0] = None;
+        Some(self.stamp)
+    }
     pub fn raw_asr(&self) -> &str {
         &self.raw_asr
     }
@@ -301,6 +315,18 @@ impl SpeechCoordinator {
     }
     fn disarm(&mut self, stage: Stage) {
         self.timers.retain(|d| d.stage != stage);
+    }
+    /// The route may not be known until credentials are resolved. The total
+    /// deadline is never moved; streaming first-event time includes setup.
+    pub(crate) fn provider_streaming(&mut self, streaming: bool) {
+        if self.polish != Polish::WaitingFirst {
+            return;
+        }
+        if !streaming {
+            self.disarm(Stage::PolishFirst);
+        } else if let Some(total) = self.timers.iter().find(|d| d.stage == Stage::PolishTotal) {
+            self.arm(Stage::PolishFirst, total.at_ms.saturating_sub(4000), 1200);
+        }
     }
     fn fallback(&mut self) {
         self.polish = Polish::Fallback;
@@ -441,7 +467,7 @@ impl SpeechCoordinator {
                     self.source_final[i] = h.final_result;
                     self.source_coverage_end[i] = h.coverage.end;
                     // A lower-quality late partial must not displace an available final.
-                    if (self.text.is_empty()
+                    if (self.coverage.is_empty()
                         || (h.coverage.start <= self.coverage.start
                             && h.coverage.end >= self.coverage.end))
                         && (h.final_result || !self.selected_final)

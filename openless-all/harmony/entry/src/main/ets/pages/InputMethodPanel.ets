@@ -1,8 +1,9 @@
 import { inputMethod } from '@kit.IMEKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
+import { CandidateToken } from '../inputmethod/CandidateLease';
 import { imeStorage, inputSession } from '../inputmethod/InputSession';
 import { panelLayout } from '../inputmethod/PanelLayout';
-import { LiveRow, LivePoint, LiveProConfig, LiveStudio, LiveSnippet } from '../imeactor/ImeLiveController';
+import { LiveLetter, LiveRow, LivePoint, LiveProConfig, LiveStudio, LiveSnippet } from '../imeactor/ImeLiveController';
 import { SpeechWord } from '../imeactor/ImeSpeechDraft';
 import { ImePhraseCatalog } from '../imeactor/ImePhraseCatalog';
 import { KAOMOJI, KaomojiCategory, kaomojiValues } from '../inputmethod/Kaomoji';
@@ -97,6 +98,24 @@ struct InputMethodPanel {
     ]});
   }
   private actorTouch?: LivePoint;
+  private keyAreas:Map<string,Area>=new Map<string,Area>();
+  private letterBounds:LiveLetter[]=[];
+  private measuredLetters():LiveLetter[]{
+    if(this.letterBounds.length||this.keyAreas.size!==26)return this.letterBounds;
+    let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+    this.keyAreas.forEach((a:Area)=>{
+      const x=Number(a.globalPosition.x),y=Number(a.globalPosition.y);
+      x0=Math.min(x0,x);y0=Math.min(y0,y);x1=Math.max(x1,x+Number(a.width));y1=Math.max(y1,y+Number(a.height));
+    });
+    if(!(x1>x0&&y1>y0))return [];
+    const sx=10/(x1-x0),sy=3/(y1-y0);
+    this.keyAreas.forEach((a:Area,k:string)=>{
+      const x=(Number(a.globalPosition.x)-x0)*sx,y=(Number(a.globalPosition.y)-y0)*sy;
+      const w=Number(a.width)*sx,h=Number(a.height)*sy;
+      this.letterBounds.push({letter:k.charCodeAt(0),min:[x,y],max:[x+w,y+h],center:[x+w/2,y+h/2],cluster:0});
+    });
+    return this.letterBounds;
+  }
   private actorTouchId: string = '';
   private glidePoints: LivePoint[] = [];
   private glideOverflow: boolean = false;
@@ -105,7 +124,7 @@ struct InputMethodPanel {
   @LocalStorageLink('enterLabel') enterLabel: string = '换行';
   @LocalStorageLink('chinese') chinese: boolean = true;
   @LocalStorageLink('preedit') @Watch('resetCandidateScroll') preedit: string = '';
-  @LocalStorageLink('candidates') candidates: string[] = [];
+  @LocalStorageLink('candidates') candidates: CandidateToken[] = [];
   @LocalStorageLink('candidatesLoading') candidatesLoading: boolean = false;
   @LocalStorageLink('toolbarActions') toolbarActions: string[] = ['layout', 'emoji', 'voice', 'settings'];
   @LocalStorageLink('keyFontSize') keyFontSize: number = 22;
@@ -291,7 +310,7 @@ struct InputMethodPanel {
     this.clearPreview(id);
     if (letter) {
       this.insert(key);
-      if (this.actorActive && this.actorTouchId === id && this.actorTouch) inputSession.reportActorTouch(key,this.actorTouch);
+      if (this.actorActive && this.actorTouchId === id && this.actorTouch) inputSession.reportActorTouch(key,{x:this.letterStartX/this.keyWidth,y:this.letterStartY/this.keyHeight},this.measuredLetters());
       this.actorTouch=undefined;this.actorTouchId='';
     } else this.insertSymbol(key);
   }
@@ -316,6 +335,10 @@ struct InputMethodPanel {
         .enabled(this.connected && !this.pendingCommit && !this.actorBlocked && (!this.chinese || this.rimeReady || this.actorActive)).pressMotion().focusable(false)
         .accessibilityText(hint ? localizedSymbol(key, this.chinese) + (this.swipeSymbols ? '，长按或上滑输入' : '，长按输入') + liveSymbolHint(id, hint, this.chinese) : localizedSymbol(key, this.chinese))
         .onTouch((event: TouchEvent) => {
+          if(letter&&this.actorActive&&(event.touches.length>1||event.type===TouchType.Cancel)){
+            inputSession.cancelActorTouch();this.actorTouch=undefined;this.actorTouchId='';
+            if(event.touches.length>1)return;
+          }
           if (event.type === TouchType.Down && event.touches.length) {
             this.letterConsumed=false;this.letterCursor=0;this.letterStartX=event.touches[0].x;this.letterStartY=event.touches[0].y;this.glidePoints=[];this.glideOverflow=false;
             this.symbolGesture.begin(id, this.keyContext(), event.touches[0].x, event.touches[0].y);
@@ -362,6 +385,9 @@ struct InputMethodPanel {
           .hitTestBehavior(HitTestMode.None)
       }
     }.height(this.keyHeight).width(this.keyWidth * weight).zIndex(this.previewId === id || this.popupId===id ? 10 : 0)
+      .onAreaChange((_old:Area,area:Area)=>{
+        if(letter&&/^[A-Za-z]$/.test(key)){this.keyAreas.set(key.toLowerCase(),area);this.letterBounds=[];}
+      })
   }
 
   private insert(text: string): void {
@@ -896,14 +922,14 @@ struct InputMethodPanel {
                 .gesture(LongPressGesture().onAction(()=>{this.actorCandidateActions(row);}))
             },(row:LiveRow)=>row.revision+':'+row.id+':'+row.text)
           } else {
-          ForEach(this.candidates, (candidate: string, index: number) => {
-            Button(candidate, { type: ButtonType.Normal }).height(32).fontSize(this.candidateFont())
+          ForEach(this.candidates, (candidate: CandidateToken, index: number) => {
+            Button(candidate.text, { type: ButtonType.Normal }).height(32).fontSize(this.candidateFont())
               .fontWeight(index === 0 ? FontWeight.Medium : FontWeight.Regular)
               .fontColor(index === 0 ? ACCENT : INK).backgroundColor(Color.Transparent)
               .padding({ left: 12, right: 12 }).pressMotion().focusable(false)
               .enabled(this.connected && !this.pendingCommit && !this.candidatesLoading && (!this.chinese || this.rimeReady))
-              .onClick(() => { inputSession.selectCandidate(index, candidate); this.expanded = false; this.utility = 0; })
-          }, (candidate: string, index: number) => index.toString() + ':' + candidate)
+              .onClick(() => { inputSession.selectCandidate(candidate); this.expanded = false; this.utility = 0; })
+          }, (row: CandidateToken) => `${row.generation}:${row.session}:${row.revision}:${row.index}:${row.text}`)
           }
         }.justifyContent(FlexAlign.Start)
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1).height(34)
@@ -1216,17 +1242,17 @@ struct InputMethodPanel {
               .gesture(LongPressGesture().onAction(()=>{this.actorCandidateActions(row);}))}
           },(row:LiveRow)=>row.revision+':'+row.id+':'+row.text)
         }else{
-        ForEach(this.candidates, (candidate: string, index: number) => {
+        ForEach(this.candidates, (candidate: CandidateToken, index: number) => {
           GridItem() {
             Button({ type: ButtonType.Normal }) {
-              Text(candidate).fontSize(this.candidateFont()).fontColor(index === 0 ? ACCENT : INK).maxLines(2)
+              Text(candidate.text).fontSize(this.candidateFont()).fontColor(index === 0 ? ACCENT : INK).maxLines(2)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             }.height(54).width('100%').backgroundColor(KEY).keySurface()
               .padding({ left: 8, right: 8 }).pressMotion().focusable(false).accessibilityText(candidate)
               .enabled(this.connected && !this.pendingCommit && !this.candidatesLoading && (!this.chinese || this.rimeReady))
-              .onClick(() => { inputSession.selectCandidate(index, candidate); this.expanded = false; this.utility = 0; })
+              .onClick(() => { inputSession.selectCandidate(candidate); this.expanded = false; this.utility = 0; })
           }
-        }, (candidate: string, index: number) => index.toString() + ':' + candidate)
+        }, (row: CandidateToken) => `${row.generation}:${row.session}:${row.revision}:${row.index}:${row.text}`)
         }
       }.columnsTemplate('1fr '.repeat(Math.max(2, Math.min(6, Math.floor(this.keyboardWidth / 152)))).trim())
         .columnsGap(6).rowsGap(6).width('100%').layoutWeight(1).scrollBar(BarState.Auto)

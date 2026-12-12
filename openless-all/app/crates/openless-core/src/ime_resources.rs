@@ -130,13 +130,21 @@ struct RegistryState {
     epoch: u64,
     optional_allowed: bool,
 }
+struct VerifiedInstall {
+    stamp: [u64; 7],
+    key: ResourceKey,
+    owner: Weak<ResourceOwner>,
+}
 pub struct ResourceRegistry {
+    // Separate from registry/trim locks. Only installation I/O waits for verification.
+    manifest: Mutex<HashMap<(std::path::PathBuf, bool), VerifiedInstall>>,
     state: Mutex<RegistryState>,
     caches: Mutex<HashMap<CacheClass, BoundedCache>>,
 }
 impl Default for ResourceRegistry {
     fn default() -> Self {
         Self {
+            manifest: Mutex::default(),
             state: Mutex::new(RegistryState {
                 optional_allowed: true,
                 ..Default::default()
@@ -380,7 +388,22 @@ fn installed_asset_in(
 ) -> Result<Arc<ResourceOwner>, String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
+    let mut manifest = registry.manifest.lock();
+    let install = (path.to_owned(), model);
     let mut file = crate::fs_ops::open_file(path).map_err(|_| "asset open")?;
+    let stamp = file.installation_stamp();
+    if let Some(verified) = manifest
+        .get(&install)
+        .filter(|v| Some(v.stamp) == stamp && v.key.format_version == 1)
+    {
+        if let Some(owner) = verified.owner.upgrade() {
+            let state = registry.state.lock();
+            if ticket.is_some_and(|t| t.epoch != state.epoch || !state.optional_allowed) {
+                return Err("stale optional load".into());
+            }
+            return Ok(owner);
+        }
+    }
     let mut bytes = Vec::new();
     (&mut file)
         .take(8 * 1024 * 1024 + 1)
@@ -405,12 +428,29 @@ fn installed_asset_in(
         content_hash: hex::encode(digest),
         format_version: 1,
     };
-    registry.load(key.clone(), ticket, || {
+    if file.installation_stamp() != stamp {
+        return Err("asset changed during verification".into());
+    }
+    let owner = registry.load(key.clone(), ticket, || {
         Ok(ResourceOwner {
             mapping: ResourceStorage::Owned(bytes.into_boxed_slice()),
             key,
         })
-    })
+    })?;
+    if let Some(stamp) = stamp {
+        if manifest.len() >= 128 {
+            manifest.clear();
+        }
+        manifest.insert(
+            install,
+            VerifiedInstall {
+                stamp,
+                key: owner.key().clone(),
+                owner: Arc::downgrade(&owner),
+            },
+        );
+    }
+    Ok(owner)
 }
 
 /// Native Rime's public C API cannot accept a Rust mmap. Instead retain the REAL native

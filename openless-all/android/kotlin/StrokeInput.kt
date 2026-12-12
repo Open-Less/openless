@@ -116,7 +116,7 @@ internal class StrokeInputRepository(context: Context) {
         OpenLessRime.request("clear", session)
         for (stroke in code) {
             if (stroke !in STROKE_KEYS) return emptyList()
-            OpenLessRime.request("key", session, stroke.code.toString())
+            OpenLessRime.request("key_light", session, stroke.code.toString())
         }
         var state = OpenLessRime.request("candidates", session)
         val rows = mutableListOf<String>()

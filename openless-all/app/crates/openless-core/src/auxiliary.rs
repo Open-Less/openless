@@ -85,6 +85,13 @@ pub trait AuxiliaryApi: Send + Sync {
             ))
         })
     }
+    fn ime_speech_controlled(
+        &self,
+        text: String,
+        _control: Option<SpeechControl>,
+    ) -> BoxFuture<'static, Result<String, BackendError>> {
+        self.ime_speech_polish(text)
+    }
     /// Mobile IME read-only provider route; native actor admission must precede this call.
     fn ime_translate(
         &self,
@@ -335,6 +342,13 @@ impl AuxiliaryApi for AuxiliaryService {
         })
     }
     fn ime_speech_polish(&self, text: String) -> BoxFuture<'static, Result<String, BackendError>> {
+        self.ime_speech_controlled(text, None)
+    }
+    fn ime_speech_controlled(
+        &self,
+        text: String,
+        control: Option<SpeechControl>,
+    ) -> BoxFuture<'static, Result<String, BackendError>> {
         let service = self.clone_for_future();
         Box::pin(async move {
             if text.is_empty() || text.len() > 4096 {
@@ -348,15 +362,17 @@ impl AuxiliaryApi for AuxiliaryService {
                 .get_or_init(|| tokio::sync::Semaphore::new(2))
                 .try_acquire()
                 .map_err(|_| BackendError::new(BackendErrorCode::Busy, "IME speech busy"))?;
-            let llm = tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                crate::provider_resolution::resolve_session_provider(
-                    &service.credential_store,
-                    ProviderSlot::Llm,
-                    &service.preferences.get().active_llm_provider,
-                ),
-            )
-            .await
+            let (sink, mut cancel) = match control {
+                Some(c) => (c.sink, Some(c.cancel)),
+                None => (Arc::new(DiscardTextStream) as Arc<dyn TextStreamSink>, None),
+            };
+            let provider = service.preferences.get().active_llm_provider.clone();
+            let llm = tokio::select! {
+                biased;
+                _ = speech_cancelled(&mut cancel) => return Err(BackendError::new(BackendErrorCode::Provider, "IME speech cancelled")),
+                llm = tokio::time::timeout(std::time::Duration::from_secs(2),
+                    crate::provider_resolution::resolve_session_provider(&service.credential_store,ProviderSlot::Llm,&provider)) => llm,
+            }
             .map_err(|_| {
                 BackendError::new(BackendErrorCode::Provider, "IME credentials timeout")
             })??;
@@ -372,15 +388,15 @@ impl AuxiliaryApi for AuxiliaryService {
             context.polish.cursor_context = None;
             context.polish.document_context = None;
             let id = SessionId::new();
-            let result = tokio::time::timeout(
-                std::time::Duration::from_secs(8),
-                service
-                    .polisher
-                    .polish(id, Arc::new(context), text, Arc::new(DiscardTextStream)),
-            )
-            .await;
+            let mut task = service.polisher.polish(id, Arc::new(context), text, sink);
+            let result = tokio::select! {
+                biased;
+                _ = speech_cancelled(&mut cancel) => None,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(4)) => None,
+                result = &mut task => Some(result),
+            };
             match result {
-                Ok(Ok(output)) if !output.text.is_empty() && output.text.len() <= 4096 => {
+                Some(Ok(output)) if !output.text.is_empty() && output.text.len() <= 4096 => {
                     Ok(output.text)
                 }
                 _ => {
@@ -710,6 +726,18 @@ fn is_terminal_foundry_error(error: &BackendError) -> bool {
     })
 }
 
+pub struct SpeechControl {
+    pub(crate) sink: Arc<dyn TextStreamSink>,
+    pub(crate) cancel: tokio::sync::oneshot::Receiver<()>,
+}
+async fn speech_cancelled(cancel: &mut Option<tokio::sync::oneshot::Receiver<()>>) {
+    match cancel {
+        Some(rx) => {
+            let _ = rx.await;
+        }
+        None => std::future::pending().await,
+    }
+}
 struct DiscardTextStream;
 
 impl TextStreamSink for DiscardTextStream {
@@ -998,6 +1026,48 @@ mod tests {
             serde_json::to_value(service.preferences.get()).unwrap(),
             before
         );
+        let _ = crate::fs_ops::remove_file(path);
+    }
+    #[tokio::test]
+    async fn controlled_speech_revoke_cancels_the_live_provider_id() {
+        struct Waiting(tokio::sync::Notify, parking_lot::Mutex<Option<SessionId>>);
+        impl TextPolisher for Waiting {
+            fn polish(
+                &self,
+                id: SessionId,
+                _: Arc<DictationContext>,
+                _: String,
+                sink: Arc<dyn TextStreamSink>,
+            ) -> BoxFuture<'static, Result<crate::ports::PolishOutput, BackendError>> {
+                *self.1.lock() = Some(id);
+                sink.streaming_started();
+                self.0.notify_one();
+                Box::pin(std::future::pending())
+            }
+            fn cancel(&self, id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+                assert_eq!(self.1.lock().take(), Some(id));
+                Box::pin(async { Ok(()) })
+            }
+        }
+        let provider = Arc::new(Waiting(tokio::sync::Notify::new(), Default::default()));
+        let (service, path) = service(
+            provider.clone(),
+            Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
+        );
+        let (tx, cancel) = tokio::sync::oneshot::channel();
+        let work = service.ime_speech_controlled(
+            "draft".into(),
+            Some(SpeechControl {
+                sink: Arc::new(DiscardTextStream),
+                cancel,
+            }),
+        );
+        let (result, ()) = tokio::join!(work, async {
+            provider.0.notified().await;
+            drop(tx);
+        });
+        assert!(result.is_err());
+        assert!(provider.1.lock().is_none());
         let _ = crate::fs_ops::remove_file(path);
     }
     #[tokio::test]

@@ -74,6 +74,8 @@ pub struct Checkpoint {
 }
 #[derive(Default, Clone)]
 pub struct Store {
+    // Effective age and the corresponding UTC day. Never persist an Instant.
+    anchor: Option<(f64, f64)>,
     version: u64,
     events: BTreeMap<u64, Event>,
     index: BTreeMap<u64, Vec<u64>>,
@@ -222,6 +224,34 @@ impl Store {
             .take(64)
             .map(|(key, _)| (key.reading.clone(), key.word.clone()))
             .collect()
+    }
+    pub(crate) fn resume_day(&mut self) -> f64 {
+        let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+            return self.latest_day();
+        };
+        self.resume_at(now.as_secs_f64() / 86400.)
+    }
+    fn resume_at(&mut self, wall: f64) -> f64 {
+        let floor = self.latest_day();
+        let (day, previous) = self.anchor.unwrap_or((floor.floor() + wall.fract(), wall));
+        let mut clock = AgeClock {
+            day,
+            previous: Some(previous),
+            anomalous: false,
+        };
+        let effective = clock.observe(wall, true).max(floor);
+        // Keep the last good anchor on rollback or an implausible leap. A corrected
+        // system clock can catch up without counting the same interval twice.
+        if !clock.anomalous {
+            self.anchor = Some((effective, wall));
+        }
+        effective
+    }
+    pub(crate) fn checkpoint_age(&mut self, day: f64) {
+        if let Some((age, wall)) = self.anchor {
+            let elapsed = (day - age).max(0.);
+            self.anchor = Some((age + elapsed, wall + elapsed));
+        }
     }
     pub fn latest_day(&self) -> f64 {
         self.events.values().map(|e| e.day).fold(0., f64::max)
@@ -597,6 +627,16 @@ mod tests {
             assert_eq!(decayed(8., 0., h, h, 256.), 4.);
         }
         assert_eq!(decayed(8., 10., 0., 7., 8.), 8.);
+    }
+    #[test]
+    fn restart_accounts_for_offline_days_and_utc_midnight() {
+        let mut s = Store::default();
+        assert_eq!(s.resume_at(100.75), 0.75);
+        s.checkpoint_age(1.);
+        assert_eq!(s.resume_at(104.25), 4.25);
+        assert_eq!(s.resume_at(99.), 4.25);
+        assert_eq!(s.resume_at(999.), 4.25);
+        assert_eq!(s.resume_at(105.), 5.);
     }
     #[test]
     fn nonfinite_and_clock_anomalies_freeze() {

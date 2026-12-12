@@ -6,6 +6,8 @@
 #include <rime/candidate.h>
 #include <boost/uuid/detail/sha1.hpp>
 #include <iomanip>
+#include <array>
+#include <sys/stat.h>
 #include <sstream>
 #include "rime_levers_api.h"
 #include <atomic>
@@ -58,8 +60,15 @@ struct Session {
     const void* resources = nullptr;
 };
 std::map<RimeSessionId, Session> sessions;
+#if defined(OPENLESS_PREDICT) || defined(OPENLESS_PREDICT_DB)
+std::unique_ptr<rime::PredictDb> prediction;
+void retire_prediction() { prediction.reset(); }
+#else
+void retire_prediction() {}
+#endif
 void retire_if_idle() {
     if (api && sessions.empty() && retire_generation.load() == resource_generation) {
+        retire_prediction();
         api->finalize(); api = nullptr; exact_ready = false; wubi_ready.clear();
         publish_identity();
     }
@@ -72,9 +81,35 @@ void retire_resources(uint64_t generation) {
     std::unique_lock<std::mutex> lock(mutex, std::try_to_lock);
     if (lock.owns_lock()) retire_if_idle();
 }
+using FileStamp = std::array<uint64_t, 7>;
+FileStamp file_stamp(const std::filesystem::path& path) {
+    struct stat st{};
+    if (::stat(path.c_str(), &st) || !S_ISREG(st.st_mode)) throw std::runtime_error("Invalid Rime asset");
+    return {uint64_t(st.st_dev), uint64_t(st.st_ino), uint64_t(st.st_size), uint64_t(st.st_ctim.tv_sec),
+            uint64_t(st.st_ctim.tv_nsec), uint64_t(st.st_mtim.tv_sec), uint64_t(st.st_mtim.tv_nsec)};
+}
+std::string verified_digest(const std::filesystem::path& path) {
+    static std::mutex install_lock;
+    static std::map<std::filesystem::path, std::pair<FileStamp, std::string>> manifest;
+    std::lock_guard<std::mutex> guard(install_lock);
+    const auto stamp = file_stamp(path);
+    auto it = manifest.find(path);
+    if (it != manifest.end() && it->second.first == stamp) return it->second.second;
+    boost::uuids::detail::sha1 hash;
+    std::ifstream in(path, std::ios::binary);
+    char buffer[65536];
+    while (in.read(buffer, sizeof(buffer)) || in.gcount()) hash.process_bytes(buffer, in.gcount());
+    if (!in.eof() || in.bad() || file_stamp(path) != stamp) throw std::runtime_error("Rime asset changed");
+    unsigned int digest[5]; hash.get_digest(digest);
+    std::ostringstream hex; hex << std::hex << std::setfill('0');
+    for (auto word : digest) hex << std::setw(8) << word;
+    if (manifest.size() >= 512) manifest.clear();
+    manifest[path] = {stamp, hex.str()};
+    return hex.str();
+}
 void new_resource_generation() {
-    if (++resource_generation == 0) throw std::runtime_error("Rime resource generation exhausted");
-    resource_bytes = 0;
+    if (resource_generation == std::numeric_limits<uint64_t>::max()) throw std::runtime_error("Rime resource generation exhausted");
+    size_t next_bytes = 0;
     // These are native-owned mappings; do NOT mmap/copy a second Rust view. Account installed
     // main-resource FILE lengths only (not RSS/PSS, and not mutable user dictionaries).
     for (const auto& directory : {shared_dir, shared_dir + "/build", user_dir + "/build"}) {
@@ -85,13 +120,13 @@ void new_resource_generation() {
                 name.find(".table.bin") != std::string::npos || name.find(".prism.bin") != std::string::npos ||
                 name.find(".reverse.bin") != std::string::npos)) {
                 const auto size = entry.file_size();
-                if (size > std::numeric_limits<size_t>::max() - resource_bytes)
+                if (size > std::numeric_limits<size_t>::max() - next_bytes)
                     throw std::runtime_error("Rime resource size overflow");
-                resource_bytes += size;
+                next_bytes += size;
             }
         }
     }
-    if (!resource_bytes) resource_bytes = 1;
+    if (!next_bytes) next_bytes = 1;
     // Content identity, NOT Registry epoch. Exclude mutable user dictionaries.
     std::map<std::string, std::filesystem::path> files;
     for (const auto& root : {shared_dir, user_dir + "/build"}) {
@@ -114,15 +149,16 @@ void new_resource_generation() {
         hash.process_bytes(name.data(), name.size()); hash.process_byte(0);
         const auto size = std::filesystem::file_size(path);
         for (int shift = 0; shift < 64; shift += 8) hash.process_byte((size >> shift) & 255);
-        std::ifstream in(path, std::ios::binary);
-        char buffer[65536];
-        while (in.read(buffer, sizeof(buffer)) || in.gcount()) hash.process_bytes(buffer, in.gcount());
-        if (!in.eof()) throw std::runtime_error("Rime resource digest read failed");
+        const auto digest = verified_digest(path);
+        hash.process_bytes(digest.data(), digest.size());
     }
     unsigned int digest[5]; hash.get_digest(digest);
     std::ostringstream hex; hex << std::hex << std::setfill('0');
     for (auto word : digest) hex << std::setw(8) << word;
     resource_digest = hex.str();
+    resource_bytes = next_bytes;
+    ++resource_generation;
+    retire_prediction();
     publish_identity();
 }
 const void* acquire_resources() {
@@ -240,6 +276,7 @@ RimeLeversApi* levers() {
     return levers;
 }
 std::string request(const std::string& op, const std::string& handle, const std::string& arg) {
+    if (op == "trim_prediction") { retire_prediction(); return "{\"ok\":true}"; }
     if (op == "identity") return "{\"ok\":true,\"rime\":" + runtime_identity() + "}";
     if (op == "initialize") {
         if (api) {
@@ -287,13 +324,14 @@ std::string request(const std::string& op, const std::string& handle, const std:
     }
 #if defined(OPENLESS_PREDICT) || defined(OPENLESS_PREDICT_DB)
     if (op == "predict") {
-        static auto db = [] {
+        if (!prediction) prediction = [] {
             const auto path = rime::path{shared_dir.c_str()} / "predict.db";
             auto result = std::make_unique<rime::PredictDb>(rime::path{path});
             if (!result->Load()) result.reset();
             return result;
         }();
         std::string response = "{\"ok\":true,\"candidates\":[";
+        const auto& db = prediction;
         if (db && arg.size() <= 32) {
             for (size_t start = 0; start < arg.size(); ++start) {
                 if ((static_cast<unsigned char>(arg[start]) & 0xC0) == 0x80) continue;
@@ -425,6 +463,13 @@ translator:
         api->destroy_session(id); sessions.erase(id); resource_release(lease); return "{\"ok\":true}";
     }
     auto& session = sessions.at(id);
+    if (op == "state_light") {
+        const auto* input = api->get_input(id);
+        return "{\"ok\":true,\"session\":" + quote(handle) +
+            ",\"input\":" + quote(input ? input : "") + ",\"commit\":" + quote(session.pending) +
+            ",\"caret\":" + std::to_string(api->get_caret_pos(id)) +
+            ",\"revision\":" + std::to_string(session.revision) + "}";
+    }
     if (op == "decode_batch" || op == "decode_append") {
         const auto separator = arg.find('\n');
         const std::string previous = op == "decode_append" && separator != std::string::npos ? arg.substr(0, separator) : "";
@@ -486,7 +531,7 @@ translator:
     else if (op == "clear") { api->clear_composition(id); session.pending.clear(); }
     else if (op != "state" && op != "candidates") {
         if (!session.pending.empty()) throw std::runtime_error("Rime commit requires acknowledgement");
-        if (op == "key") {
+        if (op == "key" || op == "key_light") {
             size_t n = 0; auto key = std::stoi(arg, &n);
             if (n != arg.size()) throw std::runtime_error("Invalid Rime key");
             api->process_key(id, key, 0);
@@ -522,6 +567,15 @@ translator:
         } else throw std::runtime_error("Unknown Rime operation");
     }
     if (op != "state" && op != "candidates") ++session.revision;
+    if (op == "key_light") {
+        RimeCommit commit{};
+        RIME_STRUCT_INIT(RimeCommit, commit);
+        if (api->get_commit(id, &commit)) {
+            if (commit.text) session.pending += commit.text;
+            api->free_commit(&commit);
+        }
+        return request("state_light", handle, "");
+    }
     return snapshot(id, op == "candidates", candidate_offset, candidate_limit);
 }
 }
@@ -534,9 +588,18 @@ extern "C" void openless_rime_bind_resources(OpenlessRimeAcquire acquire, Openle
     if (!resource_acquire && acquire && release) { resource_acquire = acquire; resource_release = release; }
 }
 extern "C" char* openless_rime_request(const char* operation, const char* session, const char* argument) {
-    std::lock_guard<std::mutex> lock(mutex);
     std::string response;
     try {
+        // Prime the immutable installation before entering the serialized Rime domain.
+        // Deployment rechecks file identity, and verifies only new/replaced compiled assets.
+        if (operation && std::strcmp(operation,"initialize") == 0 && session && *session) {
+            for (const auto& entry : std::filesystem::recursive_directory_iterator(session)) {
+                const auto ext = entry.path().extension();
+                if (entry.is_regular_file() && (ext == ".bin" || ext == ".gram" || ext == ".yaml"))
+                    verified_digest(entry.path());
+            }
+        }
+        std::lock_guard<std::mutex> lock(mutex);
         retire_if_idle();
         response = request(operation ? operation : "", session ? session : "", argument ? argument : "");
         retire_if_idle();

@@ -65,8 +65,9 @@ fun main() {
             incremental.decodeIncremental(raw, enabled).get(5, TimeUnit.SECONDS)
         }
         val calls = OpenLessRime.calls.filter { it.first.startsWith("decode_") }
-        check(calls.map { it.first } == listOf("decode_batch","decode_append","decode_batch","decode_batch","decode_batch"))
+        check(calls.map { it.first } == listOf("decode_batch","decode_append","decode_batch","decode_batch","decode_append"))
         check(calls[1].second == "ni\nnihao")
+        check(calls.last().second == "niha\nnihaomaa") // optional replay must not poison primary
         incremental.close(); OpenLessRime.echo = false
         val decoder = ImeLiveRimeDecoder(Context()); decoder.close()
         check(decoder.decode("nihao").get().isEmpty())

@@ -436,6 +436,28 @@ fn dual_code_consumes_original_keys_learns_and_undo_restores_original_draft() {
     }
 }
 #[test]
+fn primary_exposure_is_stable_when_optional_recall_arrives() {
+    let mut f = Fixture::new(json!({"fuzzy":1,"penalty":800}));
+    let plan = f.plan("zong");
+    let primary = f.send(json!({"command":"publish_primary","ticket":plan["ticket"],"results":[["总","宗"]],"clock":{"year":2026,"month":12,"day":5,"hour":9,"minute":7}}));
+    let before = event(&primary, "state")["snapshot"]["candidates"]
+        .as_array()
+        .unwrap();
+    assert_eq!(before.len(), 2);
+    let out = f.publish(&plan, json!([["总", "宗"], ["中"]]));
+    let after = event(&out, "state")["snapshot"]["candidates"]
+        .as_array()
+        .unwrap();
+    assert_eq!(&after[..2], before);
+    assert_eq!(after[2]["text"], "中");
+    let revision = &event(&primary, "state")["snapshot"]["revision"];
+    assert_eq!(&event(&out, "state")["snapshot"]["revision"], revision);
+    assert!(rejected(&f.publish(&plan, json!([[], []]))));
+    let tap = f.send(json!({"command":"lock_and_commit","revision":revision,"candidate":before[1]["id"],"learning":null}));
+    assert!(!rejected(&tap));
+    assert_eq!(f.grant()["text"], before[1]["text"]);
+}
+#[test]
 fn fuzzy_penalty_exact_priority_and_config_gate() {
     for (penalty, fuzzy_present) in [(800, true), (5000, false)] {
         let mut f = Fixture::new(json!({"fuzzy":1,"penalty":penalty,"emoji":true}));

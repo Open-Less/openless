@@ -38,12 +38,15 @@ internal class ImeTypingPanel(
     private val onDeleteWord: () -> Unit = {},
     private val onDeleteGesture: (Int, Boolean, Boolean) -> Boolean = { _, _, _ -> false },
     private val onLetterTouch: (String, Float, Float, List<Pair<Float, Float>>) -> Boolean = { _, _, _, _ -> false },
+    private val onTouchCancelled: () -> Unit = {},
+    private val onTouchLayout: (List<ImeLetterBounds>) -> Unit = {},
     private val collectLetterTrace: () -> Boolean = { false },
     private val preferGlide: () -> Boolean = { false },
     private val onSystemInputMethod: () -> Unit = {},
     private val onToolbarVoice: () -> Unit = {},
     private val onToolbarSettings: () -> Unit = {},
     private val onLiteral: (String) -> Boolean = { false },
+    private val onCandidateExpand: () -> Unit = {},
     private val onPreeditCursor: (Int) -> Boolean = { false },
 ) : LinearLayout(context) {
     internal data class Candidate(
@@ -239,6 +242,7 @@ internal class ImeTypingPanel(
     private var candidateExpanded = false
     private val candidateStrip = ImeCandidateStrip(context, palette, interfaceEnglish, onPreeditCursor={ if(!onPreeditCursor(it))onCommitRawPreedit() }) { expanded ->
         candidateExpanded = expanded
+        if (expanded) onCandidateExpand()
         updateGridAccessibility()
     }
     private val voiceSheet = LinearLayout(context)
@@ -797,6 +801,20 @@ internal class ImeTypingPanel(
         private var activePointer = -1
         private val letterTrace = mutableListOf<Pair<Float, Float>>()
         private var traceOverflow = false
+        private var multiplePointers = false
+        private var letterBounds = emptyList<ImeLetterBounds>()
+        override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
+            super.onSizeChanged(w,h,oldw,oldh)
+            letterBounds = emptyList()
+        }
+        private fun measuredLetters(): List<ImeLetterBounds> {
+            if (letterBounds.isEmpty()) letterBounds = keys.mapNotNull { (view,spec) ->
+                val letter = (spec.action as? ImeKeyAction.Text)?.value?.lowercase()?.singleOrNull() ?: return@mapNotNull null
+                if (letter !in 'a'..'z' || view.width == 0 || view.height == 0) return@mapNotNull null
+                ImeLetterBounds(letter,view.left,view.top,view.right,view.bottom)
+            }
+            return letterBounds
+        }
         private fun normalizedLetter(x: Float, y: Float): Pair<Float, Float>? {
             if (!collectLetterTrace()) return null
             val key = hit(x, y) ?: return null
@@ -882,7 +900,7 @@ internal class ImeTypingPanel(
                 val key = KeyCapView(context, spec).apply {
                     setOnClickListener {
                         if (!listening && !processing) keys[this]?.let {
-                            completeKey(it, false, normalizedLetter(left + width / 2f, top + height / 2f), emptyList())
+                            completeKey(it, false, null, emptyList()) // accessibility clicks are not physical samples
                         }
                     }
                 }
@@ -913,6 +931,7 @@ internal class ImeTypingPanel(
         }
 
         override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            letterBounds = emptyList()
             if(changed)cancelTouch()
             val rowHeight = height.toFloat() / rows.size.coerceAtLeast(1)
             val splitGap=if(keyboardForm==ImeKeyboardForm.Split)width/7 else 0
@@ -942,16 +961,20 @@ internal class ImeTypingPanel(
                 if(inkPointer){val handled=letterInk.feed(event);if(event.actionMasked==MotionEvent.ACTION_UP||event.actionMasked==MotionEvent.ACTION_CANCEL||event.actionMasked==MotionEvent.ACTION_POINTER_DOWN)inkPointer=false;return handled}
             }
             if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                onTouchCancelled()
                 cancelTouch()
                 return true
             }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    multiplePointers = false
                     cancelTouch()
                     if (listening || processing) return true
                     beginPointer(event.getPointerId(0), event.x, event.y)
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
+                    multiplePointers = true
+                    onTouchCancelled()
                     if (listening || processing || holdingVoice) return true
                     val newIndex = event.actionIndex
                     val newPointerId = event.getPointerId(newIndex)
@@ -1106,6 +1129,7 @@ internal class ImeTypingPanel(
             val action = if (secondary && spec.secondary != null) ImeKeyAction.Text(spec.secondary) else spec.action
             val text = action as? ImeKeyAction.Text
             if(symbolsVisible&&text!=null&&studioOwner!=null){sendSymbol("page",text.value);return}
+            if (text != null && point != null) onTouchLayout(measuredLetters())
             if (text == null || point == null || !onLetterTouch(text.value, point.first, point.second, path)) onAction(action)
         }
 
@@ -1127,7 +1151,8 @@ internal class ImeTypingPanel(
             val hadTarget = (rollover || terminal == pressed) && pressed != null
             trace(x,y)
             val path = if (traceOverflow || rollover) emptyList() else letterTrace.toList()
-            val point = normalizedLetter(x,y)
+            val point = if (!multiplePointers && !rollover && collectLetterTrace() && terminal == pressed) x to y else null
+            if (rollover || terminal != pressed) onTouchCancelled()
             finishTouch()
             when {
                 clearField -> onClearField()

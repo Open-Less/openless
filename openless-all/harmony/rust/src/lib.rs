@@ -355,10 +355,10 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         }
         "ime_speech_polish" => {
             let handle = required(&args, "handle")?;
-            let source = openless_core::ime_sixteen::runtime::claim_polish(handle)?;
+            let (source, control) = openless_core::ime_sixteen::runtime::claim_provider(handle)?;
             let result = host
                 .runtime
-                .block_on(b.services().auxiliary.ime_speech_polish(source));
+                .block_on(b.services().auxiliary.ime_speech_controlled(source, Some(control)));
             openless_core::ime_sixteen::runtime::finish_polish(handle, result.as_deref().ok())?
         }
         "stop_dictation" => json!(host

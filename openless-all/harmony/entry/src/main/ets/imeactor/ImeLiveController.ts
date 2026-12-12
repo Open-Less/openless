@@ -56,11 +56,14 @@ export class ImeLiveController {
   }
   private lastSpaceAt: number = 0;
   setDraftCursor(position:number):void {
-    if(this.blocked)return;this.lastSpaceAt=0;const sequence=++this.sequence;
+    if(this.blocked)return;this.cancelTouch();this.lastSpaceAt=0;const sequence=++this.sequence;
     this.enqueue(async()=>{this.lastSpaceAt=0;const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];this.draftCursor=-1;await this.refresh(snapshot);}else this.draftCursor=Math.max(0,Math.min(Array.from(this.raw).length,position));this.render(this.raw,this.rows,'草稿光标已移动');await this.query(sequence,false);});
   }
   private async editDraft(snapshot:LiveSnapshot,text:string,remove:boolean=false):Promise<void>{
     const count=Array.from(this.raw).length;const pos=this.draftCursor<0?count:Math.min(count,this.draftCursor);const deleted=remove&&pos>0?1:0;
+    if(!remove&&pos===count&&this.raw.length<64&&/^[a-z]$/.test(text)){
+      this.raw+=text;this.draftCursor=-1;await this.refresh(snapshot);return;
+    }
     await this.refresh(snapshot);this.draftCursor=pos===count?-1:pos-deleted+Array.from(text).length;
     await this.command({command:'edit_composition',position:pos,delete_before:deleted,text});
   }
@@ -144,10 +147,10 @@ export class ImeLiveController {
     this.lastSpaceAt=0;
     if(row.revision!==this.revision){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}
     await this.call('state',JSON.stringify((await this.capture()).state));
-    if(row.id==='0'&&this.learning&&this.calibration&&!this.ink.length){for(const s of this.samples){await this.command({command:'calibrate_touch',scope:this.scope,intended_key:s.key,point:s.point},true);}this.samples=[];}
+    const touchRaw=row.id==='0'&&this.learning&&this.calibration&&!this.ink.length&&this.samples.length>0&&this.samples.map(s=>s.key).join('')===this.raw;
     if(this.closed||focus!==this.focus)return;
     if(row.id==='0'&&this.learning&&!this.ink.length)await this.command({command:'capture_rejection',revision:row.revision,chosen:'0'},true);
-    const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:this.learning?{kind:'frequent_word'}:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(focus);
+    const result=touchRaw?await this.command({command:'commit_touch_raw',revision:row.revision},true):await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:this.learning?{kind:'frequent_word'}:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(focus);
   });}
   space(): void {if(this.proConfig.translation){this.input(' ');return;}if(this.blocked)return;const now=Date.now();this.enqueue(async()=>{const before=await this.capture();if(this.doubleSpaceEnabled&&!this.raw&&this.lastSpaceAt>0&&now-this.lastSpaceAt>=0&&now-this.lastSpaceAt<=400&&this.knownDocumentRevision===before.state.document_revision){this.lastSpaceAt=0;await this.refresh(before);const result=await this.command({command:'double_space',language:this.english?'english':'chinese'},true);if(!result.events.some(e=>e.event==='rejected')){await this.drain(this.focus);return;}}let row=this.rows[0];if(this.english){const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}this.raw+=' ';await this.refresh(snapshot);row=this.rows.find(r=>r.id==='0')||this.rows[0];}else if(!this.raw){this.raw=' ';await this.refresh(await this.capture());row=this.rows[0];}if(!row)return;
     await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(this.focus);if(!this.blocked&&!this.raw)this.lastSpaceAt=now;
@@ -186,17 +189,39 @@ export class ImeLiveController {
     if(this.handle)this.native('revoke',this.handle,'').catch(()=>{});
     this.enqueue(async()=>{this.raw='';this.draftCursor=-1;this.lastSpaceAt=0;this.ink=[];this.literalDraft=false;this.samples=[];await this.refresh(await this.capture());this.paintStudio();});
   }
-  touch(key: string,point: LivePoint): void {if(this.blocked||!/^[a-z]$/.test(key))return;this.enqueue(async()=>{
-    if(!this.raw)return;if(this.samples.length<256)this.samples.push({key,point});
-    const priors: LivePrior[]=[];for(let i=0;i<26;i++)priors.push({key:String.fromCharCode(97+i),probability:1/26});
-    await this.command({command:'spatial_decode',scope:this.scope,point,priors,limit:6},true);
-  });}
+  private touchLayout: LiveLetter[] = [];
+  private layoutGen:number=0;
+  private tapSequence:number=0;
+  configureLetters(bounds:LiveLetter[]):void {
+    if(bounds===this.touchLayout||bounds.length!==26)return;
+    this.touchLayout=bounds;
+    this.enqueue(async()=>{
+      this.samples=[];
+      const gen=String(++this.layoutGen);
+      await this.command({command:'configure_correction',layout_gen:gen,schema_gen:gen,syllables:[],keys:bounds,clusters:[{min:[0,0],max:[10,3]}]},true,false);
+    });
+  }
+  cancelTouch():void {this.touch('a',{x:0,y:0},true);}
+  touch(key:string,point:LivePoint,cancelled:boolean=false):void {
+    if(this.blocked||!/^[a-z]$/.test(key))return;
+    const bounds=this.touchLayout.find(b=>b.letter===key.charCodeAt(0));
+    this.enqueue(async()=>{
+      if(!this.raw||!this.layoutGen)return;
+      const invalid=cancelled||!bounds||!this.raw.endsWith(key)||(this.draftCursor>=0&&this.draftCursor<this.raw.length);
+      if(invalid)this.samples=[];else if(this.samples.length<256)this.samples.push({key,point});
+      const coords=bounds?[bounds.min[0]+point.x*(bounds.max[0]-bounds.min[0]),bounds.min[1]+point.y*(bounds.max[1]-bounds.min[1])]:[0,0];
+      await this.command({command:'correction_tap_final',scope:this.scope,layout_gen:String(this.layoutGen),sequence:String(++this.tapSequence),raw_offset:Math.min(255,this.raw.length-1),letter:key.charCodeAt(0),point:coords,pointer_count:invalid?0:1,cancelled:invalid},true,false);
+    });
+  }
   glide(points: LivePoint[]): void {if(this.blocked||points.length<2||points.length>256)return;this.enqueue(async()=>{
     const response=await this.command({command:'native_glide_decode',scope:this.scope,points,english:this.english,limit:6});
     const event=response.events.find(e=>e.event==='glide_decoded');
     const rows:LiveRow[]=[];
-    for(const c of event?.result?.candidates||[]){const decoded=this.english?[c.word]:await this.decoder(c.word);for(const text of decoded.filter((text:string)=>this.english||/[\u3400-\u9fff]/.test(text)).slice(0,3)){if(!rows.some(r=>r.text===text))rows.push({id:'glide',text,revision:this.revision});}}
-    this.rows=rows.slice(0,16);this.render(this.raw,this.rows,'滑行建议（选择上屏）');
+    const stamp=this.sequence;const rev=this.revision;
+    const expand=async():Promise<void>=>{
+    for(const c of event?.result?.candidates||[]){if(this.closed||stamp!==this.sequence)return;const decoded=this.english?[c.word]:await this.decoder(c.word);for(const text of decoded.filter((text:string)=>this.english||/[\u3400-\u9fff]/.test(text)).slice(0,3)){if(!rows.some(r=>r.text===text))rows.push({id:'glide',text,revision:this.revision});}}
+    this.enqueue(async()=>{if(stamp!==this.sequence||rev!==this.revision)return;this.rows=rows.slice(0,16);this.render(this.raw,this.rows,'滑行建议（选择上屏）');});
+    };expand().catch(()=>{});
   });}
   clearPersonal(): void {this.enqueue(async()=>{await this.command({command:'clear_touch_calibration'});await this.command({command:'clear_rejections'});await this.command({command:'delete_all_learning'});await this.command({command:'reset_symbol_frequency'});this.samples=[];this.render(this.raw,this.rows,'已清除本地实验会话学习与校准');});}
   confirm(): void {const row=this.rows[0];if(row)this.choose(row);}
@@ -291,7 +316,16 @@ export class ImeLiveController {
     const decode=async():Promise<void>=>{
       const results:string[][]=[];
       const evidence:(NativeRowEvidence|null)[][]=[];
-      for(const query of plan.queries||[]){if(this.closed||sequence!==this.sequence)return;const facts:(NativeRowEvidence|null)[]=[];try{const rows=(await this.decoder(query,plan.queries?.length===1,facts)).slice(0,16);results.push(rows);evidence.push(rows.map((_,i)=>facts[i]||null));}catch(_){results.push([]);evidence.push([]);}}
+      for(const query of plan.queries||[]){
+        if(this.closed||sequence!==this.sequence)return;
+        const facts:(NativeRowEvidence|null)[]=[];
+        try{const rows=(await this.decoder(query,results.length===0,facts)).slice(0,16);results.push(rows);evidence.push(rows.map((_,i)=>facts[i]||null));}catch(_){results.push([]);evidence.push([]);}
+        if(results.length===1&&(plan.queries||[]).length>1)this.enqueue(async()=>{
+          if(sequence!==this.sequence||source!==this.raw)return;
+          await this.call('state',JSON.stringify((await this.capture()).state));const now=new Date();
+          await this.command({command:'publish_primary',ticket,results:[results[0]],evidence:[evidence[0]],clock:{year:now.getFullYear(),month:now.getMonth()+1,day:now.getDate(),hour:now.getHours(),minute:now.getMinutes()}},true);
+        });
+      }
       if(this.closed||sequence!==this.sequence)return;
       this.enqueue(async()=>{if(sequence!==this.sequence||source!==this.raw)return;
         await this.call('state',JSON.stringify((await this.capture()).state));const now=new Date();
@@ -337,7 +371,13 @@ export class ImeLiveController {
   private async predict():Promise<void>{
     this.paintStudio();
     if(this.proConfig.clipboard_auto&&this.proConfig.clipboard){await this.recommendClipboard();return;}
-    const snapshot=await this.capture();const values=snapshot.before?await this.predictor(snapshot.before):[];
+    const snapshot=await this.capture();const stamp=this.sequence;
+    if(!snapshot.before){await this.publishPrediction(snapshot,[]);return;}
+    this.predictor(snapshot.before).then(values=>this.enqueue(async()=>{
+      if(stamp===this.sequence&&!this.raw&&snapshot.state.document_revision===this.knownDocumentRevision)await this.publishPrediction(snapshot,values);
+    })).catch(()=>{});
+  }
+  private async publishPrediction(snapshot:LiveSnapshot,values:string[]):Promise<void>{
     const dictionary:LiveNext[]=values.slice(0,16).map((text:string,index:number)=>({left:snapshot.before,next:text,weight:1000-index}));
     const response=await this.command({command:'predict_next',scope:this.scope,dictionary,limit:6},true);
     this.rows=(response.events.find(e=>e.event==='predicted')?.candidates||[]).map(c=>({id:'prediction',text:c.text,revision:this.revision}));this.render(this.raw,this.rows,this.rows.length?'下一词建议':'事务输入就绪');
@@ -351,7 +391,14 @@ export class ImeLiveController {
       if(event.scope)this.scope=event.scope;if(event.phase==='outcome_unknown')this.blocked=true;
       if(event.snapshot){const s=event.snapshot;this.revision=s.revision;this.raw=s.raw.text;if(!this.raw)this.draftCursor=-1;
         const original:LiveRow={id:'0',text:this.raw,revision:this.revision};const rows=s.candidates.map(c=>({id:c.id,text:c.text,revision:this.revision}));
-        if(s.preferred==='0')rows.unshift(original);else rows.push(original);if(paint){this.rows=(!this.raw&&s.candidates.length===0)?[]:s.candidates.length>6?this.pageRows(s.preferred==='0'?[original].concat(rows.filter(r=>r.id!=='0').slice(0,6)):rows.filter(r=>r.id!=='0').slice(0,6).concat([original]),0,Math.ceil(s.candidates.length/6)):rows;if(!this.blocked)this.render(this.raw,this.rows,'事务候选');}
+        if(s.preferred==='0')rows.unshift(original);else rows.push(original);
+        if(paint){
+          const first=s.candidates.length>6?(s.preferred==='0'?[original].concat(rows.filter(r=>r.id!=='0').slice(0,6)):rows.filter(r=>r.id!=='0').slice(0,6).concat([original])):rows;
+          const prior=(body as {command?:string}).command==='publish_pro'?this.rows.filter(r=>first.some(x=>x.id===r.id&&x.revision===r.revision&&x.text===r.text)):[];
+          const leased=prior.concat(first.filter(row=>!prior.some(old=>old.id===row.id)));
+          this.rows=(!this.raw&&s.candidates.length===0)?[]:s.candidates.length>6?this.pageRows(leased,0,Math.ceil(s.candidates.length/6)):leased;
+          if(!this.blocked)this.render(this.raw,this.rows,'事务候选');
+        }
       }
     }}
     if(!tolerate&&response.events.some(e=>e.event==='rejected'))throw Error('core_rejected');return response;
@@ -370,6 +417,6 @@ export class ImeLiveController {
   }
 }
 interface LiveSample { key:string; point:LivePoint; }
-interface LivePrior { key:string; probability:number; }
+export interface LiveLetter { letter:number; center:number[]; min:number[]; max:number[]; cluster:number; }
 interface LiveRankCandidate { id:string; text:string; origin:string; lexicon_hit:boolean; }
 interface LiveNext { left:string; next:string; weight:number; }
