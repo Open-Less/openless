@@ -142,6 +142,80 @@ fn polish_budget_and_injection_safety() {
     assert!(prompt.contains("\\u003c"));
 }
 #[test]
+fn polish_redacts_metadata_and_secret_shaped_terms() {
+    let mut hub = LexiconHub::default();
+    hub.update_dictionary(
+        [
+            "safe",
+            "123456",
+            "user@example.com",
+            "https://host",
+            "OTP code",
+            "密码",
+        ]
+        .into_iter()
+        .map(dictionary)
+        .collect(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    hub.update_contacts_context(vec![ContactContext {
+        name: ContextTerm {
+            text: "name".into(),
+            readings: vec![],
+        },
+        nickname: None,
+        note: Some(ContextTerm {
+            text: "private note".into(),
+            readings: vec![],
+        }),
+    }])
+    .unwrap();
+    let context = hub.export_polish_context(
+        policy(),
+        &LearnedTerms::default(),
+        0,
+        true,
+        false,
+        std::iter::empty(),
+    );
+    assert_eq!(context.preferred, ["safe", "name"]);
+}
+
+#[test]
+fn polish_composer_keeps_lexicon_in_user_data_and_rechecks_gates() {
+    use crate::contract::{ChineseScriptPreference, OutputLanguagePreference};
+    use crate::types::PolishMode;
+    let context = PolishLexiconContext {
+        preferred: vec!["preferred".into()],
+        avoided: vec!["avoid".into()],
+    };
+    for enabled in [false, true] {
+        for sensitive in [false, true] {
+            let (system, user) = crate::prompt_compose::compose_polish_prompts_with_lexicon(
+                "input",
+                PolishMode::Light,
+                &[],
+                "style",
+                &[],
+                ChineseScriptPreference::Auto,
+                OutputLanguagePreference::Auto,
+                None,
+                None,
+                false,
+                &context,
+                policy(),
+                enabled,
+                sensitive,
+            );
+            assert!(!system.contains("preferred"));
+            assert_eq!(user.contains("preferred"), enabled && !sensitive);
+            assert_eq!(user.contains("avoid"), enabled && !sensitive);
+        }
+    }
+}
+
+#[test]
 fn disabled_and_invalid_rules_do_not_suppress_candidates() {
     let mut hub = LexiconHub::default();
     let mut disabled = rule("disabled", "good");

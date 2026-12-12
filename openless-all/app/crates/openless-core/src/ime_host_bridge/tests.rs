@@ -1458,6 +1458,54 @@ fn raw_applied_ack_records_rejection_then_suppresses_correction_and_forget_resto
 }
 
 #[test]
+fn polish_wire_fuses_manual_rules_and_acknowledged_rejections_without_host_writes() {
+    let mut d = Driver::new(Platform::Android);
+    d.refresh("nihao");
+    ok(&d.send(Command::UpdateContextCorrectionRules {
+        rules: vec![serde_json::from_value(serde_json::json!({
+            "id": "manual", "pattern": "你号", "replacement": "你好",
+            "enabled": true, "createdAt": "", "source": "manual"
+        }))
+        .unwrap()],
+    }));
+    let ticket = reserve_rerank(
+        &mut d,
+        vec![
+            wire_candidate(0, "nihao", rerank::Origin::Raw),
+            wire_candidate(1, "你号", rerank::Origin::Learned),
+        ],
+    );
+    let response = d.send(Command::RerankScores {
+        ticket,
+        scores: None,
+    });
+    ok(&response);
+    let (ranked, _, _) = rerank_ready(&response);
+    assert!(ranked.iter().find(|c| c.text == "你号").unwrap().rejected);
+    for (enabled, sensitive) in [(true, false), (false, false), (true, true)] {
+        let response = d.send(Command::ExportPolishLexiconContext {
+            cursor_context_enabled: enabled,
+            sensitive,
+        });
+        ok(&response);
+        let context = response
+            .events
+            .iter()
+            .find_map(|event| match event {
+                Event::PolishLexiconContext { context } => Some(context),
+                _ => None,
+            })
+            .unwrap();
+        if enabled && !sensitive {
+            assert_eq!(context.avoided, ["你号"]);
+        } else {
+            assert_eq!(*context, context_lexicon::PolishLexiconContext::default());
+        }
+    }
+    assert_eq!(d.bridge.executor.writes, 0);
+}
+
+#[test]
 fn unknown_raw_write_never_records_rejection_memory() {
     for platform in [Platform::Android, Platform::Harmony] {
         let mut d = Driver::new(platform);

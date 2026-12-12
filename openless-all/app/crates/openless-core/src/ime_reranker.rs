@@ -739,8 +739,9 @@ struct PairHash([u8; 32]);
 struct RejectionEntry {
     count: u16,
 }
-/// Bounded, non-synchronized local memory. Stores only domain-separated fingerprints of an
-/// (input, correction) pair, never the text. Not exported by LearningStore snapshots.
+/// Bounded, non-synchronized local memory. Ranking uses domain-separated fingerprints.
+/// A separate zeroized, ephemeral term view supports privacy-gated polish hints; neither
+/// view is exported by LearningStore snapshots. Forget/clear removes both views.
 pub struct RejectionMemory {
     dataset: u128,
     entries: BTreeMap<PairHash, RejectionEntry>,

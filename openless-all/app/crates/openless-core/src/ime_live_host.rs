@@ -576,7 +576,8 @@ impl LiveActors {
                 ok()
             }
             "dispatch" | "dispatch_revoked" | "update_context_dictionary" | "update_contacts_context"
-            | "update_calendar_context" | "clear_external_context" | "export_voice_hotwords" => {
+            | "update_calendar_context" | "clear_external_context" | "export_voice_hotwords"
+            | "update_context_correction_rules" | "export_polish_lexicon_context" => {
                 let named = !matches!(operation, "dispatch" | "dispatch_revoked");
                 // ASR/voice stays on the existing isolated service after explicit handoff.
                 let Ok(envelope) = serde_json::from_str::<bridge::Envelope>(payload) else {
@@ -593,6 +594,8 @@ impl LiveActors {
                     | ("update_calendar_context", bridge::Command::UpdateCalendarContext { .. })
                     | ("clear_external_context", bridge::Command::ClearExternalContext { .. })
                     | ("export_voice_hotwords", bridge::Command::ExportVoiceHotwords { .. })
+                    | ("update_context_correction_rules", bridge::Command::UpdateContextCorrectionRules { .. })
+                    | ("export_polish_lexicon_context", bridge::Command::ExportPolishLexiconContext { .. })
                 ) {
                     return error("lexicon_command");
                 }
