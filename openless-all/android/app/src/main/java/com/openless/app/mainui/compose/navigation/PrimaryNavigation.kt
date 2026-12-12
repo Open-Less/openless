@@ -238,7 +238,7 @@ object PrimaryNavigationBackContract {
         EdgeBackDecision.COMMIT -> reducePrimaryNavigation(state, PrimaryNavigationIntent.Back)
         EdgeBackDecision.NONE -> PrimaryNavigationReduction(state, consumed = false)
         EdgeBackDecision.REBOUND,
-        EdgeBackDecision.CANCELLED,
+        EdgeBackDecision.CANCELLED -> PrimaryNavigationReduction(state, consumed = true)
         EdgeBackDecision.IGNORED -> PrimaryNavigationReduction(state, consumed = false)
     }
 }

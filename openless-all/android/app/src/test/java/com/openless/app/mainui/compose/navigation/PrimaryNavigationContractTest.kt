@@ -101,6 +101,9 @@ class PrimaryNavigationContractTest {
         val rebound = PrimaryNavigationBackContract.reduce(state, EdgeBackDecision.REBOUND)
         assertTrue(rebound.consumed)
         assertEquals(state, rebound.state)
+        val cancelled = PrimaryNavigationBackContract.reduce(state, EdgeBackDecision.CANCELLED)
+        assertTrue(cancelled.consumed)
+        assertEquals(state, cancelled.state)
         assertFalse(
             PrimaryNavigationBackContract.reduce(state, EdgeBackDecision.NONE).consumed,
         )
