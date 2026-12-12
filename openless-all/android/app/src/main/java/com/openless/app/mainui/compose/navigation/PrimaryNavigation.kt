@@ -9,6 +9,8 @@ import com.openless.app.mainui.components.StyleSection
 import com.openless.app.mainui.compose.motion.EdgeBackDecision
 import java.util.Collections
 
+private const val MAX_BACK_STACK = 32
+
 /** Stable route identifiers for the global navigation contract. */
 enum class PrimaryRouteId(val stableId: String) {
     HOME("route.home"),
@@ -144,7 +146,7 @@ class PrimaryNavigationRestoration(
     val activeFabRoute: FabRoute? = route.toFabRouteOrNull(),
 ) {
     private val backStackSnapshot: List<PrimaryNavigationRoute> =
-        Collections.unmodifiableList(backStack.toList())
+        Collections.unmodifiableList(backStack.takeLast(MAX_BACK_STACK).toList())
 
     val backStack: List<PrimaryNavigationRoute> get() = backStackSnapshot
 
@@ -169,7 +171,7 @@ class PrimaryNavigationState(
     val visible: Boolean = true,
 ) {
     private val backStackSnapshot: List<PrimaryNavigationRoute> =
-        Collections.unmodifiableList(backStack.toList())
+        Collections.unmodifiableList(backStack.takeLast(MAX_BACK_STACK).toList())
 
     val backStack: List<PrimaryNavigationRoute> get() = backStackSnapshot
     val selectedDockItem: GlobalDockItem? get() =
@@ -237,8 +239,7 @@ object PrimaryNavigationBackContract {
         EdgeBackDecision.NONE -> PrimaryNavigationReduction(state, consumed = false)
         EdgeBackDecision.REBOUND,
         EdgeBackDecision.CANCELLED,
-        EdgeBackDecision.IGNORED,
-        -> PrimaryNavigationReduction(state, consumed = true)
+        EdgeBackDecision.IGNORED -> PrimaryNavigationReduction(state, consumed = false)
     }
 }
 
@@ -291,7 +292,11 @@ private fun navigate(
     if (!routeChanged && state.activeFabRoute == activeFabRoute && !state.fabMenuOpen) {
         return PrimaryNavigationReduction(state, consumed = true)
     }
-    val nextBackStack = if (routeChanged) state.backStack + state.route else state.backStack
+    val nextBackStack = if (routeChanged) {
+        (state.backStack + state.route).takeLast(MAX_BACK_STACK)
+    } else {
+        state.backStack
+    }
     return PrimaryNavigationReduction(
         state = state.copy(
             route = next,

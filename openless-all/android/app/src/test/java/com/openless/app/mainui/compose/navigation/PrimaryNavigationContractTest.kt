@@ -104,6 +104,48 @@ class PrimaryNavigationContractTest {
         assertFalse(
             PrimaryNavigationBackContract.reduce(state, EdgeBackDecision.NONE).consumed,
         )
+        val ignored = PrimaryNavigationBackContract.reduce(state, EdgeBackDecision.IGNORED)
+        assertFalse(ignored.consumed)
+        assertEquals(state, ignored.state)
+    }
+
+    @Test
+    fun oversizedRestorationRetainsOnlyTheNewestThirtyTwoRoutesInOrder() {
+        val routes = (0..40).map {
+            if (it % 2 == 0) PrimaryNavigationRoute.Home else PrimaryNavigationRoute.Settings
+        }
+        val restoration = PrimaryNavigationRestoration(
+            route = PrimaryNavigationRoute.Vocabulary,
+            backStack = routes,
+        )
+
+        val restored = PrimaryNavigationState.restored(restoration)
+
+        assertEquals(32, restoration.backStack.size)
+        assertEquals(routes.takeLast(32), restoration.backStack)
+        assertEquals(restoration.backStack, restored.backStack)
+    }
+
+    @Test
+    fun repeatedRouteTransitionsRetainOnlyTheNewestThirtyTwoBackStackEntries() {
+        var state = PrimaryNavigationState.initial()
+        repeat(40) { index ->
+            state = reducePrimaryNavigation(
+                state,
+                PrimaryNavigationIntent.SelectDock(
+                    when (index % 4) {
+                        0 -> GlobalDockItem.VOCABULARY
+                        1 -> GlobalDockItem.SETTINGS
+                        2 -> GlobalDockItem.HOME
+                        else -> GlobalDockItem.STYLES
+                    },
+                ),
+            ).state
+        }
+
+        assertEquals(32, state.backStack.size)
+        assertEquals(PrimaryNavigationRoute.Vocabulary, state.backStack.first())
+        assertEquals(PrimaryNavigationRoute.Settings, state.backStack.last())
     }
 
     @Test
