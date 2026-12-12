@@ -101,7 +101,8 @@ test('market detail is a retained mobile page with summary/content cards and one
   assert.match(detail, /Surface\(/); assert.match(detail, /Group\(\)/);
   assert.match(detail, /title: '语音提示词'/); assert.match(detail, /title: '使用示例'/);
   assert.match(detail, /market-detail-primary/); assert.match(detail, /height\(48\)/);
-  assert.doesNotMatch(detail, /TonalButton|marketLiked|marketDetailData\.prompt/, 'no desktop prompt dump or side-action toolbar');
+  assert.match(detail, /onTap: \(\) => this.like\(this.marketSelectedId\)/);
+  assert.doesNotMatch(detail, /TonalButton|marketDetailData\.prompt/, 'no desktop prompt dump or side-action toolbar');
 });
 
 test('primary action transitions only after Core: install → use → current; repeated current use is inert', async () => {

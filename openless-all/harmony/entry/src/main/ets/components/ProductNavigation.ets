@@ -133,6 +133,7 @@ export struct ProductDock {
       MenuItem({ content: '风格市场' }).onClick(() => Nav.go(Nav.MARKET))
       MenuItem({ content: '翻译' }).onClick(() => Nav.go(Nav.TRANSLATION))
       MenuItem({ content: '历史' }).onClick(() => Nav.go(Nav.HISTORY))
+      MenuItem({ content: '选取助手（应用内）' }).onClick(() => Nav.go(Nav.SELECTION))
     }
   }
 }

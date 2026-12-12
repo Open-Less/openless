@@ -15,8 +15,11 @@ export struct MarketStyleCard {
   @Prop installed: boolean = false;
   @Prop active: boolean = false;
   @Prop busy: boolean = false;
+  @Prop liked: boolean = false;
+  @Prop likes: number = 0;
   onOpen: () => void = () => {};
   onInstall: () => void = () => {};
+  onLike: () => void = () => {};
 
   build() {
     Row({ space: 12 }) {
@@ -27,25 +30,34 @@ export struct MarketStyleCard {
           .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(this.author + ' · 下载 ' + this.downloads.toString()).fontSize(Type.caption2).fontColor(Palette.text3())
           .width('100%').maxLines(1).margin({ top: 3 })
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start).onClick(() => this.onOpen())
-      Button({ type: ButtonType.Normal }) {
-        Text(this.active ? '使用中' : (this.installed ? '已安装' : '获取'))
-          .fontSize(Type.caption).fontWeight(FontWeight.Medium)
-          .fontColor(this.installed ? Palette.onAccent() : Palette.accent())
-          .width(74).height(32).textAlign(TextAlign.Center).borderRadius(999)
-          .backgroundColor(this.installed ? Palette.accent() : Color.Transparent)
-          .border({ width: 0.75, color: Palette.accent() })
-      }.width(74).height(44).padding(0).backgroundColor(Color.Transparent)
-        .enabled(!this.busy && !this.installed).stateEffect(false)
-        .scale({ x: this.actionPress.scale, y: this.actionPress.scale })
-        .onTouch((event: TouchEvent) => this.actionPress.touch(this.getUIContext(), event, '', 0.95))
-        .accessibilityText(this.installed ? this.name + '已安装' : '获取' + this.name)
-        .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event)).onClick(() => this.onInstall())
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        .scale({ x: this.press.scale, y: this.press.scale })
+        .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event))
+        .onClick(() => this.onOpen())
+      Column() {
+        Button({ type: ButtonType.Normal }) {
+          Text(this.active ? '使用中' : (this.installed ? '已安装' : '获取'))
+            .fontSize(Type.caption).fontWeight(FontWeight.Medium)
+            .fontColor(this.installed ? Palette.onAccent() : Palette.accent())
+            .width(74).height(32).textAlign(TextAlign.Center).borderRadius(999)
+            .backgroundColor(this.installed ? Palette.accent() : Color.Transparent)
+            .border({ width: 0.75, color: Palette.accent() })
+        }.width(74).height(44).padding(0).backgroundColor(Color.Transparent)
+          .enabled(!this.busy && !this.installed).stateEffect(false)
+          .scale({ x: this.actionPress.scale, y: this.actionPress.scale })
+          .onTouch((event: TouchEvent) => this.actionPress.touch(this.getUIContext(), event, '', 0.95))
+          .accessibilityText(this.installed ? this.name + '已安装' : '获取' + this.name)
+          .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event)).onClick(() => this.onInstall())
+        Button((this.liked ? '♥ ' : '♡ ') + this.likes.toString(), { type: ButtonType.Normal })
+          .width(74).height(44).padding(0).borderRadius(22).backgroundColor(Color.Transparent)
+          .fontSize(Type.caption).fontColor(this.liked ? Palette.accent() : Palette.text2())
+          .enabled(!this.busy).accessibilitySelected(this.liked)
+          .accessibilityText((this.liked ? '取消点赞' : '点赞') + this.name + '，' + this.likes.toString() + ' 个赞')
+          .onClick(() => this.onLike())
+      }.width(74)
     }
     .width('100%').constraintSize({ minHeight: 92 }).padding({ left: 16, right: 16, top: 14, bottom: 14 })
     .backgroundColor(Palette.card()).borderRadius(24).border({ width: 0.5, color: Palette.line() })
     .shadow(cardShadow())
-    .scale({ x: this.press.scale, y: this.press.scale })
-    .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event))
   }
 }

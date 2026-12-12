@@ -43,8 +43,10 @@ test('all nine acceptance surfaces are native, actionable, and in prototype grou
   const account = settings.slice(settings.indexOf('  accountGroup()'), settings.indexOf('  accountAuthorization()'));
   assert.ok(account.indexOf("title: '同步服务器'") < account.indexOf("label: '自动加密同步'"));
   assert.doesNotMatch(account, /enabled\(false\)|暂未接入/);
-  assert.match(settings, /bindSheet\(\$\$this.serverOpen[\s\S]*preferType: SheetType.BOTTOM/);
-  assert.match(settings, /bindSheet\(\$\$this.passwordOpen[\s\S]*preferType: SheetType.BOTTOM/);
+  for (const sheet of ['serverOpen', 'passwordOpen']) {
+    const start = settings.indexOf('bindSheet($$this.' + sheet);
+    assert.match(settings.slice(start, start + 360), /preferType: this\.isWide\(\) \? SheetType.CENTER : SheetType.BOTTOM/);
+  }
   const appearance = settings.slice(settings.indexOf('  appearanceGroup() {'), settings.indexOf('  privacyGroup() {'));
   const groups = ["title: '外观模式'", "title: '主题颜色'", "Text(I18n.t('强调色', this.uiLanguage))", "Text(I18n.t('浅色背景底布', this.uiLanguage))", "title: '语言'", "title: '界面语言'"];
   let offset = -1;

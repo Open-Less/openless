@@ -31,10 +31,12 @@ function harness() {
     load: async () => targets.slice(),
     save: async (_, next) => { targets = Array.from(next); },
   };
-  vm.runInNewContext(compiled, { exports, Api, TranslationTargets });
+  const owners = new Set();
+  const Nav = { acquireOverlay: id => owners.add(id), ownsOverlay: id => owners.has(id), releaseOverlay: id => owners.delete(id) };
+  vm.runInNewContext(compiled, { exports, Api, TranslationTargets, Nav });
   const page = new exports.TranslationPage(); page.viewActive = true;
   page.getUIContext = () => ({ getHostContext: () => ({}), getFocusController: () => ({ clearFocus() {} }) });
-  return { page, state, Api };
+  return { page, state, Api, owners };
 }
 
 test('local shortlist persists, intersects the real catalog and always includes the Core default', async () => {
@@ -58,6 +60,18 @@ test('local shortlist persists, intersects the real catalog and always includes 
   assert.deepEqual(Array.from(await targets.load({}, { catalog, targetLanguage: '' })), [], 'empty is not first use');
 });
 
+test('translation shows the active provider, not an earlier enabled channel', async () => {
+  const { page, Api } = harness();
+  Api.credentialStatus = async () => ({ activeLlmProvider: 'active' });
+  Api.channels = async () => [{ id: 'earlier', enabled: true }, { id: 'active', enabled: true }];
+  Api.readCredential = async (key, id) => { assert.equal(id, 'active'); return 'selected model'; };
+  await page.reload();
+  assert.equal(page.modelStatus, 'selected model');
+  Api.credentialStatus = async () => ({ activeLlmProvider: 'missing' });
+  await page.reload();
+  assert.equal(page.modelStatus, '激活渠道不可用');
+});
+
 test('edit immediately enters editing without opening any menu or changing persisted target', async () => {
   const { page, state } = harness(); await page.reload();
   page.toggleEditing(); assert.equal(page.editing, true); assert.equal(page.pickerOpen, false);
@@ -68,6 +82,8 @@ test('dismissing the add sheet and selecting the current default never write Cor
   const { page, state } = harness(); await page.reload();
   page.openPicker(); page.draftTarget = '日本語'; page.cancelPicker();
   assert.equal(page.targetName(), 'English'); assert.equal(state.writes.length, 0);
+  page.openPicker(); assert.equal(page.pickerOpen, false, 'native exit still owns the sheet');
+  page.onPickerDisappear();
   page.openPicker(); await page.saveTarget(); assert.equal(state.writes.length, 0);
   assert.equal(page.pickerOpen, true, 'multi-select sheet stays mounted');
 });

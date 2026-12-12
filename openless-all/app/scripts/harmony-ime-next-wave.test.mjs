@@ -193,23 +193,24 @@ test('feedback recipes differentiate tap/function/selection/lock and reduced mot
   for(const intent of ['tap','function','selection','lock','error'])assert.equal(p.feedbackDuration(intent,true),0);
 });
 test('clipboard delete confirmation pins IDs, rejects stale owners and never deletes on cancel', () => {
-  const exports={};const dialogs=[];const calls=[];
+  const exports={};const dialogs=[];const calls=[];let historyEpoch = 1;
   vm.runInNewContext(ts.transpileModule(`export class Probe {
-    frontendEpoch=1;clipboardItems=[{id:'a'},{id:'b'}];
+    frontendEpoch=1;clipboardHistoryReady=true;clipboardItems=[{id:'a'},{id:'b'}];
     ${member(panel,'confirmClipboardRemoval')}
   }`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
-    {exports,AlertDialog:{show:options=>dialogs.push(options)},inputSession:{deleteClipboardItem:id=>calls.push(['delete',id]),clearClipboardHistory:ids=>calls.push(['clear',Array.from(ids)])}});
+    {exports,AlertDialog:{show:options=>dialogs.push(options)},inputSession:{clipboardHistoryEpoch:()=>historyEpoch,deleteClipboardItem:id=>calls.push(['delete',id]),clearClipboardHistory:ids=>calls.push(['clear',Array.from(ids)])}});
   const probe=new exports.Probe();probe.confirmClipboardRemoval();assert.deepEqual(calls,[]);
   dialogs.at(-1).primaryButton.action();assert.deepEqual(calls,[]);
   probe.clipboardItems.push({id:'new'});dialogs.at(-1).secondaryButton.action();assert.deepEqual(calls,[['clear',['a','b']]]);
   probe.confirmClipboardRemoval('a');probe.frontendEpoch++;dialogs.at(-1).secondaryButton.action();assert.equal(calls.length,1);
+  probe.confirmClipboardRemoval('a');historyEpoch++;dialogs.at(-1).secondaryButton.action();assert.equal(calls.length,1);
   probe.confirmClipboardRemoval('a');dialogs.at(-1).secondaryButton.action();assert.deepEqual(calls.at(-1),['delete','a']);
 });
 test('personal history read is gated again after queued persistence; revoke never starts the read', async () => {
   const exports={};const state=new Map([['editorVerified',true],['password',false]]);let reads=0;let release;
   const pending=new Promise(resolve=>{release=resolve;});
   const code=`export class Probe {
-    clipboardLoaded=false;client={};allowed=true;clipboardRead=0;clipboardSaving=pending;
+    clipboardLoaded=false;client={};allowed=true;clipboardRead=0;settingsWrites=pending;
     cloudSettings={get:async()=>{read();return '[]';}};
     fullAccess(){return this.allowed;}restrictedGrant(){return {}; }grantValid(){return this.allowed;}
     ${member(session,'loadClipboardHistory')}
@@ -219,45 +220,96 @@ test('personal history read is gated again after queued persistence; revoke neve
   const probe=new exports.Probe();const done=probe.loadClipboardHistory();probe.allowed=false;release();await done;
   assert.equal(reads,0);assert.equal(probe.clipboardLoaded,false);
 });
-test('cold-start settings completion cannot replace concurrently lazy-loaded clipboard history', async () => {
-  const exports = {}; const state = new Map(); const writes = [];
-  const old = JSON.stringify([{id:'old',text:'retained prose',usedAt:1,pinned:false}]);
-  let releaseSettings; let started;
-  const paused = new Promise(resolve => { releaseSettings = resolve; });
-  const ready = new Promise(resolve => { started = resolve; });
-  const settings = {
-    get: async (key, fallback) => {
-      if (key === 'enabled') { started(); await paused; }
-      return key === 'clipboard_history' ? old : fallback;
-    },
-    put: async (key, value) => { writes.push([key, value]); }, flush: async () => {},
-  };
-  const historyClass = loadHistory().constructor;
+function settingsProbe() {
+  const exports = {}; const state = new Map();
+  const ast = ts.createSourceFile('session.ts', session, ts.ScriptTarget.Latest, true);
+  const input = ast.statements.find(n => ts.isClassDeclaration(n) && n.name?.text === 'InputSession');
+  const names = ['attach', 'loadClipboardHistory', 'prepareClipboardHistory', 'saveClipboard', 'resetClipboardHistory',
+    'deleteClipboardItem', 'pinClipboardItem', 'clearClipboardHistory', 'canMutateClipboard', 'writeSetting'];
   const code = `export class Probe {
-    generation=0; clipboardSaving=Promise.resolve(); clipboardRead=0;
-    fullAccess(){return true;} restrictedGrant(){return {};} grantValid(){return true;}
-    resetObservation(){} resetCandidates(){} refreshClipboard(){} maybeStartLive(){}
+    generation=0; settingsWrites=Promise.resolve(); settingKeysInFlight=new Set(); clipboardRead=0; clipboardHistoryRevision=0;
+    fullAccess(){return true;} restrictedGrant(){return {generation:this.generation};}
+    grantValid(grant){return grant.generation===this.generation;}
+    detach(){this.generation++;this.client=undefined;this.cloudSettings=undefined;this.settingKeysInFlight.clear();this.resetClipboardHistory();}
+    resetObservation(){} resetCandidates(){} refreshClipboard(){} maybeStartLive(){} cancelClipboardPreview(){}
     toolbarActionAllowed(){return true;} readAttributes(){return new Promise(()=>{});}
-    ${member(session, 'attach', '')}
-    ${member(session, 'loadClipboardHistory')}
-    ${member(session, 'saveClipboard')}
+    ${input.members.filter(n => names.includes(n.name?.getText(ast))).map(n => n.getText(ast)).join('\n')}
   }`;
   vm.runInNewContext(ts.transpileModule(code, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
-    {exports, ClipboardHistory:historyClass, preferences:{removePreferencesFromCache:async()=>{},getPreferences:async()=>settings},
+    {exports, console, ClipboardHistory:loadHistory().constructor,
+      preferences:{removePreferencesFromCache:async()=>{}, getPreferences:async context=>context.store},
       ImeSecurityPolicy:{normalize:value=>value,status:()=>''}, IME_SECURITY_UNKNOWN:0,
       inputMethodEngine:{ENTER_KEY_TYPE_UNSPECIFIED:0},
       imeStorage:{get:key=>state.get(key),setOrCreate:(key,value)=>state.set(key,value)}});
   const probe = new exports.Probe();
-  probe.attach({resourceManager:{getBooleanByName:()=>false}}, {}, {});
-  await ready; state.set('editorVerified',true); state.set('password',false);
-  await probe.loadClipboardHistory();
-  assert.equal(probe.clipboardLoaded,true);
-  assert.equal(probe.clipboard.list()[0].text,'retained prose');
-  const loaded = probe.clipboard;
-  releaseSettings(); for(let i=0;i<100;i++) await Promise.resolve();
-  assert.equal(probe.clipboard,loaded,'startup must not swap out the loaded history');
-  probe.clipboard.add('new prose'); probe.saveClipboard(); await probe.clipboardSaving;
-  assert.deepEqual(JSON.parse(writes.at(-1)[1]).map(row=>row.text).sort(),['new prose','retained prose']);
+  return { probe, state, attach: store => probe.attach({store, resourceManager:{getBooleanByName:()=>false}}, {}, {}) };
+}
+const tick = () => new Promise(resolve => setImmediate(resolve));
+test('settings snapshot from a previous editor cannot publish after a newer attach', async () => {
+  const { probe, state, attach } = settingsProbe();
+  let release;
+  const paused = new Promise(resolve => { release = resolve; });
+  attach({ get:async (key, fallback) => key === 'inkWidth' ? await paused : key === 'mainInputMode' ? 'voice' : fallback });
+  await tick();
+  assert.equal(state.get('mainInputMode'), undefined, 'do not partially publish before snapshot completion');
+  const fresh = { get:async (key, fallback) => key === 'inkWidth' ? 5 : fallback };
+  attach(fresh); await tick();
+  assert.equal(state.get('inkWidth'), 5);
+  release(8); await tick();
+  assert.equal(state.get('inkWidth'), 5);
+  assert.equal(state.get('mainInputMode'), 'text');
+  assert.equal(probe.cloudSettings, fresh);
+});
+
+test('previous clipboard projection clears immediately; delete/pin/clear during delayed load cannot erase disk', async () => {
+  const { probe, state, attach } = settingsProbe();
+  const disk = JSON.stringify([{id:'old',text:'retained prose',usedAt:1,pinned:false}]);
+  let release;
+  const paused = new Promise(resolve => { release = resolve; });
+  const writes = [];
+  const store = { get: async (key, fallback) => key === 'clipboard_history' ? disk : fallback,
+    has: async () => true, put: async (...args) => writes.push(args), flush: async () => {} };
+  const verify = () => { state.set('editorVerified', true); state.set('password', false); };
+  attach(store); await tick(); verify(); await probe.loadClipboardHistory();
+  assert.equal(state.get('clipboardItems')[0].text,'retained prose');
+  const next = { ...store, get: async (key, fallback) => key === 'clipboard_history' ? await paused : fallback };
+  attach(next);
+  assert.deepEqual(plain(state.get('clipboardItems')), []);
+  assert.equal(state.get('clipboardHistoryReady'), false);
+  await tick(); verify();
+  const loading = probe.loadClipboardHistory(); await tick();
+  const before = probe.clipboardRead;
+  probe.deleteClipboardItem('old'); probe.pinClipboardItem('old'); probe.clearClipboardHistory();
+  assert.equal(probe.clipboardRead, before);
+  assert.deepEqual(writes, []);
+  release(disk); await loading;
+  assert.equal(state.get('clipboardHistoryReady'), true);
+  assert.equal(state.get('clipboardItems')[0].text,'retained prose');
+  probe.deleteClipboardItem('old'); await probe.settingsWrites;
+  assert.deepEqual(writes.at(-1), ['clipboard_history', '[]']);
+});
+
+test('panel settings queue restores dirty failed writes before flushing the next key', async () => {
+  const { probe, state, attach } = settingsProbe();
+  const disk = new Map([['key_sound', false], ['key_font_size', 22]]);
+  const cached = new Map(disk);
+  let fail = true;
+  const store = { has: async key => cached.has(key), get: async (key, fallback) => cached.get(key) ?? fallback,
+    put: async (key, value) => cached.set(key, value), delete: async key => cached.delete(key),
+    flush: async () => {
+      if (fail) { fail = false; throw Error('write error'); }
+      for (const [key, value] of cached) disk.set(key, value);
+    } };
+  attach(store); await tick();
+  const publish = [];
+  probe.writeSetting('key_sound', true, () => publish.push('sound'));
+  probe.writeSetting('key_font_size', 26, () => publish.push('font'));
+  assert.deepEqual(publish, []);
+  await probe.settingsWrites;
+  assert.deepEqual(publish, ['font']);
+  assert.equal(disk.get('key_sound'), false);
+  assert.equal(disk.get('key_font_size'), 26);
+  assert.equal(state.get('keySound'), false);
 });
 test('pending clipboard read and rejection cannot recreate suggestions or status after frontend hide', async () => {
   for (const rejected of [false,true]) {

@@ -21,6 +21,9 @@ const FUZZY: string[] = ['z / zh', 'c / ch', 's / sh', 'l / n', 'f / h', 'an / a
 @Component
 export struct ImeSettings {
   @Prop group: string = 'schemes';
+  @StorageLink('bp') private bp: string = 'md';
+  @StorageLink('phoneLayout') private phoneLayout: boolean = true;
+  private isWide(): boolean { return !this.phoneLayout && (this.bp === 'lg' || this.bp === 'xl'); }
   @State private config: LiveProConfig = {};
   @State private actorEnabled: boolean = false;
   @State private ready: boolean = false;
@@ -311,7 +314,9 @@ export struct ImeSettings {
       }
     }.width('100%').enabled(this.ready && !this.busy)
       .bindSheet($$this.sheet, this.editor(), {
-        preferType: SheetType.BOTTOM, height: this.choice.startsWith('delete') ? 240 : '75%', showClose: false, dragBar: false,
+        preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM, width: this.isWide() ? 480 : '100%',
+        height: this.choice.startsWith('delete') ? 240 : '75%', showClose: false, dragBar: false,
+        onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) action.dismiss(); },
         radius: LengthMetrics.vp(Radius.settingsSheet),
         backgroundColor: this.choice.startsWith('delete') ? Color.Transparent : Palette.bgElevated(), maskColor: Palette.scrim(),
         onDisappear: () => { this.sheet = false; Nav.releaseOverlay(this.modalOwner); }

@@ -77,12 +77,12 @@ export class Api {
     return JSON.parse(await Api.value('list_history', '{}')) as HistoryEntry[];
   }
 
-  static async deleteHistoryEntry(id: string): Promise<void> {
-    await Api.value('delete_history_entry', '{"id":' + JSON.stringify(id) + '}');
+  static async deleteHistoryEntry(id: string): Promise<HistoryDeletion> {
+    return JSON.parse(await Api.value('delete_history_entry', '{"id":' + JSON.stringify(id) + '}')) as HistoryDeletion;
   }
 
-  static async clearHistory(): Promise<void> {
-    await Api.value('clear_history', '{}');
+  static async clearHistory(): Promise<HistoryDeletion> {
+    return JSON.parse(await Api.value('clear_history', '{}')) as HistoryDeletion;
   }
 
   static async retranscribe(sessionId: string): Promise<RetranscribeResult> {
@@ -403,24 +403,8 @@ export class Api {
   }
 
   static async readRecording(sessionId: string): Promise<RecordingPayload> {
-    const wire: string = await Api.value('read_audio_recording',
-      '{"sessionId":' + JSON.stringify(sessionId) + '}');
-    if (wire.startsWith('"')) {
-      const dataUrl: string = JSON.parse(wire) as string;
-      const marker: number = dataUrl.indexOf(';base64,');
-      return { base64: marker >= 0 ? dataUrl.slice(marker + 8) : dataUrl };
-    }
-    const payload: RecordingPayload = JSON.parse(wire) as RecordingPayload;
-    const marker: number = payload.base64.indexOf(';base64,');
-    if (marker >= 0) {
-      return {
-        mime: payload.mime,
-        fileName: payload.fileName,
-        base64: payload.base64.slice(marker + 8),
-        size: payload.size
-      };
-    }
-    return payload;
+    return JSON.parse(await Api.value('read_audio_recording',
+      '{"sessionId":' + JSON.stringify(sessionId) + '}')) as RecordingPayload;
   }
 
   static async saveStylePack(pack: StylePack): Promise<StylePack> {
@@ -703,10 +687,13 @@ export interface CredentialStatus {
 }
 
 export interface RecordingPayload {
-  mime?: string;
-  fileName?: string;
-  base64: string;
-  size?: number;
+  path: string;
+  size: number;
+}
+
+export interface HistoryDeletion {
+  cleanupFailed: boolean;
+  remaining?: HistoryEntry[] | null;
 }
 
 export interface NetworkState {

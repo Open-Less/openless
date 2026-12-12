@@ -118,7 +118,7 @@ const put = (key, value) => storage.set(key, value);
 const main = fakeWindow(1600, 2560);
 const Boot = { mainWindow: main, takeRoute: () => 'history' };
 let released = 0;
-const Nav = { OVERVIEW: 'overview', known: () => true, go: () => {}, back: () => false };
+const Nav = { OVERVIEW: 'overview', known: () => true, start: () => {}, go: () => {}, back: () => false };
 const { Index } = load(pageSource, {
   Boot,
   WindowWatcher,

@@ -119,6 +119,8 @@ function createSessionHarness() {
     ['clipboard_history', '[]'],
   ]);
   const settings = {
+    has: async (key) => settingsStore.has(key),
+    delete: async (key) => settingsStore.delete(key),
     get: async (key, fallback) => (settingsStore.has(key) ? settingsStore.get(key) : fallback),
     put: async (key, value) => {
       settingsStore.set(key, value);
@@ -438,7 +440,8 @@ function createSessionHarness() {
   assert.equal(h.state.get('cloudEnabled'), true);
   h.state.setOrCreate('cloudEnabled', false); // user default: cloud stays off
   h.session.toggleCloudCandidates();
-  assert.equal(h.state.get('cloudEnabled'), true, 'FULL respects the user toggle');
+  await h.session.settingsWrites;
+  assert.equal(h.state.get('cloudEnabled'), true, 'FULL respects the user toggle after persistence');
   assert.equal(h.settingsStore.get('enabled'), true, 'FULL persists the user setting');
   assert.equal(h.state.get('dictionaryAuto'), true, 'FULL keeps the dictionary preference');
   h.session.detach();
@@ -675,7 +678,9 @@ function createKeySoundHarness() {
   h.setupFull();
   h.state.setOrCreate('keySound', true);
   h.session.toggleKeyOption('keySound'); // disable then enable so play runs
+  await h.session.settingsWrites;
   h.session.toggleKeyOption('keySound');
+  await h.session.settingsWrites;
   assert.equal(h.calls.soundPlay, 1, 'FULL key sound plays');
   const sound = h.lastSound();
   assert.equal(sound.allowed(), true);
@@ -685,6 +690,7 @@ function createKeySoundHarness() {
   h.session.setSecurityMode(1);
   h.state.setOrCreate('keySound', false);
   h.session.toggleKeyOption('keySound');
+  await h.session.settingsWrites;
   assert.equal(h.calls.soundCreate, 2, 'a new run creates a new KeySound after dispose');
   assert.equal(h.calls.soundPlay, 2, 'the new FULL run plays again');
   h.session.detach();

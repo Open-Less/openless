@@ -57,6 +57,7 @@ export struct TranslationPage {
   @State private prefs: UserPreferences = {};
   @State private config: TranslationConfig = { catalog: [], targetLanguage: '', effective: false, revision: 0, writable: false };
   @State private pickerOpen: boolean = false;
+  @StorageLink('overlayBackRequest') @Watch('onPickerBack') private overlayBackRequest: number = 0;
   @State private draftTarget: string = '';
   @State private targets: string[] = [];
   @State private outputOpen: boolean = false;
@@ -98,10 +99,11 @@ export struct TranslationPage {
       this.loaded = true;
       this.error = '';
       try {
-        const channels: Channel[] = await Api.channels('llm');
+        const active = (await Api.credentialStatus()).activeLlmProvider ?? '';
+        const channels: Channel[] = active ? await Api.channels('llm') : [];
         if (!this.viewActive || generation !== this.generation) return;
-        const channel: Channel | undefined = channels.find((item: Channel) => item.enabled);
-        this.modelStatus = channel?.name || '尚未配置';
+        const channel: Channel | undefined = channels.find((item: Channel) => item.id === active && item.enabled);
+        this.modelStatus = channel?.name || (active ? '激活渠道不可用' : '尚未配置');
         if (channel !== undefined) {
           try {
             const model: string = (await Api.readCredential('ark.model_id', channel.id)) ?? '';
@@ -129,12 +131,24 @@ export struct TranslationPage {
     this.editing = !this.editing;
   }
 
+  private widePicker(): boolean { return !this.phoneLayout && (this.bp === Layout.LG || this.bp === Layout.XL); }
+
+  private onPickerDisappear(): void {
+    this.pickerOpen = false;
+    Nav.releaseOverlay('translation-picker');
+  }
+
+  private onPickerBack(): void {
+    if (this.pickerOpen && Nav.ownsOverlay('translation-picker')) this.cancelPicker();
+  }
+
   private openPicker(clear: boolean = false): void {
-    if (this.busy || !this.loaded || !this.config.writable || this.pickerOpen) return;
+    if (this.busy || !this.loaded || !this.config.writable || this.pickerOpen || Nav.ownsOverlay('translation-picker')) return;
     this.draftTarget = clear ? '' : this.config.targetLanguage;
     this.outputOpen = false;
     this.getUIContext().getFocusController().clearFocus();
     this.pickerError = '';
+    Nav.acquireOverlay('translation-picker');
     this.pickerOpen = true;
   }
 
@@ -348,9 +362,10 @@ export struct TranslationPage {
     }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
       .bindSheet($$this.pickerOpen, this.languagePicker, {
         height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false,
-        preferType: SheetType.BOTTOM, width: this.bp === Layout.SM ? '100%' : 568,
+        preferType: this.widePicker() ? SheetType.CENTER : SheetType.BOTTOM, width: this.widePicker() ? 568 : '100%',
         radius: LengthMetrics.vp(28), backgroundColor: Palette.card(),
-        shouldDismiss: (action: SheetDismiss) => { if (!this.busy) action.dismiss(); }
+        onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) action.dismiss(); },
+        onDisappear: () => this.onPickerDisappear()
       })
   }
 

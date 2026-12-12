@@ -165,7 +165,8 @@ test('vocabulary deletion requires native confirmation; cancel, stale selection,
   vocab.closeSheet = () => calls.push('close');
   vocab.reload = async () => calls.push('reload');
   let dialogs = 0;
-  vocab.confirmController = { open() { dialogs++; }, close() { Nav.releaseOverlay('vocab-confirm'); } };
+  vocab.openConfirmDialog = () => { dialogs++; };
+  vocab.confirmController = { close() { Nav.releaseOverlay('vocab-confirm'); } };
   vocab.confirmRemoveSelected();
   assert.equal(calls.length, 0, 'opening the dialog never persists a deletion');
   vocab.confirmRemoveSelected();
@@ -234,8 +235,8 @@ test('market install refreshes confirmed local badges without reloading the mark
   assert.doesNotMatch(success, /reloadMarket|marketQuery\s*=|marketPacks\s*=/);
   assert.match(source, /MarketSearchBar\(\{ value: this\.marketQuery/, 'market pins the native expandable search bar below its scrolling list');
   const history = read('pages/HistoryPage.ets');
-  assert.match(history, /this\.listPane\(\)\s*Column\(\)/);
-  assert.match(history, /else \{ this\.historySearch\(\) \}/, 'search stays pinned below the list except during selection');
+  assert.match(history, /this\.listPane\(\)\s*if \(!this\.selecting\) this\.historySearch\(\)/, 'search stays pinned below the compact list');
+  assert.match(history, /\}\s*if \(this\.selecting\) this\.batchActions\(\)/, 'wide and compact layouts share batch actions');
 });
 
 test('flat dark App and IME palettes have no blue canvas or raised keyboard shadow', () => {

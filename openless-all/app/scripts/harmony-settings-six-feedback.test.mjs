@@ -49,7 +49,9 @@ test('feedback 1/2: root has one right-hand search action, no refresh and no alw
 test('feedback 3: hero, GitHub, OFF-state E2EE rows, separate sign-out; snapshots no longer corrupt the account stack', () => {
   const body = section(settings, '  accountGroup() {', '  accountAuthorization() {');
   const expected = ['AccountHero(', "title: 'GitHub'", "title: '端到端加密云同步 (E2EE)'",
-    "title: '同步服务器'", "title: '加密云同步'", "label: '自动加密同步'", "'设置同步密码并开启'", "label: '退出账户'"];
+    "title: '同步服务器'", "title: '加密云同步'", "label: '自动加密同步'", "'设置同步密码并开启'", "label: '退出 GitHub 账户'"];
+  assert.match(body, /退出自建同步账户/);
+  assert.match(body, /锁定加密同步/);
   let cursor = -1;
   for (const token of expected) { const next = body.indexOf(token); assert.ok(next > cursor, token); cursor = next; }
   assert.doesNotMatch(body, /title: '网络'|title: '上次同步'|上传本机偏好|从云端恢复|SettingsProfileRow/);
@@ -88,7 +90,8 @@ test('feedback 5: logged-out lock prompt and logged-in 58vp orbit are distinct o
   assert.match(presentation, /alt\(\$r\('app.media.account_user'\)\)\.width\(58\)\.height\(58\)/);
   assert.match(presentation, /account_user'\)\)\.width\(28\)\.height\(28\)/);
   const loggedOut = section(presentation, "Text('未登录 GitHub", '/** renderAccountScreen');
-  assert.match(loggedOut, /focusable\(true\)[\s\S]*onClick\(\(\) => this.onTap\(\)\)/);
+  assert.match(loggedOut, /Text\('前往登录'\)[\s\S]*onClick\(\(\) => this.onTap\(\)\)/);
+  assert.doesNotMatch(loggedOut, /Button\('前往登录'|onKeyEvent/);
   assert.match(presentation, /width\(40\)\.height\(40\)\.borderRadius\(12\)/);
   assert.match(presentation, /left: 14, right: 14, top: 12, bottom: 12/);
   assert.match(presentation, /left: 16, right: 16, top: 14, bottom: 14/);

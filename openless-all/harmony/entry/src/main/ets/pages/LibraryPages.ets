@@ -124,17 +124,20 @@ export struct VocabPage {
   @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
   private confirmIds: string[] = [];
   private confirmKind: string = '';
-  private confirmController: CustomDialogController = new CustomDialogController({
-    builder: ConfirmDialog({ title: this.confirmTitle, message: this.confirmMessage, confirmLabel: this.confirmLabel,
-      onCancel: () => this.dismissConfirm(), onConfirm: () => this.acceptConfirm(),
-      onGone: () => Nav.releaseOverlay('vocab-confirm') }),
-    customStyle: true,
-    alignment: DialogAlignment.Center,
-    autoCancel: true,
-    openAnimation: { duration: AppStorage.get<boolean>('reduceMotion') === true ? 0 : Motion.base, curve: Curve.Friction },
-    closeAnimation: { duration: AppStorage.get<boolean>('reduceMotion') === true ? 0 : Motion.quick, curve: Curve.EaseIn },
-    cancel: () => this.dismissConfirm()
-  });
+  private confirmController?: CustomDialogController;
+
+  private openConfirmDialog(): void {
+    this.confirmController = new CustomDialogController({
+      builder: ConfirmDialog({ title: this.confirmTitle, message: this.confirmMessage, confirmLabel: this.confirmLabel,
+        onCancel: () => this.dismissConfirm(), onConfirm: () => this.acceptConfirm(),
+        onGone: () => { this.confirmController = undefined; Nav.releaseOverlay('vocab-confirm'); } }),
+      customStyle: true, alignment: DialogAlignment.Center, autoCancel: true,
+      openAnimation: { duration: this.reduceMotion ? 0 : 200, curve: Curve.EaseOut },
+      closeAnimation: { duration: this.reduceMotion ? 0 : 140, curve: Curve.EaseIn },
+      cancel: () => this.dismissConfirm()
+    });
+    this.confirmController.open();
+  }
   @StorageLink('vocabSelecting') selecting: boolean = false;
   @State private selectedIds: string[] = [];
   @State private fadingIds: string[] = [];
@@ -151,7 +154,7 @@ export struct VocabPage {
   aboutToDisappear(): void {
     this.viewActive = false;
     this.readGeneration++;
-    this.confirmController.close();
+    this.confirmController?.close();
     Store.put<boolean>('vocabSelecting', false);
   }
 
@@ -357,14 +360,14 @@ export struct VocabPage {
     this.confirmLabel = kind === 'all' ? '清空词典' : '删除';
     this.deleteConfirmOpen = true;
     Nav.acquireOverlay('vocab-confirm');
-    this.confirmController.open();
+    this.openConfirmDialog();
   }
 
   private dismissConfirm(): void {
     this.deleteConfirmOpen = false;
     this.confirmIds = [];
     this.confirmKind = '';
-    this.confirmController.close();
+    this.confirmController?.close();
     // Release only from ConfirmDialog's disappearance callback.
   }
 
@@ -571,6 +574,7 @@ export struct VocabPage {
   @Builder
   vocabularyMenu() {
     Menu() {
+      MenuItem({ content: '词库预设' }).onClick(() => this.openSheet(SHEET_PRESETS))
       MenuItem({ content: '选择词条' }).onClick(() => this.enterSelection())
       MenuItem({ content: '清空' }).enabled(this.entries.length > 0).onClick(() => this.confirmClear())
     }
@@ -866,7 +870,7 @@ export struct VocabPage {
     Row()
       .width(0)
       .height(0)
-      .bindSheet($$this.sheetOpen, this.sheetBody, {
+      .bindSheet($$this.sheetOpen, this.vocabularySheet, {
         preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM,
         width: this.isWide() ? 560 : '100%',
         height: SheetSize.FIT_CONTENT,
@@ -878,6 +882,40 @@ export struct VocabPage {
           Nav.releaseOverlay('library-sheet');
         }
       })
+  }
+
+  @Builder
+  vocabularySheet() {
+    if (this.sheetMode === SHEET_PRESETS) {
+      Column({ space: Space.sm }) {
+        Row() {
+          Text('词库预设').layoutWeight(1).fontSize(Type.cardTitle).fontColor(Palette.text1())
+          TextButton({ label: '关闭', onTap: () => this.closeSheet() })
+        }.width('100%')
+        Text('预设在鸿蒙端只读。选择词条可复制到添加表单，不会修改同步预设。')
+          .fontSize(Type.caption).fontColor(Palette.text2()).width('100%')
+        if (this.presets.length === 0) {
+          Text(this.loading ? '正在读取…' : '暂无可用预设').fontColor(Palette.text2())
+        } else {
+          Scroll() {
+            Column({ space: Space.sm }) {
+              ForEach(this.presets, (preset: VocabPreset) => {
+                Column() {
+                  Text((preset.name || '未命名预设') + (preset.enabled === false ? ' · 已停用' : ''))
+                    .fontSize(Type.label).fontColor(Palette.text1()).width('100%')
+                  ForEach(preset.phrases ?? [], (phrase: string) => {
+                    RowItem({ title: phrase, showChevron: true, onTap: () => {
+                      this.draft = phrase;
+                      this.sheetMode = SHEET_ADD;
+                    } })
+                  })
+                }.width('100%')
+              }, (preset: VocabPreset) => preset.id)
+            }.width('100%')
+          }.width('100%').constraintSize({ maxHeight: 320 })
+        }
+      }.width('100%').padding(Space.md)
+    } else { this.sheetBody() }
   }
 
   private formValue(): string {
@@ -1606,6 +1644,7 @@ export struct StylePage {
   @State private loginCode: string = '';
   @State private loginBusy: boolean = false;
   @State private likedIds: string[] = [];
+  @State private confirmedLikeCounts: Map<string, number> = new Map();
 
   // ── 两段共用的半模态：一个锚点 + sheetMode 决定内容 ───────────────────────
   @State @Watch('onSheetOwnership') private sheetOpen: boolean = false;
@@ -2089,7 +2128,7 @@ export struct StylePage {
     const pack: MarketplacePack | undefined = this.selectedMarketSummary();
     if (pack === undefined) return '';
     return (pack.authorLogin || '社区') + ' · 下载 ' + (pack.downloadCount ?? 0).toString() + ' · 喜欢 ' +
-      (pack.likeCount ?? 0).toString();
+      (this.confirmedLikeCounts.get(pack.id) ?? pack.likeCount ?? 0).toString();
   }
 
   private selectMarketPack(id: string): void {
@@ -2195,10 +2234,7 @@ export struct StylePage {
       if (!this.viewActive) return;
       this.likedIds = this.likedIds.filter((old: string) => old !== id);
       if (result.alreadyLiked) this.likedIds = this.likedIds.concat([id]);
-      this.marketPacks = this.marketPacks.map((pack: MarketplacePack) => {
-        if (pack.id === id) pack.likeCount = result.likeCount;
-        return pack;
-      });
+      this.confirmedLikeCounts.set(id, result.likeCount);
       notify(result.alreadyLiked ? '已点赞' : '已取消点赞');
     } catch (error) {
       if (this.viewActive) { this.error = (error as Error).message; notify('点赞操作失败：' + this.error); }
@@ -2248,6 +2284,9 @@ export struct StylePage {
         .opacity(this.styleScrolled ? 1 : 0).hitTestBehavior(HitTestMode.None)
       Row({ space: 10 }) {
         Blank().layoutWeight(1)
+        if (this.stylesEditing) {
+          TextButton({ label: '创建自定义风格', usable: !this.busy, onTap: () => this.startCreate() })
+        }
         Button({ type: ButtonType.Circle }) {
           if (this.stylesEditing) {
             SymbolGlyph(symbolOf('close')).fontSize(Size.toolbarIcon).fontColor([Palette.text1()])
@@ -2534,7 +2573,8 @@ export struct StylePage {
         ForEach(this.visibleMarket(), (pack: MarketplacePack) => {
           MarketStyleCard({ name: pack.name, description: pack.description ?? '', author: pack.authorLogin || '社区',
             downloads: pack.downloadCount ?? 0, installed: this.marketInstalled(pack), active: this.marketActive(pack), busy: this.busy,
-            onOpen: () => this.selectMarketPack(pack.id), onInstall: () => this.install(pack.id) })
+            liked: this.marketLiked(pack.id), likes: this.confirmedLikeCounts.get(pack.id) ?? pack.likeCount ?? 0,
+            onOpen: () => this.selectMarketPack(pack.id), onInstall: () => this.install(pack.id), onLike: () => this.like(pack.id) })
         }, (pack: MarketplacePack) => pack.id)
       }.width('100%')
     }
@@ -2685,6 +2725,8 @@ export struct StylePage {
           Group() {
             RowItem({ title: '语音提示词', showChevron: true, onTap: () => this.openMarketContent(0) })
             RowItem({ title: '使用示例', showChevron: true, showDivider: false, onTap: () => this.openMarketContent(1) })
+            TextButton({ label: this.marketLiked(this.marketSelectedId) ? '取消点赞' : '点赞',
+              usable: !this.busy && this.marketSelectedId.length > 0, onTap: () => this.like(this.marketSelectedId) })
           }
           if (this.error.length > 0) {
             ErrorNote({ message: this.error, onRetry: () => this.reload() })

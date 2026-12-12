@@ -113,10 +113,11 @@ test('partial batch failure only removes confirmed IDs and retains failed select
   assert.match(page.error, /已删除 1 项.*disk full/);
 });
 
-test('dictionary More has exactly two actions and clear snapshots all IDs, independent of filters', async () => {
+test('dictionary More exposes presets and clear snapshots all IDs, independent of filters', async () => {
   const source = read('pages/LibraryPages.ets');
   const menu = source.slice(source.indexOf('  vocabularyMenu()'), source.indexOf('  selectionFooter()'));
-  assert.deepEqual([...menu.matchAll(/MenuItem\(\{ content: '([^']+)'/g)].map((match) => match[1]), ['选择词条', '清空']);
+  assert.deepEqual([...menu.matchAll(/MenuItem\(\{ content: '([^']+)'/g)].map((match) => match[1]), ['词库预设', '选择词条', '清空']);
+  assert.match(menu, /openSheet\(SHEET_PRESETS\)/);
   const calls = [];
   const page = vocabulary({ removeVocabulary: async (id) => calls.push(id) });
   page.query = 'OpenLess';
@@ -133,7 +134,7 @@ test('dictionary More has exactly two actions and clear snapshots all IDs, indep
   await tick();
   assert.deepEqual(calls, ['one', 'two']);
   assert.deepEqual(Array.from(page.entries, (entry) => entry.id), ['new']);
-  assert.equal(page.confirmController.visible, false);
+  assert.equal(page.confirmController, undefined, 'native disappearance releases the controller');
   assert.equal(page.deleteConfirmOpen, false);
 });
 
@@ -152,14 +153,16 @@ test('custom native confirmation shares geometry, safe default focus and back di
   page.confirmClear();
   page.onOverlayBack();
   assert.equal(page.deleteConfirmOpen, false);
-  assert.equal(page.confirmController.visible, false);
+  assert.equal(page.confirmController, undefined);
 });
 
 test('word forms wrap compact content, retain live validation and do not nest expanding detail scrolls', () => {
   const source = read('pages/LibraryPages.ets').split('@Component\nexport struct CorrectionsPage')[0];
   const sheet = source.slice(source.indexOf('  sheetHost()'));
   assert.match(sheet, /height: SheetSize\.FIT_CONTENT/);
-  assert.doesNotMatch(sheet, /SheetSize\.MEDIUM|this\.detailBody\(false\)|Scroll\(\)|layoutWeight\(1\)\s*\.scrollBar/);
+  const form = sheet.slice(sheet.indexOf('  sheetBody()'));
+  assert.doesNotMatch(form, /SheetSize\.MEDIUM|this\.detailBody\(false\)|Scroll\(\)|layoutWeight\(1\)\s*\.scrollBar/);
+  assert.match(sheet, /Scroll\(\)[\s\S]*maxHeight: 320/, 'preset browser is bounded');
   assert.match(sheet, /this\.formError\(\)\.length === 0/);
   assert.match(sheet, /Text\(this\.formError\(\)\)/);
   assert.doesNotMatch(sheet, /备注|draftNote|detailNote/);

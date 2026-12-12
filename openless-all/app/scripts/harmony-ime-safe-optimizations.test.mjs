@@ -19,7 +19,9 @@ function probe(names, extra = '') {
     playKeySound(){} grantValid(g){return g.generation===this.generation;}
     restrictedGrant(){return {generation:this.generation};}requireFullAccess(){return true;}
     deleteText(){writes.push('delete');return Promise.resolve(true);}
+    clipboardLoaded=true; cloudSettings={};
     insertRestrictedClipboard(t){writes.push(t);}saveClipboard(){writes.push('saved');}
+    ${members(session,['canMutateClipboard'])}
     ${extra}
     ${members(session,names)}
   }`;

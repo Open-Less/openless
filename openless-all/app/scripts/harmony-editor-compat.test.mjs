@@ -126,7 +126,8 @@ function host(
     preferences: {
       removePreferencesFromCache: async () => {},
       getPreferences: async () => ({
-        get: async (key) => (autoClipboard && key === 'clipboard_history' ? '[]' : false),
+        has: async () => false,
+        get: async (key, fallback) => (autoClipboard && key === 'clipboard_history' ? '[]' : fallback),
         put: async () => {},
         flush: async () => {},
       }),
@@ -309,6 +310,7 @@ for (const [attribute, expectedRecords] of [
   await pasted.drain();
   let recorded = 0;
   pasted.session.clipboard = {
+    load: () => {},
     add: () => {
       recorded++;
     },
@@ -395,6 +397,8 @@ autoClipboard.clipboardDelay(
 );
 autoClipboard.session.refreshClipboard();
 autoClipboard.session.detach();
+assert.equal(autoClipboard.state.get('clipboardHistoryReady'), false);
+assert.equal(autoClipboard.state.get('clipboardItems').length, 0, 'detach immediately clears the projection');
 finishClipboard({ getPrimaryText: () => '过期读取不得入库' });
 await autoClipboard.drain();
 assert.equal(
@@ -404,8 +408,8 @@ assert.equal(
 );
 assert.equal(
   autoClipboard.state.get('clipboardItems').length,
-  1,
-  'stale clipboard reads cannot update another editor',
+  0,
+  'stale clipboard reads cannot recreate a cleared projection',
 );
 for (const inputPattern of [10, undefined]) {
   const privateClipboard = host(

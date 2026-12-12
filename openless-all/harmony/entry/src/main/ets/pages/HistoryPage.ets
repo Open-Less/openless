@@ -105,21 +105,23 @@ export struct HistoryPage {
   @State private confirmTitle: string = '';
   @State private confirmMessage: string = '';
   @State private statusFilter: number = 0;
-  @State private fadingIds: string[] = [];
-  @State private collapsingIds: string[] = [];
   private clearTarget: boolean = false;
   @State private mutationBusy: boolean = false;
   private readGeneration: number = 0;
-  private confirmController: CustomDialogController = new CustomDialogController({
-    builder: ConfirmDialog({ title: this.confirmTitle, message: this.confirmMessage,
-      onCancel: () => this.dismissConfirm(), onConfirm: () => this.confirmDelete(),
-      onGone: () => Nav.releaseOverlay('history-confirm') }),
-    customStyle: true, alignment: DialogAlignment.Center, autoCancel: true,
-    openAnimation: { duration: AppStorage.get<boolean>('reduceMotion') === true ? 0 : Motion.base, curve: Curve.Friction },
-    closeAnimation: { duration: AppStorage.get<boolean>('reduceMotion') === true ? 0 : Motion.quick, curve: Curve.EaseIn },
-    cancel: () => this.dismissConfirm()
-  });
-  @State private deleteId: string = '';
+  private confirmController?: CustomDialogController;
+
+  private openConfirmDialog(): void {
+    this.confirmController = new CustomDialogController({
+      builder: ConfirmDialog({ title: this.confirmTitle, message: this.confirmMessage,
+        onCancel: () => this.dismissConfirm(), onConfirm: () => this.confirmDelete(),
+        onGone: () => { this.confirmController = undefined; Nav.releaseOverlay('history-confirm'); } }),
+      customStyle: true, alignment: DialogAlignment.Center, autoCancel: true,
+      openAnimation: { duration: this.reduceMotion ? 0 : 200, curve: Curve.EaseOut },
+      closeAnimation: { duration: this.reduceMotion ? 0 : 140, curve: Curve.EaseIn },
+      cancel: () => this.dismissConfirm()
+    });
+    this.confirmController.open();
+  }
   @State private busy: boolean = false;
   @State private error: string = '';
   @State private detailError: string = '';
@@ -247,7 +249,7 @@ export struct HistoryPage {
 
   /** True while a record replaces the list (compact windows only). */
   private detailOpen(): boolean {
-    return !this.isWide() && this.tab === 0 && this.activeEntry() !== undefined;
+    return !this.isWide() && !this.selecting && this.tab === 0 && this.activeEntry() !== undefined;
   }
 
   private isWide(): boolean {
@@ -289,10 +291,7 @@ export struct HistoryPage {
 
   private requestSelectedDelete(): void {
     if (this.selectedIds.length === 0 || this.mutationBusy) return;
-    this.requestDelete(this.selectedIds[0]);
-    if (!this.deleteOpen) return;
-    this.deleteIds = this.selectedIds.slice();
-    this.confirmTitle = '删除所选 ' + this.deleteIds.length.toString() + ' 条记录？';
+    this.requestDelete('', false, this.selectedIds);
   }
 
   private copySelected(): void {
@@ -504,38 +503,32 @@ export struct HistoryPage {
   }
 
   private dismissConfirm(): void {
-    this.confirmController.close();
+    this.confirmController?.close();
     this.deleteOpen = false;
-    this.deleteId = '';
     this.clearTarget = false;
     this.deleteIds = [];
   }
 
-  private requestDelete(id: string, clear: boolean = false): void {
+  private requestDelete(id: string, clear: boolean = false, selection?: string[]): void {
     if (this.busy || this.mutationBusy || !this.pageActive || Nav.ownsOverlay('history-confirm')) return;
-    if (!clear && !this.entries.some((entry: HistoryEntry) => entry.id === id)) return;
-    if (clear && this.entries.length === 0) return;
-    this.deleteId = id;
+    const ids = clear ? [] : (selection ?? [id]).filter((target: string) =>
+      this.entries.some((entry: HistoryEntry) => entry.id === target));
+    if (clear ? this.entries.length === 0 : ids.length === 0) return;
+    this.deleteIds = ids;
     this.clearTarget = clear;
-    this.confirmTitle = clear ? '清空全部历史？' : '删除这条记录？';
-    this.confirmMessage = clear ? '本机所有识别记录及其录音将被删除，词典和活动统计不受影响。此操作不可撤销。' :
-      '这条记录及其录音将从本机删除。此操作不可撤销。';
+    this.confirmTitle = clear ? '清空识别历史？' : selection ? '删除所选 ' + ids.length.toString() + ' 条记录？' : '删除这条记录？';
+    this.confirmMessage = clear ? '识别记录及其录音将被删除。速记、词典和活动统计会保留。此操作不可撤销。' :
+      (selection ? '所选记录' : '这条记录') + '及其录音将从本机删除。此操作不可撤销。';
     this.deleteOpen = true;
     Nav.acquireOverlay('history-confirm');
-    this.confirmController.open();
+    this.openConfirmDialog();
   }
 
   private async confirmDelete(): Promise<void> {
     if (!this.deleteOpen || this.busy || this.mutationBusy || !this.pageActive) return;
     // Snapshot the confirmed target before closing the modal or awaiting Core.
-    const id: string = this.deleteId;
     const clear: boolean = this.clearTarget;
-    if (!clear && !this.entries.some((entry: HistoryEntry) => entry.id === id)) {
-      this.dismissConfirm();
-      return;
-    }
-    const ids: string[] = clear ? this.entries.map((entry: HistoryEntry) => entry.id) :
-      (this.deleteIds.length > 0 ? this.deleteIds.slice() : [id]);
+    const ids: string[] = this.deleteIds.slice();
     if (ids.some((target: string) => !this.entries.some((entry: HistoryEntry) => entry.id === target))) {
       this.dismissConfirm();
       return;
@@ -546,22 +539,31 @@ export struct HistoryPage {
     this.loading = false;
     this.dismissConfirm();
     const confirmedIds: string[] = [];
+    let cleanupFailed = false;
+    let reconcile = false;
+    this.playbackGeneration++;
     try {
       await this.audio.stop();
       this.playing = false;
       if (clear) {
-        await Api.clearHistory();
-        confirmedIds.push(...ids);
+        const result = await Api.clearHistory();
+        cleanupFailed = result.cleanupFailed;
+        if (result.remaining) {
+          const remaining = result.remaining;
+          confirmedIds.push(...this.entries.filter((entry: HistoryEntry) =>
+            !remaining.some((row: HistoryEntry) => row.id === entry.id)).map((entry: HistoryEntry) => entry.id));
+        } else reconcile = true;
       } else {
         for (const target of ids) {
-          await Api.deleteHistoryEntry(target);
+          const result = await Api.deleteHistoryEntry(target);
+          cleanupFailed = cleanupFailed || result.cleanupFailed;
           confirmedIds.push(target);
         }
       }
       if (!this.pageActive) return;
       this.selectedIds = [];
       this.selecting = false;
-      notify(clear ? '已清空历史' : '已删除');
+      if (!cleanupFailed) notify(clear ? '已清空识别历史' : '已删除');
     } catch (error) {
       if (this.pageActive) {
         this.error = (error as Error).message;
@@ -571,38 +573,29 @@ export struct HistoryPage {
       // Even a partially failed batch removes only Core-confirmed IDs, in one exit.
       if (this.pageActive && confirmedIds.length > 0) {
         if (confirmedIds.indexOf(this.detailId) >= 0) Store.put<string>('detailId', '');
-        await this.applyConfirmedRemoval(confirmedIds);
+        this.applyConfirmedRemoval(confirmedIds);
         this.selectedIds = this.selectedIds.filter((target: string) => confirmedIds.indexOf(target) < 0);
       }
       this.mutationBusy = false;
-      if (this.pageActive) this.busy = false;
+      if (this.pageActive) {
+        this.busy = false;
+        if (reconcile) await this.reload();
+        if (cleanupFailed) notify('记录已删除，但部分录音文件未能清理');
+      }
     }
   }
 
   private finishRemoval(ids: string[]): void {
     this.entries = this.entries.filter((entry: HistoryEntry) => ids.indexOf(entry.id) < 0);
-    this.fadingIds = [];
-    this.collapsingIds = [];
   }
 
-  private async applyConfirmedRemoval(ids: string[]): Promise<void> {
-    if (this.reduceMotion) {
-      this.finishRemoval(ids);
-      return;
-    }
-    await new Promise<void>((resolve: () => void) => {
-      this.getUIContext().animateTo({ duration: Motion.quick, curve: Curve.EaseOut, onFinish: () => {
-        if (!this.pageActive) { resolve(); return; }
-        this.getUIContext().animateTo({ duration: Motion.base, curve: Curve.EaseInOut, onFinish: () => {
-          if (this.pageActive) this.finishRemoval(ids);
-          resolve();
-        } }, () => { this.collapsingIds = ids.slice(); });
-      } }, () => { this.fadingIds = ids.slice(); });
-    });
+  private applyConfirmedRemoval(ids: string[]): void {
+    // List transition is presentation only; never await an animation callback to commit.
+    this.finishRemoval(ids);
   }
 
   private async togglePlayback(entry: HistoryEntry): Promise<void> {
-    if (!this.pageActive || this.detailId !== entry.id) return;
+    if (!this.pageActive || this.mutationBusy || this.detailId !== entry.id) return;
     const detailGeneration: number = this.detailGeneration;
     const playbackGeneration: number = ++this.playbackGeneration;
     if (this.playing) {
@@ -615,8 +608,7 @@ export struct HistoryPage {
       const payload = await Api.readRecording(entry.id);
       if (!this.ownsDetail(entry.id, detailGeneration) ||
         playbackGeneration !== this.playbackGeneration) return;
-      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      await this.audio.play(context.cacheDir, entry.id, payload.base64, (playing: boolean) => {
+      await this.audio.play(payload.path, payload.size, (playing: boolean) => {
         if (this.ownsDetail(entry.id, detailGeneration) &&
           playbackGeneration === this.playbackGeneration) this.playing = playing;
       });
@@ -849,7 +841,9 @@ export struct HistoryPage {
     Row({ space: 8 }) {
       Text(this.selecting ? '选择记录' : '历史').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold)
         .fontColor(Palette.text1()).layoutWeight(1)
-      if (this.selecting) {
+      if (this.tab === 1) {
+        TextButton({ label: '返回记录', onTap: () => { this.tab = 0; } })
+      } else if (this.selecting) {
         TextButton({ label: '全选', onTap: () => { this.selectedIds = this.filteredEntries().map((entry: HistoryEntry) => entry.id); } })
         TextButton({ label: '完成', onTap: () => { this.selecting = false; this.selectedIds = []; } })
       } else {
@@ -871,6 +865,7 @@ export struct HistoryPage {
   @Builder
   cornerMenu() {
     Column() {
+      TextButton({ label: '速记', onTap: () => { this.cornerOpen = false; this.tab = 1; } })
       this.cornerAction('选择记录', $r('app.media.history_select'), false, () => {
         this.cornerOpen = false; this.selecting = true; this.closeSearch();
       })
@@ -917,27 +912,28 @@ export struct HistoryPage {
       .width('100%')
       .layoutWeight(1)
       .alignItems(VerticalAlign.Top)
-    } else if (this.activeEntry() !== undefined) {
+    } else if (!this.selecting && this.activeEntry() !== undefined) {
       this.errorNote()
       this.detailComponent()
     } else {
       if (this.dateFilter) { this.filterArea() }
       this.errorNote()
       this.listPane()
-      Column() {
-        if (this.selecting) {
-          Row() {
-            TextButton({ label: '复制', onTap: () => this.copySelected() })
-            Text('已选 ' + this.selectedIds.length.toString() + ' 条').layoutWeight(1).textAlign(TextAlign.Center)
-              .fontColor(Palette.text2())
-            TextButton({ label: '删除', usable: this.selectedIds.length > 0 && !this.mutationBusy,
-              onTap: () => this.requestSelectedDelete() })
-          }.width('100%').height(48)
-        } else { this.historySearch() }
-      }
-      .width('100%')
-      .padding({ bottom: 0 })
+      if (!this.selecting) this.historySearch()
     }
+    if (this.selecting) this.batchActions()
+  }
+
+  @Builder
+  batchActions() {
+    Row() {
+      TextButton({ label: '复制', usable: this.selectedIds.length > 0 && !this.mutationBusy,
+        onTap: () => this.copySelected() })
+      Text('已选 ' + this.selectedIds.length.toString() + ' 条').layoutWeight(1).textAlign(TextAlign.Center)
+        .fontColor(Palette.text2())
+      TextButton({ label: '删除', usable: this.selectedIds.length > 0 && !this.mutationBusy,
+        onTap: () => this.requestSelectedDelete() })
+    }.width('100%').height(48)
   }
 
   @Builder
@@ -1045,8 +1041,6 @@ export struct HistoryPage {
             }).geometryTransition(this.isWide() || this.reduceMotion ? '' : 'history-record-' + entry.id)
             }.width('100%')
           }
-          .opacity(this.fadingIds.indexOf(entry.id) >= 0 ? 0 : 1)
-          .height(this.collapsingIds.indexOf(entry.id) >= 0 ? 0 : undefined)
           .clip(true)
           .transition(TransitionEffect.OPACITY.animation({ duration: this.reduceMotion ? 0 : Motion.quick }))
         }, (entry: HistoryEntry) => entry.id)

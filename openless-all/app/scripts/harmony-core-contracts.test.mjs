@@ -26,7 +26,7 @@ function compile(source, globals = {}) {
   return exports;
 }
 
-// 1. Api.ets strict Core wire contracts: retranscribe sessionId, readRecording data URL, writePipelineMode.
+// 1. Api.ets strict Core wire contracts: retranscription, archive address, and pipeline settings.
 {
   const calls = [];
   class HarmonyApi {
@@ -40,7 +40,7 @@ function compile(source, globals = {}) {
       }
       if (command === 'read_audio_recording') {
         assert.equal(typeof args.sessionId, 'string');
-        return JSON.stringify({ ok: true, value: 'data:audio/wav;base64,UklGRg==' });
+        return JSON.stringify({ ok: true, value: { path: '/files/openless/recordings/session-123.wav', size: 32044 } });
       }
       if (command === 'create_channel') {
         return JSON.stringify({ ok: true, value: 'created-channel-42' });
@@ -84,11 +84,8 @@ function compile(source, globals = {}) {
   const retranscribed = await Api.retranscribe('session-123');
   assert.equal(retranscribed.text, 'ok');
   const recording = await Api.readRecording('session-123');
-  assert.equal(
-    recording.base64,
-    'UklGRg==',
-    'readRecording must unwrap data:audio/wav;base64, strings',
-  );
+  assert.equal(recording.path, '/files/openless/recordings/session-123.wav');
+  assert.equal(recording.size, 32044);
   const created = await Api.createChannel('asr', 'bailian', 'My Bailian');
   assert.equal(
     created.id,
@@ -121,40 +118,26 @@ function compile(source, globals = {}) {
   assert.deepEqual(calls.at(-1), { command: 'marketplace_detail', args: { packId: 'remote-pack' } });
 }
 
-// 2. AudioPlayback strips data URL prefix defensively before Base64 decoding.
+// 2. Playback opens only the private archive read-only, even for a large recording.
 {
-  const decoded = [];
-  let fd = 0;
+  const opened = [], closed = [];
+  const path = '/files/openless/recordings/s1.wav';
+  const native = { state: 'initialized', on() {}, async prepare() {}, async play() {}, async release() {} };
   const fs = {
-    OpenMode: { CREATE: 1, READ_WRITE: 2, TRUNC: 4, READ_ONLY: 8 },
-    openSync: (path) => ({ fd: ++fd, path }),
-    writeSync: () => {},
-    closeSync: () => {},
+    OpenMode: { READ_ONLY: 8 },
+    open: async (...args) => { opened.push(args); return { fd: 42 }; },
+    close: async (file) => closed.push(file.fd),
   };
   const { AudioPlayback } = compile(read('common/AudioPlayback.ets'), {
-    fs,
-    util: {
-      Base64Helper: class {
-        decodeSync(value) {
-          decoded.push(value);
-          return new Uint8Array([1, 2, 3, 4]);
-        }
-      },
-    },
-    media: {
-      createAVPlayer: async () => ({
-        on() {},
-        async prepare() {},
-        async play() {},
-        async stop() {},
-        async release() {},
-      }),
-    },
+    fs, media: { createAVPlayer: async () => native },
   });
   const player = new AudioPlayback();
-  await player.play('/cache', 's1', 'data:audio/wav;base64,AAAA', () => {});
-  assert.deepEqual(decoded, ['AAAA']);
+  await player.play(path, 64 * 1024 * 1024, () => {});
+  assert.deepEqual(opened, [[path, 8]]);
+  assert.equal(native.fdSrc.fd, 42);
+  assert.equal(native.fdSrc.length, 64 * 1024 * 1024);
   await player.stop();
+  assert.deepEqual(closed, [42]);
 }
 
 // 3. StylePage GitHub device flow handles canonical Core expiresInSecs / intervalSecs fields.
@@ -396,7 +379,7 @@ function compile(source, globals = {}) {
   assert.deepEqual(writes.at(-1), ['日本語', 7]);
   assert.equal(page.targetName(), '日本語');
   assert.equal(prefs.defaultMode, 'light', 'target changes never modify polish mode');
-  page.cancelPicker(); page.openPicker(true); await page.saveTarget();
+  page.cancelPicker(); page.onPickerDisappear(); page.openPicker(true); await page.saveTarget();
   assert.deepEqual(writes.at(-1), ['', 8]);
   assert.equal(page.translationOn(), false);
   assert.equal(Labels.polishMode('light'), '轻度润色');

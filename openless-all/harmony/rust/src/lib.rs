@@ -3,14 +3,14 @@ pub mod host_profiles;
 use host_profiles::HostProfileFactories as _;
 mod credentials;
 mod encrypted_sync;
-mod sync_log;
 mod history;
-mod omni_channels;
 pub mod ime_actor;
+mod omni_channels;
 #[path = "../../../app/shared/remote_tls/mobile_host.rs"]
 mod remote_microphone;
 mod self_test;
 mod siwc;
+mod sync_log;
 mod update;
 mod voice_configuration;
 use openless_core::{BackendConfig, BackendDependencies, OpenLessBackend};
@@ -217,12 +217,16 @@ fn build_unstarted_host(
             backend: Arc::downgrade(&backend),
         }))
         .map_err(|e| e.to_string())?;
-    Ok(Host {
+    let host = Host {
         runtime,
         backend,
         credentials,
         polisher,
-    })
+    };
+    if let Err(error) = history::purge_legacy_playback(&host) {
+        eprintln!("legacy recording cache cleanup incomplete: {error}");
+    }
+    Ok(host)
 }
 fn required<'a>(args: &'a Value, field: &str) -> Result<&'a str, String> {
     args[field]
@@ -310,8 +314,14 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 required(&args, "text")?.into(),
                 openless_core::DictationStartOptions {
                     insert_text: false,
-                    translation_requested: args["translationRequested"].as_bool().unwrap_or_else(||
-                        !b.get_preferences().translation_target_language.trim().is_empty()),
+                    translation_requested: args["translationRequested"].as_bool().unwrap_or_else(
+                        || {
+                            !b.get_preferences()
+                                .translation_target_language
+                                .trim()
+                                .is_empty()
+                        }
+                    ),
                     ..Default::default()
                 },
                 host.polisher.as_ref()
@@ -589,8 +599,9 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 return Err("stop the active recording before deleting it".into());
             }
             b.delete_history(id).map_err(|e| e.to_string())?;
-            history::remove_audio(host, id)?;
-            Value::Null
+            let cleanup_failed = history::remove_audio(host, id).is_err()
+                | history::purge_legacy_playback(host).is_err();
+            json!({"cleanupFailed": cleanup_failed})
         }
         "clear_history" => {
             if b.snapshot().dictation.session_id.is_some() {
@@ -598,12 +609,14 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             }
             let entries = b.list_history().map_err(|e| e.to_string())?;
             b.clear_history().map_err(|e| e.to_string())?;
+            let remaining = b.list_history().map_err(|e| e.to_string());
+            let mut cleanup_failed = history::purge_legacy_playback(host).is_err();
             for entry in entries {
                 if entry.source != openless_core::HistorySource::QuickNote {
-                    history::remove_audio(host, &entry.id)?;
+                    cleanup_failed |= history::remove_audio(host, &entry.id).is_err();
                 }
             }
-            Value::Null
+            json!({"cleanupFailed": cleanup_failed, "remaining": remaining.ok()})
         }
         "list_vocab" => json!(b.list_vocabulary().map_err(|e| e.to_string())?),
         "get_activity_stats" => json!(b.list_activity().map_err(|e| e.to_string())?),

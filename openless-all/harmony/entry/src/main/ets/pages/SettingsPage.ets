@@ -104,7 +104,7 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
     title: '外观与语言',
     symbol: 'style',
     keywords: '外观与语言 外观 颜色模式 颜色 模式 主题 深色 浅色 跟随系统 语言 界面语言 ' +
-      'appearance theme color language'
+      '减少动效 动画 appearance theme color language motion'
   },
   {
     id: 'privacy',
@@ -155,6 +155,8 @@ export struct SettingsPage {
   private themePersisting: boolean = false;
   @StorageLink('accentIndex') accentIndex: number = 0;
   @State private appearanceSaving: boolean = false;
+  @StorageLink('reduceMotion') private reduceMotion: boolean = false;
+  @State private motionSaving: boolean = false;
   @State private accentPress: PressFeedback = new PressFeedback();
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @State @Watch('onSettingsOverlay') private languageOpen: boolean = false;
@@ -209,6 +211,7 @@ export struct SettingsPage {
   @State @Watch('onSettingsOverlay') private clearOpen: boolean = false;
   @State @Watch('onSettingsOverlay') private syncDeleteOpen: boolean = false;
   @State @Watch('onSettingsOverlay') private logoutOpen: boolean = false;
+  @State private logoutCustomSync: boolean = false;
   @State @Watch('onSettingsOverlay') private restoreOpen: boolean = false;
   @State private updateChannel: string = 'stable';
   @State private updateChecking: boolean = false;
@@ -801,10 +804,10 @@ export struct SettingsPage {
     if (this.clearing) return;
     this.clearing = true;
     try {
-      await Api.clearHistory();
+      const result = await Api.clearHistory();
       this.clearOpen = false;
-      this.historyCount = 0;
-      notify('本机历史已清空');
+      if (result.remaining) this.historyCount = result.remaining.length;
+      notify(result.cleanupFailed ? '记录已删除，但部分录音文件未能清理' : '本机识别历史已清空');
       this.error = '';
       await this.reload();
     } catch (error) {
@@ -966,6 +969,26 @@ export struct SettingsPage {
   private async startLogin(): Promise<void> {
     if (this.loginBusy || this.syncing || !this.viewActive) return;
     await LoginSession.start();
+  }
+
+  private async changeSyncSession(signOut: boolean): Promise<void> {
+    if (this.syncing || this.loginBusy || !this.encrypted?.account) return;
+    this.syncing = true;
+    try {
+      const result = await EncryptedSync.status(signOut ? 'cloud_sync_e2ee_sign_out' : 'cloud_sync_e2ee_lock');
+      if (!this.viewActive) return;
+      this.encrypted = result;
+      this.clearSyncSecrets();
+      if (signOut) this.logoutOpen = false;
+      notify(signOut ? '已退出自建同步账户' : '已锁定加密同步');
+    } catch (error) {
+      if (this.viewActive) {
+        notify((error as Error).message || '同步账户操作失败');
+        try { this.encrypted = await EncryptedSync.status(); } catch (_) {}
+      }
+    } finally {
+      this.syncing = false;
+    }
   }
 
   private async logoutAccount(): Promise<void> {
@@ -1507,6 +1530,14 @@ export struct SettingsPage {
           onTap: () => { this.serverDraft = this.encrypted?.serviceOrigin ?? ''; this.sheetError = ''; this.serverOpen = true; } })
         AccountSettingRow({ title: '同步账户', value: this.encrypted === null ? '读取失败，请刷新重试' :
           (this.encrypted.account?.login ?? '未登录同步服务器') })
+        if (this.encrypted?.account && this.encrypted.keyState === 'unlocked') {
+          AccountSettingRow({ title: '锁定加密同步', interactive: !this.syncing && !this.loginBusy,
+            onTap: () => this.changeSyncSession(false) })
+        }
+        if (this.encrypted?.account && this.encrypted.serviceOrigin !== 'https://apic.openless.top:9443') {
+          SettingsDangerRow({ label: '退出自建同步账户', usable: !this.syncing && !this.loginBusy,
+            onTap: () => { this.logoutCustomSync = true; this.logoutOpen = true; } })
+        }
         AccountSettingRow({ title: '加密云同步',
           value: this.encrypted?.enabled === true ? (this.encrypted?.keyState === 'locked' ? '已锁定（需输入密码）' : '已解锁 · 自动同步') : '未开启',
           icon: $r('app.media.account_cloud') })
@@ -1533,8 +1564,8 @@ export struct SettingsPage {
       }
       if (this.syncLoggedIn) {
         AccountSection() {
-          SettingsDangerRow({ label: '退出账户', usable: !this.syncing && !this.loginBusy,
-            showDivider: false, onTap: () => { this.logoutOpen = true; } })
+          SettingsDangerRow({ label: '退出 GitHub 账户', usable: !this.syncing && !this.loginBusy,
+            showDivider: false, onTap: () => { this.logoutCustomSync = false; this.logoutOpen = true; } })
         }
       }
   }
@@ -1884,6 +1915,16 @@ export struct SettingsPage {
     }.padding(18).width('100%').backgroundColor(Palette.bgElevated())
   }
 
+  private async saveReduceMotion(enabled: boolean): Promise<void> {
+    if (this.motionSaving) return;
+    this.motionSaving = true;
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await Appearance.saveMotion(context, enabled);
+    } catch (_) { notify('减少动效设置保存失败，请重试'); }
+    finally { this.motionSaving = false; }
+  }
+
   /** iOS 风格与翻译的第二行 (界面语言与外观), as HarmonyOS can actually offer it. */
   @Builder
   appearanceGroup() {
@@ -1892,6 +1933,11 @@ export struct SettingsPage {
         AppearanceSegment({ items: THEME_LABELS, selected: this.themeIndex(),
           onSelect: (index: number) => this.applyThemeIndex(index) }).enabled(!this.busy)
       }.width('100%').padding(16)
+    }
+    SettingsSection({ title: '动效' }) {
+      SettingSwitch({ label: '减少动效', hint: '减少主应用的位移、缩放和过渡；保留系统焦点与状态反馈。',
+        checked: this.reduceMotion, requestOnly: true, showDivider: false,
+        onToggle: (enabled: boolean) => this.saveReduceMotion(enabled) }).enabled(!this.motionSaving)
     }
     SettingsSection({ title: '主题颜色' }) {
       Column({ space: 12 }) {
@@ -1906,8 +1952,8 @@ export struct SettingsPage {
             Button(this.accentIndex === index ? '✓' : '', { type: ButtonType.Circle })
               .width(36).height(36).backgroundColor(color).fontColor(Color.White)
               .stateEffect(false)
-              .scale({ x: (this.accentIndex === index ? 1.1 : 1) * this.accentPress.value(color),
-                y: (this.accentIndex === index ? 1.1 : 1) * this.accentPress.value(color) })
+              .scale({ x: this.reduceMotion ? 1 : (this.accentIndex === index ? 1.1 : 1) * this.accentPress.value(color),
+                y: this.reduceMotion ? 1 : (this.accentIndex === index ? 1.1 : 1) * this.accentPress.value(color) })
               .onTouch((event: TouchEvent) => this.accentPress.touch(this.getUIContext(), event, color, 0.92))
               .accessibilityText(ACCENT_NAMES[index]).accessibilitySelected(this.accentIndex === index)
               .onClick(() => this.saveAppearance(index, this.canvasStyle))
@@ -1927,7 +1973,9 @@ export struct SettingsPage {
         onTap: () => { this.languageOpen = true; } })
     }
     Column() {}.bindSheet($$this.languageOpen, this.languageSheet(), {
-      preferType: SheetType.BOTTOM, height: 340, showClose: false, dragBar: false,
+      preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM, width: this.isWide() ? 480 : '100%',
+      height: 340, showClose: false, dragBar: false,
+      onWillDismiss: (action: DismissSheetAction) => { if (!this.languageSaving) action.dismiss(); },
       radius: LengthMetrics.vp(Radius.settingsSheet), backgroundColor: Palette.bgElevated(), maskColor: Palette.scrim(),
       onDisappear: () => { this.languageOpen = false; Nav.releaseOverlay('settings-language'); }
     })
@@ -1984,7 +2032,9 @@ export struct SettingsPage {
     SettingsSection({ title: this.versionLabel() }) {
       RowItem({ symbol: 'mic', title: '语音输入与全拼键盘' })
       RowItem({ symbol: 'sparkles', title: '风格润色与实时翻译' })
-      RowItem({ symbol: 'list', title: '个人词典与加密同步', showDivider: false })
+      RowItem({ symbol: 'list', title: '个人词典与加密同步' })
+      RowItem({ symbol: 'sparkles', title: '选取助手', subtitle: '仅处理在本应用输入的内容',
+        showChevron: true, showDivider: false, onTap: () => Nav.go(Nav.SELECTION) })
     }
     SettingsSection({
       title: '更新',
@@ -2150,14 +2200,16 @@ export struct SettingsPage {
 
     Row().width(0).height(0)
       .bindSheet($$this.serverOpen, this.serverSheet, {
-        preferType: SheetType.BOTTOM, height: SheetSize.FIT_CONTENT, showClose: false,
+        preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM, width: this.isWide() ? 480 : '100%',
+        height: SheetSize.FIT_CONTENT, showClose: false,
         radius: LengthMetrics.vp(Radius.settingsSheet),
         onWillDismiss: () => { if (!this.syncing) this.serverOpen = false; },
         onDisappear: () => { this.serverToken = ''; this.serverOpen = false; Nav.releaseOverlay('settings-server'); }
       })
     Row().width(0).height(0)
       .bindSheet($$this.passwordOpen, this.passwordSheet, {
-        preferType: SheetType.BOTTOM, height: SheetSize.FIT_CONTENT, showClose: false,
+        preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM, width: this.isWide() ? 480 : '100%',
+        height: SheetSize.FIT_CONTENT, showClose: false,
         radius: LengthMetrics.vp(Radius.settingsSheet),
         onWillDismiss: () => { if (!this.syncing) this.passwordOpen = false; },
         onDisappear: () => { this.clearSyncSecrets(); this.passwordOpen = false; Nav.releaseOverlay('settings-password'); }
@@ -2168,7 +2220,7 @@ export struct SettingsPage {
         width: this.isWide() ? 420 : '100%', height: SheetSize.FIT_CONTENT,
         dragBar: false, showClose: false, backgroundColor: Color.Transparent,
         maskColor: Palette.scrim(), radius: LengthMetrics.vp(0),
-        onWillDismiss: () => { if (!this.loginBusy) this.logoutOpen = false; },
+        onWillDismiss: () => { if (!this.loginBusy && !this.syncing) this.logoutOpen = false; },
         onDisappear: () => { this.logoutOpen = false; Nav.releaseOverlay('settings-logout'); }
       })
     Row().width(0).height(0)
@@ -2231,9 +2283,12 @@ export struct SettingsPage {
 
   @Builder
   logoutSheet() {
-    SettingsActionSheet({ title: '退出 GitHub 账户？', message: '退出后将停止跨设备云同步，可随时重新登录。',
-      label: this.loginBusy ? '正在退出…' : '退出账户', busy: this.loginBusy,
-      onConfirm: () => this.logoutAccount(), onCancel: () => { this.logoutOpen = false; } })
+    SettingsActionSheet({ title: this.logoutCustomSync ? '退出自建同步账户？' : '退出 GitHub 账户？',
+      message: this.logoutCustomSync ? '将断开自建服务器，不删除本机数据，也不退出 GitHub。' :
+        '将退出 GitHub；不会删除本机数据。',
+      label: this.loginBusy || this.syncing ? '正在退出…' : '退出账户', busy: this.loginBusy || this.syncing,
+      onConfirm: () => { if (this.logoutCustomSync) this.changeSyncSession(true); else this.logoutAccount(); },
+      onCancel: () => { this.logoutOpen = false; } })
   }
 
   @Builder
@@ -2301,7 +2356,7 @@ export struct SettingsPage {
   @Builder
   clearSheet() {
     SettingsActionSheet({ title: '清空本机历史',
-      message: '将删除全部 ' + this.historyCount.toString() + ' 条记录、对应录音与统计。这个操作不可撤销，云端快照不受影响。',
+      message: '将删除本机识别记录及其录音，保留速记、词典和活动统计。此操作不可撤销，云端快照不受影响。',
       label: this.clearing ? '正在清空…' : '确认清空', busy: this.clearing,
       onConfirm: () => this.clearAllHistory(), onCancel: () => { this.clearOpen = false; } })
   }

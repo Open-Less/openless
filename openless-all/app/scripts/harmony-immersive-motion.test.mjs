@@ -88,7 +88,7 @@ test('delete mutations animate only confirmed rows and reduced motion uses zero 
   assert.match(source, /closeAnimation:.*reduceMotion.*\? 0/);
   const dock = read('components/ProductNavigation.ets');
   assert.match(dock, /SlidingSelection\(\{ count: Nav\.DOCK_MAIN\.length/);
-  assert.match(read('components/ConfirmDialog.ets'), /TransitionEffect\.OPACITY/);
+  assert.doesNotMatch(read('components/ConfirmDialog.ets'), /TransitionEffect|\.animation\(/, 'native dialog controller exclusively owns entry and exit');
   assert.match(read('components/Kit.ets'), /applyPressedAttribute/);
   assert.match(read('components/Kit.ets'), /applyNormalAttribute/);
   await tick();

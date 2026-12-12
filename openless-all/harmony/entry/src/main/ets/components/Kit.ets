@@ -59,30 +59,40 @@ export class CardPressModifier implements AttributeModifier<CommonAttribute> {
   }
 
   applyPressedAttribute(instance: CommonAttribute): void {
-    instance.scale({ x: this.pressScaleX, y: this.pressScaleY });
-    instance.opacity(this.dim ? this.opacity * 0.92 : this.opacity);
+    const reduced = AppStorage.get<boolean>('reduceMotion') === true;
+    instance.scale({ x: reduced ? 1 : this.pressScaleX, y: reduced ? 1 : this.pressScaleY });
+    instance.opacity(this.dim || reduced ? this.opacity * 0.92 : this.opacity);
   }
 }
 
 /** Explicit, component-owned touch animation. No modifier bridge animation,
- * gesture recognizer or timer; Move/Up/Cancel always restore the resting scale.
+ * gesture recognizer or timer; movement beyond touch slop restores the resting scale.
  * key isolates repeated cards/buttons owned by the same component.
  */
 @Observed
 export class PressFeedback {
   scale: number = 1;
   key: string = '';
+  private downX: number = 0;
+  private downY: number = 0;
 
   value(key: string = ''): number {
     return this.key === key ? this.scale : 1;
   }
 
-  touch(ui: UIContext, event: TouchEvent, key: string = '', pressedScale: number = 0.975): void {
-    if (event.type !== TouchType.Down && event.type !== TouchType.Up &&
-      event.type !== TouchType.Cancel && event.type !== TouchType.Move) return;
+  touch(ui: UIContext, event: TouchEvent, key: string = '', pressedScale: number = 0.985): void {
     const down = event.type === TouchType.Down;
-    const reduced = AppStorage.get<boolean>('reduceMotion') === true;
-    ui.animateTo({ duration: reduced ? 0 : (down ? 100 : Motion.base), curve: Curve.Friction }, () => {
+    const point = event.touches[0];
+    if (down && point) { this.downX = point.windowX; this.downY = point.windowY; }
+    if (!down && (this.key !== key || this.scale === 1)) return;
+    if (event.type === TouchType.Move && point &&
+      Math.hypot(point.windowX - this.downX, point.windowY - this.downY) < 8) return;
+    if (!down && event.type !== TouchType.Up && event.type !== TouchType.Cancel && event.type !== TouchType.Move) return;
+    if (AppStorage.get<boolean>('reduceMotion') === true) {
+      this.scale = 1;
+      return;
+    }
+    ui.animateTo({ duration: down ? 85 : 165, curve: Curve.EaseOut }, () => {
       this.key = key;
       this.scale = down ? pressedScale : 1;
     });

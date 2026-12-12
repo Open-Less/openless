@@ -65,8 +65,7 @@ struct Index {
     Store.put<boolean>('appForeground', true);
     // A deep link (`aa start --ps route settings`) wins over the default tab.
     const deepLink: string = Boot.takeRoute();
-    Store.put<string>('route', deepLink.length > 0 ? deepLink : Nav.OVERVIEW);
-    Store.put<string>('detailId', '');
+    Nav.start(deepLink);
     console.info('[OpenLess Boot] route=' + (deepLink.length > 0 ? deepLink : Nav.OVERVIEW));
     AppStorage.setOrCreate<string>('bp', 'md');
     AppStorage.setOrCreate<string>('dictPhase', 'idle');
@@ -185,6 +184,9 @@ struct Index {
       LoginSession.resume();
       try { await PcShortcuts.load(context); } catch (error) {
         console.warn('[OpenLess Boot] shortcut preferences unavailable');
+      }
+      try { await Appearance.loadMotion(context); } catch (_) {
+        console.warn('[OpenLess Boot] motion preference unavailable');
       }
       await this.applySavedAppearance(context);
       this.ready = true;

@@ -476,6 +476,8 @@ struct InputMethodPanel {
   @State popupId: string = '';
   @State popupText: string = '';
   @LocalStorageLink('clipboardItems') clipboardItems: ClipboardEntry[] = [];
+  @LocalStorageLink('clipboardHistoryReady') clipboardHistoryReady: boolean = false;
+  @LocalStorageLink('settingsStatus') settingsStatus: string = '';
   @LocalStorageLink('clipboardPreviewLease') clipboardPreviewLease: number = 0;
   @LocalStorageLink('clipboardPreviewText') clipboardPreviewText: string = '';
   @LocalStorageLink('clipboardStatus') clipboardStatus: string = '';
@@ -1481,13 +1483,15 @@ struct InputMethodPanel {
     }.width('100%').layoutWeight(1)
   }
   private confirmClipboardRemoval(id: string = ''): void {
+    if (!this.clipboardHistoryReady) return;
     const epoch = this.frontendEpoch;
+    const historyEpoch = inputSession.clipboardHistoryEpoch();
     const ids = this.clipboardItems.map((row: ClipboardEntry) => row.id);
     AlertDialog.show({ title: id ? '删除此记录？' : '清空本地剪贴板记录？',
       message: id ? '仅删除本机保存的这一条记录。' : '删除本次确认的记录（包括固定项），不清除系统剪贴板。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: id ? '删除' : '清空记录', action: () => {
-        if (epoch !== this.frontendEpoch) return;
+        if (epoch !== this.frontendEpoch || historyEpoch !== inputSession.clipboardHistoryEpoch()) return;
         if (id) inputSession.deleteClipboardItem(id); else inputSession.clearClipboardHistory(ids);
       } } });
   }
@@ -1568,11 +1572,13 @@ struct InputMethodPanel {
         Row({ space: 6 }) {
           Text('本地记录 ' + this.clipboardItems.length.toString() + '/30').layoutWeight(1).fontSize(12).fontColor(MUTED)
           Button('清空').height(40).fontSize(13).fontColor(INK).panelAction().pressMotion().focusable(false)
-            .enabled(this.clipboardItems.length > 0).accessibilityText('清空本地剪贴板记录')
+            .enabled(this.clipboardHistoryReady && this.clipboardItems.length > 0).accessibilityText('清空本地剪贴板记录')
             .onClick(() => { this.confirmClipboardRemoval(); })
         }.width('100%')
         if (!this.fullAccess || !this.editorVerified || this.password || this.privacyRestricted) {
           Text('当前字段受限，不展示个人剪贴板记录').fontColor(INK).fontSize(14)
+        } else if (!this.clipboardHistoryReady) {
+          Text('本地记录尚未就绪').fontSize(14).fontColor(MUTED)
         } else if (this.clipboardItems.length === 0) {
           Column({ space: 8 }) {
             Text('暂无记录').fontSize(15).fontColor(INK)
@@ -1594,15 +1600,17 @@ struct InputMethodPanel {
                 })
               Row({ space: 6 }) {
                 this.clipboardAction($r('app.media.ime_pin'), item.pinned ? '取消固定' : '固定记录',
-                  () => { inputSession.pinClipboardItem(item.id); }, item.pinned)
+                  () => { inputSession.pinClipboardItem(item.id); }, item.pinned, this.clipboardHistoryReady)
                 this.clipboardAction($r('app.media.ime_clipboard'), '复制记录', () => { inputSession.copyClipboardItem(item.id); }, false, this.fullAccess)
-                this.clipboardAction($r('app.media.ime_trash'), '删除记录', () => { this.confirmClipboardRemoval(item.id); })
+                this.clipboardAction($r('app.media.ime_trash'), '删除记录', () => { this.confirmClipboardRemoval(item.id); }, false, this.clipboardHistoryReady)
               }.width('100%').justifyContent(FlexAlign.End)
             }.width('100%').panelCard()
           }, (item: ClipboardEntry) => item.id + ':' + item.pinned + ':' + item.usedAt)
         }
       }.width('100%').padding({ top: 4, bottom: 8 })
-    }.width('100%').layoutWeight(1).scrollBar(BarState.Auto).onAppear(() => { inputSession.prepareClipboardHistory(); inputSession.refreshClipboard(); })
+    }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+      .onAppear(() => { inputSession.setClipboardPanelVisible(true); inputSession.refreshClipboard(); })
+      .onDisAppear(() => inputSession.setClipboardPanelVisible(false))
   }
 
   @Builder
@@ -2253,6 +2261,7 @@ struct InputMethodPanel {
       Text(this.candidatesLoading ? '正在加载候选…' : this.hasNext ? '可加载更多候选，每屏最多24项' : '候选按屏显示，每屏最多24项')
         .fontSize(12).fontColor(MUTED).height(18)
     }.width('100%').layoutWeight(1).backgroundColor(PANEL_SURFACE).borderRadius(16)
+      .transition(TransitionEffect.OPACITY.animation({ duration: this.reducedMotion ? 0 : 120 }))
   }
 
   @Builder
@@ -2274,7 +2283,10 @@ struct InputMethodPanel {
               .fontWeight(this.toolTab === index ? FontWeight.Medium : FontWeight.Regular)
               .fontColor(this.toolTab === index ? INK : MUTED).backgroundColor(Color.Transparent)
               .borderRadius(20).padding(0).pressMotion().focusable(false).accessibilitySelected(this.toolTab === index)
-              .accessibilityText(['常用功能', '输入方式', '键盘模式'][index]).onClick(() => { this.toolSwiper.changeIndex(index, true); })
+              .accessibilityText(['常用功能', '输入方式', '键盘模式'][index]).onClick(() => {
+                if (this.reducedMotion) this.toolPosition = index;
+                this.toolSwiper.changeIndex(index, !this.reducedMotion);
+              })
           }, (label: string) => label)
         }
       }.width(this.toolTabWidth() * 3 + 16).height(HEADER_BODY_HEIGHT).padding({ left: 8, right: 8 })
@@ -2324,7 +2336,10 @@ struct InputMethodPanel {
       this.toolPage(2)
     }.width('100%').layoutWeight(1).backgroundColor(PANEL_SURFACE).borderRadius(16)
       .index(this.toolTab).indicator(false).loop(false)
-      .duration(220).curve(Curve.EaseOut).onChange((index: number) => { this.toolTab = index; })
+      .duration(this.reducedMotion ? 0 : 220).curve(Curve.EaseOut).onChange((index: number) => {
+        this.toolTab = index;
+        if (this.reducedMotion) this.toolPosition = index;
+      })
       .onContentDidScroll((_selected: number, index: number, position: number, _length: number) => {
         this.toolPosition = Math.max(0, Math.min(2, index - position));
       })
@@ -2423,6 +2438,7 @@ struct InputMethodPanel {
                 .accessibilityText('说完了，结束录音').onClick(() => { inputSession.stopVoice(); })
               this.voiceWaveform(false)
             }.width(voiceControlHeight(this.voiceBody(), true)).height(voiceControlHeight(this.voiceBody(), true))
+              .transition(TransitionEffect.OPACITY.animation({ duration: this.reducedMotion ? 0 : 100 }))
           } else {
             Column() {
               Text(this.voicePhase === 'processing' ? '正在识别…' : '正在准备…')
@@ -2475,14 +2491,14 @@ struct InputMethodPanel {
   private onHeaderNoticeChanged(): void { this.dismissedHeaderNotice = ''; }
 
   private headerNoticeIdentity(): string {
-    return inputSession.bindingVersion().toString() + ':' + this.status + ':' + this.symbolFeedback +
+    return inputSession.bindingVersion().toString() + ':' + this.settingsStatus + ':' + this.status + ':' + this.symbolFeedback +
       ':' + this.rimeReady + ':' + this.securityMode + ':' + this.preedit;
   }
 
   private headerHintVisible(): boolean {
     if (this.previewId !== '') return true;
     if (this.dismissedHeaderNotice === this.headerNoticeIdentity()) return false;
-    return this.symbolFeedback !== '' ||
+    return this.settingsStatus !== '' || this.symbolFeedback !== '' ||
       (this.voicePhase === 'idle' && this.status !== '可输入' && this.status !== 'Rime 拼音' && this.status !== '等待输入框') ||
       (this.connected && this.chinese && !this.rimeReady);
   }
@@ -2556,6 +2572,7 @@ struct InputMethodPanel {
   }
   private headerHint(): string {
     if (this.previewId) return (this.previewArmed ? '松开输入「' : '松开取消「') + this.previewSymbol + '」';
+    if (this.settingsStatus) return this.settingsStatus;
     if (this.symbolFeedback) return this.symbolFeedback;
     if (this.status !== '可输入' && this.status !== 'Rime 拼音' && this.status !== '等待输入框') return this.status;
     if (this.preedit) return this.preedit;

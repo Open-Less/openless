@@ -45,18 +45,21 @@ test('explicit press animation restores on Up/Move/Cancel, isolates repeated car
   const calls = [];
   const ui = { animateTo(options, update) { calls.push(options); update(); } };
   for (const release of [1, 2, 3]) {
-    press.touch(ui, { type: 0 }, 'card-a', 0.96);
+    press.touch(ui, { type: 0, touches: [{ windowX: 10, windowY: 10 }] }, 'card-a', 0.96);
     assert.equal(press.value('card-a'), 0.96);
     assert.equal(press.value('card-b'), 1);
-    assert.equal(calls.at(-1).duration, 100);
-    press.touch(ui, { type: release }, 'card-a');
+    assert.equal(calls.at(-1).duration, 85);
+    press.touch(ui, { type: 2, touches: [{ windowX: 11, windowY: 11 }] }, 'card-a');
+    assert.equal(press.value('card-a'), 0.96, 'small finger moves preserve the pressed state');
+    press.touch(ui, { type: release, touches: [{ windowX: 25, windowY: 10 }] }, 'card-a');
     assert.equal(press.value('card-a'), 1);
-    assert.equal(calls.at(-1).duration, 340);
+    assert.equal(calls.at(-1).duration, 165);
   }
+  const before = calls.length;
   reducedMotion = true;
-  press.touch(ui, { type: 0 }, 'card-a');
-  assert.equal(calls.at(-1).duration, 0);
-  press.touch(ui, { type: 3 }, 'card-a');
+  press.touch(ui, { type: 0, touches: [] }, 'card-a');
+  assert.equal(calls.length, before, 'no animation or scale with reduced motion');
+  press.touch(ui, { type: 3, touches: [] }, 'card-a');
   assert.equal(press.value('card-a'), 1);
   reducedMotion = false;
 });
@@ -69,6 +72,11 @@ test('Dock HTML scale feedback never dims opacity or calls runtime animation', (
   modifier.applyPressedAttribute(native);
   assert.equal(state.scale.x, 0.93); assert.equal(state.scale.y, 0.90);
   assert.equal(state.opacity, 1, 'no pressed dark overlay from dimming');
+  reducedMotion = true;
+  modifier.applyPressedAttribute(native);
+  assert.equal(state.scale.x, 1);
+  assert.equal(state.opacity, 0.92, 'non-geometric feedback remains');
+  reducedMotion = false;
   modifier.applyNormalAttribute(native);
   assert.equal(state.scale.x, 1); assert.equal(state.opacity, 1);
 });
@@ -83,7 +91,7 @@ test('all card consumers share the corrected modifier; muted-card opacity surviv
   modifier.applyPressedAttribute(native); assert.equal(state.opacity, 0.55 * 0.92);
   modifier.applyNormalAttribute(native); assert.equal(state.opacity, 0.55);
   for (const file of ['components/ProductNavigation.ets', 'pages/OverviewPage.ets',
-    'pages/LibraryPages.ets', 'components/ConfirmDialog.ets', 'components/library/LibraryPresentation.ets']) {
+    'pages/LibraryPages.ets', 'components/library/LibraryPresentation.ets']) {
     assert.match(read(file), /attributeModifier\(new CardPressModifier\(|\.onTouch\(\(event: TouchEvent\) => this\.press\.touch/, file);
   }
 });

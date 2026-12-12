@@ -53,7 +53,7 @@ function history() {
     deleteHistoryEntry: (id) => {
       const d = deferred();
       deleted.push({ ...d, id });
-      return d.promise;
+      return d.promise.then(result => result ?? { cleanupFailed: false });
     },
     clearHistory: () => {
       const d = deferred();
@@ -155,7 +155,7 @@ for (const action of ['select', 'leave']) {
   const pending = h.page.togglePlayback(A);
   if (action === 'select') h.select('B');
   else h.page.aboutToDisappear();
-  h.reads[0].resolve({ base64: 'old audio' });
+  h.reads[0].resolve({ path: '/archive/old.wav', size: 46 });
   await pending;
   assert.equal(h.played.length, 0, action + ' must prevent delayed playback');
   assert.equal(h.page.playing, false);
@@ -164,10 +164,10 @@ for (const action of ['select', 'leave']) {
   const h = history();
   const first = h.page.togglePlayback(A),
     second = h.page.togglePlayback(A);
-  h.reads[0].resolve({ base64: 'first' });
+  h.reads[0].resolve({ path: '/archive/first.wav', size: 46 });
   await first;
   assert.equal(h.played.length, 0, 'only the latest pending playback owns audio');
-  h.reads[1].resolve({ base64: 'second' });
+  h.reads[1].resolve({ path: '/archive/second.wav', size: 46 });
   await second;
   assert.equal(h.played.length, 1);
   assert.equal(h.page.playing, true);
@@ -207,13 +207,8 @@ for (const action of ['select', 'leave']) {
   assert.equal(h.page.entries.length, 2, 'no optimistic deletion');
   assert.equal(h.animations.length, 0, 'no animation before Core success');
   h.deleted[0].resolve();
-  await tick();
-  assert.equal(h.animations.length, 1);
-  assert.deepEqual(Array.from(h.page.fadingIds), ['A']);
-  h.animations[0].options.onFinish();
-  assert.deepEqual(Array.from(h.page.collapsingIds), ['A']);
-  h.animations[1].options.onFinish();
-  await pending;
+  await pending; // Native row exit has no effect on business completion.
+  assert.equal(h.animations.length, 0);
   assert.deepEqual(Array.from(h.page.entries, (e) => e.id), ['B']);
   assert.equal(h.page.mutationBusy, false);
 }
@@ -251,9 +246,10 @@ for (const action of ['select', 'leave']) {
   await tick();
   assert.equal(h.clears.length, 1);
   assert.equal(h.page.entries.length, 2);
-  h.clears[0].resolve();
+  h.clears[0].resolve({ cleanupFailed: true, remaining: [{ ...B, source: 'quick_note' }] });
   await pending;
-  assert.equal(h.page.entries.length, 0);
+  assert.deepEqual(Array.from(h.page.entries, e => e.id), ['B'], 'confirmed retained Quick Note stays visible');
+  assert.match(h.notices.at(-1), /已删除.*未能清理/);
 }
 {
   const h = history();
@@ -362,6 +358,8 @@ for (const action of ['select', 'leave']) {
   h.page.requestSelectedDelete(); h.page.dismissConfirm(); await h.page.confirmDelete();
   assert.equal(h.deleted.length, 0, 'batch cancellation is not destructive');
   h.page.requestSelectedDelete();
+  assert.match(h.page.confirmTitle, /所选 2 条/);
+  assert.match(h.page.confirmMessage, /所选记录及其录音/);
   h.page.selectedIds = ['B'];
   const pending = h.page.confirmDelete(); await tick();
   assert.equal(h.deleted[0].id, 'A', 'confirmation snapshots the IDs, not the live selection');
@@ -385,24 +383,15 @@ const playback = ets('common/AudioPlayback.ets');
 function playerHarness() {
   const create = [],
     closed = [],
-    writes = [],
     events = [];
   let fd = 0;
   const fs = {
-    OpenMode: { CREATE: 1, READ_WRITE: 2, TRUNC: 4, READ_ONLY: 8 },
-    openSync: (path) => ({ fd: ++fd, path }),
-    writeSync: (descriptor) => writes.push(descriptor),
-    closeSync: (file) => closed.push(file.fd),
+    OpenMode: { READ_ONLY: 8 },
+    open: async (path) => ({ fd: ++fd, path }),
+    close: async (file) => closed.push(file.fd),
   };
   const { AudioPlayback } = load(playback, {
     fs,
-    util: {
-      Base64Helper: class {
-        decodeSync() {
-          return new Uint8Array([1, 2, 3]);
-        }
-      },
-    },
     media: {
       createAVPlayer: () => {
         const d = deferred();
@@ -411,13 +400,14 @@ function playerHarness() {
       },
     },
   });
-  return { controller: new AudioPlayback(), create, closed, writes, events };
+  return { controller: new AudioPlayback(), create, closed, events };
 }
 async function tick() {
   for (let i = 0; i < 8; i++) await Promise.resolve();
 }
-function player({ prepare, stopThrows = false } = {}) {
+function player({ prepare, initialState = 'initialized' } = {}) {
   return {
+    state: initialState,
     releases: 0,
     starts: 0,
     listeners: {},
@@ -428,9 +418,6 @@ function player({ prepare, stopThrows = false } = {}) {
     async play() {
       this.starts++;
     },
-    async stop() {
-      if (stopThrows) throw new Error('not prepared');
-    },
     async release() {
       this.releases++;
     },
@@ -438,32 +425,55 @@ function player({ prepare, stopThrows = false } = {}) {
 }
 {
   const h = playerHarness();
-  const pending = h.controller.play('/cache', 'A', 'abc', (value) => h.events.push(value));
+  const pending = h.controller.play('/archive/A.wav', 46, (value) => h.events.push(value));
   await tick();
-  await h.controller.stop();
+  const stopped = h.controller.stop();
   const late = player();
   h.create[0].resolve(late);
-  await pending;
+  await Promise.all([pending, stopped]);
   assert.equal(late.starts, 0);
   assert.equal(late.releases, 1);
   assert.deepEqual(h.events, []);
-  assert.equal(h.controller.isPlaying(), false);
+  assert.deepEqual(h.closed, [1]);
 }
 {
   const h = playerHarness(),
     preparation = deferred();
-  const pending = h.controller.play('/cache', 'A', 'abc', (value) => h.events.push(value));
+  const pending = h.controller.play('/archive/A.wav', 46, (value) => h.events.push(value));
   await tick();
-  const p = player({ prepare: preparation, stopThrows: true });
+  const p = player({ prepare: preparation });
   h.create[0].resolve(p);
   await tick();
   await h.controller.stop();
   preparation.resolve();
   await pending;
   assert.equal(p.starts, 0);
-  assert.equal(p.releases, 1, 'stop failure must not skip release');
-  assert.equal(h.closed.length, 2, 'both write and player source descriptors close');
+  assert.equal(p.releases, 1, 'cancel may release while prepare is still pending');
+  assert.deepEqual(h.closed, [1], 'only the archive read descriptor was opened');
+}
+{
+  const h = playerHarness();
+  const pending = h.controller.play('/archive/A.wav', 46, (value) => h.events.push(value));
+  await tick();
+  h.create[0].reject(new Error('AVPlayer creation failed'));
+  await assert.rejects(pending, /creation failed/);
+  assert.deepEqual(h.closed, [1], 'failed native creation still closes the archive descriptor');
+  assert.deepEqual(h.events, []);
+}
+{
+  const h = playerHarness();
+  const pending = h.controller.play('/archive/A.wav', 46, (value) => h.events.push(value));
+  await tick();
+  const native = player({ initialState: 'idle' }); h.create[0].resolve(native);
+  await tick(); assert.equal(native.starts, 0, 'fd source must initialize before prepare/play');
+  native.listeners.stateChange('initialized');
+  await pending;
+  native.listeners.stateChange('completed');
+  await h.controller.stop();
+  assert.deepEqual(h.events, [true, false]);
+  assert.deepEqual(h.closed, [1]);
+  assert.equal(native.releases, 1);
 }
 console.log(
-  'Harmony history: confirmation/cancellation, fixed-target deletion, Core-first fade/collapse, failure retention, read races, filters, detail comparison and playback lifecycle passed',
+  'Harmony history: confirmation/cancellation, fixed-target deletion, Core-first commit, partial cleanup, read races, filters, detail comparison and playback lifecycle passed',
 );

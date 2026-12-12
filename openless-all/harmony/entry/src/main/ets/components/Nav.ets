@@ -237,11 +237,7 @@ export class Nav {
         id === Nav.TRANSLATION && Nav.isSettings(current) ? current :
           (Nav.DOCK_MAIN.indexOf(current) >= 0 ? current : Nav.rootOf(current)));
     }
-    if (id === Nav.MARKET) {
-      Store.put<string>('marketView', 'list');
-      Store.put<number>('styleSection', 1);
-    }
-    if (id === Nav.STYLE) Store.put<number>('styleSection', 0);
+    Nav.initializeDestination(id);
     Store.put<string>('navDetail-' + current, AppStorage.get<string>('detailId') ?? '');
     // Credentials is a transient setup flow, not a sticky Settings tab path.
     if (current !== Nav.CREDENTIALS) Store.put<string>('navPath-' + Nav.rootOf(current), current);
@@ -250,6 +246,21 @@ export class Nav {
     Store.put<string>('route', id);
     if (id !== Nav.CREDENTIALS) Store.put<string>('navPath-' + Nav.rootOf(id), id);
     if (id === Nav.STYLE || id === Nav.TRANSLATION) Store.put<string>('navStyleDestination', id);
+  }
+
+  private static initializeDestination(id: string): void {
+    if (id === Nav.MARKET) {
+      Store.put<string>('marketView', 'list');
+      Store.put<number>('styleSection', 1);
+    }
+    if (id === Nav.STYLE) Store.put<number>('styleSection', 0);
+  }
+
+  static start(route: string): void {
+    const id = Nav.known(route) ? route : Nav.OVERVIEW;
+    Nav.initializeDestination(id);
+    Store.put<string>('detailId', '');
+    Store.put<string>('route', id);
   }
 
   static openPrimary(id: string): void {

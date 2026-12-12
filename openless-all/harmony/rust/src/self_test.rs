@@ -216,7 +216,7 @@ pub fn voice(owner: &Host) -> Result<Value, String> {
             OpenLessBackend::new(
                 BackendConfig {
                     data_dir: root.join("data"),
-                    cache_dir: root.clone(),
+                    cache_dir: root.join("cache/openless"),
                     ..BackendConfig::for_profile(crate::platform_profile())
                 },
                 dependencies,
@@ -267,12 +267,21 @@ pub fn voice(owner: &Host) -> Result<Value, String> {
             "read_audio_recording",
             json!({"sessionId":id.to_string()}),
         )?;
-        if !audio
-            .as_str()
-            .is_some_and(|value| value.starts_with("data:audio/wav;base64,UklGR"))
-        {
-            return Err("archived audio was not returned as WAV".into());
+        let path = test
+            .backend
+            .config()
+            .data_dir
+            .join("recordings")
+            .join(format!("{id}.wav"));
+        if audio["path"] != json!(path) || audio["size"] != json!(pcm.len() + 44) {
+            return Err("playback must return the validated archive and its extent".into());
         }
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        let legacy = cache.join(format!("rec-{id}.wav"));
+        let unrelated = cache.join("rec-not-a-session.wav");
+        std::fs::write(&legacy, b"old audio").map_err(|e| e.to_string())?;
+        std::fs::write(&unrelated, b"keep").map_err(|e| e.to_string())?;
         if dispatch(
             &test,
             "read_audio_recording",
@@ -313,7 +322,10 @@ pub fn voice(owner: &Host) -> Result<Value, String> {
         {
             return Err("cancelled session still accepts audio".into());
         }
-        dispatch(&test, "delete_history_entry", json!({"id":id.to_string()}))?;
+        let deletion = dispatch(&test, "delete_history_entry", json!({"id":id.to_string()}))?;
+        if deletion["cleanupFailed"] != false || legacy.exists() || !unrelated.exists() {
+            return Err("deletion did not isolate and remove the legacy playback cache".into());
+        }
         if test
             .backend
             .config()

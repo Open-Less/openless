@@ -29,6 +29,27 @@ export class Appearance {
     await store.flush();
   }
 
+  static async loadMotion(context: common.UIAbilityContext): Promise<void> {
+    const store = await preferences.getPreferences(context, { name: 'app_motion' });
+    AppStorage.setOrCreate<boolean>('reduceMotion', (await store.get('reduceMotion', false)) === true);
+  }
+
+  static async saveMotion(context: common.UIAbilityContext, enabled: boolean): Promise<void> {
+    const store = await preferences.getPreferences(context, { name: 'app_motion' });
+    const previous = AppStorage.get<boolean>('reduceMotion') === true;
+    try {
+      await store.put('reduceMotion', enabled);
+      await store.flush();
+    } catch (_) {
+      try { await store.put('reduceMotion', previous); await store.flush(); } catch (_) {
+        await preferences.removePreferencesFromCache(context, 'app_motion');
+        await Appearance.loadMotion(context);
+      }
+      throw new Error('减少动效设置保存失败，请重试');
+    }
+    AppStorage.setOrCreate<boolean>('reduceMotion', enabled);
+  }
+
   static apply(context: common.UIAbilityContext, theme: string): void {
     try {
       const app = context.getApplicationContext();

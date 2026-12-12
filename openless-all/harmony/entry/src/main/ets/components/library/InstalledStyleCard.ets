@@ -31,7 +31,10 @@ export struct InstalledStyleCard {
           .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(this.description).fontSize(Type.caption).fontColor(Palette.text2()).lineHeight(18)
           .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start).onClick(() => this.onOpen())
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        .scale({ x: this.press.scale, y: this.press.scale })
+        .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event))
+        .onClick(() => this.onOpen())
       Row() {
         if (this.editing) {
           if (this.removable) {
@@ -67,8 +70,6 @@ export struct InstalledStyleCard {
     .backgroundColor(Palette.card()).borderRadius(24)
     .border({ width: 1, color: this.active ? Palette.accent() : Palette.line() })
     .shadow(this.active ? accentShadow() : cardShadow()).opacity(this.disabled ? 0.6 : 1)
-    .scale({ x: this.press.scale, y: this.press.scale })
-    .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event))
     .focusable(true).accessibilityText(this.name + '，' + this.description + '，查看详情')
     .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onOpen()))
   }

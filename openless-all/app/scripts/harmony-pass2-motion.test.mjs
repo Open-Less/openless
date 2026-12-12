@@ -31,11 +31,11 @@ function navHarness() {
 }
 const history = read('pages/HistoryPage.ets');
 for (const failAt of [-1, 37, 0]) {
-  test(`history 100-ID batch: one confirmed-only exit, failure index ${failAt}`, async () => {
+  test(`history 100-ID batch: confirmed-only commit without an animation callback, failure index ${failAt}`, async () => {
     const entries = Array.from({ length: 100 }, (_, index) => ({ id: String(index) }));
     const calls = [], animations = [];
     const page = controller(history, ['confirmDelete', 'finishRemoval', 'applyConfirmedRemoval'], {
-      Api: { deleteHistoryEntry: async id => { if (id === String(failAt)) throw Error('denied'); calls.push(id); } },
+      Api: { deleteHistoryEntry: async id => { if (id === String(failAt)) throw Error('denied'); calls.push(id); return { cleanupFailed: false }; } },
       Store: { put() {} }, notify() {}, Motion: { quick: 160, base: 340 }, Curve: { EaseOut: 0, EaseInOut: 0 },
     });
     Object.assign(page, {
@@ -47,7 +47,7 @@ for (const failAt of [-1, 37, 0]) {
     });
     await page.confirmDelete();
     assert.equal(calls.length, failAt < 0 ? 100 : failAt);
-    assert.equal(animations.length, calls.length ? 2 : 0, 'batch duration is constant, never N times 500ms');
+    assert.equal(animations.length, 0, 'business completion never waits for view animation');
     assert.deepEqual(Array.from(page.entries, entry => entry.id), entries.filter(entry => !calls.includes(entry.id)).map(entry => entry.id));
     assert.equal(page.mutationBusy, false);
     if (failAt >= 0) {
@@ -61,6 +61,53 @@ test('history reduced-motion removal never schedules animation', async () => {
   Object.assign(page, { reduceMotion: true, entries: [{ id: 'a' }, { id: 'b' }] });
   await page.applyConfirmedRemoval(['a']);
   assert.deepEqual(Array.from(page.entries, entry => entry.id), ['b']);
+});
+
+test('cold-start market and normal market navigation initialize the same native section', () => {
+  const { Nav, storage } = navHarness();
+  storage.set('detailId', 'stale'); storage.set('marketView', 'detail');
+  Nav.start(Nav.MARKET);
+  assert.equal(storage.get('route'), Nav.MARKET);
+  assert.equal(storage.get('marketView'), 'list');
+  assert.equal(storage.get('styleSection'), 1);
+  assert.equal(storage.get('detailId'), '');
+  Nav.go(Nav.STYLE);
+  assert.equal(storage.get('styleSection'), 0);
+  Nav.go(Nav.MARKET);
+  assert.equal(storage.get('styleSection'), 1);
+  Nav.start('missing-route');
+  assert.equal(storage.get('route'), Nav.OVERVIEW);
+});
+
+test('main-app motion preference is loaded at boot and published only after storage confirms', async () => {
+  const source = read('common/Appearance.ets').replace(/^import[^\n]*\n/gm, '');
+  const exports = {};
+  const { AppStorage, storage } = navHarness();
+  let cached = true, disk = true, failNext = false, allowFlush;
+  const prefs = {
+    get: async () => cached,
+    put: async (_, value) => { cached = value; },
+    flush: async () => {
+      if (failNext) { failNext = false; throw Error('disk'); }
+      if (allowFlush) await allowFlush;
+      disk = cached;
+    },
+  };
+  vm.runInNewContext(ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText, { exports, AppStorage, preferences: { getPreferences: async () => prefs } });
+  await exports.Appearance.loadMotion({});
+  assert.equal(storage.get('reduceMotion'), true);
+  let release;
+  allowFlush = new Promise(resolve => { release = resolve; });
+  const pending = exports.Appearance.saveMotion({}, false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(storage.get('reduceMotion'), true);
+  release(); await pending;
+  assert.equal(disk, false); assert.equal(storage.get('reduceMotion'), false);
+  failNext = true;
+  await assert.rejects(exports.Appearance.saveMotion({}, true), /保存失败/);
+  assert.equal(disk, false); assert.equal(storage.get('reduceMotion'), false);
 });
 
 test('independent modal owners cannot clear each other; navigation stays blocked through exit', () => {

@@ -146,14 +146,14 @@ class InputSession {
   actorAiCancel():void{this.live?.cancelAi();}
   private maybeStartLive(): void {
     imeStorage.setOrCreate('privacyRestricted',this.privacyRestricted());
-    if(this.actorSuspended||this.privacyRestricted()||this.live||this.liveQuarantined||!this.client||!this.context||this.encoding||!imeStorage.get<boolean>('actorEnabled')||!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password')||this.compatibilityEditor||imeStorage.get<string>('voicePhase')!=='idle'||(imeStorage.get<boolean>('pendingCommit')||imeStorage.get<boolean>('writeInFlight')))return;
+    if(!this.cloudSettings||this.actorSettingsPending||this.actorSuspended||this.privacyRestricted()||this.live||this.liveQuarantined||!this.client||!this.context||this.encoding||!imeStorage.get<boolean>('actorEnabled')||!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password')||this.compatibilityEditor||imeStorage.get<string>('voicePhase')!=='idle'||(imeStorage.get<boolean>('pendingCommit')||imeStorage.get<boolean>('writeInFlight')))return;
     if(!this.liveCapable){if(this.liveChecking)return;this.liveChecking=true;const generation=this.generation;
       try{nativeHost.imeActorLiveCall('capabilities','','').then((text:string)=>{const reply=JSON.parse(text) as LiveCapability;if(generation===this.generation){this.liveCapable=reply.ok&&reply.protocol===1;this.liveChecking=!this.liveCapable;if(this.liveCapable)this.maybeStartLive();}}).catch(()=>{if(generation===this.generation){this.liveChecking=true;imeStorage.setOrCreate('status','当前原生后端不可用，保持旧键盘路径');}});}catch(_){this.liveChecking=true;imeStorage.setOrCreate('status','当前原生后端未升级，保持旧键盘路径');}return;
     }
     const predecessor=this.queue;const generation=this.generation;const client=this.client;const context=this.context;
     predecessor.then(async ()=>{
       const assetDir = await prepareNativeLexicon(context.filesDir, context.resourceManager);
-      if(this.actorSuspended||this.liveQuarantined||this.privacyRestricted()||this.queue!==predecessor||generation!==this.generation||client!==this.client||this.live||this.encoding||!imeStorage.get<boolean>('actorEnabled')||imeStorage.get<string>('voicePhase')!=='idle')return;
+      if(this.actorSettingsPending||this.actorSuspended||this.liveQuarantined||this.privacyRestricted()||this.queue!==predecessor||generation!==this.generation||client!==this.client||this.live||this.encoding||!imeStorage.get<boolean>('actorEnabled')||imeStorage.get<string>('voicePhase')!=='idle')return;
       const contactsLease=HarmonyContactNames.lease(context);
       const port=new HarmonyImeLivePort(client,String(generation),()=>this.client===client&&this.generation===generation&&contactsLease.valid(),()=>imeStorage.get<boolean>('editorVerified')===true&&!imeStorage.get<boolean>('password')&&!this.privacyRestricted(),()=>({begin:this.selectionBegin,end:this.selectionEnd,text:this.observedText}));
       // API 23 strings cannot prove absence of entities/spans/composing. No semantic
@@ -240,20 +240,25 @@ class InputSession {
     if(!this.live||this.liveQuarantined||this.live.hasDraft()){imeStorage.setOrCreate('status','请先启用事务输入并确认草稿');return;}
     this.live.insertLiteral(value);
     const recent=[value].concat(imeStorage.get<string[]>('kaomojiRecent')||[]).filter((s:string,index:number,rows:string[])=>rows.indexOf(s)===index).slice(0,24);
-    imeStorage.setOrCreate('kaomojiRecent',recent);this.cloudSettings?.put('kaomojiRecent',recent.join('\n')).then(()=>this.cloudSettings?.flush()).catch(()=>{});
+    this.writeSetting('kaomojiRecent', recent.join('\n'), () => imeStorage.setOrCreate('kaomojiRecent', recent));
   }
   toggleUx(option:string):void {
     if(!['inkWidth','inkColor','inkFade','numberRowEnabled','secondaryPreview','holdDelay','swipeDistance','keyPopup','doubleSpace','shiftLock','autoSpaceLetters','autoSpaceDigits','preeditCandidates','candidateSize'].includes(option))return;
     if(['inkWidth','inkColor','holdDelay','swipeDistance'].includes(option)) {
       const values:number[]=option==='inkWidth'?[1,3,5,8]:option==='inkColor'?[0,1,2]:option==='holdDelay'?[250,350,500,650,800]:[18,26,36,48,64];
       const current=imeStorage.get<number>(option)??(option==='inkWidth'?3:option==='inkColor'?0:option==='holdDelay'?350:26);
-      const next=values[(values.indexOf(current)+1)%values.length];imeStorage.setOrCreate(option,next);this.cloudSettings?.put(option,next).then(()=>this.cloudSettings?.flush()).catch(()=>{});
+      const next=values[(values.indexOf(current)+1)%values.length];
+      this.writeSetting(option, next, () => imeStorage.setOrCreate(option, next));
     } else if(option==='candidateSize') {
-      const next=((imeStorage.get<number>('candidateSize') ?? 1)+1)%3;imeStorage.setOrCreate(option,next);this.cloudSettings?.put(option,next).then(()=>this.cloudSettings?.flush()).catch(()=>{});
+      const next=((imeStorage.get<number>('candidateSize') ?? 1)+1)%3;
+      this.writeSetting(option, next, () => imeStorage.setOrCreate(option, next));
     } else {
-      const next=imeStorage.get<boolean>(option)!==true;imeStorage.setOrCreate(option,next);this.cloudSettings?.put(option,next).then(()=>this.cloudSettings?.flush()).catch(()=>{});
+      const next=imeStorage.get<boolean>(option)!==true;
+      this.writeSetting(option, next, () => {
+        imeStorage.setOrCreate(option, next);
+        this.live?.configureUx(imeStorage.get<boolean>('doubleSpace')===true,imeStorage.get<boolean>('autoSpaceLetters')===true,imeStorage.get<boolean>('autoSpaceDigits')===true);
+      });
     }
-    this.live?.configureUx(imeStorage.get<boolean>('doubleSpace')===true,imeStorage.get<boolean>('autoSpaceLetters')===true,imeStorage.get<boolean>('autoSpaceDigits')===true);
   }
   actorMoveCursor(delta:number):void{if(!this.liveQuarantined)this.live?.moveCursor(delta);}
   requestActorSuggestions():void{
@@ -267,8 +272,29 @@ class InputSession {
       if(text)actor.offerSuggestions(text);
     }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
   }
-  setMainInputMode(mode:string):void{if(!['text','voice'].includes(mode))return;this.cancelVoice();imeStorage.setOrCreate('mainInputMode',mode);this.cloudSettings?.put('mainInputMode',mode).then(()=>this.cloudSettings?.flush()).catch(()=>{});}
-  cycleLetterGestureMode():void{const modes:string[]=['NormalTap','Glide','OverlayHandwriting','SwipeCursor'];const current=imeStorage.get<string>('letterGestureMode')||'NormalTap';const next=modes[(modes.indexOf(current)+1)%modes.length];if(next==='OverlayHandwriting'&&!this.actorProConfig().handwriting){const config=this.actorProConfig();config.handwriting=true;if(!this.saveActorPro(config))return;}imeStorage.setOrCreate('letterGestureMode',next);imeStorage.setOrCreate('actorGlide',next==='Glide');this.cloudSettings?.put('letterGestureMode',next).then(()=>this.cloudSettings?.flush()).catch(()=>{});}
+  setMainInputMode(mode: string): void {
+    if (!['text', 'voice'].includes(mode)) return;
+    this.writeSetting('mainInputMode', mode, () => {
+      this.cancelVoice();
+      imeStorage.setOrCreate('mainInputMode', mode);
+    });
+  }
+  cycleLetterGestureMode(): void {
+    const modes: string[] = ['NormalTap', 'Glide', 'OverlayHandwriting', 'SwipeCursor'];
+    const current = imeStorage.get<string>('letterGestureMode') || 'NormalTap';
+    const next = modes[(modes.indexOf(current) + 1) % modes.length];
+    const apply = (): void => {
+      this.writeSetting('letterGestureMode', next, () => {
+        imeStorage.setOrCreate('letterGestureMode', next);
+        imeStorage.setOrCreate('actorGlide', next === 'Glide');
+      });
+    };
+    const config = this.actorProConfig();
+    if (next === 'OverlayHandwriting' && !config.handwriting) {
+      config.handwriting = true;
+      this.saveActorPro(config, apply);
+    } else apply();
+  }
   actorSymbolLayout(channel:string,done:(symbols:string[])=>void):void{const owner=this.live;if(!this.liveQuarantined&&owner)owner.symbolLayout(channel,(symbols:string[])=>{if(this.live===owner&&!this.liveQuarantined)done(symbols);});}
   actorSymbolInput(channel:string,symbol:string,done:(symbols:string[])=>void):void{const owner=this.live;if(!this.liveQuarantined&&owner){owner.symbolInput(channel,symbol);owner.symbolLayout(channel,(symbols:string[])=>{if(this.live===owner&&!this.liveQuarantined)done(symbols);});}}
   actorClearField():void{if(!this.liveQuarantined)this.live?.clearField();}
@@ -278,11 +304,15 @@ class InputSession {
   toggleActorOption(key:string):void{
     if(key==='actorGlide'){this.cycleLetterGestureMode();return;}
     if(!['actorEnabled','actorLearning','actorCalibration','speechDraftEnabled'].includes(key))return;
-    if(key==='actorEnabled'&&imeStorage.get<boolean>(key)===true&&this.liveQuarantined){imeStorage.setOrCreate(key,false);const settings=this.cloudSettings;if(settings)settings.put(key,false).then(()=>settings.flush()).catch(()=>{});imeStorage.setOrCreate('status','已为后续会话关闭实验输入；当前结果仍需检查并重新聚焦');return;}
-    if(this.live&&!this.live.canHandoff()){imeStorage.setOrCreate('status','请先确认草稿；结果未知时请检查文本并重新聚焦');return;}
-    this.stopLive();const value=imeStorage.get<boolean>(key)!==true;imeStorage.setOrCreate(key,value);
-    const settings=this.cloudSettings;if(settings)settings.put(key,value).then(()=>settings.flush()).catch(()=>{});
-    this.maybeStartLive();
+    if(key==='actorEnabled'&&imeStorage.get<boolean>(key)===true&&this.liveQuarantined){
+      this.writeSetting(key, false, () => {
+        imeStorage.setOrCreate(key,false);
+        imeStorage.setOrCreate('status','已为后续会话关闭实验输入；当前结果仍需检查并重新聚焦');
+      });
+      return;
+    }
+    const value=imeStorage.get<boolean>(key)!==true;
+    this.writeActorSetting(key, value, () => imeStorage.setOrCreate(key, value));
   }
   actorCandidateLabel(row:LiveRow):string{return /^[0-9]+$/.test(row.id)?(this.liveDecoder?.label(imeStorage.get<string>('preedit')||'',row.text)||row.text):row.text;}
   manageSystemData():void{if(!this.live?.canHandoff()&&this.live)return;this.stopLive();this.context?.startAbility({bundleName:'openless.hm.com',abilityName:'ImeSystemDataAbility'}).catch(()=>{imeStorage.setOrCreate('status','原生系统资料管理界面不可用');});}
@@ -290,11 +320,27 @@ class InputSession {
   actorTextCard():void{const actor=this.live;const context=this.context;const generation=this.generation;if(!actor||!context||this.privacyRestricted())return;actor.localCardSource((text:string)=>{if(this.live!==actor||this.generation!==generation||this.privacyRestricted())return;context.startAbility({bundleName:'openless.hm.com',abilityName:'ImeTextCardAbility',parameters:{cardText:text}}).catch(()=>{imeStorage.setOrCreate('status','本地文字卡片界面不可用');});});}
   actorSystemCode():void{if(!this.live||this.privacyRestricted()||!this.context)return;imeStorage.setOrCreate('status',systemCodeStatus(this.context));}
   actorProConfig():LiveProConfig{try{return JSON.parse(imeStorage.get<string>('actorPro')||'{}') as LiveProConfig;}catch(_){return {};}}
-  private saveActorPro(config:LiveProConfig):boolean{
-    if(this.liveQuarantined||(this.live&&!this.live.canHandoff())){imeStorage.setOrCreate('status','请先确认草稿；结果未知时请检查文本并重新聚焦');return false;}
-    this.stopLive();const value=JSON.stringify(config);imeStorage.setOrCreate('actorPro',value);
-    const settings=this.cloudSettings;if(settings)settings.put('actorPro',value).then(()=>settings.flush()).catch(()=>{imeStorage.setOrCreate('status','设置保存失败，请重试');});
-    this.maybeStartLive();return true;
+  private writeActorSetting(key: string, value: preferences.ValueType, publish: () => void): boolean {
+    if (this.actorSettingsPending || this.liveQuarantined || (this.live && !this.live.canHandoff())) {
+      imeStorage.setOrCreate('status', '请等待设置保存或先确认草稿；结果未知时请重新聚焦');
+      return false;
+    }
+    const accepted = this.writeSetting(key, value, publish, (success: boolean) => {
+      this.actorSettingsPending = false;
+      this.maybeStartLive();
+    });
+    if (accepted) {
+      this.actorSettingsPending = true;
+      this.stopLive();
+    }
+    return accepted;
+  }
+  private saveActorPro(config: LiveProConfig, confirmed?: () => void): boolean {
+    const value = JSON.stringify(config);
+    return this.writeActorSetting('actorPro', value, () => {
+      imeStorage.setOrCreate('actorPro', value);
+      confirmed?.();
+    });
   }
   cycleActorScheme():void{const config=this.actorProConfig();const values:string[]=['full','flypy','natural','microsoft','sogou','wubi86','wubi98','abc','pyjj','ziguang'];config.scheme=values[(values.indexOf(config.scheme||'full')+1)%values.length];this.saveActorPro(config);}
   toggleActorFuzzy(bit:number):void{if(bit<0||bit>9)return;const config=this.actorProConfig();config.fuzzy=(config.fuzzy||0)^(1<<bit);this.saveActorPro(config);}
@@ -324,7 +370,7 @@ class InputSession {
       if(source.trim().startsWith('[')){
         try{const rows=JSON.parse(source) as LiveSnippet[];if(!Array.isArray(rows)||!ImePhraseCatalog.validate(rows))throw new Error('invalid');
           const config=this.actorProConfig();config.snippets=rows.map((row:LiveSnippet):LiveSnippet=>({trigger:row.trigger,template:row.template,category:row.category||'',pinned:row.pinned===true}));
-          if(this.saveActorPro(config))imeStorage.setOrCreate('status','已保存本机分类常用语');
+          this.saveActorPro(config, () => imeStorage.setOrCreate('status','已保存本机分类常用语'));
         }catch(_){imeStorage.setOrCreate('status','短语 JSON 无效；保留原配置');}return;
       }
       const snippets:LiveSnippet[]=[];const seen:string[]=[];
@@ -333,7 +379,7 @@ class InputSession {
         if(control||at<1||!/^[a-z0-9_]{1,24}$/.test(trigger)||seen.includes(trigger)||!template||Array.from(template).length>512||/[{}]/.test(template.replace(/\{date\}/g,'').replace(/\{time\}/g,''))||snippets.length>=64){imeStorage.setOrCreate('status','短语格式无效、重复或超限');return;}
         seen.push(trigger);snippets.push({trigger,template});
       }
-      const config=this.actorProConfig();config.snippets=snippets;if(this.saveActorPro(config))imeStorage.setOrCreate('status','已保存实验短语；不写入当前编辑器');
+      const config=this.actorProConfig();config.snippets=snippets;this.saveActorPro(config, () => imeStorage.setOrCreate('status','已保存实验短语；不写入当前编辑器'));
     }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
   }
   clearActorPersonal():void{this.live?.clearPersonal();imeStorage.setOrCreate('symbolResetRevision',(imeStorage.get<number>('symbolResetRevision')||0)+1);imeStorage.setOrCreate('status','清除仅作用于本地实验会话，不影响旧词库');}
@@ -483,11 +529,89 @@ class InputSession {
   private candidateTimer: number = -1;
   private cloudChoices: string[] = [];
   private cloudSettings?: preferences.Preferences;
+  private settingsWrites: Promise<void> = Promise.resolve();
+  private settingKeysInFlight: Set<string> = new Set();
+  private actorSettingsPending: boolean = false;
+
+  private writeSetting(key: string, value: preferences.ValueType, publish: () => void,
+    settled?: (success: boolean) => void, eligible?: () => boolean): boolean {
+    const settings = this.cloudSettings;
+    const generation = this.generation;
+    if (!settings || !this.client) {
+      imeStorage.setOrCreate('settingsStatus', '设置尚未就绪，请重新聚焦后重试');
+      return false;
+    }
+    const ordinarySetting = key !== 'clipboard_history';
+    if (ordinarySetting && this.settingKeysInFlight.has(key)) return false;
+    if (ordinarySetting) this.settingKeysInFlight.add(key);
+    const current = (): boolean => this.generation === generation && this.cloudSettings === settings;
+    this.settingsWrites = this.settingsWrites.then(async () => {
+      let success = false;
+      try {
+        if (!current() || (eligible && !eligible())) return;
+        const existed = await settings.has(key);
+        const previous = await settings.get(key, value);
+        if (!current() || (eligible && !eligible())) return;
+        try {
+          await settings.put(key, value);
+          await settings.flush();
+          success = true;
+        } catch (_) {
+          // A failed flush can leave a dirty value in the Preferences instance.
+          // Restore it before any subsequent flush can commit that value.
+          try {
+            if (existed) await settings.put(key, previous);
+            else await settings.delete(key);
+            await settings.flush();
+          } catch (_) {
+            if (current()) {
+              this.cloudSettings = undefined;
+              this.resetClipboardHistory();
+            }
+          }
+          throw new Error('preference commit failed');
+        }
+        if (current() && (!eligible || eligible())) {
+          imeStorage.setOrCreate('settingsStatus', '');
+          publish();
+        }
+      } catch (_) {
+        console.warn('[OpenLess IME] preference write failed');
+        if (this.generation === generation) imeStorage.setOrCreate('settingsStatus',
+          this.cloudSettings ? '设置保存失败，已保留上次确认值' : '设置状态待核对，请重新聚焦');
+      } finally {
+        if (this.generation === generation) {
+          if (ordinarySetting) this.settingKeysInFlight.delete(key);
+          settled?.(success);
+        }
+      }
+    });
+    return true;
+  }
   private sound?: KeySound;
   private clipboard?: ClipboardHistory;
   private clipboardLoaded: boolean = false;
   private clipboardLoading?: Promise<void>;
-  prepareClipboardHistory(): void { this.loadClipboardHistory().catch(() => {}); }
+  private clipboardPanelVisible: boolean = false;
+  setClipboardPanelVisible(visible: boolean): void {
+    this.clipboardPanelVisible = visible;
+    if (visible) this.prepareClipboardHistory();
+  }
+  private prepareClipboardHistory(): void { this.loadClipboardHistory().catch(() => {}); }
+  private resetClipboardHistory(): void {
+    this.clipboardRead++;
+    this.clipboardHistoryRevision++;
+    this.clipboard = new ClipboardHistory();
+    this.clipboardLoaded = false;
+    this.clipboardLoading = undefined;
+    this.cancelClipboardPreview();
+    imeStorage.setOrCreate('clipboardHistoryReady', false);
+    imeStorage.setOrCreate('clipboardItems', [] as ClipboardEntry[]);
+  }
+  private canMutateClipboard(): boolean {
+    return this.clipboardLoaded && this.cloudSettings !== undefined && this.restrictedGrant() !== undefined &&
+      imeStorage.get<boolean>('editorVerified') === true && !imeStorage.get<boolean>('password');
+  }
   private loadClipboardHistory(): Promise<void> {
     if (this.clipboardLoaded || !this.fullAccess() || !this.client || !imeStorage.get<boolean>('editorVerified') ||
       imeStorage.get<boolean>('password') || !this.cloudSettings) return Promise.resolve();
@@ -496,27 +620,34 @@ class InputSession {
     const grant = this.restrictedGrant();
     if (!grant) return Promise.resolve();
     const read = this.clipboardRead;
-    const loading: Promise<void> = this.clipboardSaving.then(() => {
-      if (!this.grantValid(grant) || read !== this.clipboardRead || imeStorage.get<boolean>('password') ||
+    const loading: Promise<void> = this.settingsWrites.then(() => {
+      if (!this.grantValid(grant) || settings !== this.cloudSettings || read !== this.clipboardRead || imeStorage.get<boolean>('password') ||
         !imeStorage.get<boolean>('editorVerified')) return '[]';
       return settings.get('clipboard_history', '[]');
     }).then((wire: preferences.ValueType) => {
-      if (!this.grantValid(grant) || read !== this.clipboardRead || imeStorage.get<boolean>('password') ||
+      if (!this.grantValid(grant) || settings !== this.cloudSettings || read !== this.clipboardRead || imeStorage.get<boolean>('password') ||
         !imeStorage.get<boolean>('editorVerified')) return;
+      if (typeof wire !== 'string') throw new Error('invalid clipboard store');
       if (!this.clipboard) this.clipboard = new ClipboardHistory();
-      if (typeof wire === 'string') this.clipboard.load(wire);
+      this.clipboard.load(wire);
       this.clipboardLoaded = true;
+      imeStorage.setOrCreate('clipboardHistoryReady', true);
       imeStorage.setOrCreate('clipboardItems', this.clipboard.list());
       // Drop legacy persisted OTP/short-code rows, not just their UI preview.
-      if (typeof wire === 'string' && wire !== this.clipboard.serialize()) this.saveClipboard();
+      if (wire !== this.clipboard.serialize()) this.saveClipboard();
+    }).catch(() => {
+      if (this.grantValid(grant) && read === this.clipboardRead) {
+        imeStorage.setOrCreate('clipboardStatus', '本地记录读取失败，请重新打开剪贴板重试');
+      }
     }).finally(() => { if (this.clipboardLoading === loading) this.clipboardLoading = undefined; });
     this.clipboardLoading = loading;
     return loading;
   }
-  private clipboardSaving: Promise<void> = Promise.resolve();
   private clipboardBoard?: pasteboard.SystemPasteboard;
   private clipboardChanged: () => void = () => { this.refreshClipboard(); };
   private clipboardRead: number = 0;
+  private clipboardHistoryRevision: number = 0;
+  clipboardHistoryEpoch(): number { return this.clipboardHistoryRevision; }
 
   /** Single source of capability gating; OpenLessInputMethod calls this on create and change. */
   setSecurityMode(mode: number): void {
@@ -535,6 +666,10 @@ class InputSession {
       imeStorage.setOrCreate('dictionaryStatus', '公共词库：自动更新');
     }
     if (wasFullAccess && !this.fullAccess()) this.applyRestrictedMode();
+    else if (!wasFullAccess && this.fullAccess() && imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password')) {
+      this.watchClipboard();
+      if (this.clipboardPanelVisible) this.prepareClipboardHistory();
+    }
   }
 
   private fullAccess(): boolean {
@@ -575,7 +710,7 @@ class InputSession {
 
   private stopClipboardWatch(): void {
     this.clearClipboardSuggestions();
-    this.clipboardRead++;
+    this.resetClipboardHistory();
     try { this.clipboardBoard?.off('update', this.clipboardChanged); } catch (_) {}
     this.clipboardBoard = undefined;
   }
@@ -609,24 +744,21 @@ class InputSession {
     this.keyboard = keyboard;
     this.client = client;
     this.cloudSettings = undefined;
-    // Create once before publishing settings; a concurrent lazy read owns this
-    // instance and must not be overwritten when cold-start preferences finish.
-    this.clipboard = new ClipboardHistory();
-    this.clipboardLoaded = false;
-    this.clipboardLoading = undefined;
+    imeStorage.setOrCreate('settingsStatus', '');
+    this.resetClipboardHistory();
     let clipboardAutoRead = false;
     try { clipboardAutoRead = context.resourceManager.getBooleanByName('ime_clipboard_auto_read'); } catch (_) {}
     imeStorage.setOrCreate('clipboardAutoRead', clipboardAutoRead);
     imeStorage.setOrCreate('clipboardStatus', clipboardAutoRead ? '' : '自动读取待权限开放；当前可主动粘贴并保存本地记录');
     imeStorage.setOrCreate('cloudEnabled', false);
-    this.clipboardSaving.then(async (): Promise<preferences.Preferences> => {
-      // Main App and extension may live in different processes. Reopen persisted
-      // preferences only after the previous session's clipboard save has drained.
+    this.settingsWrites.then(async (): Promise<preferences.Preferences> => {
+      // Main App and extension can live in different processes. Drain all old
+      // writes before opening the authoritative on-disk settings for this editor.
+      if (generation !== this.generation || this.client !== client) throw new Error('editor changed');
       await preferences.removePreferencesFromCache(context, 'ime_cloud_candidates');
       return preferences.getPreferences(context, { name: 'ime_cloud_candidates' });
     }).then(async (settings: preferences.Preferences) => {
-      if (generation !== this.generation) return;
-      this.cloudSettings = settings;
+      if (generation !== this.generation || this.client !== client || this.context !== context) return;
       const enabled = await settings.get('enabled', false);
       const publicUpdates = await settings.get('public_updates', true);
       const toolbar = await settings.get('toolbar_actions', 'layout,emoji,voice,settings');
@@ -634,30 +766,39 @@ class InputSession {
       const swipe = await settings.get('swipe_symbols', true);
       const sound = await settings.get('key_sound', false);
       const leftHand = await settings.get('actorLeftHand', false);
-      if (generation === this.generation) imeStorage.setOrCreate('actorLeftHand', leftHand === true);
-      const mainInputMode=await settings.get('mainInputMode','text');imeStorage.setOrCreate('mainInputMode',mainInputMode==='voice'?'voice':'text');
-      const letterMode=await settings.get('letterGestureMode','');
-      for(const option of ['inkWidth','inkColor']) {const value=await settings.get(option,option==='inkWidth'?3:0);imeStorage.setOrCreate(option,typeof value==='number'?value:(option==='inkWidth'?3:0));}
-      for(const option of ['holdDelay','swipeDistance']) {const value=await settings.get(option,option==='holdDelay'?350:26);imeStorage.setOrCreate(option,typeof value==='number'?value:(option==='holdDelay'?350:26));}
+      const mainInputMode = await settings.get('mainInputMode', 'text');
+      const letterMode = await settings.get('letterGestureMode', '');
+      const numbers = new Map<string, number>([['inkWidth', 3], ['inkColor', 0], ['holdDelay', 350], ['swipeDistance', 26]]);
+      for (const key of numbers.keys()) {
+        const fallback = numbers.get(key) ?? 0;
+        const value = await settings.get(key, fallback);
+        numbers.set(key, typeof value === 'number' ? value : fallback);
+      }
+      const flags = new Map<string, boolean>();
       for(const option of ['inkFade','numberRowEnabled','secondaryPreview','keyPopup','doubleSpace','shiftLock','autoSpaceLetters','autoSpaceDigits','preeditCandidates']) {
         const value=await settings.get(option,['inkFade','numberRowEnabled','secondaryPreview','keyPopup'].includes(option));
-        if(generation===this.generation)imeStorage.setOrCreate(option,value===true);
+        flags.set(option, value === true);
       }
       const size=Number(await settings.get('candidateSize',1));
       const recent=String(await settings.get('kaomojiRecent',''));
-      if(generation===this.generation){imeStorage.setOrCreate('candidateSize',Number.isInteger(size)&&size>=0&&size<=2?size:1);imeStorage.setOrCreate('kaomojiRecent',recent.split('\n').filter((s:string)=>s.length>0&&s.length<=128).slice(0,24));}
       const actorEnabled = await settings.get('actorEnabled', false);
       const speechDraftEnabled = await settings.get('speechDraftEnabled', false);
       const actorLearning = await settings.get('actorLearning', false);
       const actorPro = await settings.get('actorPro', '{}');
       const actorCalibration = await settings.get('actorCalibration', false);
       const actorGlide = await settings.get('actorGlide', false);
-      await this.clipboardSaving;
       // Personal history is intentionally absent from cold-start settings I/O.
-      // Load it only when an allowed clipboard panel/paste actually needs it.
-      if (generation === this.generation) {
+      if (generation === this.generation && this.client === client && this.context === context && !this.cloudSettings) {
+        this.cloudSettings = settings;
+        imeStorage.setOrCreate('actorLeftHand', leftHand === true);
+        imeStorage.setOrCreate('mainInputMode', mainInputMode === 'voice' ? 'voice' : 'text');
+        numbers.forEach((value: number, key: string) => imeStorage.setOrCreate(key, value));
+        flags.forEach((value: boolean, key: string) => imeStorage.setOrCreate(key, value));
+        imeStorage.setOrCreate('candidateSize', Number.isInteger(size) && size >= 0 && size <= 2 ? size : 1);
+        imeStorage.setOrCreate('kaomojiRecent', recent.split('\n').filter((s: string) => s.length > 0 && s.length <= 128).slice(0, 24));
+        if (this.clipboardPanelVisible) this.prepareClipboardHistory();
         this.refreshClipboard();
-        if ([20, 22, 24, 26].includes(font)) imeStorage.setOrCreate('keyFontSize', font);
+        imeStorage.setOrCreate('keyFontSize', [20, 22, 24, 26].includes(font) ? font : 22);
         imeStorage.setOrCreate('swipeSymbols', swipe !== false);
         imeStorage.setOrCreate('keySound', sound === true);
         if (typeof toolbar === 'string') {
@@ -678,7 +819,12 @@ class InputSession {
         imeStorage.setOrCreate('dictionaryAuto', publicUpdates === true);
         if (imeStorage.get<boolean>('rimeReady')) this.checkPublicDictionary(false);
       }
-    }).catch(() => {});
+    }).catch(() => {
+      if (generation === this.generation && this.client === client) {
+        console.warn('[OpenLess IME] preference snapshot failed');
+        imeStorage.setOrCreate('settingsStatus', '设置读取失败，请重新聚焦后重试');
+      }
+    });
     this.action = inputMethodEngine.ENTER_KEY_TYPE_UNSPECIFIED;
     this.resetObservation();
     this.compatibilityEditor = false;
@@ -697,7 +843,10 @@ class InputSession {
       imeStorage.setOrCreate('chinese', !password);
       imeStorage.setOrCreate('password', password);
       imeStorage.setOrCreate('editorVerified', true);
-      if (!password) this.watchClipboard();
+      if (!password) {
+        this.watchClipboard();
+        if (this.clipboardPanelVisible) this.prepareClipboardHistory();
+      }
       this.compatibilityEditor = !attribute.bundleName || attribute.bundleName === 'com.droi.tong';
       if (!this.compatibilityEditor && attribute.inputPattern === inputMethodEngine.PATTERN_TEXT) {
         this.plainBundle = attribute.bundleName || '';
@@ -752,9 +901,10 @@ class InputSession {
   detach(): void {
     this.releaseKeySound();
     this.stopLive();
-    this.clipboardRead++;
-    try { this.clipboardBoard?.off('update', this.clipboardChanged); } catch (_) {}
-    this.clipboardBoard = undefined;
+    this.stopClipboardWatch();
+    this.cloudSettings = undefined;
+    this.actorSettingsPending = false;
+    this.settingKeysInFlight.clear();
     clearTimeout(this.feedbackTimer);
     imeStorage.setOrCreate('symbolFeedback', '');
     this.cancelVoice();
@@ -1149,18 +1299,16 @@ class InputSession {
 
   toggleCloudCandidates(): void {
     if (!this.requireFullAccess('云候选')) return;
-    if (!this.cloudSettings) { imeStorage.setOrCreate('status', '云候选设置暂不可用'); return; }
     const enabled = !imeStorage.get<boolean>('cloudEnabled');
-    imeStorage.setOrCreate('cloudEnabled', enabled);
-    this.cloudEpoch++;
-    clearTimeout(this.cloudTimer);
-    this.cloudChoices = [];
-    this.candidateLease++;
-    this.exposedCandidates = [];
-    this.presentCandidates(this.localCandidates);
-    if (this.cloudSettings) {
-      this.cloudSettings.put('enabled', enabled).then(() => this.cloudSettings?.flush()).catch(() => {});
-    }
+    this.writeSetting('enabled', enabled, () => {
+      imeStorage.setOrCreate('cloudEnabled', enabled);
+      this.cloudEpoch++;
+      clearTimeout(this.cloudTimer);
+      this.cloudChoices = [];
+      this.candidateLease++;
+      this.exposedCandidates = [];
+      this.presentCandidates(this.localCandidates);
+    });
   }
 
   checkPublicDictionary(force: boolean = true): void {
@@ -1187,44 +1335,49 @@ class InputSession {
 
   togglePublicDictionaryUpdates(): void {
     if (!this.requireFullAccess('公共词库更新')) return;
-    const settings = this.cloudSettings;
-    if (!settings) return;
     const enabled = !imeStorage.get<boolean>('dictionaryAuto');
-    imeStorage.setOrCreate('dictionaryAuto', enabled);
-    settings.put('public_updates', enabled).then(() => settings.flush()).catch(() => {});
-    if (enabled) this.checkPublicDictionary(false);
+    this.writeSetting('public_updates', enabled, () => {
+      imeStorage.setOrCreate('dictionaryAuto', enabled);
+      if (enabled) this.checkPublicDictionary(false);
+    });
   }
 
   private toolbarActionAllowed(action: string): boolean {
     return ['hidden','layout', 'emoji', 'voice', 'settings', 'symbols', 'numbers', 'language', 'inputMethods'].includes(action);
   }
 
-  moveToolbarAction(slot:number,delta:number):void{const actions=(imeStorage.get<string[]>('toolbarActions')||['layout','emoji','voice','settings']).slice();const to=slot+delta;if(to<0||to>=4)return;const value=actions[slot];actions[slot]=actions[to];actions[to]=value;imeStorage.setOrCreate('toolbarActions',actions);this.cloudSettings?.put('toolbar_actions',actions.join(',')).then(()=>this.cloudSettings?.flush()).catch(()=>{});}
+  moveToolbarAction(slot: number, delta: number): void {
+    const to = slot + delta;
+    if (!Number.isInteger(slot) || slot < 0 || slot >= 4 || to < 0 || to >= 4) return;
+    const actions = (imeStorage.get<string[]>('toolbarActions') || ['layout', 'emoji', 'voice', 'settings']).slice();
+    const value = actions[slot];
+    actions[slot] = actions[to];
+    actions[to] = value;
+    this.saveToolbarActions(actions);
+  }
   setToolbarAction(slot: number, action: string): void {
-    const settings = this.cloudSettings;
-    if (!settings || slot < 0 || slot > 3 || !Number.isInteger(slot) || !this.toolbarActionAllowed(action)) return;
+    if (slot < 0 || slot > 3 || !Number.isInteger(slot) || !this.toolbarActionAllowed(action)) return;
     const actions = (imeStorage.get<string[]>('toolbarActions') || ['layout', 'emoji', 'voice', 'settings']).slice();
     actions[slot] = action;
-    imeStorage.setOrCreate('toolbarActions', actions);
-    settings.put('toolbar_actions', actions.join(',')).then(() => settings.flush()).catch(() => {
-      imeStorage.setOrCreate('status', '快捷入口保存失败，请重试');
-    });
+    this.saveToolbarActions(actions);
+  }
+  private saveToolbarActions(actions: string[]): void {
+    this.writeSetting('toolbar_actions', actions.join(','), () => imeStorage.setOrCreate('toolbarActions', actions));
   }
 
   setKeyFontSize(size: number): void {
     if (![20, 22, 24, 26].includes(size)) return;
-    imeStorage.setOrCreate('keyFontSize', size);
-    this.cloudSettings?.put('key_font_size', size).then(() => this.cloudSettings?.flush()).catch(() => {});
+    this.writeSetting('key_font_size', size, () => imeStorage.setOrCreate('keyFontSize', size));
   }
 
   toggleKeyOption(option: string): void {
     if (option !== 'swipeSymbols' && option !== 'keySound') return;
     if (option === 'keySound' && !imeStorage.get<boolean>('keySound') && !this.requireFullAccess('按键音')) return;
     const enabled = !imeStorage.get<boolean>(option);
-    imeStorage.setOrCreate(option, enabled);
-    this.cloudSettings?.put(option === 'swipeSymbols' ? 'swipe_symbols' : 'key_sound', enabled)
-      .then(() => this.cloudSettings?.flush()).catch(() => {});
-    if (option === 'keySound' && enabled && this.fullAccess()) this.playKeySound();
+    this.writeSetting(option === 'swipeSymbols' ? 'swipe_symbols' : 'key_sound', enabled, () => {
+      imeStorage.setOrCreate(option, enabled);
+      if (option === 'keySound' && enabled && this.fullAccess()) this.playKeySound();
+    });
   }
 
   private lastFeedbackAt: number = 0;
@@ -1314,7 +1467,7 @@ class InputSession {
         }
         if (imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password') && !containsOtp(text)) {
           this.loadClipboardHistory().then(() => {
-            if (lease === this.candidateLease && this.grantValid(grant)) { this.clipboard?.add(text); this.saveClipboard(); }
+            if (lease === this.candidateLease && this.grantValid(grant) && this.canMutateClipboard()) { this.clipboard?.add(text); this.saveClipboard(); }
           }).catch(() => {});
         }
         this.insertRestrictedClipboard(text, grant);
@@ -1355,7 +1508,7 @@ class InputSession {
         imeStorage.setOrCreate('clipboardStatus', '敏感剪贴板内容不读取、不保存'); return;
       }
       const text = data.getPrimaryText();
-      if (text) { this.clipboard?.add(text); this.saveClipboard(); }
+      if (text && this.canMutateClipboard()) { this.clipboard?.add(text); this.saveClipboard(); }
       imeStorage.setOrCreate('clipboardStatus', text ? '已读取系统剪贴板，复制新文字后自动更新' : '系统剪贴板中没有文字');
     }).catch((error: BusinessError) => {
       if (!this.fullAccess() || modeEpoch !== this.modeEpoch || generation !== this.generation ||
@@ -1376,19 +1529,23 @@ class InputSession {
   }
 
   private saveClipboard(): void {
-    if (!this.clipboard) return;
-    imeStorage.setOrCreate('clipboardItems', this.clipboard.list());
-    const settings = this.cloudSettings;
-    const generation = this.generation;
-    if (!settings) return;
-    const saved = this.clipboard.serialize();
-    this.clipboardSaving = this.clipboardSaving.then(() => settings.put('clipboard_history', saved)).then(() => settings.flush()).catch(() => {
-      if (generation === this.generation) imeStorage.setOrCreate('status', '剪贴板记录保存失败');
-    });
+    const history = this.clipboard;
+    if (!history || !this.canMutateClipboard()) return;
+    const saved = history.serialize();
+    const rows = history.list();
+    const eligible = (): boolean => this.clipboard === history && this.canMutateClipboard();
+    this.writeSetting('clipboard_history', saved, () => imeStorage.setOrCreate('clipboardItems', rows), (success: boolean) => {
+      if (!success && this.clipboard === history) {
+        this.resetClipboardHistory();
+        imeStorage.setOrCreate('clipboardStatus', '剪贴板记录保存失败，正在重新读取');
+        this.prepareClipboardHistory();
+      }
+    }, eligible);
   }
 
   pasteClipboardItem(id: string): void {
     if (!this.requireFullAccess('剪贴板') || imeStorage.get<boolean>('password') || !imeStorage.get<boolean>('editorVerified')) return;
+    if (!this.canMutateClipboard()) return;
     const text = this.clipboard?.get(id);
     if (!text || !this.client || imeStorage.get<boolean>('pendingCommit')) return;
     const grant = this.restrictedGrant();
@@ -1413,7 +1570,7 @@ class InputSession {
     if (expectedLease !== this.clipboardPreviewLease) return;
     const grant = this.clipboardPreview; const id = this.clipboardPreviewId; const text = this.clipboardPreviewText;
     this.cancelClipboardPreview();
-    if (!grant || !this.grantValid(grant) || this.clipboard?.get(id) !== text ||
+    if (!grant || !this.grantValid(grant) || !this.canMutateClipboard() || this.clipboard?.get(id) !== text ||
       imeStorage.get<boolean>('password') || !imeStorage.get<boolean>('editorVerified') ||
       imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('commitNeedsConfirmation') ||
       imeStorage.get<boolean>('writeInFlight')) return;
@@ -1433,9 +1590,19 @@ class InputSession {
     });
   }
 
-  pinClipboardItem(id: string): void { if (!this.restrictedGrant()) return; this.clipboard?.pin(id); this.saveClipboard(); }
-  deleteClipboardItem(id: string): void { this.clipboardRead++; this.clipboard?.remove(id); this.saveClipboard(); }
+  pinClipboardItem(id: string): void {
+    if (!this.canMutateClipboard()) return;
+    this.clipboard?.pin(id);
+    this.saveClipboard();
+  }
+  deleteClipboardItem(id: string): void {
+    if (!this.canMutateClipboard()) return;
+    this.clipboardRead++;
+    this.clipboard?.remove(id);
+    this.saveClipboard();
+  }
   clearClipboardHistory(expectedIds?: string[]): void {
+    if (!this.canMutateClipboard()) return;
     this.clipboardRead++;
     if (expectedIds) { for (const id of expectedIds) this.clipboard?.remove(id); }
     else this.clipboard?.clear();

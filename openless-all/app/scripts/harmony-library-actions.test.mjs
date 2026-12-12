@@ -289,11 +289,13 @@ assert.equal(search.page.marketPacks[0].id, 'AB', 'older search cannot overwrite
 const likes = harness();
 likes.page.marketPacks = [clone(remote)];
 await likes.page.like(remote.id);
-assert.equal(likes.page.marketPacks[0].likeCount, 4);
+likes.page.marketSelectedId = remote.id;
+assert.match(likes.page.marketDetailMeta(), /喜欢 4/);
 assert.equal(likes.page.marketLiked(remote.id), true);
 likes.backend.like = { alreadyLiked: false, likeCount: 3 };
 await likes.page.like(remote.id);
 assert.equal(likes.page.marketLiked(remote.id), false);
+assert.match(likes.page.marketDetailMeta(), /喜欢 3/);
 assert.equal(likes.messages.at(-1), '已取消点赞');
 const installed = harness();
 installed.page.marketPacks = [clone(remote)];

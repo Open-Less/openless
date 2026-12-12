@@ -394,6 +394,7 @@ const idle = {
   securityMode: 1,
   previewId: '',
   symbolFeedback: '',
+  settingsStatus: '',
   preedit: '',
   pendingCommit: false,
   fullAccess: true,
