@@ -86,7 +86,8 @@ jobs:
         if: inputs.suite == 'egui'
         run: |
           set -euo pipefail
-          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool imagemagick fonts-noto-cjk libgl1-mesa-dri dbus-x11
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool imagemagick fonts-noto-cjk \
+            libgl1-mesa-dri libegl1 libgl1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 dbus-x11
           cargo build --locked --manifest-path openless-all/linux/egui/Cargo.toml --features desktop-qa --target-dir "$RUNNER_TEMP/desktop-target"
           mkdir -p openless-all/app/target/debug
           cp "$RUNNER_TEMP/desktop-target/debug/openless-egui" openless-all/app/target/debug/
