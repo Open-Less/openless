@@ -29,6 +29,7 @@ class ComposeHostRouteContractTest {
         assertNull(ComposeHostRouteRegistry.registrationFor("history"))
         assertNull(ComposeHostRouteRegistry.registrationFor("style"))
         assertNull(ComposeHostRouteRegistry.registrationFor("settings"))
+        assertEquals(PrimaryRouteId.HOME, ComposeHostRouteRegistry.registrationFor(" overview ")?.id)
     }
 
     @Test

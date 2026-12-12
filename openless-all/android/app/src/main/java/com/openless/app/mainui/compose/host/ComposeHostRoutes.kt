@@ -42,9 +42,7 @@ internal fun bridgeIntentForOverviewIntent(
     OverviewIntent.StartRecording,
     OverviewIntent.StopRecording,
     OverviewIntent.CancelRecording,
-    is OverviewIntent.CopyResult,
-    OverviewIntent.OpenHistory,
-    OverviewIntent.OpenSettings -> null
+    is OverviewIntent.CopyResult -> null
 }
 
 internal fun bridgeIntentForVocabularyIntent(intent: VocabularyRouteIntent): Issue14UiIntent? = when (intent) {
