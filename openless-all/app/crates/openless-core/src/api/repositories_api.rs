@@ -1234,8 +1234,7 @@ impl OpenLessBackend {
     }
 
     /// Return the active group's phrases or the enabled default vocabulary in ASR priority order.
-    #[cfg(test)]
-    pub(crate) fn asr_vocabulary_phrases(&self) -> Vec<String> {
+    pub fn asr_vocabulary_phrases(&self) -> Vec<String> {
         match self.vocabulary.selected_group() {
             Ok(Some(group)) => return crate::vocabulary::group_phrases(group),
             Ok(None) => {}
