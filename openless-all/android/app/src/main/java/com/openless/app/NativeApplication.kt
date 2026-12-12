@@ -20,7 +20,11 @@ import com.openless.app.mainui.navigation.NativeEntryPoints
  * No UI is created to warm the backend and no permission is silently granted.
  * https://developer.android.com/guide/components/activities/activity-lifecycle
  */
-class OpenLessApplication : Application(), Application.ActivityLifecycleCallbacks, NativeCoreEvents.Listener, NativeUiGatewayOwner, com.openless.app.mainui.capture.CaptureGatewayOwner, com.openless.app.mainui.capture.MainRecordingOwner, OpenLessProducerCaptureOwner {
+class OpenLessApplication : Application(), Application.ActivityLifecycleCallbacks, NativeCoreEvents.Listener, NativeUiGatewayOwner, com.openless.app.mainui.capture.CaptureGatewayOwner, com.openless.app.mainui.capture.MainRecordingOwner, OpenLessProducerCaptureOwner, OpenLessOverlayAuthority {
+    override fun allowsNativeOverlay(): Boolean = NativeRuntime.canRunOverlay()
+    override fun nativeOverlayStateChanged() {
+        NativeCoreEvents.onCoreEvent("android:overlay-state", "{}")
+    }
     override val nativeUiGateway: NativeUiGateway get() = NativeRuntimeGateway
     override val captureGateway: com.openless.app.mainui.capture.CaptureGateway by lazy(LazyThreadSafetyMode.NONE) {
         com.openless.app.mainui.capture.NativeCaptureGateway.create()
@@ -80,7 +84,7 @@ class OpenLessApplication : Application(), Application.ActivityLifecycleCallback
     override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
 
     override fun onCoreEvent(kind: String, payloadJson: String) {
-        if (kind == "backend:bootstrap") reconcileOverlay()
+        if (kind == "backend:bootstrap" || kind == "android:overlay-preference" || kind == "android:restore-target") reconcileOverlay()
         if (kind == "backend:event") {
             com.openless.app.mainui.core.NativeCapsuleFrames.decode(payloadJson)?.let { frame ->
                 OpenLessOverlayBridge.onCapsuleStateChangedWithSession(frame.state,frame.message,frame.level,frame.sessionId)
@@ -88,13 +92,10 @@ class OpenLessApplication : Application(), Application.ActivityLifecycleCallback
         }
     }
 
-    private fun reconcileOverlay() {
-        // A running repository Core is NOT an operational overlay/voice port.
-        // The current migration slice is deliberately unable to start it.
-        if (!NativeRuntime.canRunOverlay()) return
+    internal fun reconcileOverlay() {
         val mode = OpenLessAndroidPreferences.overlayTriggerMode(this)
         when (NativeOverlayPolicy.action(
-            hostAllowsOverlay = true,
+            hostAllowsOverlay = NativeRuntime.canRunOverlay(),
             triggerMode = mode,
             mainVisible = mainVisible > 0,
             configurationHandoff = configurationHandoff,

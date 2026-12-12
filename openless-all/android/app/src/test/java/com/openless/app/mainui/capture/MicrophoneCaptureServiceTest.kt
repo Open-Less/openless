@@ -41,8 +41,9 @@ class RecordingCaptureGateway : CaptureGateway {
     val ends = mutableListOf<Triple<CaptureServiceLease, String, CaptureEndAction>>()
     val observers = mutableMapOf<CaptureServiceLease, (CaptureServiceEvent) -> Unit>()
     var onPromoted: ((CaptureServiceLease) -> Unit)? = null
+    var onClaim: (() -> Unit)? = null
     override fun validateLaunch(request: CapturePromotionRequest) = allow
-    override fun claimService(lease: CaptureServiceLease): Boolean { claimed += lease; return claim }
+    override fun claimService(lease: CaptureServiceLease): Boolean { onClaim?.invoke(); claimed += lease; return claim }
     override fun promoted(lease: CaptureServiceLease): Boolean {
         promoted += lease
         onPromoted?.invoke(lease)
@@ -119,11 +120,15 @@ class MicrophoneCaptureServiceTest {
         assertEquals(listOf(CapturePromotionFailure.PERMISSION_MISSING), gateway.failures)
         c.destroy()
     }
-    @Test fun rejectedClaimNeverPromotes() {
+    @Test fun retiredAdmissionStillMeetsAndroidForegroundDeadlineBeforeGatewayCheck() {
         gateway.claim = false
-        val c = service(); start(c)
-        assertTrue(gateway.promoted.isEmpty())
+        val c = service()
+        gateway.onClaim = { assertNotNull(shadowOf(c.get()).lastForegroundNotification) }
+        start(c)
+        assertTrue(gateway.promoted.isEmpty()) // platform notification is not capture admission
         assertNull(shadowOf(c.get()).lastForegroundNotification)
+        assertTrue(shadowOf(c.get()).isForegroundStopped)
+        assertTrue(shadowOf(c.get()).isStoppedBySelf)
         c.destroy()
     }
     @Test fun platformPromotionFailureNeverAcknowledgesToGateway() {
@@ -139,8 +144,6 @@ class MicrophoneCaptureServiceTest {
         val c = service()
         gateway.onPromoted = {
             assertNotNull(shadowOf(c.get()).lastForegroundNotification)
-            // API29 predates microphone service type; plain startForeground
-            // still must complete before acknowledging this admission.
             assertEquals(0, c.get().foregroundServiceType)
         }
         assertEquals(Service.START_NOT_STICKY, start(c))
@@ -249,6 +252,8 @@ class CaptureGatewayMissingTest {
         val c = Robolectric.buildService(MicrophoneCaptureService::class.java).create()
         c.get().onStartCommand(CaptureServiceIntents.promotion(app, request), 0, 1)
         assertNull(shadowOf(c.get()).lastForegroundNotification)
+        assertTrue(shadowOf(c.get()).isForegroundStopped)
+        assertTrue(shadowOf(c.get()).isStoppedBySelf)
         c.destroy()
     }
 }

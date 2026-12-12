@@ -1,9 +1,5 @@
-// Extracted from app/src-tauri/src/asr/local/sherpa_runtime.rs; retains the upstream native inference implementation.
 #![allow(dead_code, unused_imports, unused_variables)]
-//! Sherpa native runtime: arm64 Android offline batch and online streaming.
-//!
-//! Owns models, independent streams and serialized recognizer calls. No UI or host handles.
-//! Other targets expose diagnostics but fail model loading and decoding explicitly.
+//! Sherpa native runtime for arm64 Android offline batch and online streaming.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,8 +34,7 @@ use sherpa_onnx::{
     OnlineRecognizer, OnlineRecognizerConfig,
 };
 
-/// Offline model load state. Windows holds the native `OfflineRecognizer`; other platforms keep
-/// only the alias to preserve cross-platform compilation and the status-query shape.
+/// Offline model load state.
 #[derive(Clone)]
 struct LoadedOfflineModel {
     alias: String,
@@ -49,13 +44,9 @@ struct LoadedOfflineModel {
     decode_gate: Arc<tokio::sync::Semaphore>,
 }
 
-/// Each segment owns its stream, while native calls on the shared recognizer
-/// are serialized. Do not hold this executor for an entire session: a later
-/// live segment may start before an earlier buffered segment enters finish().
 #[derive(Clone)]
 struct LoadedOnlineModel {
     execution: Arc<Mutex<()>>,
-    // Streams own their text state; native calls share the recognizer executor.
     #[cfg(all(target_os = "android", target_arch = "aarch64"))]
     diagnostic_active: Arc<std::sync::atomic::AtomicUsize>,
     alias: String,
@@ -78,8 +69,6 @@ struct RuntimeDiagnostics {
     last_error: Option<String>,
 }
 
-/// Cross-session singleton. The lifecycle is serialized by an `AsyncMutex` so ensure_loaded /
-/// release never run concurrently.
 pub struct SherpaOnnxRuntime {
     lifecycle: AsyncMutex<()>,
     cancel_prepare: AtomicBool,
@@ -228,9 +217,7 @@ impl SherpaOnnxRuntime {
         Ok(alias.to_string())
     }
 
-    /// On Windows, whole-PCM batch transcription via the loaded `OfflineRecognizer`; non-Windows
-    /// keeps an empty implementation so the sherpa provider never appears as an available
-    /// inference capability.
+    /// Runs whole-PCM batch transcription via the loaded `OfflineRecognizer`.
     #[allow(dead_code)]
     pub async fn transcribe_pcm(
         &self,
@@ -298,8 +285,6 @@ impl SherpaOnnxRuntime {
         result
     }
 
-    /// Create an independent online decoding session. The caller feeds it Recorder PCM chunks
-    /// and calls `finish()` when recording stops to flush the final text.
     pub async fn create_online_session(
         &self,
         alias: &str,
@@ -318,8 +303,6 @@ impl SherpaOnnxRuntime {
             .clone()
             .filter(|loaded| loaded.alias == loaded_alias)
             .context("sherpa-onnx online model not loaded")?;
-        // A previous stream may still be draining native decode. Waiting for
-        // its executor belongs on a worker, never on Core's async control lane.
         tokio::task::spawn_blocking(move || create_online_session_from_loaded(loaded))
             .await
             .context("sherpa-onnx online stream creation worker failed")?
@@ -353,9 +336,6 @@ impl SherpaOnnxRuntime {
         Ok(())
     }
 
-    /// Auto teardown releases only instances still belonging to this use. The generation is
-    /// re-checked inside the lifecycle lock so a timer waiting for old inference to finish can't
-    /// clear a model the user just switched to or a new session just loaded.
     pub(crate) async fn release_if_generation(
         &self,
         generation: &std::sync::atomic::AtomicU64,
@@ -536,7 +516,6 @@ fn create_offline_recognizer(alias: &str, dir: &Path) -> Result<OfflineRecognize
     config.model_config.num_threads = default_num_threads;
     #[cfg(target_os = "windows")]
     {
-        // Keep Windows offline decode on one ONNX worker until native multi-threaded decode is proven stable.
         config.model_config.num_threads = 1;
     }
     config.model_config.provider = Some("cpu".into());
@@ -767,7 +746,6 @@ pub struct SherpaOnlineSession {
     pending_new_segment: bool,
 }
 
-// [DEBUG-VOICE-1003] P3 / H2,H4,H6: native entry/return and per-recognizer overlap.
 #[cfg(all(target_os = "android", target_arch = "aarch64"))]
 struct VoiceNativeProbe<'a> {
     active: &'a std::sync::atomic::AtomicUsize,
@@ -803,13 +781,10 @@ impl Drop for VoiceNativeProbe<'_> {
     }
 }
 
-// [DEBUG-VOICE-1003] P5 / H4: observe ownership before existing field destruction.
-// No fields are moved, reordered or manually dropped here.
 #[cfg(all(target_os = "android", target_arch = "aarch64"))]
 impl Drop for SherpaOnlineSession {
     fn drop(&mut self) {
         let _execution = self.execution.lock();
-        // Destroy the stream while this recognizer is still exclusively held.
         self.stream.take();
         super::diagnostic(
             "P5",
@@ -856,8 +831,7 @@ impl SherpaOnlineSession {
         self.finish_inner(on_token)
     }
 
-    /// Flush the current VAD segment while keeping this online session alive for
-    /// the next speech segment.
+    /// Flush the current VAD segment while keeping the online session alive.
     pub fn flush_segment<F>(&mut self, on_token: &F) -> Result<()>
     where
         F: Fn(&SherpaTokenEmission),
@@ -940,7 +914,6 @@ impl SherpaOnlineSession {
         self.last_emitted_text.clear();
         self.pending_new_segment = true;
         {
-            // EOF also closes feature extraction; recognizer reset only resets decoding.
             let _probe = VoiceNativeProbe::enter(&self.diagnostic_active, "new_stream");
             self.stream = Some(self.recognizer.create_stream());
         }
@@ -1058,9 +1031,7 @@ impl SherpaOnlineSession {
     }
 }
 
-// Sherpa 1.13.2's online-decode-files.py supplies 0.66 s of zero samples before
-// input_finished(): marking EOF alone does not provide the model's trailing context.
-// This is bounded model input, not a wall-clock wait or continuous idle inference.
+// Pad 0.66 s of trailing silence before signaling input_finished().
 fn finish_online_segment_input(accept_tail: impl FnOnce(&[f32]), input_finished: impl FnOnce()) {
     const TAIL: [f32; 16_000 * 66 / 100] = [0.0; 16_000 * 66 / 100];
     accept_tail(&TAIL);
@@ -1137,8 +1108,6 @@ mod tests {
             alias: "zipformer-bilingual-zh-en-streaming".into(),
         };
         let mut first = create_online_session_from_loaded(loaded.clone()).unwrap();
-        // A second stream can exist before the first finishes (stable/live
-        // and cloud fallback ordering must not deadlock on session ownership).
         let second = create_online_session_from_loaded(loaded.clone()).unwrap();
         assert!(Arc::ptr_eq(&first.execution, &second.execution));
         for operation in ["pcm", "flush", "finish"] {

@@ -1,0 +1,298 @@
+package com.openless.app
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.graphics.Rect
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlin.math.abs
+
+/** Owns the actual interactive rectangle for every IME page. Floating size is
+ * independent of docked height; corner grips overlay the content, never extend it. */
+internal class ImeFlexShell(context: Context, private val content: View) : ViewGroup(context), SharedPreferences.OnSharedPreferenceChangeListener {
+    private var overlay: ViewGroup? = null
+    private var overhang = 0
+    private var bottomInset = 0
+    private val gutter = Rect()
+    private val gutterPaint = android.graphics.Paint()
+    fun attachOverlay(layer: ViewGroup) {
+        (layer.parent as? ViewGroup)?.removeView(layer)
+        overlay = layer
+        addView(layer)
+    }
+    override fun dispatchDraw(canvas: android.graphics.Canvas) {
+        if (!gutter.isEmpty) canvas.drawRect(gutter, gutterPaint)
+        super.dispatchDraw(canvas)
+    }
+    override fun drawChild(canvas: android.graphics.Canvas, child: View, drawingTime: Long): Boolean {
+        val save = canvas.save()
+        if (floating && child === content) {
+            val path = android.graphics.Path().apply {
+                addRoundRect(android.graphics.RectF(visualBounds), dp(12).toFloat(), dp(12).toFloat(), android.graphics.Path.Direction.CW)
+            }
+            canvas.clipPath(path)
+        }
+        val drawn = super.drawChild(canvas, child, drawingTime)
+        canvas.restoreToCount(save)
+        return drawn
+    }
+    private var motionStreamBlocked = false
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) motionStreamBlocked = ImeMotionGate.blocked(content)
+        if (motionStreamBlocked || ImeMotionGate.blocked(content)) {
+            motionStreamBlocked = event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL
+            return true
+        }
+        return super.dispatchTouchEvent(event)
+    }
+    private val prefs = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
+    private val density get() = resources.displayMetrics.density
+    private fun dp(n: Int) = (n * density).toInt()
+    private val form get() = ImeKeyboardForm.entries.firstOrNull { it.name == prefs.getString("ime_keyboard_form", "Normal") } ?: ImeKeyboardForm.Normal
+    val floating get() = form == ImeKeyboardForm.Floating
+    var onBoundsChanged: (() -> Unit)? = null
+    private var offsetX = prefs.getInt("ime_floating_x", 50) / 100f
+    private var lift = prefs.getInt("ime_floating_y", 0) * density
+    private var floatingWidth = prefs.getInt("ime_floating_width_dp", 0)
+    private var floatingHeight = prefs.getInt("ime_floating_height_dp", 0)
+    private var downX = 0f; private var downY = 0f
+    private var originX = 0f; private var originLift = 0f
+    private var originBounds = Rect()
+    private var eligible = false; private var dragging = false
+    private var resizing = false
+    private var resizeLeft = false
+    private var resizeTop = false
+    private var resizeBounds: Rect? = null
+    private var visualWidth = 0
+    private var visualHeight = 0
+    private var visualBounds = Rect()
+    private var safeFrame = ImeWindowGeometry.Frame(0,0,0,0)
+    private var safeInsets = ImeWindowGeometry.Insets()
+    private var lastForm: ImeKeyboardForm? = null
+    private fun extensionHeight(view: View = content): Int = when(view) {
+        is ImeTypingPanel -> view.toolExtensionHeightPx
+        is ViewGroup -> (0 until view.childCount).maxOfOrNull { extensionHeight(view.getChildAt(it)) } ?: 0
+        else -> 0
+    }
+    override fun onApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {
+        safeInsets = ImeGestureInsets.fourSides(insets)
+        requestLayout()
+        return super.onApplyWindowInsets(insets)
+    }
+    private fun cancelContentTouches(view: View = content) {
+        if (view === content) {
+            val now = android.os.SystemClock.uptimeMillis()
+            val cancel = MotionEvent.obtain(now,now,MotionEvent.ACTION_CANCEL,0f,0f,0)
+            try { content.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
+            content.cancelPendingInputEvents()
+        }
+        if(view is ImeTypingPanel) view.cancelInteractions()
+        else if(view is ViewGroup) for(i in 0 until view.childCount) cancelContentTouches(view.getChildAt(i))
+    }
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private val palette get() = ImePalette.resolve(when (prefs.getString("theme_mode", null)) {
+        "dark" -> true
+        "light" -> false
+        else -> resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK != android.content.res.Configuration.UI_MODE_NIGHT_NO
+    })
+    private val corners = listOf("top-left", "top-right", "bottom-left", "bottom-right").mapIndexed { index, name ->
+        TextView(context).apply {
+            tag = "ime-resize-$name"
+            text = "" // Invisible hit targets retain all four resize gestures.
+            textSize = 18f; gravity = android.view.Gravity.CENTER
+            contentDescription = "拖动${listOf("左上", "右上", "左下", "右下")[index]}角调整键盘大小"
+        }
+    }
+    private val handControls = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL; tag = "ime-shell-onehand-controls"
+        fun button(text: String, action: () -> Unit) = TextView(context).apply {
+            this.text = text; gravity = android.view.Gravity.CENTER
+            setTextColor(palette.text); setBackgroundColor(palette.surface); setOnClickListener { action() }
+        }
+        addView(button("⇄\n切换手位") { prefs.edit().putString("ime_keyboard_form", if (form == ImeKeyboardForm.Right) "Left" else "Right").apply() }, LinearLayout.LayoutParams(-1, 0, 1f))
+        addView(button("↔\n退出单手") { prefs.edit().putString("ime_keyboard_form", "Normal").apply() }, LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+    init { tag = "ime-flex-shell"; addView(content); addView(handControls); corners.forEach { addView(it) }; clipChildren = true }
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); prefs.registerOnSharedPreferenceChangeListener(this) }
+    override fun onDetachedFromWindow() { prefs.unregisterOnSharedPreferenceChangeListener(this); finishGesture(false); super.onDetachedFromWindow() }
+    override fun onSharedPreferenceChanged(p: SharedPreferences?, key: String?) {
+        if (key == "ime_keyboard_form" || key?.startsWith("ime_floating_") == true) {
+            offsetX = prefs.getInt("ime_floating_x", 50) / 100f
+            lift = prefs.getInt("ime_floating_y", 0) * density
+            floatingWidth = prefs.getInt("ime_floating_width_dp", 0)
+            floatingHeight = prefs.getInt("ime_floating_height_dp", 0)
+            requestLayout(); onBoundsChanged?.invoke()
+        }
+    }
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val available = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) resources.displayMetrics.heightPixels - dp(48) else MeasureSpec.getSize(heightMeasureSpec)
+        val origin = IntArray(2); getLocationInWindow(origin)
+        safeFrame = if(safeInsets == ImeWindowGeometry.Insets()) ImeWindowGeometry.Frame(0,0,w,available)
+        else ImeWindowGeometry.safeLocal(w,available,origin[0],origin[1],
+            rootView.width.takeIf { rootView !== this && it > 0 } ?: (w+origin[0]),
+            rootView.height.takeIf { rootView !== this && it > 0 } ?: (available+origin[1]),safeInsets)
+        bottomInset = available - safeFrame.bottom
+        val safeWidth = safeFrame.width.coerceAtLeast(1)
+        val cw = when (form) {
+            ImeKeyboardForm.Floating -> (resizeBounds?.width() ?: if (floatingWidth > 0) dp(floatingWidth) else (safeWidth * .8f).toInt()).coerceIn(minOf(safeWidth, dp(316)), safeWidth)
+            ImeKeyboardForm.Left, ImeKeyboardForm.Right -> (safeWidth * .78f).toInt().coerceAtLeast(1)
+            else -> safeWidth
+        }
+        val layer = overlay
+        // The transparent slot is part of the docked footprint, not of the body.
+        // Visibility changes inside the overlay must never change either measurement.
+        overhang = if (layer != null) minOf(dp(52), (safeFrame.height - 1).coerceAtLeast(0)) else 0
+        gutterPaint.color = palette.surface
+        val maxHeight = (safeFrame.height - if (floating) 0 else overhang).coerceAtLeast(1)
+        val extension = extensionHeight()
+        val chosenHeight = resizeBounds?.height() ?: if (floatingHeight > 0) dp(floatingHeight) + extension else 0
+        val heightSpec = if (floating && chosenHeight > 0) MeasureSpec.makeMeasureSpec(chosenHeight.coerceIn(minOf(dp(260)+extension, maxHeight), minOf(dp(520)+extension, maxHeight)), MeasureSpec.EXACTLY) else MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        if (floating) {
+            // Reflow in the actual surface width. Text, hit cells and popup anchors
+            // share local coordinates; shrinking the entire tree destroys font minima.
+            content.scaleX = 1f; content.scaleY = 1f
+            content.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), heightSpec)
+            val bounded = content.measuredHeight.coerceIn(minOf(dp(260) + extension, maxHeight), maxHeight)
+            if (bounded != content.measuredHeight) content.measure(MeasureSpec.makeMeasureSpec(cw,MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(bounded,MeasureSpec.EXACTLY))
+            visualWidth = content.measuredWidth; visualHeight = content.measuredHeight
+        } else {
+            content.scaleX = 1f; content.scaleY = 1f
+            content.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), heightSpec)
+            if (content.measuredHeight > maxHeight) content.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.EXACTLY))
+            visualWidth = content.measuredWidth; visualHeight = content.measuredHeight
+        }
+        layer?.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(overhang, MeasureSpec.EXACTLY))
+        val previewRoom = if (!floating && content.findViewWithTag<View>("ime-position-editor") != null) dp(320) else 0
+        val h = resolveSize(if (floating) available else content.measuredHeight + maxOf(overhang, previewRoom) + safeFrame.top + (available-safeFrame.bottom), heightMeasureSpec)
+        corners.forEach {
+            it.visibility = if (floating) VISIBLE else GONE
+            it.setTextColor(palette.text)
+            it.measure(MeasureSpec.makeMeasureSpec(dp(24), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(24), MeasureSpec.EXACTLY))
+        }
+        handControls.visibility = if (form == ImeKeyboardForm.Left || form == ImeKeyboardForm.Right) VISIBLE else GONE
+        if (handControls.visibility == VISIBLE) handControls.measure(MeasureSpec.makeMeasureSpec((safeFrame.width - cw).coerceAtLeast(0), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(minOf(h, safeFrame.height, dp(160)), MeasureSpec.EXACTLY))
+        setMeasuredDimension(w, h)
+    }
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val gap = (safeFrame.width - visualWidth).coerceAtLeast(0)
+        val room = (minOf(height,safeFrame.bottom) - safeFrame.top - visualHeight).coerceAtLeast(0)
+        lift = lift.coerceIn(0f, room.toFloat())
+        val x = safeFrame.left + when (form) { ImeKeyboardForm.Right -> gap; ImeKeyboardForm.Floating -> resizeBounds?.left?.minus(safeFrame.left)?.coerceIn(0, gap) ?: (gap * offsetX.coerceIn(0f, 1f)).toInt(); else -> 0 }
+        val y = if (floating) {
+            safeFrame.top + (resizeBounds?.top?.minus(safeFrame.top)?.coerceIn(0, room) ?: (room - lift.toInt()))
+        } else {
+            // Bottom-anchor the body within the dock; the slot lies above it.
+            (height - visualHeight - bottomInset).coerceAtLeast(safeFrame.top)
+        }
+        val nextBounds = Rect(x,y,x+visualWidth,y+visualHeight)
+        if (lastForm != form || nextBounds.width() != visualBounds.width() || nextBounds.height() != visualBounds.height() ||
+            (floating && nextBounds != visualBounds)) cancelContentTouches()
+        lastForm = form
+        content.layout(x, y, x + content.measuredWidth, y + content.measuredHeight)
+        visualBounds.set(x, y, x + visualWidth, y + visualHeight)
+        // The preedit overhang is transparent, not a resize rail. Keep top
+        // grips on the keyboard body so empty space beside the pill passes through.
+        val keyboardTop = visualBounds.top
+        val layerTop = if (floating && y - overhang < safeFrame.top) y else y - overhang
+        overlay?.layout(x, layerTop, x + visualWidth, layerTop + overhang)
+        gutter.setEmpty()
+        if (floating) corners.forEachIndexed { index, grip ->
+            val gx = if (index % 2 == 0) visualBounds.left else visualBounds.right - grip.measuredWidth
+            val gy = if (index < 2) keyboardTop else visualBounds.bottom - grip.measuredHeight
+            grip.layout(gx, gy, gx + grip.measuredWidth, gy + grip.measuredHeight)
+        }
+        if (handControls.visibility == VISIBLE) {
+            val hx = if (form == ImeKeyboardForm.Right) safeFrame.left else content.right
+            gutter.set(hx, keyboardTop, hx + handControls.measuredWidth, visualBounds.bottom)
+            val hy = keyboardTop + (gutter.height() - handControls.measuredHeight).coerceAtLeast(0)/2
+            handControls.layout(hx, hy, hx + handControls.measuredWidth, hy + handControls.measuredHeight)
+        }
+        onBoundsChanged?.invoke()
+    }
+    fun touchBounds() = Rect(visualBounds)
+    /** Complete window safe domain, not the keyboard surface; draft/pills may extend above it. */
+    fun safeWindowBounds(): Rect {
+        val origin=IntArray(2); rootView.getLocationInWindow(origin)
+        val local=ImeWindowGeometry.safeLocal(rootView.width,rootView.height,origin[0],origin[1],
+            origin[0]+rootView.width,origin[1]+rootView.height,safeInsets)
+        return Rect(origin[0]+local.left,origin[1]+local.top,origin[0]+local.right,origin[1]+local.bottom)
+    }
+    private fun toolbarHit(x: Float, y: Float): Boolean {
+        fun visit(v: View): Boolean {
+            if (v.visibility != VISIBLE) return false
+            if (v is ImeKeyboardHeader) {
+                val rect = Rect(0, 0, v.width, v.height); offsetDescendantRectToMyCoords(v, rect)
+                val sx = content.scaleX; val sy = content.scaleY
+                val localX = content.left + (x - content.left) / sx
+                val localY = content.top + (y - content.top) / sy
+                return rect.contains(localX.toInt(), localY.toInt())
+            }
+            return v is ViewGroup && (0 until v.childCount).any { visit(v.getChildAt(it)) }
+        }
+        return visit(content)
+    }
+    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+        // A captured child gesture (notably toolbar voice hold) outranks shell dragging.
+        super.requestDisallowInterceptTouchEvent(disallowIntercept)
+    }
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        if (!floating) return false
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                resizing = corners.any { e.x >= it.left && e.x < it.right && e.y >= it.top && e.y < it.bottom }
+                eligible = resizing || toolbarHit(e.x, e.y); dragging = false
+                resizeLeft = e.x < visualBounds.exactCenterX()
+                resizeTop = e.y < visualBounds.exactCenterY()
+                downX = e.x; downY = e.y; originX = offsetX; originLift = lift
+                originBounds = Rect(visualBounds)
+                if (resizing) { dragging = true; parent?.requestDisallowInterceptTouchEvent(true); return true }
+            }
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> finishGesture(true)
+            MotionEvent.ACTION_MOVE -> if (eligible && (abs(e.x - downX) > slop || abs(e.y - downY) > slop)) { dragging = true; parent?.requestDisallowInterceptTouchEvent(true); return true }
+        }
+        return dragging
+    }
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (!dragging) return false
+        when (e.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                if (resizing) {
+                    val dx = (e.x - downX).toInt(); val dy = (e.y - downY).toInt()
+                    val maxW = if (resizeLeft) originBounds.right-safeFrame.left else safeFrame.right-originBounds.left
+                    val newW = (originBounds.width() + if (resizeLeft) -dx else dx).coerceIn(minOf(dp(316), maxW), maxW)
+                    val maxH = (if (resizeTop) originBounds.bottom-safeFrame.top else minOf(height,safeFrame.bottom)-originBounds.top).coerceAtLeast(1)
+                    val extension = extensionHeight()
+                    val newH = (originBounds.height() + if (resizeTop) -dy else dy).coerceIn(minOf(dp(260)+extension, maxH), minOf(dp(520)+extension, maxH))
+                    val x = if (resizeLeft) originBounds.right - newW else originBounds.left
+                    val y = if (resizeTop) originBounds.bottom - newH else originBounds.top
+                    resizeBounds = Rect(x, y, x + newW, y + newH)
+                } else {
+                    offsetX = (originX + (e.x - downX) / (safeFrame.width - visualWidth).coerceAtLeast(1)).coerceIn(0f, 1f)
+                    lift = (originLift - (e.y - downY)).coerceIn(0f, (minOf(height,safeFrame.bottom)-safeFrame.top-visualHeight).coerceAtLeast(0).toFloat())
+                }
+                requestLayout()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> finishGesture(true)
+        }
+        return true
+    }
+    private fun finishGesture(persist: Boolean) {
+        if (dragging && persist) {
+            resizeBounds?.let {
+                floatingWidth = (it.width() / density).toInt(); floatingHeight = ((it.height() - extensionHeight()).coerceAtLeast(dp(260)) / density).toInt()
+                offsetX = (it.left-safeFrame.left).toFloat() / (safeFrame.width-it.width()).coerceAtLeast(1)
+                lift = (minOf(height,safeFrame.bottom)-it.bottom).coerceAtLeast(0).toFloat()
+            }
+            prefs.edit().putInt("ime_floating_width_dp", floatingWidth).putInt("ime_floating_height_dp", floatingHeight)
+                .putInt("ime_floating_x", (offsetX * 100).toInt()).putInt("ime_floating_y", (lift / density).toInt()).apply()
+        }
+        resizeBounds = null; dragging = false; eligible = false; resizing = false
+        parent?.requestDisallowInterceptTouchEvent(false)
+        requestLayout()
+    }
+}

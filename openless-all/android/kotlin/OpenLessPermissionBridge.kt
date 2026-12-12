@@ -58,10 +58,7 @@ object OpenLessPermissionBridge {
         requestInFlight.set(false)
     }
 
-    /**
-     * Safe overlay permission query for Rust JNI / WebView IPC threads. HyperOS and some OEM skins
-     * may throw from Settings.canDrawOverlays off the main thread.
-     */
+    /** Thread-safe overlay permission check for Rust JNI and native UI threads. */
     @Keep
     @JvmStatic
     fun canDrawOverlaysSafely(context: Context): Boolean {

@@ -52,9 +52,7 @@ internal object ComposeHostDockContract {
     )
 
     val items = (collapsedPlan.primary + collapsedPlan.styles).map { entry ->
-        val destination = requireNotNull(entry.destination) {
-            "Compose host dock entries must target a destination"
-        }
+        val destination = entry.destination ?: MainDestination.STYLE
         ComposeHostDockItem(
             route = destination.name.lowercase(Locale.ROOT),
             label = MainDockModel.label(entry, dockLabels),
@@ -70,7 +68,9 @@ internal object ComposeHostDockContract {
 
     fun navigationIntent(state: ComposeHostState, index: Int): Issue14UiIntent.Navigate {
         val route = routeAt(index)
-        return Issue14UiIntent.Navigate(route = route, section = state.bridge.section)
+        val entry = (collapsedPlan.primary + collapsedPlan.styles)[index]
+        val section = entry.section?.name?.lowercase(Locale.ROOT)?.replace('_', '-') ?: state.bridge.section
+        return Issue14UiIntent.Navigate(route = route, section = section)
     }
 }
 

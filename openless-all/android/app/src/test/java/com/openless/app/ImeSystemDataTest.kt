@@ -1,0 +1,91 @@
+package com.openless.app
+
+import android.Manifest
+import android.app.Application
+import android.app.Activity
+import android.content.Intent
+import org.robolectric.Robolectric
+import com.google.android.gms.auth.api.phone.SmsRetriever
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.database.MatrixCursor
+import android.net.Uri
+import android.provider.ContactsContract
+import org.robolectric.RuntimeEnvironment
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowContentResolver
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[29],application=Application::class,manifest=Config.NONE)
+class ImeSystemDataTest {
+    private lateinit var app:Application
+    @Before fun setup(){app=RuntimeEnvironment.getApplication();shadowOf(app).denyPermissions(Manifest.permission.READ_CONTACTS);ImeContactNames.clear(app);ImeSystemCode.clear()}
+    private class Provider:ContentProvider(){
+        var queries=0
+        override fun onCreate()=true
+        override fun query(uri:Uri,projection:Array<out String>?,selection:String?,args:Array<out String>?,sort:String?):MatrixCursor{
+            queries++;assertEquals(ContactsContract.Contacts.CONTENT_URI,uri)
+            assertArrayEquals(arrayOf(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY),projection)
+            assertNull(selection);assertNull(args)
+            return MatrixCursor(arrayOf(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)).apply{addRow(arrayOf(" 张三 "));addRow(arrayOf("张三"));addRow(arrayOf("Alice"));addRow(arrayOf("bad\nname"));addRow(arrayOf("x".repeat(65)))}
+        }
+        override fun getType(uri:Uri):String?=null
+        override fun insert(uri:Uri,values:ContentValues?):Uri?=error("never write contacts")
+        override fun delete(uri:Uri,selection:String?,args:Array<out String>?):Int=error("never write contacts")
+        override fun update(uri:Uri,values:ContentValues?,selection:String?,args:Array<out String>?):Int=error("never write contacts")
+    }
+    @Test fun minimalProjectionExplicitGrantAtomicIndependentGroupAndRevocation(){
+        val provider=Provider();ShadowContentResolver.registerProviderInternal(ContactsContract.AUTHORITY,provider)
+        assertTrue(runCatching{ImeContactNames.query(app)}.isFailure);assertEquals(0,provider.queries)
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CONTACTS)
+        val rows=ImeContactNames.query(app);assertEquals(listOf("张三","Alice"),rows)
+        val before=ImeContactNames.stamp(app);val token=ImeContactNames.cancelImports()
+        assertTrue(ImeContactNames.save(app,token,rows));assertNotEquals(before,ImeContactNames.stamp(app));assertEquals(rows,ImeContactNames.names(app))
+        assertFalse(app.getSharedPreferences("openless_ime_ui",0).contains("contact_names"))
+        val current=ImeContactNames.stamp(app);val lease=ImeContactNames.lease(app);assertTrue(lease.valid())
+        shadowOf(app).denyPermissions(Manifest.permission.READ_CONTACTS)
+        assertTrue(ImeContactNames.names(app).isEmpty());assertNotEquals(current,ImeContactNames.stamp(app));assertFalse(lease.valid());assertFalse(ImeContactNames.save(app,token,rows))
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CONTACTS);assertEquals(current,ImeContactNames.stamp(app));assertFalse(lease.valid())
+        ImeContactNames.clear(app);assertFalse(lease.valid())
+        assertTrue(ImeContactNames.names(app).isEmpty());assertFalse(ImeContactNames.save(app,token,rows))
+    }
+    @Test fun contactRecallIsPrefixOnlyDecoderFirstBoundedAndDoesNotMutateSource(){
+        val names=listOf("张三","老张","Alice","张四")
+        assertEquals(listOf("张","张三","张四"),ImeContactNames.complete("zhang",listOf("张"),names))
+        assertEquals(listOf("Alice"),ImeContactNames.complete("ali",emptyList(),names))
+        assertTrue(ImeContactNames.complete("ang",emptyList(),names).isEmpty())
+        assertEquals(names,listOf("张三","老张","Alice","张四"))
+        assertEquals(256,ImeContactNames.normalize((0..300).map{"姓名$it"}).size)
+        assertTrue(ImeContactNames.complete("",emptyList(),names).isEmpty())
+        assertEquals(listOf("张"),ImeContactNames.complete("",listOf("张"),names))
+        assertEquals(listOf("😀".repeat(64)),ImeContactNames.normalize(listOf("😀".repeat(64),"😀".repeat(65),"\uD800")))
+        val base=(0..15).map{"候选$it"};val bounded=ImeContactNames.complete("张",base,(0..20).map{"张$it"});assertEquals(24,bounded.size);assertEquals(base,bounded.take(base.size))
+    }
+    @Test fun consentActivityIgnoresIntentInjectionAndUnsolicitedOrLateResults(){
+        val data=Intent().putExtra(SmsRetriever.EXTRA_SMS_MESSAGE,"验证码 123456")
+        val controller=Robolectric.buildActivity(ImeSmsConsentActivity::class.java,Intent(app,ImeSmsConsentActivity::class.java).putExtra(SmsRetriever.EXTRA_SMS_MESSAGE,"验证码 654321")).create().start().resume()
+        val activity=controller.get();assertNull(ImeSystemCode.take())
+        val deliver=ImeSmsConsentActivity::class.java.getDeclaredMethod("onActivityResult",Int::class.javaPrimitiveType,Int::class.javaPrimitiveType,Intent::class.java).apply{isAccessible=true}
+        deliver.invoke(activity,73,Activity.RESULT_OK,data);assertNull(ImeSystemCode.take())
+        // Fixture represents a successful protected GMS consent launch, not a real SMS/device.
+        val started=ImeSmsConsentActivity::class.java.getDeclaredField("consentStarted").apply{isAccessible=true};started.setBoolean(activity,true)
+        deliver.invoke(activity,73,Activity.RESULT_OK,data);assertEquals("123456",ImeSystemCode.take())
+        deliver.invoke(activity,73,Activity.RESULT_OK,data);assertNull(ImeSystemCode.take())
+        controller.pause().stop().destroy();started.setBoolean(activity,true);deliver.invoke(activity,73,Activity.RESULT_OK,data);assertNull(ImeSystemCode.take())
+    }
+    @Test fun systemConsentCodeIsAmbiguityRejectingMemoryOnlySingleUseAndExpires(){
+        for(text in listOf("验证码 123456","Your verification code is 123456","OTP 123456"))assertEquals("123456",ImeSystemCode.extract(text))
+        for(text in listOf("123456","验证码 123456 和 234567","验证码 12345678901","验证码 a1b2c3","验证码 "+"x".repeat(4096)))assertNull(ImeSystemCode.extract(text))
+        ImeSystemCode.publish("验证码 123456");assertEquals("123456",ImeSystemCode.take());assertNull(ImeSystemCode.take())
+        ImeSystemCode.publish("验证码 123456");ShadowSystemClock.advanceBy(Duration.ofSeconds(121));assertNull(ImeSystemCode.take())
+        ImeSystemCode.publish("验证码 123456");ImeSystemCode.clear();assertNull(ImeSystemCode.take())
+    }
+}

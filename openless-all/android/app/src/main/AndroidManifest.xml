@@ -2,7 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <queries><package android:name="moe.shizuku.privileged.api" /></queries>
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -37,10 +40,15 @@
         <activity android:name=".OpenLessBackendWarmupActivity"
             android:exported="false" android:excludeFromRecents="true"
             android:launchMode="singleTask" />
+        <activity android:name=".NativeKeyboardSettingsActivity"
+            android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".OpenLessKeyboardSettingsActivity"
             android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".OpenLessLocalMigrationActivity"
             android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".RemoteMicrophoneActivity" android:exported="false" />
+        <activity android:name=".ImeContactsActivity" android:exported="false" android:launchMode="singleTask" />
+        <activity android:name=".ImeSmsConsentActivity" android:exported="false" android:launchMode="singleTask" />
         <activity android:name=".MicrophonePermissionActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name=".OverlayPermissionActivity" android:exported="false"
@@ -64,6 +72,8 @@
             <intent-filter><action android:name="android.view.InputMethod" /></intent-filter>
             <meta-data android:name="android.view.im" android:resource="@xml/openless_ime_method" />
         </service>
+        <service android:name=".mainui.core.NativeSyncJobService" android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".OpenLessRuntimeService" android:exported="false"
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

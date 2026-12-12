@@ -1,37 +1,48 @@
-# OpenLess Android platform code
+# OpenLess native Android
 
 [English](README.md) | [简体中文](README.zh.md)
 
-The Android app uses a Tauri WebView for settings and native Kotlin services for the keyboard, overlay, and Accessibility integration. The [Android runtime flow](../../docs/architecture.md#移动端输入法) describes the runtime behavior.
+Android has one checked-in Gradle application: [`app/`](app/). The launcher and settings are native Kotlin UI; JNI calls the standalone [`rust/`](rust/) host and framework-independent Core. No Android Tauri project, generated Activity, WebView settings host or frontend bundle is built or packaged.
 
 ## Source map
 
 | Path | Responsibility |
 | --- | --- |
-| [`kotlin/`](kotlin/) | Keyboard, resident runtime, warmup activity, overlay, Accessibility, Shizuku and native tests |
-| [`aidl/`](aidl/) and [`manifests/`](manifests/) | Binder interfaces, Android permissions and services, XML resources |
-| [`frontend/`](frontend/) | Permission, microphone and overlay controls imported through the Vite `@android` alias |
-| [`../app/src-tauri/src/android`](../app/src-tauri/src/android/) | Rust JNI, insertion fallback, permissions and updater. Shared preference types live in Core's [`android_types.rs`](../app/crates/openless-core/src/android_types.rs) |
-| [`../app/mobile-ime`](../app/mobile-ime/README.md) | Shared librime engine, bundled dictionaries, candidate acknowledgements, and learning and privacy rules |
+| `app/src/main/` | Native launcher, settings, application, JNI declarations, manifest and resources |
+| `kotlin/`, `aidl/`, `assets/` | Shared native IME, resident runtime, overlay, Accessibility, Shizuku, Binder and offline assets |
+| `kotlin/test/`, `app/src/test/` | Full JVM/Robolectric suite |
+| `rust/` | Native JNI/Core host and Rust tests; no Tauri/Wry dependencies |
+| `../app/mobile-ime/` | Shared librime JNI engine and dictionary staging |
+| `frontend/` | Compatibility controls still imported by the shared desktop/preview React UI; **not an Android host or APK input** |
 
-## Build and CI
+## Unified build, CI and release
 
-Use Node.js 22, Rustup with the desired Android target, a JDK, Android SDK and NDK, Python 3 and CMake. See the [APK workflow](../../.github/workflows/android-apk.yml) for pinned CI toolchain versions. Run from `openless-all/app` with `ANDROID_HOME` and `ANDROID_NDK_HOME` pointing to installed tools. Set `OPENLESS_CACHE_ROOT` to a writable location when `/data-win/openless-cache` is unavailable.
+Requirements: Node.js 22+, Rust with the desired Android targets, JDK 21, SDK 37, NDK 26.1.10909125, Python 3, CMake and `rime_deployer`. Set `ANDROID_HOME`, `ANDROID_NDK_HOME`, and optionally a writable `OPENLESS_CACHE_ROOT`. The caller's `CARGO_TARGET_DIR` is respected, never replaced.
+
+From the repository root:
 
 ```bash
-npm ci
-npm run tauri -- android init --ci
-npm run copy:android-scaffolding
-node ../android/scripts/merge-android-v1-manifest.mjs
-node ../android/scripts/merge-android-overlay-manifest.mjs
-node ../android/scripts/merge-android-shizuku-manifest.mjs
-node ../android/scripts/patch-android-shizuku-deps.mjs
-node ../android/scripts/merge-android-updater-manifest.mjs
-npm run tauri:android:build:debug
+node scripts/cicd/cli.mjs check android
+node scripts/cicd/cli.mjs android --abi aarch64 --mode debug
+node scripts/cicd/cli.mjs android --abis all --mode release --sign release
 ```
 
-The copy script stages the Kotlin, AIDL and resources into the generated `src-tauri/gen/android/` project. Make lasting changes in the checked-in Android sources and merge scripts. The debug and release wrappers stage native libraries and offline Rime data for the target ABIs. To check Rime separately, run `python3 scripts/build-mobile-rime.py android --ndk "$ANDROID_NDK_HOME"`. Use `--stage` before building with Gradle directly if the native inputs are missing. With the matching Rust library already built, a Kotlin-only arm64 iteration can run `./gradlew app:assembleArm64Debug -x app:rustBuildArm64Debug` inside `src-tauri/gen/android`.
+The pipeline builds `android/rust/Cargo.toml`, stages pinned Sherpa libraries plus real Rime JNI/data/precompiled dictionaries into a task-private directory, then calls `android/gradlew :app:assembleDebug` or `:app:assembleRelease` with `openlessNativeStage`, `openlessAbis` and ABI splits. Gradle validates ELF ABI, native-host metadata and native-only payloads before packaging. APK collection checks ZIP integrity, exact ABI coverage and duplicate/missing splits. Outputs default to `android/build/android-apks/<mode>/`.
 
-Use `npm run tauri:android:build:release` for a release-profile build. The [APK workflow](../../.github/workflows/android-apk.yml) collects the per-ABI packages and handles release signing. For a local test install, select the ABI reported by `adb shell getprop ro.product.cpu.abi` and use `adb install -r <apk>` with compatible signing. Debug and official packages may use different signatures.
+Release APK signing is Gradle-native: provide `ANDROID_KEYSTORE_BASE64` (decoded into a private temporary keystore and deleted in `finally`) or `ANDROID_KEYSTORE_PATH`, plus `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. `--sign signed-debug` uses that keystore for a debug variant. The existing shared release minisign signer and `TAURI_SIGNING_PRIVATE_KEY` secret remain solely for detached artifact signatures compatible with published manifests; they do not initialize or build Tauri Android.
 
-`npm test` from the app directory covers contract checks for IPC, manifests, permissions, and insertion. On a matching device, verify keyboard gestures, cold starts, overlays, Accessibility and Shizuku before publishing under the [release policy](../../RELEASING.md).
+`check android` runs native Rust unit/integration tests, ARM64/x86_64 JNI cargo checks, the full native JVM suite and device-test Kotlin compilation. A small `host-metadata` Rust example reports the compiled host metadata without starting a backend. CI reports connected tests as unavailable while its readiness is false; it does not bypass packaging checks. Once ready, `--emulator` additionally stages the x86_64 native host and runs native connected tests (an explicit request while unready fails clearly). CI/build jobs no longer download a frontend bundle for Android. Desktop macOS/Windows Tauri and Linux native hosts remain independent and unchanged.
+
+## Distribution readiness is a separate gate
+
+The native host currently declares `phase=repository-bootstrap`, `readyForDistribution=false`. Production APK/AAB and connected-test packaging deliberately fail closed until backend readiness is established by its own work. Switching toolchains does **not** change that declaration or make this a production-ready upgrade.
+
+For explicit local UI acceptance only:
+
+```bash
+openless-all/android/scripts/build-native-debug-acceptance.sh --accept-incomplete-native-debug
+```
+
+This builds a real ARM64 debug APK with native dependencies, verifies its signature/ZIP alignment and unchanged false metadata, and stores it in its scratch workspace by default. It rejects CI and release signing credentials. It does not install, uninstall, reset app data, or copy an APK to `/data/`.
+
+Frontend/contracts remain a separate desktop/shared-UI check: `node scripts/cicd/cli.mjs check frontend`. Validate cold starts, keyboard gestures, overlays, Accessibility and Shizuku on a matching device before distribution. Never uninstall an existing app to bypass a signing mismatch.

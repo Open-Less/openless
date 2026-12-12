@@ -1,0 +1,141 @@
+package com.openless.app
+
+import android.app.Activity
+import android.app.Application
+import android.graphics.Rect
+import android.inputmethodservice.InputMethodService
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.TextView
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [29], application = Application::class, manifest = Config.NONE, qualifiers = "w1080dp-h1920dp")
+class ImeTransparentPinyinVoicePolishTest {
+    private fun layout(v: View, w: Int = 1080, h: Int = 1200) {
+        v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+        v.layout(0, 0, w, h)
+    }
+    private fun field(service: OpenLessImeService, name: String, value: Any) {
+        OpenLessImeService::class.java.getDeclaredField(name).apply { isAccessible = true }.set(service, value)
+    }
+
+    @Test fun actualServiceInsetsAdmit120pxCapsuleButNever500pxTransparentSpace() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val service = Robolectric.buildService(OpenLessImeService::class.java).get()
+            for (name in listOf("mInputFrame", "mCandidatesFrame")) InputMethodService::class.java.getDeclaredField(name).apply { isAccessible = true }.set(service, FrameLayout(service))
+            val panel = ImeTypingPanel(service, ImePalette.resolve(false), View(service), {}, {}, { false }, {})
+            panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
+            field(service, "typingPanel", panel)
+            panel.submitCandidates(emptyList(), "ni", displayFrame = true)
+            val shell = OpenLessImeService::class.java.getDeclaredMethod("applyKeyboardRaise", View::class.java).apply { isAccessible = true }.invoke(service, panel) as ImeFlexShell
+            val host = ImeSurfaceHost(service).apply { render(shell, null) }
+            field(service, "surfaceHost", host)
+            owner.get().setContentView(host); layout(host)
+            // Real IME windows sit low on screen. Emulate a nonzero window origin:
+            // old code subtracted this from ROOT-local global rectangles, leaving the
+            // full-width headroom admitted even though zero-origin fixtures passed.
+            val attachInfo = View::class.java.getDeclaredField("mAttachInfo").apply { isAccessible = true }.get(host)
+            org.robolectric.util.ReflectionHelpers.setField(attachInfo, "mWindowTop", 700)
+            val head = panel.preeditHeadroom
+            val pill = head.findViewWithTag<View>("ime-preedit-pill")
+            // Exact requested fixture, independently of font metrics/density.
+            pill.layout(0, head.height - 32, 120, head.height)
+            val origin = IntArray(2); pill.getLocationInWindow(origin)
+            val screen = IntArray(2); pill.getLocationOnScreen(screen)
+            assertEquals(700, screen[1] - origin[1])
+            val pinyinY = origin[1] + 16
+            val insets = InputMethodService.Insets(); service.onComputeInsets(insets)
+            assertEquals(1080, host.width); assertEquals(120, pill.width)
+            assertEquals(InputMethodService.Insets.TOUCHABLE_INSETS_REGION, insets.touchableInsets)
+            assertTrue(insets.touchableRegion.contains(60, pinyinY))
+            assertFalse(insets.touchableRegion.contains(500, pinyinY))
+            val body = ImeVisibleGeometry.inWindow(panel.findViewWithTag<View>("ime-keyboard-body"))!!
+            assertTrue(insets.touchableRegion.contains(body.centerX(), body.centerY()))
+            val exactPill = ImeVisibleGeometry.inWindow(pill)!!
+            for (x in 0 until 1080) assertEquals("x=$x y=$pinyinY", exactPill.contains(x, pinyinY), insets.touchableRegion.contains(x, pinyinY))
+            assertNull(head.background); assertFalse(head.isClickable); assertFalse(head.isFocusable)
+            // A full-width status label must never silently re-admit the transparent band.
+            val status = head.findViewWithTag<View>("ime-input-status")
+            status.visibility = View.VISIBLE; status.layout(0, 0, 1080, head.height)
+            service.onComputeInsets(insets)
+            assertFalse(insets.touchableRegion.contains(500, pinyinY))
+            val headOrigin = IntArray(2); head.getLocationInWindow(headOrigin)
+            assertEquals(headOrigin[1] + head.height, insets.contentTopInsets)
+        }
+    }
+
+    @Test fun rootCoordinatesAreTranslatedToWindowNotMistakenForScreen() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val root = object : FrameLayout(context) {
+            override fun getLocationInWindow(location: IntArray) { location[0] = 13; location[1] = 240 }
+            override fun getLocationOnScreen(location: IntArray) { location[0] = 93; location[1] = 640 }
+        }
+        // Synthetic detached root supplies independent window/screen origins.
+        val child = object : View(context) { override fun isShown() = visibility == View.VISIBLE }
+        root.addView(child, FrameLayout.LayoutParams(120, 32).apply { leftMargin = 20; topMargin = 30 })
+        layout(root, 1080, 600)
+        assertEquals(Rect(33, 270, 153, 302), ImeVisibleGeometry.inWindow(child))
+        assertEquals(Rect(113, 670, 233, 702), ImeVisibleGeometry.onScreen(child))
+        child.visibility = View.GONE
+        assertNull(ImeVisibleGeometry.inWindow(child))
+    }
+
+    @Test fun expandedPinyinHasOnlyTextEditorAndNoTrailingButtons() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val c = owner.get()
+            val panel = ImeTypingPanel(c, ImePalette.resolve(false), View(c), {}, {}, { false }, {})
+            owner.get().setContentView(panel)
+            panel.submitCandidates(emptyList(), "nihaoshijie", displayFrame = true)
+            panel.findViewWithTag<View>("ime-cand-preedit").performClick(); layout(panel)
+            for (i in 0..3) assertNull(panel.findViewWithTag<View>("ime-preedit-action-$i"))
+            assertEquals(View.GONE, panel.findViewWithTag<View>("ime-preedit-clear").visibility)
+            val pill = panel.findViewWithTag<android.view.ViewGroup>("ime-preedit-pill")
+            val scroll = pill.getChildAt(0)
+            assertEquals(pill.width - pill.paddingLeft - pill.paddingRight, scroll.width)
+        }
+    }
+
+    @Test fun allVoiceActionsUseExactVisibleRectsIncludingScaledHighlightAndGutters() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val row = ImeVoiceTargetRow(owner.get(), ImePalette.resolve(false), false)
+            owner.get().setContentView(row); layout(row, 1080, 106)
+            val slide = ImeVoiceSlide(); slide.start(600f)
+            for (i in 0..2) {
+                val expected = ImeVoiceSlide.Target.entries[i + 1]
+                row.select(expected)
+                val rects = row.visibleTargetRects()
+                val rect = rects[i]
+                assertEquals(expected, slide.moveInVisibleTargets(rect.exactCenterX(), rect.exactCenterY(), rects))
+                assertEquals(expected, slide.moveInVisibleTargets(rect.left.toFloat(), rect.top.toFloat(), rects))
+                assertEquals(ImeVoiceSlide.Target.NORMAL, slide.moveInVisibleTargets(rect.right.toFloat(), rect.centerY().toFloat(), rects))
+                assertEquals(ImeVoiceSlide.Target.NORMAL, slide.moveInVisibleTargets(rect.centerX().toFloat(), rect.bottom.toFloat(), rects))
+                val child = row.getChildAt(i) as TextView
+                assertTrue(child.isSelected); assertTrue(child.text.contains(listOf("取消", "翻译", "润色")[i]))
+            }
+            assertEquals(ImeVoiceSlide.Target.NORMAL, slide.moveInVisibleTargets(500f, 700f, row.visibleTargetRects()))
+            assertEquals(ImeVoiceSlide.Target.NORMAL, slide.finish())
+        }
+    }
+
+    @Test fun reducedMotionKeepsTargetsUnscaledButSelected() {
+        val c = org.robolectric.RuntimeEnvironment.getApplication()
+        android.provider.Settings.Global.putFloat(c.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+        val scale = android.animation.ValueAnimator::class.java.getDeclaredMethod("setDurationScale", Float::class.javaPrimitiveType)
+        scale.invoke(null, 0f)
+        try {
+            val row = ImeVoiceTargetRow(c, ImePalette.resolve(false), false)
+            row.select(ImeVoiceSlide.Target.POLISH)
+            assertEquals(1f, row.getChildAt(2).scaleX, 0f)
+            assertTrue(row.getChildAt(2).isSelected)
+        } finally {
+            scale.invoke(null, 1f)
+            android.provider.Settings.Global.putFloat(c.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        }
+    }
+}

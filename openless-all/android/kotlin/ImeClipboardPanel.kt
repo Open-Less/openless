@@ -1,221 +1,191 @@
 package com.openless.app
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-/** Local editing and clipboard presentation. Storage and editor access belong to the adapter. */
 internal class ImeClipboardPanel(
     context: Context,
     private val palette: ImePalette,
     header: View,
     private val englishUi: Boolean,
-    private val onCommand: (String) -> Unit,
-    private val onCategory: (String) -> Unit,
+    private val onPaste: (String) -> Unit,
+    private val onPolish: (String, Boolean, () -> Boolean) -> Unit,
     private val onFeedback: () -> Unit = {},
-    interactionPolicy: ImeInteractionPolicy = ImeInteractionPolicy.DEFAULT,
 ) : LinearLayout(context) {
-    data class Item(
-        val text: String,
-        val favorite: Boolean,
-        val inDictionary: Boolean,
-        val select: () -> Unit,
-        val toggleFavorite: () -> Unit,
-        val remove: () -> Unit,
-        val toggleDictionary: () -> Unit,
-    )
-
     private val content = FrameLayout(context)
-    private val editing = LinearLayout(context)
-    private val history = LinearLayout(context)
-    private val recentRows = LinearLayout(context)
-    private val historyRows = LinearLayout(context)
-    private val filters = LinearLayout(context)
-    private val historyScroll = ScrollView(context)
-    private val selectionKeys = ArrayList<TextView>()
+    private val rows = LinearLayout(context).apply { orientation = VERTICAL }
+    private val history = ScrollView(context).apply {
+        tag = "ime-clipboard-list"
+        addView(rows, FrameLayout.LayoutParams(-1, -2))
+    }
     private var generation = 0L
+    private var actionGeneration = 0L
+    private var editorToken: Long? = null
     private var blocked = false
-    private var targetToken: Long? = null
-    private var policy = interactionPolicy
+    private var overlay: View? = null
+    private var previousFocus: View? = null
 
     init {
         orientation = VERTICAL
         setBackgroundColor(palette.surface)
-        addView(header, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
-        editing.orientation = VERTICAL
-        val grid = LinearLayout(context).apply { orientation = VERTICAL }
-        val commands = listOf(
-            listOf("range", "left", "right", "up", "down"),
-            listOf("all", "copy", "paste", "history", "backspace"),
-        )
-        commands.forEach { rowCommands ->
-            val row = LinearLayout(context)
-            rowCommands.forEach { command ->
-                val key = ImeActionButton(
-                    context, palette, commandLabel(command), commandDescription(command),
-                    onAction = { if (!blocked) onCommand(command) },
-                    onHold = if (command == "history") ({ if (!blocked) onCommand("edit") }) else null,
-                    repeatOnHold = command == "backspace" || command in listOf("left", "right", "up", "down"),
-                    onFeedback = onFeedback,
-                    interactionPolicy = policy,
-                ).apply {
-                    tag = "ime-edit-$command"
-                    textSize = if (command == "history") 13f else 17f
-                    maxLines = 2
-                    if (command in listOf("range", "left", "right", "up", "down")) selectionKeys += this
-                }
-                row.addView(key, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
-            }
-            grid.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        }
-        editing.addView(grid, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        recentRows.orientation = VERTICAL
-        editing.addView(recentRows, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        content.addView(editing, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-
-        history.orientation = VERTICAL
-        filters.gravity = Gravity.CENTER_VERTICAL
-        val filterScroll = HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(filters, ViewGroup.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
-        }
-        val toolbar = LinearLayout(context)
-        toolbar.addView(filterScroll, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
-        toolbar.addView(button(ui("清空", "Clear"), "ime-history-clear") { onCommand("clear_history") }, LayoutParams(dp(56), LayoutParams.MATCH_PARENT))
-        toolbar.addView(button("✕", "ime-history-close") { onCommand("close_history") }.apply {
-            contentDescription = ui("关闭剪贴板历史", "Close clipboard history")
-        }, LayoutParams(dp(44), LayoutParams.MATCH_PARENT))
-        history.addView(toolbar, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))
-        historyRows.orientation = VERTICAL
-        historyScroll.apply {
-            isFillViewport = true
-            addView(historyRows, ViewGroup.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        }
-        history.addView(historyScroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        content.addView(history, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        addView(content, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(header, LayoutParams(-1, dp(40)))
+        content.addView(history, FrameLayout.LayoutParams(-1, -1))
+        addView(content, LayoutParams(-1, 0, 1f))
     }
 
-    fun render(
-        editorToken: Long,
-        historyVisible: Boolean,
-        selection: Boolean,
-        category: String,
-        entries: List<Item>,
-        recent: List<Item>,
-    ) {
-        if (targetToken != editorToken) cancelInteractions()
-        targetToken = editorToken
-        val token = ++generation
-        editing.visibility = if (historyVisible) GONE else VISIBLE
-        history.visibility = if (historyVisible) VISIBLE else GONE
-        selectionKeys.forEach { key ->
-            key.isSelected = selection
-            key.setTextColor(if (selection) palette.accent else palette.text)
-        }
-        recentRows.removeAllViews()
-        for (index in 0 until 3) {
-            val item = recent.getOrNull(index)
-            val row = if (item == null) TextView(context).apply {
-                text = if (index == 0) ui("暂无剪贴板记录", "No clipboard history") else ""
-                gravity = Gravity.CENTER_VERTICAL
-                setTextColor(palette.secondaryText)
-                textSize = 13f
-                setPadding(dp(12), 0, dp(12), 0)
-            } else button("${index + 1}  ${item.text.take(1000)}", "ime-clip-recent-$index") {
-                if (token == generation) item.select()
-            }.apply {
-                gravity = Gravity.CENTER_VERTICAL
-                textSize = 15f
-                setSingleLine(true)
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            recentRows.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        }
-        if (!historyVisible) { setBlocked(blocked); return }
-        filters.removeAllViews()
-        listOf("ALL" to ui("全部", "All"), "RECENT" to ui("最近", "Recent"), "TEXT" to ui("文本", "Text"),
-            "NUMBER" to ui("数字", "Number"), "LINK" to ui("链接", "Link")).forEach { (id, label) ->
-            filters.addView(button(label, "ime-clip-filter-$id") { if (token == generation) onCategory(id) }.apply {
-                isSelected = id == category
-                setTextColor(if (isSelected) palette.accent else palette.secondaryText)
-                minWidth = dp(52)
-                setPadding(dp(10), 0, dp(10), 0)
-            }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
-        }
-        val oldScroll = historyScroll.scrollY
-        historyRows.removeAllViews()
-        if (entries.isEmpty()) historyRows.addView(TextView(context).apply {
-            text = ui("暂无剪贴板记录", "No clipboard history")
+    fun render(token: Long, entries: List<String>) {
+        val oldScroll = if (token == editorToken) history.scrollY else 0
+        cancelInteractions()
+        editorToken = token
+        val rendered = generation
+        rows.removeAllViews()
+        if (entries.isEmpty()) rows.addView(label(ui("暂无剪贴板记录", "No clipboard history")).apply {
             gravity = Gravity.CENTER
             setTextColor(palette.secondaryText)
-            setPadding(0, dp(20), 0, 0)
-        })
-        entries.forEachIndexed { index, item ->
-            val card = LinearLayout(context).apply {
-                orientation = VERTICAL
-                background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(palette.key) }
-            }
-            card.addView(button(item.text.take(2000), "ime-clip-item-$index") {
-                if (token == generation) item.select()
+        }, LayoutParams(-1, dp(48)))
+        entries.forEachIndexed { index, text ->
+            val card = button(text, "ime-clip-item-$index") {
+                if (rowCurrent(rendered)) {
+                    ++actionGeneration
+                    onPaste(text)
+                }
             }.apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
-                textSize = 15f
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            }, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
-            val actions = LinearLayout(context)
-            listOf(
-                Triple(if (item.favorite) ui("★ 已收藏", "★ Saved") else ui("☆ 收藏", "☆ Save"), "favorite", item.toggleFavorite),
-                Triple(if (item.inDictionary) ui("移出词典", "Remove word") else ui("加入词典", "Add word"), "dictionary", item.toggleDictionary),
-                Triple(ui("删除", "Delete"), "delete", item.remove),
-            ).forEach { (label, actionId, action) ->
-                actions.addView(button(label, "ime-clip-$actionId-$index") { if (token == generation) action() }.apply {
-                    textSize = 12f
-                    if (actionId == "delete") setTextColor(palette.error)
-                }, LayoutParams(0, dp(38), 1f))
+                minimumHeight = dp(48)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                setOnLongClickListener {
+                    if (!rowCurrent(rendered)) false else {
+                        showPolishMenu(text, rendered)
+                        true
+                    }
+                }
             }
-            card.addView(actions)
-            historyRows.addView(card, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                setMargins(dp(6), dp(3), dp(6), dp(3))
-            })
+            rows.addView(card, LayoutParams(-1, -2).apply { setMargins(dp(6), dp(3), dp(6), dp(3)) })
         }
-        historyScroll.post { if (token == generation) historyScroll.scrollTo(0, oldScroll) }
-        setBlocked(blocked)
+        updateRows()
+        history.post { if (rendered == generation) history.scrollTo(0, oldScroll) }
     }
 
-    /** 下发统一互动策略：值变化时先中止旧触摸/计时器，再更新已存在与后续新建的全部按键。 */
-    fun applyInteractionPolicy(policy: ImeInteractionPolicy) {
-        if (policy == this.policy) return
-        cancelInteractions()
-        this.policy = policy
-        walk(content) { view ->
-            if (view is ImeActionButton) view.applyInteractionPolicy(policy)
+    private fun rowCurrent(rendered: Long) = rendered == generation && isShown && !blocked && overlay == null
+
+    private fun showPolishMenu(text: String, rendered: Long) {
+        val action = ++actionGeneration
+        val menu = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(dp(6), 0, dp(6), dp(4))
         }
+        val sheet = ScrollView(context).apply {
+            tag = "ime-clipboard-polish-menu"
+            addView(menu, FrameLayout.LayoutParams(-1, -2))
+        }
+        fun addChoice(title: String, id: String, chooseStyle: Boolean) {
+            menu.addView(button(title, id) {
+                if (overlay === sheet && action == actionGeneration && !blocked) {
+                    dismissOverlay()
+                    onPolish(text, chooseStyle) { rowCurrent(rendered) && action == actionGeneration }
+                }
+            }, LayoutParams(-1, dp(48)))
+        }
+        val caption = label(ui("润色会将此条文字发送至已配置的 AI 服务", "Polish sends this entry to your configured AI provider")).apply {
+            textSize = 12f
+            setTextColor(palette.secondaryText)
+            gravity = Gravity.CENTER
+        }
+        menu.addView(caption, LayoutParams(-1, -2))
+        addChoice(ui("使用默认风格包润色", "Polish with default style"), "ime-clipboard-polish-default", false)
+        addChoice(ui("选择风格包润色", "Choose a style to polish"), "ime-clipboard-polish-choose", true)
+        menu.addView(button(ui("取消", "Cancel"), "ime-clipboard-polish-cancel") { dismissPreview() }, LayoutParams(-1, dp(44)))
+        // Keep the short menu reachable even at small/floating keyboard heights.
+        showOverlay(sheet)
+        menu.getChildAt(1).requestFocus()
+    }
+
+    fun showPreview(text: String, confirm: () -> Unit) {
+        dismissOverlay()
+        val rendered = generation
+        val sheet = LinearLayout(context).apply {
+            orientation = VERTICAL
+            tag = "ime-clipboard-preview"
+        }
+        val fullText = label(text).apply {
+            tag = "ime-clipboard-preview-text"
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            isFocusable = true
+        }
+        sheet.addView(ScrollView(context).apply {
+            addView(fullText, FrameLayout.LayoutParams(-1, -2))
+        }, LayoutParams(-1, 0, 1f))
+        sheet.addView(LinearLayout(context).apply {
+            addView(button(ui("取消", "Cancel"), "ime-clipboard-preview-cancel") { dismissPreview() }, LayoutParams(0, dp(48), 1f))
+            addView(button(ui("上屏", "Insert"), "ime-clipboard-preview-confirm") {
+                if (rendered == generation && this@ImeClipboardPanel.overlay === sheet && this@ImeClipboardPanel.isShown && !blocked) {
+                    dismissOverlay()
+                    ++actionGeneration
+                    confirm()
+                }
+            }, LayoutParams(0, dp(48), 1f))
+        })
+        showOverlay(sheet)
+        fullText.requestFocus()
+    }
+
+    private fun showOverlay(view: View) {
+        previousFocus = findFocus()
+        overlay = view
+        view.setBackgroundColor(palette.surface)
+        history.visibility = INVISIBLE
+        content.addView(view, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun dismissOverlay(): Boolean {
+        val old = overlay ?: return false
+        overlay = null
+        content.removeView(old)
+        history.visibility = VISIBLE
+        previousFocus?.takeIf { it.isShown }?.requestFocus()
+        previousFocus = null
+        return true
+    }
+
+    fun dismissPreview(): Boolean {
+        if (!dismissOverlay()) return false
+        ++actionGeneration
+        return true
     }
 
     fun setBlocked(value: Boolean) {
+        if (value && !blocked) {
+            ++actionGeneration
+            dismissOverlay()
+        }
         blocked = value
-        if (value) walk(content) { if (it is ImeActionButton) it.cancelInteraction() }
-        walk(content) { view ->
-            if (view is ImeActionButton) {
-                view.isEnabled = !value
-                view.alpha = if (value) 0.45f else 1f
-            }
+        updateRows()
+    }
+
+    private fun updateRows() {
+        for (i in 0 until rows.childCount) rows.getChildAt(i).apply {
+            if (blocked) cancelPendingInputEvents()
+            isEnabled = !blocked
+            alpha = if (blocked) .45f else 1f
         }
     }
 
     fun cancelInteractions() {
         ++generation
-        walk(content) { if (it is ImeActionButton) it.cancelInteraction() }
+        ++actionGeneration
+        dismissOverlay()
+        rows.cancelPendingInputEvents()
     }
 
     override fun onDetachedFromWindow() {
@@ -223,41 +193,28 @@ internal class ImeClipboardPanel(
         super.onDetachedFromWindow()
     }
 
-    private fun button(label: String, id: String, action: () -> Unit) = ImeActionButton(
-        context, palette, label, onAction = { if (!blocked) action() },
-        onFeedback = onFeedback,
-        interactionPolicy = policy,
-    ).apply {
+    private fun label(value: String) = TextView(context).apply {
+        text = value
+        textSize = 15f
+        setTextColor(palette.text)
+        gravity = Gravity.CENTER
+    }
+
+    private fun button(value: String, id: String, action: () -> Unit) = label(value).apply {
         tag = id
-        textSize = 13f
-        setPadding(dp(10), 0, dp(10), 0)
+        isFocusable = true
+        background = RippleDrawable(ColorStateList.valueOf(palette.pressed), GradientDrawable().apply {
+            cornerRadius = dp(8).toFloat()
+            setColor(palette.key)
+        }, null)
+        setOnClickListener {
+            if (!blocked) {
+                onFeedback()
+                action()
+            }
+        }
     }
 
-    private fun walk(view: View, action: (View) -> Unit) {
-        action(view)
-        if (view is ViewGroup) for (index in 0 until view.childCount) walk(view.getChildAt(index), action)
-    }
-
-    private fun commandLabel(id: String): String = when (id) {
-        "range" -> ui("选择", "Range")
-        "left" -> "←"
-        "right" -> "→"
-        "up" -> "↑"
-        "down" -> "↓"
-        "all" -> ui("全选", "All")
-        "copy" -> ui("复制", "Copy")
-        "paste" -> ui("粘贴", "Paste")
-        "history" -> ui("历史\n长按编辑", "History\nHold to edit")
-        else -> "⌫"
-    }
-    private fun commandDescription(id: String): String = when (id) {
-        "left" -> ui("光标左移", "Move cursor left")
-        "right" -> ui("光标右移", "Move cursor right")
-        "up" -> ui("光标上移", "Move cursor up")
-        "down" -> ui("光标下移", "Move cursor down")
-        "backspace" -> ui("退格", "Backspace")
-        else -> commandLabel(id).replace('\n', ' ')
-    }
     private fun ui(zh: String, en: String) = if (englishUi) en else zh
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+    private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
 }

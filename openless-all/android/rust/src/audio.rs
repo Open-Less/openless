@@ -1,14 +1,4 @@
-//! Native Android microphone/PCM/DSP/archive adapter, no Tauri/Coordinator.
-//!
-//! The caller supplies a mandatory authorization callback that verifies the
-//! originating user action and Android foreground-service eligibility. This
-//! module also checks RECORD_AUDIO using the registered Application context; it
-//! never requests permissions, opens an Activity or fabricates silent samples.
-//! Android API contract: https://developer.android.com/reference/android/media/AudioRecord
-//! Foreground restrictions: https://developer.android.com/develop/background-work/services/fgs/service-types#microphone
-//!
-//! Extracted from src-tauri recorder/android_capture and core_adapters' recorder
-//! path. Optional staged capture stays Unsupported (as on legacy Android).
+//! Native Android microphone, PCM, DSP, and archive adapter.
 #[path = "audio/archive.rs"]
 mod archive;
 #[cfg(target_os = "android")]
@@ -40,9 +30,6 @@ struct AttemptState {
     completed: HashSet<SessionId>,
     order: VecDeque<SessionId>,
 }
-/// Replay protection keeps active/unknown/quarantined identities indefinitely.
-/// Only SDK-terminal attempts explicitly acknowledged by the host can move to
-/// the bounded completed cache. Core session identities must never be reused.
 struct SessionAttempts {
     active_limit: usize,
     completed_limit: usize,
@@ -72,9 +59,6 @@ impl SessionAttempts {
             ));
         }
         if state.active.len() >= self.active_limit {
-            // This sid is known absent under the same lock, and no Drop guard
-            // or worker has been constructed. A direct native-port observer may
-            // settle this immediate rejection; duplicates never get this proof.
             return Err(rejected_before_attempt());
         }
         state.active.insert(session, truth);
@@ -109,10 +93,7 @@ impl SessionAttempts {
     }
 }
 pub type CaptureFault = Arc<dyn Fn(SessionId, BackendError) + Send + Sync>;
-/// Session-owned resource teardown completion, not a stop request or timeout.
 pub type CaptureReleased = Arc<dyn Fn(SessionId, Result<(), BackendError>) + Send + Sync>;
-/// Proves this recorder attempt constructed no native resource. Not a generic
-/// Core error/timeout, permission prompt result or speculative cancellation.
 pub type CaptureUnopened = Arc<dyn Fn(SessionId) + Send + Sync>;
 const PENDING: u8 = 0;
 const OPENING: u8 = 1;
@@ -163,12 +144,9 @@ impl StartReceipt {
         }));
         true
     }
-    /// Cancellation may prove absence only before the worker claimed opening.
     fn cancel_before_open(&self) {
         self.notify_unopened(PENDING);
     }
-    /// Worker-only proof after platform open returned no acquired object, or
-    /// after the worker itself decided not to enter open at all.
     fn known_unopened_after_attempt(&self) {
         self.notify_unopened(OPENING);
     }
@@ -205,8 +183,6 @@ fn claim_native_open(truth: &StartReceipt, stop: &AtomicBool) -> Result<(), Back
     Ok(())
 }
 
-/// Shared by the real platform gate and tests. Resource acquisition changes
-/// Drop from release-on-exit to quarantine-unless-confirmed.
 struct CaptureOwnership {
     gate: Arc<AtomicBool>,
     release_allowed: bool,
@@ -241,8 +217,6 @@ fn cleanup_outcome(state: &CleanupState) -> Result<(), BackendError> {
         .and_then(|value| value.clone())
         .unwrap_or_else(|| Err(platform("Android native cleanup was not confirmed")))
 }
-/// A missing cleanup result after acquisition is unknown/quarantined, never
-/// evidence that no object existed (including a poisoned cleanup-state lock).
 fn open_failure_cleanup(
     acquired: bool,
     cleanup: &CleanupState,
@@ -268,7 +242,6 @@ impl ReleaseRoute {
         }));
     }
 }
-/// Remains on the native worker; blocked Drop means no completion signal yet.
 struct ReleasedResource<T> {
     resource: Option<T>,
     release: Arc<ReleaseRoute>,
@@ -295,8 +268,6 @@ fn permission() -> BackendError {
     )
 }
 
-/// A real Core recorder port. Authorization is intentionally not optional and
-/// defaults cannot silently grant capture. data_root must be filesDir/OpenLess.
 pub fn make_recorder(
     data_root: PathBuf,
     authorize: AuthorizeCapture,
@@ -316,8 +287,6 @@ pub fn make_recorder(
         ),
     })
 }
-/// One running-session fault, published before potentially blocking native
-/// release. Both sinks must be non-blocking; stale-session rejection stays Core-owned.
 struct FaultRoute {
     session: SessionId,
     progress: Arc<dyn RecordingProgressSink>,
@@ -358,10 +327,6 @@ fn rejected_before_attempt() -> BackendError {
     error
 }
 impl NativeRecorder {
-    /// Only RootObservedRecorder may call this on the direct error returned by
-    /// THIS NativeRecorder.start. Never scan arbitrary Core/provider errors or
-    /// match message strings to infer release/no-resource. Duplicate/poisoned
-    /// attempts deliberately do not carry this proof.
     pub fn rejected_before_attempt(error: &BackendError) -> bool {
         error.code == BackendErrorCode::Busy
             && error.details.as_ref()
@@ -369,10 +334,6 @@ impl NativeRecorder {
                     "schemaVersion": 1, "outcome": "rejectedBeforeAttempt", "reason": "unsettledLedgerFull"
                 }}))
     }
-    /// Call only AFTER the host registry truly settled this exact session's
-    /// unopened or SDK-confirmed release result. Never acknowledge terminal UI
-    /// state, stop request, blocked cleanup or quarantine. No callback runs under
-    /// this ledger lock; a lifecycle receiver may acknowledge reentrantly.
     pub fn acknowledge_host_settled(&self, session: SessionId) -> Result<(), BackendError> {
         self.attempts.acknowledge_host_settled(session)
     }
@@ -390,8 +351,6 @@ fn validate_plan(context: &DictationContext) -> Result<(), BackendError> {
             "named Android microphone selection is not ported",
         ));
     }
-    // Legacy Android did not have a real output-loopback stream. Do not claim
-    // far-end DSP works merely because a desktop-only option was selected.
     if context.recording.audio_processing.echo_cancellation_enabled
         || !matches!(
             context.recording.audio_processing.dsp.aec_mode,
@@ -456,8 +415,6 @@ impl ActiveRecording for ActiveCapture {
         let done = self.done.take();
         Box::pin(async move {
             let done = done.ok_or_else(|| platform("recording stop already consumed"))?;
-            // Never block the Android main thread. Bounded join does not release
-            // the capture owner early; an OEM-stuck worker keeps its ownership.
             tokio::task::spawn_blocking(move || match done.recv_timeout(Duration::from_secs(3)) {
                 Ok(result) => result,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -481,8 +438,6 @@ impl AudioRecorder for NativeRecorder {
         consumer: Arc<dyn AudioConsumer>,
         progress: Arc<dyn RecordingProgressSink>,
     ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>> {
-        // A duplicate call must not emit a no-resource receipt that could
-        // settle the first call's live capture under the same Core session.
         let truth = Arc::new(StartReceipt::new(session_id, Arc::clone(&self.unopened)));
         if let Err(error) = self.attempts.claim(session_id, Arc::clone(&truth)) {
             return Box::pin(async move { Err(error) });
@@ -492,16 +447,12 @@ impl AudioRecorder for NativeRecorder {
         let fault = Arc::clone(&self.fault);
         let released = Arc::clone(&self.released);
         let stop = Arc::new(AtomicBool::new(false));
-        // The future owns this guard even before its first poll. Dropping a
-        // never-polled attempt is direct module proof of no native acquisition.
         let startup_guard = StartupGuard {
             stop: Arc::clone(&stop),
             armed: true,
             truth: Some(Arc::clone(&truth)),
         };
         Box::pin(async move {
-            // Move the whole Drop guard, not just a copied field, into the
-            // future's polled lifetime on every cfg (including host probes).
             let mut startup_guard = startup_guard;
             validate_plan(&context)?;
             if !root.is_absolute() {
@@ -540,8 +491,6 @@ impl AudioRecorder for NativeRecorder {
                     .spawn(move || {
                         let mut accepted = false;
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            // Revalidate at actual worker dispatch, not only when
-                            // the async start future was polled by Core.
                             if let Err(error) = authorize(session_id) {
                                 truth.cancel_before_open();
                                 let _ = startup_tx.send(Err(error.clone()));
@@ -562,9 +511,6 @@ impl AudioRecorder for NativeRecorder {
                                     }
                                 }
                                 Err(failure) => {
-                                    // A partial setup reports its verified cleanup
-                                    // result before startErr; None means platform
-                                    // construction acquired no resource at all.
                                     if let Some(outcome) = failure.cleanup {
                                         release_route.complete(outcome);
                                     } else {
@@ -578,6 +524,9 @@ impl AudioRecorder for NativeRecorder {
                                 return Ok(());
                             }
                             let plan = &context.recording;
+                            // Apply the persisted debug-audio age/count policy independently
+                            // from text history. Permanent quick notes are never age-pruned.
+                            let _ = archive::prune_debug(&root, plan.retention_days, plan.max_entries);
                             let permanent = matches!(
                                 context.output_target,
                                 DictationOutputTarget::QuickNote | DictationOutputTarget::Undecided
@@ -597,8 +546,6 @@ impl AudioRecorder for NativeRecorder {
                                         let _ = startup_tx.send(Err(error.clone()));
                                         return Err(error);
                                     }
-                                    // Optional debug archive failure does not invent
-                                    // a functional archive or prevent microphone use.
                                     Err(_) => None,
                                 }
                             } else {
@@ -610,10 +557,6 @@ impl AudioRecorder for NativeRecorder {
                                 }
                                 return Ok(());
                             }
-                            // The startup receiver lives in spawn_blocking, so a
-                            // successful send alone does NOT prove Core received
-                            // ActiveRecording. The unique accept sender lives only
-                            // in the async start future and drops on cancellation.
                             if let Err(error) = await_acceptance(accept_rx, archive.as_deref()) {
                                 return Err(error);
                             }
@@ -633,10 +576,6 @@ impl AudioRecorder for NativeRecorder {
                             )
                         }))
                         .unwrap_or_else(|_| {
-                            // If setup claimed OPENING, unwinding is not proof
-                            // of no allocation. Partial RAII has finished by
-                            // this catch boundary, but its result may be unknown;
-                            // preserve FGS/owner safety with a typed quarantine.
                             if truth.state.load(Ordering::Acquire) == OPENING {
                                 release_route.complete(Err(platform(
                                     "native setup cleanup state unknown after panic",
@@ -644,8 +583,6 @@ impl AudioRecorder for NativeRecorder {
                             }
                             Err(platform("Android recording worker panicked"))
                         });
-                        // A panic before open cannot make a later worker open:
-                        // close only a still-PENDING attempt, never OPENING.
                         truth.cancel_before_open();
                         if let Err(error) = &result {
                             if accepted {
@@ -655,9 +592,6 @@ impl AudioRecorder for NativeRecorder {
                         let _ = done_tx.send(result);
                     })
                     .map_err(|_| platform("Android audio worker could not be created"))?;
-                // Startup can itself wait in an OEM's platform constructor. Do
-                // not hold the async executor. Cancellation drops the unique
-                // acceptance sender; the late worker cleans its unaccepted archive.
                 let archive = tokio::task::spawn_blocking(move || {
                     startup_rx
                         .recv()
@@ -666,9 +600,6 @@ impl AudioRecorder for NativeRecorder {
                 .await
                 .map_err(|_| platform("join Android audio startup failed"))??;
                 let archive = archive?;
-                // No suspension between the handshake and returning the owned
-                // handle. A caller dropping the returned handle requests stop,
-                // but that is not an unaccepted-start archive cleanup.
                 accept_tx
                     .send(())
                     .map_err(|_| platform("Android recording startup acceptance expired"))?;
@@ -703,7 +634,6 @@ fn await_acceptance_for(
     Err(platform("Android recording startup was not accepted"))
 }
 
-/// Pure read-loop liveness model: zero reads are not fabricated silence.
 struct PcmDeadline {
     started: Instant,
     last_pcm: Option<Instant>,
@@ -726,8 +656,6 @@ impl PcmDeadline {
     }
 }
 
-/// The device read loop never performs DSP or disk I/O. A bounded queue
-/// makes overload explicit rather than growing memory or silently losing PCM.
 #[cfg(target_os = "android")]
 fn run_capture(
     record: ReleasedResource<capture::Record>,
@@ -764,7 +692,7 @@ fn run_capture(
             }
             drop(frames_tx);
             let cleanup = Arc::clone(&record.cleanup);
-            drop(record); // failed release quarantines owner; blocked release sends nothing.
+            drop(record);
             let _ = result_tx.send(result.and(cleanup_outcome(&cleanup)));
         })
         .map_err(|_| platform("Android PCM worker could not be created"))?;
@@ -777,8 +705,6 @@ fn run_capture(
                 stop.store(true, Ordering::Release);
             }
         }
-        // On failure continue draining the bounded queue so the native reader
-        // cannot be held alive by a blocked sender. Never deliver partial extras.
     }
     let captured = result_rx
         .recv()
@@ -790,7 +716,6 @@ fn run_capture(
     processing.and(captured).and(finalized)
 }
 
-/// Pure PCM/processing/archive stage shared with capture and injected tests.
 struct Pipeline {
     processed: openless_core::AudioProcessor,
     raw: openless_core::PcmNormalizer,
@@ -1031,7 +956,7 @@ mod tests {
         let (truth, _, _, _) = receipt_fixture(a);
         ledger.claim(a, truth.clone()).unwrap();
         assert!(ledger.acknowledge_host_settled(a).is_err());
-        truth.cancel_before_open(); // Exact SDK no-object terminal, host has not settled yet.
+        truth.cancel_before_open();
         let b = SessionId::new();
         let full = ledger.claim(b, acquired_truth(b)).unwrap_err();
         assert!(NativeRecorder::rejected_before_attempt(&full));
@@ -1069,7 +994,6 @@ mod tests {
                     Arc::new(Progress(Mutex::new(Vec::new())))
                 ))
                 .is_err());
-            // Parent has consumed the exact unopened receipt and settled registry.
             recorder.acknowledge_host_settled(sid).unwrap();
         }
         assert_eq!(
@@ -1144,7 +1068,6 @@ mod tests {
         let gate = Arc::new(AtomicBool::new(false));
         {
             let mut owner = CaptureOwnership::acquire(gate.clone()).unwrap();
-            // Exactly the production boundary immediately before new_object.
             owner.resources_acquired();
         }
         let cleanup: CleanupState = Arc::new(Mutex::new(None));
@@ -1272,7 +1195,6 @@ mod tests {
         });
         assert_eq!(unopened.load(Ordering::Acquire), 0);
         assert_eq!(released.load(Ordering::Acquire), 0);
-        // The slow open later succeeds: only its actual cleanup result may settle it.
         truth.acquired();
         route.complete(Ok(()));
         truth.known_unopened_after_attempt();
@@ -1285,7 +1207,6 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         assert!(truth.begin_open());
         stop.store(true, Ordering::Release);
-        // The platform's preconstruction cancellation branch returns acquired=false.
         let cleanup: CleanupState = Arc::new(Mutex::new(None));
         assert!(open_failure_cleanup(false, &cleanup).is_none());
         truth.known_unopened_after_attempt();

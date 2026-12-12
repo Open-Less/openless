@@ -1,9 +1,19 @@
 use super::*;
+
+#[test]
+fn target_token_requires_canonical_uuid_shape() {
+    assert!(valid_target_token("550e8400-e29b-41d4-a716-446655440000"));
+    assert!(!valid_target_token("550e8400e29b-41d4-a716-446655440000"));
+    assert!(!valid_target_token("550e8400-e29b-41d4-a716-44665544000z"));
+    assert!(!valid_target_token("550e8400-e29b-41d4-a716-446655440000-extra"));
+}
 #[derive(Default)]
 struct FakeBridge {
     writes: Mutex<Vec<String>>,
     aborts: Mutex<usize>,
     captures: Mutex<usize>,
+    copies: Mutex<Vec<String>>,
+    copy_fails: bool,
     fail: bool,
 }
 impl TargetBridge for FakeBridge {
@@ -25,6 +35,10 @@ impl TargetBridge for FakeBridge {
     }
     fn abort(&self, _token: &str) {
         *self.aborts.lock().unwrap() += 1;
+    }
+    fn copy_fallback(&self, text: &str) -> Result<(), BackendError> {
+        self.copies.lock().unwrap().push(text.into());
+        if self.copy_fails { Err(unavailable()) } else { Ok(()) }
     }
 }
 fn session(bridge: Arc<FakeBridge>) -> InsertionSession {
@@ -70,8 +84,8 @@ async fn failed_or_unknown_commit_may_not_retry() {
     assert_eq!(bridge.writes.lock().unwrap().len(), 1);
     assert_eq!(*bridge.aborts.lock().unwrap(), 0);
 }
-#[test]
-fn failed_capture_is_frozen_instead_of_recapturing_current_focus() {
+#[tokio::test]
+async fn failed_capture_finishes_to_clipboard_without_recapturing_current_focus() {
     let bridge = Arc::new(FakeBridge {
         fail: true,
         ..Default::default()
@@ -80,10 +94,32 @@ fn failed_capture_is_frozen_instead_of_recapturing_current_focus() {
         bridge: bridge.clone(),
         captured: None,
     };
-    let _frozen = inserter
-        .capture_target()
-        .expect("failed capture still binds failing adapter");
+    let frozen = inserter.capture_target().expect("capture failure must freeze a fallback adapter");
+    let context = Arc::new(DictationContext::default());
+    let session = frozen.inserter.begin(SessionId::new(), context.clone()).await.unwrap();
+    assert!(!session.supports_streaming());
+    assert_eq!(session.finish("recognized result".into()).await.unwrap(), InsertOutcome::CopiedFallback);
+    assert!(session.finish("duplicate".into()).await.is_err());
+    assert!(frozen.inserter.begin(SessionId::new(), context).await.is_err());
     assert_eq!(*bridge.captures.lock().unwrap(), 1);
+    assert_eq!(*bridge.copies.lock().unwrap(), vec!["recognized result"]);
+    assert!(bridge.writes.lock().unwrap().is_empty());
+}
+#[tokio::test]
+async fn fallback_cancel_and_copy_failure_never_claim_success_or_write_to_an_editor() {
+    for cancel in [true, false] {
+        let bridge = Arc::new(FakeBridge { fail: true, copy_fails: true, ..Default::default() });
+        let frozen = NativeInserter { bridge: bridge.clone(), captured: None }.capture_target().unwrap();
+        let session = frozen.inserter.begin(SessionId::new(), Arc::new(DictationContext::default())).await.unwrap();
+        assert!(session.finish(String::new()).await.is_err());
+        assert!(session.write("stream".into()).await.is_err());
+        if cancel { session.cancel().await.unwrap(); }
+        assert!(session.finish("recognized".into()).await.is_err());
+        assert!(session.finish("retry".into()).await.is_err());
+        assert_eq!(bridge.copies.lock().unwrap().len(), if cancel { 0 } else { 1 });
+        assert!(bridge.writes.lock().unwrap().is_empty());
+        assert_eq!(*bridge.captures.lock().unwrap(), 1);
+    }
 }
 #[tokio::test]
 async fn empty_text_is_not_committed() {

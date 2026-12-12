@@ -1,10 +1,8 @@
 package com.openless.app.mainui.components
 
-/** Stable domain identifiers shared with the parent; no business operations. */
 enum class MainDestination { OVERVIEW, HISTORY, VOCABULARY, SETTINGS, STYLE }
 enum class StyleSection { MY_STYLES, MARKETPLACE, TRANSLATION }
 
-/** Parent supplies localized labels, including all expanded style destinations. */
 data class DockLabels(
     val overview: String, val history: String, val vocabulary: String, val settings: String,
     val style: String, val myStyles: String, val marketplace: String, val translation: String
@@ -16,17 +14,15 @@ data class MainDockEntry(val destination: MainDestination? = null, val section: 
 
 data class MainDockPlan(val expanded: Boolean, val primary: List<MainDockEntry>, val styles: List<MainDockEntry>)
 
-/** Pure layout/selection decisions used by the native control and JVM regression probes. */
 object MainDockModel {
-    fun plan(destination: MainDestination): MainDockPlan = if (destination == MainDestination.STYLE) {
-        MainDockPlan(true, listOf(MainDockEntry(MainDestination.VOCABULARY)),
-            StyleSection.values().map { MainDockEntry(section = it) })
-    } else {
-        MainDockPlan(false,
-            listOf(MainDestination.OVERVIEW, MainDestination.HISTORY,
-                MainDestination.VOCABULARY, MainDestination.SETTINGS).map { MainDockEntry(it) },
-            listOf(MainDockEntry(MainDestination.STYLE)))
-    }
+    fun plan(@Suppress("UNUSED_PARAMETER") destination: MainDestination): MainDockPlan = MainDockPlan(false,
+        listOf(MainDockEntry(MainDestination.OVERVIEW), MainDockEntry(MainDestination.VOCABULARY),
+            MainDockEntry(section = StyleSection.MY_STYLES), MainDockEntry(MainDestination.SETTINGS)),
+        // The single right-hand item is the global FAB, not a selected destination.
+        listOf(MainDockEntry(MainDestination.HISTORY)))
+
+    fun isRoot(destination: MainDestination, section: StyleSection): Boolean =
+        destination != MainDestination.HISTORY && (destination != MainDestination.STYLE || section == StyleSection.MY_STYLES)
 
     fun selected(entry: MainDockEntry, destination: MainDestination, section: StyleSection): Boolean =
         if (entry.section != null) destination == MainDestination.STYLE && section == entry.section

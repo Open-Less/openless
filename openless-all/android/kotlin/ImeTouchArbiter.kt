@@ -1,0 +1,158 @@
+package com.openless.app
+
+import kotlin.math.abs
+
+/** Pure, replayable owner of ALL key semantics. Timers have no independent commit authority. */
+internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, private val emit: (Effect) -> Unit) {
+    enum class State { PRESSED, SWIPE, POPUP, CURSOR, DELETE_PREVIEW, DELETE_CLEAR, REPEAT, VOICE, SUPPRESSED }
+    enum class Kind { TEXT, SPACE, DELETE, FUNCTION }
+    data class Behavior(val kind: Kind, val secondary: Boolean = false, val popup: Boolean = false,
+        val cursor: Boolean = false, val voice: Boolean = false)
+    data class Policy(val slop: Float, val swipe: Float, val cursorEnter: Float, val deleteEnter: Float,
+        val clearEnter: Float, val step: Float, val holdMs: Long, val repeatMs: Long, val swipeDelay: Long = 0)
+    enum class Action { PRESS, RELEASE, TAP, SECONDARY, POPUP, CHOICE, CURSOR, DELETE_PREVIEW, DELETE_FINISH,
+        DELETE_CANCEL, DELETE_ONE, CLEAR_PREVIEW, CLEAR, VOICE_START, VOICE_END, FEEDBACK }
+    data class Effect(val pointer: Int, val token: Long, val action: Action, val value: Int = 0)
+    class Session(val pointer: Int, val token: Long, val behavior: Behavior, val policy: Policy,
+        val x: Float, val y: Float, val downAt: Long) {
+        var state = State.PRESSED; internal set
+        var deadline = downAt + policy.holdMs; internal set
+        var lastX = x; internal set
+        var lastY = y; internal set
+        var remainder = 0f; internal set
+        var swipeActive = false; internal set
+        var choice = 0; internal set
+        var steps = 0; internal set
+        internal var deleteRecalled = false
+        var multi = false; internal set
+        internal var exceededHoldBudget = false
+        internal var repeatPending = false
+        internal var repeatOrdinal = 0
+        internal val feedback = hashSetOf<String>()
+    }
+    private val sessions = linkedMapOf<Int, Session>()
+    private var serial = 0L
+    private var multiCycle = false
+    val active: Boolean get() = sessions.isNotEmpty()
+    fun session(pointer: Int) = sessions[pointer]
+    private fun effect(s: Session, action: Action, value: Int = 0) = emit(Effect(s.pointer, s.token, action, value))
+    private fun feedback(s: Session, event: String) { if (s.feedback.add(event)) effect(s, Action.FEEDBACK) }
+    fun down(pointer: Int, behavior: Behavior, policy: Policy, x: Float, y: Float, at: Long, hit: Boolean = true, physicalMulti: Boolean = false) {
+        if (sessions.containsKey(pointer)) return
+        val exclusive = sessions.values.any { it.state !in setOf(State.PRESSED, State.SUPPRESSED) }
+        if (sessions.isNotEmpty() || physicalMulti) {
+            multiCycle = true
+            sessions.values.forEach { it.multi = true }
+        }
+        val s = Session(pointer, ++serial, behavior, policy, x, y, at)
+        s.multi = multiCycle
+        if (exclusive || !hit) s.state = State.SUPPRESSED
+        sessions[pointer] = s
+        if (s.state != State.SUPPRESSED) { effect(s, Action.PRESS); feedback(s, "down") }
+    }
+    fun move(pointer: Int, x: Float, y: Float, at: Long, inside: Boolean = true, choice: Int = 0) {
+        val s = sessions[pointer] ?: return
+        val dx = x - s.x; val dy = y - s.y; val p = s.policy
+        if(abs(dx) > p.slop || abs(dy) > p.slop) s.exceededHoldBudget = true
+        if (!inside && s.state != State.POPUP && s.state != State.VOICE) { suppress(s); return }
+        when (s.state) {
+            State.PRESSED -> if (!s.multi) {
+                when {
+                    s.behavior.kind == Kind.DELETE && -dy > p.clearEnter && -dy > abs(dx) * 1.3f -> {
+                        s.state = State.DELETE_CLEAR; effect(s, Action.CLEAR_PREVIEW); feedback(s, "clear")
+                    }
+                    s.behavior.kind == Kind.DELETE && -dx > p.deleteEnter && -dx > abs(dy) * 1.3f -> {
+                        s.state = State.DELETE_PREVIEW; feedback(s, "delete")
+                    }
+                    s.behavior.cursor && abs(dx) > p.cursorEnter && abs(dx) > abs(dy) * 1.2f -> {
+                        s.state = State.CURSOR; s.lastX = x; feedback(s, "cursor")
+                    }
+                    s.behavior.secondary && at - s.downAt >= p.swipeDelay && -dy > p.swipe && -dy > abs(dx) * 1.15f -> {
+                        s.state = State.SWIPE; s.swipeActive = true; feedback(s, "swipe")
+                    }
+                }
+            }
+            State.SWIPE -> { s.swipeActive = -dy >= p.swipe * .55f }
+            State.POPUP -> if (choice != s.choice) { s.choice = choice; effect(s, Action.CHOICE, choice); feedback(s, "choice:$choice") }
+            State.CURSOR -> {
+                s.remainder += x - s.lastX
+                val step = p.step.coerceAtLeast(1f)
+                val steps = (s.remainder/step).toInt()
+                if (steps != 0) { s.remainder -= steps*step; effect(s, Action.CURSOR, steps) }
+            }
+            State.REPEAT -> if (-dx > p.deleteEnter || -dy > p.clearEnter) suppress(s)
+            State.VOICE -> effect(s, Action.CHOICE, if (-dy > p.clearEnter) 1 else 0)
+            else -> Unit
+        }
+        if (s.state == State.DELETE_PREVIEW) {
+            val recalled = dy > p.clearEnter
+            val steps = if(recalled) 0 else ((-dx - p.deleteEnter * .6f) / p.step).toInt().coerceIn(0, 128)
+            if(recalled && !s.deleteRecalled) effect(s, Action.DELETE_CANCEL)
+            else if(steps != s.steps) effect(s, Action.DELETE_PREVIEW, steps)
+            s.steps = steps; s.deleteRecalled = recalled
+        }
+        s.lastX = x; s.lastY = y
+    }
+    /** Deadline is strictly after an equal-timestamp UP/MOVE. At most one repeat per pulse. */
+    fun tick(at: Long) {
+        sessions.values.toList().forEach { s ->
+            if (sessions[s.pointer]?.token != s.token) return@forEach
+            if (s.multi && s.state == State.PRESSED) return@forEach
+            if (at <= s.deadline) return@forEach
+            if (s.state == State.REPEAT) {
+                emitRepeat(s); s.deadline = at + s.policy.repeatMs
+            } else if (s.state == State.PRESSED && !s.exceededHoldBudget) {
+                when {
+                    s.behavior.kind == Kind.DELETE -> { s.state = State.REPEAT; emitRepeat(s) }
+                    s.behavior.voice -> { s.state = State.VOICE; effect(s, Action.VOICE_START) }
+                    s.behavior.popup -> { s.state = State.POPUP; effect(s, Action.POPUP); feedback(s, "popup") }
+                }
+                s.deadline = at + s.policy.repeatMs
+            }
+        }
+    }
+    private fun emitRepeat(s: Session) {
+        if(s.repeatPending) return
+        s.repeatPending=true;s.repeatOrdinal++;effect(s,Action.DELETE_ONE,s.repeatOrdinal)
+        if(autoAckRepeat) s.repeatPending=false
+    }
+    fun acknowledgeRepeat(pointer: Int,token: Long,ordinal: Int) {
+        sessions[pointer]?.takeIf { it.token==token && it.repeatOrdinal==ordinal }?.repeatPending=false
+    }
+    fun up(pointer: Int, validRelease: Boolean = true) {
+        val s = sessions.remove(pointer) ?: return
+        // Remove BEFORE callbacks: page changes and cancellation cannot re-enter this terminal action.
+        when (s.state) {
+            State.PRESSED -> if (validRelease) effect(s, Action.TAP)
+            State.SWIPE -> if (validRelease && s.swipeActive) effect(s, Action.SECONDARY)
+            State.POPUP -> if (s.choice >= 0) effect(s, Action.CHOICE, s.choice + 1_000)
+            State.DELETE_PREVIEW -> if(!validRelease || s.deleteRecalled) effect(s, Action.DELETE_CANCEL) else effect(s, Action.DELETE_FINISH, s.steps)
+            State.DELETE_CLEAR -> if (validRelease) effect(s, Action.CLEAR)
+            State.VOICE -> effect(s, Action.VOICE_END)
+            else -> Unit
+        }
+        effect(s, Action.RELEASE)
+        if (sessions.isEmpty()) multiCycle = false
+    }
+    private fun suppress(s: Session) {
+        if (s.state == State.DELETE_PREVIEW) effect(s, Action.DELETE_CANCEL)
+        if (s.state == State.VOICE) effect(s, Action.VOICE_END, 1)
+        s.state = State.SUPPRESSED; effect(s, Action.RELEASE)
+    }
+    fun cancel() {
+        val old = sessions.values.toList(); sessions.clear(); multiCycle = false
+        old.forEach { suppress(it) }
+    }
+}
+
+/** Also used by custom scrolling adapters: consume integers, never discard subpixel motion. */
+internal class ImeFractionalMotion {
+    var remainder = 0f; private set
+    fun consume(delta: Float): Int {
+        if (!delta.isFinite()) return 0
+        remainder += delta
+        val whole = remainder.toInt(); remainder -= whole
+        return whole
+    }
+    fun reset() { remainder = 0f }
+}
