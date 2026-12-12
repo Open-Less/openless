@@ -2293,7 +2293,7 @@ async fn build_omni_provider(
     build_omni_provider_with_task_spawner(credentials, context, Arc::new(TokioTaskSpawner)).await
 }
 
-async fn build_omni_provider_with_task_spawner(
+pub(crate) async fn build_omni_provider_with_task_spawner(
     credentials: &dyn CredentialStore,
     context: &DictationContext,
     task_spawner: Arc<dyn TaskSpawner>,
@@ -2567,6 +2567,50 @@ pub(crate) async fn complete_omni_instruction_from_wav(
         .await
         .map_err(map_omni_error)?;
     Ok(result.trim().to_string())
+}
+
+/// Replay a multimodal dictation recording through the Omni channel using the
+/// same prompt contract and output sanitizer (`finalize_omni_output`) as live runs.
+pub(crate) async fn retranscribe_omni_dictation_from_wav(
+    provider: &crate::omni::OmniProvider,
+    context: &DictationContext,
+    wav_bytes: &[u8],
+) -> Result<(String, Option<String>), BackendError> {
+    let transcription_only = provider.is_transcription_only();
+    let (system_prompt, user_prompt) = if transcription_only {
+        Default::default()
+    } else {
+        build_omni_prompts(context)
+    };
+    let raw = provider
+        .complete_streaming(
+            &system_prompt,
+            &user_prompt,
+            Some(wav_bytes),
+            |_| {},
+            || false,
+        )
+        .await
+        .map_err(map_omni_error)?;
+    let (text, source_text) = if transcription_only {
+        (raw.trim().to_string(), None)
+    } else {
+        let echo = PromptEcho::new(&[&system_prompt, &user_prompt]);
+        finalize_omni_output(&raw, context.polish.translation_active, None, &echo)
+    };
+    Ok((text, source_text))
+}
+
+pub(crate) async fn is_omni_provider_configured(
+    credentials: &dyn CredentialStore,
+    context: &DictationContext,
+    task_spawner: Arc<dyn TaskSpawner>,
+) -> bool {
+    let mut probe = context.clone();
+    probe.polish.translation_active = false;
+    build_omni_provider_with_task_spawner(credentials, &probe, task_spawner)
+        .await
+        .is_ok()
 }
 
 fn cancelled_omni_error() -> BackendError {
@@ -3502,8 +3546,13 @@ const OMNI_REPLY_MARKERS: [&str; 4] = [
     crate::prompt_compose::POLISH_TRANSLATE_TGT_MARKER,
 ];
 
-/// Build the system prompt and user text part for multimodal dictation.
+/// Test seam returning `(system_prompt, user_prompt)` for multimodal dictation.
 #[cfg(test)]
+pub(crate) fn omni_prompts_for_context(context: &DictationContext) -> (String, String) {
+    build_omni_prompts(context)
+}
+
+/// Build the system prompt and user text part for multimodal dictation.
 fn build_omni_prompts(context: &DictationContext) -> (String, String) {
     if crate::provider_rules::is_realtime_omni_provider(&context.omni.provider_type) {
         return (build_realtime_omni_prompt(context), String::new());

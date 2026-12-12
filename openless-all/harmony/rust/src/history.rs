@@ -157,6 +157,8 @@ pub fn retranscribe(host: &Host, args: &Value) -> Result<Value, String> {
                 .apply_history_retranscription(
                     &entry.id,
                     result.text.clone(),
+                    result.source_text.clone(),
+                    result.channel,
                     &result.asr,
                     started.elapsed().as_millis() as u64,
                 )
