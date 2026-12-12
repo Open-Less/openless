@@ -42,6 +42,83 @@ enum class SettingsRouteTheme(val wireValue: String, val label: String) {
 }
 
 @Immutable
+data class SettingsRouteSearchRow(
+    val id: String,
+    val title: String,
+    val value: String? = null,
+    val keywords: String = "",
+) {
+    fun matches(query: String): Boolean {
+        val normalizedQuery = query.trim()
+        return normalizedQuery.isBlank() ||
+            "$title $keywords ${value.orEmpty()}".contains(normalizedQuery, ignoreCase = true)
+    }
+}
+
+@Immutable
+data class SettingsRouteSearchSections(
+    val input: List<SettingsRouteSearchRow>,
+    val appearance: List<SettingsRouteSearchRow>,
+    val retention: List<SettingsRouteSearchRow>,
+    val about: List<SettingsRouteSearchRow>,
+) {
+    val hasVisibleSections: Boolean
+        get() = input.isNotEmpty() || appearance.isNotEmpty() || retention.isNotEmpty() || about.isNotEmpty()
+}
+
+fun settingsRouteSearchSections(
+    snapshot: SettingsRouteSnapshot,
+    query: String,
+    draft: SettingsRouteDraft = SettingsRouteDraft.from(snapshot),
+): SettingsRouteSearchSections {
+    fun matched(rows: List<SettingsRouteSearchRow>): List<SettingsRouteSearchRow> = rows.filter { it.matches(query) }
+
+    return SettingsRouteSearchSections(
+        input = matched(
+            listOf(
+                SettingsRouteSearchRow("keyboard", "Add OpenLess Keyboard", keywords = "install enable keyboard"),
+                SettingsRouteSearchRow("voice", "Voice settings", keywords = "voice microphone speech"),
+                SettingsRouteSearchRow("typing", "Typing settings", keywords = "typing dictionary layout"),
+            ),
+        ),
+        appearance = matched(
+            listOf(
+                SettingsRouteSearchRow(
+                    "appearance",
+                    "Language & appearance",
+                    value = draft.theme.label,
+                    keywords = "theme language accent",
+                ),
+            ),
+        ),
+        retention = matched(
+            listOf(
+                SettingsRouteSearchRow(
+                    "retention",
+                    "History retention days",
+                    value = draft.retentionDaysText,
+                    keywords = "history retention records",
+                ),
+                SettingsRouteSearchRow(
+                    "debug-audio",
+                    "Retain debug audio",
+                    value = if (draft.debugAudio) "On" else "Off",
+                    keywords = "debug recording audio",
+                ),
+            ),
+        ),
+        about = matched(
+            listOf(
+                SettingsRouteSearchRow("help", "Help center", keywords = "help documentation"),
+                SettingsRouteSearchRow("release-notes", "Release notes", keywords = "release updates"),
+                SettingsRouteSearchRow("privacy", "Privacy & data", keywords = "privacy security"),
+                SettingsRouteSearchRow("license", "Open source licenses", keywords = "license"),
+            ),
+        ),
+    )
+}
+
+@Immutable
 data class SettingsRouteDraft(
     val baseRevision: Long,
     val theme: SettingsRouteTheme,
@@ -134,10 +211,12 @@ data class SettingsRouteState(
     val feedback: SettingsRouteFeedback = SettingsRouteFeedback.Idle,
     val query: String = "",
     val requestGeneration: Long = 0L,
+    val saveGeneration: Long = 0L,
 ) {
     init {
         require(query.length <= SETTINGS_ROUTE_MAX_QUERY_LENGTH) { "Settings query is too long" }
         require(requestGeneration >= 0L) { "Settings request generation must be non-negative" }
+        require(saveGeneration >= 0L) { "Settings save generation must be non-negative" }
     }
 
     val canEdit: Boolean
@@ -170,12 +249,20 @@ sealed interface SettingsRouteIntent {
     data object RetryLoad : SettingsRouteIntent
     data class LoadSucceeded(val generation: Long, val snapshot: SettingsRouteSnapshot) : SettingsRouteIntent
     data class LoadFailed(val generation: Long, val message: String) : SettingsRouteIntent
+    data class SaveSucceeded(val generation: Long, val snapshot: SettingsRouteSnapshot) : SettingsRouteIntent
+    data class SaveFailed(val generation: Long, val failure: SettingsRouteSaveFailure) : SettingsRouteIntent
     data class Restore(val query: String, val draft: SettingsRouteDraft?) : SettingsRouteIntent
+}
+
+sealed interface SettingsRouteSaveFailure {
+    data class Error(val message: String) : SettingsRouteSaveFailure
+    data class Conflict(val expectedRevision: Long, val actualRevision: Long?) : SettingsRouteSaveFailure
+    data class Uncertain(val message: String) : SettingsRouteSaveFailure
 }
 
 sealed interface SettingsRouteEffect {
     data class Load(val generation: Long) : SettingsRouteEffect
-    data class Save(val request: SettingsRouteSaveRequest) : SettingsRouteEffect
+    data class Save(val request: SettingsRouteSaveRequest, val generation: Long) : SettingsRouteEffect
 }
 
 @Immutable
@@ -208,7 +295,11 @@ fun reduceSettingsRoute(
         SettingsRouteReduction(state)
     } else {
         SettingsRouteReduction(
-            SettingsRouteState.ready(intent.snapshot).copy(query = state.query),
+            state.copy(
+                load = SettingsRouteLoad.Ready(intent.snapshot),
+                draft = SettingsRouteDraft.from(intent.snapshot),
+                feedback = SettingsRouteFeedback.Idle,
+            ),
         )
     }
     is SettingsRouteIntent.LoadFailed -> if (intent.generation != state.requestGeneration) {
@@ -217,6 +308,26 @@ fun reduceSettingsRoute(
         SettingsRouteReduction(
             state.copy(load = SettingsRouteLoad.Error(intent.message.take(SETTINGS_ROUTE_MAX_ERROR_LENGTH)), feedback = SettingsRouteFeedback.Idle),
         )
+    }
+    is SettingsRouteIntent.SaveSucceeded -> if (
+        state.feedback !is SettingsRouteFeedback.Saving || intent.generation != state.saveGeneration
+    ) {
+        SettingsRouteReduction(state)
+    } else {
+        SettingsRouteReduction(
+            state.copy(
+                load = SettingsRouteLoad.Ready(intent.snapshot),
+                draft = SettingsRouteDraft.from(intent.snapshot),
+                feedback = SettingsRouteFeedback.Saved(intent.snapshot.revision),
+            ),
+        )
+    }
+    is SettingsRouteIntent.SaveFailed -> if (
+        state.feedback !is SettingsRouteFeedback.Saving || intent.generation != state.saveGeneration
+    ) {
+        SettingsRouteReduction(state)
+    } else {
+        SettingsRouteReduction(state.copy(feedback = intent.failure.toFeedback()))
     }
     is SettingsRouteIntent.Restore -> SettingsRouteReduction(
         state.copy(
@@ -247,5 +358,15 @@ private fun beginSettingsRouteSave(state: SettingsRouteState): SettingsRouteRedu
     val edits = SettingsRouteEdits.between(snapshot, draft) ?: return SettingsRouteReduction(state)
     if (edits.isEmpty) return SettingsRouteReduction(state.copy(feedback = SettingsRouteFeedback.NoChanges))
     val request = SettingsRouteSaveRequest(snapshot.revision, edits)
-    return SettingsRouteReduction(state.copy(feedback = SettingsRouteFeedback.Saving), SettingsRouteEffect.Save(request))
+    val generation = state.saveGeneration + 1L
+    return SettingsRouteReduction(
+        state.copy(feedback = SettingsRouteFeedback.Saving, saveGeneration = generation),
+        SettingsRouteEffect.Save(request, generation),
+    )
+}
+
+private fun SettingsRouteSaveFailure.toFeedback(): SettingsRouteFeedback = when (this) {
+    is SettingsRouteSaveFailure.Error -> SettingsRouteFeedback.Error(message.take(SETTINGS_ROUTE_MAX_ERROR_LENGTH))
+    is SettingsRouteSaveFailure.Conflict -> SettingsRouteFeedback.Conflict(expectedRevision, actualRevision)
+    is SettingsRouteSaveFailure.Uncertain -> SettingsRouteFeedback.Uncertain(message.take(SETTINGS_ROUTE_MAX_ERROR_LENGTH))
 }

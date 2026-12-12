@@ -1,9 +1,11 @@
 package com.openless.app.mainui.compose.routes.styles
 
+import com.openless.app.mainui.screens.NativeStyle
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.readText
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -30,14 +32,30 @@ class StyleRouteContractTest {
     fun editModeExposesRemovalOnlyForRemovableCardsAndPreservesBuiltInCard() {
         val state = StyleRouteState(
             content = StyleRouteContent.Ready(
-                StyleRoutePage(2, listOf(item("raw", removable = false), item("clean"))),
+                StyleRoutePage(2, listOf(item("builtin.raw", removable = false), item("clean"))),
             ),
             editMode = true,
         )
-        assertTrue(reduceStyleRoute(state, StyleRouteIntent.RequestRemoveStyle("raw")).effect == null)
+        assertTrue(reduceStyleRoute(state, StyleRouteIntent.RequestRemoveStyle("builtin.raw")).effect == null)
         assertTrue(
             reduceStyleRoute(state, StyleRouteIntent.RequestRemoveStyle("clean")).effect is StyleRouteEffect.RequestRemoval,
         )
+    }
+
+    @Test
+    fun nativeBuiltInStyleIdsRemainProtectedWithoutProtectingUserStyles() {
+        listOf(
+            "builtin.raw",
+            "builtin.light",
+            "builtin.structured",
+            "builtin.formal",
+            "openless.intent-reconstruction",
+        ).forEach { id ->
+            assertFalse(StyleRouteItem.fromNative(NativeStyle(id, id, "description", true)).removable)
+        }
+        assertTrue(StyleRouteItem.fromNative(NativeStyle("raw", "raw", "description", true)).removable)
+        assertTrue(StyleRouteItem.fromNative(NativeStyle("builtin.custom", "custom", "description", true)).removable)
+        assertTrue(StyleRouteItem.fromNative(NativeStyle("user.custom", "custom", "description", true)).removable)
     }
 
     @Test

@@ -9,6 +9,14 @@ const val STYLE_ROUTE_MAX_ITEMS = 100
 const val STYLE_ROUTE_MAX_QUERY_LENGTH = 120
 const val STYLE_ROUTE_MAX_ERROR_LENGTH = 240
 
+private val BUILT_IN_STYLE_IDS = setOf(
+    "builtin.raw",
+    "builtin.light",
+    "builtin.structured",
+    "builtin.formal",
+    "openless.intent-reconstruction",
+)
+
 /** The root style-library route intentionally has no invented marketplace write port. */
 enum class StyleRootRoute(val title: String) {
     LIBRARY("Styles"),
@@ -20,7 +28,7 @@ data class StyleRouteItem(
     val name: String,
     val description: String,
     val enabled: Boolean,
-    val removable: Boolean = id != BUILT_IN_STYLE_ID,
+    val removable: Boolean = id !in BUILT_IN_STYLE_IDS,
 ) {
     init {
         require(id.isNotBlank()) { "Style identity is required" }
@@ -28,7 +36,7 @@ data class StyleRouteItem(
     }
 
     companion object {
-        const val BUILT_IN_STYLE_ID = "raw"
+        const val BUILT_IN_STYLE_ID = "builtin.raw"
 
         fun fromNative(value: NativeStyle): StyleRouteItem = StyleRouteItem(
             id = value.id.take(STYLE_ROUTE_MAX_ERROR_LENGTH),

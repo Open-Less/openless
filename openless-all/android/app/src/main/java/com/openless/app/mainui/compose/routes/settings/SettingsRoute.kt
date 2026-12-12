@@ -44,13 +44,6 @@ object SettingsRouteSemantics {
     fun theme(theme: SettingsRouteTheme): String = "$ROOT.theme.${theme.wireValue}"
 }
 
-private data class SettingsRow(
-    val id: String,
-    val title: String,
-    val value: String? = null,
-    val keywords: String = "",
-)
-
 /** P06 settings root. Platform actions are represented only by typed intents. */
 @Composable
 fun SettingsRoute(
@@ -131,23 +124,7 @@ private fun SettingsReadyContent(
     val tokens = OpenLessTheme.tokens
     val draft = state.draft?.takeIf { it.baseRevision == snapshot.revision } ?: SettingsRouteDraft.from(snapshot)
     val query = state.query.trim()
-    val matches: (SettingsRow) -> Boolean = { row ->
-        query.isBlank() || (row.title + " " + row.keywords + " " + (row.value ?: "")).contains(query, ignoreCase = true)
-    }
-    val inputRows = listOf(
-        SettingsRow("keyboard", "Add OpenLess Keyboard", keywords = "install enable keyboard"),
-        SettingsRow("voice", "Voice settings", keywords = "voice microphone speech"),
-        SettingsRow("typing", "Typing settings", keywords = "typing dictionary layout"),
-    ).filter(matches)
-    val generalRows = listOf(
-        SettingsRow("appearance", "Language & appearance", snapshot.theme.label, "theme language accent"),
-    ).filter(matches)
-    val aboutRows = listOf(
-        SettingsRow("help", "Help center", keywords = "help documentation"),
-        SettingsRow("release-notes", "Release notes", keywords = "release updates"),
-        SettingsRow("privacy", "Privacy & data", keywords = "privacy security"),
-        SettingsRow("license", "Open source licenses", keywords = "license"),
-    ).filter(matches)
+    val matchedSections = settingsRouteSearchSections(snapshot, query, draft)
 
     Column(
         modifier = modifier
@@ -155,19 +132,16 @@ private fun SettingsReadyContent(
             .fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(tokens.spacing.section),
     ) {
-        if (inputRows.isNotEmpty()) SettingsSection("input", "Input & voice", inputRows)
-        SettingsAppearanceSection(state, draft, onIntent, visible = query.isBlank() || "appearance theme language".contains(query, ignoreCase = true))
+        if (matchedSections.input.isNotEmpty()) SettingsSection("input", "Input & voice", matchedSections.input)
+        SettingsAppearanceSection(state, draft, onIntent, visible = matchedSections.appearance.isNotEmpty())
         SettingsRetentionSection(
             state = state,
             draft = draft,
             onIntent = onIntent,
-            visible = query.isBlank() || "history retention records audio recording".contains(query, ignoreCase = true),
+            visible = matchedSections.retention.isNotEmpty(),
         )
-        if (generalRows.any { it.id != "appearance" }) {
-            SettingsSection("general", "General", generalRows.filter { it.id != "appearance" })
-        }
-        if (aboutRows.isNotEmpty()) SettingsSection("about", "Help & about", aboutRows)
-        if (inputRows.isEmpty() && generalRows.isEmpty() && aboutRows.isEmpty()) {
+        if (matchedSections.about.isNotEmpty()) SettingsSection("about", "Help & about", matchedSections.about)
+        if (!matchedSections.hasVisibleSections) {
             BasicText("No settings match this search.", style = tokens.typography.body)
         }
         if (query.isBlank()) {
@@ -299,7 +273,7 @@ private fun SettingsAppearanceSection(
 private fun SettingsSection(
     id: String,
     title: String,
-    rows: List<SettingsRow>,
+    rows: List<SettingsRouteSearchRow>,
 ) {
     val tokens = OpenLessTheme.tokens
     Column(
