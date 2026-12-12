@@ -948,12 +948,21 @@ mod tests {
             .start_selection_voice_capture(id, Arc::new(SelectionVoiceRecordingControl::new(inner)))
             .await
             .unwrap();
-        *inner.selection_voice_capture.lock() = Some(Arc::new(capture));
+        let capture = Arc::new(capture);
+        let capture_teardown = Arc::downgrade(&capture);
+        *inner.selection_voice_capture.lock() = Some(capture);
         assert!(super::super::dictation::cancel_active_session(inner).await);
         assert_eq!(inner.selection_voice_host.lock().target_session_id, None);
         assert!(inner.selection_voice_capture.lock().is_none());
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             while recorder.stop_count() != 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while capture_teardown.upgrade().is_some() {
                 tokio::task::yield_now().await;
             }
         })
