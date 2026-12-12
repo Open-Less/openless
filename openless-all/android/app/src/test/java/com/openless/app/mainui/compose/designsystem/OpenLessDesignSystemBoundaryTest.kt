@@ -39,6 +39,16 @@ class OpenLessDesignSystemBoundaryTest {
         assertTrue(source.contains("PINNED_SOURCE_REVISION"))
     }
 
+    @Test
+    fun dockUsesItsOwnSelectionFillInsteadOfThePrimaryButtonFill() {
+        val source = locateComposeRoot().resolve("designsystem/OpenLessDesignSystem.kt").readText()
+        val dock = source.substringAfter("fun OpenLessDock(")
+        assertTrue(dock.contains("OpenLessDockEntry("))
+        assertTrue(dock.contains("tokens.colors.dockSelection"))
+        assertTrue(dock.contains("Color.Transparent"))
+        assertFalse(dock.contains("OpenLessSemanticButton("))
+    }
+
     private fun locateComposeRoot(): Path {
         val cwd = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
         return generateSequence(cwd) { it.parent }

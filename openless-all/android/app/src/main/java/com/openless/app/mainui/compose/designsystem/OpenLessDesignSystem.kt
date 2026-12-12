@@ -173,6 +173,7 @@ data class OpenLessColors(
             contentSecondary = Color.White,
             contentTertiary = Color(0xFFDFDFDF),
             accent = Color(0xFF8AB4FF),
+            onAccent = Color.Black,
             accentContainer = Color(0xFF173A7A),
             onAccentContainer = Color.White,
             outline = Color.White,
@@ -299,19 +300,20 @@ data class OpenLessTokens(
     companion object {
         fun from(appearance: OpenLessAppearance): OpenLessTokens {
             val colors = OpenLessColors.forAppearance(appearance)
-            val reduceTransparency = appearance.accessibility.reduceTransparency ||
-                appearance.accessibility.forcedColors
             return OpenLessTokens(
                 colors = colors,
                 typography = OpenLessTypography.from(colors),
                 spacing = OpenLessSpacing(),
                 shapes = OpenLessShapes(),
                 motion = OpenLessMotion(appearance.accessibility.reduceMotion),
+                // The current owned seam has no backdrop sampler or blur modifier.
+                // Keep the contract honest until an implementation is added.
                 glass = OpenLessGlass(
-                    enabled = !reduceTransparency,
-                    container = colors.glassContainer,
-                    pressedContainer = colors.glassPressed,
-                    border = colors.glassBorder,
+                    enabled = false,
+                    container = colors.surface,
+                    pressedContainer = colors.surfaceElevated,
+                    border = colors.outline,
+                    blurRadius = 0.dp,
                 ),
             )
         }
@@ -377,12 +379,18 @@ fun OpenLessSemanticButton(
     state: OpenLessComponentState = OpenLessComponentState(),
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
-    content: @Composable RowScope.() -> Unit = {
-        BasicText(label, style = OpenLessTheme.tokens.typography.headline.copy(color = OpenLessTheme.tokens.colors.onAccent))
-    },
+    content: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val tokens = OpenLessTheme.tokens
     val clickable = state.enabled && !state.busy
+    val resolvedContent = content ?: {
+        BasicText(
+            label,
+            style = tokens.typography.headline.copy(
+                color = if (clickable) tokens.colors.onAccent else tokens.colors.disabledContent,
+            ),
+        )
+    }
     Box(
         modifier = modifier
             .defaultMinSize(tokens.spacing.touchTarget, tokens.spacing.touchTarget)
@@ -406,7 +414,7 @@ fun OpenLessSemanticButton(
             }
             .padding(horizontal = tokens.spacing.card, vertical = 10.dp),
     ) {
-        Row(content = content)
+        Row(content = resolvedContent)
     }
 }
 
@@ -503,26 +511,54 @@ fun OpenLessDock(
         modifier = modifier
             .height(tokens.spacing.tabBar)
             .fillMaxWidth()
-            .background(tokens.colors.glassContainer, tokens.shapes.pill)
+            .background(tokens.glass.container, tokens.shapes.pill)
             .semantics { this.contentDescription = "Primary navigation" },
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         labels.forEachIndexed { index, label ->
-            OpenLessSemanticButton(
+            OpenLessDockEntry(
                 label = label,
-                state = OpenLessComponentState(selected = index == selectedIndex),
+                selected = index == selectedIndex,
                 modifier = Modifier.weight(1f),
-                onClick = { onSelected(index) },
-                content = {
-                    BasicText(
-                        label,
-                        style = tokens.typography.caption.copy(
-                            color = if (index == selectedIndex) tokens.colors.accent else tokens.colors.contentSecondary,
-                        ),
-                    )
-                },
+                onClick = { if (index != selectedIndex) onSelected(index) },
             )
         }
+    }
+}
+
+@Composable
+private fun OpenLessDockEntry(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = OpenLessTheme.tokens
+    Box(
+        modifier = modifier
+            .defaultMinSize(
+                minWidth = tokens.spacing.touchTarget,
+                minHeight = tokens.spacing.touchTarget,
+            )
+            .background(
+                color = if (selected) tokens.colors.dockSelection else Color.Transparent,
+                shape = tokens.shapes.control,
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                role = Role.Button
+                this.selected = selected
+                contentDescription = label
+            }
+            .padding(horizontal = tokens.spacing.card, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(
+            label,
+            style = tokens.typography.caption.copy(
+                color = if (selected) tokens.colors.accent else tokens.colors.contentSecondary,
+            ),
+        )
     }
 }
