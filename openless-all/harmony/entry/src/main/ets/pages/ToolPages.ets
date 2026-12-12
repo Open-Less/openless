@@ -414,7 +414,7 @@ export struct TranslationPage {
       Row().width(36).height(4).backgroundColor(Palette.line()).borderRadius(2)
       Row() {
         Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(symbolOf('close')).fontSize(18).fontColor([Palette.icon1()])
+          SymbolGlyph(symbolOf('close')).fontSize(Size.icon).fontColor([Palette.icon1()])
         }.width(44).height(44).backgroundColor(Palette.cardAlt()).accessibilityText('关闭')
           .enabled(!this.busy).onClick(() => this.cancelPicker())
         Text('添加目标语言').fontSize(Type.body).fontWeight(FontWeight.Bold).fontColor(Palette.text1())

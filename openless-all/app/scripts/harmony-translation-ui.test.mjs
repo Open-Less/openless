@@ -99,8 +99,8 @@ test('translation page follows mobile target-language list, output config and bo
   assert.match(page, /onClick\(\(\) => Nav\.go\(Nav\.CREDENTIALS\)\)/);
   assert.doesNotMatch(page, /文字处理渠道|配置文字模型|未验证模型的目标语言支持/);
   assert.doesNotMatch(page, /当前翻译配置|启用翻译目标/);
-  assert.match(page, /Image\(\$r\('app.media.style_edit'\)\)/);
-  assert.doesNotMatch(page, /symbolOf\([^\n]*'edit'/, 'edit must not fall back to the circle glyph');
+  assert.match(page, /SymbolGlyph\(symbolOf\('edit'\)\)/);
+  assert.match(read('components/Icons.ets'), /id === 'edit'\) return \$r\('sys.symbol.square_and_pencil'\)/);
   for (const mode of ['base', 'dark']) {
     const svg = readFileSync(new URL('../../harmony/entry/src/main/resources/' + mode + '/media/style_edit.svg', import.meta.url), 'utf8');
     assert.match(svg, /data-l="pencil"/); assert.match(svg, /<path/); assert.doesNotMatch(svg, /<circle/);

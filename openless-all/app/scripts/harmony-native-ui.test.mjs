@@ -307,7 +307,7 @@ for (const file of [
 }
 assert.match(
   ets('pages/OverviewPage.ets'),
-  /GridRow\(\{ columns: 2/,
+  /GridRow\(\{ columns: Layout\.isWide\(this\.bp\) \? 1 : 2/,
   'overview follows the mobile 2×2 shortcut grid',
 );
 assert.match(

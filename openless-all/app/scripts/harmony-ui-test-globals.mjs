@@ -16,7 +16,7 @@ export function navigationGlobals(Store = { put() {} }, AppStorage = { get() {} 
   const source = readFileSync(new URL('components/Nav.ets', root), 'utf8').replace(/^import .*;\n/gm, '');
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
-  } }).outputText, { exports, Store, AppStorage });
+  } }).outputText, { exports, Store, AppStorage, Layout: { isWide: (bp) => bp === 'lg' || bp === 'xl' } });
   return exports;
 }
 export const uiTestGlobals = {
