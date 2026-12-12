@@ -25,6 +25,7 @@ fn host(directory: &std::path::Path) -> crate::Host {
         runtime: Some(runtime),
         ask: Some(ask),
         settings_runtime: None,
+        settings_write_gate: Default::default(),
         qa_expanded: Default::default(),
         cloud_sync_status_cache: Default::default(),
         capsule_transcript_visible: Default::default(),

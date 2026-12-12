@@ -9,6 +9,8 @@
 import http from 'node:http';
 import { once } from 'node:events';
 
+export const QA_VOCAB_WORD = 'OpenLessQuantumTerm';
+
 function readBody(req, maxBytes = 16 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -157,6 +159,8 @@ export async function startMockCloudServer() {
           stream,
           authPresent: Boolean(req.headers.authorization),
           systemChars: systemText.length,
+          // Check before truncating diagnostics. Never retain the full prompt.
+          hasVocabMarker: systemText.includes(QA_VOCAB_WORD) || userText.includes(QA_VOCAB_WORD),
           systemPreview: systemText.slice(0, 600),
           userPreview: userText.slice(0, 400),
           ts: Date.now(),

@@ -27,7 +27,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import net from 'node:net';
-import { startMockCloudServer } from './mock-cloud-server.mjs';
+import { QA_VOCAB_WORD, startMockCloudServer } from './mock-cloud-server.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const APP_ROOT = join(REPO_ROOT, 'openless-all', 'app');
@@ -930,7 +930,7 @@ async function main() {
       });
 
       // Add custom vocabulary word to verify real prompt compilation carries it to LLM
-      const vocabWord = 'OpenLessQuantumTerm';
+      const vocabWord = QA_VOCAB_WORD;
       await app.invoke('add_vocab', { phrase: vocabWord, note: 'qa-e2e-marker' });
 
       // Run 3 rapid back-to-back dictation sessions
@@ -959,7 +959,7 @@ async function main() {
       assert.ok(asrReqs.every((r) => r.wav.hasRiffWave && r.wav.totalBytes > 500), 'every ASR request must carry real RIFF/WAVE audio');
       assert.ok(llmReqs.length >= 3, `expected >=3 real LLM HTTP calls, got ${llmReqs.length}`);
       assert.ok(
-        llmReqs.some((r) => r.systemPreview.includes(vocabWord) || r.userPreview.includes(vocabWord)),
+        llmReqs.some((r) => r.hasVocabMarker),
         `real prompt compilation must propagate vocabulary term ${vocabWord}`,
       );
       assert.ok(preCrashState.historyCount >= 3, `expected >=3 persisted history entries, got ${preCrashState.historyCount}`);
