@@ -15,8 +15,18 @@ pub(super) fn lexicon_error(error: context_lexicon::Error) -> Error {
     }
 }
 
+impl rerank::RejectionLookup for Controller {
+    fn rejection_count(&self, input: &str, correction: &str) -> u32 {
+        self.rejection
+            .count(input, correction)
+            .saturating_add(u32::from(
+                self.context_lexicon.rejects_candidate(correction),
+            ))
+    }
+}
+
 impl Controller {
-    fn lexicon_age(&self) -> f64 {
+    pub(super) fn lexicon_age(&self) -> f64 {
         self.rank32_base_day + self.rank32_started.elapsed().as_secs_f64() / 86400.
     }
 

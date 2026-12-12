@@ -383,7 +383,7 @@ impl Controller {
             policy,
             None,
             Some(&self.learning as &dyn rerank::FrequencyLookup),
-            Some(&self.rejection as &dyn rerank::RejectionLookup),
+            Some(self as &dyn rerank::RejectionLookup),
         )
         .with_context_lexicon(&hits);
         let result = rerank::WeightedReranker::new(self.rerank_weights)?.rerank_with_scores(

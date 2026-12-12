@@ -246,7 +246,11 @@ impl Store {
                 && reading.is_none_or(|(reading, schema)| {
                     e.key.schema == schema
                         && e.key.mode == 0
-                        && e.key.reading.bytes().filter(|b| *b != b'\'').eq(reading.bytes())
+                        && e.key
+                            .reading
+                            .bytes()
+                            .filter(|b| *b != b'\'')
+                            .eq(reading.bytes())
                 })
         }) {
             let row = groups.entry(&event.key).or_default();

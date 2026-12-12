@@ -1405,6 +1405,14 @@ fn raw_applied_ack_records_rejection_then_suppresses_correction_and_forget_resto
             .any(|e| matches!(e, Event::RejectionRecorded { count: 1 })));
         assert_eq!(d.bridge.controller.rejection.count("nihao", "你号"), 1);
         assert_eq!(d.bridge.controller.rejection.pair_count(), 1);
+        assert_eq!(
+            d.bridge
+                .controller
+                .rejection
+                .polish_rejections()
+                .collect::<Vec<_>>(),
+            ["你号"]
+        );
 
         d.refresh("nihao");
         let ticket = reserve_rerank(
@@ -1443,6 +1451,7 @@ fn raw_applied_ack_records_rejection_then_suppresses_correction_and_forget_resto
         let (ranked, _, _) = rerank_ready(&response);
         assert_eq!(ranked[0].text, "你号");
         assert_eq!(d.bridge.controller.rejection.pair_count(), 0);
+        assert_eq!(d.bridge.controller.rejection.polish_rejections().count(), 0);
         assert_eq!(d.bridge.executor.writes, 1);
         d.bridge.executor.assert_zero_violations();
     }

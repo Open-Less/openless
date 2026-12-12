@@ -134,7 +134,10 @@ impl<'a> Signals<'a> {
     pub fn restricted(policy: PrivacyPolicy) -> Self {
         Self::new(policy, None, None, None)
     }
-    pub(crate) fn with_context_lexicon(mut self, hits: &'a [crate::ime_context_lexicon::LexiconHit]) -> Self {
+    pub(crate) fn with_context_lexicon(
+        mut self,
+        hits: &'a [crate::ime_context_lexicon::LexiconHit],
+    ) -> Self {
         if self.policy.permits(DataUse::LocalCandidates) {
             self.lexicon = hits;
         }
@@ -455,7 +458,8 @@ impl WeightedReranker {
                     use crate::ime_context_lexicon::Source;
                     if let Some(hit) = request.signals.lexicon.iter().find(|hit| {
                         hit.text.eq_ignore_ascii_case(&c.text)
-                            && (hit.source == Source::Dictionary || request.signals.policy.permits(DataUse::Learning))
+                            && (hit.source == Source::Dictionary
+                                || request.signals.policy.permits(DataUse::Learning))
                     }) {
                         let layer = match hit.source {
                             Source::Dictionary => 4,
@@ -463,7 +467,11 @@ impl WeightedReranker {
                             Source::Contacts => 2,
                             Source::Calendar => 1,
                         };
-                        push(Feature::ContextLexicon, 2048 * layer + hit.strength.min(255) as i32, 1);
+                        push(
+                            Feature::ContextLexicon,
+                            2048 * layer + hit.strength.min(255) as i32,
+                            1,
+                        );
                     }
                 }
                 if c.context_match && request.signals.context.is_some() {
@@ -737,6 +745,8 @@ pub struct RejectionMemory {
     dataset: u128,
     entries: BTreeMap<PairHash, RejectionEntry>,
     last_ack: Option<Scope>,
+    // Ephemeral, bounded text view; never included in persistence or learning snapshots.
+    polish_terms: BTreeMap<PairHash, Zeroizing<String>>,
 }
 impl RejectionMemory {
     pub const MAX_PAIRS: usize = 512;
@@ -748,6 +758,7 @@ impl RejectionMemory {
             dataset,
             entries: BTreeMap::new(),
             last_ack: None,
+            polish_terms: BTreeMap::new(),
         })
     }
     pub fn pair_count(&self) -> usize {
@@ -831,6 +842,7 @@ impl RejectionMemory {
                 self.entries.insert(hash, RejectionEntry { count: 1 });
             }
         }
+        self.remember_polish_term(hash, &capture.correction);
         self.last_ack = Some(now);
         Ok(self.count(&capture.input, &capture.correction))
     }
@@ -870,16 +882,30 @@ impl RejectionMemory {
             .entry(hash)
             .or_insert(RejectionEntry { count: 0 });
         entry.count = entry.count.saturating_add(1);
+        self.remember_polish_term(hash, c.text());
         Ok(())
     }
     /// Undo one remembered pair (e.g. a user "forget this correction" action).
     pub fn forget(&mut self, input: &str, correction: &str) -> bool {
         self.hash(input, correction)
-            .and_then(|hash| self.entries.remove(&hash))
+            .and_then(|hash| {
+                self.polish_terms.remove(&hash);
+                self.entries.remove(&hash)
+            })
             .is_some()
     }
     pub fn clear_all(&mut self) {
         self.entries.clear();
+        self.polish_terms.clear();
+    }
+    fn remember_polish_term(&mut self, hash: PairHash, text: &str) {
+        if text.len() <= 512 && !text.chars().any(char::is_control) {
+            self.polish_terms
+                .insert(hash, Zeroizing::new(text.to_owned()));
+        }
+    }
+    pub(crate) fn polish_rejections(&self) -> impl Iterator<Item = &str> {
+        self.polish_terms.values().map(|text| text.as_str())
     }
     fn hash(&self, input: &str, correction: &str) -> Option<PairHash> {
         if input.is_empty()

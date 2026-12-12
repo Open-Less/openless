@@ -502,23 +502,20 @@ fn context_lexicon_reads_sidecar_and_never_learns_external_candidates() {
     let response = d.send(export());
     assert!(response.events.iter().any(|e| matches!(e, Event::VoiceHotwords { hotwords }
         if hotwords.len() == 1 && hotwords[0].source == context_lexicon::Source::Learned && hotwords[0].text == "你好")));
-    assert!(
-        publish_real_pro(&mut d)
-            .events
-            .iter()
-            .any(|e| matches!(e, Event::LexiconMatches { matches, .. }
-        if matches[0].text == "你好"))
-    );
+    assert!(publish_real_pro(&mut d)
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::LexiconMatches { matches, .. }
+        if matches[0].text == "你好")));
     ok(&d.send(Command::RejectRank32 {
         reading: "nihao".into(),
         word: "你好".into(),
     }));
-    assert!(
-        d.send(export())
-            .events
-            .iter()
-            .any(|e| matches!(e, Event::VoiceHotwords { hotwords } if hotwords.is_empty()))
-    );
+    assert!(d
+        .send(export())
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::VoiceHotwords { hotwords } if hotwords.is_empty())));
     ok(&d.send(Command::UpdateContactsContext {
         entries: vec![context_lexicon::ContactContext {
             name: context_lexicon::ContextTerm {
@@ -554,22 +551,19 @@ fn context_lexicon_reads_sidecar_and_never_learns_external_candidates() {
     });
     ok(&response);
     assert_eq!(count(&mut d), before);
-    assert!(
-        !response
-            .events
-            .iter()
-            .any(|e| matches!(e, Event::Learned { .. }))
-    );
+    assert!(!response
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::Learned { .. })));
     ok(&d.send(Command::ClearExternalContext {
         layer: context_lexicon::ExternalContext::All,
     }));
     d.refresh("nihao");
-    assert!(
-        d.send(export())
-            .events
-            .iter()
-            .any(|e| matches!(e, Event::VoiceHotwords { hotwords } if hotwords.is_empty()))
-    );
+    assert!(d
+        .send(export())
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::VoiceHotwords { hotwords } if hotwords.is_empty())));
 }
 
 #[test]

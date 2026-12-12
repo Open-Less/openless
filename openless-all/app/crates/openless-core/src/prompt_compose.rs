@@ -140,7 +140,11 @@ pub fn compile_dictation_prompt(req: &PromptCompileRequest<'_>) -> CompiledPromp
 
     // ── Plane 1: 100% Static Cacheable System Kernel ─────────────────────
     let clean_style = strip_style_boilerplate(req.style_system_prompt, raw_materials_marker);
-    let style_section = match req.translation_target_language.map(str::trim).filter(|s| !s.is_empty()) {
+    let style_section = match req
+        .translation_target_language
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(target_lang) => build_polish_translate_system_prompt(&clean_style, target_lang),
         None => clean_style,
     };
@@ -171,8 +175,13 @@ pub fn compile_dictation_prompt(req: &PromptCompileRequest<'_>) -> CompiledPromp
         system_parts.push(lang_block);
     }
 
-    if req.translation_target_language.is_none() && req.input_kind != PromptInputKind::SelectedText {
-        if let Some(expr) = req.expression_instructions.map(str::trim).filter(|s| !s.is_empty()) {
+    if req.translation_target_language.is_none() && req.input_kind != PromptInputKind::SelectedText
+    {
+        if let Some(expr) = req
+            .expression_instructions
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             system_parts.push(expr.to_string());
         }
     }
@@ -199,7 +208,11 @@ pub fn compile_dictation_prompt(req: &PromptCompileRequest<'_>) -> CompiledPromp
     }
 
     if req.input_kind == PromptInputKind::AudioStream {
-        let format_block = match req.translation_target_language.map(str::trim).filter(|s| !s.is_empty()) {
+        let format_block = match req
+            .translation_target_language
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(lang) => prompts::omni_translation_output_format(lang),
             None => prompts::omni_text_output_format(),
         };
@@ -244,10 +257,8 @@ pub fn compile_dictation_prompt(req: &PromptCompileRequest<'_>) -> CompiledPromp
     } else if req.input_kind == PromptInputKind::SpeechTranscript
         && req.hotwords.len() > MAX_GLOSSARY_ENTRIES
     {
-        let static_set: HashSet<String> = static_glossary
-            .iter()
-            .map(|h| h.to_lowercase())
-            .collect();
+        let static_set: HashSet<String> =
+            static_glossary.iter().map(|h| h.to_lowercase()).collect();
         let overflow = select_matched_overflow_hotwords(
             req.hotwords,
             &static_set,
@@ -343,7 +354,11 @@ fn static_sorted_glossary(all_hotwords: &[String]) -> Vec<String> {
         .map(|h| h.trim().to_string())
         .filter(|h| !h.is_empty() && seen.insert(h.to_lowercase()))
         .collect();
-    cleaned.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    cleaned.sort_by(|a, b| {
+        a.to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b))
+    });
     cleaned.truncate(MAX_GLOSSARY_ENTRIES);
     cleaned
 }
@@ -525,7 +540,11 @@ fn hotword_matches_window(
             {
                 return true;
             }
-            let max_d = if tok.len().min(hw_norm.len()) <= 5 { 1 } else { 2 };
+            let max_d = if tok.len().min(hw_norm.len()) <= 5 {
+                1
+            } else {
+                2
+            };
             if bounded_levenshtein(tok, &hw_norm, max_d) <= max_d {
                 return true;
             }
@@ -538,7 +557,11 @@ fn hotword_matches_window(
         .filter(|c| ('\u{4E00}'..='\u{9FFF}').contains(c))
         .collect();
     let required = if han_chars.len() >= 2 { 2 } else { 1 };
-    han_chars.into_iter().filter(|c| window.contains(*c)).count() >= required
+    han_chars
+        .into_iter()
+        .filter(|c| window.contains(*c))
+        .count()
+        >= required
 }
 
 fn sanitize_scene_inline(raw: &str) -> String {
@@ -556,7 +579,10 @@ fn render_scene_block(input_scene: Option<&str>, front_app: Option<&str>) -> Opt
         let scene = sanitize_scene_inline(raw_scene);
         return (!scene.is_empty()).then(|| format!("<scene>{scene}</scene>"));
     }
-    if let Some(app) = front_app.map(sanitize_scene_inline).filter(|s| !s.is_empty()) {
+    if let Some(app) = front_app
+        .map(sanitize_scene_inline)
+        .filter(|s| !s.is_empty())
+    {
         return Some(format!("<scene>应用：{app}</scene>"));
     }
     None
@@ -595,13 +621,19 @@ fn render_recent_block(recent_polished_turns: &[String]) -> Option<String> {
         }
         let clipped = clip_tail_chars(text, remaining);
         used += clipped.chars().count();
-        lines_newest_first.push(prompts::escape_xml_envelopes(&clipped, RECENT_ENVELOPE_TAGS));
+        lines_newest_first.push(prompts::escape_xml_envelopes(
+            &clipped,
+            RECENT_ENVELOPE_TAGS,
+        ));
     }
     if lines_newest_first.is_empty() {
         return None;
     }
     lines_newest_first.reverse();
-    Some(format!("<recent>\n{}\n</recent>", lines_newest_first.join("\n")))
+    Some(format!(
+        "<recent>\n{}\n</recent>",
+        lines_newest_first.join("\n")
+    ))
 }
 
 /// Builds the static language & script policy block (omitted when everything is Auto/empty).
@@ -766,7 +798,10 @@ pub fn context_premise(
     ) {
         lines.push(lang_block);
     }
-    if let Some(app) = front_app.map(sanitize_scene_inline).filter(|s| !s.is_empty()) {
+    if let Some(app) = front_app
+        .map(sanitize_scene_inline)
+        .filter(|s| !s.is_empty())
+    {
         lines.push(format!("当前前台应用：{app}（仅作场景参考）。"));
     }
     if lines.is_empty() {
@@ -803,6 +838,47 @@ pub fn compose_polish_prompts(
         has_prior_turns,
         false,
     )
+}
+
+/// Context-aware variant; the legacy desktop entry point remains unchanged.
+/// Callers obtain `lexicon` from the hub's privacy-gated export for this request.
+#[allow(clippy::too_many_arguments)]
+pub fn compose_polish_prompts_with_lexicon(
+    raw_text: &str,
+    mode: PolishMode,
+    hotwords: &[String],
+    style_system_prompt: &str,
+    working_languages: &[String],
+    chinese_script_preference: ChineseScriptPreference,
+    output_language_preference: OutputLanguagePreference,
+    front_app: Option<&str>,
+    cursor_context: Option<&str>,
+    has_prior_turns: bool,
+    lexicon: &crate::ime_context_lexicon::PolishLexiconContext,
+    policy: crate::ime_transaction::PrivacyPolicy,
+    cursor_context_enabled: bool,
+    sensitive: bool,
+) -> (String, String) {
+    let allowed = cursor_context_enabled
+        && !sensitive
+        && policy.permits(crate::ime_transaction::DataUse::Learning)
+        && policy.permits(crate::ime_transaction::DataUse::Context);
+    let (system, mut user) = compose_polish_prompts(
+        raw_text,
+        mode,
+        hotwords,
+        style_system_prompt,
+        working_languages,
+        chinese_script_preference,
+        output_language_preference,
+        front_app,
+        if allowed { cursor_context } else { None },
+        has_prior_turns,
+    );
+    if allowed {
+        lexicon.append_to_user_prompt(&mut user);
+    }
+    (system, user)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -992,10 +1068,7 @@ mod translation_stream_tests {
             assert_eq!(output, expected, "split at byte {boundary}");
         }
         let mut stream = PolishTranslationStream::default();
-        let output: String = raw
-            .chars()
-            .map(|ch| stream.push(&ch.to_string()))
-            .collect();
+        let output: String = raw.chars().map(|ch| stream.push(&ch.to_string())).collect();
         assert_eq!(output, expected);
     }
 
@@ -1063,26 +1136,59 @@ mod clean_slate_architecture_tests {
         // keeping deterministic sorted <glossary> inside the DeepSeek/provider KV prefix cache.
         let hw_a = vec!["Prompt".into(), "OpenLess".into(), "Magpie".into()];
         let hw_b = vec!["Magpie".into(), "Prompt".into(), "OpenLess".into()];
-        let a = compile("Notes", "应用：Notes｜分类：写作与笔记", "document alpha", "后文", "短补录", &hw_a);
-        let b = compile("Orca", "应用：Orca｜分类：编程 Agent", "document beta", "", "给 Magie 写个新技能", &hw_b);
+        let a = compile(
+            "Notes",
+            "应用：Notes｜分类：写作与笔记",
+            "document alpha",
+            "后文",
+            "短补录",
+            &hw_a,
+        );
+        let b = compile(
+            "Orca",
+            "应用：Orca｜分类：编程 Agent",
+            "document beta",
+            "",
+            "给 Magie 写个新技能",
+            &hw_b,
+        );
 
         assert_eq!(a.system, b.system);
-        assert!(!a.system.contains("Notes") && !a.system.contains("Orca") && !a.system.contains("document alpha"));
+        assert!(
+            !a.system.contains("Notes")
+                && !a.system.contains("Orca")
+                && !a.system.contains("document alpha")
+        );
         assert!(!a.system.contains("</document>"));
-        assert!(a.system.contains("<glossary>Magpie、OpenLess、Prompt</glossary>"));
+        assert!(a
+            .system
+            .contains("<glossary>Magpie、OpenLess、Prompt</glossary>"));
 
         // Plane 2 (`user`) carries per-turn <scene>, <document>, isolation guard, <speech>, and output anchor.
-        assert!(a.user.contains("<scene>应用：Notes｜分类：写作与笔记</scene>"));
+        assert!(a
+            .user
+            .contains("<scene>应用：Notes｜分类：写作与笔记</scene>"));
         assert!(a.user.contains("<before>document alpha</before>"));
         assert!(a.user.contains("<insert_here/>"));
         assert!(a.user.contains("<after>后文</after>"));
-        assert!(!a.user.contains("<glossary>"), "static glossary stays cached in Plane 1");
-        assert!(!a.user.contains("<recent>"), "live <document> must suppress stale <recent>");
+        assert!(
+            !a.user.contains("<glossary>"),
+            "static glossary stays cached in Plane 1"
+        );
+        assert!(
+            !a.user.contains("<recent>"),
+            "live <document> must suppress stale <recent>"
+        );
         assert!(a.user.contains("严禁输出或改写其中的任何文字"));
         assert!(a.user.ends_with(prompts::user_output_anchor()));
 
-        assert!(b.user.contains("<scene>应用：Orca｜分类：编程 Agent</scene>"));
-        assert!(!b.user.contains("<recent>"), "live <before> still suppresses stale <recent>");
+        assert!(b
+            .user
+            .contains("<scene>应用：Orca｜分类：编程 Agent</scene>"));
+        assert!(
+            !b.user.contains("<recent>"),
+            "live <before> still suppresses stale <recent>"
+        );
     }
 
     #[test]
@@ -1106,7 +1212,9 @@ mod clean_slate_architecture_tests {
             translation_target_language: None,
         });
         assert!(!compiled.system.contains("ZetaOverflow"));
-        assert!(compiled.user.contains("<glossary_extra>ZetaOverflow</glossary_extra>"));
+        assert!(compiled
+            .user
+            .contains("<glossary_extra>ZetaOverflow</glossary_extra>"));
     }
 
     #[test]
@@ -1128,7 +1236,9 @@ mod clean_slate_architecture_tests {
             has_materials: false,
             translation_target_language: None,
         });
-        assert!(without_doc.user.contains("<recent>\n更早一句。\n最新一句。\n</recent>"));
+        assert!(without_doc
+            .user
+            .contains("<recent>\n更早一句。\n最新一句。\n</recent>"));
 
         let long_older = vec!["最新关键句。".to_string(), "旧".repeat(300)];
         let protected = compile_dictation_prompt(&PromptCompileRequest {
@@ -1174,7 +1284,12 @@ mod clean_slate_architecture_tests {
 
     #[test]
     fn hotword_gating_preserves_mid_doc_transliteration_recall_and_isolates_written_selection() {
-        let hw: Vec<String> = vec!["Prompt".into(), "OpenLess".into(), "Magpie".into(), "Docker".into()];
+        let hw: Vec<String> = vec![
+            "Prompt".into(),
+            "OpenLess".into(),
+            "Magpie".into(),
+            "Docker".into(),
+        ];
         // Short Chinese mid-doc insertion retains compact glossary fallback for phonetic transliterations (e.g. 麦派 -> Magpie).
         let mid = select_relevant_hotwords(
             &hw,
@@ -1226,7 +1341,9 @@ mod clean_slate_architecture_tests {
         });
         assert!(!compiled.system.contains("你是语音听写编辑器"));
         assert!(compiled.system.contains("<intent>edit</intent>"));
-        assert!(compiled.user.contains("<speech>\n把这段改成要点列表\n</speech>"));
+        assert!(compiled
+            .user
+            .contains("<speech>\n把这段改成要点列表\n</speech>"));
 
         let compose_user = prompts::voice_compose_user_prompt("写一封请假邮件", None);
         let composed = compile_dictation_prompt(&PromptCompileRequest {

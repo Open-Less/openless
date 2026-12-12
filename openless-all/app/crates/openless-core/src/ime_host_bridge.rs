@@ -5,9 +5,9 @@ use crate::{
     ime_learning as learning, ime_mixed::MixedInput, ime_reranker as rerank,
     ime_spatial as spatial, ime_touch_tolerance as touch, ime_transaction as tx,
 };
+use context::{lexicon_error, lexicon_now};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
-use context::{lexicon_error, lexicon_now};
 
 /// All cross-bridge u64 identities are canonical DECIMAL STRINGS, never JS numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -227,6 +227,13 @@ pub enum Command {
     },
     ExportVoiceHotwords {
         budget: context_lexicon::VoiceBudget,
+    },
+    UpdateContextCorrectionRules {
+        rules: Vec<crate::types::CorrectionRule>,
+    },
+    ExportPolishLexiconContext {
+        cursor_context_enabled: bool,
+        sensitive: bool,
     },
     PlanAi {
         scope: Scope,
@@ -687,6 +694,9 @@ pub enum Event {
     LexiconMatches {
         revision: Id,
         matches: Vec<context_lexicon::LexiconHit>,
+    },
+    PolishLexiconContext {
+        context: context_lexicon::PolishLexiconContext,
     },
     VoiceHotwords {
         hotwords: Vec<context_lexicon::LexiconHit>,
@@ -1192,7 +1202,10 @@ impl Controller {
         serde_json::to_string(&response).expect("wire response has no fallible serializers")
     }
     pub fn handle(&mut self, envelope: Envelope, host: &mut impl HostExecutor) -> Response {
-        let voice_export = matches!(&envelope.command, Command::ExportVoiceHotwords { .. });
+        let voice_export = matches!(
+            &envelope.command,
+            Command::ExportVoiceHotwords { .. } | Command::ExportPolishLexiconContext { .. }
+        );
         let reject = |this: &Self, code| {
             if voice_export {
                 Response {
@@ -1469,6 +1482,44 @@ impl Controller {
             Command::ClearExternalContext { layer } => {
                 self.context_lexicon.clear_external_context(layer);
                 self.revoke_lexicon_exposure(host)?;
+            }
+            Command::UpdateContextCorrectionRules { rules } => {
+                self.context_lexicon
+                    .update_correction_rules(rules)
+                    .map_err(context::lexicon_error)?;
+                self.revoke_lexicon_exposure(host)?;
+            }
+            Command::ExportPolishLexiconContext {
+                cursor_context_enabled,
+                sensitive,
+            } => {
+                let policy = self.transaction.policy();
+                let mut learned = context_lexicon::LearnedTerms::default();
+                if !sensitive && cursor_context_enabled && policy.permits(tx::DataUse::Learning) {
+                    if self.transaction.snapshot().is_none() || !self.transaction.verified_target()
+                    {
+                        return Err(Error::StaleScope);
+                    }
+                    self.undo_host_state(self.inspect(host)?)?;
+                    if !self.learning.is_paused(learning::Class::FrequentWord) {
+                        self.learning.voice_frequencies(policy, &mut learned);
+                        self.rank32_stats.lexicon_terms(
+                            policy,
+                            self.lexicon_age(),
+                            None,
+                            &mut learned,
+                        );
+                    }
+                }
+                let context = self.context_lexicon.export_polish_context(
+                    policy,
+                    &learned,
+                    context::lexicon_now()?,
+                    cursor_context_enabled,
+                    sensitive,
+                    self.rejection.polish_rejections(),
+                );
+                events.push(Event::PolishLexiconContext { context });
             }
             Command::ExportVoiceHotwords { budget } => {
                 let hotwords = self.voice_hotwords(host, budget)?;
@@ -1926,7 +1977,7 @@ impl Controller {
                     policy,
                     context,
                     Some(&self.learning as &dyn rerank::FrequencyLookup),
-                    Some(&self.rejection as &dyn rerank::RejectionLookup),
+                    Some(self as &dyn rerank::RejectionLookup),
                 );
                 let request = rerank::RerankRequest {
                     input: &ticket_data.input,
@@ -2022,7 +2073,8 @@ impl Controller {
                     || self.transaction.snapshot().is_some_and(|s| {
                         s.candidates().iter().any(|c| {
                             c.is_external_context()
-                                && (c.text() == word || self.pro.originals.get(c.text()) == Some(&word))
+                                && (c.text() == word
+                                    || self.pro.originals.get(c.text()) == Some(&word))
                         })
                     })
                 {
@@ -2249,7 +2301,9 @@ impl Controller {
             Command::CaptureRejection { revision, chosen } => {
                 if !self.transaction.policy().permits(tx::DataUse::Learning)
                     || self.transaction.snapshot().is_some_and(|s| {
-                        s.candidates().iter().any(|c| c.id().0 == chosen.0 && c.is_external_context())
+                        s.candidates()
+                            .iter()
+                            .any(|c| c.id().0 == chosen.0 && c.is_external_context())
                     })
                 {
                     return Err(Error::PrivacyDenied);

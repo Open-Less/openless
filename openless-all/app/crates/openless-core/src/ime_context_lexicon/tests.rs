@@ -233,9 +233,8 @@ fn invalid_updates_are_atomic_and_sensitive_policy_does_not_recall_private_terms
         },
     ]) {
         assert!(hub.recall(policy, "oy", &learned, NOW).is_empty());
-        assert!(
-            hub.export_voice_hotwords(policy, &learned, NOW, BUDGET)
-                .is_empty()
-        );
+        assert!(hub
+            .export_voice_hotwords(policy, &learned, NOW, BUDGET)
+            .is_empty());
     }
 }

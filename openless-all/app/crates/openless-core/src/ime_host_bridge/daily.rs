@@ -112,10 +112,8 @@ impl Controller {
             .reserve_candidates(tx::CandidateSource::Local)?;
         self.transaction.publish(
             ticket,
-            vec![
-                tx::Candidate::new(tx::CandidateId(1), text, 0..end)
-                    .with_external_context(external),
-            ],
+            vec![tx::Candidate::new(tx::CandidateId(1), text, 0..end)
+                .with_external_context(external)],
         )?;
         let updated = Id(self
             .transaction
