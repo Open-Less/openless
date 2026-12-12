@@ -214,7 +214,7 @@ assert.doesNotMatch(
 );
 assert.match(shell, /shell-content-viewport/);
 assert.match(shell, /shell-floating-dock/);
-assert.match(read('pages/HistoryPage.ets'), /contentEndOffset\(Layout\.dockClearance\(this\.navBarBottomVp, this\.bp\)\)/);
+assert.match(read('pages/HistoryPage.ets'), /this\.listPane\(\)\s*\}\.width\('100%'\)\.layoutWeight\(1\)\.clip\(true\)\s*if \(!this\.selecting\) this\.historySearch\(\)/);
 for (const file of [
   'pages/OverviewPage.ets',
   'pages/SettingsPage.ets',

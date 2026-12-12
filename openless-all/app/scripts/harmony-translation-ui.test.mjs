@@ -63,6 +63,28 @@ test('market keeps list errors separate from local style errors and tolerates au
   assert.doesNotMatch(source.slice(source.indexOf('  marketListRoot()'), source.indexOf('  marketDetailBody()')), /bindMenu|marketOptions/, 'extra top-right menu removed');
 });
 
+test('translation filters the shortlist and add-language catalogue independently and clears both', () => {
+  const source = read('pages/ToolPages.ets');
+  const helpers = source.slice(source.indexOf('  private visibleLanguages()'), source.indexOf('  build()'));
+  const { Page } = compile('export class Page { ' + helpers + '\n}');
+  const page = new Page();
+  page.config = { catalog: [{ nativeName: '日本語', code: 'ja' }, { nativeName: 'English', code: 'en' },
+    { nativeName: 'Deutsch', code: 'de' }] };
+  page.targets = ['日本語', 'English'];
+  page.query = ' JA '; page.pickerQuery = 'deut';
+  page.getUIContext = () => ({ getFocusController: () => ({ clearFocus() {} }) });
+  assert.deepEqual(Array.from(page.visibleLanguages()), ['日本語']);
+  assert.deepEqual(Array.from(page.visibleCatalog(), x => x.code), ['de']);
+  page.closeSearch();
+  assert.deepEqual(Array.from(page.visibleLanguages()), page.targets);
+  assert.equal(page.visibleCatalog().length, 1);
+  page.pickerQuery = '';
+  assert.equal(page.visibleCatalog().length, 3);
+  assert.match(source, /placeholder: '搜索目标语言…', value: \$query/);
+  assert.match(source, /value: \$pickerQuery, placeholder: '搜索可添加的语言…'/);
+  assert.match(source, /onPickerDisappear\(\): void \{\s*this\.pickerOpen = false;\s*this\.pickerQuery = ''/);
+});
+
 test('translation page follows mobile target-language list, output config and bottom search', () => {
   const source = read('pages/ToolPages.ets');
   const start = source.indexOf('@Component\nexport struct TranslationPage');

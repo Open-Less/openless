@@ -6,7 +6,7 @@ import { HistoryTextCard } from './HistoryTextCard';
 
 /** Native mobile detail, also used in the wide workspace's right column.
  * AppShell owns the single secondary back bar and Index owns system insets.
- * This document owns only its heading/body; deletion stays on the history list.
+ * The document follows the prototype's text-first order and delegates actions.
  * Playback and all persisted mutations remain owned by HistoryPage.
  */
 @Component
@@ -17,6 +17,7 @@ export struct HistoryDetail {
   @State private press: PressFeedback = new PressFeedback();
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @Prop recordId: string = '';
+  @Prop showHeading: boolean = false;
   @Prop status: string = '';
   @Prop date: string = '';
   @Prop duration: string = '';
@@ -41,6 +42,7 @@ export struct HistoryDetail {
   onCopyRepolished: () => void = () => {};
   onRetranscribe: () => void = () => {};
   onPickStyle: () => void = () => {};
+  onDelete: () => void = () => {};
 
   private toggleComparison(): void {
     this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : Motion.base, curve: Curve.EaseInOut }, () => {
@@ -53,17 +55,18 @@ export struct HistoryDetail {
   }
 
   private hasComparison(): boolean {
-    return (this.originalText.length > 0 && this.originalText !== this.resultText()) ||
-      (this.correctedText.length > 0 && this.correctedText !== this.originalText &&
-        this.correctedText !== this.resultText());
+    return this.correctedText.length > 0 && this.correctedText !== this.originalText &&
+      this.correctedText !== this.resultText();
   }
 
   build() {
     Column({ space: Space.sm }) {
-      Row() {
-        Text('记录详情').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold)
-          .fontColor(Palette.text1()).layoutWeight(1).maxLines(1)
-      }.width('100%').height(52)
+      if (this.showHeading) {
+        Row() {
+          Text('记录详情').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold)
+            .fontColor(Palette.text1()).layoutWeight(1).maxLines(1)
+        }.width('100%').height(52)
+      }
 
       Scroll() {
         Column({ space: Space.md }) {
@@ -77,11 +80,8 @@ export struct HistoryDetail {
               Text('正在处理，请稍候…').fontSize(Type.caption).fontColor(Palette.text2())
             }.width('100%')
           }
-          if (this.hasAudio) {
-            this.audioCard()
-          }
           if (this.resultText().length > 0) {
-            HistoryTextCard({ title: this.finalText.length > 0 ? '最终文本' : '已保留的原文',
+            HistoryTextCard({ title: '处理结果',
               hint: this.resultText().length.toString() + ' 字 · 长按可选择文字',
               text: this.resultText(), primary: true, onCopy: () => this.onCopyFinal() })
           } else {
@@ -94,11 +94,14 @@ export struct HistoryDetail {
               }.width('100%').alignItems(HorizontalAlign.Start)
             }
           }
+          if (this.originalText.length > 0) {
+            HistoryTextCard({ title: '识别原文', hint: '', text: this.originalText, onCopy: () => this.onCopyOriginal() })
+          }
           if (this.hasComparison()) {
             this.comparisonSection()
-          } else if (this.originalText.length > 0) {
-            Text('最终文本与识别原文一致').fontSize(Type.caption).fontColor(Palette.text3())
-              .width('100%').padding({ left: Space.xxs })
+          }
+          if (this.hasAudio) {
+            this.audioCard()
           }
           if (this.showRepolish) {
             Surface({ inset: Space.md }) {
@@ -107,7 +110,7 @@ export struct HistoryDetail {
                   .fontColor(Palette.text1()).width('100%')
                 Text(this.canPolish ? '选择风格生成新版本，不覆盖原记录。' : '配置文字模型后，可以重新润色。')
                   .fontSize(Type.caption).lineHeight(Leading.caption).fontColor(Palette.text2()).width('100%')
-                TonalButton({ label: '重新润色', symbol: 'sparkles', usable: this.canPolish && !this.busy,
+                TonalButton({ label: '重新润色', symbol: 'corrections', usable: this.canPolish && !this.busy,
                   onTap: () => this.onPickStyle() })
               }.width('100%').alignItems(HorizontalAlign.Start)
             }
@@ -115,6 +118,10 @@ export struct HistoryDetail {
           if (this.repolished.length > 0) {
             HistoryTextCard({ title: '新的润色结果', hint: this.styleLabel, text: this.repolished,
               onCopy: () => this.onCopyRepolished() })
+          }
+          Surface({ inset: Space.sm }) {
+            TextButton({ label: '删除记录', symbol: 'trash', tone: 'danger', usable: !this.busy,
+              onTap: () => this.onDelete() })
           }
           Text(I18n.t('历史文本按所选同步范围端到端加密同步；录音文件仅保存在本机。', this.uiLanguage)).fontSize(Type.caption2).fontColor(Palette.text3())
             .width('100%').textAlign(TextAlign.Center).padding({ top: Space.xs })
@@ -173,7 +180,7 @@ export struct HistoryDetail {
   comparisonSection() {
     Column({ space: Space.sm }) {
       Row({ space: Space.xs }) {
-        Text('转写与纠错对比').fontSize(Type.label).fontWeight(FontWeight.Medium)
+        Text('纠错对比').fontSize(Type.label).fontWeight(FontWeight.Medium)
           .fontColor(Palette.text2()).layoutWeight(1)
         TextButton({ label: this.expandedId === this.recordId ? '收起' : '展开',
           symbol: this.expandedId === this.recordId ? '' : 'chevron_down',
@@ -181,15 +188,8 @@ export struct HistoryDetail {
       }.width('100%')
       if (this.expandedId === this.recordId) {
         Column({ space: Space.sm }) {
-        if (this.originalText.length > 0) {
-          HistoryTextCard({ title: '原始转写', hint: '语音识别得到的原文', text: this.originalText,
-            onCopy: () => this.onCopyOriginal() })
-        }
-        if (this.correctedText.length > 0 && this.correctedText !== this.originalText &&
-          this.correctedText !== this.resultText()) {
           HistoryTextCard({ title: '纠错后文本', hint: '应用纠正规则后的文本', text: this.correctedText,
             onCopy: () => this.onCopyCorrected() })
-        }
         }.width('100%').transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -8 }))
           .animation({ duration: this.reduceMotion ? 0 : Motion.base, curve: Curve.EaseInOut }))
       }

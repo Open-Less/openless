@@ -48,7 +48,9 @@ export function symbolOf(id: string): Resource {
   if (id === 'help') return $r('sys.symbol.questionmark_circle');
   if (id === 'add') return $r('sys.symbol.plus');
   if (id === 'refresh') return $r('sys.symbol.arrow_clockwise');
-  if (id === 'copy') return $r('sys.symbol.doc_plaintext');
+  if (id === 'copy') return $r('sys.symbol.rectangle_on_rectangle');
+  if (id === 'calendar') return $r('sys.symbol.calendar');
+  if (id === 'checkmark_square') return $r('sys.symbol.checkmark_square');
   if (id === 'play') return $r('sys.symbol.play_fill');
   // SDK's plain three-dot ellipsis (not ellipsis_message / a speech bubble).
   if (id === 'more') return $r('sys.symbol.more_fill');

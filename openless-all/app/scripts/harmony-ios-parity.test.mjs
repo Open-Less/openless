@@ -48,7 +48,7 @@ for (const [label, source, title] of [
 // History follows the accepted mobile nav2 custom header and exact more icon.
 assert.match(history, /this\.historyHeader\(\)/);
 assert.match(history, /Text\(this\.selecting \? '选择记录' : '历史'\)/);
-assert.match(history, /app\.media\.history_more/);
+assert.match(history, /SymbolGlyph\(symbolOf\('more'\)\)/);
 
 // 3. Dictionary: 34vp large title drawn in the body, not by the scaffold.
 assert.match(

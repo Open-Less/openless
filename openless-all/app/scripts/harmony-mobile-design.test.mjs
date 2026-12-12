@@ -47,7 +47,7 @@ test('history document uses the sole shell back bar and pops its ID before the r
   assert.equal((shell.match(/PageBackBar\(\{/g) ?? []).length, 1);
   assert.match(shell, /PageBackBar\(\{ label: this\.backLabel\(\), onTap: \(\) => Nav\.back\(\)/);
   const detail = read('components/history/HistoryDetail.ets');
-  assert.doesNotMatch(detail, /PageBackBar\(|symbolOf\('chevron_left'\)|onDelete|symbolOf\('trash'\)/);
+  assert.doesNotMatch(detail, /PageBackBar\(|symbolOf\('chevron_left'\)/);
   assert.doesNotMatch(detail, /expandSafeArea|safeAreaPadding|systemTopVp/, 'no second system inset');
   assert.match(read('components/Kit.ets'), /SymbolGlyph\(symbolOf\('chevron_left'\)\)/, 'reuse the canonical secondary-page glyph');
 });
@@ -233,9 +233,9 @@ test('market install refreshes confirmed local badges without reloading the mark
   const success = source.slice(start, source.indexOf('} catch (error)', start));
   assert.match(success, /await this\.reload\(\)/);
   assert.doesNotMatch(success, /reloadMarket|marketQuery\s*=|marketPacks\s*=/);
-  assert.match(source, /MarketSearchBar\(\{ value: this\.marketQuery/, 'market pins the native expandable search bar below its scrolling list');
+  assert.match(source, /MarketSearchBar\(\{ value: \$marketQuery/, 'market pins the native expandable search bar below its scrolling list');
   const history = read('pages/HistoryPage.ets');
-  assert.match(history, /this\.listPane\(\)\s*if \(!this\.selecting\) this\.historySearch\(\)/, 'search stays pinned below the compact list');
+  assert.match(history, /this\.listPane\(\)\s*\}\.width\('100%'\)\.layoutWeight\(1\)\.clip\(true\)\s*if \(!this\.selecting\) this\.historySearch\(\)/, 'search stays pinned below the compact list');
   assert.match(history, /\}\s*if \(this\.selecting\) this\.batchActions\(\)/, 'wide and compact layouts share batch actions');
 });
 

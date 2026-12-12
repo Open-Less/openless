@@ -218,7 +218,7 @@ test('credential exit invalidates requests immediately but preserves form until 
 });
 
 for (const reduced of [false, true]) {
-  test(`history shared container opens and returns through one local controller, reduced=${reduced}`, () => {
+  test(`history document opens and returns while retaining the list, reduced=${reduced}`, () => {
     const { Nav, Store, storage } = navHarness();
     storage.set('route', 'history');
     const animations = [];
@@ -240,8 +240,8 @@ for (const reduced of [false, true]) {
     assert.equal(Nav.back(), true);
     assert.equal(page.presentedDetailId, '');
     assert.deepEqual(animations, reduced ? [0, 0] : [340, 340]);
-    assert.match(history, /geometryTransition\(this\.isWide\(\) \|\| this\.reduceMotion \? '' : 'history-record-' \+ entry\.id\)/);
-    assert.match(history, /geometryTransition\(this\.isWide\(\) \|\| this\.reduceMotion \? '' : 'history-record-' \+ this\.presentedDetailId\)/);
+    assert.match(history, /visibility\(this\.detailOpen\(\) \? Visibility\.Hidden : Visibility\.Visible\)/);
+    assert.match(history, /this\.detailComponent\(\)\s*\}\.width\('100%'\)\.height\('100%'\)\s*\.transition\(TransitionEffect\.OPACITY\.animation\(\{ duration: this\.reduceMotion \? 0 : Motion\.quick/);
   });
 }
 

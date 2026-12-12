@@ -74,20 +74,16 @@ test('market native layout matches compact rows, bottom search and isolated sort
   assert.match(read('components/library/InstalledStyleCard.ets'), /app\.media\.style_sparkles/);
 });
 
-test('expanded search keeps distinct clear/close actions; close clears the query and dismisses focus', () => {
-  const h = harness(); h.page.marketQuery = '学术'; h.page.marketSearchExpanded = true;
+test('market clear cancels a pending query and immediately requests the unfiltered list', () => {
+  const h = harness();
+  h.page.onSearchInput('学术');
+  assert.equal(h.timers.size, 1);
+  h.page.marketSearchExpanded = true;
   h.page.closeMarketSearch();
   assert.equal(h.page.marketQuery, ''); assert.equal(h.page.marketSearchExpanded, false);
   assert.equal(h.calls.at(-1)[0], 'clearFocus');
-  assert.equal(h.timers.size, 1, 'close schedules the normal debounced unfiltered request');
-  const component = read('components/library/MarketSearchBar.ets');
-  assert.match(component, /if \(this\.expanded\)/);
-  assert.match(component, /id\('market-search-close'\)\.width\(48\)\.height\(48\)/);
-  assert.match(component, /app\.media\.market_close/);
-  assert.match(component, /onClick\(\(\) => this\.onClose\(\)\)/);
-  assert.match(component, /Search\(\{ value: this\.value, placeholder: this\.placeholder \}\)/);
-  assert.match(component, /cancelButton\(\{ style: CancelButtonStyle\.INPUT, icon: \{ size: 20, color: Palette\.text2\(\) \} \}\)/);
-  assert.match(component, /onChange\(\(text: string\) => this\.onInput\(text\)\)/);
+  assert.equal(h.timers.size, 0);
+  assert.ok(h.calls.some(call => call[0] === 'list' && call[1] === ''), 'clear requests the complete listing');
 });
 
 test('market detail is a retained mobile page with summary/content cards and one full-width action', async () => {

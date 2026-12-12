@@ -1,4 +1,5 @@
 import { Nav } from '../components/Nav';
+import { symbolOf } from '../components/Icons';
 import { LengthMetrics } from '@kit.ArkUI';
 import { MarketSearchBar } from '../components/library/MarketSearchBar';
 import { HistoryDateFilter } from '../components/history/HistoryDateFilter';
@@ -10,7 +11,7 @@ import { AudioPlayback } from '../common/AudioPlayback';
 import { DictationInbox } from '../common/DictationInbox';
 import { Draft } from '../common/Draft';
 import { Store } from '../common/Store';
-import { Layout, Motion, Palette, Radius, Space, Type } from '../common/Theme';
+import { Layout, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import {
   EmptyHint,
   CardPressModifier,
@@ -818,22 +819,25 @@ export struct HistoryPage {
   // ── Build ──────────────────────────────────────────────────────────────────
 
   build() {
-    if (this.detailOpen()) {
-      Column() {
-        this.detailComponent()
-        this.sheetHost()
-      }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
-    } else {
-    Column({ space: Space.sm }) {
-      this.historyHeader()
-      if (this.tab === 0) {
-        this.recordsPane()
-      } else {
-        this.quickNotePane()
+    Stack({ alignContent: Alignment.TopStart }) {
+      // Keep the list and its scroll/search state mounted when opening a record.
+      Column({ space: Space.sm }) {
+        this.historyHeader()
+        if (this.tab === 0) {
+          this.recordsPane()
+        } else {
+          this.quickNotePane()
+        }
+      }.width('100%').height('100%').visibility(this.detailOpen() ? Visibility.Hidden : Visibility.Visible)
+        .enabled(!this.detailOpen()).hitTestBehavior(this.detailOpen() ? HitTestMode.None : HitTestMode.Default)
+      if (this.detailOpen()) {
+        Column() {
+          this.detailComponent()
+        }.width('100%').height('100%')
+          .transition(TransitionEffect.OPACITY.animation({ duration: this.reduceMotion ? 0 : Motion.quick }))
       }
       this.sheetHost()
     }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
-    }
   }
 
   @Builder
@@ -848,7 +852,7 @@ export struct HistoryPage {
         TextButton({ label: '完成', onTap: () => { this.selecting = false; this.selectedIds = []; } })
       } else {
         Button({ type: ButtonType.Circle }) {
-          Image($r('app.media.history_more')).width(19).height(19)
+          SymbolGlyph(symbolOf('more')).fontSize(Size.toolbarIcon).fontColor([Palette.text1()])
         }.width(44).height(44).backgroundColor(Palette.card()).stateEffect(false)
           .attributeModifier(new CardPressModifier(1, false, 0.88, 0.88))
           .accessibilityText('更多操作').onClick(() => {
@@ -865,26 +869,26 @@ export struct HistoryPage {
   @Builder
   cornerMenu() {
     Column() {
-      TextButton({ label: '速记', onTap: () => { this.cornerOpen = false; this.tab = 1; } })
-      this.cornerAction('选择记录', $r('app.media.history_select'), false, () => {
+      this.cornerAction('速记', 'quicknote', false, () => { this.cornerOpen = false; this.tab = 1; })
+      this.cornerAction('选择记录', 'checkmark_square', false, () => {
         this.cornerOpen = false; this.selecting = true; this.closeSearch();
       })
-      this.cornerAction('按日期筛选', $r('app.media.history_calendar'), false, () => {
+      this.cornerAction('按日期筛选', 'calendar', false, () => {
         this.cornerOpen = false; this.menuMode = 'date'; this.menuOpen = true;
       })
       Divider().color(Palette.line()).margin({ top: 4, bottom: 4 })
-      this.cornerAction('清空历史', $r('app.media.history_delete'), true, () => {
+      this.cornerAction('清空历史', 'trash', true, () => {
         this.cornerOpen = false; this.requestDelete('', true);
       })
     }.width('100%').padding(6)
   }
 
   @Builder
-  cornerAction(label: string, icon: Resource, danger: boolean, action: () => void) {
+  cornerAction(label: string, icon: string, danger: boolean, action: () => void) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 8 }) {
         Text(label).fontSize(Type.label).fontColor(danger ? Palette.danger() : Palette.text1()).layoutWeight(1)
-        Image(icon).width(17).height(17).fillColor(danger ? Palette.danger() : Palette.text2())
+        SymbolGlyph(symbolOf(icon)).fontSize(Size.iconSmall).fontColor([danger ? Palette.danger() : Palette.text2()])
       }.width('100%')
     }.width('100%').height(44).borderRadius(14).padding({ left: 12, right: 12 })
       .backgroundColor(Color.Transparent).enabled(!this.mutationBusy)
@@ -894,6 +898,7 @@ export struct HistoryPage {
   @Builder
   recordsPane() {
     if (this.isWide()) {
+      if (!this.selecting) this.historySearch()
       this.filterArea()
       this.errorNote()
       Row({ space: Space.md }) {
@@ -912,13 +917,12 @@ export struct HistoryPage {
       .width('100%')
       .layoutWeight(1)
       .alignItems(VerticalAlign.Top)
-    } else if (!this.selecting && this.activeEntry() !== undefined) {
-      this.errorNote()
-      this.detailComponent()
     } else {
       if (this.dateFilter) { this.filterArea() }
       this.errorNote()
-      this.listPane()
+      Column() {
+        this.listPane()
+      }.width('100%').layoutWeight(1).clip(true)
       if (!this.selecting) this.historySearch()
     }
     if (this.selecting) this.batchActions()
@@ -938,18 +942,15 @@ export struct HistoryPage {
 
   @Builder
   historySearch() {
-    MarketSearchBar({ placeholder: '搜索历史记录…', value: this.query, expanded: this.searchExpanded,
+    MarketSearchBar({ placeholder: '搜索历史记录…', value: $query, expanded: this.searchExpanded,
+      inputId: 'history-search-input', closeId: 'history-search-close',
       onExpand: () => { this.searchExpanded = true; },
       onInput: (value: string) => this.onQuery(value), onClose: () => this.closeSearch() })
   }
 
-  /** Wide workspaces keep the search near the list; compact tasks pin it below. */
   @Builder
   filterArea() {
     Column({ space: Space.sm }) {
-      if (this.isWide()) {
-        this.historySearch()
-      }
       Segmented({ items: ['全部', '有录音', '待处理'], selected: this.statusFilter,
         onSelect: (index: number) => { this.statusFilter = index; } })
       HistoryDateFilter({
@@ -1038,7 +1039,7 @@ export struct HistoryPage {
               failed: this.hasError(entry),
               selected: this.selecting ? this.selectedIds.indexOf(entry.id) >= 0 : this.detailId === entry.id,
               onSelect: () => this.selectEntry(entry)
-            }).geometryTransition(this.isWide() || this.reduceMotion ? '' : 'history-record-' + entry.id)
+            })
             }.width('100%')
           }
           .clip(true)
@@ -1050,7 +1051,6 @@ export struct HistoryPage {
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
       .cachedCount(6)
-      .contentEndOffset(Layout.dockClearance(this.navBarBottomVp, this.bp))
   }
 
   /** Wide right column: the open record, or a hint until one is picked. */
@@ -1077,6 +1077,7 @@ export struct HistoryPage {
   detailComponent() {
     HistoryDetail({
       recordId: this.presentedDetailId,
+      showHeading: this.isWide(),
       appName: this.activeEntry()?.appName ?? '',
       failed: this.activeEntry() !== undefined && this.hasError(this.activeEntry()!),
       correctedText: this.activeEntry()?.rawTranscript ?? '',
@@ -1113,8 +1114,12 @@ export struct HistoryPage {
       },
       onPickStyle: () => {
         this.openStyleMenu();
+      },
+      onDelete: () => {
+        const entry = this.activeEntry();
+        if (entry !== undefined) this.requestDelete(entry.id);
       }
-    }).geometryTransition(this.isWide() || this.reduceMotion ? '' : 'history-record-' + this.presentedDetailId)
+    })
   }
 
   @Builder

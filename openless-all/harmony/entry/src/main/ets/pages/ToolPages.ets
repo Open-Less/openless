@@ -70,6 +70,8 @@ export struct TranslationPage {
   @State private busy: boolean = false;
   @State private query: string = '';
   @State private searchExpanded: boolean = false;
+  @State private pickerQuery: string = '';
+  @State private pickerSearchExpanded: boolean = false;
   @State private editing: boolean = false;
 
   aboutToAppear(): void {
@@ -135,6 +137,8 @@ export struct TranslationPage {
 
   private onPickerDisappear(): void {
     this.pickerOpen = false;
+    this.pickerQuery = '';
+    this.pickerSearchExpanded = false;
     Nav.releaseOverlay('translation-picker');
   }
 
@@ -243,6 +247,12 @@ export struct TranslationPage {
     const needle: string = this.query.trim().toLowerCase();
     return this.targets.filter((name: string) => name.toLowerCase().indexOf(needle) >= 0 ||
       this.config.catalog.some((item: TranslationLanguage) => item.nativeName === name && item.code.toLowerCase().indexOf(needle) >= 0));
+  }
+
+  private visibleCatalog(): TranslationLanguage[] {
+    const needle: string = this.pickerQuery.trim().toLowerCase();
+    return this.config.catalog.filter((item: TranslationLanguage) =>
+      item.nativeName.toLowerCase().includes(needle) || item.code.toLowerCase().includes(needle));
   }
 
   private closeSearch(): void {
@@ -354,19 +364,21 @@ export struct TranslationPage {
           }
           }.width('100%')
         }.width('100%').padding({ top: Space.xs, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
-      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
-      MarketSearchBar({ placeholder: '搜索目标语言…', value: this.query, expanded: this.searchExpanded,
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring).clip(true)
+      MarketSearchBar({ placeholder: '搜索目标语言…', value: $query, expanded: this.searchExpanded,
+        inputId: 'translation-search-input', closeId: 'translation-search-close',
         onExpand: () => { this.searchExpanded = true; },
         onInput: (value: string) => { this.query = value; },
         onClose: () => this.closeSearch() })
+      Row().width(0).height(0).hitTestBehavior(HitTestMode.None)
+        .bindSheet($$this.pickerOpen, this.languagePicker, {
+          height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false,
+          preferType: this.widePicker() ? SheetType.CENTER : SheetType.BOTTOM, width: this.widePicker() ? 568 : '100%',
+          radius: LengthMetrics.vp(28), backgroundColor: Palette.card(),
+          onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) action.dismiss(); },
+          onDisappear: () => this.onPickerDisappear()
+        })
     }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
-      .bindSheet($$this.pickerOpen, this.languagePicker, {
-        height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false,
-        preferType: this.widePicker() ? SheetType.CENTER : SheetType.BOTTOM, width: this.widePicker() ? 568 : '100%',
-        radius: LengthMetrics.vp(28), backgroundColor: Palette.card(),
-        onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) action.dismiss(); },
-        onDisappear: () => this.onPickerDisappear()
-      })
   }
 
   @Builder
@@ -410,8 +422,18 @@ export struct TranslationPage {
           .layoutWeight(1).textAlign(TextAlign.Center)
         Row().width(44).height(44)
       }.width('100%')
+      MarketSearchBar({ value: $pickerQuery, placeholder: '搜索可添加的语言…', expanded: this.pickerSearchExpanded,
+        inputId: 'translation-picker-search-input', closeId: 'translation-picker-search-close',
+        onExpand: () => { this.pickerSearchExpanded = true; }, onClose: () => {
+          this.pickerQuery = '';
+          this.pickerSearchExpanded = false;
+          this.getUIContext().getFocusController().clearFocus();
+        } })
+      if (this.visibleCatalog().length === 0) {
+        EmptyHint({ symbol: 'search', title: '未找到相关语言', hint: '换个关键词试试' })
+      }
       Grid() {
-        ForEach(this.config.catalog, (language: TranslationLanguage) => {
+        ForEach(this.visibleCatalog(), (language: TranslationLanguage) => {
           GridItem() {
             Button({ type: ButtonType.Normal }) {
               Row({ space: 8 }) {
@@ -437,7 +459,7 @@ export struct TranslationPage {
           }.borderRadius(16).clip(true)
         }, (language: TranslationLanguage) => language.code)
       }.columnsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
-        .height(Math.min(Math.ceil(this.config.catalog.length / 2) * 64, 400)).width('100%')
+        .height(Math.min(Math.ceil(this.visibleCatalog().length / 2) * 64, 320)).width('100%')
       if (this.pickerError.length > 0) {
         Text(this.pickerError).fontSize(Type.caption).fontColor(Palette.danger()).width('100%')
       }

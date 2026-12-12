@@ -29,6 +29,7 @@ export struct AppShell {
   @StorageLink('bp') bp: string = 'sm';
   @StorageLink('route') route: string = 'overview';
   @StorageLink('detailId') detailId: string = '';
+  @StorageLink('phoneLayout') historyPhoneLayout: boolean = true;
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('overlayOpen') overlayOpen: boolean = false;
   @StorageLink('settingsRefreshRequest') settingsRefreshRequest: number = 0;
@@ -50,6 +51,11 @@ export struct AppShell {
   private dockHidden(): boolean {
     return this.usesRail() || this.overlayOpen || this.keyboardVisible || Nav.isSecondary(this.route) ||
       (this.route === Nav.VOCAB && this.vocabSelecting);
+  }
+
+  private historyDocumentOpen(): boolean {
+    return this.route === Nav.HISTORY && this.detailId.length > 0 &&
+      (this.historyPhoneLayout || (this.bp !== Layout.LG && this.bp !== Layout.XL));
   }
 
   private bodyMax(): number {
@@ -80,6 +86,10 @@ export struct AppShell {
                   Text(I18n.t(Nav.label(this.route), this.uiLanguage)).fontSize(Type.navTitle).fontWeight(600)
                     .fontColor(Palette.text1()).maxLines(1)
                     .constraintSize({ maxWidth: '65%' })
+                } else if (this.historyDocumentOpen()) {
+                  Text(I18n.t('记录详情', this.uiLanguage)).fontSize(Type.navTitle).fontWeight(600)
+                    .fontColor(Palette.text1()).maxLines(1)
+                    .constraintSize({ maxWidth: '55%' }).hitTestBehavior(HitTestMode.None)
                 }
                 Row() {
                   PageBackBar({ label: this.backLabel(), onTap: () => Nav.back(), circular: true })
@@ -142,6 +152,7 @@ export struct AppShell {
     .justifyContent(FlexAlign.Center)
     .id('shell-floating-dock')
     .visibility(this.dockHidden() ? Visibility.Hidden : Visibility.Visible)
+    .hitTestBehavior(this.dockHidden() ? HitTestMode.None : HitTestMode.Default)
     .enabled(!this.dockHidden())
   }
 

@@ -6,7 +6,8 @@ import { LiveProConfig, LiveSnippet } from '../../imeactor/ImeLiveController';
 import { ImePhraseCatalog } from '../../imeactor/ImePhraseCatalog';
 import { HarmonyContactNames } from '../../imeactor/HarmonyContactNames';
 import { Palette, Radius } from '../../common/Theme';
-import { RowItem, SettingSwitch, notify } from '../Kit';
+import { RowItem, notify } from '../Kit';
+import { ImeSettingSwitch } from './ImeSettingSwitch';
 import { SettingsSection } from './SettingsSection';
 import { I18n } from '../../common/I18n';
 import { SettingsActionSheet, SettingsSheetHeader } from './SettingsOverlays';
@@ -84,13 +85,13 @@ export struct ImeSettings {
   }
   private flag(key: string, fallback: boolean = false): boolean { return this.values.has(key) ? this.values.get(key) === true : fallback; }
   private num(key: string, fallback: number): number { const value = this.values.get(key); return typeof value === 'number' ? value : fallback; }
-  private async save(key: string, value: preferences.ValueType): Promise<void> {
-    if (!this.ready || this.busy || !this.store || !this.layout) return;
+  private async save(key: string, value: preferences.ValueType): Promise<boolean> {
+    if (!this.ready || this.busy || !this.store || !this.layout) return false;
     this.busy = true; const epoch = this.epoch;
     const target = key === 'mode' ? this.layout : this.store;
     try {
       await target.put(key, value); await target.flush();
-      if (!this.alive || epoch !== this.epoch) return;
+      if (!this.alive || epoch !== this.epoch) return false;
       const values = new Map(this.values); values.set(key, value); this.values = values;
       if (key === 'actorEnabled') this.actorEnabled = value === true;
       if (key === 'actorPro' && typeof value === 'string') this.config = JSON.parse(value) as LiveProConfig;
@@ -98,12 +99,16 @@ export struct ImeSettings {
       const reserved = ['actorPro', 'actorLearning', 'actorCalibration', 'letterGestureMode', 'autoSpaceDigits',
         'autoSpaceLetters', 'doubleSpace', 'inkColor', 'inkWidth', 'inkFade'].includes(key);
       this.status = reserved ? '仅保存配置 · 当前版本未提供事务执行能力。' : '已保存 · 下一次聚焦输入框时加载，不改写正在输入的文本。';
-    } catch (_) { if (this.alive && epoch === this.epoch) {
-      this.failed = true; this.ready = false; this.status = '保存失败，未确认生效。请重新读取后再修改。';
-    } }
+      return true;
+    } catch (_) {
+      if (this.alive && epoch === this.epoch) {
+        this.failed = true; this.ready = false; this.status = '保存失败，未确认生效。请重新读取后再修改。';
+      }
+      return false;
+    }
     finally { if (this.alive && epoch === this.epoch) this.busy = false; }
   }
-  private pro(flag: string, value: boolean): void {
+  private pro(flag: string, value: boolean): Promise<boolean> {
     const next = JSON.parse(JSON.stringify(this.config)) as LiveProConfig;
     if (flag === 'traditional') next.traditional = value;
     else if (flag === 'clipboard') next.clipboard = value;
@@ -116,8 +121,8 @@ export struct ImeSettings {
     else if (flag === 'emoji') next.emoji = value;
     else if (flag === 'templates') next.templates = value;
     else if (flag === 'snippet_prefix') next.snippet_prefix = value;
-    else return;
-    this.save('actorPro', JSON.stringify(next));
+    else return Promise.resolve(false);
+    return this.save('actorPro', JSON.stringify(next));
   }
   private open(key: string, title: string, options: string[]): void {
     if (!this.ready || this.busy) return;
@@ -149,10 +154,10 @@ export struct ImeSettings {
     else if (this.choice === 'candidateSize' || this.choice === 'inkColor') this.save(this.choice, index);
     else if (this.choice === 'mainInputMode') this.save(this.choice, index === 0 ? 'text' : 'voice');
   }
-  private fuzzy(bit: number, value: boolean): void {
+  private fuzzy(bit: number, value: boolean): Promise<boolean> {
     const next = JSON.parse(JSON.stringify(this.config)) as LiveProConfig;
     next.fuzzy = value ? (next.fuzzy || 0) | (1 << bit) : (next.fuzzy || 0) & ~(1 << bit);
-    this.save('actorPro', JSON.stringify(next));
+    return this.save('actorPro', JSON.stringify(next));
   }
   private edit(row?: LiveSnippet): void {
     this.previous = row?.trigger || ''; this.phraseTrigger = row?.trigger || '';
@@ -199,7 +204,8 @@ export struct ImeSettings {
             TextInput({ text: this.phraseTrigger, placeholder: '触发码，如 hello' }).maxLength(24).onChange((value: string) => { this.phraseTrigger = value; })
             TextInput({ text: this.phraseCategory, placeholder: '分类' }).maxLength(32).onChange((value: string) => { this.phraseCategory = value; })
             TextArea({ text: this.phraseText, placeholder: '常用语；支持 {date} / {time}' }).height(160).maxLength(512).onChange((value: string) => { this.phraseText = value; })
-            SettingSwitch({ label: '置顶常用语', checked: this.phrasePinned, onToggle: (value: boolean) => { this.phrasePinned = value; } })
+            ImeSettingSwitch({ label: '置顶常用语', checked: this.phrasePinned,
+              onToggle: async (value: boolean) => { this.phrasePinned = value; return true; } })
             RowItem({ title: '保存常用语', onTap: () => { this.savePhrase(); } })
             if (this.previous) { RowItem({ title: '删除此常用语', onTap: () => { this.open('deletePhrase', '删除此常用语', []); } }) }
           } else {
@@ -229,70 +235,70 @@ export struct ImeSettings {
     Column({ space: 20 }) {
       if (this.group === 'experimental') {
         SettingsSection({ title: '实验输入与安全', footer: '总开关仅可配合实验语音草稿使用，不能开启事务编辑。' }) {
-          SettingSwitch({ label: '实验灰度总开关', hint: '默认关闭；不绕过 FULL / 密码框 / 写入所有权屏障', checked: this.actorEnabled, onToggle: (value: boolean) => { this.save('actorEnabled', value); } })
-          SettingSwitch({ label: '实验语音草稿', hint: '词级替代仅修改本次识别草稿', checked: this.flag('speechDraftEnabled'), onToggle: (value: boolean) => { this.save('speechDraftEnabled', value); } })
+          ImeSettingSwitch({ label: '实验灰度总开关', hint: '默认关闭；不绕过 FULL / 密码框 / 写入所有权屏障', checked: this.actorEnabled, onToggle: (value: boolean) => this.save('actorEnabled', value) })
+          ImeSettingSwitch({ label: '实验语音草稿', hint: '词级替代仅修改本次识别草稿', checked: this.flag('speechDraftEnabled'), onToggle: (value: boolean) => this.save('speechDraftEnabled', value) })
           RowItem({ title: '主输入模式', value: this.values.get('mainInputMode') === 'voice' ? '语音' : '文字', showChevron: true, onTap: () => this.open('mainInputMode', '主输入模式', ['文字', '语音']) })
         }
       }
       if (this.group === 'layout') {
         SettingsSection({ title: '外观与布局', footer: '主字母手势互斥；本版本实验手势仅保存配置。' }) {
           RowItem({ title: '键盘形态', value: ['自动适配', '拇指分离', '悬浮', '单手'][Math.max(0, ['standard', 'split', 'floating', 'onehand'].indexOf(String(this.values.get('mode') || 'standard')))], showChevron: true, onTap: () => this.open('mode', '键盘形态', ['自动适配', '拇指分离', '悬浮', '单手']) })
-          SettingSwitch({ label: '单手键盘靠左', hint: '关闭为右单手；仅在单手形态生效', checked: this.flag('actorLeftHand'), onToggle: (value: boolean) => { this.save('actorLeftHand', value); } })
+          ImeSettingSwitch({ label: '单手键盘靠左', hint: '关闭为右单手；仅在单手形态生效', checked: this.flag('actorLeftHand'), onToggle: (value: boolean) => this.save('actorLeftHand', value) })
         }
       }
       if (this.group === 'feedback') {
         SettingsSection({ title: '按键反馈与手势' }) {
           RowItem({ title: '主手势模式', value: ['普通点按', '滑行输入', '叠加手写', '滑动光标'][Math.max(0, ['NormalTap', 'Glide', 'OverlayHandwriting', 'SwipeCursor'].indexOf(String(this.values.get('letterGestureMode') || 'NormalTap')))], showChevron: true, onTap: () => this.open('letterGestureMode', '互斥主手势', ['普通点按', '滑行输入', '叠加手写', '滑动光标']) })
-          SettingSwitch({ label: '手写识别', checked: this.config.handwriting === true, onToggle: (value: boolean) => this.pro('handwriting', value) })
-          SettingSwitch({ label: '上滑输入副符号', checked: this.flag('swipe_symbols', true), onToggle: (value: boolean) => { this.save('swipe_symbols', value); } })
+          ImeSettingSwitch({ label: '手写识别', checked: this.config.handwriting === true, onToggle: (value: boolean) => this.pro('handwriting', value) })
+          ImeSettingSwitch({ label: '上滑输入副符号', checked: this.flag('swipe_symbols', true), onToggle: (value: boolean) => this.save('swipe_symbols', value) })
           RowItem({ title: '长按延迟', value: this.num('holdDelay', 350) + ' ms', onTap: () => this.open('holdDelay', '长按延迟', ['250 ms', '350 ms', '500 ms', '650 ms', '800 ms']) })
           RowItem({ title: '上滑距离', value: this.num('swipeDistance', 26) + ' vp', onTap: () => this.open('swipeDistance', '上滑触发距离', ['18 vp', '26 vp', '36 vp', '48 vp', '64 vp']) })
         }
         SettingsSection({ title: '显示与反馈' }) {
-          SettingSwitch({ label: '按键气泡', checked: this.flag('keyPopup', true), onToggle: (value: boolean) => { this.save('keyPopup', value); } })
-          SettingSwitch({ label: '按键提示音', checked: this.flag('key_sound'), onToggle: (value: boolean) => { this.save('key_sound', value); } })
-          SettingSwitch({ label: '副符号预览', checked: this.flag('secondaryPreview', true), onToggle: (value: boolean) => { this.save('secondaryPreview', value); } })
+          ImeSettingSwitch({ label: '按键气泡', checked: this.flag('keyPopup', true), onToggle: (value: boolean) => this.save('keyPopup', value) })
+          ImeSettingSwitch({ label: '按键提示音', checked: this.flag('key_sound'), onToggle: (value: boolean) => this.save('key_sound', value) })
+          ImeSettingSwitch({ label: '副符号预览', checked: this.flag('secondaryPreview', true), onToggle: (value: boolean) => this.save('secondaryPreview', value) })
         }
       }
       if (this.group === 'layout') {
         SettingsSection({ title: '候选与手写外观' }) {
-          SettingSwitch({ label: '显示数字行', checked: this.flag('numberRowEnabled', true), onToggle: (value: boolean) => { this.save('numberRowEnabled', value); } })
-          SettingSwitch({ label: '拼音显示在候选栏', checked: this.flag('preeditCandidates'), onToggle: (value: boolean) => { this.save('preeditCandidates', value); } })
+          ImeSettingSwitch({ label: '显示数字行', checked: this.flag('numberRowEnabled', true), onToggle: (value: boolean) => this.save('numberRowEnabled', value) })
+          ImeSettingSwitch({ label: '拼音显示在候选栏', checked: this.flag('preeditCandidates'), onToggle: (value: boolean) => this.save('preeditCandidates', value) })
           RowItem({ title: '候选字号', value: ['小', '标准', '大'][this.num('candidateSize', 1)], onTap: () => this.open('candidateSize', '候选字号', ['小 · 17', '标准 · 21', '大 · 25']) })
           RowItem({ title: '手写笔锋粗细', value: String(this.num('inkWidth', 3)), onTap: () => this.open('inkWidth', '手写笔锋', ['纤细 · 1', '标准 · 3', '粗 · 5', '特粗 · 8']) })
           RowItem({ title: '手写颜色', value: ['蓝', '黑', '红'][this.num('inkColor', 0)], onTap: () => this.open('inkColor', '手写颜色', ['蓝', '黑', '红']) })
-          SettingSwitch({ label: '笔迹渐隐', checked: this.flag('inkFade', true), onToggle: (value: boolean) => { this.save('inkFade', value); } })
+          ImeSettingSwitch({ label: '笔迹渐隐', checked: this.flag('inkFade', true), onToggle: (value: boolean) => this.save('inkFade', value) })
         }
       }
       if (this.group === 'schemes') {
         SettingsSection({ title: '方案与本地资产', footer: '实验方案仅保存配置，当前使用 Rime 拼音。' }) {
           RowItem({ title: '中文输入方案', value: SCHEME_NAMES[Math.max(0, SCHEMES.indexOf(this.config.scheme || 'full'))], showChevron: true, onTap: () => this.open('scheme', '输入方案', SCHEME_NAMES) })
-          SettingSwitch({ label: '繁体输出', checked: this.config.traditional === true, onToggle: (value: boolean) => this.pro('traditional', value) })
-          SettingSwitch({ label: '九宫格 T9', checked: this.config.t9 === true, onToggle: (value: boolean) => this.pro('t9', value) })
+          ImeSettingSwitch({ label: '繁体输出', checked: this.config.traditional === true, onToggle: (value: boolean) => this.pro('traditional', value) })
+          ImeSettingSwitch({ label: '九宫格 T9', checked: this.config.t9 === true, onToggle: (value: boolean) => this.pro('t9', value) })
           RowItem({ title: '万象 LTS 模型', value: this.model, subtitle: '可选 382 MB 已验证资产；未随包安装时不假装下载成功，继续使用本地基础词库。' })
           RowItem({ title: '公式计算器', value: '当前版本不可用', subtitle: '输入数字与 + - * / ()，以 = 请求本地结果；选择候选才写入。' })
         }
         SettingsSection({ title: '模糊音 · 10 组' }) {
           ForEach(FUZZY, (name: string, bit: number) => {
-            SettingSwitch({ label: name, checked: ((this.config.fuzzy || 0) & (1 << bit)) !== 0, onToggle: (value: boolean) => this.fuzzy(bit, value) })
+            ImeSettingSwitch({ label: name, checked: ((this.config.fuzzy || 0) & (1 << bit)) !== 0, onToggle: (value: boolean) => this.fuzzy(bit, value) })
           }, (name: string) => name)
         }
       }
       if (this.group === 'assist') {
         SettingsSection({ title: '推荐与学习', footer: '剪贴板来源、联系人来源和云端均保持独立授权；不读取密码框。' }) {
-          SettingSwitch({ label: '统一剪贴板推荐', checked: this.config.clipboard === true, onToggle: (value: boolean) => this.pro('clipboard', value) })
-          SettingSwitch({ label: '自动推荐剪贴板', hint: '仅已保存的本机历史；不自动读取系统剪贴板', checked: this.config.clipboard_auto === true, onToggle: (value: boolean) => this.pro('clipboard_auto', value) })
-          SettingSwitch({ label: '本机候选学习', hint: '存在联系人来源组时停用实验学习', checked: this.flag('actorLearning'), onToggle: (value: boolean) => { this.save('actorLearning', value); } })
-          SettingSwitch({ label: 'Emoji 联想', checked: this.config.emoji === true, onToggle: (value: boolean) => this.pro('emoji', value) })
-          SettingSwitch({ label: '日期 / 时间模板', checked: this.config.templates === true, onToggle: (value: boolean) => this.pro('templates', value) })
-          SettingSwitch({ label: '常用语前缀匹配', checked: this.config.snippet_prefix === true, onToggle: (value: boolean) => this.pro('snippet_prefix', value) })
-          SettingSwitch({ label: '统一 AI 面板', hint: '生成与写入分别确认，不发送字段全文', checked: this.config.ai_panel === true, onToggle: (value: boolean) => this.pro('ai_panel', value) })
-          SettingSwitch({ label: '翻译输入', checked: this.config.translation === true, onToggle: (value: boolean) => this.pro('translation', value) })
-          SettingSwitch({ label: '翻译使用已配置 LLM', hint: '显式发送源文，失败保留原文', checked: this.config.translation_cloud === true, onToggle: (value: boolean) => this.pro('translation_cloud', value) })
-          SettingSwitch({ label: '原文确认触控校准', checked: this.flag('actorCalibration'), onToggle: (value: boolean) => { this.save('actorCalibration', value); } })
-          SettingSwitch({ label: '双空格句号', checked: this.flag('doubleSpace'), onToggle: (value: boolean) => { this.save('doubleSpace', value); } })
-          SettingSwitch({ label: '字母间自动空格', checked: this.flag('autoSpaceLetters'), onToggle: (value: boolean) => { this.save('autoSpaceLetters', value); } })
-          SettingSwitch({ label: '数字间自动空格', checked: this.flag('autoSpaceDigits'), onToggle: (value: boolean) => { this.save('autoSpaceDigits', value); } })
+          ImeSettingSwitch({ label: '统一剪贴板推荐', checked: this.config.clipboard === true, onToggle: (value: boolean) => this.pro('clipboard', value) })
+          ImeSettingSwitch({ label: '自动推荐剪贴板', hint: '仅已保存的本机历史；不自动读取系统剪贴板', checked: this.config.clipboard_auto === true, onToggle: (value: boolean) => this.pro('clipboard_auto', value) })
+          ImeSettingSwitch({ label: '本机候选学习', hint: '存在联系人来源组时停用实验学习', checked: this.flag('actorLearning'), onToggle: (value: boolean) => this.save('actorLearning', value) })
+          ImeSettingSwitch({ label: 'Emoji 联想', checked: this.config.emoji === true, onToggle: (value: boolean) => this.pro('emoji', value) })
+          ImeSettingSwitch({ label: '日期 / 时间模板', checked: this.config.templates === true, onToggle: (value: boolean) => this.pro('templates', value) })
+          ImeSettingSwitch({ label: '常用语前缀匹配', checked: this.config.snippet_prefix === true, onToggle: (value: boolean) => this.pro('snippet_prefix', value) })
+          ImeSettingSwitch({ label: '统一 AI 面板', hint: '生成与写入分别确认，不发送字段全文', checked: this.config.ai_panel === true, onToggle: (value: boolean) => this.pro('ai_panel', value) })
+          ImeSettingSwitch({ label: '翻译输入', checked: this.config.translation === true, onToggle: (value: boolean) => this.pro('translation', value) })
+          ImeSettingSwitch({ label: '翻译使用已配置 LLM', hint: '显式发送源文，失败保留原文', checked: this.config.translation_cloud === true, onToggle: (value: boolean) => this.pro('translation_cloud', value) })
+          ImeSettingSwitch({ label: '原文确认触控校准', checked: this.flag('actorCalibration'), onToggle: (value: boolean) => this.save('actorCalibration', value) })
+          ImeSettingSwitch({ label: '双空格句号', checked: this.flag('doubleSpace'), onToggle: (value: boolean) => this.save('doubleSpace', value) })
+          ImeSettingSwitch({ label: '字母间自动空格', checked: this.flag('autoSpaceLetters'), onToggle: (value: boolean) => this.save('autoSpaceLetters', value) })
+          ImeSettingSwitch({ label: '数字间自动空格', checked: this.flag('autoSpaceDigits'), onToggle: (value: boolean) => this.save('autoSpaceDigits', value) })
         }
       }
       if (this.group === 'schemes') {

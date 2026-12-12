@@ -70,32 +70,67 @@ test('segmentation respects the SDK 2–5 item limit and retains all larger dyna
   assert.equal(JSON.stringify(row.indexes), '[]');
 });
 
-test('shared and market searches delegate input, search glyph and clear handling to native Search', () => {
+test('bottom searches use a linked native editor and one independent clear target', () => {
   const search = component('SearchField');
   const market = read('components/library/MarketSearchBar.ets');
-  for (const source of [search, market]) {
-    assert.match(source, /Search\(\{/);
-    assert.match(source, /cancelButton\(\{ style: CancelButtonStyle\.INPUT, icon: \{ size: 20, color: Palette\.text2\(\) \} \}\)/);
-    assert.match(source, /onChange\(\(text: string\) => this\.onInput\(text\)\)/);
-    assert.doesNotMatch(source, /TextInput\(|market_search|onInput\(''\)/);
-  }
+  assert.match(search, /cancelButton\(\{ style: CancelButtonStyle\.INPUT/);
   assert.match(component('PinnedSearchBar'), /SearchField\(\{/);
+  assert.match(market, /@Link value: string/);
+  assert.match(market, /Search\(\{ value: \$\$this\.value, placeholder: this\.placeholder, controller: this\.controller \}\)/);
+  assert.match(market, /CancelButtonStyle\.INVISIBLE/);
+  assert.match(market, /enableKeyboardOnFocus\(true\)/);
   assert.match(market, /onFocus\(\(\) => this\.onExpand\(\)\)/);
-  assert.match(market, /if \(this\.expanded\)/, 'closing the search remains independent of native clear');
+  assert.match(market, /onChange\(\(text: string\) => this\.onInput\(text\)\)/);
+  assert.match(market, /onSubmit\(\(\) => this\.controller\.stopEditing\(\)\)/);
+  assert.match(market, /if \(this\.expanded \|\| this\.value\.length > 0\) \{\s*Button\(/);
+  assert.match(market, /onClick\(\(\) => \{\s*this\.controller\.stopEditing\(\);\s*this\.onClose\(\)/);
 });
 
-test('native searches reset theme margins and preserve aligned, shrinkable text and clear icons', () => {
+test('native searches preserve aligned text and a full-size sibling clear button', () => {
   for (const source of [component('SearchField'), read('components/library/MarketSearchBar.ets')]) {
     assert.match(source, /\.height\(48\)/);
     assert.match(source, /\.borderRadius\(24\)/);
-    assert.match(source, /\.margin\(0\)\.padding\(0\)\.constraintSize\(\{ minWidth: 0 \}\)/);
     assert.match(source, /\.textFont\(\{ size: Type\.body \}\)\.placeholderFont\(\{ size: Type\.body \}\)/);
     assert.match(source, /placeholderColor\(Palette\.text2\(\)\)/);
     assert.match(source, /searchIcon\(\{ (?:color: Palette\.text2\(\), size: 20|size: 20, color: Palette\.text2\(\)) \}\)/);
   }
   const market = read('components/library/MarketSearchBar.ets');
-  assert.match(market, /if \(this\.expanded\) \{\s*Stack\(\)/, 'collapsed search must not reserve a blank close slot');
+  assert.match(market, /id\(this\.inputId\)\.layoutWeight\(1\)/);
   assert.match(market, /width\(48\)\.height\(48\)\.flexShrink\(0\)/);
+});
+
+test('all keyboard settings switches let native Toggle dispatch once and roll back a failed save', async () => {
+  const settings = read('components/settings/ImeSettings.ets');
+  const source = read('components/settings/ImeSettingSwitch.ets');
+  assert.doesNotMatch(settings, /\bSettingSwitch\(|Toggle\(/);
+  assert.equal([...settings.matchAll(/\bonToggle:/g)].length, [...settings.matchAll(/\bImeSettingSwitch\(/g)].length);
+  assert.match(source, /Toggle\(\{ type: ToggleType\.Switch, isOn: \$\$this\.displayed \}\)/);
+  assert.match(source, /\.onChange\(\(value: boolean\) => \{ this\.change\(value\); \}\)/);
+  assert.doesNotMatch(source, /Button\(|hitTestBehavior|focusable\(false\)/);
+  const exports = {};
+  const controller = source.slice(source.indexOf('export struct'), source.indexOf('  build()'))
+    .replace('export struct', 'export class').replace(/@Watch\('[^']*'\)\s*|@(State|Prop)\s*/g, '') + '\n}';
+  vm.runInNewContext(ts.transpileModule(controller, { compilerOptions: {
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
+  } }).outputText, { exports });
+  const row = new exports.ImeSettingSwitch();
+  row.aboutToAppear();
+  assert.equal(row.displayed, false);
+  let writes = 0;
+  let acknowledge;
+  row.onToggle = () => { writes++; return new Promise(resolve => { acknowledge = resolve; }); };
+  row.displayed = true; // Simulate the native two-way binding before onChange.
+  const request = row.change(true);
+  await row.change(true);
+  assert.equal(writes, 1);
+  assert.equal(row.pending, true);
+  acknowledge(false);
+  await request;
+  assert.equal(row.displayed, false);
+  assert.equal(row.pending, false);
+  row.onToggle = async () => { row.checked = true; row.syncChecked(); return true; };
+  await row.change(true);
+  assert.equal(row.displayed, true);
 });
 
 test('history selection uses native Checkbox without bubbling or duplicate owner writes', () => {

@@ -1724,10 +1724,15 @@ export struct StylePage {
       this.marketQuery = value;
       this.marketGeneration++;
       if (this.marketSearchTimer >= 0) clearTimeout(this.marketSearchTimer);
-      this.marketSearchTimer = setTimeout(() => {
-        this.marketSearchTimer = -1;
+      this.marketSearchTimer = -1;
+      if (value.trim().length === 0) {
         this.reloadMarket();
-      }, 300);
+      } else {
+        this.marketSearchTimer = setTimeout(() => {
+          this.marketSearchTimer = -1;
+          this.reloadMarket();
+        }, 300);
+      }
       return;
     }
     this.query = value;
@@ -1984,7 +1989,7 @@ export struct StylePage {
     if (this.marketSearchTimer >= 0) clearTimeout(this.marketSearchTimer);
     this.marketSearchTimer = -1;
     const generation: number = ++this.marketGeneration;
-    const query: string = this.marketQuery;
+    const query: string = this.marketQuery.trim();
     const sort: string = this.marketSort;
     if (resetLimit) this.marketLimit = 50;
     const limit: number = this.marketLimit;
@@ -2034,7 +2039,7 @@ export struct StylePage {
   }
 
   private loadMoreMarket(): void {
-    if (this.marketLoading || this.busy || !this.marketHasMore) return;
+    if (this.marketLoading || this.busy || !this.marketHasMore || this.marketSearchTimer >= 0) return;
     this.marketLimit = Math.min(500, this.marketLimit + 50);
     this.reloadMarket(false);
   }
@@ -2352,8 +2357,8 @@ export struct StylePage {
           }.width('100%').padding({ top: Space.xs, bottom: Space.md })
         }.width('100%').height('100%').scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
           .onScrollEdge((edge: Edge) => { if (edge === Edge.Bottom) this.loadMoreMarket(); })
-      }.width('100%').layoutWeight(1).onRefreshing(() => this.reloadMarket())
-      MarketSearchBar({ value: this.marketQuery, expanded: this.marketSearchExpanded,
+      }.width('100%').layoutWeight(1).clip(true).onRefreshing(() => this.reloadMarket())
+      MarketSearchBar({ value: $marketQuery, expanded: this.marketSearchExpanded,
         onExpand: () => { this.marketSearchExpanded = true; },
         onInput: (value: string) => this.onSearchInput(value), onClose: () => this.closeMarketSearch() })
     }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })

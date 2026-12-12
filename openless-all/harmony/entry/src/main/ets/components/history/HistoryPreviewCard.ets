@@ -1,4 +1,5 @@
 import { cardShadow, Palette } from '../../common/Theme';
+import { symbolOf } from '../Icons';
 import { activateOnKey, PressFeedback, stopButtonKeyBubbling } from '../Kit';
 
 /** mobile-ui-wireframe renderNav2HistoryCardHTML: metadata and right-aligned
@@ -60,14 +61,14 @@ export struct HistoryPreviewCard {
         Blank()
         if (!this.selecting) {
           Button({ type: ButtonType.Circle }) {
-            Image($r('app.media.history_copy')).width(14).height(14).fillColor(Palette.text2())
+            SymbolGlyph(symbolOf('copy')).fontSize(16).fontColor([Palette.text2()])
           }.width(30).height(30).backgroundColor(Palette.cardAlt()).stateEffect(false)
             .scale({ x: this.press.value('copy'), y: this.press.value('copy') })
             .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, 'copy', 0.88))
             .enabled(this.usable).accessibilityText('复制记录').onKeyEvent(stopButtonKeyBubbling)
             .onClick(() => this.onCopy())
           Button({ type: ButtonType.Circle }) {
-            Image($r('app.media.history_delete')).width(14).height(14).fillColor(Palette.danger())
+            SymbolGlyph(symbolOf('trash')).fontSize(16).fontColor([Palette.danger()])
           }.width(30).height(30).backgroundColor(Palette.cardAlt()).stateEffect(false)
             .scale({ x: this.press.value('delete'), y: this.press.value('delete') })
             .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, 'delete', 0.88))

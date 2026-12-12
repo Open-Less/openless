@@ -305,14 +305,17 @@ for (const action of ['select', 'leave']) {
   const view = new HistoryDetail();
   view.originalText = 'original';
   assert.equal(view.resultText(), 'original', 'failed processing still exposes retained text');
-  assert.equal(view.hasComparison(), false, 'identical result does not duplicate full text');
+  assert.equal(view.hasComparison(), false);
   view.finalText = 'final';
-  assert.equal(view.hasComparison(), true);
+  assert.equal(view.hasComparison(), false, 'raw transcription has its own always-visible card');
   view.originalText = 'final';
   view.correctedText = 'corrected';
   assert.equal(view.hasComparison(), true, 'intermediate correction remains accessible');
   assert.doesNotMatch(detail, /PageBackBar\(/, 'AppShell owns the only secondary back bar');
-  assert.doesNotMatch(detail, /onDelete|symbolOf\('trash'\)|删除这条记录/, 'detail has no destructive top action');
+  assert.ok(detail.indexOf("title: '处理结果'") < detail.indexOf("title: '识别原文'"));
+  assert.ok(detail.indexOf("title: '识别原文'") < detail.indexOf('this.audioCard()'));
+  assert.ok(detail.indexOf('this.audioCard()') < detail.indexOf("label: '删除记录', symbol: 'trash'"));
+  assert.match(source, /onDelete: \(\) => \{\s*const entry = this\.activeEntry\(\);\s*if \(entry !== undefined\) this\.requestDelete\(entry\.id\);/);
   assert.match(detail, /Text\('记录详情'\)\.fontSize\(Type\.pageTitle\)/);
   assert.match(detail, /this\.expandedId === this\.recordId/, 'expanded comparison is scoped to the selected ID');
   assert.match(detail, /onCopyCorrected/);
@@ -342,6 +345,7 @@ for (const action of ['select', 'leave']) {
   h.page.getUIContext = () => ({ getFocusController: () => ({ clearFocus: () => { focusCleared = true; } }) });
   h.page.searchExpanded = true; h.page.closeSearch();
   assert.equal(h.page.query, ''); assert.equal(h.page.appliedQuery, '');
+  assert.deepEqual(Array.from(h.page.filteredEntries(), e => e.id), ['A', 'B'], 'clear restores all search results');
   assert.equal(h.page.searchExpanded, false); assert.equal(focusCleared, true);
   const copied = [];
   h.Api.copyText = async text => copied.push(text);
@@ -372,8 +376,8 @@ for (const action of ['select', 'leave']) {
 {
   const card = ets('components/history/HistoryPreviewCard.ets');
   assert.ok(card.indexOf('Text(this.timestamp)') < card.indexOf('Text(this.duration)'));
-  assert.ok(card.indexOf('Text(this.duration)') < card.indexOf('history_copy'));
-  assert.ok(card.indexOf('history_delete') < card.indexOf('Text(this.text'));
+  assert.ok(card.indexOf('Text(this.duration)') < card.indexOf("symbolOf('copy')"));
+  assert.ok(card.indexOf("symbolOf('trash')") < card.indexOf('Text(this.text'));
   assert.match(card, /onKeyEvent\(stopButtonKeyBubbling\)/);
   assert.match(card, /bindContextMenu\(this.contextMenu, ResponseType.LongPress\)/);
   assert.doesNotMatch(card, /symbolOf\('chevron'\)/);
