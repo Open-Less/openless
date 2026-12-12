@@ -147,6 +147,18 @@ class MainDockNavigationModelTest {
     }
 
     @Test
+    fun copyRetainsEnabledAndVisibilityContractWhileSnapshottingHistory() {
+        val initial = MainDockUiState.initial(labels).copy(enabled = false, visible = false)
+        val source = mutableListOf("OVERVIEW:MY_STYLES")
+        val copied = initial.copy(backStack = source)
+
+        source.clear()
+        assertFalse(copied.enabled)
+        assertFalse(copied.visible)
+        assertEquals(listOf("OVERVIEW:MY_STYLES"), copied.backStack)
+    }
+
+    @Test
     fun everyRenderedEntryHasExactlyOneSelectionAcrossAllRoutes() {
         for (destination in MainDestination.values()) {
             for (section in StyleSection.values()) {

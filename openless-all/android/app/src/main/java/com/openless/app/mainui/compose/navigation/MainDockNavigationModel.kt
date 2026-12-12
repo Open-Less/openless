@@ -48,6 +48,7 @@ class MainDockUiState(
     private val backStackSnapshot: List<String> =
         Collections.unmodifiableList(backStack.takeLast(MAX_BACK_STACK).toList())
 
+    /** A bounded immutable route history shared by the dock and primary adapter. */
     val backStack: List<String> get() = backStackSnapshot
     val expanded: Boolean get() = route.destination == MainDestination.STYLE
     val plan: MainDockPlan get() = MainDockModel.plan(route.destination)
