@@ -32,10 +32,6 @@ nonisolated final class PiPCoexistenceAdapter: @unchecked Sendable {
   var diagnosticReport: String { "appstore-public-only" }
 
   #if os(iOS)
-  @discardableResult
-  static func setControlsStyleIfSupported(_ style: Int, on controller: AVPictureInPictureController) -> Bool { false }
-  static func controlsStyle(of controller: AVPictureInPictureController) -> Int? { nil }
-
   @MainActor
   func schedulePostStartCoexistence(
     controller: AVPictureInPictureController,
@@ -45,7 +41,7 @@ nonisolated final class PiPCoexistenceAdapter: @unchecked Sendable {
 
   @MainActor
   @discardableResult
-  func maintainControlsHidden(controller: AVPictureInPictureController, resubmitAfterTransition: Bool = false) -> Bool { false }
+  func maintainControlsHidden(controller: AVPictureInPictureController) -> Bool { false }
   #endif
 
   func prepare(adapter candidate: NSObject, obtainProxy: () -> NSObject?) -> Bool { false }
@@ -187,9 +183,7 @@ nonisolated final class PiPCoexistenceAdapter: @unchecked Sendable {
 
   nonisolated(unsafe) private static var associationKey: UInt8 = 0
   nonisolated(unsafe) private static var providers: [String: IMP] = [:]
-  private typealias Getter = @convention(c) (AnyObject, Selector) -> Int
   private typealias Setter = @convention(c) (AnyObject, Selector, Int) -> Void
-  private typealias ControlsSetter = @convention(c) (AnyObject, Selector, Int, Bool, AnyObject?) -> Void
   private typealias Mutation = @convention(block) (AnyObject) -> Void
   private typealias Updater = @convention(c) (AnyObject, Selector, Mutation) -> Void
   private typealias Responds = @convention(c) (AnyObject, Selector, Selector) -> Bool
@@ -219,22 +213,6 @@ nonisolated final class PiPCoexistenceAdapter: @unchecked Sendable {
   }
 
   #if os(iOS)
-  @discardableResult
-  static func setControlsStyleIfSupported(_ style: Int, on controller: AVPictureInPictureController) -> Bool {
-    let selector = NSSelectorFromString("setControlsStyle:")
-    guard let type = object_getClass(controller),
-      let setter = PiPRuntime.method(type, "setControlsStyle:", result: "v", arguments: ["q"]) else { return false }
-    unsafeBitCast(method_getImplementation(setter), to: Setter.self)(controller, selector, style)
-    return true
-  }
-
-  static func controlsStyle(of controller: AVPictureInPictureController) -> Int? {
-    let selector = NSSelectorFromString("controlsStyle")
-    guard let type = object_getClass(controller),
-      let getter = PiPRuntime.method(type, "controlsStyle", result: "q") else { return nil }
-    return unsafeBitCast(method_getImplementation(getter), to: Getter.self)(controller, selector)
-  }
-
   /// Post-start native coexistence flow (GlobalRefresh-PiP `schedulePostStartUpdateIfRequested`
   /// with `useNativePostStart = true`). Never called before `didStart`.
   @MainActor
@@ -344,33 +322,18 @@ nonisolated final class PiPCoexistenceAdapter: @unchecked Sendable {
 
   @MainActor
   @discardableResult
-  func maintainControlsHidden(controller: AVPictureInPictureController, resubmitAfterTransition: Bool = false) -> Bool {
+  func maintainControlsHidden(controller: AVPictureInPictureController) -> Bool {
     guard Thread.isMainThread,
       ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 16,
       controller.isPictureInPictureActive else { return false }
-    _ = Self.setControlsStyleIfSupported(2, on: controller)
     guard let candidate = PiPRuntime.object(controller, "platformAdapter"),
       let candidateProxy = PiPRuntime.object(candidate, "pegasusProxy"),
-      PiPRuntime.object(candidateProxy, "delegate") === candidate,
-      let proxyType = object_getClass(candidateProxy),
-      let getter = PiPRuntime.method(proxyType, "controlsStyle", result: "q") else { return false }
-    let setterSelector = NSSelectorFromString("setControlsStyle:animated:withCompletionHandler:")
-    guard let setter = PiPRuntime.method(proxyType, "setControlsStyle:animated:withCompletionHandler:", result: "v", arguments: ["q", "B", "@?"])
-      ?? PiPRuntime.method(proxyType, "setControlsStyle:animated:withCompletionHandler:", result: "v", arguments: ["q", "c", "@?"]) else {
-      return false
-    }
+      PiPRuntime.object(candidateProxy, "delegate") === candidate else { return false }
     if let previous = maintainedControlsAdapter, previous !== candidate {
       PiPHiddenControls.clear(adapter: previous)
     }
     guard PiPHiddenControls.maintainHidden(adapter: candidate) else { return false }
     maintainedControlsAdapter = candidate
-    let getterIMP = unsafeBitCast(method_getImplementation(getter), to: Getter.self)
-    let before = getterIMP(candidateProxy, NSSelectorFromString("controlsStyle"))
-    let requested = PiPHiddenControls.proxyHiddenStyle
-    if before != requested || resubmitAfterTransition {
-      unsafeBitCast(method_getImplementation(setter), to: ControlsSetter.self)(candidateProxy, setterSelector, requested, false, nil)
-      return getterIMP(candidateProxy, NSSelectorFromString("controlsStyle")) == requested
-    }
     return true
   }
   #endif

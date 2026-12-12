@@ -84,7 +84,7 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
     "pip(route=videoCall, supported=\(isSupported), armed=\(isArmed), active=\(isActive), "
       + "ready=\(isReady), possible=\(isPossible), suspended=\(isSuspended), hidden=\(defaultHidden), "
       + "attached=\(sourceView.window != nil), mount=\(shouldMountSource), "
-      + "hiddenControls=\(hiddenControlsApplied), coexistence=\(coexistenceApplied), "
+      + "hiddenControlsPolicyInstalled=\(hiddenControlsApplied), coexistence=\(coexistenceApplied), "
       + "\(coexistence.diagnosticReport), error=\(lastError ?? "none"))"
   }
 
@@ -317,7 +317,6 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
       let built = PiPHiddenControls.makeNativeController(source: source)
       candidate = built.controller
       hiddenControlsApplied = built.hiddenControlsApplied
-      _ = PiPCoexistenceAdapter.setControlsStyleIfSupported(2, on: candidate)
     } else {
       candidate = AVPictureInPictureController(contentSource: source)
       hiddenControlsApplied = false
@@ -430,8 +429,7 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
     guard usePrivateHooks, let controller = pipController, controller.isPictureInPictureActive else { return }
     let token = generation
     let controllerID = ObjectIdentifier(controller)
-    let hidden = coexistence.maintainControlsHidden(controller: controller, resubmitAfterTransition: false)
-    if hidden {
+    if coexistence.maintainControlsHidden(controller: controller) {
       hiddenControlsApplied = true
     }
     coexistenceApplied = true
@@ -445,7 +443,7 @@ final class PiPKeepAliveController: NSObject, ObservableObject {
         Task { @MainActor [weak self] in
           guard let self, self.generation == token, let current = self.pipController,
             ObjectIdentifier(current) == controllerID else { return }
-          _ = self.coexistence.maintainControlsHidden(controller: current, resubmitAfterTransition: true)
+          _ = self.coexistence.maintainControlsHidden(controller: current)
           self.onStateChanged?()
         }
       }
