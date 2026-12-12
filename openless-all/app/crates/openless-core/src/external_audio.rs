@@ -140,17 +140,38 @@ impl AudioRecorder for ExternalAudioRecorder {
             .as_ref()
             .filter(|_| wants_archive)
             .map(|directory| {
+                // This session will own one slot; reserve it on the first write only. The
+                // split archive's second file belongs to the same session, so reserving
+                // again would delete a session the cap should have kept.
+                let will_split = archive_processed && archive_raw;
                 let primary = if archive_processed {
-                    ExternalRecordingArchive::create(directory, session_id, &context.recording)
+                    ExternalRecordingArchive::create(
+                        directory,
+                        session_id,
+                        &context.recording,
+                        1,
+                    )
                 } else {
-                    ExternalRecordingArchive::create_raw(directory, session_id, &context.recording)
+                    ExternalRecordingArchive::create_raw(
+                        directory,
+                        session_id,
+                        &context.recording,
+                        1,
+                    )
                 };
                 let archive = primary
                     .map(Arc::new)
                     .map_err(|error| log::warn!("[remote-input] 录音归档不可用：{error}"))
                     .ok();
-                let raw_archive = (archive_processed && archive_raw)
-                    .then(|| ExternalRecordingArchive::create_raw(directory, session_id, &context.recording))
+                let raw_archive = will_split
+                    .then(|| {
+                        ExternalRecordingArchive::create_raw(
+                            directory,
+                            session_id,
+                            &context.recording,
+                            0,
+                        )
+                    })
                     .and_then(|result| {
                         result
                             .map(Arc::new)
@@ -382,6 +403,62 @@ mod tests {
         assert!(directory.join(format!("{id}.raw.wav")).is_file());
         archive.discard().await.unwrap();
         assert!(!directory.join(format!("{id}.raw.wav")).exists());
+        let _ = crate::fs_ops::remove_dir_all(directory);
+    }
+
+    /// A split archive writes two files for one session. Pruning once per file used to
+    /// reserve two slots, so `max_entries = 2` deleted the previous session and kept one —
+    /// the very audio a failed transcription needs to be retried.
+    #[tokio::test]
+    async fn split_archive_counts_one_session_for_both_of_its_files() {
+        let directory = std::env::temp_dir().join(format!(
+            "openless-remote-split-retention-{}",
+            uuid::Uuid::new_v4()
+        ));
+        crate::fs_ops::create_dir_all(&directory).unwrap();
+        let recorder = ExternalAudioRecorder::with_recordings_directory(directory.clone());
+        let mut context = DictationContext {
+            audio_source: DictationAudioSource::External,
+            ..DictationContext::default()
+        };
+        context.recording.archive_enabled = true;
+        context.recording.archive_processed = true;
+        context.recording.archive_raw = true;
+        context.recording.max_entries = Some(2);
+
+        let mut sessions = Vec::new();
+        for _ in 0..2 {
+            let id = SessionId::new();
+            let recording = recorder
+                .start(
+                    id,
+                    Arc::new(context.clone()),
+                    Arc::new(RecordingConsumer::default()),
+                    Arc::new(RecordingProgress::default()),
+                )
+                .await
+                .unwrap();
+            recorder.feed_pcm(id, &[1, 0]).unwrap();
+            recording.stop().await.unwrap();
+            sessions.push(id);
+        }
+
+        // cap = 2 sessions, each with a processed and a raw file.
+        assert_eq!(
+            crate::fs_ops::read_dir(&directory).unwrap().count(),
+            4,
+            "two sessions must keep both of their files"
+        );
+        for id in sessions {
+            for suffix in [".wav", ".raw.wav"] {
+                let path = directory.join(format!("{id}{suffix}"));
+                assert!(
+                    crate::fs_ops::is_file(&path),
+                    "missing {}",
+                    path.display()
+                );
+            }
+        }
         let _ = crate::fs_ops::remove_dir_all(directory);
     }
 
