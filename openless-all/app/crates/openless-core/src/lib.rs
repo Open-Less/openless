@@ -8,7 +8,7 @@ extern crate self as openless_core;
 mod host_profiles;
 
 pub mod activity;
-mod app_catalog;
+pub mod app_catalog;
 pub mod app_style_routing;
 pub mod input_scene;
 pub mod browser_scene;
