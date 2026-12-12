@@ -28,9 +28,12 @@ import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
 import com.openless.app.mainui.compose.designsystem.OpenLessMochiAdapter
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
+import com.openless.app.mainui.compose.routes.home.HomeRoute
+import com.openless.app.mainui.compose.routes.vocab.VocabularyRoute
 import com.openless.app.mainui.components.DockLabels
 import com.openless.app.mainui.components.MainDestination
 import com.openless.app.mainui.components.MainDockModel
+import com.openless.app.mainui.compose.navigation.PrimaryRouteId
 import java.util.Locale
 
 internal data class ComposeHostDockItem(
@@ -140,79 +143,89 @@ private fun ComposeMochiShellContent(
                 ),
             verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
         ) {
-        BasicText(
-            text = "OpenLess",
-            modifier = Modifier.semantics { heading() },
-            style = tokens.typography.largeTitle,
-        )
-        BasicText(
-            text = "Compose host candidate",
-            style = tokens.typography.title,
-        )
-
-        OpenLessGlassSurface(
-            modifier = Modifier.fillMaxWidth(),
-            contentDescription = "Compose host status",
-        ) {
-            Column(
-                modifier = Modifier.padding(tokens.spacing.card),
-                verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
-            ) {
-                BasicText(
-                    text = "${state.bridge.route} · ${state.bridge.section}",
-                    style = tokens.typography.headline,
-                )
-                BasicText(
-                    text = state.hostError ?: connectionCopy,
-                    style = tokens.typography.body,
-                )
-                BasicText(
-                    text = state.nativeControlsUnavailableNotice,
-                    style = tokens.typography.footnote,
-                )
-            }
-        }
-
-        state.migrationNotice?.let { notice ->
-            OpenLessGlassSurface(
-                modifier = Modifier.fillMaxWidth(),
-                contentDescription = "Migration notice",
-            ) {
-                Column(
-                    modifier = Modifier.padding(tokens.spacing.card),
-                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
-                ) {
-                    BasicText(notice, style = tokens.typography.body)
-                    OpenLessSemanticButton(
-                        label = "OK",
-                        state = OpenLessComponentState(),
-                        onClick = { onIntent(ComposeHostIntent.DismissMigrationNotice) },
-                    )
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
-        ) {
-            OpenLessSemanticButton(
-                label = "Return to Views",
-                state = OpenLessComponentState(),
-                modifier = Modifier.weight(1f),
-                onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
+        when (ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id) {
+            PrimaryRouteId.HOME -> HomeRoute(
+                state = state.overview,
+                onIntent = { value -> onIntent(ComposeHostIntent.Overview(value)) },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
             )
-            if (state.hostError != null || state.bridge.error != null) {
-                OpenLessSemanticButton(
-                    label = "Retry",
-                    state = OpenLessComponentState(),
-                    modifier = Modifier.weight(1f),
-                    onClick = { onIntent(ComposeHostIntent.Retry) },
+            PrimaryRouteId.VOCABULARY -> VocabularyRoute(
+                state = state.bridge,
+                onIntent = { value -> onIntent(ComposeHostIntent.Vocabulary(value)) },
+                onBridgeIntent = { value -> onIntent(ComposeHostIntent.Bridge(value)) },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+            else -> {
+                BasicText(
+                    text = "OpenLess",
+                    modifier = Modifier.semantics { heading() },
+                    style = tokens.typography.largeTitle,
                 )
+                BasicText(
+                    text = "Compose host candidate",
+                    style = tokens.typography.title,
+                )
+                OpenLessGlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentDescription = "Compose host status",
+                ) {
+                    Column(
+                        modifier = Modifier.padding(tokens.spacing.card),
+                        verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+                    ) {
+                        BasicText(
+                            text = "${state.bridge.route} · ${state.bridge.section}",
+                            style = tokens.typography.headline,
+                        )
+                        BasicText(
+                            text = state.hostError ?: connectionCopy,
+                            style = tokens.typography.body,
+                        )
+                        BasicText(
+                            text = state.nativeControlsUnavailableNotice,
+                            style = tokens.typography.footnote,
+                        )
+                    }
+                }
+                state.migrationNotice?.let { notice ->
+                    OpenLessGlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentDescription = "Migration notice",
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(tokens.spacing.card),
+                            verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+                        ) {
+                            BasicText(notice, style = tokens.typography.body)
+                            OpenLessSemanticButton(
+                                label = "OK",
+                                state = OpenLessComponentState(),
+                                onClick = { onIntent(ComposeHostIntent.DismissMigrationNotice) },
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+                ) {
+                    OpenLessSemanticButton(
+                        label = "Return to Views",
+                        state = OpenLessComponentState(),
+                        modifier = Modifier.weight(1f),
+                        onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
+                    )
+                    if (state.hostError != null || state.bridge.error != null) {
+                        OpenLessSemanticButton(
+                            label = "Retry",
+                            state = OpenLessComponentState(),
+                            modifier = Modifier.weight(1f),
+                            onClick = { onIntent(ComposeHostIntent.Retry) },
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
             }
-        }
-
-            Spacer(modifier = Modifier.weight(1f))
         }
 
         OpenLessDock(

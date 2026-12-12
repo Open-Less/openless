@@ -1,0 +1,75 @@
+package com.openless.app.mainui.compose.host
+
+import com.openless.app.mainui.compose.bridge.ConnectionState
+import com.openless.app.mainui.compose.bridge.Issue14UiIntent
+import com.openless.app.mainui.compose.bridge.Issue14UiState
+import com.openless.app.mainui.compose.overview.OverviewIntent
+import com.openless.app.mainui.compose.navigation.PrimaryRouteId
+import com.openless.app.mainui.compose.routes.vocab.VocabularyFilter
+import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
+import com.openless.app.mainui.screens.NativeVocabulary
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ComposeHostRouteContractTest {
+    @Test
+    fun registryOwnsOnlyM6HomeAndVocabularyRootRoutes() {
+        assertEquals(
+            listOf(PrimaryRouteId.HOME, PrimaryRouteId.VOCABULARY),
+            ComposeHostRouteRegistry.registrations.map { it.id },
+        )
+        assertEquals(
+            listOf("overview", "vocabulary"),
+            ComposeHostRouteRegistry.registrations.map { it.bridgeRoute },
+        )
+        assertEquals(PrimaryRouteId.HOME, ComposeHostRouteRegistry.registrationFor("overview")?.id)
+        assertEquals(PrimaryRouteId.VOCABULARY, ComposeHostRouteRegistry.registrationFor("VOCABULARY")?.id)
+        assertNull(ComposeHostRouteRegistry.registrationFor("history"))
+        assertNull(ComposeHostRouteRegistry.registrationFor("style"))
+        assertNull(ComposeHostRouteRegistry.registrationFor("settings"))
+    }
+
+    @Test
+    fun homeCallbacksKeepOverviewIntentTypedAndDelegateSharedDestinationsToBridgeNavigation() {
+        assertEquals(
+            Issue14UiIntent.RetryStartup,
+            bridgeIntentForOverviewIntent(OverviewIntent.RetryStartup),
+        )
+        assertEquals(
+            Issue14UiIntent.Navigate("history", "translation"),
+            bridgeIntentForOverviewIntent(OverviewIntent.OpenHistory, section = "translation"),
+        )
+        assertEquals(
+            Issue14UiIntent.Navigate("settings", "marketplace"),
+            bridgeIntentForOverviewIntent(OverviewIntent.OpenSettings, section = "marketplace"),
+        )
+        assertNull(bridgeIntentForOverviewIntent(OverviewIntent.StartRecording))
+    }
+
+    @Test
+    fun vocabularyCallbacksKeepRouteIntentTypedAndUseTheExistingIssue14Boundary() {
+        val row = NativeVocabulary("v1", "hello", "", enabled = true)
+        assertEquals(
+            Issue14UiIntent.RefreshVocabulary,
+            bridgeIntentForVocabularyIntent(VocabularyRouteIntent.Refresh),
+        )
+        assertEquals(
+            Issue14UiIntent.SetVocabularyEnabled("v1", false),
+            bridgeIntentForVocabularyIntent(VocabularyRouteIntent.ToggleEnabled(row)),
+        )
+        assertNull(bridgeIntentForVocabularyIntent(VocabularyRouteIntent.Add))
+        assertNull(bridgeIntentForVocabularyIntent(VocabularyRouteIntent.Menu))
+        assertNull(bridgeIntentForVocabularyIntent(VocabularyRouteIntent.SetFilter(VocabularyFilter.ALL)))
+    }
+
+    @Test
+    fun bridgeStateProjectsHomeStateWithoutChangingRouteIdentityOrCallingCapabilities() {
+        val state = overviewUiStateForBridge(
+            Issue14UiState(connection = ConnectionState.CONNECTING),
+        )
+        assertTrue(state.backend is com.openless.app.mainui.compose.overview.OverviewBackendState.Connecting)
+        assertTrue(state.capability is com.openless.app.mainui.compose.overview.OverviewCapabilityState.Unknown)
+    }
+}
