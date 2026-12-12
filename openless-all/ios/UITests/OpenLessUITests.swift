@@ -213,8 +213,46 @@ final class OpenLessUITests: XCTestCase {
   }
 
   @MainActor
+  private func installSimulatorKeyboard() {
+    let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+    settings.launch()
+    let add = settings.buttons.matching(NSPredicate(
+      format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "添加新键盘", "Add New Keyboard"
+    )).firstMatch
+    func tapRow(_ row: XCUIElement, name: String) {
+      for _ in 0..<8 {
+        if row.exists && row.isHittable && row.frame.midY < settings.frame.maxY - 90 {
+          row.tap()
+          return
+        }
+        settings.swipeUp()
+      }
+      capture("keyboard-setup-\(name)")
+      XCTFail("Missing \(name) in Settings: \(settings.debugDescription)")
+    }
+    for labels in [["通用", "General"], ["键盘", "Keyboard"], ["键盘", "Keyboards"]] {
+      let row = settings.cells.containing(NSPredicate(format: "label IN %@", labels)).firstMatch
+      tapRow(row, name: labels[1])
+    }
+    let installed = settings.cells["app.openless.ios.keyboard"]
+    if !installed.exists {
+      XCTAssertTrue(add.waitForExistence(timeout: 8), settings.debugDescription)
+      add.tap()
+      let available = settings.cells["app.openless.ios"]
+      tapRow(available, name: "OpenLess")
+    }
+    capture("07c-system-keyboards")
+    XCTAssertTrue(installed.waitForExistence(timeout: 12), settings.debugDescription)
+  }
+
+  @MainActor
   func testRealOpenLessKeyboardExtensionCrispCandidatesAndTyping() throws {
     let app = XCUIApplication()
+    #if targetEnvironment(simulator)
+    if ProcessInfo.processInfo.environment["OPENLESS_INSTALL_TEST_KEYBOARD"] == "1" {
+      installSimulatorKeyboard()
+    }
+    #endif
     app.activate()
 
     let settingsTab = app.buttons["tab.settings"]
@@ -234,14 +272,32 @@ final class OpenLessUITests: XCTestCase {
     let controls = app.descendants(matching: .any)
     let nKey = controls["keyboardKey-n"].firstMatch
     if !nKey.waitForExistence(timeout: 2) {
-      let globe = app.buttons.matching(NSPredicate(format: "label IN %@", ["下一个键盘", "Next Keyboard", "Next keyboard"])).firstMatch
-      XCTAssertTrue(globe.waitForExistence(timeout: 3))
-      globe.press(forDuration: 1)
-      let keyboard = app.cells.matching(NSPredicate(format: "label BEGINSWITH 'OpenLess'")).firstMatch
-      XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
-      keyboard.tap()
+      let globe = app.buttons.matching(NSPredicate(
+        format: "label IN %@", ["下一个键盘", "下一键盘", "切换输入法", "Next Keyboard", "Next keyboard"]
+      )).firstMatch
+      for _ in 0..<4 {
+        let tutorial = app.staticTexts.matching(NSPredicate(
+          format: "label IN %@", ["快速切换键盘", "Quickly Change Keyboards",
+                                 "滑动手指将字母拼成词以快速键入。", "Slide your finger across the letters to type."]
+        )).firstMatch
+        if tutorial.exists {
+          app.buttons.matching(NSPredicate(format: "label IN %@", ["继续", "Continue"])).firstMatch.tap()
+        }
+        guard globe.waitForExistence(timeout: 5) else { break }
+        globe.press(forDuration: 1)
+        let keyboard = controls.matching(NSPredicate(format: "label BEGINSWITH 'OpenLess'")).firstMatch
+        if keyboard.waitForExistence(timeout: 2), keyboard.isHittable {
+          keyboard.tap()
+        } else if globe.isHittable {
+          globe.tap()
+        }
+        if nKey.waitForExistence(timeout: 8) { break }
+      }
     }
-    XCTAssertTrue(nKey.waitForExistence(timeout: 4))
+    guard nKey.waitForExistence(timeout: 4) else {
+      capture("keyboard-not-selected")
+      return XCTFail(app.debugDescription)
+    }
     capture("08-real-keyboard-idle")
     nKey.tap()
     controls["keyboardKey-i"].firstMatch.tap()

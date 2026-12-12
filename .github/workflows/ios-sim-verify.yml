@@ -29,7 +29,7 @@ jobs:
           python3 scripts/validate-project.py
 
       - name: Test the installed app and keyboard
-        timeout-minutes: 30
+        timeout-minutes: 40
         env:
           UI_RESULT_BUNDLE: ${{ runner.temp }}/OpenLess.xcresult
           OPENLESS_TEST_SENSEVOICE_MODEL_DIR: ${{ github.workspace }}/openless-all/ios/Resources/SenseVoiceCoreML
@@ -52,8 +52,7 @@ jobs:
           export IOS_SIMULATOR_ID="$device"
           xcrun simctl bootstatus "$device" -b
           xcrun simctl spawn "$device" defaults write NSGlobalDomain AppleLanguages -array zh-Hans en
-          xcrun simctl spawn "$device" defaults write com.apple.Preferences AppleKeyboards \
-            -array 'en_US@sw=QWERTY;hw=Automatic' app.openless.ios.keyboard
+          export TEST_RUNNER_OPENLESS_INSTALL_TEST_KEYBOARD=1
           bash scripts/test.sh ui
 
       - name: Export UI evidence
