@@ -29,6 +29,28 @@ import com.openless.app.mainui.compose.designsystem.OpenLessMochiAdapter
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 
+internal data class ComposeHostDockItem(
+    val route: String,
+    val label: String,
+)
+
+internal object ComposeHostDockContract {
+    val items = listOf(
+        ComposeHostDockItem("overview", "Overview"),
+        ComposeHostDockItem("history", "History"),
+        ComposeHostDockItem("vocabulary", "Vocabulary"),
+        ComposeHostDockItem("style", "Styles"),
+        ComposeHostDockItem("settings", "Settings"),
+    )
+
+    val labels = items.map { it.label }
+
+    fun selectedIndex(route: String): Int =
+        items.indexOfFirst { it.route == route }.takeIf { it >= 0 } ?: 0
+
+    fun routeAt(index: Int): String = items[index].route
+}
+
 /**
  * The explicit Compose candidate shell. It owns presentation only; feature
  * pages and Android capabilities remain on the Views/native fallback path.
@@ -74,13 +96,8 @@ private fun ComposeMochiShellContent(
     modifier: Modifier,
 ) {
     val tokens = OpenLessTheme.tokens
-    val selectedIndex = when (state.bridge.route) {
-        "vocabulary" -> 1
-        "style" -> 2
-        "settings" -> 3
-        else -> 0
-    }
-    val routeLabels = listOf("Overview", "Vocabulary", "Styles", "Settings")
+    val selectedIndex = ComposeHostDockContract.selectedIndex(state.bridge.route)
+    val routeLabels = ComposeHostDockContract.labels
     val connectionCopy = when (state.bridge.connection) {
         ConnectionState.IDLE -> "Compose host is idle."
         ConnectionState.CONNECTING -> "Connecting native presentation bridge…"
@@ -179,7 +196,7 @@ private fun ComposeMochiShellContent(
             labels = routeLabels,
             selectedIndex = selectedIndex,
             onSelected = { index ->
-                val route = listOf("overview", "vocabulary", "style", "settings")[index]
+                val route = ComposeHostDockContract.routeAt(index)
                 onIntent(ComposeHostIntent.Bridge(Issue14UiIntent.Navigate(route)))
             },
             modifier = Modifier

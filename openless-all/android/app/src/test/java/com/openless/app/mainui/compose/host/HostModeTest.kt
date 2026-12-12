@@ -19,6 +19,19 @@ class HostModeTest {
         assertEquals(true, ComposeHostState().nativeControlsUnavailableNotice.contains("Return to Views"))
     }
 
+    @Test fun historyUsesTheSharedDockSelectionAndNavigationMapping() {
+        assertEquals(
+            listOf("overview", "history", "vocabulary", "style", "settings"),
+            ComposeHostDockContract.items.map { it.route },
+        )
+        assertEquals(
+            listOf("Overview", "History", "Vocabulary", "Styles", "Settings"),
+            ComposeHostDockContract.labels,
+        )
+        assertEquals(1, ComposeHostDockContract.selectedIndex("history"))
+        assertEquals("history", ComposeHostDockContract.routeAt(1))
+    }
+
     @Test fun successfulStartClearsStaleHostError() {
         val recovered = ComposeHostState(
             bridge = com.openless.app.mainui.compose.bridge.Issue14UiState(
