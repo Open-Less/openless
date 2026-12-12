@@ -1,5 +1,5 @@
-import { UIAbility, Want, abilityAccessCtrl } from '@kit.AbilityKit';
-import { window } from '@kit.ArkUI';
+import { Configuration, UIAbility, Want, abilityAccessCtrl } from '@kit.AbilityKit';
+import { ColorMetrics, window } from '@kit.ArkUI';
 import { Boot } from '../common/Boot';
 import { Store } from '../common/Store';
 
@@ -42,9 +42,27 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
-    if (this.navWindow !== undefined) this.readNavigationInset(this.navWindow);
+    if (this.navWindow !== undefined) {
+      this.readNavigationInset(this.navWindow);
+      if (this.pageLoaded) this.applyWindowBackground(this.navWindow);
+    }
     if (this.pageLoaded) Store.put<boolean>('appForeground', true);
     if (this.clipboardRequested) this.requestClipboard();
+  }
+
+  onConfigurationUpdate(_config: Configuration): void {
+    if (this.pageLoaded && this.navWindow !== undefined) this.applyWindowBackground(this.navWindow);
+  }
+
+  private applyWindowBackground(mainWindow: window.Window): void {
+    try {
+      // Transparent bars also expose the window backing surface during transitions.
+      // Resolve against the ability so forced light/dark follows page resources.
+      const color: number = this.context.resourceManager.getColorByNameSync('c_bg');
+      mainWindow.setWindowBackgroundColor(ColorMetrics.numeric(color));
+    } catch (error) {
+      console.warn('[OpenLess Window] theme backing color unavailable');
+    }
   }
 
   onBackground(): void {
@@ -132,6 +150,11 @@ export default class EntryAbility extends UIAbility {
       await mainWindow.setWindowLayoutFullScreen(true);
       if (this.navWindow !== mainWindow) return;
       Store.put<boolean>('immersiveLayout', true);
+    } catch (error) {
+      console.warn('[OpenLess Window] fullscreen layout unavailable on this window');
+    }
+    if (this.navWindow !== mainWindow) return;
+    try {
       await mainWindow.setWindowSystemBarProperties({
         statusBarColor: '#00000000', navigationBarColor: '#00000000',
         enableStatusBarAnimation: false, enableNavigationBarAnimation: false
@@ -146,20 +169,34 @@ export default class EntryAbility extends UIAbility {
     // Bind before loadContent so Index observes the owning main window, never
     // an overlay returned by getLastWindow. Huawei rotation animation guide:
     // https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/arkts-rotation-transition-animation
+    let mainWindow: window.Window;
     try {
-      const mainWindow: window.Window = windowStage.getMainWindowSync();
-      Boot.mainWindow = mainWindow;
-      this.watchNavigation(mainWindow);
-      this.configureImmersion(mainWindow);
+      mainWindow = windowStage.getMainWindowSync();
     } catch (error) {
       Boot.mainWindow = undefined;
       console.error('[OpenLess Window] main window unavailable: ' + JSON.stringify(error));
+      this.loadPage(windowStage);
+      return;
     }
+    Boot.mainWindow = mainWindow;
+    this.watchNavigation(mainWindow);
+    // Deliver the first layout with fullscreen and bar policy already applied.
+    this.configureImmersion(mainWindow).then(() => {
+      if (this.navWindow === mainWindow) this.loadPage(windowStage, mainWindow);
+    });
+  }
+
+  private loadPage(windowStage: window.WindowStage, mainWindow?: window.Window): void {
     Boot.route = this.initialRoute;
-    windowStage.loadContent('pages/Index', () => {
-      if (this.navWindow !== undefined) this.readNavigationInset(this.navWindow);
+    windowStage.loadContent('pages/Index', (error) => {
+      if (this.navWindow !== mainWindow || (error && error.code !== 0)) return;
+      if (mainWindow !== undefined) {
+        // The window API only supports setting its backing color after loadContent.
+        this.applyWindowBackground(mainWindow);
+        this.readNavigationInset(mainWindow);
+      }
       this.pageLoaded = true;
-      if (this.clipboardRequested) { this.clipboardRequested = false; this.requestClipboard(); }
+      if (this.clipboardRequested) this.requestClipboard();
     });
   }
 }

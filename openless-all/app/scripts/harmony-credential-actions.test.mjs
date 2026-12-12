@@ -394,7 +394,7 @@ console.log(
   'Harmony credential actions: modal/back, busy guards, local drafts, explicit activation, origin routing and style restoration passed',
 );
 
-assert.match(shell, /Stack\(\{ alignContent: Alignment\.Bottom \}\)/);
+assert.match(shell, /Stack\(\{ alignContent: Alignment\.BottomEnd \}\)/);
 assert.match(shell, /this\.floatingDock\(\)/);
 assert.match(credentials, /bindSheet\(\$\$this\.editorOpen, this\.editorCard/);
 assert.match(credentials, /onWillDismiss: \(\) => this\.closeEditor\(\)/,

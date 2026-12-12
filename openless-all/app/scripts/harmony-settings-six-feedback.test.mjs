@@ -86,8 +86,7 @@ test('feedback 5: logged-out lock prompt and logged-in 58vp orbit are distinct o
   for (const text of ['未登录 GitHub，仅在本机保存词典与风格', '前往登录']) {
     assert.ok(html.includes(text)); assert.ok(presentation.includes(text));
   }
-  assert.match(presentation, /https:\/\/github.com\/' \+ this.name/);
-  assert.match(presentation, /alt\(\$r\('app.media.account_user'\)\)\.width\(58\)\.height\(58\)/);
+  assert.match(presentation, /AccountMark\(\{ markSize: 58, loggedIn: true \}\)/);
   assert.match(presentation, /account_user'\)\)\.width\(28\)\.height\(28\)/);
   const loggedOut = section(presentation, "Text('未登录 GitHub", '/** renderAccountScreen');
   assert.match(loggedOut, /Text\('前往登录'\)[\s\S]*onClick\(\(\) => this.onTap\(\)\)/);
@@ -113,5 +112,5 @@ test('feedback 6: account static copy is sourced from HTML, with real OAuth valu
   assert.match(controller, /state.uri = LoginSession.flow\?\.verificationUri/);
   assert.match(controller, /state.code = LoginSession.flow\?\.userCode/);
   assert.doesNotMatch(settings + presentation, /appergb|WDJB-MJHT|842/);
-  assert.match(presentation, /width\(84\)\.height\(84\)/);
+  assert.match(presentation, /AccountMark\(\{ markSize: 84, loggedIn: this\.loggedIn \}\)/);
 });

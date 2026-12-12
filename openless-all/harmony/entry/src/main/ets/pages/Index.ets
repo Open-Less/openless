@@ -6,7 +6,7 @@ import { WindowWatcher } from '../common/Breakpoint';
 import { Boot } from '../common/Boot';
 import { PcShortcuts } from '../common/PcShortcuts';
 import { Store } from '../common/Store';
-import { Palette, Radius, Space, Type, Leading } from '../common/Theme';
+import { Layout, Palette, Radius, Space, Type, Leading } from '../common/Theme';
 import { AppShell } from '../components/AppShell';
 import { symbolOf } from '../components/Icons';
 import { Nav } from '../components/Nav';
@@ -46,6 +46,7 @@ struct Index {
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('immersiveLayout') immersiveLayout: boolean = false;
   @StorageLink('keyboardVisible') keyboardVisible: boolean = false;
+  @State private dockMoreOpen: boolean = false;
   @State private ready: boolean = false;
   @State private startupError: string = '';
   /** A new Want while the app is running arrives here, not in aboutToAppear. */
@@ -96,6 +97,12 @@ struct Index {
 
   /** Same owning-page policy for system back and the visible back affordance. */
   onBackPress(): boolean {
+    if (this.dockMoreOpen && !Nav.blocked() && !Nav.isSecondary(this.route) &&
+      !Layout.isWide(this.bp) && !this.keyboardVisible &&
+      !(this.route === Nav.VOCAB && AppStorage.get<boolean>('vocabSelecting') === true)) {
+      this.dockMoreOpen = false;
+      return true;
+    }
     // Nav requests dismissal from the modal owner; it never clears busy state.
     return Nav.back();
   }
@@ -211,13 +218,21 @@ struct Index {
 
   build() {
     Stack() {
+      // The canvas lays out into the system edges; expandSafeArea on the root
+      // alone only expands drawing, not the bounds of the gradient layer.
+      Stack() {}
+        .width(LayoutPolicy.matchParent).height(LayoutPolicy.matchParent)
+        .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+        .backgroundColor(Palette.bg())
+        .linearGradient({ angle: 180, colors: [[this.canvasStyle === 'sky' ? Palette.canvasAccent(this.accentIndex) : Palette.bg(), 0], [Palette.bg(), 0.85]] })
+        .hitTestBehavior(HitTestMode.None)
       Column() {
         if (this.startupError.length > 0) {
           this.failure()
         } else if (!this.ready) {
           this.loading()
         } else {
-          AppShell()
+          AppShell({ dockMoreOpen: $dockMoreOpen })
         }
       }
       .width('100%')
@@ -227,10 +242,7 @@ struct Index {
         bottom: this.immersiveLayout && !this.keyboardVisible ? Math.max(this.systemBottomVp, this.navBarBottomVp) : 0 })
     }
     .width('100%').height('100%')
-    // Paint the expanded root itself: a child canvas can stop at the old safe
-    // boundary while fullscreen/insets are being delivered asynchronously.
     .backgroundColor(Palette.bg())
-    .linearGradient({ angle: 180, colors: [[this.canvasStyle === 'sky' ? Palette.canvasAccent(this.accentIndex) : Palette.bg(), 0], [Palette.bg(), 0.85]] })
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 
@@ -249,7 +261,6 @@ struct Index {
     .width('100%')
     .height('100%')
     .justifyContent(FlexAlign.Center)
-    .backgroundColor(Palette.bg())
   }
 
   @Builder
@@ -285,6 +296,5 @@ struct Index {
     .height('100%')
     .justifyContent(FlexAlign.Center)
     .padding(Space.xl)
-    .backgroundColor(Palette.bg())
   }
 }

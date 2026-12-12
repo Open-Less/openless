@@ -23,7 +23,7 @@ function thumbClass(globals) {
 
 test('hidden Dock retains native host geometry and shadow nodes rather than collapsing or remounting', () => {
   const shell = read('components/AppShell.ets');
-  assert.match(shell, /Stack\(\{ alignContent: Alignment\.Bottom \}\)/, 'a retained dock overlays content without consuming secondary-page space');
+  assert.match(shell, /Stack\(\{ alignContent: Alignment\.BottomEnd \}\)/, 'a retained dock overlays content without consuming secondary-page space');
   assert.doesNotMatch(shell, /\.tabBar\(/, 'the native menu anchor must not be rebuilt by TabBar route updates');
   assert.doesNotMatch(shell, /barHeight\([^\n]*(?:dockHidden|usesRail|\?)/, 'visibility is not a geometry change');
   const builder = shell.slice(shell.indexOf('  floatingDock()'), shell.indexOf('  private handleKey('));

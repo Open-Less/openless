@@ -2,10 +2,10 @@ import { I18n } from '../common/I18n';
 import { PcActions } from '../common/PcActions';
 import { LoginSession } from '../data/LoginSession';
 import { PcShortcuts } from '../common/PcShortcuts';
-import { Layout, Palette, Size, Type } from '../common/Theme';
+import { Layout, Palette, Size, Space, Type } from '../common/Theme';
 import { IconButton, PageBackBar, notify } from './Kit';
 import { Nav } from './Nav';
-import { ProductDock, ProductRail } from './ProductNavigation';
+import { DockMoreMenu, ProductDock, ProductRail } from './ProductNavigation';
 import { CredentialsPage } from '../pages/CredentialsPage';
 import { HistoryPage } from '../pages/HistoryPage';
 import { CorrectionsPage, StylePage, VocabPage } from '../pages/LibraryPages';
@@ -23,6 +23,7 @@ import { LocalAsrPage } from '../pages/ModelsPage';
  */
 @Component
 export struct AppShell {
+  @Link dockMoreOpen: boolean;
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @StorageLink('appearanceOpacity') appearanceOpacity: number = 1;
   @StorageLink('bp') bp: string = 'sm';
@@ -71,7 +72,7 @@ export struct AppShell {
       }
       // The dock is a persistent sibling, not a rebuilt native TabBar builder.
       // A delayed TabBar update must never dismiss a newly opened + menu.
-      Stack({ alignContent: Alignment.Bottom }) {
+      Stack({ alignContent: Alignment.BottomEnd }) {
           Column() {
             if (Nav.isSecondary(this.route) && this.route !== Nav.MARKET) {
               Stack({ alignContent: Alignment.Center }) {
@@ -112,6 +113,10 @@ export struct AppShell {
           .height('100%')
           .id('shell-content-viewport')
         this.floatingDock()
+        if (this.dockMoreOpen && !this.dockHidden()) {
+          DockMoreMenu({ moreOpen: $dockMoreOpen })
+            .margin({ right: Space.md, bottom: Layout.DOCK_HEIGHT + Space.xs })
+        }
       }
       // Index owns system insets; the dock adds no second navigation inset.
       .clip(false)
@@ -131,7 +136,7 @@ export struct AppShell {
   floatingDock() {
     Row() {
       // Retain the same platter, menu button and shadows across routes/resizes.
-      ProductDock({ route: this.route, navBarBottomVp: this.navBarBottomVp })
+      ProductDock({ route: this.route, navBarBottomVp: this.navBarBottomVp, moreOpen: $dockMoreOpen })
     }
     .width('100%')
     .justifyContent(FlexAlign.Center)

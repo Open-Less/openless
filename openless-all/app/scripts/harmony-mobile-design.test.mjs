@@ -86,7 +86,7 @@ test('final DESIGN_SPEC maps four stable roots and all global menu tasks to nati
   Nav.openPrimary(Nav.STYLE);
   assert.equal(state.get('styleSection'), 0);
   const navigation = read('components/ProductNavigation.ets');
-  assert.match(navigation, /bindMenu\(this\.moreMenu/);
+  assert.match(navigation, /this\.action\('风格市场', Nav\.MARKET\)/);
   assert.doesNotMatch(navigation, /this\.expanded\(\)/);
 });
 

@@ -126,7 +126,7 @@ assert.match(nav, /pillGradient\(\)/, 'dock keeps a stable native painted gradie
 assert.match(ets('common/Theme.ets'), /static readonly DOCK_HEIGHT: number = 56;/);
 assert.match(nav, /const DOCK_GAP: number = 10;/);
 assert.match(nav, /\.id\('dock-more'\)[\s\S]*?\.width\(DOCK_HEIGHT\)/);
-assert.match(nav, /\.bindMenu\(this\.moreMenu/);
+assert.match(nav, /\.id\('dock-more-menu'\)/);
 assert.doesNotMatch(nav, /this\.expanded\(\)/);
 const metrics = ets('components/overview/TodayMetricsCard.ets');
 assert.match(

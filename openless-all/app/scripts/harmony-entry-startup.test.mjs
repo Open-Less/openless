@@ -51,6 +51,7 @@ vm.runInNewContext(
 );
 const mainWindow = {
   name: 'owning-main-window', on() {}, off() {},
+  setWindowLayoutFullScreen: async () => {}, setWindowSystemBarProperties: async () => {},
   getUIContext: () => ({ px2vp: (px) => px }),
   getWindowAvoidArea: () => ({ bottomRect: { height: 0 } }),
 };
@@ -69,6 +70,7 @@ for (const want of [undefined, {}, { parameters: {} }]) {
   ability.onForeground();
   ability.onWindowStageCreate(stage);
   ability.onNewWant();
+  await new Promise(setImmediate);
   ability.onForeground();
 }
 assert.deepEqual(pages, ['pages/Index', 'pages/Index', 'pages/Index']);
@@ -76,6 +78,7 @@ assert.equal(requests.length, 0, 'normal launches must not request clipboard acc
 const ability = new exports.default();
 ability.onCreate({ parameters: { requestClipboardPermission: true } });
 ability.onWindowStageCreate(stage);
+await new Promise(setImmediate);
 assert.equal(
   requests.length,
   0,
@@ -84,7 +87,6 @@ assert.equal(
 clipboardAccess = true;
 ability.onNewWant({ parameters: { requestClipboardPermission: true } });
 ability.onForeground();
-ability.onWindowStageCreate(stage);
 assert.deepEqual(
   requests,
   [['ohos.permission.READ_PASTEBOARD']],
@@ -101,8 +103,11 @@ assert.deepEqual(
   assert.equal(stored.has('bpOverride'), false, 'launch arguments cannot lock responsive layout');
   ability.onWindowStageCreate(stage);
   assert.equal(Boot.mainWindow, mainWindow);
+  const loadedBeforeDestroy = pages.length;
   ability.onWindowStageDestroy();
   assert.equal(Boot.mainWindow, undefined, 'destroyed window references must be released');
+  await new Promise(setImmediate);
+  assert.equal(pages.length, loadedBeforeDestroy, 'a destroyed stage must not start Index later');
 }
 console.log(
   'Harmony entry startup: absent launch arguments, page loading, deep links and clipboard capability gating passed',

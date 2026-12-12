@@ -46,9 +46,12 @@ test('full-window canvas is outside inset foreground and survives secondary rout
   const build = index.slice(index.indexOf('  build()'), index.indexOf('  @Builder\n  loading()'));
   assert.match(build, /Stack\(\)/);
   const gradient = build.indexOf('.linearGradient(');
-  const foreground = build.indexOf('AppShell()');
+  const foreground = build.indexOf('AppShell(');
   const insets = build.indexOf('.padding({ top:');
-  assert.ok(foreground > 0 && foreground < insets && insets < gradient, 'canvas paints the expanded root, not an inset child');
+  assert.ok(gradient > 0 && gradient < foreground && foreground < insets, 'canvas is a separate, uninset layer behind all foreground states');
+  assert.match(build.slice(0, gradient), /\.height\(LayoutPolicy\.matchParent\)\s*\.ignoreLayoutSafeArea\(\[LayoutSafeAreaType\.SYSTEM\], \[LayoutSafeAreaEdge\.TOP, LayoutSafeAreaEdge\.BOTTOM\]\)/);
+  assert.match(build.slice(gradient, foreground), /\.hitTestBehavior\(HitTestMode\.None\)/);
+  assert.doesNotMatch(index.slice(index.indexOf('  loading()')), /\.justifyContent\(FlexAlign\.Center\)[\s\S]*?\.backgroundColor\(Palette\.bg\(\)\)/);
   assert.ok(build.indexOf('.expandSafeArea(') > gradient);
   assert.match(build, /\.backgroundColor\(Palette\.bg\(\)\)/);
   assert.equal((build.match(/\.padding\(\{ top:/g) ?? []).length, 1);

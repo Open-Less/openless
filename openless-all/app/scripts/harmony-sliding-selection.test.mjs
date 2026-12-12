@@ -30,7 +30,7 @@ test('Dock retains one sliding thumb; source filters delegate selection to offic
   assert.doesNotMatch(track, /\.shadow\(|\.animation\(|backgroundColor\(index === this\.selected/);
   const dock = read('components/ProductNavigation.ets');
   assert.equal((dock.match(/SlidingSelection\(/g) ?? []).length, 1);
-  const item = dock.slice(dock.indexOf('  item('), dock.indexOf('  moreMenu()'));
+  const item = dock.slice(dock.indexOf('  item('), dock.indexOf('export struct DockMoreMenu'));
   assert.match(item, /backgroundColor\(Color\.Transparent\)/);
   assert.doesNotMatch(item, /\.shadow\(|\.animation\(/, 'old and new buttons can never cast selected shadows');
 });

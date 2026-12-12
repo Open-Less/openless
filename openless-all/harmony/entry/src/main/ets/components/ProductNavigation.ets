@@ -12,7 +12,7 @@ const DOCK_GAP: number = 10;
  * Huawei multi-input guidance:
  * https://developer.huawei.com/consumer/cn/doc/best-practices-V14/bpta-multi-interaction-V14
  */
-/** Final mobile DESIGN_SPEC.navV2: 概览 / 词典 / 风格 / 设置 + native menu.
+/** Final mobile DESIGN_SPEC.navV2: 概览 / 词典 / 风格 / 设置 + more actions.
  * API 23 native painted surface, with no asynchronous backdrop handoff.
  */
 @Component
@@ -21,6 +21,7 @@ export struct ProductDock {
   @State private press: PressFeedback = new PressFeedback();
   @Prop route: string = Nav.OVERVIEW;
   @Prop navBarBottomVp: number = 0;
+  @Link moreOpen: boolean;
   @StorageLink('styleSection') section: number = 0;
   /** Opaque stops are deterministic from the first composition frame. */
   private pillGradient(): LinearGradientOptions {
@@ -44,7 +45,6 @@ export struct ProductDock {
   }
 
   build() {
-    // Native popup is window-managed, never clipped by a card-local container.
     Row({ space: DOCK_GAP }) {
       Stack({ alignContent: Alignment.Start }) {
         SlidingSelection({ count: Nav.DOCK_MAIN.length, selected: this.activeIndex(),
@@ -72,12 +72,12 @@ export struct ProductDock {
       .id('dock-more')
       .width(DOCK_HEIGHT)
       .height(DOCK_HEIGHT)
-      .accessibilityText('更多：风格市场、翻译、历史')
+      .accessibilityText(this.moreOpen ? '收起更多操作' : '展开更多操作')
       .stateEffect(false)
       .hoverEffect(HoverEffect.None)
       .scale({ x: this.press.value('more'), y: this.press.value('more') })
       .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, 'more', 0.92))
-      .bindMenu(this.moreMenu, { placement: Placement.TopRight })
+      .onClick(() => { this.moreOpen = !this.moreOpen; })
       .linearGradient(this.pillGradient())
       .backgroundColor($r('app.color.c_dock_surface_lo'))
       .borderRadius(Radius.pill)
@@ -127,14 +127,35 @@ export struct ProductDock {
     })
   }
 
-  @Builder
-  moreMenu() {
-    Menu() {
-      MenuItem({ content: '风格市场' }).onClick(() => Nav.go(Nav.MARKET))
-      MenuItem({ content: '翻译' }).onClick(() => Nav.go(Nav.TRANSLATION))
-      MenuItem({ content: '历史' }).onClick(() => Nav.go(Nav.HISTORY))
-      MenuItem({ content: '选取助手（应用内）' }).onClick(() => Nav.go(Nav.SELECTION))
+}
+
+/** In-tree, non-modal actions: the Settings tab remains directly tappable. */
+@Component
+export struct DockMoreMenu {
+  @Link moreOpen: boolean;
+
+  build() {
+    Column() {
+      this.action('风格市场', Nav.MARKET)
+      this.action('翻译', Nav.TRANSLATION)
+      this.action('历史', Nav.HISTORY)
+      this.action('选取助手（应用内）', Nav.SELECTION)
     }
+    .id('dock-more-menu')
+    .width(224).padding(Space.xs)
+    .backgroundColor(Palette.card()).borderRadius(Radius.card)
+    .border({ width: 0.5, color: Palette.line() }).shadow(dockShadow())
+  }
+
+  @Builder
+  action(label: string, route: string) {
+    Button(label, { type: ButtonType.Normal })
+      .width('100%').height(Size.touch).borderRadius(Radius.control)
+      .fontSize(Type.label).fontColor(Palette.text1()).backgroundColor(Color.Transparent)
+      .onClick(() => {
+        this.moreOpen = false;
+        Nav.go(route);
+      })
   }
 }
 

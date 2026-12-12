@@ -84,7 +84,7 @@ assert.doesNotMatch(navigation, /backgroundColor\(this\.primaryActive\(id\)/, 'b
 assert.match(navigation, /SlidingSelection\(\{ count: Nav\.DOCK_MAIN\.length/);
 assert.doesNotMatch(navigation, /uiMaterial|systemMaterial|backgroundBlurStyle/, 'dock surface must not change when backdrop composition becomes ready');
 const shell = source('components/AppShell.ets');
-assert.match(shell, /Stack\(\{ alignContent: Alignment\.Bottom \}\)/);
+assert.match(shell, /Stack\(\{ alignContent: Alignment\.BottomEnd \}\)/);
 assert.match(shell, /this\.floatingDock\(\)/);
 assert.doesNotMatch(shell, /\.tabBar\(/, 'route updates cannot rebuild the menu anchor through a TabBar builder');
 const dockHead =
@@ -93,7 +93,7 @@ const dockHead =
     .replace(/^import .*;\n/gm, '')
     .replace(/^@Component\n/gm, '')
     .replace(/@(Prop|StorageLink)\('[^']*'\)\s*/g, '')
-    .replace(/@(Prop|State)\s+/g, '')
+    .replace(/@(Prop|State|Link)\s+/g, '')
     .replace('export struct ProductDock', 'export class ProductDock') + '\n}\n';
 const dockExports = {};
 vm.runInNewContext(

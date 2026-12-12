@@ -29,7 +29,7 @@ function storage() {
   return { values, AppStorage: { get: (key) => values.get(key) }, Store: { put: (key, value) => values.set(key, value) } };
 }
 
-test('the owning window supplies live navigation-bar insets in vp, with teardown guards', () => {
+test('the owning window supplies live navigation-bar insets in vp, with teardown guards', async () => {
   const state = storage();
   const { default: EntryAbility } = load(ets('entryability/EntryAbility.ets'), {
     ...state, Boot: {}, UIAbility: class {}, window: { AvoidAreaType: { TYPE_NAVIGATION_INDICATOR: 4 } },
@@ -37,6 +37,7 @@ test('the owning window supplies live navigation-bar insets in vp, with teardown
   let callback;
   let ready = false;
   const mainWindow = {
+    setWindowLayoutFullScreen: async () => {}, setWindowSystemBarProperties: async () => {},
     getWindowAvoidArea: () => ({ bottomRect: { height: 42 } }),
     getUIContext() { assert.ok(ready); return { px2vp: (px) => px / 2 }; },
     on(name, listener) { assert.equal(name, 'avoidAreaChange'); callback = listener; },
@@ -44,6 +45,7 @@ test('the owning window supplies live navigation-bar insets in vp, with teardown
   };
   const ability = new EntryAbility();
   ability.onWindowStageCreate({ getMainWindowSync: () => mainWindow, loadContent(_page, done) { ready = true; done(); } });
+  await new Promise(setImmediate);
   assert.equal(state.values.get('navBarBottomVp'), 21);
   callback({ type: 0, area: { bottomRect: { height: 100 } } });
   assert.equal(state.values.get('navBarBottomVp'), 21);

@@ -139,12 +139,12 @@ assert.doesNotMatch(shell + theme, /NO_RAIL/, 'wide navigation must not be force
 assert.match(shell, /Layout\.bodyMax/, 'split pages must not be limited to single-column width');
 assert.match(index, /return Nav\.back\(\)/, 'system back follows the shared navigation model');
 
-// 3b. Final mobile dock: stable four destinations + a native global menu.
+// 3b. Final mobile dock: stable four destinations + global actions.
 for (const label of ['风格市场', '翻译', '历史']) {
-  assert.ok(navigation.includes(`content: '${label}'`), `global menu must offer ${label}`);
+  assert.ok(navigation.includes(`this.action('${label}',`), `global menu must offer ${label}`);
 }
 assert.match(nav, /DOCK_MAIN: string\[\] = \[Nav\.OVERVIEW, Nav\.VOCAB, Nav\.STYLE, Nav\.SETTINGS\]/);
-assert.match(navigation, /\.bindMenu\(this\.moreMenu/);
+assert.match(navigation, /export struct DockMoreMenu[\s\S]*?Button\(label, \{ type: ButtonType\.Normal \}\)/);
 assert.doesNotMatch(navigation, /this\.expanded\(\)/);
 assert.doesNotMatch(navigation, /animateDock|Motion\.dock/, 'route changes must not animate the entire dock surface');
 assert.doesNotMatch(shell, /DockScrim\(/, 'the dock material must not get an extra opaque scrim');

@@ -57,6 +57,50 @@ test('fullscreen configuration uses transparent bars, real insets, and drops lat
   assert.match(index, /expandSafeArea\(\[SafeAreaType\.SYSTEM\], \[SafeAreaEdge\.TOP, SafeAreaEdge\.BOTTOM\]\)/);
 });
 
+test('first page waits for both bar settings and updates the window backing with the live theme', async () => {
+  const events = [];
+  let color = 0xfff0f2f6;
+  const { default: EntryAbility } = compile(read('entryability/EntryAbility.ets'), {
+    UIAbility: class { context = { resourceManager: { getColorByNameSync: (name) => {
+      assert.equal(name, 'c_bg');
+      return color;
+    } } }; },
+    ColorMetrics: { numeric: (value) => value }, Boot: {}, Store: { put() {} },
+    window: { AvoidAreaType: { TYPE_SYSTEM: 0, TYPE_NAVIGATION_INDICATOR: 4 } },
+  });
+  let finishBars;
+  let finishLoad;
+  const target = {
+    on() {}, off() {},
+    setWindowLayoutFullScreen: async () => events.push('fullscreen'),
+    setWindowSystemBarProperties: () => new Promise((resolve) => {
+      events.push('bars');
+      finishBars = resolve;
+    }),
+    setWindowBackgroundColor: (value) => events.push(value),
+  };
+  const ability = new EntryAbility();
+  ability.onWindowStageCreate({ getMainWindowSync: () => target, loadContent(page, callback) {
+    events.push(page);
+    finishLoad = callback;
+  } });
+  await tick();
+  assert.deepEqual(events, ['fullscreen', 'bars']);
+  finishBars();
+  await tick();
+  assert.deepEqual(events, ['fullscreen', 'bars', 'pages/Index']);
+  finishLoad();
+  assert.equal(events.at(-1), 0xfff0f2f6);
+  color = 0xff000000;
+  ability.onConfigurationUpdate({});
+  assert.equal(events.at(-1), 0xff000000);
+  ability.onWindowStageDestroy();
+  const count = events.length;
+  ability.onConfigurationUpdate({});
+  finishLoad();
+  assert.equal(events.length, count, 'configuration and stale load callbacks cannot paint a destroyed window');
+});
+
 test('all four static SVGs exactly match the mobile prototype, not approximate hand drawings', () => {
   const script = new URL('../../harmony/scripts/extract-home-icons.mjs', import.meta.url);
   const result = execFileSync(process.execPath, [script.pathname, '--check'], { encoding: 'utf8' });

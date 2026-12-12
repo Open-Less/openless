@@ -2,6 +2,26 @@ import { accentShadow, Palette, Type } from '../../common/Theme';
 import { Group } from '../Kit';
 import { symbolOf } from '../Icons';
 
+/** Use the packaged account mark on both screens; route entry never starts an avatar request. */
+@Component
+struct AccountMark {
+  @Prop markSize: number = 58;
+  @Prop loggedIn: boolean = false;
+
+  build() {
+    Stack() {
+      if (this.loggedIn) {
+        Image($r('app.media.account_github')).width(this.markSize / 2).height(this.markSize / 2)
+          .objectFit(ImageFit.Contain).fillColor(Palette.text1()).accessibilityLevel('no')
+      } else {
+        Image($r('app.media.account_user')).width(this.markSize / 2).height(this.markSize / 2)
+          .objectFit(ImageFit.Contain).accessibilityLevel('no')
+      }
+    }.width(this.markSize).height(this.markSize).borderRadius(this.markSize / 2)
+      .backgroundColor(this.loggedIn ? Palette.accentSoft() : Palette.cardAlt())
+  }
+}
+
 /** renderNav2SearchableBody: two genuinely different L1 account states. */
 @Component
 export struct SettingsAccountEntry {
@@ -14,8 +34,7 @@ export struct SettingsAccountEntry {
     if (this.loggedIn) {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 14 }) {
-          Image('https://github.com/' + this.name + '.png?size=116')
-            .alt($r('app.media.account_user')).width(58).height(58).borderRadius(29).objectFit(ImageFit.Cover)
+          AccountMark({ markSize: 58, loggedIn: true })
           Column({ space: 3 }) {
             Text(this.name).fontSize(20).fontWeight(650).fontColor(Palette.text1())
             Text('GitHub 已登录 · ' + this.syncLabel).fontSize(13.5).fontColor(Palette.text2())
@@ -122,15 +141,7 @@ export struct AccountHero {
 
   build() {
     Column() {
-      Stack() {
-        if (this.loggedIn) {
-          Image('https://github.com/' + this.name + '.png?size=168')
-            .alt($r('app.media.account_user')).width(84).height(84).borderRadius(42).objectFit(ImageFit.Cover)
-        } else {
-          Image($r('app.media.account_user')).width(42).height(42).objectFit(ImageFit.Contain)
-        }
-      }.width(84).height(84).borderRadius(42)
-        .backgroundColor(this.loggedIn ? Palette.accent() : Palette.cardAlt()).margin({ bottom: 12 })
+      AccountMark({ markSize: 84, loggedIn: this.loggedIn }).margin({ bottom: 12 })
         .shadow(this.loggedIn ? accentShadow() : { radius: 0, color: Color.Transparent })
       Text(this.loggedIn ? this.name : '欢迎使用 OpenLess')
         .fontSize(22).fontWeight(600).fontColor(Palette.text1()).textAlign(TextAlign.Center)

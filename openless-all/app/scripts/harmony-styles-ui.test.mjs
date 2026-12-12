@@ -35,7 +35,7 @@ function harness(overrides = {}) {
 
 test('Dock uses neutral HTML indicator with no thumb shadow, native pressed tint or opacity dimming', () => {
   const dock = read('components/ProductNavigation.ets');
-  const item = dock.slice(dock.indexOf('  item('), dock.indexOf('  moreMenu()'));
+  const item = dock.slice(dock.indexOf('  item('), dock.indexOf('export struct DockMoreMenu'));
   assert.match(item, /stateEffect\(false\)/);
   assert.match(item, /HoverEffect\.None/);
   assert.match(item, /\.onTouch\(\(event: TouchEvent\) => this\.press\.touch\(this\.getUIContext\(\), event, id, 0\.93\)\)/);
