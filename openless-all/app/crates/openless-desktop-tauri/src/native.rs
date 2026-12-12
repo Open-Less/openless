@@ -17,16 +17,22 @@ pub fn configure(context: &mut tauri::Context<tauri::Wry>) -> Option<PathBuf> {
         return None;
     }
     let helper = format!("openless-native-capsule{}", std::env::consts::EXE_SUFFIX);
-    let mut path = std::env::current_exe().ok()?.with_file_name(&helper);
-    if cfg!(debug_assertions) && !path.is_file() {
-        path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../openless-native-capsule/target/debug")
-            .join(helper);
-    }
-    if !path.is_file() {
+    let executable = std::env::current_exe().ok()?;
+    let executable_dir = executable.parent()?;
+    let candidates = [
+        Some(executable_dir.join(&helper)),
+        #[cfg(windows)]
+        Some(executable_dir.join("resources").join(&helper)),
+        cfg!(debug_assertions).then(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../openless-native-capsule/target/debug")
+                .join(&helper)
+        }),
+    ];
+    let Some(path) = candidates.into_iter().flatten().find(|path| path.is_file()) else {
         log::warn!("native desktop helper unavailable");
         return None;
-    }
+    };
     let main = context
         .config_mut()
         .app

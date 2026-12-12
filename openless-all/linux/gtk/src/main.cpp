@@ -466,7 +466,7 @@ void stopBackend(GSubprocess *backend) {
     struct Wait { GMainLoop *loop; guint timer = 0; GSubprocess *process; };
     Wait wait{g_main_loop_new(nullptr, FALSE), 0, backend};
     g_subprocess_send_signal(backend, SIGTERM);
-    wait.timer = g_timeout_add_seconds(2, +[](gpointer data) -> gboolean {
+    wait.timer = g_timeout_add_seconds(12, +[](gpointer data) -> gboolean {
         auto *wait = static_cast<Wait *>(data); wait->timer = 0;
         g_subprocess_force_exit(wait->process); return G_SOURCE_REMOVE;
     }, &wait);

@@ -1605,11 +1605,13 @@ impl Coordinator {
 
 fn schedule_capsule_idle(inner: &Arc<Inner>, delay_ms: u64) {
     let expected_epoch = inner.capsule_event_epoch.load(Ordering::SeqCst);
-    let inner = Arc::clone(inner);
     let spawner = inner.host.clone();
+    let inner = Arc::downgrade(inner);
     spawner.spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-        hide_capsule_if_all_sessions_idle(&inner, expected_epoch);
+        if let Some(inner) = inner.upgrade() {
+            hide_capsule_if_all_sessions_idle(&inner, expected_epoch);
+        }
     });
 }
 

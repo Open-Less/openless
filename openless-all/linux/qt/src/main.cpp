@@ -1013,7 +1013,7 @@ int main(int argc, char **argv) {
         *stopping = true;
         if (backend && backend->state() != QProcess::NotRunning) {
             backend->terminate();
-            if (!backend->waitForFinished(2000)) {
+            if (!backend->waitForFinished(12000)) {
                 backend->kill();
                 backend->waitForFinished(2000);
             }
@@ -1035,7 +1035,7 @@ int main(int argc, char **argv) {
     // 崩溃」。这里先收掉后端子进程，然后跳过整个析构链直接退出。
     if (backend && backend->state() != QProcess::NotRunning) {
         backend->terminate();
-        backend->waitForFinished(2000);
+        backend->waitForFinished(12000);
     }
     if (backend && backend->state() != QProcess::NotRunning) {
         backend->kill();

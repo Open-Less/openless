@@ -323,7 +323,12 @@ mod tests {
         assert_eq!(old_data.collector.references[0].inline.as_deref(), Some("last pre-stop copy\nkept in full"));
         assert_eq!(new.collector.references.len(), 1);
         assert_eq!(new.collector.references[0].inline.as_deref(), Some("new recording only"));
+        drop(old_data);
         sessions().lock().remove(&id);
+        drop(old);
+        drop(backend);
+        drop(_preferences);
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -345,7 +350,10 @@ mod tests {
         assert!(!authorized(&session));
         assert!(!session.data.lock().dir.join("copy2.txt").exists());
         sessions().lock().remove(&id);
+        drop(session);
         drop(backend);
+        drop(preferences);
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
