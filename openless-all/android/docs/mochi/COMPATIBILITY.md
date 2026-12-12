@@ -28,9 +28,11 @@ release source incompatibility. The adapter must therefore own all dependency
 translation and must not expose Mochi types to feature code.
 
 The current OpenLess module uses direct Compose 1.8.3 artifacts and does not
-currently resolve the ledger's Mochi coordinate. Adding the dependency is
-deferred until an OpenLess-owned adapter module and its isolated repository /
-resolution policy are reviewed.
+currently resolve the ledger's Mochi coordinates. The version-catalog aliases
+are a source-pin record for the future adapter, not a hard M1 implementation
+dependency. Adding them to a production classpath is deferred until an
+OpenLess-owned adapter module and its isolated repository / resolution policy
+are reviewed.
 
 ## Adapter contract
 
