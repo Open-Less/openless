@@ -96,6 +96,10 @@ name = "history_retranscription"
 required-features = ["test-support"]
 
 [[test]]
+name = "openai_realtime_dictation"
+required-features = ["test-support"]
+
+[[test]]
 name = "preferences_profile_and_extensions"
 required-features = ["test-support"]
 
@@ -109,6 +113,10 @@ required-features = ["test-support"]
 
 [[test]]
 name = "qa_edit_voice_lease"
+required-features = ["test-support"]
+
+[[test]]
+name = "realtime_auxiliary_text"
 required-features = ["test-support"]
 
 [[test]]

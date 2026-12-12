@@ -52,7 +52,7 @@ jobs:
         timeout-minutes: 5
         run: |
           cargo clippy --manifest-path openless-all/ios/CoreHost/Cargo.toml -p openless-ios-host --all-targets --locked -- -D warnings
-          cargo clippy --manifest-path openless-all/app/Cargo.toml -p openless-core --all-targets --locked -- -D warnings
+          cargo clippy --manifest-path openless-all/app/Cargo.toml -p openless-core --features test-support --all-targets --locked -- -D warnings
       - name: Test predictions and native audio
         timeout-minutes: 5
         working-directory: openless-all/ios
