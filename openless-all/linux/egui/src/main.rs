@@ -1,21 +1,26 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 use eframe::egui::{Context, FontData, FontDefinitions, FontFamily};
 
 fn install_fonts(context: &Context) {
     let mut definitions = FontDefinitions::default();
-    let mut loaded = HashSet::new();
-    for pattern in [
-        "sans-serif",
-        "sans-serif:lang=zh-cn",
-        "sans-serif:lang=ja",
-        "sans-serif:lang=ko",
-        "sans-serif:lang=ar",
-        "sans-serif:lang=hi",
+    let mut files = HashMap::new();
+    let mut regular = Vec::new();
+    let mut bold = Vec::new();
+    for (pattern, heavy) in [
+        ("sans-serif", false),
+        ("sans-serif:weight=demibold", true),
+        ("sans-serif:lang=zh-cn", false),
+        ("sans-serif:lang=zh-cn:weight=demibold", true),
+        ("sans-serif:lang=ja", false),
+        ("sans-serif:lang=ko", false),
+        ("sans-serif:lang=ar", false),
+        ("sans-serif:lang=hi", false),
     ] {
         let Ok(output) = Command::new("fc-match")
-            .args(["-f", "%{file}", pattern])
+            .args(["-f", "%{file}\n%{index}", pattern])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
@@ -25,39 +30,59 @@ fn install_fonts(context: &Context) {
         if !output.status.success() {
             continue;
         }
-        let Ok(path) = String::from_utf8(output.stdout) else {
+        let Ok(location) = String::from_utf8(output.stdout) else {
             continue;
         };
-        if !loaded.insert(path.clone()) {
+        let Some((path, index)) = location.rsplit_once('\n') else {
             continue;
-        }
-        let Ok(metadata) = std::fs::metadata(&path) else {
+        };
+        let index = index.parse::<u32>().unwrap_or_default() & 0xffff;
+        let Ok(metadata) = std::fs::metadata(path) else {
             continue;
         };
         if !metadata.is_file() || metadata.len() > 64 * 1024 * 1024 {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path) else {
+        let data = files
+            .entry(path.to_owned())
+            .or_insert_with(|| std::fs::read(path).ok().map(Arc::new));
+        let Some(bytes) = data else {
             continue;
         };
-        let name = format!("linux-system-{}", loaded.len());
+        let name = format!("{path}#{index}");
         definitions
             .font_data
-            .insert(name.clone(), FontData::from_owned(bytes).into());
-        for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            definitions
-                .families
-                .entry(family)
-                .or_default()
-                .push(name.clone());
+            .entry(name.clone())
+            .or_insert_with(|| Arc::new(FontData::from_blob(bytes.clone(), index)));
+        let chain = if heavy { &mut bold } else { &mut regular };
+        if !chain.contains(&name) {
+            chain.push(name);
         }
     }
-    let regular = definitions.families[&FontFamily::Proportional].clone();
-    for name in ["openless-medium", "openless-semibold"] {
-        definitions
-            .families
-            .insert(FontFamily::Name(name.into()), regular.clone());
+    definitions
+        .families
+        .entry(FontFamily::Monospace)
+        .or_default()
+        .extend(regular.iter().cloned());
+    regular.extend(
+        definitions.families[&FontFamily::Proportional]
+            .iter()
+            .cloned(),
+    );
+    for name in &regular {
+        if !bold.contains(name) {
+            bold.push(name.clone());
+        }
     }
+    definitions
+        .families
+        .insert(FontFamily::Proportional, regular.clone());
+    definitions
+        .families
+        .insert(FontFamily::Name("openless-medium".into()), regular);
+    definitions
+        .families
+        .insert(FontFamily::Name("openless-semibold".into()), bold);
     context.set_fonts(definitions);
 }
 

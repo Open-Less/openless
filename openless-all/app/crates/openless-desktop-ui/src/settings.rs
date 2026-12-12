@@ -1,3 +1,4 @@
+mod advanced;
 mod controls;
 mod preferences;
 mod translation;
@@ -12,6 +13,8 @@ pub(crate) struct Settings {
     pub(crate) services: crate::services::Services,
     cloud: crate::cloud::Cloud,
     navigation: workspace::Navigation,
+    search_settings: advanced::Search,
+    pub(crate) startup: BTreeMap<&'static str, u128>,
     drafts: BTreeMap<&'static str, controls::Draft>,
     language_query: String,
     capture: Option<&'static str>,
@@ -41,6 +44,7 @@ impl Settings {
 
     pub(crate) fn close(&mut self) {
         self.capture = None;
+        self.search_settings = advanced::Search::default();
         self.services.clear_sensitive();
         self.cloud.clear_sensitive();
     }

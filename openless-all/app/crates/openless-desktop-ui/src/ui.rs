@@ -123,6 +123,58 @@ pub(crate) fn panel(ui: &Ui) -> Frame {
         .corner_radius(23)
 }
 
+pub(crate) fn dialog(
+    ui: &Ui,
+    key: &'static str,
+    title: &str,
+    width: f32,
+    content: impl FnOnce(&mut Ui) -> bool,
+) -> bool {
+    let result = egui::Modal::new(egui::Id::unique(key))
+        .frame(panel(ui).inner_margin(22))
+        .show(ui.ctx(), |ui| {
+            ui.set_width(width.min(ui.ctx().content_rect().width() - 80.0).max(200.0));
+            ui.label(egui::RichText::new(title).font(semibold(18.0)));
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical()
+                .max_height((ui.ctx().content_rect().height() - 142.0).max(120.0))
+                .show(ui, content)
+                .inner
+        });
+    result.inner || result.should_close()
+}
+
+pub(crate) fn round_button(ui: &mut Ui, name: &str, label: &str, primary: bool) -> Response {
+    let (area, response) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let center = area.center();
+    let radius = if response.is_pointer_button_down_on() {
+        16.0
+    } else {
+        18.0
+    };
+    let color = if primary {
+        ui.painter()
+            .circle_filled(center, radius, ui.visuals().hyperlink_color);
+        Color32::WHITE
+    } else {
+        if response.hovered() || response.has_focus() {
+            ui.painter()
+                .circle_filled(center, radius, ui.visuals().faint_bg_color);
+        }
+        ui.painter().circle_stroke(
+            center,
+            radius,
+            Stroke::new(0.8, ui.visuals().widgets.hovered.weak_bg_fill),
+        );
+        secondary(ui)
+    };
+    icons::paint(ui, name, center, 16.0, color);
+    #[cfg(feature = "desktop-qa")]
+    crate::qa::button(ui.ctx(), label, &response);
+    response.on_hover_text(label)
+}
+
 pub(crate) fn toggle(ui: &mut Ui, label: &str, hint: Option<&str>, checked: &mut bool) -> bool {
     let available = ui.available_width();
     let width = (available - 60.0).max(20.0);
@@ -231,6 +283,7 @@ pub(crate) fn line(ui: &Ui, rect: Rect, text: &str, font: FontId, color: Color32
     }
     let mut layout = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
     layout.wrap.max_rows = 1;
+    layout.wrap.break_anywhere = true;
     layout.wrap.max_width = rect.width();
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(layout));
     let clipped = galley.elided;
@@ -279,6 +332,8 @@ pub(crate) fn search(
         egui::TextEdit::singleline(value)
             .id(id.with("input"))
             .frame(Frame::new())
+            .vertical_align(egui::Align::Center)
+            .min_size(field.size())
             .hint_text(hint.to_owned())
             .font(FontId::proportional(13.0))
             .desired_width(field.width()),

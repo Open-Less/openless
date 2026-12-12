@@ -54,7 +54,7 @@ const firstLaunch = [
   capture('desktopGuide.microphoneTitle', '02-microphone'),
   click('desktopGuide.back'),
   click('desktopGuide.skipAll'),
-  { width: 1400, height: 900 },
+  { width: 1273, height: 818 },
   capture('overview.metricTotal', '03-overview'),
   click('overview.period.last30Days'),
   click('overview.metricName.chars'),
@@ -72,9 +72,9 @@ const firstLaunch = [
   { key: 'A', command: true },
   { key: 'Backspace' },
   click('nav.vocab'),
-  capture('vocab.searchPlaceholder', '05-vocabulary'),
-  click('common.add'),
-  { ...click('vocab.placeholder'), type: word },
+  capture('vocab.newWord', '05-vocabulary'),
+  click('vocab.newWord'),
+  { ...click('vocab.newWordInputPlaceholder'), type: word },
   click('vocab.editSave'),
   capture(word, '06-saved'),
   click('nav.group.style'),
@@ -107,17 +107,19 @@ const firstLaunch = [
   ...navigation,
   { width: 620, height: 540 },
   capture('overview.metricTotal', '16-compact'),
-  { width: 1024, height: 677 },
+  { width: 931, height: 616 },
   { target: 'overview.metricTotal' },
 ];
 const restart = [
   { ...click('desktopGuide.skipAll'), optional: true },
   click('nav.vocab'),
   capture(word, '17-restored'),
+  click('vocab.edit'),
   click('vocab.removeAria'),
   capture('common.confirmAction', '18-confirmation'),
   click('common.cancel'),
   capture(word, '19-cancelled'),
+  click('vocab.edit'),
   click('vocab.removeAria'),
   click('common.confirmAction'),
   capture('vocab.empty', '20-deleted'),
@@ -129,20 +131,27 @@ async function runJourney(app, name, steps) {
   writeFileSync(join(root, 'steps.json'), JSON.stringify(steps));
   const report = join(root, 'result.json');
   const started = Date.now();
-  await app.start();
   try {
+    await app.start();
+    let advanced = started;
+    let progress = '';
+    const progressFile = join(root, 'progress.json');
     while (!existsSync(report)) {
       assert.equal(app.proc.exitCode, null, `host exited during ${name}`);
       assert.equal(app.rustPanics.length, 0, app.rustPanics.join('\n'));
-      assert.ok(Date.now() - started < 85_000, `no native renderer response during ${name}`);
+      if (existsSync(progressFile)) {
+        const current = readFileSync(progressFile, 'utf8');
+        if (current && current !== progress) {
+          progress = current;
+          advanced = Date.now();
+        }
+      }
+      assert.ok(Date.now() - advanced < 45_000, `renderer stalled during ${name} after ${progress || 'launch'}`);
       await delay(150);
     }
     const result = JSON.parse(readFileSync(report, 'utf8'));
     writeFileSync(join(app.dirs.dumps, `${name}.json`), JSON.stringify(result, null, 2));
     if (result.failure) await delay(1200);
-    for (const file of readdirSync(root).filter((entry) => entry.endsWith('.png'))) {
-      copyFileSync(join(root, file), join(app.dirs.screenshots, file));
-    }
     assert.equal(result.failure, null, JSON.stringify(result.failure));
     assert.equal(result.completed.length, steps.length);
     for (const { step: { capture: screenshot } } of result.completed.filter(({ step, skipped }) => step.capture && !skipped)) {
@@ -173,6 +182,10 @@ async function runJourney(app, name, steps) {
     return { name, steps: steps.length, durationMs: Date.now() - started };
   } finally {
     await app.stop();
+    for (const file of readdirSync(root)) {
+      if (file.endsWith('.png')) copyFileSync(join(root, file), join(app.dirs.screenshots, file));
+      if (file === 'progress.json') copyFileSync(join(root, file), join(app.dirs.dumps, `${name}-progress.json`));
+    }
     rmSync(root, { recursive: true });
   }
 }
@@ -204,7 +217,7 @@ function measure(pid, renderer) {
 }
 
 async function compareWebView(app) {
-  app.opts.suite = 'smoke';
+  app.opts.suite = 'desktop-comparison';
   try {
     await app.start();
     const history = await app.invoke('list_history');

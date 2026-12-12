@@ -167,6 +167,14 @@ fn siri_transcript(ui: &egui::Ui, frame: &Frame) {
 /// pill asks for. Files are memory-mapped, so only pages holding drawn glyphs
 /// become resident instead of reading ~60 MB of collections per helper.
 fn install_fonts(ctx: &egui::Context) {
+    configure_fonts(ctx, false);
+}
+
+fn install_desktop_fonts(ctx: &egui::Context) {
+    configure_fonts(ctx, true);
+}
+
+fn configure_fonts(ctx: &egui::Context, desktop: bool) {
     let mut fonts = egui::FontDefinitions::default();
     let bundled = fonts
         .families
@@ -177,7 +185,7 @@ fn install_fonts(ctx: &egui::Context) {
     let mut primary_baseline = None;
     let mut chains: [Vec<String>; 3] = Default::default();
     for slot in platform::font_slots() {
-        for (chain, candidates) in chains.iter_mut().zip(slot) {
+        for ((chain, candidates), weight) in chains.iter_mut().zip(slot).zip([400.0, 500.0, 600.0]) {
             let found = candidates.into_iter().find_map(|(path, face)| {
                 let map = maps
                     .entry(path.clone())
@@ -190,15 +198,24 @@ fn install_fonts(ctx: &egui::Context) {
                 let baseline = baseline(&map, face)?;
                 Some((format!("{}#{face}", path.display()), map, face, baseline))
             });
-            let Some((name, map, face, baseline)) = found else {
+            let Some((mut name, map, face, baseline)) = found else {
                 continue;
             };
+            let weighted = desktop && (name.contains("SFNS.ttf") || name.contains("SegUIVar.ttf"));
+            if weighted {
+                name.push_str(&format!("-{weight}"));
+            }
             if !fonts.font_data.contains_key(&name) {
                 // egui centres a fallback face's own line box in the row;
                 // CSS keeps every glyph on the primary face's baseline.
                 let primary = *primary_baseline.get_or_insert(baseline);
                 let tweak = egui::FontTweak {
                     y_offset_factor: primary - baseline,
+                    coords: if weighted {
+                        egui::epaint::text::VariationCoords::new([("wght", weight)])
+                    } else {
+                        Default::default()
+                    },
                     ..Default::default()
                 };
                 let data = egui::FontData::from_blob(map, face).tweak(tweak);
@@ -208,6 +225,9 @@ fn install_fonts(ctx: &egui::Context) {
         }
     }
     let [regular, medium, semibold] = chains;
+    if desktop {
+        fonts.families.entry(egui::FontFamily::Monospace).or_default().extend(regular.iter().cloned());
+    }
     for (family, chain) in [
         (egui::FontFamily::Proportional, regular),
         (egui::FontFamily::Name(pill::MEDIUM_FAMILY.into()), medium),
@@ -238,7 +258,7 @@ fn baseline(bytes: &[u8], face: u32) -> Option<f32> {
 
 fn main() -> eframe::Result<()> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--desktop")) {
-        return openless_desktop_ui::run(install_fonts, platform::reduce_motion());
+        return openless_desktop_ui::run(install_desktop_fonts, platform::reduce_motion());
     }
     platform::configure_early().map_err(eframe::Error::AppCreation)?;
     let incoming = Arc::new(Mutex::new(IncomingSlot::default()));

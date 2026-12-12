@@ -26,6 +26,7 @@ const INTERFACE: &str = "cloud_sync_e2ee_get_ui_preferences_snapshot";
 const SAVE_INTERFACE: &str = "cloud_sync_e2ee_set_ui_preferences_checked";
 
 pub fn run(install_fonts: fn(&Context), reduce_motion: bool) -> eframe::Result<()> {
+    let started = std::time::Instant::now();
     let welcome = read_message(&mut std::io::stdin())
         .map_err(|error| eframe::Error::AppCreation(error.into()))?;
     let Message::Welcome {
@@ -38,6 +39,7 @@ pub fn run(install_fonts: fn(&Context), reduce_motion: bool) -> eframe::Result<(
             "Incompatible desktop host".into(),
         ));
     };
+    let handshake_ms = started.elapsed().as_millis();
     let viewport = egui::ViewportBuilder::default()
         .with_title("OpenLess")
         .with_app_id("com.openless.app")
@@ -70,7 +72,17 @@ pub fn run(install_fonts: fn(&Context), reduce_motion: bool) -> eframe::Result<(
             let mut store = Store::default();
             store.set_today(today);
             let language = language_tag(&locale).to_owned();
+            let mut workspace = Workspace::default();
+            workspace
+                .settings
+                .startup
+                .insert("hostHandshakeMs", handshake_ms);
+            workspace
+                .settings
+                .startup
+                .insert("graphicsAndFontsReadyMs", started.elapsed().as_millis());
             Ok(Box::new(Desktop {
+                started,
                 store,
                 requests,
                 replies,
@@ -78,7 +90,7 @@ pub fn run(install_fonts: fn(&Context), reduce_motion: bool) -> eframe::Result<(
                 system_language: language.clone(),
                 language,
                 interface_revision: 0,
-                workspace: Workspace::default(),
+                workspace,
                 confirm: None,
                 reduce_motion,
                 ready: false,
@@ -147,6 +159,7 @@ fn connect(context: Context) -> std::io::Result<(SyncSender<Request>, Receiver<M
 }
 
 struct Desktop {
+    started: std::time::Instant,
     store: Store,
     requests: SyncSender<Request>,
     replies: Receiver<Message>,
@@ -273,6 +286,19 @@ impl eframe::App for Desktop {
             );
         }
         self.workspace.show(ui, &mut view, self.reduce_motion);
+        if !self.ready {
+            self.workspace
+                .settings
+                .startup
+                .insert("firstLayoutMs", self.started.elapsed().as_millis());
+        }
+        if view.settled("get_settings_snapshot") && view.settled("get_desktop_onboarding_state") {
+            self.workspace
+                .settings
+                .startup
+                .entry("initialDataMs")
+                .or_insert_with(|| self.started.elapsed().as_millis());
+        }
         self.workspace.login.show(ui.ctx(), &mut view);
         if let Some(page) = actions.navigate.take() {
             match page {

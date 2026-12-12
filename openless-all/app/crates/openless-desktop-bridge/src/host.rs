@@ -68,6 +68,7 @@ fn allowed(command: &str) -> bool {
             | "remove_vocab"
             | "set_vocab_enabled"
             | "list_vocab_groups"
+            | "list_vocab_presets"
             | "write_vocab_group"
             | "set_active_vocab_group"
             | "append_vocab_phrases"
@@ -107,6 +108,8 @@ fn allowed(command: &str) -> bool {
             | "github_device_flow_poll"
             | "github_device_flow_cancel"
             | "get_credentials"
+            | "get_search_settings"
+            | "save_search_settings"
             | "set_credential"
             | "list_provider_descriptors"
             | "list_provider_models"
@@ -503,6 +506,11 @@ async fn serve(
                     .ok_or_else(|| "Shortcut listener busy".to_owned())
                     .and_then(|mut session| session.set(&request.args)),
                 "recording_playback" => player.execute(&core, &request.args),
+                "get_search_settings" | "save_search_settings" => {
+                    let update =
+                        (request.command == "save_search_settings").then_some(&request.args);
+                    Handle::current().block_on(crate::search::settings(&core, update))
+                }
                 "cloud_sync_e2ee_delete_remote" if !deletion_matches(&core, &request.args) => {
                     Err("revision_conflict".into())
                 }

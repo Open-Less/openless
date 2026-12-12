@@ -6,6 +6,8 @@ use std::io::{self, Read, Write};
 pub mod host;
 #[cfg(any(feature = "linux-host", feature = "tauri-host"))]
 mod playback;
+#[cfg(any(feature = "linux-host", feature = "tauri-host"))]
+mod search;
 
 pub const VERSION: u32 = 1;
 const MAX_FRAME: usize = 16 * 1024 * 1024;

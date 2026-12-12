@@ -286,6 +286,9 @@ impl Settings {
             self.cloud.clear_sensitive();
         }
         let page = self.navigation.page;
+        if page != Some("webSearch") || searching || !ui.input(|input| input.focused) {
+            self.search_settings = super::advanced::Search::default();
+        }
         let active = PAGES
             .iter()
             .find(|entry| Some(entry.id) == page && entry.section == section)
@@ -418,6 +421,12 @@ impl Settings {
                 self.network(ui, view);
             }
             "connections" => self.network(ui, view),
+            "startupDiagnostics" => {
+                crate::ui::panel(ui).show(ui, |ui| {
+                    ui.monospace(serde_json::to_string_pretty(&self.startup).unwrap_or_default());
+                });
+            }
+            "webSearch" => self.search_settings.show(ui, view),
             "cloudServices" | "customSyncServer" => self.cloud.show(ui, view),
             "appearance" => self.appearance(ui, view),
             "privacy" => self.privacy(ui, view),

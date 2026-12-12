@@ -5,6 +5,14 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+pub(super) fn button(context: &Context, label: &str, response: &egui::Response) {
+    if response.enabled() && response.rect.intersects(context.content_rect()) {
+        let id = egui::Id::unique(("qa-button", label));
+        let frame = context.cumulative_frame_nr();
+        context.data_mut(|data| data.insert_temp(id, (frame, response.rect.center())));
+    }
+}
+
 pub(super) struct Journey {
     root: PathBuf,
     steps: VecDeque<Value>,
@@ -40,8 +48,9 @@ impl Journey {
     }
 
     pub(super) fn input(&mut self, context: &Context, input: &mut RawInput) {
-        if let Some(event) = self.events.pop_front() {
+        while let Some(event) = self.events.pop_front() {
             self.changed = Instant::now();
+            let hold = matches!(event, Event::PointerButton { pressed: true, .. });
             if let Event::Key { modifiers, .. } = &event {
                 input.events.push(Event::ModifiersChanged(*modifiers));
             }
@@ -52,6 +61,9 @@ impl Journey {
             }
             input.events.push(event);
             context.request_repaint();
+            if !hold {
+                break;
+            }
         }
     }
 
@@ -82,7 +94,17 @@ impl Journey {
         let labels = visible_text(context);
         let key = step["target"].as_str().unwrap_or_default();
         let label = strings[key].as_str().unwrap_or(key);
-        let point = labels.iter().find(|(text, _)| text == label);
+        let frame = context.cumulative_frame_nr();
+        let point = context
+            .data(|data| data.get_temp::<(u64, Pos2)>(egui::Id::unique(("qa-button", label))))
+            .filter(|(seen, _)| *seen == frame)
+            .map(|(_, point)| point)
+            .or_else(|| {
+                labels
+                    .iter()
+                    .find(|(text, _)| text == label)
+                    .map(|(_, point)| *point)
+            });
         let missing = !key.is_empty() && point.is_none();
         if error.is_some() || self.changed.elapsed() > Duration::from_secs(12) {
             capture(context, &self.root, "failure");
@@ -104,7 +126,7 @@ impl Journey {
                 if let Some(target) = step["measure"].as_str() {
                     self.pending_target = Some((target.to_owned(), Instant::now()));
                 }
-                let position = point.expect("native QA target").1;
+                let position = point.expect("native QA target");
                 self.events.push_back(Event::PointerMoved(position));
                 for pressed in [true, false] {
                     self.events.push_back(Event::PointerButton {
@@ -147,6 +169,8 @@ impl Journey {
             "step":step, "skipped":missing, "elapsedMs":self.started.elapsed().as_millis(),
             "width":context.content_rect().width(), "height":context.content_rect().height()
         }));
+        let progress = json!({"pid":std::process::id(), "count":self.completed.len(), "step":step});
+        std::fs::write(self.root.join("progress.json"), progress.to_string()).expect("QA progress");
         self.steps.pop_front();
         self.changed = Instant::now();
         context.request_repaint();

@@ -199,6 +199,10 @@ class RealAppHarness {
       delete env.OPENLESS_NO_TRANSITION;
     } else {
       env.OPENLESS_DESKTOP_UI = 'web';
+      if (this.opts.suite === 'desktop-comparison') {
+        env.LANG = 'zh_CN.UTF-8';
+        delete env.OPENLESS_NO_TRANSITION;
+      }
     }
 
     if (this.opts.platform === 'linux') {
