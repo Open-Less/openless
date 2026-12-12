@@ -52,6 +52,10 @@ fn install_fonts(context: &Context) {
                 .push(name.clone());
         }
     }
+    let regular = definitions.families[&FontFamily::Proportional].clone();
+    for name in ["openless-medium", "openless-semibold"] {
+        definitions.families.insert(FontFamily::Name(name.into()), regular.clone());
+    }
     context.set_fonts(definitions);
 }
 

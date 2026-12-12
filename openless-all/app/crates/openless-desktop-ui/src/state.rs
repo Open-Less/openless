@@ -69,6 +69,7 @@ pub(crate) struct Actions {
     writes: Vec<Mutation>,
     edits: Map<String, Value>,
     pub(crate) navigate: Option<Page>,
+    pub(crate) service: Option<usize>,
     pub(crate) confirm: Option<Confirmation>,
     pub(crate) sign_in: bool,
     pub(crate) playback_visible: bool,
@@ -78,6 +79,7 @@ pub(crate) struct Actions {
 pub(crate) struct View<'a> {
     pub(crate) store: &'a Store,
     pub(crate) strings: &'a Value,
+    pub(crate) locale: &'a str,
     pub(crate) actions: &'a mut Actions,
 }
 

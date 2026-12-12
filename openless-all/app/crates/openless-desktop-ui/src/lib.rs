@@ -1,6 +1,7 @@
 mod cloud;
 mod guide;
 mod history;
+mod icons;
 mod navigation;
 mod overview;
 #[cfg(feature = "desktop-qa")]
@@ -10,10 +11,11 @@ mod settings;
 mod shortcut;
 mod state;
 mod styles;
+mod ui;
 mod usage;
 mod vocabulary;
 
-use egui::{Color32, Context, Frame, Id, Key, Modal, Modifiers, Ui, ViewportCommand};
+use egui::{Context, Frame, Id, Key, Modal, Modifiers, Ui, ViewportCommand};
 use navigation::{Navigation, Page};
 use openless_desktop_bridge::{read_message, write_request, Message, Request, VERSION};
 use serde_json::Value;
@@ -41,6 +43,12 @@ pub fn run(install_fonts: fn(&Context), reduce_motion: bool) -> eframe::Result<(
         .with_app_id("com.openless.app")
         .with_inner_size([1400.0, 900.0])
         .with_min_inner_size([540.0, 420.0]);
+    #[cfg(target_os = "macos")]
+    let viewport = viewport
+        .with_fullsize_content_view(true)
+        .with_title_shown(false)
+        .with_titlebar_shown(false)
+        .with_titlebar_buttons_shown(true);
     let viewport =
         match eframe::icon_data::from_png_bytes(include_bytes!("../../../public/AppIcon.png")) {
             Ok(icon) => viewport.with_icon(icon),
@@ -56,7 +64,7 @@ pub fn run(install_fonts: fn(&Context), reduce_motion: bool) -> eframe::Result<(
         Box::new(move |creation| {
             let context = &creation.egui_ctx;
             install_fonts(context);
-            navigation::install_style(context, reduce_motion);
+            ui::install_style(context, reduce_motion);
             context.set_zoom_factor(1.1);
             let (requests, replies) = connect(context.clone())?;
             let mut store = Store::default();
@@ -105,18 +113,7 @@ fn language_tag(locale: &str) -> &'static str {
     }
 }
 
-fn translations(language: &str) -> serde_json::Result<Value> {
-    let mut languages: Value =
-        serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/translations.json")))?;
-    let mut fallback = languages["en"].take();
-    if let (Some(defaults), Some(localized)) = (
-        fallback.as_object_mut(),
-        languages[language].as_object_mut(),
-    ) {
-        defaults.append(localized);
-    }
-    Ok(fallback)
-}
+include!(concat!(env!("OUT_DIR"), "/locales.rs"));
 
 fn connect(context: Context) -> std::io::Result<(SyncSender<Request>, Receiver<Message>)> {
     let (requests, outgoing) = mpsc::sync_channel(32);
@@ -220,7 +217,7 @@ impl eframe::App for Desktop {
             && !self.workspace.settings.capturing()
         {
             if context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Comma)) {
-                self.workspace.settings_open = true;
+                self.workspace.open_settings(None);
             }
             if context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::R)) {
                 self.store.invalidate("*");
@@ -263,6 +260,7 @@ impl eframe::App for Desktop {
         let mut view = View {
             store: &self.store,
             strings: &self.strings,
+            locale: &self.language,
             actions: &mut actions,
         };
         view.read("get_settings_snapshot");
@@ -278,7 +276,7 @@ impl eframe::App for Desktop {
         self.workspace.login.show(ui.ctx(), &mut view);
         if let Some(page) = actions.navigate.take() {
             match page {
-                Page::Settings => self.workspace.settings_open = true,
+                Page::Settings => self.workspace.open_settings(actions.service),
                 Page::Ask => self.store.write(&self.requests, Mutation::open_ask()),
                 _ => {
                     self.workspace.navigation.page = page;
@@ -385,15 +383,36 @@ impl Desktop {
 }
 
 impl Workspace {
+    fn open_settings(&mut self, service: Option<usize>) {
+        if !self.settings_open {
+            self.settings.open(service);
+            self.settings_open = true;
+        }
+    }
+
     fn show(&mut self, ui: &mut Ui, view: &mut View<'_>, reduce_motion: bool) {
+        ui::title_bar(ui);
         let guiding = self.guide.active(view);
+        if self.settings_open && !guiding {
+            if self.settings.show_workspace(ui, view) {
+                self.settings.close();
+                self.settings_open = false;
+                self.navigation.restore_focus = true;
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
         if !guiding {
-            self.navigation.show(ui, view, self.settings_open);
+            self.navigation.show(ui, view);
         }
         let margin = if ui.available_width() < 620.0 { 14 } else { 24 };
+        let mut padding = egui::Margin::same(margin);
+        if cfg!(target_os = "macos") && (guiding || ui.ctx().content_rect().width() >= 760.0) {
+            padding.top = 38;
+        }
         let frame = Frame::new()
             .fill(ui.visuals().panel_fill)
-            .inner_margin(margin);
+            .inner_margin(padding);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             if guiding {
                 self.guide.show(ui, view, &mut self.settings);
@@ -401,10 +420,9 @@ impl Workspace {
             }
             if let Some(start) = self.entered_at {
                 let elapsed = ui.input(|input| input.time) - start;
-                if !reduce_motion && elapsed < 0.24 {
-                    let remaining = (1.0 - elapsed / 0.24).clamp(0.0, 1.0) as f32;
+                if !reduce_motion && elapsed < 0.035 {
+                    let remaining = (1.0 - elapsed / 0.035).clamp(0.0, 1.0) as f32;
                     ui.set_opacity(1.0 - remaining.powi(4));
-                    ui.add_space(6.0 * remaining.powi(4));
                     ui.ctx().request_repaint();
                 } else {
                     self.entered_at = None;
@@ -428,33 +446,5 @@ impl Workspace {
                 Page::Settings | Page::Ask => {}
             });
         });
-        if self.settings_open {
-            let frame = Frame::popup(ui.style()).inner_margin(20).corner_radius(24);
-            let dialog = Modal::new(Id::unique("desktop-settings"))
-                .frame(frame)
-                .backdrop_color(Color32::from_black_alpha(78))
-                .show(ui.ctx(), |ui| {
-                    let available = ui.ctx().content_rect().size();
-                    let size = (available - egui::vec2(76.0, 76.0)).min(egui::vec2(960.0, 720.0));
-                    ui.set_min_size(size);
-                    ui.set_max_size(size);
-                    let close = ui
-                        .horizontal(|ui| {
-                            ui.heading(view.t("shell.footer.settings"));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.button(view.t("common.close")).clicked()
-                            })
-                            .inner
-                        })
-                        .inner;
-                    ui.add_space(8.0);
-                    self.settings.show(ui, view);
-                    close
-                });
-            if dialog.inner || dialog.should_close() {
-                self.settings.close();
-                self.settings_open = false;
-            }
-        }
     }
 }

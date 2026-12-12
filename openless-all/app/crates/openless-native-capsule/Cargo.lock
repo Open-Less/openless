@@ -773,7 +773,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.58.0",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -1489,6 +1489,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "openless-capsule",
  "openless-desktop-bridge",
  "serde_json",
  "uuid",

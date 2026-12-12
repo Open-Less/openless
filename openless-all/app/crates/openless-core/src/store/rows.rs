@@ -89,8 +89,19 @@ fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
-fn rfc3339_millis(stamp: &str) -> i64 {
-    chrono::DateTime::parse_from_rfc3339(stamp)
+fn integer(value: &Value, key: &str) -> Option<i64> {
+    value.get(key).and_then(Value::as_i64)
+}
+
+fn flag(value: &Value, key: &str) -> Option<bool> {
+    value.get(key).and_then(Value::as_bool)
+}
+
+fn rfc3339_millis(value: &Value, key: &str) -> i64 {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .and_then(|stamp| chrono::DateTime::parse_from_rfc3339(stamp).ok())
         .map(|time| time.timestamp_millis())
         .unwrap_or_default()
 }
@@ -122,6 +133,17 @@ pub(crate) mod history {
         pub(crate) created_at: String,
         pub(crate) source: HistorySource,
         pub(crate) error_code: Option<String>,
+    }
+
+    impl Meta {
+        pub(crate) fn from_session(session: &DictationSession) -> Self {
+            Self {
+                id: session.id.clone(),
+                created_at: session.created_at.clone(),
+                source: session.source,
+                error_code: session.error_code.clone(),
+            }
+        }
     }
 
     pub(crate) fn contains(conn: &Connection, id: &str) -> Result<bool, BackendError> {
@@ -164,26 +186,27 @@ pub(crate) mod history {
     pub(crate) fn page(
         conn: &Connection,
         cursor: Option<&str>,
-        offset: usize,
         limit: usize,
     ) -> Result<crate::history::HistoryPage, BackendError> {
+        // Keep the count and cursor slice on one snapshot across processes.
         let tx = conn
             .unchecked_transaction()
             .map_err(|_| persistence_error("open history snapshot"))?;
-        let total = count(&tx)?;
+        let total: i64 = tx
+            .query_row("SELECT COUNT(*) FROM history_session", [], |row| row.get(0))
+            .map_err(|_| persistence_error("count history entries"))?;
         let sql = if cursor.is_some() {
             "SELECT payload FROM history_session WHERE seq > (SELECT seq FROM history_session WHERE id=?2) ORDER BY seq LIMIT ?1"
         } else {
-            "SELECT payload FROM history_session ORDER BY seq LIMIT ?1 OFFSET ?2"
+            "SELECT payload FROM history_session ORDER BY seq LIMIT ?1"
         };
         let mut stmt = tx
             .prepare(sql)
             .map_err(|_| persistence_error("prepare history page"))?;
         let count = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
-        let offset = i64::try_from(offset).unwrap_or(i64::MAX);
         let mut rows = match cursor {
             Some(id) => stmt.query(rusqlite::params![count, id]),
-            None => stmt.query(rusqlite::params![count, offset]),
+            None => stmt.query([count]),
         }
         .map_err(|_| persistence_error("query history page"))?;
         let mut items = Vec::new();
@@ -196,14 +219,11 @@ pub(crate) mod history {
                 .map_err(|_| persistence_error("read history payload"))?;
             items.push(decode(&payload, &[])?);
         }
-        Ok(crate::history::HistoryPage::new(items, total, limit))
-    }
-
-    pub(crate) fn count(conn: &Connection) -> Result<usize, BackendError> {
-        let total: i64 = conn
-            .query_row("SELECT COUNT(*) FROM history_session", [], |row| row.get(0))
-            .map_err(|_| persistence_error("count history entries"))?;
-        Ok(total as usize)
+        Ok(crate::history::HistoryPage::new(
+            items,
+            total as usize,
+            limit,
+        ))
     }
 
     pub(crate) fn load_all(conn: &Connection) -> Result<Vec<DictationSession>, BackendError> {
@@ -252,39 +272,32 @@ pub(crate) mod history {
             .collect()
     }
 
-    pub(crate) fn pruned_ids(
-        conn: &Connection,
-        mut keep: impl FnMut(&Meta) -> bool,
-    ) -> Result<Vec<String>, BackendError> {
+    pub(crate) fn load_meta(conn: &Connection) -> Result<Vec<Meta>, BackendError> {
         let mut stmt = conn
-            .prepare_cached(
-                "SELECT id, created_at, source, error_code FROM history_session
-                 WHERE source <> 'quick_note' ORDER BY seq",
-            )
+            .prepare("SELECT id, created_at, source, error_code FROM history_session ORDER BY seq")
             .map_err(|_| persistence_error("read history store"))?;
         let rows = stmt
             .query_map([], |row| {
-                let source = Value::String(row.get(2)?);
-                Ok(Meta {
-                    id: row.get(0)?,
-                    created_at: row.get(1)?,
-                    source: serde_json::from_value(source).map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            2, rusqlite::types::Type::Text, Box::new(error),
-                        )
-                    })?,
-                    error_code: row.get(3)?,
-                })
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
             })
+            .map_err(|_| persistence_error("read history store"))?
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|_| persistence_error("read history store"))?;
-        let mut removed = Vec::new();
-        for row in rows {
-            let row = row.map_err(|_| persistence_error("read history store"))?;
-            if !keep(&row) {
-                removed.push(row.id);
-            }
-        }
-        Ok(removed)
+        Ok(rows
+            .into_iter()
+            .map(|(id, created_at, source, error_code)| Meta {
+                id,
+                created_at,
+                source: serde_json::from_value(Value::String(source))
+                    .unwrap_or(HistorySource::Voice),
+                error_code,
+            })
+            .collect())
     }
 
     fn insert_with_seq(
@@ -292,8 +305,8 @@ pub(crate) mod history {
         seq: i64,
         session: &DictationSession,
     ) -> Result<(), BackendError> {
-        let source = serde_json::to_value(session.source)
-            .map_err(|_| persistence_error("encode history source"))?;
+        let value =
+            serde_json::to_value(session).map_err(|_| persistence_error("encode history entry"))?;
         conn.execute(
             "INSERT OR REPLACE INTO history_session
                  (id, seq, created_at, created_at_ms, source, error_code,
@@ -302,12 +315,12 @@ pub(crate) mod history {
             rusqlite::params![
                 session.id,
                 seq,
-                session.created_at,
-                rfc3339_millis(&session.created_at),
-                source.as_str(),
-                session.error_code,
-                session.has_audio_recording,
-                session.duration_ms.and_then(|value| i64::try_from(value).ok()),
+                text(&value, "createdAt").unwrap_or_default(),
+                rfc3339_millis(&value, "createdAt"),
+                text(&value, "source").unwrap_or_else(|| "voice".into()),
+                text(&value, "errorCode"),
+                flag(&value, "hasAudioRecording").map(i64::from),
+                integer(&value, "durationMs"),
                 encode(session)?,
             ],
         )
@@ -328,8 +341,8 @@ pub(crate) mod history {
         conn: &Connection,
         session: &DictationSession,
     ) -> Result<(), BackendError> {
-        let source = serde_json::to_value(session.source)
-            .map_err(|_| persistence_error("encode history source"))?;
+        let value =
+            serde_json::to_value(session).map_err(|_| persistence_error("encode history entry"))?;
         conn.execute(
             "UPDATE history_session SET
                  created_at = ?2, created_at_ms = ?3, source = ?4, error_code = ?5,
@@ -337,12 +350,12 @@ pub(crate) mod history {
              WHERE id = ?1",
             rusqlite::params![
                 session.id,
-                session.created_at,
-                rfc3339_millis(&session.created_at),
-                source.as_str(),
-                session.error_code,
-                session.has_audio_recording,
-                session.duration_ms.and_then(|value| i64::try_from(value).ok()),
+                text(&value, "createdAt").unwrap_or_default(),
+                rfc3339_millis(&value, "createdAt"),
+                text(&value, "source").unwrap_or_else(|| "voice".into()),
+                text(&value, "errorCode"),
+                flag(&value, "hasAudioRecording").map(i64::from),
+                integer(&value, "durationMs"),
                 encode(session)?,
             ],
         )
@@ -379,6 +392,28 @@ pub(crate) mod history {
         conn.execute("DELETE FROM history_session WHERE source <> ?1", [keep])
             .map_err(|_| persistence_error("clear history store"))?;
         Ok(removed)
+    }
+
+    /// Retention/upsert delta: leave untouched payloads and sequence keys alone.
+    pub(crate) fn apply_retained(
+        conn: &Connection,
+        sessions: &[DictationSession],
+    ) -> Result<(), BackendError> {
+        let existing = load_all(conn)?;
+        let removed = existing
+            .iter()
+            .filter(|row| !sessions.iter().any(|next| next.id == row.id))
+            .map(|row| row.id.clone())
+            .collect::<Vec<_>>();
+        delete_many(conn, &removed)?;
+        for session in sessions.iter().rev() {
+            match existing.iter().find(|row| row.id == session.id) {
+                Some(previous) if encode(previous)? != encode(session)? => update(conn, session)?,
+                None => insert_front(conn, session)?,
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn replace_all(

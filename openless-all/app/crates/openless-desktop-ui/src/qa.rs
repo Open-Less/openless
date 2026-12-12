@@ -91,6 +91,18 @@ impl Journey {
             if let Some(text) = step["type"].as_str() {
                 self.events.push_back(Event::Text(text.into()));
             }
+            if let Some(name) = step["key"].as_str() {
+                let key = egui::Key::from_name(name).expect("unknown QA key");
+                for pressed in [true, false] {
+                    self.events.push_back(Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+            }
             if let Some(width) = step["width"].as_f64() {
                 context.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
                     width as f32,

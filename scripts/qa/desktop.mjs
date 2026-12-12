@@ -35,14 +35,19 @@ const firstLaunch = [
   click('shell.footer.usage'),
   capture('desktopUsage.description', '11-usage'),
   click('shell.footer.settings'),
-  capture('settings.recording.microphoneLabel', '12-settings'),
-  click('modal.sections.shortcuts'),
-  capture('modal.sections.shortcuts', '13-shortcuts'),
+  capture('settings.generalPages.recordingTitle', '12-settings'),
+  click('settings.generalPages.recordingTitle'),
+  capture('settings.recording.microphoneLabel', '12-recording'),
+  { key: 'Escape' },
+  capture('settings.generalPages.phoneTitle', '12-return'),
+  { ...click('modal.sections.shortcuts'), optional: process.platform === 'linux' },
+  { ...capture('settings.shortcuts.title', '13-shortcuts'), optional: process.platform === 'linux' },
   click('modal.sections.services'),
-  capture('modal.sections.services', '14-services'),
+  capture('settings.providers.providerLabel', '14-services'),
   click('modal.sections.appearance'),
-  capture('modal.sections.appearance', '15-appearance'),
-  click('common.close'),
+  capture('settings.theme.title', '15-appearance'),
+  click('uiRefinement.back'),
+  { target: 'desktopUsage.description' },
   click('nav.overview'),
   { width: 620, height: 540 },
   capture('overview.metricTotal', '16-compact'),
@@ -82,7 +87,7 @@ async function runJourney(app, name, steps) {
     }
     assert.equal(result.failure, null, JSON.stringify(result.failure));
     assert.equal(result.completed.length, steps.length);
-    for (const { capture: screenshot } of steps.filter((step) => step.capture)) {
+    for (const { step: { capture: screenshot } } of result.completed.filter(({ step, skipped }) => step.capture && !skipped)) {
       const image = readFileSync(join(root, `${screenshot}.png`));
       assert.ok(image.length > 2048 && image.readUInt32BE(0) === 0x89504e47, `empty image ${screenshot}`);
     }

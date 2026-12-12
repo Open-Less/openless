@@ -1,7 +1,15 @@
 use std::process::Command;
 
 fn main() {
-    for path in ["src", "../../src/i18n", "translations.mjs", "resolve.mjs"] {
+    for path in [
+        "src",
+        "../../src/i18n",
+        "../../src/features/settings/shell/navigation.ts",
+        "../../src/lib/appVersion.ts",
+        "../../package.json",
+        "translations.mjs",
+        "resolve.mjs",
+    ] {
         println!("cargo:rerun-if-changed={path}");
     }
     let status = Command::new("node")

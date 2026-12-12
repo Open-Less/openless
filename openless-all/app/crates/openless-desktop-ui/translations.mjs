@@ -8,9 +8,42 @@ else module.register('./resolve.mjs', import.meta.url);
 const { localeResources, localeLoaders, SUPPORTED_LOCALES } = await import('../../src/i18n/resources.ts');
 const { zhCN } = await import('../../src/i18n/zh-CN.ts');
 const { desktopUsageMessages } = await import('../../src/i18n/desktopUsage.ts');
+const navigation = await import('../../src/features/settings/shell/navigation.ts');
+const { ASK_ANYTHING_AVAILABLE } = await import('../../src/lib/appVersion.ts');
+const os = { darwin: 'mac', win32: 'win', macos: 'mac', windows: 'win', linux: 'linux' }[
+  process.env.CARGO_CFG_TARGET_OS ?? process.platform
+];
+const sections = navigation.SETTINGS_SECTIONS.map(({ id, icon }) => ({
+  id, icon, title: `modal.sections.${id}`, description: `modal.descriptions.${id}`,
+}));
+const pages = [
+  ...navigation.visibleGeneralPages('desktop', os, true).map((page) => ({
+    ...page, section: 'general', description: page.descriptionKey,
+  })),
+  ...navigation.visibleAdvancedPages('desktop', os, true).map((page) => ({
+    ...page, section: 'advanced', description: navigation.advancedPageDescriptionKey(page.id) ?? '',
+  })),
+  ...[
+    ['llm', 'sparkle', 'settings.providers.llmTitle'],
+    ['asr', 'mic', 'settings.providers.asrTitle'],
+    ['omni', 'bolt', 'settings.providers.omniTitle'],
+    ['connections', 'link', 'settings.network.title'],
+  ].map(([id, icon, titleKey]) => ({
+    id, icon, titleKey, section: 'services', description: 'modal.descriptions.services',
+  })),
+].map((page) => ({
+  ...page,
+  title: page.titleKey,
+  keywords: navigation.SETTINGS_SUBPAGE_KEYWORDS[`${page.section}:${page.id}`] ?? '',
+}));
 const root = join(import.meta.dirname, 'src');
 const literals = new Set();
 const direct = new Set();
+for (const item of [...sections, ...pages]) {
+  literals.add(item.title);
+  if (item.description) literals.add(item.description);
+}
+for (const item of sections) literals.add(`modal.searchKeywords.${item.id}`);
 for (const file of readdirSync(root, { recursive: true })) {
   if (!file.endsWith('.rs')) continue;
   const source = readFileSync(join(root, file), 'utf8');
@@ -34,6 +67,21 @@ for (const locale of SUPPORTED_LOCALES) {
   }
   strings[locale] = selected;
 }
+const entry = ({ id, section = '', icon, title, description, keywords }) => {
+  const aliases = keywords ?? [
+    ...Object.values(strings).flatMap((locale) => [
+      locale[title], locale[description], locale[`modal.searchKeywords.${id}`],
+    ]),
+    id === 'about' ? navigation.ABOUT_LINK_KEYWORDS : '',
+  ].join(' ');
+  return `Entry { id: ${JSON.stringify(id)}, section: ${JSON.stringify(section)}, icon: ${JSON.stringify(icon)}, title: ${JSON.stringify(title)}, description: ${JSON.stringify(description)}, keywords: ${JSON.stringify(aliases.toLowerCase())} }`;
+};
+const targets = `const SECTIONS: &[Entry] = &[${sections.map(entry).join(',\n')}];
+const PAGES: &[Entry] = &[${pages.map(entry).join(',\n')}];`;
+const icons = JSON.parse(readFileSync(join(import.meta.dirname, 'icons.json'), 'utf8')).icons;
+for (const target of [...sections, ...pages]) {
+  if (!icons[target.icon]) throw new Error(`Missing icon for ${target.id}`);
+}
 if (process.argv.includes('--check')) {
   for (const [locale, messages] of Object.entries(strings)) {
     const missing = [...direct].filter((key) => !messages[key]);
@@ -41,5 +89,21 @@ if (process.argv.includes('--check')) {
     if (missing.length) process.exitCode = 1;
   }
 } else {
-  writeFileSync(join(process.env.OUT_DIR, 'translations.json'), JSON.stringify(strings));
+  const output = process.env.OUT_DIR;
+  writeFileSync(join(output, 'settings.rs'), targets);
+  const locales = [];
+  for (const [locale, messages] of Object.entries(strings)) {
+    const name = `${locale}.json`;
+    writeFileSync(join(output, name), JSON.stringify({ ...strings.en, ...messages }));
+    locales.push(`"${locale}" => include_str!(concat!(env!("OUT_DIR"), "/${name}")),`);
+  }
+  writeFileSync(join(output, 'locales.rs'), `
+pub(crate) const ASK_AVAILABLE: bool = ${ASK_ANYTHING_AVAILABLE};
+fn translations(language: &str) -> serde_json::Result<Value> {
+    serde_json::from_str(match language {
+        ${locales.join('\n        ')}
+        _ => include_str!(concat!(env!("OUT_DIR"), "/en.json")),
+    })
+}
+`);
 }

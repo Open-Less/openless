@@ -306,7 +306,7 @@ mod tests {
     fn references_stop_freezes_last_copy_before_recorder_teardown_and_next_session() {
         let root = std::env::temp_dir().join(format!("references-stop-{}", uuid::Uuid::new_v4()));
         let store = ReferenceStore::new(root.clone()).unwrap();
-        let (backend, _preferences) = authorized_backend(&root.join("backend"));
+        let (backend, preferences) = authorized_backend(&root.join("backend"));
         let old = Arc::new(Session { backend: Arc::downgrade(&backend), notice_clock: Mutex::new(NoticeTimer::default()), collecting: AtomicBool::new(true), feedback: Mutex::new((0, None)), data: Mutex::new(collection(store.begin("old", 0).unwrap())) });
         let id = SessionId::new(); sessions().lock().insert(id, old.clone());
         let revision = std::sync::atomic::AtomicU64::new(12345671);
@@ -327,7 +327,7 @@ mod tests {
         sessions().lock().remove(&id);
         drop(old);
         drop(backend);
-        drop(_preferences);
+        drop(preferences);
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }

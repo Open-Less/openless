@@ -2690,6 +2690,24 @@ pub(crate) mod windows_less_computer_tests {
     pub(crate) use super::less_computer_test_support::fixture_coordinator;
     use super::*;
 
+    async fn wait_for_stop_task(
+        coordinator: &Coordinator,
+        recorder: &openless_core::testing::FixtureAudioRecorder,
+    ) {
+        let inner = &coordinator.inner;
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while recorder.stop_count() != 1
+                || inner.backend.less_computer_active_session().is_some()
+                || !inner.backend.voice_sessions_idle_for_test()
+                || Arc::strong_count(inner) != 1
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("Stop must release the recording, the session lease and the host task");
+    }
+
     #[tokio::test]
     async fn translation_stopped_outside_the_hotkey_does_not_leak_to_the_next_session() {
         for stop_entry in ["button", "cli", "silence"] {
@@ -2880,15 +2898,7 @@ pub(crate) mod windows_less_computer_tests {
             }
             control.flush(id);
             control.flush(id);
-            tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                while recorder.stop_count() != 1
-                    || inner.backend.less_computer_active_session().is_some()
-                {
-                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-                }
-            })
-            .await
-            .expect("Stop must reach native capture and release the lease");
+            wait_for_stop_task(&coordinator, &recorder).await;
             assert_eq!(recorder.stop_count(), 1);
             drop(coordinator);
             std::fs::remove_dir_all(data_dir).unwrap();
@@ -2922,18 +2932,7 @@ pub(crate) mod windows_less_computer_tests {
         .unwrap();
         assert!(coordinator.stop_less_computer_recording().await.unwrap());
         starting.await.unwrap().unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while recorder.stop_count() != 1
-                || coordinator
-                    .backend()
-                    .less_computer_active_session()
-                    .is_some()
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .expect("the queued capsule Stop must be applied after recorder startup");
+        wait_for_stop_task(&coordinator, &recorder).await;
         assert_eq!(recorder.stop_count(), 1);
         drop(coordinator);
         std::fs::remove_dir_all(data_dir).unwrap();

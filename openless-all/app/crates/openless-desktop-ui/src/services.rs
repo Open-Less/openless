@@ -33,6 +33,16 @@ pub(crate) struct Services {
 }
 
 impl Services {
+    pub(crate) fn select(&mut self, kind: usize) {
+        self.clear_sensitive();
+        self.editor = None;
+        self.add_open = false;
+        self.provider.clear();
+        self.tools = tools::Tools::default();
+        self.kind = kind;
+        self.initialized = true;
+    }
+
     pub(crate) fn clear_sensitive(&mut self) {
         if let Some(editor) = &mut self.editor {
             editor.clear_sensitive();
@@ -73,11 +83,7 @@ impl Services {
             }
         });
         if self.kind != previous_kind {
-            self.clear_sensitive();
-            self.editor = None;
-            self.add_open = false;
-            self.provider.clear();
-            self.tools = tools::Tools::default();
+            self.select(self.kind);
         }
         let current_mode = view.prefs()["pipelineMode"]
             .as_str()

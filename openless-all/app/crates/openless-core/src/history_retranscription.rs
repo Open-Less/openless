@@ -183,8 +183,10 @@ pub async fn retranscribe_recording_with_path(
     recording_path: impl FnOnce(&str) -> Result<std::path::PathBuf, String>,
 ) -> Result<HistoryRetranscriptionResult, String> {
     let entry = core
-        .history_entry(&session_id)
+        .list_history()
         .map_err(|_| "historyRetranscribeStorage".to_string())?
+        .into_iter()
+        .find(|entry| entry.id == session_id)
         .ok_or_else(|| "historyRetranscribeMissing".to_string())?;
     if core
         .snapshot()

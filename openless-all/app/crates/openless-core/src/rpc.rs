@@ -332,21 +332,20 @@ pub fn dispatch_history_basic(
         "get_history_page" => (|| {
             let offset = args["offset"]
                 .as_u64()
-                .ok_or("offset must be an unsigned integer")?;
+                .ok_or("offset must be an unsigned integer")? as usize;
             let limit = args["limit"]
                 .as_u64()
-                .ok_or("limit must be an unsigned integer")?;
+                .ok_or("limit must be an unsigned integer")? as usize;
             if limit == 0 || limit > 100 {
                 return Err("limit must be between 1 and 100".into());
             }
-            let page = b
-                .list_history_page_offset(usize::try_from(offset).unwrap_or(usize::MAX), limit as usize)
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "total": page.total_count, "items": page.items }))
+            let records = b.list_history().map_err(|e| e.to_string())?;
+            let items = records.iter().skip(offset).take(limit).collect::<Vec<_>>();
+            Ok(json!({ "total": records.len(), "items": items }))
         })(),
         "get_history_count" => b
-            .count_history()
-            .map(|count| json!(count))
+            .list_history()
+            .map(|records| json!(records.len()))
             .map_err(|e| e.to_string()),
         "get_activity_stats" => b
             .list_activity()

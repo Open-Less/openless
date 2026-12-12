@@ -13,10 +13,8 @@ import {
   resolveRepository,
   runCommand,
 } from '../context.mjs';
-import { signAndroidApks } from '../platforms/android.mjs';
 import { checkVersionConsistency, parseReleaseTag } from '../version.mjs';
 import {
-  ANDROID_ABI_TO_ARCH,
   SHA256SUMS_NAME,
   SIGNATURE_INDEX_NAME,
   buildSignatureIndex,
@@ -61,7 +59,6 @@ export function buildReleaseNotesPrelude() {
     '',
     '- `vX.Y.Z-tauri` 为正式版（Stable），通过 `/updates/stable/` 更新源分发。',
     '- `vX.Y.Z-Beta.N-tauri` 为测试版（Beta pre-release），仅向开启 Beta 频道的客户端推送，不影响 Stable 用户。',
-    '- Android 真机推荐下载 `OpenLess_<version>_arm64-v8a.apk`；iOS 未签名包（`.ipa`）可通过自签工具或侧载工具安装。',
     '',
   ].join('\n');
 }
@@ -160,7 +157,7 @@ function isPublishableReleaseAsset(fileName) {
   ) {
     return false;
   }
-  return /\.(dmg|dmg\.sig|msi|msi\.sig|app\.tar\.gz|app\.tar\.gz\.sig|apk|apk\.sig|hap|ipa|deb|rpm)$/.test(
+  return /\.(dmg|dmg\.sig|msi|msi\.sig|app\.tar\.gz|app\.tar\.gz\.sig|ipa|deb|rpm)$/.test(
     fileName,
   ) || /setup\.exe(\.sig)?$/.test(fileName);
 }
@@ -169,11 +166,12 @@ const REQUIRED_FULL_RELEASE_PATTERNS = [
   { id: 'darwin-aarch64', re: /^OpenLess_aarch64\.app\.tar\.gz$/ },
   { id: 'darwin-x86_64', re: /^OpenLess_x86_64\.app\.tar\.gz$/ },
   { id: 'windows-x86_64', re: /^OpenLess_.+_x64-setup\.exe$/ },
-  { id: 'android-aarch64', re: /^OpenLess_.+_arm64-v8a\.apk$/ },
-  { id: 'android-armv7', re: /^OpenLess_.+_armeabi-v7a\.apk$/ },
-  { id: 'android-i686', re: /^OpenLess_.+_x86\.apk$/ },
-  { id: 'android-x86_64', re: /^OpenLess_.+_x86_64\.apk$/ },
 ];
+
+function rejectPausedAssets(names) {
+  const paused = names.find((name) => /\.(apk|hap|aab|app)(\.sig)?$/i.test(name));
+  if (paused) throw new Error(`Release contains a paused mobile package: ${paused}`);
+}
 
 export function publishReleaseAssets({
   tag,
@@ -219,31 +217,19 @@ export function publishReleaseAssets({
     throw new Error(`No publishable release assets found under ${artifactsDir}`);
   }
 
-  const stagedNames = existsSync(resolvedStage) ? readdirSync(resolvedStage) : [];
-  const unsignedApks = stagedNames
-    .filter((n) => n.endsWith('.apk') && !existsSync(join(resolvedStage, `${n}.sig`)))
-    .map((n) => join(resolvedStage, n));
-
-  if (unsignedApks.length > 0 && env.TAURI_SIGNING_PRIVATE_KEY) {
-    signAndroidApks(unsignedApks, { dryRun, env });
-  }
+  const currentNames = readdirSync(resolvedStage);
+  rejectPausedAssets(currentNames);
 
   if (!dryRun && env.TAURI_SIGNING_PRIVATE_KEY) {
-    const currentNames = readdirSync(resolvedStage);
     const versionMatch =
       currentNames
-        .map((n) => /^OpenLess_(.+)_(?:aarch64\.dmg|x64\.dmg|x64-setup\.exe|arm64-v8a\.apk)$/.exec(n)?.[1])
+        .map((n) => /^OpenLess_(.+)_(?:aarch64\.dmg|x64\.dmg|x64-setup\.exe)$/.exec(n)?.[1])
         .find(Boolean) || tagInfo.version;
 
     const candidateTargets = [
       { target: 'darwin', arch: 'aarch64', check: (n) => n === 'OpenLess_aarch64.app.tar.gz' },
       { target: 'darwin', arch: 'x86_64', check: (n) => n === 'OpenLess_x86_64.app.tar.gz' },
       { target: 'windows', arch: 'x86_64', check: (n) => n.endsWith('_x64-setup.exe') },
-      ...Object.entries(ANDROID_ABI_TO_ARCH).map(([abi, arch]) => ({
-        target: 'android',
-        arch,
-        check: (n) => n.endsWith(`_${abi}.apk`),
-      })),
     ];
 
     for (const item of candidateTargets) {
@@ -281,6 +267,7 @@ export function publishReleaseAssets({
 
   let previousIndex = null;
   const remoteAssets = release.assets ?? [];
+  rejectPausedAssets(remoteAssets.map((asset) => asset.name));
   const existingIndexAsset = remoteAssets.find((a) => a.name === SIGNATURE_INDEX_NAME);
   if (existingIndexAsset) {
     const dl = runCommand(

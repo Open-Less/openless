@@ -274,26 +274,12 @@ fn far_end_queue_drops_oldest_frames_beyond_the_limit() {
 }
 
 #[test]
-fn far_end_queue_keeps_newest_window_of_an_oversized_frame() {
-    let queue = crate::FarEndQueue::default();
-    let mut input = vec![0.0_f32; 96_004];
-    input[96_000..].copy_from_slice(&[0.25, 0.5, 0.75, 1.0]);
-
-    queue.push(&input, 2, 48_000);
-
-    let frames = queue.drain();
-    assert_eq!(frames.len(), 1);
-    assert_eq!(frames[0].samples.len(), 96_000);
-    assert_eq!(&frames[0].samples[95_996..], &[0.25, 0.5, 0.75, 1.0]);
-}
-
-#[test]
 fn far_end_queue_rejects_empty_and_cleans_non_finite_samples() {
     let queue = crate::FarEndQueue::default();
     queue.push(&[], 1, 48_000);
     queue.push(&[0.0; 8], 0, 48_000);
     queue.push(&[0.0; 8], 1, 0);
-    assert!(queue.drain().is_empty(), "空帧与零通道/零采样率必须被拒绝");
+    assert!(queue.is_empty(), "空帧与零通道/零采样率必须被拒绝");
 
     queue.push(&[f32::NAN, f32::INFINITY, 0.5], 1, 48_000);
     let frames = queue.drain();

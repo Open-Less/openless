@@ -992,18 +992,6 @@ impl OpenLessBackend {
         self.history.list_page(before_id, limit)
     }
 
-    pub(crate) fn list_history_page_offset(
-        &self,
-        offset: usize,
-        limit: usize,
-    ) -> Result<crate::history::HistoryPage, BackendError> {
-        self.history.page(None, offset, limit)
-    }
-
-    pub(crate) fn count_history(&self) -> Result<usize, BackendError> {
-        self.history.count()
-    }
-
     pub fn enable_main_dictation_trace(&self) {
         self.main_dictation_trace.enable();
     }
@@ -1156,7 +1144,9 @@ impl OpenLessBackend {
             ));
         }
         let mut entry = self
-            .history_entry(session_id)?
+            .list_history()?
+            .into_iter()
+            .find(|entry| entry.id == session_id)
             .ok_or_else(|| {
                 BackendError::new(BackendErrorCode::InvalidArgument, "history entry not found")
             })?;
@@ -1197,7 +1187,9 @@ impl OpenLessBackend {
             ));
         }
         let mut entry = self
-            .history_entry(session_id)?
+            .list_history()?
+            .into_iter()
+            .find(|entry| entry.id == session_id)
             .ok_or_else(|| {
                 BackendError::new(BackendErrorCode::InvalidArgument, "history entry not found")
             })?;

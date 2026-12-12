@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use super::{controls::card, Settings};
 
 impl Settings {
-    pub(super) fn general(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
+    pub(super) fn recording(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         card(ui, view.t("settings.recording.captureGroupTitle"), |ui| {
             self.choice(
                 ui,
@@ -117,6 +117,9 @@ impl Settings {
                 Some("settings.recording.audioCueDesc"),
             );
         });
+    }
+
+    pub(super) fn capsule(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         card(ui, view.t("settings.recording.capsuleGroupTitle"), |ui| {
             self.toggle(
                 ui,
@@ -177,42 +180,40 @@ impl Settings {
                 }
             });
         });
-        card(ui, view.t("settings.recording.insertGroupTitle"), |ui| {
-            self.insertion(ui, view)
-        });
+    }
+
+    pub(super) fn recording_translation(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         card(ui, view.t("shiftTranslation.title"), |ui| {
-            if view.prefs().get("translationShiftTapCount").is_none() {
-                ui.label(view.t("shiftTranslation.count"));
-                ui.horizontal_wrapped(|ui| {
-                    for count in 1..=3 {
-                        if ui
-                            .add_enabled(
-                                !view.busy("update_setting_fields"),
-                                egui::Button::new(count.to_string()).selected(count == 1),
-                            )
-                            .clicked()
-                        {
-                            view.edit("/translationShiftTapCount", json!(count));
+            let previous = view.prefs()["translationShiftTapCount"].as_u64().unwrap_or(1);
+            let mut selected = previous;
+            let count_label = |count: u64| {
+                view.t(if count == 1 { "shiftTranslation.times_one" } else { "shiftTranslation.times_other" })
+                    .replace("{{count}}", &count.to_string())
+            };
+            ui.label(view.t("shiftTranslation.count"));
+            ui.add_enabled_ui(!view.busy("update_setting_fields"), |ui| {
+                egui::ComboBox::from_id_salt("shift-translation-count")
+                    .selected_text(count_label(previous))
+                    .show_ui(ui, |ui| {
+                        let mut counts = vec![1, 2, 3, previous];
+                        counts.sort_unstable();
+                        counts.dedup();
+                        for count in counts {
+                            ui.selectable_value(&mut selected, count, count_label(count));
                         }
-                    }
-                });
-            } else {
-                self.number(
-                    ui,
-                    view,
-                    "/translationShiftTapCount",
-                    "shiftTranslation.count",
-                    1.0,
-                    255.0,
-                    true,
-                );
+                    });
+            });
+            if selected != previous {
+                view.edit("/translationShiftTapCount", json!(selected));
             }
             ui.small(view.t("shiftTranslation.scope"));
         });
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
-            self.ask(ui, view);
-        }
-        self.remote(ui, view);
+    }
+
+    pub(super) fn text_input(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
+        card(ui, view.t("settings.recording.insertGroupTitle"), |ui| {
+            self.insertion(ui, view)
+        });
         card(ui, view.t("settings.recording.startupGroupTitle"), |ui| {
             view.read("plugin:autostart|is_enabled");
             let autostart = view.data("plugin:autostart|is_enabled").as_bool();
@@ -378,7 +379,7 @@ impl Settings {
         });
     }
 
-    fn remote(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
+    pub(super) fn remote(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         card(ui, view.t("settings.remoteInput.title"), |ui| {
             self.toggle(
                 ui,
@@ -632,7 +633,7 @@ impl Settings {
         });
     }
 
-    pub(super) fn advanced(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
+    pub(super) fn cursor_context(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         card(
             ui,
             view.t("settings.advancedPages.cursorContextTitle"),
@@ -689,6 +690,9 @@ impl Settings {
                 );
             },
         );
+    }
+
+    pub(super) fn polish_strategy(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         card(
             ui,
             view.t("settings.advancedPages.polishStrategyTitle"),
@@ -721,6 +725,9 @@ impl Settings {
                 }
             },
         );
+    }
+
+    pub(super) fn network(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         card(ui, view.t("settings.network.title"), |ui| {
             self.toggle(
                 ui,
@@ -737,7 +744,9 @@ impl Settings {
                 Some("settings.advanced.localAsrFallbackDesc"),
             );
         });
-        self.audio(ui, view);
+    }
+
+    pub(super) fn debug(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         card(ui, view.t("settings.debug.title"), |ui| {
             self.toggle(
                 ui,
@@ -774,7 +783,7 @@ impl Settings {
         });
     }
 
-    fn audio(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
+    pub(super) fn audio(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         card(ui, view.t("settings.recording.dsp.title"), |ui| {
             self.toggle(
                 ui,

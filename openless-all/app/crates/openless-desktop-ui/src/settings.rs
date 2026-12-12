@@ -1,6 +1,7 @@
 mod controls;
 mod preferences;
 mod translation;
+mod workspace;
 
 use std::collections::BTreeMap;
 
@@ -10,7 +11,7 @@ use serde_json::{json, Value};
 pub(crate) struct Settings {
     pub(crate) services: crate::services::Services,
     cloud: crate::cloud::Cloud,
-    section: usize,
+    navigation: workspace::Navigation,
     drafts: BTreeMap<&'static str, controls::Draft>,
     language_query: String,
     capture: Option<&'static str>,
@@ -42,59 +43,6 @@ impl Settings {
         self.capture = None;
         self.services.clear_sensitive();
         self.cloud.clear_sensitive();
-    }
-
-    pub(crate) fn show(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
-        let sections = [
-            "modal.sections.general",
-            "modal.sections.shortcuts",
-            "modal.sections.services",
-            "modal.sections.cloudServices",
-            "modal.sections.appearance",
-            "modal.sections.privacy",
-            "modal.sections.advanced",
-            "modal.sections.about",
-        ];
-        ui.horizontal_wrapped(|ui| {
-            for (index, title) in sections.iter().enumerate() {
-                ui.selectable_value(&mut self.section, index, view.t(title));
-            }
-        });
-        ui.separator();
-        if self.section != 1 {
-            self.capture = None;
-        }
-        if self.section != 2 {
-            self.services.clear_sensitive();
-        }
-        if self.section != 3 {
-            self.cloud.clear_sensitive();
-        }
-        egui::ScrollArea::vertical()
-            .id_salt(("settings", self.section))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.set_min_width(0.0);
-                if self.section == 2 {
-                    self.services.show(ui, view);
-                    return;
-                }
-                if !view.prefs().is_object() {
-                    ui.spinner();
-                    ui.label(view.t("common.loading"));
-                    return;
-                }
-                match self.section {
-                    0 => self.general(ui, view),
-                    1 => self.shortcuts(ui, view),
-                    3 => self.cloud.show(ui, view),
-                    4 => self.appearance(ui, view),
-                    5 => self.privacy(ui, view),
-                    6 => self.advanced(ui, view),
-                    7 => self.about(ui, view),
-                    _ => {}
-                }
-            });
     }
 
     fn ask(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {

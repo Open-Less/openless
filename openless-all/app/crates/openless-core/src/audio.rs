@@ -24,13 +24,7 @@ pub struct AudioProcessingConfig {
 /// 扬声器回环（far-end）参考音频的交接队列，供 AEC 按帧消费。
 #[derive(Clone, Default)]
 pub struct FarEndQueue {
-    inner: std::sync::Arc<std::sync::Mutex<FarEndBuffer>>,
-}
-
-#[derive(Default)]
-struct FarEndBuffer {
-    frames: std::collections::VecDeque<FarEndFrame>,
-    samples: usize,
+    inner: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<FarEndFrame>>>,
 }
 
 #[derive(Debug)]
@@ -49,15 +43,7 @@ impl FarEndQueue {
         if samples.is_empty() || channels == 0 || rate == 0 {
             return;
         }
-        let max_samples = FAR_END_QUEUE_LIMIT / channels * channels;
-        let complete_samples = samples.len() / channels * channels;
-        if max_samples == 0 || complete_samples == 0 {
-            return;
-        }
-        let retained_len = complete_samples.min(max_samples);
-        let start = complete_samples - retained_len;
-        let retained = &samples[start..complete_samples];
-        let clean: Vec<f32> = retained
+        let clean: Vec<f32> = samples
             .iter()
             .map(|sample| {
                 if sample.is_finite() {
@@ -71,25 +57,34 @@ impl FarEndQueue {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        queue.samples += clean.len();
-        queue.frames.push_back(FarEndFrame {
+        queue.push_back(FarEndFrame {
             rate,
             channels,
             samples: clean,
         });
-        while queue.samples > FAR_END_QUEUE_LIMIT {
-            let dropped = queue.frames.pop_front().expect("nonempty reference buffer");
-            queue.samples -= dropped.samples.len();
+        let mut total: usize = queue.iter().map(|frame| frame.samples.len()).sum();
+        while total > FAR_END_QUEUE_LIMIT {
+            let Some(dropped) = queue.pop_front() else {
+                break;
+            };
+            total -= dropped.samples.len();
         }
     }
 
     /// DSP 线程调用：取走全部待处理参考帧（保持到达顺序）。
-    fn drain(&self) -> std::collections::VecDeque<FarEndFrame> {
+    fn drain(&self) -> Vec<FarEndFrame> {
         let mut queue = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        std::mem::take(&mut *queue).frames
+        queue.drain(..).collect()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
     }
 }
 
@@ -387,8 +382,9 @@ impl AudioProcessor {
         );
         stream.interleaved.drain(..complete);
         stream.input_frames += stream.mono.len() as u64;
-        if let Some(far_end) = self.far_end.as_ref() {
-            stream.push_far_end(far_end.drain());
+        if let Some(far_end) = self.far_end.as_ref().filter(|queue| !queue.is_empty()) {
+            let frames = far_end.drain();
+            stream.push_far_end(frames);
         }
         stream.working.clear();
         if let Some(resampler) = &mut stream.input_resampler {
@@ -495,7 +491,7 @@ impl EnhancedStream {
     }
 
     /// 把宿主采到的回环参考帧转成 48 kHz 单声道后交给 AEC。
-    fn push_far_end(&mut self, frames: std::collections::VecDeque<FarEndFrame>) {
+    fn push_far_end(&mut self, frames: Vec<FarEndFrame>) {
         for frame in frames {
             let mono = downmix_to_mono(&frame.samples, frame.channels);
             if self.far_end_rate != Some(frame.rate) {
