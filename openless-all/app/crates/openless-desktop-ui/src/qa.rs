@@ -43,7 +43,7 @@ impl Journey {
         if let Some(event) = self.events.pop_front() {
             self.changed = Instant::now();
             if let Event::Key { modifiers, .. } = &event {
-                input.modifiers = *modifiers;
+                input.events.push(Event::ModifiersChanged(*modifiers));
             }
             if matches!(event, Event::PointerButton { pressed: false, .. }) {
                 if let Some((_, started)) = self.pending_target.as_mut() {

@@ -102,7 +102,11 @@ pub(crate) fn title_bar(ui: &Ui) {
     let mut rect = ui.max_rect();
     rect.set_height(32.0);
     rect.min.x += 80.0;
-    let area = ui.interact(rect, ui.id().with("title-bar"), Sense::click_and_drag());
+    let area = ui.interact(
+        rect,
+        ui.scope_id().with("title-bar"),
+        Sense::click_and_drag(),
+    );
     if area.double_clicked() {
         let maximized = ui.input(|input| input.viewport().maximized.unwrap_or_default());
         ui.ctx()

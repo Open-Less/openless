@@ -333,7 +333,7 @@ impl Overview {
                 );
                 ui.interact(
                     hover_rect,
-                    ui.id().with(("activity_day", date)),
+                    ui.scope_id().with(("activity_day", date)),
                     egui::Sense::hover(),
                 )
                 .on_hover_text(format!(
@@ -569,7 +569,7 @@ impl Overview {
             .filter_map(|entry| Some((entry[0].as_str()?, entry[1].as_u64()?)))
             .collect::<Vec<_>>();
         applications.sort_by(|left, right| right.1.cmp(&left.1));
-        let expansion_id = ui.id().with("overview_applications");
+        let expansion_id = ui.scope_id().with("overview_applications");
         let mut expanded = ui
             .ctx()
             .data_mut(|data| data.get_temp::<bool>(expansion_id).unwrap_or(false));
@@ -1112,7 +1112,7 @@ impl Overview {
                             design::dim(ui),
                         );
                         if clipped || clipped_value || clipped_hint {
-                            ui.interact(area, ui.id().with(label), egui::Sense::hover())
+                            ui.interact(area, ui.scope_id().with(label), egui::Sense::hover())
                                 .on_hover_text(format!("{}\n{value}\n{hint}", view.t(label)));
                         }
                     }

@@ -193,7 +193,7 @@ impl History {
             let enabled = (self.can_clear || more) && !view.busy("clear_history");
             let response = ui.interact(
                 button,
-                ui.id().with("clear"),
+                ui.scope_id().with("clear"),
                 if enabled {
                     Sense::click()
                 } else {

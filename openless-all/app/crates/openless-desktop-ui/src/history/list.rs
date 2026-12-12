@@ -189,7 +189,7 @@ impl History {
 
 fn record(ui: &mut Ui, view: &View<'_>, item: &Value, active: bool, check: Option<bool>) -> bool {
     let (_, area) = ui.allocate_space(vec2(ui.available_width(), HEIGHT));
-    let response = ui.interact(area, ui.id().with(field(item, "id")), Sense::click());
+    let response = ui.interact(area, ui.scope_id().with(field(item, "id")), Sense::click());
     let title = record_title(item, view);
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, true, check.unwrap_or(active), &title)

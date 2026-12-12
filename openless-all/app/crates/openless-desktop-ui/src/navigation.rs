@@ -67,9 +67,6 @@ impl Navigation {
                                 .map(|&(page, label, _)| (page, label))
                                 .chain(STYLES.iter().chain(TOOLS).copied());
                             for (page, key) in destinations {
-                                if page == Page::Ask && !crate::ASK_AVAILABLE {
-                                    continue;
-                                }
                                 if ui
                                     .selectable_label(page == self.page, view.t(key))
                                     .clicked()
@@ -217,16 +214,13 @@ fn group(
     }
     let progress = transition(ui, header.id.with("height"), *expanded, 0.26);
     if progress > 0.0 {
-        let visible = children
-            .iter()
-            .filter(|entry| entry.0 != Page::Ask || crate::ASK_AVAILABLE);
-        let height = (visible.clone().count() as f32 * (ROW + 1.0) + 2.0) * progress;
+        let height = (children.len() as f32 * (ROW + 1.0) + 2.0) * progress;
         let (_, area) = ui.allocate_space(vec2(ui.available_width(), height));
         let mut nested = design::child(ui, area, key);
         if !*expanded {
             nested.disable();
         }
-        for &(page, label) in visible {
+        for &(page, label) in children {
             if row(&mut nested, view.t(label), "", page == current, None).clicked() {
                 view.navigate(page);
             }

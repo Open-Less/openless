@@ -9,7 +9,6 @@ const { localeResources, localeLoaders, SUPPORTED_LOCALES } = await import('../.
 const { zhCN } = await import('../../src/i18n/zh-CN.ts');
 const { desktopUsageMessages } = await import('../../src/i18n/desktopUsage.ts');
 const navigation = await import('../../src/features/settings/shell/navigation.ts');
-const { ASK_ANYTHING_AVAILABLE } = await import('../../src/lib/appVersion.ts');
 const os = { darwin: 'mac', win32: 'win', macos: 'mac', windows: 'win', linux: 'linux' }[
   process.env.CARGO_CFG_TARGET_OS ?? process.platform
 ];
@@ -102,7 +101,6 @@ if (process.argv.includes('--check')) {
     locales.push(`"${locale}" => include_str!(concat!(env!("OUT_DIR"), "/${name}")),`);
   }
   writeFileSync(join(output, 'locales.rs'), `
-pub(crate) const ASK_AVAILABLE: bool = ${ASK_ANYTHING_AVAILABLE};
 fn translations(language: &str) -> serde_json::Result<Value> {
     serde_json::from_str(match language {
         ${locales.join('\n        ')}

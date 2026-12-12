@@ -520,7 +520,7 @@ fn page_row(ui: &mut Ui, view: &View<'_>, entry: &Entry, selected: bool) -> Resp
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), (height + 28.0).max(75.0)));
     let response = ui.interact(
         rect,
-        ui.id().with(("target", entry.section, entry.id)),
+        ui.scope_id().with(("target", entry.section, entry.id)),
         Sense::click(),
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));

@@ -13,7 +13,7 @@ impl History {
         let (_, header) = ui.allocate_space(vec2(ui.available_width(), 35.0));
         let action =
             Rect::from_center_size(header.right_center() - vec2(18.0, 0.0), Vec2::splat(35.0));
-        let menu = ui.interact(action, ui.id().with(("actions", id)), Sense::click());
+        let menu = ui.interact(action, ui.scope_id().with(("actions", id)), Sense::click());
         menu.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, view.t("history.actionMenu"))
         });
