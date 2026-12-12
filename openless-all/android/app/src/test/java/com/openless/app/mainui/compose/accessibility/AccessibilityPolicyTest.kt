@@ -10,7 +10,8 @@ class AccessibilityPolicyTest {
     fun fontScaleIsNormalizedToNamedBoundsAndRejectsNonFiniteInput() {
         val bounds = FontScaleBounds()
         assertEquals(0.85f, normalizeFontScale(0.2f, bounds), 0.0001f)
-        assertEquals(2f, normalizeFontScale(3f, bounds), 0.0001f)
+        assertEquals(3f, normalizeFontScale(3f, bounds), 0.0001f)
+        assertEquals(2f, normalizeFontScale(3f, FontScaleBounds(maximum = 2f)), 0.0001f)
         assertEquals(1f, normalizeFontScale(Float.NaN, bounds), 0.0001f)
         assertEquals(1f, normalizeFontScale(Float.POSITIVE_INFINITY, bounds), 0.0001f)
     }

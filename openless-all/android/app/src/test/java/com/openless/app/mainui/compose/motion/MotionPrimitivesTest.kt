@@ -36,6 +36,7 @@ class MotionPrimitivesTest {
         assertEquals(1f, spring.valueAt(10_000), 0.01f)
 
         val reduced = spring.copy(policy = MotionPolicy.from(reduceMotion = true))
+        assertEquals(1f, reduced.valueAt(0), 0.0001f)
         assertEquals(1f, reduced.valueAt(32), 0.0001f)
     }
 
@@ -109,6 +110,14 @@ class MotionPrimitivesTest {
         val rebound = controller.reduce(reboundMoved, EdgeBackEvent.End(9L))
         assertEquals(EdgeBackDecision.REBOUND, rebound.decision)
         assertEquals(0f, rebound.progress, 0.0001f)
+
+        val shortFastTracking = controller.reduce(initial, EdgeBackEvent.Begin(10L, 12f))
+        val shortFastMoved = controller.reduce(
+            shortFastTracking,
+            EdgeBackEvent.Update(10L, 20f, MotionTokens.EdgeBackCommitVelocityPxPerSecond),
+        )
+        val shortFastCommit = controller.reduce(shortFastMoved, EdgeBackEvent.End(10L))
+        assertEquals(EdgeBackDecision.COMMIT, shortFastCommit.decision)
     }
 
     @Test
@@ -120,8 +129,20 @@ class MotionPrimitivesTest {
             EdgeBackEvent.Cancel(11L, EdgeBackCancelReason.POINTER_CANCEL),
         )
         assertEquals(EdgeBackDecision.CANCELLED, cancelled.decision)
+        assertEquals(tracking.startPositionPx, cancelled.currentPositionPx, 0.0001f)
+        assertEquals(0f, cancelled.displacementPx, 0.0001f)
         assertEquals(0f, cancelled.progress, 0.0001f)
         assertFalse(cancelled.isTracking)
+
+        val touchTracking = controller.reduce(cancelled, EdgeBackEvent.Begin(14L, 10f))
+        val touchMoved = controller.reduce(touchTracking, EdgeBackEvent.Update(14L, 120f, 900f))
+        val touchCancelled = controller.reduce(
+            touchMoved,
+            EdgeBackEvent.Cancel(14L, EdgeBackCancelReason.TOUCH_CANCEL),
+        )
+        assertEquals(10f, touchCancelled.currentPositionPx, 0.0001f)
+        assertEquals(0f, touchCancelled.displacementPx, 0.0001f)
+        assertEquals(0f, touchCancelled.progress, 0.0001f)
 
         val reentry = controller.reduce(cancelled, EdgeBackEvent.Begin(12L, 10f))
         assertTrue(reentry.isTracking)

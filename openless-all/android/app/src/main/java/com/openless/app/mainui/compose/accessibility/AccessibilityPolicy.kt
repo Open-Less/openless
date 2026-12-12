@@ -3,18 +3,23 @@ package com.openless.app.mainui.compose.accessibility
 /** Named bounds for product text scaling; values are normalized before rendering. */
 data class FontScaleBounds(
     val minimum: Float = AccessibilityTokens.MinimumFontScale,
-    val maximum: Float = AccessibilityTokens.MaximumFontScale,
+    val maximum: Float? = null,
     val default: Float = AccessibilityTokens.DefaultFontScale,
 ) {
     init {
-        require(minimum > 0f) { "minimum font scale must be positive" }
-        require(maximum >= minimum) { "maximum font scale must not be below minimum" }
-        require(default in minimum..maximum) { "default font scale must be within bounds" }
+        require(minimum.isFinite() && minimum > 0f) { "minimum font scale must be finite and positive" }
+        require(maximum == null || (maximum.isFinite() && maximum >= minimum)) {
+            "maximum font scale must be finite and not below minimum"
+        }
+        require(default.isFinite() && default > 0f) { "default font scale must be finite and positive" }
+        require(default >= minimum && (maximum == null || default <= maximum)) {
+            "default font scale must be within bounds"
+        }
     }
 
     fun normalize(rawScale: Float): Float = when {
         rawScale.isNaN() || rawScale.isInfinite() -> default
-        else -> rawScale.coerceIn(minimum, maximum)
+        else -> maximum?.let { rawScale.coerceIn(minimum, it) } ?: rawScale.coerceAtLeast(minimum)
     }
 }
 
@@ -59,11 +64,11 @@ data class AccessibilityPolicy(
 }
 
 object AccessibilityTokens {
-    // The range is intentionally named here rather than scattered through UI.
-    // 0.85 keeps small text usable while 2.0 covers a large accessibility scale
-    // without allowing unbounded layout growth in this primitive seam.
+    // The lower bound is intentionally named here rather than scattered through
+    // UI. Android may expose valid system scales above 2.0, so the default
+    // product policy has no upper cap; callers can pass FontScaleBounds(maximum=…)
+    // when a bounded surface explicitly requires one.
     const val MinimumFontScale: Float = 0.85f
-    const val MaximumFontScale: Float = 2f
     const val DefaultFontScale: Float = 1f
 }
 

@@ -77,7 +77,7 @@ sealed class EdgeBackEvent {
 
     data class End(
         val pointerId: Long,
-        val velocityPxPerSecond: Float = 0f,
+        val velocityPxPerSecond: Float? = null,
     ) : EdgeBackEvent()
 
     data class Cancel(
@@ -105,7 +105,11 @@ class OpenLessEdgeBackController(
             event.velocityPxPerSecond,
         )
 
-        is EdgeBackEvent.End -> end(state, event.pointerId, event.velocityPxPerSecond)
+        is EdgeBackEvent.End -> end(
+            state,
+            event.pointerId,
+            event.velocityPxPerSecond ?: state.velocityPxPerSecond,
+        )
         is EdgeBackEvent.Cancel -> cancel(state, event.pointerId, event.reason)
     }
 
@@ -180,7 +184,15 @@ class OpenLessEdgeBackController(
         reason: EdgeBackCancelReason,
     ): EdgeBackState {
         if (state.isTracking && pointerId != null && state.pointerId != pointerId) return state
-        return stable(state, EdgeBackDecision.CANCELLED, cancelReason = reason)
+        return stable(
+            state,
+            decision = EdgeBackDecision.CANCELLED,
+            currentPositionPx = state.startPositionPx,
+            displacementPx = 0f,
+            velocityPxPerSecond = 0f,
+            progress = 0f,
+            cancelReason = reason,
+        )
     }
 
     private val direction: Float

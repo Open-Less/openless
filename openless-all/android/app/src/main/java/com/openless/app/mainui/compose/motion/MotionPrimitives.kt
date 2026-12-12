@@ -44,9 +44,8 @@ data class InterruptibleSpring(
      * exactly startValue, preserving continuity when a running spring retargets.
      */
     fun valueAt(elapsedMillis: Long): Float {
-        if (policy.isReducedMotion || elapsedMillis <= 0L) {
-            return if (elapsedMillis <= 0L) startValue else targetValue
-        }
+        if (policy.isReducedMotion) return targetValue
+        if (elapsedMillis <= 0L) return startValue
         val t = elapsedMillis / 1000f
         val displacement = startValue - targetValue
         val angularFrequency = sqrt(spec.stiffness / spec.mass)
