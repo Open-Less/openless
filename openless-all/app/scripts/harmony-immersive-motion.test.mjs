@@ -37,6 +37,8 @@ test('fullscreen configuration uses transparent bars, real insets, and drops lat
   assert.equal(state.get('navBarBottomVp'), 20);
   assert.equal(bars[0].statusBarColor, '#00000000');
   assert.equal(bars[0].navigationBarColor, '#00000000');
+  assert.equal(bars[0].enableStatusBarAnimation, false, 'bar colors must not animate through a stale light frame');
+  assert.equal(bars[0].enableNavigationBarAnimation, false);
   let finish;
   const late = { ...target, setWindowLayoutFullScreen: () => new Promise((resolve) => { finish = resolve; }) };
   ability.navWindow = late;

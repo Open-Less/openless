@@ -48,8 +48,9 @@ test('full-window canvas is outside inset foreground and survives secondary rout
   const gradient = build.indexOf('.linearGradient(');
   const foreground = build.indexOf('AppShell()');
   const insets = build.indexOf('.padding({ top:');
-  assert.ok(gradient > 0 && gradient < foreground && foreground < insets);
-  assert.ok(build.indexOf('.expandSafeArea(') < foreground);
+  assert.ok(foreground > 0 && foreground < insets && insets < gradient, 'canvas paints the expanded root, not an inset child');
+  assert.ok(build.indexOf('.expandSafeArea(') > gradient);
+  assert.match(build, /\.backgroundColor\(Palette\.bg\(\)\)/);
   assert.equal((build.match(/\.padding\(\{ top:/g) ?? []).length, 1);
   assert.doesNotMatch(build.slice(0, foreground), /this\.route|Nav\.isSecondary/);
   assert.doesNotMatch(read('components/AppShell.ets'), /\.linearGradient\(|\.backgroundColor\(Palette.bg\(\)\)/);

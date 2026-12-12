@@ -23,8 +23,8 @@ test('settings inventory stays pinned to the actual HTML and all enumerated page
 
 test('settings task pops actual L2/L3 callers rather than guessed route owners', () => {
   for (const chain of [
-    ['settings', 'settings-about', 'settings-help', 'settings-account'],
-    ['settings', 'settings-help', 'credentials'],
+    ['settings', 'settings-about', 'settings-diagnostics', 'settings-account'],
+    ['settings', 'settings-diagnostics', 'credentials'],
     ['settings', 'settings-models', 'settings-audio'],
     ['settings', 'settings-keyboard', 'settings-ime-assist', 'corrections'],
     ['settings', 'settings-keyboard', 'settings-ime-assist', 'vocab'],
@@ -42,24 +42,24 @@ test('settings task pops actual L2/L3 callers rather than guessed route owners',
 });
 test('overlay Back is consumed before a deep navigation pop; primary tabs discard the task', () => {
   const { Nav, state } = navigation();
-  Nav.go('settings-help'); Nav.go('settings-account');
+  Nav.go('settings-diagnostics'); Nav.go('settings-account');
   state.set('overlayOpen', true); Nav.back();
   assert.equal(state.get('route'), 'settings-account');
   assert.equal(state.get('overlayBackRequest'), 1);
   state.set('overlayOpen', false); Nav.back();
-  assert.equal(state.get('route'), 'settings-help');
+  assert.equal(state.get('route'), 'settings-diagnostics');
   Nav.openPrimary('vocab'); Nav.back();
   assert.equal(state.get('route'), 'overview');
 });
-test('HTML confirmation and form sheet primitives have distinct silhouettes and actions', () => {
+test('official confirmation content replaces hand-painted actions while native form sheets retain save boundaries', () => {
   const html = readFileSync(new URL('../../../docs/design/mobile-ui-wireframe.html', import.meta.url), 'utf8');
   assert.match(html, /nav2-ios-action-sheet/);
   assert.match(html, /left: 10px; right: 10px; bottom: 20px/);
   const overlays = read('components/settings/SettingsOverlays.ets');
-  assert.match(overlays, /left: 10, right: 10, bottom: 20/);
-  assert.match(overlays, /Column\(\{ space: 8 \}\)/);
-  assert.match(overlays, /borderRadius\(14\)/);
-  assert.match(overlays, /minHeight: 56/);
+  assert.match(overlays, /SystemAlertDialog\(/);
+  assert.match(overlays, /defaultFocus: true/);
+  assert.match(overlays, /role: ButtonRole\.ERROR/);
+  assert.doesNotMatch(overlays, /PressFeedback|borderRadius\(14\)|\.onTouch\(/);
   assert.match(overlays, /symbol: 'close'/);
   assert.match(overlays, /symbol: 'check'/);
   const credentials = read('pages/CredentialsPage.ets');

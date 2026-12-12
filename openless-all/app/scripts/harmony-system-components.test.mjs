@@ -91,7 +91,8 @@ test('shared settings rows delegate activation and disabled state to native Butt
   assert.equal((rows.match(/\.enabled\(this\.usable\)/g) || []).length, 2);
   assert.doesNotMatch(rows, /activateOnKey|\.focusable\(true\)|barWidth|Stack\(\{ alignContent: Alignment\.Start/);
   assert.match(rows, /Progress\(\{ value: Math\.min\(1, Math\.max\(0, this\.level\)\), total: 1, type: ProgressType\.Linear \}\)/);
-  assert.match(nav, /List\(\)[\s\S]*ListItem\(\)/);
+  assert.match(nav, /ComposeListItem\(/);
+  assert.match(nav, /Select\(this\.options\(\)\)/);
   const row = component('RowItem');
   assert.match(row, /Button\(\{ type: ButtonType\.Normal \}\)/);
   assert.match(row, /stopButtonKeyBubbling\(event\)/);

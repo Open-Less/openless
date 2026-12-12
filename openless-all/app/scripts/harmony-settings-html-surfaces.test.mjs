@@ -22,28 +22,19 @@ function choices() {
   return new exports.SettingsChoiceRow();
 }
 
-test('choice sheets cancel without writes, commit once and reject stale/out-of-range selection', () => {
+test('native Select rejects invalid/current values and only the owner commits selection', () => {
   const row = choices();
   const writes = [];
   row.items = ['永久保留', '7 天', '30 天', '90 天'];
   row.onSelect = (index) => writes.push(index);
-  row.open = true; row.onOpenChange();
-  assert.equal(row.overlayFlag, true);
-  row.onOverlayBack(); row.onOpenChange();
-  assert.equal(row.overlayFlag, false);
+  row.choose(-1); row.choose(4); row.choose(0); row.choose(1.5); row.choose(NaN);
   assert.deepEqual(writes, []);
-  row.choose(1);
-  assert.deepEqual(writes, [], 'a closed sheet cannot write');
-  row.open = true; row.choose(-1); row.choose(4);
-  assert.equal(row.open, true);
-  row.choose(0);
-  assert.equal(row.open, false);
-  assert.deepEqual(writes, [], 'reselecting the current value is not a write');
-  row.open = true; row.choose(2); row.choose(2);
+  row.choose(2);
   assert.deepEqual(writes, [2]);
-  row.open = true; row.overlayFlag = true; row.aboutToDisappear();
-  assert.equal(row.open, false);
-  assert.equal(row.overlayFlag, false);
+  assert.equal(row.selected, 0, 'a failed persistence operation leaves the owner-confirmed value unchanged');
+  row.selected = 2;
+  row.choose(2);
+  assert.deepEqual(writes, [2]);
 });
 
 test('native settings switches retain the palette and request-only Core-confirmed consent', () => {
@@ -89,7 +80,7 @@ test('settings card surfaces follow HTML radius, canvas variants and flat dark r
   assert.match(html, /--r-card: 24px/);
   assert.match(section, /radius: number = 24/);
   assert.match(section, /Column\(\{ space: 8 \}\)/);
-  assert.match(section, /padding\(\{ left: 16 \}\)/);
+  assert.match(section, /SubHeader\(\{ secondaryTitle: I18n\.t\(this\.title, this\.uiLanguage\) \}\)/);
   assert.match(section, /radius: this\.canvasStyle === 'sky' \? 0 : 10/);
   assert.doesNotMatch(settings, /radius: section === '账户' \? 24 : 16/);
   const resources = (variant, file) => JSON.parse(readFileSync(new URL(`../../harmony/entry/src/main/resources/${variant}/element/${file}.json`, import.meta.url), 'utf8'))[file];
@@ -104,16 +95,13 @@ test('settings card surfaces follow HTML radius, canvas variants and flat dark r
   }
 });
 
-test('option sheets use the shared form header, never the default Harmony close/drag controls', () => {
+test('choice controls use official Select and list content without a parallel modal lifecycle', () => {
   const source = read('components/settings/SettingsControls.ets');
-  assert.match(source, /SettingsSheetHeader\(\{ title: this\.title, onClose:/);
-  assert.match(source, /dragBar: false, showClose: false/);
-  assert.match(source, /backgroundColor: Palette\.bgElevated\(\), maskColor: Palette\.scrim\(\)/);
-  assert.match(source, /@Watch\('onOverlayBack'\)/);
-  assert.doesNotMatch(source, /SheetTitle\(|showClose: true/);
-  assert.match(source, /List\(\)/);
-  assert.match(source, /ListItem\(\)/);
-  assert.match(source, /\.divider\(\{ strokeWidth: 0\.5, color: Palette\.line\(\), startMargin: 12 \}\)/);
+  assert.match(source, /Select\(this\.options\(\)\)/);
+  assert.match(source, /\.selected\(this\.selected\)/);
+  assert.match(source, /\.onSelect\(\(index: number\) => this\.choose\(index\)\)/);
+  assert.match(source, /ComposeListItem\(/);
+  assert.doesNotMatch(source, /bindSheet|CustomDialog|acquireOverlay|overlayFlag/);
   for (const file of ['pages/SettingsPage.ets', 'pages/CredentialsPage.ets']) {
     assert.doesNotMatch(read(file), /dragBar: true|showClose: true|AlertDialog\./, file);
   }
@@ -133,12 +121,12 @@ test('developer mode is the real pipeline/provider editor within the retained se
   assert.match(settings, /Nav\.go\('settings-diagnostics'\)/, 'diagnostics remain reachable from help');
 });
 
-test('help/privacy/release/license preserve HTML surface structure without fictional dependencies or dialogs', () => {
-  for (const text of ['开启键盘', '风格与翻译', '历史与词典', '仅主动录音时采集', '不主动读取剪贴板', '不上传日常打字内容', '特别鸣谢', '第三方组件']) {
-    assert.ok(html.includes(text), `${text} exists in HTML`);
+test('privacy/license use qualified real disclosures and help is removed', () => {
+  for (const text of ['仅主动录音时采集', '剪贴板由用户操作触发', '日常打字不自动上传', '特别鸣谢', '第三方组件', '第三方服务', '云端副本', 'SQLite', 'Serde / serde_json', 'Tokio', 'Rustls', 'rusqlite']) {
     assert.ok(settings.includes(text), `${text} exists in ArkUI`);
   }
-  assert.equal((settings.match(/this\.helpCard\(/g) ?? []).length, 3);
+  assert.doesNotMatch(settings, /帮助中心|guideGroup|helpCard|settings-help/);
+  assert.doesNotMatch(read('components/Nav.ets'), /settings-help/);
   assert.match(settings, /SettingsSection\(\{ title: this\.versionLabel\(\) \}\)/);
   assert.match(settings, /title: '本机数据'/);
   assert.match(settings, /title: 'librime', value: 'BSD-3-Clause'/);

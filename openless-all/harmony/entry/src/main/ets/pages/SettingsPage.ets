@@ -93,7 +93,6 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
     keywords: '打字 翻译输出语言 词库学习 自动学习 纠错 typing translation vocabulary' },
   { id: 'audio', title: '语音增强', symbol: 'mic',
     keywords: '语音增强 音频处理 提示音 静音 audio enhancement mute cue' },
-  { id: 'guide', title: '帮助中心', symbol: 'help', keywords: '帮助 文档 授权 输入法 模型 诊断 平台 导出诊断日志 help guide diagnostics log' },
   { id: 'licenses', title: '开源许可', symbol: 'list', keywords: '开源 许可 协议 署名 license' },
   {
     id: 'shortcuts', title: '快捷键配置', symbol: 'square_grid_2x2',
@@ -117,7 +116,7 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
     id: 'help',
     title: '帮助与关于',
     symbol: 'list',
-    keywords: '帮助与关于 帮助 帮助中心 关于 版本 版本号 更新 检查更新 渠道 Beta 正式版 许可 开源 ' +
+    keywords: '帮助与关于 关于 版本 版本号 更新 检查更新 渠道 Beta 正式版 许可 开源 ' +
       'help about version update channel release license attribution'
   },
   {
@@ -1240,7 +1239,6 @@ export struct SettingsPage {
     if (id === 'settings-account') return $r('app.media.settings_account');
     if (id === 'settings-models') return $r('app.media.settings_voice');
     if (id === 'settings-keyboard') return $r('app.media.settings_keyboard');
-    if (id === 'settings-help') return $r('app.media.settings_help');
     if (id === 'settings-about') return $r('app.media.settings_about');
     if (id === 'settings-privacy') return $r('app.media.settings_privacy');
     if (id === 'settings-license') return $r('app.media.settings_license');
@@ -1477,9 +1475,6 @@ export struct SettingsPage {
     }
     if (this.shows('audio')) {
       this.audioGroup()
-    }
-    if (this.shows('guide')) {
-      this.guideGroup()
     }
     if (this.shows('licenses')) {
       this.licensesGroup()
@@ -1818,46 +1813,6 @@ export struct SettingsPage {
   }
 
   @Builder
-  guideGroup() {
-    // renderHelpScreen: three independent cards, never a system dialog/list substitute.
-    this.helpCard('square_grid_2x2', '开启键盘', '在系统设置中启用 OpenLess 输入法。布局与反馈可在键盘工具栏调整。')
-    this.helpCard('sparkles', '风格与翻译', '在风格页切换润色或目标语言。')
-    this.helpCard('list', '历史与词典', '自动保留转写记录与常用词条。')
-    SettingsSection({ title: '快速开始' }) {
-      RowItem({ title: '1. 开启输入法', subtitle: '在系统设置的语言和输入法中启用 OpenLess；键盘布局与反馈在输入法工具栏内调整。' })
-      RowItem({ title: '2. 配置语音与模型', subtitle: '选择识别、润色或全模态渠道，保存并测试连接后设为当前使用。',
-        showChevron: true, onTap: () => Nav.go(Nav.CREDENTIALS) })
-      RowItem({ title: '3. 授权麦克风', subtitle: '仅在主动录音时采集；权限被拒绝时可到系统设置修改。',
-        showChevron: true, onTap: () => this.requestMic() })
-      RowItem({ title: '4. 账户与云同步', subtitle: '启用同步后，历史文本按所选同步范围端到端加密同步；录音文件仅保存在本机，密钥不上传。',
-        showChevron: true, showDivider: false, onTap: () => Nav.go('settings-account') })
-    }
-    SettingsSection({ title: '文档与反馈' }) {
-      RowItem({ title: '使用文档', value: 'openless.top', showChevron: true,
-        onTap: () => { Api.openExternalUrl('https://openless.top/zh/docs/').catch(() => notify('无法打开浏览器')); } })
-      RowItem({ title: '问题反馈', value: 'GitHub', showChevron: true,
-        onTap: () => { Api.openExternalUrl('https://github.com/Open-Less/openless/issues').catch(() => notify('无法打开浏览器')); } })
-      RowItem({ title: '诊断与平台信息', showChevron: true, showDivider: false,
-        onTap: () => Nav.go('settings-diagnostics') })
-    }
-  }
-
-  @Builder
-  helpCard(symbol: string, title: string, body: string) {
-    SettingsSection() {
-      Column({ space: 6 }) {
-        Row({ space: 10 }) {
-          Stack() {
-            SymbolGlyph(symbolOf(symbol)).fontSize(Type.label).fontColor([Palette.accent()])
-          }.width(29).height(29).backgroundColor(Palette.accentSoft()).borderRadius(8)
-          Text(title).fontSize(Type.label).fontWeight(600).fontColor(Palette.text1()).layoutWeight(1)
-        }.width('100%')
-        Text(body).fontSize(Type.label).fontColor(Palette.text2()).width('100%')
-      }.width('100%').padding(16)
-    }
-  }
-
-  @Builder
   licensesGroup() {
     // renderLicenseScreen: plain rows, separate acknowledgements/components.
     // Only shipped/used dependencies are attributed; the HTML sample is iOS-specific.
@@ -1865,9 +1820,23 @@ export struct SettingsPage {
       RowItem({ title: 'Rare UI 参考设计', subtitle: 'MIT + Commons Clause + Attribution', showChevron: true, showDivider: false,
         onTap: () => this.openLicenseSource('https://github.com/swamimalode07/rare-ui/blob/main/LICENSE') })
     }
-    SettingsSection({ title: '第三方组件' }) {
+    SettingsSection({ title: '第三方组件', footer: '以下列出鸿蒙主应用、输入法与共享 Rust 核心使用的主要组件。许可中的 OR 表示可选许可，AND 表示须同时遵守；各组件版权和免责声明以链接原文为准。此列表不替代完整传递依赖清单。' }) {
       RowItem({ title: 'librime', value: 'BSD-3-Clause', showChevron: true,
         onTap: () => this.openLicenseSource('https://github.com/rime/librime/blob/master/LICENSE') })
+      RowItem({ title: 'Serde / serde_json', value: 'MIT OR Apache-2.0', showChevron: true,
+        onTap: () => this.openLicenseSource('https://github.com/serde-rs/serde') })
+      RowItem({ title: 'Tokio', value: 'MIT', showChevron: true,
+        onTap: () => this.openLicenseSource('https://github.com/tokio-rs/tokio/blob/master/LICENSE') })
+      RowItem({ title: 'Reqwest', value: 'MIT OR Apache-2.0', showChevron: true,
+        onTap: () => this.openLicenseSource('https://github.com/seanmonstar/reqwest') })
+      RowItem({ title: 'Rustls', value: 'Apache-2.0 OR ISC OR MIT', showChevron: true,
+        onTap: () => this.openLicenseSource('https://github.com/rustls/rustls') })
+      RowItem({ title: 'ring', value: 'Apache-2.0 AND ISC', showChevron: true,
+        onTap: () => this.openLicenseSource('https://github.com/briansmith/ring') })
+      RowItem({ title: 'rusqlite', value: 'MIT', showChevron: true,
+        onTap: () => this.openLicenseSource('https://github.com/rusqlite/rusqlite') })
+      RowItem({ title: 'SQLite', value: 'Public Domain', showChevron: true,
+        onTap: () => this.openLicenseSource('https://www.sqlite.org/copyright.html') })
       RowItem({ title: 'Open Runde', value: 'OFL-1.1', showChevron: true, showDivider: false,
         onTap: () => this.openLicenseSource('https://github.com/lauridskern/open-runde/blob/main/OFL.txt') })
     }
@@ -1981,14 +1950,31 @@ export struct SettingsPage {
     })
   }
 
-  /** iOS 隐私与数据 + 系统录音: permissions first, then the local data controls. */
+  @Builder
+  privacyNotice(title: string, body: string) {
+    Column({ space: 8 }) {
+      Text(title).fontSize(Type.body).fontWeight(FontWeight.Medium).fontColor(Palette.text1()).width('100%')
+      // Legal disclosures are document text, not truncated list subtitles.
+      Text(body).fontSize(Type.label).fontColor(Palette.text2()).width('100%')
+    }.width('100%').padding(16)
+  }
+
+  /** Permissions and network disclosures precede local data controls. */
   @Builder
   privacyGroup() {
     // renderPrivacyScreen: the three declarations precede platform data controls.
     SettingsSection() {
-      RowItem({ symbol: 'mic', title: '仅主动录音时采集' })
-      RowItem({ symbol: 'copy', title: '不主动读取剪贴板' })
-      RowItem({ symbol: 'square_grid_2x2', title: '不上传日常打字内容', showDivider: false })
+      this.privacyNotice('仅主动录音时采集', '开始听写或语音输入前请求麦克风权限；可在系统设置随时撤销。停止录音后不继续采集。')
+      this.privacyNotice('剪贴板由用户操作触发', '粘贴、复制及剪贴板历史由用户触发并受系统授权约束，不在后台轮询剪贴板。')
+      this.privacyNotice('日常打字不自动上传', '仅在主动使用云端识别、润色、翻译或问答时，将相关音频或文本发送至你配置的服务。')
+    }
+    SettingsSection({ title: '网络处理与第三方服务', footer: '使用前请核对所选服务商的隐私政策、数据存储地区及保留期限；第三方服务不适用本机数据删除规则。' }) {
+      this.privacyNotice('本地识别与云端识别', '本地识别在设备处理；云端识别会传输本次音频。模型下载、连接测试、登录和更新检查也需要联网。')
+      this.privacyNotice('账户与可选加密同步', '登录与同步需要账户及网络信息；按所选范围同步的历史文本端到端加密，密钥不上传，录音不随历史文本同步。')
+    }
+    SettingsSection({ title: '删除、导出与安全', footer: '卸载前请先导出所需数据并妥善保管恢复密钥。无法恢复丢失的端到端加密密钥。' }) {
+      this.privacyNotice('本机历史与录音', '可设置历史保留期限或清空本机历史。关闭保留录音不会替代对已有记录的清理。')
+      this.privacyNotice('云端副本与诊断', '清空本机不会删除云端快照或服务商留存。诊断由用户主动导出，分享前请检查并脱敏文本、地址等敏感信息。')
     }
     SettingsSection({
       title: '本机数据',
@@ -2066,20 +2052,12 @@ export struct SettingsPage {
           }
         }
       })
-      RowItem({
-        symbol: 'list',
-        title: '帮助中心',
-        subtitle: '快速上手录音授权、鸿蒙输入法与云端/全模态配置',
-        showChevron: true,
-        showDivider: true,
-        onTap: () => {
-          Nav.go('settings-help');
-        }
-      })
+      RowItem({ title: '诊断与平台信息', showChevron: true,
+        onTap: () => Nav.go('settings-diagnostics') })
       RowItem({
         symbol: 'list',
         title: '开源许可与组件署名',
-        subtitle: 'AGPL-3.0-only · Rime · Open Runde · Rare UI',
+        subtitle: 'AGPL-3.0-only · Rime · Rust 组件 · 字体与设计致谢',
         showChevron: true,
         showDivider: true,
         onTap: () => {

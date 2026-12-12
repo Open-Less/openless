@@ -59,7 +59,7 @@ test('Settings registry owns all prototype L2 routes, and each functional group 
   assert.deepEqual(entries.map((entry) => entry.id), [
     'settings-account', 'settings-models', 'settings-keyboard',
     'settings-ime-schemes', 'settings-ime-layout', 'settings-ime-feedback', 'settings-ime-assist', 'settings-ime-experimental',
-    'settings-general', 'settings-desktop', 'settings-help', 'settings-about',
+    'settings-general', 'settings-desktop', 'settings-about',
     'settings-privacy', 'settings-license', 'settings-advanced', 'settings-diagnostics', 'settings-audio',
   ]);
   assert.deepEqual(Array.from(page.visibleIds()), [], 'L1 must not render flat setting controls');
@@ -76,7 +76,7 @@ test('Settings registry owns all prototype L2 routes, and each functional group 
   }
   assert.deepEqual(allGroups.sort(), [
     'models', 'keyboard', 'appearance', 'help', 'account',
-    'shortcuts', 'privacy', 'diagnostics', 'guide', 'licenses', 'audio',
+    'shortcuts', 'privacy', 'diagnostics', 'licenses', 'audio',
   ].sort());
   assert.equal(new Set(allGroups).size, allGroups.length, 'no duplicated group across unrelated pages');
   assert.equal(Nav.known('settings-unknown'), false);
@@ -87,7 +87,7 @@ test('root search matches visible titles and row keywords, L2 search stays in th
   for (const [query, route] of [
     ['界面语言与外观', 'settings-general'], ['麦克风电平', 'settings-models'],
     ['翻译输出语言', 'settings-keyboard'], ['GitHub', 'settings-account'],
-    ['快捷键', 'settings-desktop'], ['导出诊断日志', 'settings-help'],
+    ['快捷键', 'settings-desktop'], ['导出诊断日志', 'settings-diagnostics'],
   ]) {
     page.query = query;
     assert.ok(page.navEntries().some((entry) => entry.id === route), query);

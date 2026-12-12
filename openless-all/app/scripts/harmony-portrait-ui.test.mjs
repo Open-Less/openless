@@ -142,10 +142,11 @@ test('custom native confirmation shares geometry, safe default focus and back di
   const source = read('components/ConfirmDialog.ets');
   assert.match(source, /@CustomDialog/);
   assert.match(source, /controller\?: CustomDialogController/);
-  assert.match(source, /borderRadius\(26\)/);
-  assert.match(source, /defaultFocus\(true\)/);
-  assert.match(source, /backgroundColor\(Palette\.danger\(\)\)/);
-  assert.match(source, /Button\('取消'/);
+  assert.match(source, /AlertDialog as SystemAlertDialog/);
+  assert.match(source, /SystemAlertDialog\(/);
+  assert.match(source, /primaryButton: \{ value: '取消', action: \(\) => this\.onCancel\(\)/);
+  assert.match(source, /secondaryButton: \{ value: this\.confirmLabel, action: \(\) => this\.onConfirm\(\)/);
+  assert.doesNotMatch(source, /borderRadius|\.shadow|Text\(|Button\(/, 'system component owns dialog geometry and focus');
   const vocabularySource = read('pages/LibraryPages.ets').split('@Component\nexport struct CorrectionsPage')[0];
   assert.doesNotMatch(vocabularySource, /showAlertDialog/);
   assert.match(vocabularySource, /customStyle: true/);

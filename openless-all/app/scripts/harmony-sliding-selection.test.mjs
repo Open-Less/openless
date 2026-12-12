@@ -14,7 +14,7 @@ function compile(source, globals = {}) {
   return exports;
 }
 
-test('Dock and source track each mount exactly one sliding thumb below transparent button layers', () => {
+test('Dock retains one sliding thumb; source filters delegate selection to official ChipGroup', () => {
   const kit = read('components/Kit.ets');
   const thumb = kit.slice(kit.indexOf('export struct SlidingSelection'), kit.indexOf('export struct CapsuleTrack'));
   assert.equal((thumb.match(/\.id\('single-selection-thumb'\)/g) ?? []).length, 1);
@@ -24,8 +24,9 @@ test('Dock and source track each mount exactly one sliding thumb below transpare
   assert.doesNotMatch(thumb, /\.animation\(/, 'no implicit animation can replay from x=0');
   assert.match(thumb, /hitTestBehavior\(HitTestMode\.None\)/);
   const track = kit.slice(kit.indexOf('export struct CapsuleTrack'), kit.indexOf('/** iOS `.foregroundStyle'));
-  assert.equal((track.match(/SlidingSelection\(/g) ?? []).length, 1);
-  assert.ok(track.indexOf('SlidingSelection(') < track.indexOf('ForEach('));
+  assert.equal((track.match(/ChipGroup\(/g) ?? []).length, 1);
+  assert.match(track, /selectedIndexes: \[this\.selected\], multiple: false/);
+  assert.doesNotMatch(track, /SlidingSelection\(|ForEach\(|Button\(/);
   assert.doesNotMatch(track, /\.shadow\(|\.animation\(|backgroundColor\(index === this\.selected/);
   const dock = read('components/ProductNavigation.ets');
   assert.equal((dock.match(/SlidingSelection\(/g) ?? []).length, 1);

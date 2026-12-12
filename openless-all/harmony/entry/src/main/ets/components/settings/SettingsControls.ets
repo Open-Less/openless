@@ -1,90 +1,53 @@
-import { Nav } from '../Nav';
-import { LengthMetrics } from '@kit.ArkUI';
-import { Leading, Palette, Radius, Size, Space, Type } from '../../common/Theme';
-import { stopButtonKeyBubbling, RowItem } from '../Kit';
-import { SettingsSheetHeader } from './SettingsOverlays';
-import { symbolOf } from '../Icons';
+import { ComposeListItem } from '@kit.ArkUI';
+import { I18n } from '../../common/I18n';
+import { Palette, Size, Space } from '../../common/Theme';
+import { stopButtonKeyBubbling } from '../Kit';
 
-/** Compact value row; choices live in a native sheet, never an overflowing segment strip. */
+/** API 23 native picker owns popup placement, scrolling, focus and dismissal. */
 @Component
 export struct SettingsChoiceRow {
-  @StorageLink('bp') bp: string = 'md';
+  @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @Prop title: string;
   @Prop hint: string = '';
   @Prop items: string[] = [];
   @Prop selected: number = 0;
   @Prop showDivider: boolean = true;
-  @State @Watch('onOpenChange') private open: boolean = false;
-  @State overlayFlag: boolean = false;
-  private readonly modalOwner: string = Nav.newOverlayOwner('settings-choice');
-  @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
   onSelect: (index: number) => void = (index: number) => {};
 
-  private onOpenChange(): void {
-    this.overlayFlag = this.open;
-    if (this.open) Nav.acquireOverlay(this.modalOwner);
-  }
-
   private choose(index: number): void {
-    if (!this.open || index < 0 || index >= this.items.length) return;
-    this.open = false;
-    if (index !== this.selected) this.onSelect(index);
+    if (Number.isInteger(index) && index >= 0 && index < this.items.length && index !== this.selected) this.onSelect(index);
   }
 
-  private onOverlayBack(): void {
-    if (this.open) this.open = false;
-  }
-
-  aboutToDisappear(): void {
-    if (this.open) {
-      this.open = false;
-      this.overlayFlag = false;
-    }
+  private options(): SelectOption[] {
+    return this.items.map((item: string): SelectOption => ({ value: I18n.t(item, this.uiLanguage) }));
   }
 
   build() {
     Column() {
-      RowItem({ title: this.title, subtitle: this.hint,
-        value: this.selected >= 0 && this.selected < this.items.length ? this.items[this.selected] : '请选择',
-        valueAccent: true, showChevron: true, showDivider: this.showDivider,
-        onTap: () => { this.open = true; } })
-    }
-    .width('100%')
-    .bindSheet($$this.open, this.choices, {
-      preferType: this.bp === 'lg' || this.bp === 'xl' ? SheetType.CENTER : SheetType.BOTTOM,
-      width: this.bp === 'lg' || this.bp === 'xl' ? 480 : '100%',
-      height: SheetSize.FIT_CONTENT,
-      radius: LengthMetrics.vp(Radius.settingsSheet), dragBar: false, showClose: false,
-      backgroundColor: Palette.bgElevated(), maskColor: Palette.scrim(),
-      onWillDismiss: () => { this.open = false; },
-      onDisappear: () => { this.open = false; Nav.releaseOverlay(this.modalOwner); }
-    })
-  }
-
-  @Builder
-  choices() {
-    Column({ space: Space.sm }) {
-      SettingsSheetHeader({ title: this.title, onClose: () => { this.open = false; } })
-      if (this.hint.length > 0) {
-        Text(this.hint).fontSize(Type.caption).fontColor(Palette.text2()).width('100%')
-          .padding({ left: 12, right: 12, bottom: 8 })
+      Row({ space: Space.sm }) {
+        Row() {
+          ComposeListItem({ contentItem: {
+            primaryText: I18n.t(this.title, this.uiLanguage),
+            secondaryText: this.hint.length > 0 ? I18n.t(this.hint, this.uiLanguage) : undefined
+          } })
+        }.layoutWeight(1)
+        Select(this.options())
+          .selected(this.selected)
+          .value(this.selected >= 0 && this.selected < this.items.length ?
+            I18n.t(this.items[this.selected], this.uiLanguage) : I18n.t('请选择', this.uiLanguage))
+          .fontColor(Palette.accent())
+          .constraintSize({ maxWidth: '50%', minHeight: Size.touch })
+          .accessibilityText(I18n.t(this.title, this.uiLanguage))
+          .onSelect((index: number) => this.choose(index))
+      }.width('100%').padding({ right: Space.md })
+      if (this.showDivider) {
+        Divider().color(Palette.line()).strokeWidth(0.5).margin({ left: Space.md })
       }
-      List() {
-        ForEach(this.items, (item: string, index: number) => {
-          ListItem() {
-            SettingsNavRow({ title: item, selected: index === this.selected,
-              showDivider: false, onTap: () => this.choose(index) })
-          }
-        }, (item: string, index: number) => index.toString() + '-' + item)
-      }
-      .divider({ strokeWidth: 0.5, color: Palette.line(), startMargin: 12 })
-      .width('100%').constraintSize({ maxHeight: 400 }).scrollBar(BarState.Off)
-    }
-    .width('100%').padding({ left: 16, right: 16, top: 8, bottom: 24 })
+    }.width('100%')
   }
 }
 
-/** Shared checkmark row for the wide index and single-choice sheets. */
+/** Native list content with a single keyboard/touch action owner. */
 @Component
 export struct SettingsNavRow {
   @Prop title: string;
@@ -96,32 +59,16 @@ export struct SettingsNavRow {
   build() {
     Column() {
       Button({ type: ButtonType.Normal }) {
-      Row({ space: Space.sm }) {
-        if (this.symbol.length > 0) {
-          SymbolGlyph(symbolOf(this.symbol))
-            .fontSize(20).fontColor([this.selected ? Palette.accent() : Palette.icon2()])
-        }
-        Text(this.title)
-          .fontSize(Type.body).lineHeight(Leading.body)
-          .fontColor(this.selected ? Palette.accent() : Palette.text1())
-          .fontWeight(this.selected ? FontWeight.Medium : FontWeight.Normal)
-          .layoutWeight(1)
-        if (this.selected) {
-          SymbolGlyph(symbolOf('check')).fontSize(Size.iconSmall).fontColor([Palette.accent()])
-        }
-      }
-      .width('100%').constraintSize({ minHeight: 52 })
-      .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        ComposeListItem({ contentItem: { primaryText: this.title },
+          operateItem: { text: this.selected ? '✓' : '' } })
       }
       .width('100%').padding(0).backgroundColor(Color.Transparent)
-      .borderRadius(Radius.control).hoverEffect(HoverEffect.Highlight)
       .accessibilityText(this.title).accessibilitySelected(this.selected)
       .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
       .onClick(() => this.onTap())
       if (this.showDivider) {
-        Divider().color(Palette.line()).strokeWidth(0.5).margin({ left: 12 })
+        Divider().color(Palette.line()).strokeWidth(0.5).margin({ left: Space.md })
       }
-    }
-    .width('100%')
+    }.width('100%')
   }
 }

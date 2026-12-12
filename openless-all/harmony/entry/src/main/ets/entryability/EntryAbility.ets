@@ -133,7 +133,8 @@ export default class EntryAbility extends UIAbility {
       if (this.navWindow !== mainWindow) return;
       Store.put<boolean>('immersiveLayout', true);
       await mainWindow.setWindowSystemBarProperties({
-        statusBarColor: '#00000000', navigationBarColor: '#00000000'
+        statusBarColor: '#00000000', navigationBarColor: '#00000000',
+        enableStatusBarAnimation: false, enableNavigationBarAnimation: false
       });
       if (this.navWindow === mainWindow) this.readNavigationInset(mainWindow);
     } catch (error) {

@@ -84,13 +84,9 @@ assert.doesNotMatch(navigation, /backgroundColor\(this\.primaryActive\(id\)/, 'b
 assert.match(navigation, /SlidingSelection\(\{ count: Nav\.DOCK_MAIN\.length/);
 assert.doesNotMatch(navigation, /uiMaterial|systemMaterial|backgroundBlurStyle/, 'dock surface must not change when backdrop composition becomes ready');
 const shell = source('components/AppShell.ets');
-assert.match(shell, /Tabs\(\{ barPosition: BarPosition\.End \}\)/);
-assert.match(shell, /\.tabBar\(this\.floatingDock\)/);
-assert.match(
-  shell,
-  /\.barOverlap\(true\)/,
-  'native bottom TabBar must overlay content rather than reserve an opaque base',
-);
+assert.match(shell, /Stack\(\{ alignContent: Alignment\.Bottom \}\)/);
+assert.match(shell, /this\.floatingDock\(\)/);
+assert.doesNotMatch(shell, /\.tabBar\(/, 'route updates cannot rebuild the menu anchor through a TabBar builder');
 const dockHead =
   navigation
     .slice(0, navigation.indexOf('  build()'))

@@ -86,8 +86,8 @@ assert.match(history, /MarketSearchBar\(/, 'history uses the accepted expandable
 assert.match(kit, /export struct CapsuleTrack/, 'the capsule track is shared, not page-local');
 assert.match(
   kit,
-  /SlidingSelection\(\{ count: this\.chips\.length/,
-  'the source segments share one sliding thumb',
+  /ChipGroup\(\{ items: this\.chipItems\(\), selectedIndexes: \[this\.selected\], multiple: false/,
+  'source filters delegate selection, focus and scrolling to the official ChipGroup',
 );
 assert.match(library, /CapsuleTrack\(\{/, 'dictionary uses the capsule track');
 assert.match(library, /this\.orb\('add', '添加词条'/, 'dictionary adds words from the top toolbar');

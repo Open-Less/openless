@@ -69,11 +69,9 @@ export struct AppShell {
       if (this.usesRail()) {
         ProductRail({ route: this.route }).enabled(!this.overlayOpen)
       }
-      // Keep the native TabBar and its shadow-bearing children at stable size.
-      // barOverlap means the hidden bar reserves no page space, even on wide
-      // windows. Collapsing it to zero re-lays out the shadow on L2 return.
-      Tabs({ barPosition: BarPosition.End }) {
-        TabContent() {
+      // The dock is a persistent sibling, not a rebuilt native TabBar builder.
+      // A delayed TabBar update must never dismiss a newly opened + menu.
+      Stack({ alignContent: Alignment.Bottom }) {
           Column() {
             if (Nav.isSecondary(this.route) && this.route !== Nav.MARKET) {
               Stack({ alignContent: Alignment.Center }) {
@@ -113,20 +111,10 @@ export struct AppShell {
           .width('100%')
           .height('100%')
           .id('shell-content-viewport')
-        }
-        .tabBar(this.floatingDock)
+        this.floatingDock()
       }
-      // Index insets immersive content once. Native TabBar ends above that
-      // content boundary; never add its measured inset again here.
+      // Index owns system insets; the dock adds no second navigation inset.
       .clip(false)
-      .barOverlap(true)
-      .barHeight(Layout.dockBarHeight(this.navBarBottomVp))
-      .barWidth('100%')
-      .barMode(BarMode.Fixed)
-      .barBackgroundColor(Color.Transparent)
-      .barBackgroundBlurStyle(BlurStyle.NONE)
-      .scrollable(false)
-      .animationDuration(0)
       .layoutWeight(1)
       .height('100%')
     }

@@ -29,7 +29,6 @@ const COPY: Translation[] = [
   { zh: '跨端与实验能力', en: 'Cross-device & Experiments', ja: 'デバイス連携と試験機能' },
   { zh: '界面语言与外观', en: 'Language & Appearance', ja: '言語と外観' },
   { zh: '平板与 PC', en: 'Tablet & PC', ja: 'タブレットと PC' },
-  { zh: '帮助中心', en: 'Help Center', ja: 'ヘルプセンター' },
   { zh: '版本说明', en: 'Release Notes', ja: 'リリースノート' },
   { zh: '隐私与数据', en: 'Privacy & Data', ja: 'プライバシーとデータ' },
   { zh: '开源许可', en: 'Open Source Licenses', ja: 'オープンソースライセンス' },

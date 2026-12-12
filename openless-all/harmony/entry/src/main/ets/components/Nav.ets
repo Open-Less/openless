@@ -82,8 +82,6 @@ export class Nav {
         summary: '跟随系统、浅色或深色', groups: ['appearance'] },
       { id: 'settings-desktop', title: '平板与 PC', symbol: 'square_grid_2x2', section: '通用', color: '#5856D6',
         summary: '主窗口听写与导航快捷键', groups: ['shortcuts'] },
-      { id: 'settings-help', title: '帮助中心', symbol: 'help', section: '帮助与关于', color: '#30B0C7',
-        summary: '授权、输入法与模型配置指南', groups: ['guide'] },
       { id: 'settings-about', title: '版本说明', symbol: 'list', section: '帮助与关于', color: '#FF9500',
         summary: '版本说明与检查更新', groups: ['help'] },
       { id: 'settings-privacy', title: '隐私与数据', symbol: 'settings', section: '帮助与关于', color: '#34C759',
@@ -92,7 +90,7 @@ export class Nav {
         summary: '协议与组件署名', groups: ['licenses'] },
       { id: 'settings-advanced', title: '开发者模式', symbol: 'settings', section: '帮助与关于', color: '#5856D6',
         summary: '处理管线与提供商', groups: [] },
-      { id: 'settings-diagnostics', title: '诊断与平台信息', symbol: 'list', section: '', color: '#8E8E93',
+      { id: 'settings-diagnostics', title: '诊断与平台信息', symbol: 'list', section: '帮助与关于', color: '#8E8E93',
         summary: '本机诊断日志与平台能力', groups: ['diagnostics'] },
       { id: 'settings-audio', title: '语音增强', symbol: 'mic', section: '', color: '#007AFF',
         summary: '音频处理与录音行为', groups: ['audio'] }

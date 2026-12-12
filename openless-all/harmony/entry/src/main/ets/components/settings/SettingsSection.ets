@@ -1,3 +1,4 @@
+import { SubHeader } from '@kit.ArkUI';
 import { I18n } from '../../common/I18n';
 import { Leading, Palette, Type } from '../../common/Theme';
 
@@ -20,13 +21,7 @@ export struct SettingsSection {
   build() {
     Column({ space: 8 }) {
       if (this.title.length > 0) {
-        Text(I18n.t(this.title, this.uiLanguage))
-          .fontSize(Type.caption)
-          .fontWeight(500)
-          .lineHeight(Leading.caption)
-          .fontColor(Palette.text2())
-          .width('100%')
-          .padding({ left: 16 })
+        SubHeader({ secondaryTitle: I18n.t(this.title, this.uiLanguage) })
       }
 
       Column() {

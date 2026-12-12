@@ -65,12 +65,13 @@ test('compact Dock sits directly above the navigation inset without extra bottom
     assert.equal(instance.usesRail(), ['lg', 'xl'].includes(bp));
     assert.equal(Layout.dockClearance(18, bp), ['lg', 'xl'].includes(bp) ? 24 : 72);
   }
-  assert.equal(shell.match(/Tabs\(\{/g).length, 1);
+  assert.equal((shell.match(/Stack\(\{ alignContent: Alignment\.Bottom/g) ?? []).length, 1);
   assert.match(ets('components/ProductNavigation.ets'), /top: 0, bottom: 0/);
   assert.match(ets('entryability/EntryAbility.ets'), /setWindowLayoutFullScreen\(true\)/);
   assert.match(ets('pages/Index.ets'), /expandSafeArea\(\[SafeAreaType\.SYSTEM\], \[SafeAreaEdge\.TOP, SafeAreaEdge\.BOTTOM\]\)/);
   assert.doesNotMatch(shell, /expandSafeArea\(/, 'only Index owns the immersive safe-area policy');
-  assert.match(shell, /barHeight\(Layout\.dockBarHeight\(this\.navBarBottomVp\)\)/);
+  assert.match(shell, /this\.floatingDock\(\)/);
+  assert.doesNotMatch(shell, /\.tabBar\(/);
 });
 
 test('voice subwindow code, preferences, page and setting entry points are absent', () => {

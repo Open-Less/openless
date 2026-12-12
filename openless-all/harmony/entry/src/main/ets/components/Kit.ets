@@ -1,6 +1,6 @@
 import { I18n } from '../common/I18n';
 import { KeyCode } from '@kit.InputKit';
-import { promptAction, UIContext } from '@kit.ArkUI';
+import { ChipGroup, ChipGroupItemOptions, ComposeListItem, OperationType, SubHeader, promptAction, UIContext } from '@kit.ArkUI';
 import { accentShadow, cardShadow, Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import { symbolOf } from './Icons';
 import { Nav } from './Nav';
@@ -109,28 +109,10 @@ export struct SectionTitle {
   };
 
   build() {
-    Row({ space: Space.sm }) {
-      Column({ space: Space.xxs }) {
-        Text(this.title)
-          .fontSize(Type.label)
-          .lineHeight(Leading.label)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Palette.text1())
-        if (this.hint.length > 0) {
-          Text(this.hint)
-            .fontSize(Type.caption)
-            .lineHeight(Leading.caption)
-            .fontColor(Palette.text2())
-        }
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
-
-      if (this.action.length > 0) {
-        TextButton({ label: this.action, onTap: () => this.onAction() })
-      }
-    }
-    .width('100%')
+    SubHeader({ primaryTitle: this.title,
+      secondaryTitle: this.hint.length > 0 ? this.hint : undefined,
+      operationType: OperationType.BUTTON,
+      operationItem: this.action.length > 0 ? [{ value: this.action, action: () => this.onAction() }] : [] })
   }
 }
 
@@ -225,24 +207,13 @@ export struct RowItem {
           .borderRadius(Radius.icon)
         }
 
-        Column({ space: Space.xxs }) {
-          Text(this.localize ? I18n.t(this.title, this.uiLanguage) : this.title)
-            .fontSize(Type.body)
-            .lineHeight(Leading.body)
-            .fontColor(Palette.text1())
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (this.subtitle.length > 0) {
-            Text(this.localize ? I18n.t(this.subtitle, this.uiLanguage) : this.subtitle)
-              .fontSize(Type.caption)
-              .lineHeight(Leading.caption)
-              .fontColor(Palette.text2())
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
+        Row() {
+          ComposeListItem({ contentItem: {
+            primaryText: this.localize ? I18n.t(this.title, this.uiLanguage) : this.title,
+            secondaryText: this.subtitle.length > 0 ?
+              (this.localize ? I18n.t(this.subtitle, this.uiLanguage) : this.subtitle) : undefined
+          } })
+        }.layoutWeight(1)
 
         if (this.value.length > 0) {
           Text(this.localize ? I18n.t(this.value, this.uiLanguage) : this.value)
@@ -609,39 +580,10 @@ export struct Skeleton {
   @Prop rows: number = 3;
 
   build() {
-    Column({ space: Space.sm }) {
-      ForEach([0, 1, 2, 3, 4], (index: number) => {
-        if (index < this.rows) {
-          Row({ space: Space.sm }) {
-            Column()
-              .width(Size.tile)
-              .height(Size.tile)
-              .backgroundColor(Palette.cardAlt())
-              .borderRadius(Radius.control)
-            Column({ space: Space.xs }) {
-              Column()
-                .width('60%')
-                .height(12)
-                .backgroundColor(Palette.cardAlt())
-                .borderRadius(Radius.control)
-              Column()
-                .width('35%')
-                .height(10)
-                .backgroundColor(Palette.cardAlt())
-                .borderRadius(Radius.control)
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-          }
-          .width('100%')
-          .padding(Space.sm)
-          .backgroundColor(Palette.card())
-          .borderRadius(Radius.card)
-          .border({ width: 0.5, color: Palette.line() })
-        }
-      }, (index: number) => 'skeleton-' + index.toString())
-    }
-    .width('100%')
+    Row() {
+      LoadingProgress().width(32).height(32).color(Palette.accent())
+        .accessibilityText('正在加载')
+    }.width('100%').justifyContent(FlexAlign.Center).padding(Space.lg)
   }
 }
 
@@ -1149,38 +1091,21 @@ export struct CapsuleTrack {
   onSelect: (index: number) => void = (index: number) => {
   };
 
-  private ink(tint: string): Resource {
-    if (tint === 'teal') return Palette.success();
-    if (tint === 'accent') return Palette.accent();
-    return Palette.text2();
+  private chipItems(): ChipGroupItemOptions[] {
+    return this.chips.map((chip: CapsuleChip): ChipGroupItemOptions => ({
+      label: { text: chip.label }, allowClose: false
+    }));
+  }
+
+  private choose(indexes: number[]): void {
+    if (indexes.length !== 1) return;
+    const index: number = indexes[0];
+    if (Number.isInteger(index) && index >= 0 && index < this.chips.length && index !== this.selected) this.onSelect(index);
   }
 
   build() {
-    Stack({ alignContent: Alignment.Start }) {
-      SlidingSelection({ count: this.chips.length, selected: this.selected, heightVp: 40 })
-      Row() {
-        ForEach(this.chips, (chip: CapsuleChip, index: number) => {
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: Space.xxs }) {
-              if (chip.symbol.length > 0) {
-                SymbolGlyph(symbolOf(chip.symbol)).fontSize(Type.caption)
-                  .fontColor([this.ink(chip.tint)])
-              }
-              Text(chip.label).fontSize(14).fontColor(Palette.text1())
-                .fontWeight(index === this.selected ? FontWeight.Medium : FontWeight.Regular)
-                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            }.width('100%').justifyContent(FlexAlign.Center)
-          }
-          .id('source-segment-' + index.toString())
-          .layoutWeight(1).height(40).padding(0)
-          .backgroundColor(Color.Transparent).borderRadius(Radius.pill)
-          .accessibilityText(chip.label).accessibilitySelected(index === this.selected)
-          .onClick(() => this.onSelect(index))
-        }, (chip: CapsuleChip) => 'chip-' + chip.label)
-      }.width('100%')
-    }
-    .width('100%').padding(Space.xxs)
-    .backgroundColor(Palette.control()).borderRadius(Radius.pill)
+    ChipGroup({ items: this.chipItems(), selectedIndexes: [this.selected], multiple: false,
+      onChange: (indexes: number[]) => this.choose(indexes) })
   }
 }
 

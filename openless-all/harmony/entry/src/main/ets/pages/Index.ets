@@ -211,13 +211,6 @@ struct Index {
 
   build() {
     Stack() {
-      // A persistent full-window canvas; routes and their opacity never own it.
-      Column() {}
-        .width('100%').height('100%')
-        .backgroundColor(Palette.bg())
-        .linearGradient({ angle: 180, colors: [[this.canvasStyle === 'sky' ? Palette.canvasAccent(this.accentIndex) : Palette.bg(), 0], [Palette.bg(), 0.85]] })
-        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-        .hitTestBehavior(HitTestMode.None)
       Column() {
         if (this.startupError.length > 0) {
           this.failure()
@@ -234,6 +227,10 @@ struct Index {
         bottom: this.immersiveLayout && !this.keyboardVisible ? Math.max(this.systemBottomVp, this.navBarBottomVp) : 0 })
     }
     .width('100%').height('100%')
+    // Paint the expanded root itself: a child canvas can stop at the old safe
+    // boundary while fullscreen/insets are being delivered asynchronously.
+    .backgroundColor(Palette.bg())
+    .linearGradient({ angle: 180, colors: [[this.canvasStyle === 'sky' ? Palette.canvasAccent(this.accentIndex) : Palette.bg(), 0], [Palette.bg(), 0.85]] })
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 
