@@ -34,6 +34,10 @@ The shared 8,192-byte phrase budget reserves at most 64 avoidance terms first, t
 
 Rust consumers use `LexiconHub::export_polish_context` and `prompt_compose::compose_polish_prompts_with_lexicon`. The latter preserves the legacy prompt compiler, rechecks privacy/sensitivity/cursor gates, and appends JSON-escaped vocabulary as explicitly untrusted **user data**, never system instructions. Legacy `compose_polish_prompts`, `DictionaryEntry`, `CorrectionRule`, and desktop configuration remain unchanged. This Core API does not independently enable a desktop/platform caller: adapters must pass the exported context into the new composition entry point and obtain provider consent before transmission.
 
+### Validation
+
+From `openless-all/app`, run `cargo test -p openless-core --lib` and `cargo clippy -p openless-core --lib --tests -- -D warnings`. The polish regression suite covers layer ordering, shared budgets, deduplication, metadata/secret filtering, cursor and privacy gates, prompt-channel isolation, manual-rule ranking, and sidecar forgetting. Local verification for this change: **2,319 passed, 11 ignored, 0 failed**, with strict Clippy passing. No AOCI or target-directory override is required.
+
 ## Voice consumers
 
 `export_voice_hotwords` uses the current verified editor (enter + refresh with an empty composition is sufficient). It returns a `voice_hotwords` event with the same `text`, `source`, `sources`, `strength` fields and no keyboard snapshot. A restricted scene returns an empty list; stale native editor state is rejected. The requested budgets are capped at 128 phrases and 8,192 UTF-8 phrase bytes, excluding transport syntax. An oversized phrase is skipped without evicting an already selected phrase. L2 voice requires repeated selection evidence; the sidecar uses a 30-day history, with age weighting and rejection filtering. A standalone Rust caller can use `LexiconHub::export_voice_hotwords` with its own explicit `PrivacyPolicy` and L2 view.
