@@ -483,49 +483,10 @@ mod archive_tests {
             OMNI_MODEL_ACCOUNT,
         };
         use crate::prompt_compose::{POLISH_TRANSLATE_SRC_MARKER, POLISH_TRANSLATE_TGT_MARKER};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
         let reply = format!(
             "{POLISH_TRANSLATE_SRC_MARKER}\n你好，世界。\n{POLISH_TRANSLATE_TGT_MARKER}\nHello, world."
         );
-        let response_body = serde_json::json!({
-            "choices": [{ "message": { "content": reply } }]
-        })
-        .to_string();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let mut buf = [0_u8; 4096];
-            let body = loop {
-                let read = socket.read(&mut buf).await.unwrap();
-                assert_ne!(read, 0, "request ended before body");
-                request.extend_from_slice(&buf[..read]);
-                let Some(end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") else {
-                    continue;
-                };
-                let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
-                let length: usize = headers
-                    .lines()
-                    .find_map(|line| line.strip_prefix("content-length:"))
-                    .and_then(|value| value.trim().parse().ok())
-                    .unwrap();
-                if request.len() >= end + 4 + length {
-                    break serde_json::from_slice::<serde_json::Value>(
-                        &request[end + 4..end + 4 + length],
-                    )
-                    .unwrap();
-                }
-            };
-            let http = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                response_body.len(),
-                response_body
-            );
-            socket.write_all(http.as_bytes()).await.unwrap();
-            body
-        });
+        let (endpoint, server) = crate::testing::spawn_omni_stream_server(vec![reply]).await;
 
         let credentials = std::sync::Arc::new(InMemoryCredentialStore::default());
         for (provider, account, value) in [
@@ -646,7 +607,7 @@ mod archive_tests {
         .await
         .unwrap();
 
-        let request_body = server.await.unwrap();
+        let request_body = server.await.unwrap().pop().unwrap();
         assert_eq!(result.text, "Hello, world.");
         let updated = result.updated_entry.expect("updated history entry");
         assert_eq!(updated.final_text, "Hello, world.");

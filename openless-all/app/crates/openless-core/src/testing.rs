@@ -30,6 +30,51 @@ use crate::shared_types::PlatformCapabilities;
 use crate::types::{PermissionSnapshot, PermissionState, PolishDelta, SessionId, TranscriptDelta};
 
 #[cfg(test)]
+pub(crate) async fn spawn_omni_stream_server(
+    replies: Vec<String>,
+) -> (String, tokio::task::JoinHandle<Vec<serde_json::Value>>) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for content in replies {
+            let (socket, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(10), listener.accept())
+                    .await
+                    .expect("missing Omni request")
+                    .unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut length = None;
+            loop {
+                let mut line = String::new();
+                assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = Some(value.trim().parse::<usize>().unwrap());
+                }
+            }
+            let mut body = vec![0; length.unwrap()];
+            socket.read_exact(&mut body).await.unwrap();
+            let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["stream"], true);
+            requests.push(request);
+            let delta = serde_json::json!({"choices": [{"delta": {"content": content}}]});
+            let response = format!("data: {delta}\n\ndata: [DONE]\n\n");
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                response.len()
+            );
+            socket.write_all(http.as_bytes()).await.unwrap();
+        }
+        requests
+    });
+    (endpoint, handle)
+}
+
+#[cfg(test)]
 pub(crate) mod logging {
     use std::sync::{Mutex, Once};
 

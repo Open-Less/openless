@@ -2282,7 +2282,7 @@ async fn build_omni_provider(
     build_omni_provider_with_task_spawner(credentials, context, Arc::new(TokioTaskSpawner)).await
 }
 
-async fn build_omni_provider_with_task_spawner(
+pub(crate) async fn build_omni_provider_with_task_spawner(
     credentials: &dyn CredentialStore,
     context: &DictationContext,
     task_spawner: Arc<dyn TaskSpawner>,
@@ -2539,13 +2539,6 @@ fn rejects_text_only_input(status: u16, body: &str) -> bool {
     ].iter().any(|reason| message.contains(reason))
 }
 
-pub(crate) struct OmniRetranscriptionOutput {
-    pub text: String,
-    pub source_text: Option<String>,
-    pub provider_id: String,
-    pub model: Option<String>,
-}
-
 /// Transcribe audio to instruction text via Omni for Selection Voice and Less Computer.
 pub(crate) async fn complete_omni_instruction_from_wav(
     credentials: &dyn CredentialStore,
@@ -2566,13 +2559,10 @@ pub(crate) async fn complete_omni_instruction_from_wav(
 /// Replay a multimodal dictation recording through the Omni channel using the
 /// same prompt contract and output sanitizer (`finalize_omni_output`) as live runs.
 pub(crate) async fn retranscribe_omni_dictation_from_wav(
-    credentials: &dyn CredentialStore,
+    provider: &crate::omni::OmniProvider,
     context: &DictationContext,
     wav_bytes: &[u8],
-    task_spawner: Arc<dyn TaskSpawner>,
-) -> Result<OmniRetranscriptionOutput, BackendError> {
-    let provider =
-        build_omni_provider_with_task_spawner(credentials, context, task_spawner).await?;
+) -> Result<(String, Option<String>), BackendError> {
     let transcription_only = provider.is_transcription_only();
     let (system_prompt, user_prompt) = if transcription_only {
         Default::default()
@@ -2580,7 +2570,13 @@ pub(crate) async fn retranscribe_omni_dictation_from_wav(
         build_omni_prompts(context)
     };
     let raw = provider
-        .complete(&system_prompt, &user_prompt, Some(wav_bytes))
+        .complete_streaming(
+            &system_prompt,
+            &user_prompt,
+            Some(wav_bytes),
+            |_| {},
+            || false,
+        )
         .await
         .map_err(map_omni_error)?;
     let (text, source_text) = if transcription_only {
@@ -2589,13 +2585,7 @@ pub(crate) async fn retranscribe_omni_dictation_from_wav(
         let echo = PromptEcho::new(&[&system_prompt, &user_prompt]);
         finalize_omni_output(&raw, context.polish.translation_active, None, &echo)
     };
-    let label = provider.call_label();
-    Ok(OmniRetranscriptionOutput {
-        text,
-        source_text,
-        provider_id: label.provider,
-        model: non_blank_owned(label.model),
-    })
+    Ok((text, source_text))
 }
 
 pub(crate) async fn is_omni_provider_configured(

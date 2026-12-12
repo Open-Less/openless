@@ -261,6 +261,14 @@ impl AuxiliaryService {
                     omni,
                 ),
             )?;
+            // History stores the mode, not the original target language. Never
+            // overwrite a translation with plain dictation after settings change.
+            if translation_active && !captured.polish.translation_active {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "Omni translation replay requires an effective translation target",
+                ));
+            }
             let mut context = (*captured).clone();
             context.pipeline_mode = crate::shared_types::PipelineMode::Multimodal;
             Ok(Arc::new(context))
@@ -479,14 +487,7 @@ impl AuxiliaryApi for AuxiliaryService {
     ) -> BoxFuture<'static, Result<RetranscriptionResult, RetranscriptionFailure>> {
         let service = self.clone_for_future();
         Box::pin(async move {
-            let RetranscriptionRequest {
-                archive,
-                pipeline_mode,
-                style_pack_id,
-                omni_provider_id,
-                translation_active,
-                front_app,
-            } = request;
+            let archive = &request.archive;
             if let Some(error) = archive.write_error() {
                 return Err(RetranscriptionFailure {
                     error: BackendError::new(BackendErrorCode::Persistence, error),
@@ -517,13 +518,13 @@ impl AuxiliaryApi for AuxiliaryService {
             } else {
                 total_bytes
             };
-            match retranscription_channel(pipeline_mode.as_deref()) {
+            match retranscription_channel(request.pipeline_mode.as_deref()) {
                 RetranscriptionChannel::Asr => {
                     service
                         .retranscribe_with_asr_from_archive(
-                            archive,
-                            style_pack_id.as_deref(),
-                            front_app,
+                            request.archive,
+                            request.style_pack_id.as_deref(),
+                            request.front_app,
                             chunk_bytes,
                             long_recording,
                         )
@@ -531,14 +532,7 @@ impl AuxiliaryApi for AuxiliaryService {
                 }
                 RetranscriptionChannel::Omni => {
                     service
-                        .retranscribe_with_omni_from_archive(
-                            archive,
-                            total_bytes,
-                            style_pack_id.as_deref(),
-                            omni_provider_id.as_deref(),
-                            translation_active,
-                            front_app,
-                        )
+                        .retranscribe_with_omni_from_archive(request, total_bytes, chunk_bytes)
                         .await
                 }
             }
@@ -612,31 +606,46 @@ impl AuxiliaryService {
 
     async fn retranscribe_with_omni_from_archive(
         &self,
-        archive: Arc<dyn crate::ports::RecordingArchive>,
+        request: RetranscriptionRequest,
         total_bytes: u64,
-        style_pack_id: Option<&str>,
-        recorded_omni_provider: Option<&str>,
-        translation_active: bool,
-        front_app: Option<String>,
+        chunk_bytes: u64,
     ) -> Result<RetranscriptionResult, RetranscriptionFailure> {
         let context = self
             .capture_omni_retranscription_context(
-                style_pack_id,
-                recorded_omni_provider,
-                translation_active,
-                front_app,
+                request.style_pack_id.as_deref(),
+                request.omni_provider_id.as_deref(),
+                request.translation_active,
+                request.front_app,
             )
             .await
             .map_err(|error| RetranscriptionFailure {
                 error,
                 attempted_asr: None,
             })?;
-        let mut pcm = Vec::with_capacity(total_bytes as usize);
+        // Freeze credentials and routing once so a settings change cannot split a
+        // recording across providers. Each long-recording segment gets its own WAV.
+        let provider = crate::cloud_providers::build_omni_provider_with_task_spawner(
+            self.credential_store.as_ref(),
+            &context,
+            Arc::clone(&self.task_spawner),
+        )
+        .await
+        .map_err(|error| RetranscriptionFailure {
+            error,
+            attempted_asr: Some(AsrCallLabel::new(
+                context.omni.provider_id.clone(),
+                context.omni.model.clone(),
+            )),
+        })?;
+        let label = provider.call_label();
+        let provider_label = AsrCallLabel::new(label.provider, Some(label.model));
+        let mut texts = Vec::new();
+        let mut sources = Vec::new();
         let mut offset = 0u64;
         while offset < total_bytes {
-            let seg_len = crate::long_recording::RECOVERY_CHUNK_BYTES
-                .min((total_bytes - offset) as usize);
-            let chunk = archive
+            let seg_len = chunk_bytes.min(total_bytes - offset) as usize;
+            let chunk = request
+                .archive
                 .read_pcm_range(offset, seg_len)
                 .await
                 .map_err(|error| RetranscriptionFailure {
@@ -652,35 +661,35 @@ impl AuxiliaryService {
                     attempted_asr: None,
                 });
             }
-            pcm.extend_from_slice(&chunk);
+            let wav = crate::audio::encode_dictation_wav(&chunk).map_err(|error| {
+                RetranscriptionFailure {
+                    error,
+                    attempted_asr: None,
+                }
+            })?;
+            let (text, source) = crate::cloud_providers::retranscribe_omni_dictation_from_wav(
+                &provider, &context, &wav,
+            )
+            .await
+            .map_err(|error| RetranscriptionFailure {
+                error,
+                attempted_asr: Some(provider_label.clone()),
+            })?;
+            if !text.is_empty() {
+                texts.push(text);
+                sources.extend(source);
+            }
             offset += seg_len as u64;
         }
-        let wav = crate::audio::encode_dictation_wav(&pcm).map_err(|error| {
-            RetranscriptionFailure {
-                error,
-                attempted_asr: None,
-            }
-        })?;
-        let provider_label =
-            AsrCallLabel::new(context.omni.provider_id.clone(), context.omni.model.clone());
-        let started = std::time::Instant::now();
-        let output = crate::cloud_providers::retranscribe_omni_dictation_from_wav(
-            self.credential_store.as_ref(),
-            context.as_ref(),
-            &wav,
-            Arc::clone(&self.task_spawner),
-        )
-        .await
-        .map_err(|error| RetranscriptionFailure {
-            error,
-            attempted_asr: Some(provider_label.clone()),
-        })?;
+        // Never save a partial source as the transcript of the entire recording.
+        let source_text =
+            (!sources.is_empty() && sources.len() == texts.len()).then(|| sources.join("\n"));
         Ok(RetranscriptionResult {
-            text: output.text,
-            source_text: output.source_text,
-            duration_ms: started.elapsed().as_millis() as u64,
+            text: texts.join("\n"),
+            source_text,
+            duration_ms: crate::long_recording::duration_ms(total_bytes),
             channel: RetranscriptionChannel::Omni,
-            asr: AsrCallLabel::new(output.provider_id, output.model),
+            asr: provider_label,
         })
     }
 }
@@ -1269,54 +1278,6 @@ mod tests {
         }
     }
 
-    async fn spawn_omni_json_server(
-        reply_content: &str,
-    ) -> (
-        String,
-        tokio::task::JoinHandle<serde_json::Value>,
-    ) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
-        let response_body = serde_json::json!({
-            "choices": [{ "message": { "content": reply_content } }]
-        })
-        .to_string();
-        let handle = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let mut buf = [0_u8; 4096];
-            let body = loop {
-                let read = socket.read(&mut buf).await.unwrap();
-                assert_ne!(read, 0, "request ended before body");
-                request.extend_from_slice(&buf[..read]);
-                let Some(end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") else {
-                    continue;
-                };
-                let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
-                let length: usize = headers
-                    .lines()
-                    .find_map(|line| line.strip_prefix("content-length:"))
-                    .and_then(|value| value.trim().parse().ok())
-                    .unwrap();
-                if request.len() >= end + 4 + length {
-                    break serde_json::from_slice::<serde_json::Value>(
-                        &request[end + 4..end + 4 + length],
-                    )
-                    .unwrap();
-                }
-            };
-            let http = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                response_body.len(),
-                response_body
-            );
-            socket.write_all(http.as_bytes()).await.unwrap();
-            body
-        });
-        (endpoint, handle)
-    }
-
     async fn write_omni_secret(
         store: &InMemoryCredentialStore,
         provider_id: &str,
@@ -1339,8 +1300,10 @@ mod tests {
 
     #[tokio::test]
     async fn omni_retranscription_strips_protocol_markers_and_sends_front_app() {
-        let (endpoint, server) =
-            spawn_omni_json_server("[[OPENLESS_TEXT]]整理后的口述内容[[/OPENLESS_TEXT]]").await;
+        let (endpoint, server) = crate::testing::spawn_omni_stream_server(vec![
+            "[[OPENLESS_TEXT]]整理后的口述内容[[/OPENLESS_TEXT]]".into(),
+        ])
+        .await;
         let credentials = Arc::new(InMemoryCredentialStore::default());
         write_omni_secret(
             &credentials,
@@ -1383,7 +1346,7 @@ mod tests {
             .await
             .unwrap();
 
-        let request_body = server.await.unwrap();
+        let request_body = server.await.unwrap().pop().unwrap();
         assert_eq!(result.channel, RetranscriptionChannel::Omni);
         assert_eq!(result.asr.provider, "openai");
         assert_eq!(result.text, "整理后的口述内容");
@@ -1528,22 +1491,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn omni_retranscription_replays_translation_active_and_returns_source_text() {
+    async fn omni_translation_replay_rejects_a_cleared_target_instead_of_plain_dictation() {
+        let (service, path) = service(
+            Arc::new(FixtureTextPolisher::successful("unused")),
+            Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
+        );
+        assert!(service.preferences.get().translation_target_language.is_empty());
+        let error = service
+            .capture_omni_retranscription_context(None, None, true, None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::InvalidArgument);
+        let _ = crate::fs_ops::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn long_omni_retranscription_streams_bounded_wavs_and_joins_translation_sections() {
         use crate::prompt_compose::{POLISH_TRANSLATE_SRC_MARKER, POLISH_TRANSLATE_TGT_MARKER};
-        let reply =
-            format!("{POLISH_TRANSLATE_SRC_MARKER}\n你好。\n{POLISH_TRANSLATE_TGT_MARKER}\nHello.");
-        let (endpoint, server) = spawn_omni_json_server(&reply).await;
+        use base64::Engine;
+
+        let replies = (0..11)
+            .map(|i| format!("{POLISH_TRANSLATE_SRC_MARKER}\n原文{i}\n{POLISH_TRANSLATE_TGT_MARKER}\nText {i}"))
+            .collect();
+        let (endpoint, server) = crate::testing::spawn_omni_stream_server(replies).await;
         let credentials = Arc::new(InMemoryCredentialStore::default());
         write_omni_secret(
             &credentials,
-            "openai",
+            "dashscope-omni",
             crate::credentials::OMNI_API_KEY_ACCOUNT,
             "omni-secret",
         )
         .await;
         write_omni_secret(
             &credentials,
-            "openai",
+            "dashscope-omni",
             crate::credentials::OMNI_ENDPOINT_ACCOUNT,
             &endpoint,
         )
@@ -1569,24 +1550,47 @@ mod tests {
             })
             .unwrap();
 
+        let minute = crate::long_recording::RECOVERY_CHUNK_BYTES;
+        let mut pcm = vec![0; 10 * minute + minute / 60];
+        for (i, chunk) in pcm.chunks_mut(minute).enumerate() {
+            chunk.fill(i as u8 + 1);
+        }
         let result = service
             .retranscribe_archive(RetranscriptionRequest {
-                archive: Arc::new(InMemoryRecordingArchive {
-                    pcm: vec![10, 0, 20, 0],
-                }),
+                archive: Arc::new(InMemoryRecordingArchive { pcm }),
                 pipeline_mode: Some("multimodal".into()),
                 style_pack_id: Some(BUILTIN_STYLE_PACK_LIGHT_ID.into()),
-                omni_provider_id: Some("openai".into()),
+                omni_provider_id: Some("dashscope-omni".into()),
                 translation_active: true,
                 front_app: None,
             })
             .await
             .unwrap();
 
-        let request_body = server.await.unwrap();
-        assert_eq!(result.text, "Hello.");
-        assert_eq!(result.source_text.as_deref(), Some("你好。"));
-        assert!(request_body.to_string().contains("[[OPENLESS_TRANSLATION]]"));
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 11);
+        assert_eq!(result.asr.provider, "dashscope-omni");
+        for (i, body) in requests.iter().enumerate() {
+            assert_eq!(body["model"], "qwen3-omni-flash");
+            let data = body["messages"][1]["content"][0]["input_audio"]["data"]
+                .as_str()
+                .unwrap();
+            let wav = base64::engine::general_purpose::STANDARD
+                .decode(data.rsplit(',').next().unwrap())
+                .unwrap();
+            let pcm = crate::audio::decode_dictation_wav(&wav).unwrap();
+            assert_eq!(pcm.len(), if i == 10 { minute / 60 } else { minute });
+            assert!(pcm.iter().all(|byte| *byte == i as u8 + 1));
+        }
+        assert_eq!(result.duration_ms, 601_000);
+        let expected = |prefix: &str| {
+            (0..11)
+                .map(|i| format!("{prefix}{i}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(result.text, expected("Text "));
+        assert_eq!(result.source_text, Some(expected("原文")));
         let _ = crate::fs_ops::remove_file(preferences_path);
         let _ = crate::fs_ops::remove_file(path);
     }
