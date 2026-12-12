@@ -48,6 +48,7 @@ export struct VocabularyRow {
 
   build() {
     Column() {
+      Button({ type: ButtonType.Normal }) {
       Row({ space: Space.sm }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph(symbolOf(this.sourceSymbol()))
@@ -74,21 +75,15 @@ export struct VocabularyRow {
       .padding({ left: Space.md, right: Space.md, top: Space.lg, bottom: Space.lg })
       .backgroundColor(this.selected ? Palette.accentSoft() : Palette.card())
       .hoverEffect(HoverEffect.Highlight)
-      .focusable(true)
-      .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onSelect()))
-      .onClick(() => this.onSelect())
-
-      if (this.divider) {
-        Divider()
-          .strokeWidth(0.5)
-          .color(Palette.line())
-          .margin({ left: Space.md + ROW_ICON_SLOT + Space.sm })
       }
-    }
-    .width('100%')
-    .accessibilityGroup(true)
-    .accessibilityText(this.phrase + '，' + (this.learned() ? '自动添加' : '手动添加') +
-      (this.isEnabled ? '' : '，已停用'))
+      .width('100%').padding(0).borderRadius(0).backgroundColor(Color.Transparent)
+      .accessibilitySelected(this.selected)
+      .accessibilityText(this.phrase + '，' + (this.learned() ? '自动添加' : '手动添加') +
+        (this.isEnabled ? '' : '，已停用')).onClick(() => this.onSelect())
+      if (this.divider) {
+        Divider().strokeWidth(0.5).color(Palette.line()).margin({ left: Space.md + ROW_ICON_SLOT + Space.sm })
+      }
+    }.width('100%')
   }
 }
 
@@ -114,6 +109,7 @@ export struct CorrectionRuleRow {
 
   build() {
     Column() {
+      Button({ type: ButtonType.Normal }) {
       Row({ space: Space.sm }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph(symbolOf(this.learned() ? 'sparkles' : 'corrections'))
@@ -152,21 +148,15 @@ export struct CorrectionRuleRow {
       .padding({ left: Space.md, right: Space.md, top: Space.lg, bottom: Space.lg })
       .backgroundColor(this.selected ? Palette.accentSoft() : Palette.card())
       .hoverEffect(HoverEffect.Highlight)
-      .focusable(true)
-      .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onSelect()))
-      .onClick(() => this.onSelect())
-
-      if (this.divider) {
-        Divider()
-          .strokeWidth(0.5)
-          .color(Palette.line())
-          .margin({ left: Space.md + ROW_ICON_SLOT + Space.sm })
       }
-    }
-    .width('100%')
-    .accessibilityGroup(true)
-    .accessibilityText(this.pattern + ' 改为 ' + this.replacement +
-      (this.isEnabled ? '' : '，已停用'))
+      .width('100%').padding(0).borderRadius(0).backgroundColor(Color.Transparent)
+      .accessibilitySelected(this.selected)
+      .accessibilityText(this.pattern + ' 改为 ' + this.replacement +
+        (this.isEnabled ? '' : '，已停用')).onClick(() => this.onSelect())
+      if (this.divider) {
+        Divider().strokeWidth(0.5).color(Palette.line()).margin({ left: Space.md + ROW_ICON_SLOT + Space.sm })
+      }
+    }.width('100%')
   }
 }
 

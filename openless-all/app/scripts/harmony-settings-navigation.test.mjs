@@ -59,7 +59,7 @@ test('Settings registry owns all prototype L2 routes, and each functional group 
   assert.deepEqual(entries.map((entry) => entry.id), [
     'settings-account', 'settings-models', 'settings-keyboard',
     'settings-ime-schemes', 'settings-ime-layout', 'settings-ime-feedback', 'settings-ime-assist', 'settings-ime-experimental',
-    'settings-general', 'settings-desktop', 'settings-about',
+    'settings-general', 'settings-desktop', 'settings-about', 'settings-help', 'settings-privacy-policy', 'settings-terms',
     'settings-privacy', 'settings-license', 'settings-advanced', 'settings-diagnostics', 'settings-audio',
   ]);
   assert.deepEqual(Array.from(page.visibleIds()), [], 'L1 must not render flat setting controls');
@@ -75,7 +75,7 @@ test('Settings registry owns all prototype L2 routes, and each functional group 
     if (!entry.id.startsWith('settings-ime-')) allGroups.push(...entry.groups);
   }
   assert.deepEqual(allGroups.sort(), [
-    'models', 'keyboard', 'appearance', 'help', 'account',
+    'models', 'keyboard', 'appearance', 'help', 'release', 'policy', 'terms', 'account',
     'shortcuts', 'privacy', 'diagnostics', 'licenses', 'audio',
   ].sort());
   assert.equal(new Set(allGroups).size, allGroups.length, 'no duplicated group across unrelated pages');

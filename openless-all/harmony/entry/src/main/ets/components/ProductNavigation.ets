@@ -1,6 +1,6 @@
 import { I18n } from '../common/I18n';
 import { Layout, Leading, Palette, Radius, Size, Space, Type, dockShadow } from '../common/Theme';
-import { dockImageOf, hasDockImage, symbolOf } from './Icons';
+import { symbolOf } from './Icons';
 import { Nav, NavItem } from './Nav';
 import { PressFeedback, SlidingSelection } from './Kit';
 
@@ -92,16 +92,8 @@ export struct ProductDock {
   item(id: string, label: string, key: string) {
     Button({ type: ButtonType.Normal }) {
       Column({ space: 2 }) {
-        if (hasDockImage(id)) {
-          Image(dockImageOf(id))
-            .width(Size.icon).height(Size.icon)
-            .objectFit(ImageFit.Contain)
-            .fillColor(this.primaryActive(id) ? Palette.accent() : Palette.text1())
-            .accessibilityLevel('no')
-        } else {
-          SymbolGlyph(symbolOf(id)).fontSize(Size.icon)
-            .fontColor([this.primaryActive(id) ? Palette.accent() : Palette.text1()])
-        }
+        SymbolGlyph(symbolOf(id)).fontSize(Size.icon)
+          .fontColor([this.primaryActive(id) ? Palette.accent() : Palette.text1()]).accessibilityLevel('no')
         Text(I18n.t(label, this.uiLanguage)).fontSize(Type.caption2).lineHeight(Leading.caption2)
           .fontColor(this.primaryActive(id) ? Palette.accent() : Palette.text2())
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -199,14 +191,8 @@ export struct ProductRail {
   destination(item: NavItem) {
     Button({ type: ButtonType.Normal }) {
       Column({ space: Space.xxs }) {
-        if (hasDockImage(item.id)) {
-          Image(dockImageOf(item.id)).width(Size.icon).height(Size.icon)
-            .objectFit(ImageFit.Contain).fillColor(this.active(item.id) ? Palette.accent() : Palette.icon1())
-            .accessibilityLevel('no')
-        } else {
-          SymbolGlyph(symbolOf(item.id)).fontSize(Size.icon)
-            .fontColor([this.active(item.id) ? Palette.accent() : Palette.icon1()])
-        }
+        SymbolGlyph(symbolOf(item.id)).fontSize(Size.icon)
+          .fontColor([this.active(item.id) ? Palette.accent() : Palette.icon1()]).accessibilityLevel('no')
         Text(I18n.t(item.label, this.uiLanguage)).fontSize(Type.caption2).lineHeight(Leading.caption2)
           .fontColor(this.active(item.id) ? Palette.accent() : Palette.text2())
       }

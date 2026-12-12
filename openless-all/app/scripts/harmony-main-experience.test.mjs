@@ -94,9 +94,8 @@ test('official settings confirmation never confirms or cancels while its owner i
 });
 
 test('legal text is readable without list truncation and destructive system dialog defaults to Cancel', () => {
-  const page = read('pages/SettingsPage.ets');
-  const note = page.slice(page.indexOf('  privacyNotice('), page.indexOf('  privacyGroup()'));
-  assert.match(note, /Text\(body\)/);
+  const note = read('components/settings/SupportDocument.ets').split('export struct SupportDocument')[1];
+  assert.match(note, /Text\(item\)/);
   assert.doesNotMatch(note, /maxLines|Ellipsis/);
   const confirm = read('components/ConfirmDialog.ets');
   assert.match(confirm, /primaryButton:.*'取消'.*defaultFocus: true/);

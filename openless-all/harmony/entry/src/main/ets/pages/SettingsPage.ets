@@ -2,6 +2,8 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { CredentialsPage } from './CredentialsPage';
 import { usesSystemDictation } from '../common/DictationRoute';
 import { ImeSettings } from '../components/settings/ImeSettings';
+import { HELP_SECTIONS, PRIVACY_SECTIONS, RELEASE_SECTIONS, SupportDocument, TERMS_SECTIONS } from
+  '../components/settings/SupportDocument';
 import { symbolOf } from '../components/Icons';
 import { EncryptedSync, EncryptedStatus, SyncPreview, SyncConflict, SyncChoice, SYNC_CONSENT } from '../data/EncryptedSync';
 import { LoginSession, LoginSnapshot } from '../data/LoginSession';
@@ -113,11 +115,16 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
       'permission privacy data history clear'
   },
   {
-    id: 'help',
-    title: '帮助与关于',
-    symbol: 'list',
-    keywords: '帮助与关于 关于 版本 版本号 更新 检查更新 渠道 Beta 正式版 许可 开源 ' +
-      'help about version update channel release license attribution'
+    id: 'help', title: '帮助中心', symbol: 'help', keywords: '帮助 使用指南 故障排查 反馈 help support troubleshooting'
+  },
+  {
+    id: 'release', title: '版本说明', symbol: 'list', keywords: '关于 版本号 更新 检查更新 渠道 Beta 正式版 version update channel release'
+  },
+  {
+    id: 'policy', title: '隐私协议', symbol: 'shield', keywords: '权限 录音 剪贴板 删除 数据保留 端到端加密 privacy policy data'
+  },
+  {
+    id: 'terms', title: '服务条款', symbol: 'doc', keywords: '使用规则 第三方服务 开源许可 条款 terms agreement license'
   },
   {
     id: 'diagnostics', title: '诊断与平台信息', symbol: 'list',
@@ -1189,13 +1196,14 @@ export struct SettingsPage {
   private navEntries(): SettingsDestination[] {
     const entries: SettingsDestination[] = Nav.settingsItems();
     const needle: string = this.query.trim().toLowerCase();
-    return entries.filter((entry: SettingsDestination) => entry.section.length > 0 && this.matchesDestination(entry, needle));
+    return entries.filter((entry: SettingsDestination) => entry.section.length > 0 &&
+      Nav.available(entry.id, this.isWide()) && this.matchesDestination(entry, needle));
   }
 
   /** L2 search is strictly scoped to its route; it cannot leak other groups. */
   private visibleIds(): string[] {
     const selected: SettingsDestination | undefined = Nav.settingsPage(this.route);
-    if (selected === undefined) return [];
+    if (selected === undefined || !Nav.available(this.route, this.isWide())) return [];
     const needle: string = this.detailQuery.trim().toLowerCase();
     if (needle.length === 0 || selected.title.toLowerCase().indexOf(needle) >= 0) return selected.groups;
     const out: string[] = [];
@@ -1232,18 +1240,6 @@ export struct SettingsPage {
 
   private sectionEntries(section: string): SettingsDestination[] {
     return this.navEntries().filter((entry: SettingsDestination) => entry.section === section);
-  }
-
-  private entryIcon(id: string): Resource | undefined {
-    if (id === 'settings-general') return $r('app.media.settings_appearance');
-    if (id === 'settings-account') return $r('app.media.settings_account');
-    if (id === 'settings-models') return $r('app.media.settings_voice');
-    if (id === 'settings-keyboard') return $r('app.media.settings_keyboard');
-    if (id === 'settings-about') return $r('app.media.settings_about');
-    if (id === 'settings-privacy') return $r('app.media.settings_privacy');
-    if (id === 'settings-license') return $r('app.media.settings_license');
-    if (id === 'settings-advanced') return $r('app.media.settings_advanced');
-    return undefined;
   }
 
   private entryValue(id: string): string {
@@ -1381,7 +1377,7 @@ export struct SettingsPage {
             SettingsSection({ title: section === '账户' ? '' : I18n.t(section, this.uiLanguage) }) {
               ForEach(this.sectionEntries(section), (entry: SettingsDestination, index: number) => {
                 SettingsEntryRow({
-                  symbol: entry.symbol, color: entry.color, icon: this.entryIcon(entry.id),
+                  symbol: entry.symbol, color: entry.color,
                   title: entry.title,
                   value: this.entryValue(entry.id),
                   showDivider: index < this.sectionEntries(section).length - 1,
@@ -1435,7 +1431,7 @@ export struct SettingsPage {
         Group() {
           ForEach(this.navEntries(), (entry: SettingsDestination, index: number) => {
             SettingsNavRow({ title: entry.title, symbol: entry.symbol, selected: this.route === entry.id,
-              showDivider: index < Nav.settingsItems().length - 1,
+              showDivider: index < this.navEntries().length - 1,
               onTap: () => Nav.go(entry.id) })
           }, (entry: SettingsDestination) => 'settings-index-' + entry.id)
         }
@@ -1491,6 +1487,29 @@ export struct SettingsPage {
     if (this.shows('help')) {
       this.helpGroup()
     }
+    if (this.shows('release')) {
+      this.releaseGroup()
+    }
+    if (this.shows('policy')) {
+      SupportDocument({ sections: PRIVACY_SECTIONS })
+      SettingsSection({ title: '管理数据' }) {
+        RowItem({ title: '隐私与数据', symbol: 'shield', showChevron: true,
+          onTap: () => Nav.go('settings-privacy') })
+        RowItem({ title: '账户与云同步', symbol: 'cloud', showChevron: true, showDivider: false,
+          onTap: () => Nav.go('settings-account') })
+      }
+    }
+    if (this.shows('terms')) {
+      SupportDocument({ sections: TERMS_SECTIONS })
+      SettingsSection({ title: '相关文档' }) {
+        RowItem({ title: '开源许可', symbol: 'doc', showChevron: true,
+          onTap: () => Nav.go('settings-license') })
+        RowItem({ title: '隐私协议', symbol: 'shield', showChevron: true,
+          onTap: () => Nav.go('settings-privacy-policy') })
+        RowItem({ title: '帮助中心', symbol: 'help', showChevron: true, showDivider: false,
+          onTap: () => Nav.go('settings-help') })
+      }
+    }
     if (this.shows('diagnostics')) {
       this.diagnosticsGroup()
     }
@@ -1509,9 +1528,9 @@ export struct SettingsPage {
     AccountSection({ title: 'GitHub', footer: this.syncNote }) {
       if (this.syncLoggedIn) {
         AccountSettingRow({ title: '已登录 · ' + this.profileTitle(), value: '已验证',
-          icon: $r('app.media.account_verified'), showDivider: false })
+          symbol: 'verified', showDivider: false })
       } else {
-        AccountSettingRow({ title: '未登录', icon: $r('app.media.account_user') })
+        AccountSettingRow({ title: '未登录', symbol: 'person' })
         AccountSettingRow({ title: '使用 GitHub 登录', accent: true, interactive: !this.loginBusy && !this.syncing,
           showDivider: this.loginCode.length > 0, onTap: () => this.startLogin() })
         if (this.loginCode.length > 0) {
@@ -1521,7 +1540,7 @@ export struct SettingsPage {
     }
     AccountSection({ title: '端到端加密云同步 (E2EE)', footer: '同步密码仅用于本机加解密，服务器无法读取你的数据。请妥善保管，遗失后无法恢复。' }) {
         AccountSettingRow({ title: '同步服务器', value: this.encrypted?.serviceOrigin ?? '读取中…',
-          icon: $r('app.media.account_server'), chevron: true, interactive: !this.syncing,
+          symbol: 'cloud', chevron: true, interactive: !this.syncing,
           onTap: () => { this.serverDraft = this.encrypted?.serviceOrigin ?? ''; this.sheetError = ''; this.serverOpen = true; } })
         AccountSettingRow({ title: '同步账户', value: this.encrypted === null ? '读取失败，请刷新重试' :
           (this.encrypted.account?.login ?? '未登录同步服务器') })
@@ -1535,7 +1554,7 @@ export struct SettingsPage {
         }
         AccountSettingRow({ title: '加密云同步',
           value: this.encrypted?.enabled === true ? (this.encrypted?.keyState === 'locked' ? '已锁定（需输入密码）' : '已解锁 · 自动同步') : '未开启',
-          icon: $r('app.media.account_cloud') })
+          symbol: 'cloud' })
         if (this.encrypted?.lastError !== null && this.encrypted?.lastError !== undefined) {
           AccountSettingRow({ title: '同步状态', value: EncryptedSync.failure(this.encrypted?.lastError?.code ?? '').message })
         }
@@ -1546,11 +1565,11 @@ export struct SettingsPage {
             interactive: !this.syncing, onTap: () => this.preparePassword(false) })
         } else if (this.encrypted?.keyState === 'locked' || this.encrypted?.syncState === 'conflict') {
           AccountSettingRow({ title: this.encrypted?.keyState === 'locked' ? '输入同步密码解锁' : '审阅云端冲突', accent: true,
-            icon: $r('app.media.account_key'), interactive: !this.syncing,
+            symbol: 'key', interactive: !this.syncing,
             onTap: () => this.preparePassword(false) })
         }
         AccountSettingRow({ title: this.encrypted?.hasCloudSnapshot === true ? '修改同步密码' : '设置同步密码并开启', accent: true, chevron: true,
-          icon: $r('app.media.account_key'), interactive: !this.syncing,
+          symbol: 'key', interactive: !this.syncing,
           onTap: () => this.preparePassword(true) })
         if (this.encrypted?.enabled === true) {
           AccountSettingRow({ title: '立即同步', value: this.encrypted?.lastSuccessfulSyncAt ?? '尚未同步',
@@ -1623,7 +1642,7 @@ export struct SettingsPage {
       RowItem({ title: '自定义 API', value: this.dictation.speech,
         showDivider: false, showChevron: true, onTap: () => Nav.go('settings-advanced') })
     }
-    SettingsSection({ title: '采集与权限', footer: '鸿蒙当前仅支持按需开启；不提供键盘保活与常驻监听。' }) {
+    SettingsSection({ title: '采集与权限', footer: this.isWide() ? '鸿蒙当前仅支持按需开启，不提供常驻监听。' : '鸿蒙当前仅支持按需开启；不提供键盘保活与常驻监听。' }) {
       RowItem({ title: '语音采集方式', value: '按需开启 ﹀', valueAccent: true,
         onTap: () => { this.captureOpen = true; } })
         .bindPopup(this.captureOpen, {
@@ -1645,23 +1664,29 @@ export struct SettingsPage {
   captureMenu() {
     Column({ space: 4 }) {
       this.captureOption('按需开启', '说话时启动采集', true)
-      this.captureOption('键盘保活', '键盘展开时待命 · 鸿蒙暂不支持', false)
+      if (!this.isWide()) {
+        this.captureOption('键盘保活', '键盘展开时待命 · 鸿蒙暂不支持', false)
+      }
       this.captureOption('常驻监听', '持续就绪零延迟 · 鸿蒙暂不支持', false)
     }.width('100%').padding(8)
   }
 
   @Builder
   captureOption(title: string, hint: string, selected: boolean) {
-    Row({ space: 12 }) {
-      Column({ space: 3 }) {
-        Text(title).fontSize(Type.body).fontWeight(500).fontColor(selected ? Palette.accent() : Palette.text2())
-        Text(hint).fontSize(Type.caption2).fontColor(Palette.text2())
-      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-      Text(selected ? '✓' : '').fontSize(Type.section).fontColor(Palette.accent()).width(20)
-    }.width('100%').padding({ left: 12, right: 12, top: 12, bottom: 12 })
-      .borderRadius(10).backgroundColor(selected ? Palette.accentSoft() : Color.Transparent)
-      .accessibilityText(title + '，' + hint + (selected ? '，已选择' : '，不可用'))
-      .onClick(() => { if (selected) this.captureOpen = false; })
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        Column({ space: 3 }) {
+          Text(title).fontSize(Type.body).fontWeight(500).fontColor(selected ? Palette.accent() : Palette.text2())
+          Text(hint).fontSize(Type.caption2).fontColor(Palette.text2())
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        if (selected) {
+          SymbolGlyph(symbolOf('check')).fontSize(Type.section).fontColor([Palette.accent()])
+        }
+      }.width('100%')
+    }.width('100%').padding(12).borderRadius(10)
+      .backgroundColor(selected ? Palette.accentSoft() : Color.Transparent).enabled(selected)
+      .accessibilitySelected(selected).accessibilityText(title + '，' + hint)
+      .onClick(() => { this.captureOpen = false; })
   }
 
   /** HarmonyOS ships its own native InputMethodExtensionAbility (`OpenLessInputMethod`). */
@@ -1951,30 +1976,10 @@ export struct SettingsPage {
   }
 
   @Builder
-  privacyNotice(title: string, body: string) {
-    Column({ space: 8 }) {
-      Text(title).fontSize(Type.body).fontWeight(FontWeight.Medium).fontColor(Palette.text1()).width('100%')
-      // Legal disclosures are document text, not truncated list subtitles.
-      Text(body).fontSize(Type.label).fontColor(Palette.text2()).width('100%')
-    }.width('100%').padding(16)
-  }
-
-  /** Permissions and network disclosures precede local data controls. */
-  @Builder
   privacyGroup() {
-    // renderPrivacyScreen: the three declarations precede platform data controls.
     SettingsSection() {
-      this.privacyNotice('仅主动录音时采集', '开始听写或语音输入前请求麦克风权限；可在系统设置随时撤销。停止录音后不继续采集。')
-      this.privacyNotice('剪贴板由用户操作触发', '粘贴、复制及剪贴板历史由用户触发并受系统授权约束，不在后台轮询剪贴板。')
-      this.privacyNotice('日常打字不自动上传', '仅在主动使用云端识别、润色、翻译或问答时，将相关音频或文本发送至你配置的服务。')
-    }
-    SettingsSection({ title: '网络处理与第三方服务', footer: '使用前请核对所选服务商的隐私政策、数据存储地区及保留期限；第三方服务不适用本机数据删除规则。' }) {
-      this.privacyNotice('本地识别与云端识别', '本地识别在设备处理；云端识别会传输本次音频。模型下载、连接测试、登录和更新检查也需要联网。')
-      this.privacyNotice('账户与可选加密同步', '登录与同步需要账户及网络信息；按所选范围同步的历史文本端到端加密，密钥不上传，录音不随历史文本同步。')
-    }
-    SettingsSection({ title: '删除、导出与安全', footer: '卸载前请先导出所需数据并妥善保管恢复密钥。无法恢复丢失的端到端加密密钥。' }) {
-      this.privacyNotice('本机历史与录音', '可设置历史保留期限或清空本机历史。关闭保留录音不会替代对已有记录的清理。')
-      this.privacyNotice('云端副本与诊断', '清空本机不会删除云端快照或服务商留存。诊断由用户主动导出，分享前请检查并脱敏文本、地址等敏感信息。')
+      RowItem({ title: '隐私协议', symbol: 'shield', subtitle: '查看权限、数据处理和删除说明',
+        showChevron: true, showDivider: false, onTap: () => Nav.go('settings-privacy-policy') })
     }
     SettingsSection({
       title: '本机数据',
@@ -2011,21 +2016,26 @@ export struct SettingsPage {
     }
   }
 
-  /** iOS 帮助与关于, including update checks, usage help and open-source attributions. */
   @Builder
   helpGroup() {
-    // renderReleaseNotesScreen: version heading and three feature rows.
-    SettingsSection({ title: this.versionLabel() }) {
-      RowItem({ symbol: 'mic', title: '语音输入与全拼键盘' })
-      RowItem({ symbol: 'sparkles', title: '风格润色与实时翻译' })
-      RowItem({ symbol: 'list', title: '个人词典与加密同步' })
-      RowItem({ symbol: 'sparkles', title: '选取助手', subtitle: '仅处理在本应用输入的内容',
-        showChevron: true, showDivider: false, onTap: () => Nav.go(Nav.SELECTION) })
+    SupportDocument({ sections: HELP_SECTIONS, wide: this.isWide() })
+    SettingsSection({ title: '诊断与反馈' }) {
+      RowItem({ title: '语音设置', symbol: 'mic', showChevron: true, onTap: () => Nav.go('settings-models') })
+      RowItem({ title: '选取助手', symbol: 'sparkles', showChevron: true, onTap: () => Nav.go(Nav.SELECTION) })
+      RowItem({ title: '诊断与平台信息', symbol: 'list', showChevron: true,
+        onTap: () => Nav.go('settings-diagnostics') })
+      RowItem({ title: '项目反馈（GitHub）', symbol: 'help', showChevron: true, showDivider: false,
+        onTap: () => this.openLicenseSource('https://github.com/Open-Less/openless/issues') })
     }
-    SettingsSection({
-      title: '更新',
-      footer: 'OpenLess 2.0 依据 AGPL-3.0-only 开源。'
-    }) {
+  }
+
+  @Builder
+  releaseGroup() {
+    SettingsSection({ title: '本机安装版本' }) {
+      RowItem({ title: this.versionLabel(), symbol: 'doc', subtitle: 'OpenLess 鸿蒙原生版', showDivider: false })
+    }
+    SupportDocument({ sections: RELEASE_SECTIONS })
+    SettingsSection({ title: '检查与下载更新' }) {
       SettingsChoiceRow({
         title: '更新渠道',
         hint: '正式版更稳定；Beta 渠道可抢先体验新功能',
@@ -2052,8 +2062,8 @@ export struct SettingsPage {
           }
         }
       })
-      RowItem({ title: '诊断与平台信息', showChevron: true,
-        onTap: () => Nav.go('settings-diagnostics') })
+      RowItem({ title: '发布记录（GitHub）', symbol: 'doc', showChevron: true,
+        onTap: () => this.openLicenseSource('https://github.com/Open-Less/openless/releases') })
       RowItem({
         symbol: 'list',
         title: '开源许可与组件署名',

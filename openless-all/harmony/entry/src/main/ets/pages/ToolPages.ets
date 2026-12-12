@@ -268,10 +268,9 @@ export struct TranslationPage {
           .fontColor(Palette.text1()).layoutWeight(1)
         Button({ type: ButtonType.Circle }) {
           if (this.editing) {
-            Image($r('app.media.market_close')).width(Size.icon).height(Size.icon)
+            SymbolGlyph(symbolOf('close')).fontSize(Size.icon).fontColor([Palette.icon1()])
           } else {
-            Image($r('app.media.style_edit')).width(Size.icon).height(Size.icon)
-              .objectFit(ImageFit.Contain).accessibilityLevel('no')
+            SymbolGlyph(symbolOf('edit')).fontSize(Size.icon).fontColor([Palette.icon1()]).accessibilityLevel('no')
           }
         }.width(44).height(44).backgroundColor(Palette.card()).stateEffect(false)
           .attributeModifier(new CardPressModifier(1, false))
@@ -415,7 +414,7 @@ export struct TranslationPage {
       Row().width(36).height(4).backgroundColor(Palette.line()).borderRadius(2)
       Row() {
         Button({ type: ButtonType.Circle }) {
-          Image($r('app.media.market_close')).width(18).height(18)
+          SymbolGlyph(symbolOf('close')).fontSize(18).fontColor([Palette.icon1()])
         }.width(44).height(44).backgroundColor(Palette.cardAlt()).accessibilityText('关闭')
           .enabled(!this.busy).onClick(() => this.cancelPicker())
         Text('添加目标语言').fontSize(Type.body).fontWeight(FontWeight.Bold).fontColor(Palette.text1())

@@ -118,7 +118,9 @@ const put = (key, value) => storage.set(key, value);
 const main = fakeWindow(1600, 2560);
 const Boot = { mainWindow: main, takeRoute: () => 'history' };
 let released = 0;
-const Nav = { OVERVIEW: 'overview', known: () => true, start: () => {}, go: () => {}, back: () => false };
+const reconciled = [];
+const Nav = { OVERVIEW: 'overview', known: () => true, start: () => {}, go: () => {}, back: () => false,
+  reconcileLayout: () => reconciled.push(storage.get('bp')) };
 const { Index } = load(pageSource, {
   Boot,
   WindowWatcher,
@@ -131,6 +133,7 @@ const { Index } = load(pageSource, {
 const page = new Index();
 page.aboutToAppear();
 assert.equal(storage.get('bp'), 'md');
+assert.deepEqual(reconciled, ['md'], 'navigation reconciles after publishing the breakpoint');
 assert.equal(storage.get('phoneLayout'), true);
 assert.deepEqual(
   main.keyboardModes,

@@ -14,8 +14,8 @@ struct AccountMark {
         Image($r('app.media.account_github')).width(this.markSize / 2).height(this.markSize / 2)
           .objectFit(ImageFit.Contain).fillColor(Palette.text1()).accessibilityLevel('no')
       } else {
-        Image($r('app.media.account_user')).width(this.markSize / 2).height(this.markSize / 2)
-          .objectFit(ImageFit.Contain).accessibilityLevel('no')
+        SymbolGlyph(symbolOf('person')).fontSize(this.markSize / 2).fontColor([Palette.icon1()])
+          .accessibilityLevel('no')
       }
     }.width(this.markSize).height(this.markSize).borderRadius(this.markSize / 2)
       .backgroundColor(this.loggedIn ? Palette.accentSoft() : Palette.cardAlt())
@@ -52,7 +52,7 @@ export struct SettingsAccountEntry {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 12 }) {
           Stack() {
-            Image($r('app.media.account_user')).width(28).height(28).objectFit(ImageFit.Contain)
+            SymbolGlyph(symbolOf('person')).fontSize(28).fontColor([Palette.accent()]).accessibilityLevel('no')
           }.width(40).height(40).borderRadius(12).backgroundColor($r('app.color.c_account_empty_tile'))
           Text('未登录 GitHub，仅在本机保存词典与风格')
             .fontSize(Type.label).fontWeight(600).fontColor(Palette.text1()).layoutWeight(1)
@@ -89,12 +89,12 @@ export struct AccountSection {
   }
 }
 
-/** Prototype plain-separator list row with the exact extracted duotone icon. */
+/** Plain-separator account row with a system symbol. */
 @Component
 export struct AccountSettingRow {
   @Prop title: string = '';
   @Prop value: string = '';
-  @Prop icon: Resource | undefined = undefined;
+  @Prop symbol: string = '';
   @Prop chevron: boolean = false;
   @Prop accent: boolean = false;
   @Prop showDivider: boolean = true;
@@ -104,8 +104,8 @@ export struct AccountSettingRow {
   @Builder
   content() {
     Row({ space: 12 }) {
-      if (this.icon !== undefined) {
-        Image(this.icon).width(26).height(26).objectFit(ImageFit.Contain)
+      if (this.symbol.length > 0) {
+        SymbolGlyph(symbolOf(this.symbol)).fontSize(24).fontColor([Palette.accent()]).accessibilityLevel('no')
       }
       Text(this.title).fontSize(16).fontColor(this.accent ? Palette.accent() : Palette.text1()).layoutWeight(1)
       if (this.value.length > 0) {

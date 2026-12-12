@@ -1,5 +1,6 @@
 import { cardShadow, Palette, Type } from '../../common/Theme';
 import { PressFeedback, stopButtonKeyBubbling } from '../Kit';
+import { symbolOf } from '../Icons';
 
 /** Exact mobile market row: no leading icon, compact title/description/author,
  * one fixed 74×32 action pill. Installation state is supplied by local Core data.
@@ -23,14 +24,17 @@ export struct MarketStyleCard {
 
   build() {
     Row({ space: 12 }) {
-      Column({ space: 3 }) {
-        Text(this.name).fontSize(Type.cardTitle).fontWeight(FontWeight.Medium).fontColor(Palette.text1())
-          .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.description).fontSize(Type.caption).lineHeight(18).fontColor(Palette.text2())
-          .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.author + ' · 下载 ' + this.downloads.toString()).fontSize(Type.caption2).fontColor(Palette.text3())
-          .width('100%').maxLines(1).margin({ top: 3 })
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      Button({ type: ButtonType.Normal }) {
+        Column({ space: 3 }) {
+          Text(this.name).fontSize(Type.cardTitle).fontWeight(FontWeight.Medium).fontColor(Palette.text1())
+            .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.description).fontSize(Type.caption).lineHeight(18).fontColor(Palette.text2())
+            .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.author + ' · 下载 ' + this.downloads.toString()).fontSize(Type.caption2).fontColor(Palette.text3())
+            .width('100%').maxLines(1).margin({ top: 3 })
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.layoutWeight(1).constraintSize({ minHeight: 44 }).padding(0).backgroundColor(Color.Transparent)
+        .accessibilityText(this.name + '，' + this.description + '，查看详情')
         .scale({ x: this.press.scale, y: this.press.scale })
         .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event))
         .onClick(() => this.onOpen())
@@ -48,9 +52,14 @@ export struct MarketStyleCard {
           .onTouch((event: TouchEvent) => this.actionPress.touch(this.getUIContext(), event, '', 0.95))
           .accessibilityText(this.installed ? this.name + '已安装' : '获取' + this.name)
           .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event)).onClick(() => this.onInstall())
-        Button((this.liked ? '♥ ' : '♡ ') + this.likes.toString(), { type: ButtonType.Normal })
-          .width(74).height(44).padding(0).borderRadius(22).backgroundColor(Color.Transparent)
-          .fontSize(Type.caption).fontColor(this.liked ? Palette.accent() : Palette.text2())
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 4 }) {
+            SymbolGlyph(symbolOf(this.liked ? 'heart_fill' : 'heart')).fontSize(16)
+              .fontColor([this.liked ? Palette.accent() : Palette.text2()])
+            Text(this.likes.toString()).fontSize(Type.caption)
+              .fontColor(this.liked ? Palette.accent() : Palette.text2()).maxLines(1)
+          }
+        }.width(74).height(44).padding(0).borderRadius(22).backgroundColor(Color.Transparent)
           .enabled(!this.busy).accessibilitySelected(this.liked)
           .accessibilityText((this.liked ? '取消点赞' : '点赞') + this.name + '，' + this.likes.toString() + ' 个赞')
           .onClick(() => this.onLike())

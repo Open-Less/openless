@@ -1,4 +1,5 @@
 import { Store } from '../common/Store';
+import { Layout } from '../common/Theme';
 
 export interface NavItem {
   id: string;
@@ -66,7 +67,7 @@ export class Nav {
         summary: 'GitHub 登录与手动云备份', groups: ['account'] },
       { id: 'settings-models', title: '语音设置', symbol: 'mic', section: '输入与语音', color: '#007AFF',
         summary: '识别引擎、模型资源与采集权限', groups: ['models'] },
-      { id: 'settings-keyboard', title: '键盘设置', symbol: 'square_grid_2x2', section: '输入与语音', color: '#FF9500',
+      { id: 'settings-keyboard', title: '键盘设置', symbol: 'keyboard', section: '输入与语音', color: '#FF9500',
         summary: '启用输入法、布局与按键反馈', groups: ['keyboard'] },
       { id: 'settings-ime-schemes', title: '输入方案与词库', symbol: 'edit', section: '', color: '#34C759',
         summary: '输入方案、模糊音、常用语与联系人', groups: ['keyboard'] },
@@ -83,7 +84,13 @@ export class Nav {
       { id: 'settings-desktop', title: '平板与 PC', symbol: 'square_grid_2x2', section: '通用', color: '#5856D6',
         summary: '主窗口听写与导航快捷键', groups: ['shortcuts'] },
       { id: 'settings-about', title: '版本说明', symbol: 'list', section: '帮助与关于', color: '#FF9500',
-        summary: '版本说明与检查更新', groups: ['help'] },
+        summary: '当前版本、更新日志与检查更新', groups: ['release'] },
+      { id: 'settings-help', title: '帮助中心', symbol: 'help', section: '帮助与关于', color: '#007AFF',
+        summary: '听写、翻译、词典与故障排查', groups: ['help'] },
+      { id: 'settings-privacy-policy', title: '隐私协议', symbol: 'shield', section: '帮助与关于', color: '#34C759',
+        summary: '权限、数据处理、同步与删除', groups: ['policy'] },
+      { id: 'settings-terms', title: '服务条款', symbol: 'doc', section: '帮助与关于', color: '#8E8E93',
+        summary: '使用规则、第三方服务与开源许可', groups: ['terms'] },
       { id: 'settings-privacy', title: '隐私与数据', symbol: 'settings', section: '帮助与关于', color: '#34C759',
         summary: '历史保留、录音与本机数据', groups: ['privacy'] },
       { id: 'settings-license', title: '开源许可', symbol: 'list', section: '帮助与关于', color: '#8E8E93',
@@ -95,6 +102,28 @@ export class Nav {
       { id: 'settings-audio', title: '语音增强', symbol: 'mic', section: '', color: '#007AFF',
         summary: '音频处理与录音行为', groups: ['audio'] }
     ];
+  }
+
+  static available(id: string, wide: boolean): boolean {
+    return !wide || (id !== 'settings-keyboard' && !id.startsWith('settings-ime-'));
+  }
+
+  private static wideLayout(): boolean {
+    const bp: string | undefined = AppStorage.get<string>('bp');
+    return typeof bp === 'string' && Layout.isWide(bp);
+  }
+
+  private static layoutTarget(id: string): string {
+    return Nav.available(id, Nav.wideLayout()) ? id : Nav.SETTINGS;
+  }
+
+  /** Resize can happen while a sheet owns navigation. Do not bypass its lease. */
+  static reconcileLayout(): void {
+    const wide: boolean = Nav.wideLayout();
+    if (!wide) return;
+    Nav.settingsTrail = Nav.settingsTrail.filter((id: string) => Nav.available(id, wide));
+    const current: string = AppStorage.get<string>('route') ?? Nav.OVERVIEW;
+    if (!Nav.available(current, wide) && !Nav.blocked()) Nav.go(Nav.SETTINGS);
   }
 
   static settingsPage(id: string): SettingsDestination | undefined {
@@ -174,6 +203,7 @@ export class Nav {
   static releaseOverlay(owner: string): void {
     Nav.overlayOwners = Nav.overlayOwners.filter((value: string) => value !== owner);
     Store.put<boolean>('overlayOpen', Nav.overlayOwners.length > 0);
+    if (Nav.overlayOwners.length === 0) Nav.reconcileLayout();
   }
 
   /** A custom modal blocks every navigation entry, including deep links. */
@@ -194,22 +224,22 @@ export class Nav {
 
   static backTarget(id: string): string {
     if (id === AppStorage.get<string>('route') && Nav.settingsTrail.length > 0) {
-      return Nav.settingsTrail[Nav.settingsTrail.length - 1];
+      return Nav.layoutTarget(Nav.settingsTrail[Nav.settingsTrail.length - 1]);
     }
     if (id === Nav.CREDENTIALS) {
       const origin: string = AppStorage.get<string>('credentialsReturn') ?? Nav.SETTINGS;
-      return Nav.known(origin) && origin !== Nav.CREDENTIALS ? origin : Nav.SETTINGS;
+      return Nav.known(origin) && origin !== Nav.CREDENTIALS ? Nav.layoutTarget(origin) : Nav.SETTINGS;
     }
     if (id === Nav.LOCALASR) {
       const origin: string = AppStorage.get<string>('settingsSpeechReturn') ?? Nav.SETTINGS;
-      return Nav.isSettings(origin) ? origin : Nav.SETTINGS;
+      return Nav.isSettings(origin) ? Nav.layoutTarget(origin) : Nav.SETTINGS;
     }
     if (id === Nav.HISTORY || id === Nav.MARKET || id === Nav.TRANSLATION) {
       const origin: string = AppStorage.get<string>('mobileReturn-' + id) ?? Nav.ownerOf(id);
-      if (id === Nav.TRANSLATION && Nav.isSettings(origin)) return origin;
+      if (id === Nav.TRANSLATION && Nav.isSettings(origin)) return Nav.layoutTarget(origin);
       return Nav.DOCK_MAIN.indexOf(origin) >= 0 ? origin : Nav.ownerOf(id);
     }
-    if (id.startsWith('settings-ime-')) return 'settings-keyboard';
+    if (id.startsWith('settings-ime-')) return Nav.layoutTarget('settings-keyboard');
     if (id === 'settings-audio') return 'settings-models';
     return Nav.ownerOf(id);
   }
@@ -218,7 +248,7 @@ export class Nav {
   static dockSwitchRoute: string = '';
 
   static go(id: string, returning: boolean = false, userTabSwitch: boolean = false): void {
-    if (Nav.blocked() || !Nav.known(id)) return;
+    if (Nav.blocked() || !Nav.known(id) || !Nav.available(id, Nav.wideLayout())) return;
     const current: string = AppStorage.get<string>('route') ?? Nav.OVERVIEW;
     if (id === current) return;
     if (!returning) {
@@ -255,7 +285,7 @@ export class Nav {
   }
 
   static start(route: string): void {
-    const id = Nav.known(route) ? route : Nav.OVERVIEW;
+    const id = Nav.known(route) ? Nav.layoutTarget(route) : Nav.OVERVIEW;
     Nav.initializeDestination(id);
     Store.put<string>('detailId', '');
     Store.put<string>('route', id);
@@ -269,7 +299,7 @@ export class Nav {
       return;
     }
     const saved: string = AppStorage.get<string>('navPath-' + id) ?? id;
-    Nav.go(saved !== Nav.CREDENTIALS && Nav.rootOf(saved) === id ? saved : id, true, true);
+    Nav.go(saved !== Nav.CREDENTIALS && Nav.rootOf(saved) === id ? Nav.layoutTarget(saved) : id, true, true);
   }
 
   /** System back and the page back affordance agree on the owning destination. */
@@ -295,7 +325,7 @@ export class Nav {
     const current: string = AppStorage.get<string>('route') ?? Nav.OVERVIEW;
     if (Nav.settingsTrail.length > 0) {
       const caller: string = Nav.settingsTrail.pop() ?? Nav.SETTINGS;
-      Nav.go(caller, true);
+      Nav.go(Nav.layoutTarget(caller), true);
       return true;
     }
     if (Nav.isSecondary(current)) {

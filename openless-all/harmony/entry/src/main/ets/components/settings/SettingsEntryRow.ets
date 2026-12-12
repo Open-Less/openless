@@ -11,7 +11,6 @@ export struct SettingsEntryRow {
   @Prop subtitle: string = '';
   @Prop symbol: string = 'settings';
   @Prop color: string = '#007AFF';
-  @Prop icon: Resource | undefined = undefined;
   @Prop value: string = '';
   @Prop featured: boolean = false;
   @Prop showDivider: boolean = true;
@@ -22,12 +21,8 @@ export struct SettingsEntryRow {
       Button({ type: ButtonType.Normal }) {
       Row({ space: 14 }) {
         Stack() {
-          if (this.icon !== undefined) {
-            Image(this.icon).width(this.featured ? 32 : 28).height(this.featured ? 32 : 28).objectFit(ImageFit.Contain)
-          } else {
-            SymbolGlyph(symbolOf(this.symbol))
-              .fontSize(this.featured ? 28 : 24).fontColor([this.color])
-          }
+          SymbolGlyph(symbolOf(this.symbol))
+            .fontSize(this.featured ? 28 : 24).fontColor([this.color]).accessibilityLevel('no')
         }
         .width(this.featured ? 52 : 32).height(this.featured ? 52 : 32)
         .backgroundColor(this.featured ? Palette.accentSoft() : Color.Transparent)

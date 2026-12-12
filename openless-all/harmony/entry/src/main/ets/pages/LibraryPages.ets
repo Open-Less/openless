@@ -2297,7 +2297,7 @@ export struct StylePage {
           if (this.stylesEditing) {
             SymbolGlyph(symbolOf('close')).fontSize(Size.toolbarIcon).fontColor([Palette.text1()])
           } else {
-            Image($r('app.media.style_edit')).width(18).height(18).objectFit(ImageFit.Contain)
+            SymbolGlyph(symbolOf('edit')).fontSize(Size.icon).fontColor([Palette.icon1()])
           }
         }.width(44).height(44).backgroundColor(Palette.card()).stateEffect(false)
           .attributeModifier(new CardPressModifier(1, false))
@@ -2305,7 +2305,7 @@ export struct StylePage {
           .enabled(!this.busy).onClick(() => { this.stylesEditing = !this.stylesEditing; })
         if (!this.stylesEditing) {
           Button({ type: ButtonType.Circle }) {
-            Image($r('app.media.style_import')).width(19).height(19).objectFit(ImageFit.Contain)
+            SymbolGlyph(symbolOf('download')).fontSize(Size.icon).fontColor([Palette.icon1()])
           }.width(44).height(44).backgroundColor(Palette.card()).stateEffect(false)
             .attributeModifier(new CardPressModifier(1, false))
             .id('style-import-open').accessibilityText('导入官方风格包').enabled(!this.busy)
@@ -2717,7 +2717,7 @@ export struct StylePage {
             Column({ space: 10 }) {
               Row({ space: 12 }) {
                 Column() {
-                  Image($r('app.media.style_sparkles')).width(20).height(20).objectFit(ImageFit.Contain)
+                  SymbolGlyph(symbolOf('style')).fontSize(Size.icon).fontColor([Palette.accent()])
                 }.width(36).height(36).justifyContent(FlexAlign.Center)
                   .backgroundColor(Palette.accentSoft()).borderRadius(12)
                 Column({ space: Space.xxs }) {

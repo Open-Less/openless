@@ -87,7 +87,7 @@ test('feedback 5: logged-out lock prompt and logged-in 58vp orbit are distinct o
     assert.ok(html.includes(text)); assert.ok(presentation.includes(text));
   }
   assert.match(presentation, /AccountMark\(\{ markSize: 58, loggedIn: true \}\)/);
-  assert.match(presentation, /account_user'\)\)\.width\(28\)\.height\(28\)/);
+  assert.match(presentation, /SymbolGlyph\(symbolOf\('person'\)\)\.fontSize\(28\)/);
   const loggedOut = section(presentation, "Text('未登录 GitHub", '/** renderAccountScreen');
   assert.match(loggedOut, /Text\('前往登录'\)[\s\S]*onClick\(\(\) => this.onTap\(\)\)/);
   assert.doesNotMatch(loggedOut, /Button\('前往登录'|onKeyEvent/);

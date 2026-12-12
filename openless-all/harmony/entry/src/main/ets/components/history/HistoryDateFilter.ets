@@ -1,5 +1,5 @@
 import { Leading, Palette, Radius, Size, Space, Type } from '../../common/Theme';
-import { activateOnKey, Group, TextButton } from '../Kit';
+import { Group, TextButton } from '../Kit';
 import { symbolOf } from '../Icons';
 
 /**
@@ -23,6 +23,7 @@ struct HistoryDateRow {
   };
 
   build() {
+    Button({ type: ButtonType.Normal }) {
     Row({ space: Space.sm }) {
       Text(this.label)
         .fontSize(Type.label)
@@ -39,13 +40,10 @@ struct HistoryDateRow {
         .fontColor([Palette.text3()])
     }
     .width('100%')
-    .height(DATE_ROW_HEIGHT)
     .padding({ left: Space.md, right: Space.md })
-    .hoverEffect(HoverEffect.Highlight)
-    .focusable(true)
-    .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => {
-      this.onTap();
-    }))
+    }
+    .width('100%').height(DATE_ROW_HEIGHT).padding(0).borderRadius(0)
+    .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.Highlight)
     .onClick(() => {
       this.onTap();
     })
@@ -81,10 +79,6 @@ export struct HistoryDateFilter {
         .hoverEffect(HoverEffect.Highlight)
         .accessibilityText('按日期筛选')
         .accessibilitySelected(this.filterOn)
-        .focusable(true)
-        .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => {
-          this.onToggle();
-        }))
         .onClick(() => {
           this.onToggle();
         })

@@ -1,25 +1,4 @@
-/**
- * Iconography.
- *
- * HarmonyOS ships a system symbol library (`sys.symbol.*`) that follows the
- * platform stroke weight and optical size. Most controls use those symbols;
- * the product dock uses four original, monochrome SVGs where the system glyph
- * changes the meaning or silhouette of the iOS reference.
- */
-/** Original product navigation silhouettes, not extracted SF Symbols assets.
- * Huawei Image.fillColor supports monochrome SVG resources.
- * https://developer.huawei.com/consumer/cn/doc/harmonyos-guides-V13/ui-dark-light-color-adaptation-V13
- */
-export function hasDockImage(id: string): boolean {
-  return id === 'overview' || id === 'vocab' || id === 'settings' || id === 'style';
-}
-
-export function dockImageOf(id: string): Resource {
-  if (id === 'overview') return $r('app.media.dock_overview');
-  if (id === 'vocab') return $r('app.media.dock_dictionary');
-  if (id === 'settings') return $r('app.media.dock_settings');
-  return $r('app.media.dock_style');
-}
+/** Main app iconography, backed by the API 23 system symbol table. */
 
 export function symbolOf(id: string): Resource {
   if (id === 'overview') return $r('sys.symbol.house');
@@ -57,5 +36,13 @@ export function symbolOf(id: string): Resource {
   if (id === 'stop') return $r('sys.symbol.square_fill');
   if (id === 'sparkles') return $r('sys.symbol.star');
   if (id === 'person') return $r('sys.symbol.person');
+  if (id === 'download') return $r('sys.symbol.square_and_arrow_down');
+  if (id === 'shield') return $r('sys.symbol.checkmark_shield');
+  if (id === 'doc') return $r('sys.symbol.doc_text');
+  if (id === 'cloud') return $r('sys.symbol.cloud');
+  if (id === 'key') return $r('sys.symbol.key');
+  if (id === 'verified') return $r('sys.symbol.person_badge_checkmark');
+  if (id === 'heart') return $r('sys.symbol.heart');
+  if (id === 'heart_fill') return $r('sys.symbol.heart_fill');
   return $r('sys.symbol.circle');
 }

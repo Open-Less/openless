@@ -49,7 +49,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 test('portrait home is three native swipe pages, three live metrics and four routed shortcuts', () => {
   assert.match(overview, /Swiper\(\)/);
   assert.match(overview, /autoPlay\(false\)\.loop\(false\)/);
-  assert.match(overview, /GridRow\(\{ columns: 2, gutter: 12 \}/);
+  assert.match(overview, /GridRow\(\{ columns: Layout\.isWide\(this\.bp\) \? 1 : 2, gutter: 12 \}/);
   assert.match(overview, /this\.heroCarousel\(\)[\s\S]*this\.statistics\(\)[\s\S]*this\.shortcuts\(\)/);
   assert.equal((overview.match(/this\.statistic\('/g) ?? []).length, 3);
   assert.doesNotMatch(overview, /VoiceSessionCard|startDictation|stopDictation|FloatingCapsule|Dashboard/);
@@ -174,13 +174,8 @@ test('word forms wrap compact content, retain live validation and do not nest ex
 test('home icons share one stroke system and no surplus text is rendered below statistics', () => {
   const statistics = overview.slice(overview.indexOf('  statistics()'), overview.indexOf('  shortcutIcon('));
   assert.doesNotMatch(statistics, /估算|每分钟|副标题/);
-  assert.match(overview, /\.width\(30\)\.height\(30\)/);
-  for (const name of ['voice', 'keyboard', 'typing', 'install']) {
-    const svg = readFileSync(new URL('../../harmony/entry/src/main/resources/base/media/home_shortcut_' + name + '.svg', import.meta.url), 'utf8');
-    assert.match(svg, /viewBox="0 0 24 24"/);
-    assert.match(svg, /stroke-width="1\.85"/);
-    assert.match(svg, /stroke-linecap="round" stroke-linejoin="round"/);
-  }
+  assert.match(overview, /shortcutIcon\(symbol: string\) \{\s*SymbolGlyph\(symbolOf\(symbol\)\)\.fontSize\(Size\.icon\)/);
+  assert.doesNotMatch(overview, /app\.media\.home_shortcut_/);
 });
 
 test('light surfaces share soft resource shadows while dark mode has no gray shadow haze', () => {

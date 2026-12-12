@@ -158,26 +158,14 @@ for (const [label, source] of [
   assert.doesNotMatch(source, /radius:\s*\{\s*topStart:/);
 }
 
-// 11. Product silhouettes keep the iOS meanings: chart, closed dictionary,
-// three-slider settings and sparkles instead of house/calendar/wand glyphs.
+// 11. Dock and rail use the same native symbols with independent selected-state tint.
 const icons = ets('components/Icons.ets');
-for (const name of ['dock_overview', 'dock_dictionary', 'dock_settings', 'dock_style']) {
-  const svg = readFileSync(
-    join(appRoot, '../harmony/entry/src/main/resources/base/media', name + '.svg'),
-    'utf8',
-  );
-  assert.match(svg, /viewBox="0 0 24 24"/);
-  assert.match(svg, /<path\s/);
-  assert.doesNotMatch(svg, /<(?:script|image|text|foreignObject)\b|https?:\/\/(?!www\.w3\.org)/);
-  assert.ok(svg.length < 1500, 'dock vectors must stay small and self-contained');
-  assert.ok(icons.includes(`'app.media.${name}'`));
+for (const [route, symbol] of Object.entries({ overview: 'house', vocab: 'character_book', settings: 'slider_horizontal_2', style: 'wand_and_stars' })) {
+  assert.ok(icons.includes(`id === '${route}') return $r('sys.symbol.${symbol}')`));
 }
-assert.match(nav, /Image\(dockImageOf\(id\)\)/);
-assert.match(
-  nav,
-  /fillColor\(this\.primaryActive\(id\) \? Palette\.accent\(\) : Palette\.text1\(\)\)/,
-);
-assert.match(nav, /fillColor\(this\.active\(item\.id\) \? Palette\.accent\(\) : Palette\.icon1\(\)\)/);
+assert.doesNotMatch(nav, /Image\(|dockImageOf/);
+assert.match(nav, /SymbolGlyph\(symbolOf\(id\)\)[\s\S]*?fontColor\(\[this\.primaryActive\(id\) \? Palette\.accent\(\) : Palette\.text1\(\)\]\)/);
+assert.match(nav, /SymbolGlyph\(symbolOf\(item\.id\)\)[\s\S]*?fontColor\(\[this\.active\(item\.id\) \? Palette\.accent\(\) : Palette\.icon1\(\)\]\)/);
 
 // 12. No hard-coded palette or font sizes leaked into any of these files.
 const hex = /#[0-9A-Fa-f]{6,8}\b/;

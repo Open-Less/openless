@@ -125,6 +125,7 @@ struct Index {
     this.watchKeyboard(mainWindow);
     this.watcher.start(mainWindow, (next: string, shortWindow: boolean, portrait: boolean) => {
       Store.put<string>('bp', next);
+      Nav.reconcileLayout();
       Store.put<boolean>('shortWindow', shortWindow);
       Store.put<boolean>('portrait', portrait);
       Store.put<boolean>('phoneLayout', portrait);

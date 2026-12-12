@@ -1,5 +1,5 @@
 import { accentShadow, cardShadow, Palette, Radius, Space, Type } from '../../common/Theme';
-import { activateOnKey, PressFeedback, stopButtonKeyBubbling } from '../Kit';
+import { PressFeedback, stopButtonKeyBubbling } from '../Kit';
 import { symbolOf } from '../Icons';
 
 /** mobile-ui-wireframe .style-card: fixed row geometry and one 74vp action slot.
@@ -23,15 +23,18 @@ export struct InstalledStyleCard {
   build() {
     Row({ space: 12 }) {
       Column() {
-        Image($r('app.media.style_sparkles')).width(18).height(18).objectFit(ImageFit.Contain)
+        SymbolGlyph(symbolOf('style')).fontSize(18).fontColor([Palette.accent()])
       }.width(36).height(36).justifyContent(FlexAlign.Center)
         .backgroundColor(Palette.accentSoft()).borderRadius(12).accessibilityLevel('no-hide-descendants')
-      Column({ space: 3 }) {
-        Text(this.name).fontSize(Type.cardTitle).fontWeight(FontWeight.Medium).fontColor(Palette.text1())
-          .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.description).fontSize(Type.caption).fontColor(Palette.text2()).lineHeight(18)
-          .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      Button({ type: ButtonType.Normal }) {
+        Column({ space: 3 }) {
+          Text(this.name).fontSize(Type.cardTitle).fontWeight(FontWeight.Medium).fontColor(Palette.text1())
+            .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.description).fontSize(Type.caption).fontColor(Palette.text2()).lineHeight(18)
+            .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.layoutWeight(1).constraintSize({ minHeight: 44 }).padding(0).backgroundColor(Color.Transparent)
+        .accessibilityText(this.name + '，' + this.description + '，查看详情')
         .scale({ x: this.press.scale, y: this.press.scale })
         .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event))
         .onClick(() => this.onOpen())
@@ -70,7 +73,5 @@ export struct InstalledStyleCard {
     .backgroundColor(Palette.card()).borderRadius(24)
     .border({ width: 1, color: this.active ? Palette.accent() : Palette.line() })
     .shadow(this.active ? accentShadow() : cardShadow()).opacity(this.disabled ? 0.6 : 1)
-    .focusable(true).accessibilityText(this.name + '，' + this.description + '，查看详情')
-    .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onOpen()))
   }
 }

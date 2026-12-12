@@ -122,13 +122,16 @@ test('developer mode is the real pipeline/provider editor within the retained se
   assert.match(settings, /Nav\.go\('settings-diagnostics'\)/, 'diagnostics remain reachable from help');
 });
 
-test('privacy/license use qualified real disclosures and help is removed', () => {
-  for (const text of ['仅主动录音时采集', '剪贴板由用户操作触发', '日常打字不自动上传', '特别鸣谢', '第三方组件', '第三方服务', '云端副本', 'SQLite', 'Serde / serde_json', 'Tokio', 'Rustls', 'rusqlite']) {
+test('privacy/license use qualified disclosures and help is independently reachable', () => {
+  const legal = read('components/settings/SupportDocument.ets');
+  for (const text of ['主动使用听写或录音功能时使用麦克风', '不在后台轮询剪贴板', '普通打字不作为云端模型请求发送', '第三方服务', '云端快照']) {
+    assert.ok(legal.includes(text), `${text} exists in the privacy document`);
+  }
+  for (const text of ['特别鸣谢', '第三方组件', 'SQLite', 'Serde / serde_json', 'Tokio', 'Rustls', 'rusqlite']) {
     assert.ok(settings.includes(text), `${text} exists in ArkUI`);
   }
-  assert.doesNotMatch(settings, /帮助中心|guideGroup|helpCard|settings-help/);
-  assert.doesNotMatch(read('components/Nav.ets'), /settings-help/);
-  assert.match(settings, /SettingsSection\(\{ title: this\.versionLabel\(\) \}\)/);
+  assert.match(read('components/Nav.ets'), /id: 'settings-help', title: '帮助中心'/);
+  assert.match(settings, /RowItem\(\{ title: this\.versionLabel\(\), symbol: 'doc'/);
   assert.match(settings, /title: '本机数据'/);
   assert.match(settings, /title: 'librime', value: 'BSD-3-Clause'/);
   assert.match(settings, /title: 'Open Runde', value: 'OFL-1.1'/);

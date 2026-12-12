@@ -6,6 +6,7 @@ import { Api } from '../data/Api';
 import { ActivityDay, HistoryEntry } from '../data/Types';
 
 interface HomeHero {
+  illustration: number;
   title: string;
   subtitle: string;
   route: string;
@@ -16,9 +17,9 @@ interface HomeShortcut {
   route: string;
 }
 const HOME_HEROES: HomeHero[] = [
-  { title: '按住说话，松手即写', subtitle: '在任意应用唤起键盘，自动识别并整理为自然表达', route: 'settings-keyboard' },
-  { title: '按场景切换表达风格', subtitle: '口语精简、正式书信与技术文档一键切换', route: 'style' },
-  { title: '端到端加密云同步', subtitle: '个人词典与自定义风格在多设备间安全流转', route: 'settings-account' }
+  { illustration: 0, title: '按住说话，松手即写', subtitle: '在任意应用唤起键盘，自动识别并整理为自然表达', route: 'settings-keyboard' },
+  { illustration: 1, title: '按场景切换表达风格', subtitle: '口语精简、正式书信与技术文档一键切换', route: 'style' },
+  { illustration: 2, title: '端到端加密云同步', subtitle: '个人词典与自定义风格在多设备间安全流转', route: 'settings-account' }
 ];
 const HOME_SHORTCUTS: HomeShortcut[] = [
   { title: '语音设置', symbol: 'mic', route: 'settings-models' },
@@ -42,7 +43,6 @@ export struct OverviewPage {
   @State private savedMinutes: number = 0;
   @State private loading: boolean = true;
   @State private error: string = '';
-  @State private heroIndex: number = 0;
   private viewActive: boolean = false;
   private readGeneration: number = 0;
 
@@ -126,10 +126,11 @@ export struct OverviewPage {
   @Builder
   heroCarousel() {
     Swiper() {
-      ForEach(HOME_HEROES, (hero: HomeHero, index: number) => {
+      ForEach(HOME_HEROES.filter((hero: HomeHero) => Nav.available(hero.route, Layout.isWide(this.bp))),
+        (hero: HomeHero) => {
         Button({ type: ButtonType.Normal }) {
           Column() {
-            this.heroIllustration(index)
+            this.heroIllustration(hero.illustration)
             Column({ space: Space.xxs }) {
               Text(hero.title).fontSize(HomeDesign.heroTitle).fontWeight(FontWeight.Bold)
                 .fontColor(Palette.text1()).width('100%').maxLines(2)
@@ -140,7 +141,7 @@ export struct OverviewPage {
             .padding({ left: 18, right: 18, top: 15, bottom: 24 })
           }.width('100%').height('100%')
         }
-        .id('home-hero-' + index.toString())
+        .id('home-hero-' + hero.illustration.toString())
         .width('100%').height('100%').padding(0).borderRadius(HomeDesign.heroRadius)
         .backgroundColor(Palette.card()).border({ width: '1px', color: Palette.surfaceEdge() })
         .clip(true).shadow(cardShadow())
@@ -155,8 +156,7 @@ export struct OverviewPage {
     .autoPlay(false).loop(false)
     .indicator(Indicator.dot().itemWidth(6).itemHeight(6).selectedItemWidth(7).selectedItemHeight(7)
       .color(Palette.text3()).selectedColor(Palette.text1()).bottom(8))
-    .onChange((index: number) => { this.heroIndex = index; })
-    .accessibilityText('功能介绍，共三张，可横向滑动')
+    .accessibilityText(Layout.isWide(this.bp) ? '功能介绍，共两张，可横向滑动' : '功能介绍，共三张，可横向滑动')
   }
 
   @Builder
@@ -210,30 +210,17 @@ export struct OverviewPage {
     }.width('100%')
   }
 
-  /** Exact KUBAI_LINE.outline geometry from the final mobile prototype's ic().
-   * Generated light/dark resources preserve its proportions and optical centres.
-   */
   @Builder
   shortcutIcon(symbol: string) {
-    Row() {
-      if (symbol === 'mic') {
-        Image($r('app.media.home_shortcut_voice')).width(24).height(24).objectFit(ImageFit.Contain)
-      } else if (symbol === 'edit') {
-        Image($r('app.media.home_shortcut_typing')).width(24).height(24).objectFit(ImageFit.Contain)
-      } else if (symbol === 'add') {
-        Image($r('app.media.home_shortcut_install')).width(24).height(24).objectFit(ImageFit.Contain)
-      } else {
-        Image($r('app.media.home_shortcut_keyboard')).width(24).height(24).objectFit(ImageFit.Contain)
-      }
-    }
-    .width(30).height(30).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
-    .accessibilityLevel('no-hide-descendants')
+    SymbolGlyph(symbolOf(symbol)).fontSize(Size.icon).fontColor([Palette.accent()])
+      .accessibilityLevel('no')
   }
 
   @Builder
   shortcuts() {
-    GridRow({ columns: 2, gutter: 12 }) {
-      ForEach(HOME_SHORTCUTS, (shortcut: HomeShortcut) => {
+    GridRow({ columns: Layout.isWide(this.bp) ? 1 : 2, gutter: 12 }) {
+      ForEach(HOME_SHORTCUTS.filter((shortcut: HomeShortcut) => Nav.available(shortcut.route, Layout.isWide(this.bp))),
+        (shortcut: HomeShortcut) => {
         GridCol() {
           Button({ type: ButtonType.Normal }) {
             Column({ space: 18 }) {

@@ -66,12 +66,14 @@ test('market native layout matches compact rows, bottom search and isolated sort
   assert.match(card, /minHeight: 92/);
   assert.match(card, /width\(74\)\.height\(32\)/);
   assert.match(card, /this\.active \? '使用中' : \(this\.installed \? '已安装' : '获取'\)/);
-  assert.doesNotMatch(card, /SymbolGlyph|Image\(/, 'prototype marketplace rows have no leading placeholder icon');
+  assert.doesNotMatch(card.slice(0, card.indexOf('.onClick(() => this.onOpen())')), /SymbolGlyph|Image\(/,
+    'marketplace rows have no leading placeholder icon');
+  assert.match(card, /SymbolGlyph\(symbolOf\(this\.liked \? 'heart_fill' : 'heart'\)\)/);
   const stylesRoot = source.slice(source.indexOf('  stylesRoot()'), source.indexOf('  marketRoot()'));
   assert.doesNotMatch(stylesRoot, /新建风格|设置文字模型|style-market-open/);
-  assert.match(stylesRoot, /app\.media\.style_edit/);
-  assert.match(stylesRoot, /app\.media\.style_import/);
-  assert.match(read('components/library/InstalledStyleCard.ets'), /app\.media\.style_sparkles/);
+  assert.match(stylesRoot, /SymbolGlyph\(symbolOf\('edit'\)\)/);
+  assert.match(stylesRoot, /SymbolGlyph\(symbolOf\('download'\)\)/);
+  assert.match(read('components/library/InstalledStyleCard.ets'), /SymbolGlyph\(symbolOf\('style'\)\)/);
 });
 
 test('market clear cancels a pending query and immediately requests the unfiltered list', () => {
