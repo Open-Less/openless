@@ -3211,17 +3211,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "openless-harmony-host"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "futures-util",
- "openless-core",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "openless-desktop-bridge"
 version = "0.1.0"
 dependencies = [
@@ -3229,6 +3218,17 @@ dependencies = [
  "log",
  "openless-core",
  "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "openless-harmony-host"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "openless-core",
  "serde_json",
  "tokio",
 ]
