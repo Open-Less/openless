@@ -19,12 +19,14 @@ import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.components.DockLabels
+import com.openless.app.mainui.compose.accessibility.OpenLessAccessibilitySemantics
 import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
 import com.openless.app.mainui.compose.designsystem.OpenLessFloatingActionButton
 import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import com.openless.app.mainui.compose.navigation.FabRoute
+import com.openless.app.mainui.compose.navigation.GlobalNavigationAccessibilityLabels
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationState
 
@@ -43,6 +45,7 @@ object GlobalFabSemantics {
 fun GlobalNavigationFab(
     state: PrimaryNavigationState,
     labels: DockLabels,
+    accessibilityLabels: GlobalNavigationAccessibilityLabels,
     onIntent: (PrimaryNavigationIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -56,7 +59,11 @@ fun GlobalNavigationFab(
     }
 
     val tokens = OpenLessTheme.tokens
-    val fabLabel = if (state.fabMenuOpen) "Close navigation actions" else "Open navigation actions"
+    val fabSemantics = OpenLessAccessibilitySemantics.action(
+        label = if (state.fabMenuOpen) accessibilityLabels.closeFab else accessibilityLabels.openFab,
+        selected = state.fabMenuOpen,
+        enabled = state.enabled,
+    )
 
     Box(
         modifier = modifier
@@ -71,7 +78,7 @@ fun GlobalNavigationFab(
                     .width(202.dp)
                     .padding(8.dp)
                     .testTag("$ROOT_MENU.$ROOT_MENU_PANEL"),
-                contentDescription = "Navigation actions",
+                contentDescription = accessibilityLabels.fabMenu,
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FabRoute.values().forEach { route ->
@@ -104,16 +111,16 @@ fun GlobalNavigationFab(
         }
 
         OpenLessFloatingActionButton(
-            contentDescription = fabLabel,
+            contentDescription = fabSemantics.contentDescription,
             state = OpenLessComponentState(
-                enabled = state.enabled,
-                selected = state.fabMenuOpen,
-                contentDescription = fabLabel,
+                enabled = fabSemantics.enabled,
+                selected = fabSemantics.selected,
+                contentDescription = fabSemantics.contentDescription,
             ),
             onClick = { onIntent(PrimaryNavigationIntent.ToggleFab) },
             modifier = Modifier
                 .size(tokens.spacing.fab)
-                .semantics { contentDescription = fabLabel },
+                .semantics { contentDescription = fabSemantics.contentDescription },
         ) {
             BasicText(
                 text = if (state.fabMenuOpen) "×" else "+",

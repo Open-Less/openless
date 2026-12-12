@@ -39,6 +39,21 @@ class PrimaryNavigationContractTest {
     }
 
     @Test
+    fun globalNavigationAccessibilityLabelsRemainCallerProvidedAndLocalized() {
+        val localized = GlobalNavigationAccessibilityLabels(
+            dock = "导航",
+            openFab = "打开导航操作",
+            closeFab = "关闭导航操作",
+            fabMenu = "导航操作",
+        )
+
+        assertEquals("导航", localized.dock)
+        assertEquals("打开导航操作", localized.openFab)
+        assertEquals("关闭导航操作", localized.closeFab)
+        assertEquals("导航操作", localized.fabMenu)
+    }
+
+    @Test
     fun reducerNavigatesTypedDockAndFabRoutesWithoutStringCommands() {
         val home = PrimaryNavigationState.initial()
         val vocabulary = reducePrimaryNavigation(
@@ -190,11 +205,20 @@ class PrimaryNavigationContractTest {
         assertTrue(dockSource.contains("OpenLessGlassSurface"))
         assertTrue(dockSource.contains("MotionPolicy.from"))
         assertTrue(dockSource.contains("tokens.spacing.tabBar"))
+        assertTrue(dockSource.contains(".height(tokens.spacing.tabBar)"))
+        assertTrue(dockSource.contains(".fillMaxWidth()"))
+        assertTrue(dockSource.contains("GlobalNavigationAccessibilityLabels"))
+        assertFalse(dockSource.contains("Primary navigation"))
         assertTrue(dockSource.contains("tokens.spacing.dockClearance"))
         assertTrue(fabSource.contains("tokens.spacing.fab"))
         assertTrue(fabSource.contains("GlobalFabSemantics.route"))
         assertTrue(fabSource.contains("OpenLessFloatingActionButton"))
         assertTrue(fabSource.contains("OpenLessGlassSurface"))
+        assertTrue(fabSource.contains("OpenLessAccessibilitySemantics.action"))
+        assertTrue(fabSource.contains("GlobalNavigationAccessibilityLabels"))
+        assertFalse(fabSource.contains("Open navigation actions"))
+        assertFalse(fabSource.contains("Close navigation actions"))
+        assertFalse(fabSource.contains("Navigation actions"))
         assertTrue(fabSource.contains("OpenFabRoute(route)"))
         assertTrue(fabSource.contains("enabled = state.enabled"))
         assertTrue(fabSource.contains("invisibleToUser"))

@@ -45,6 +45,7 @@ import com.openless.app.mainui.compose.motion.MotionPolicy
 import com.openless.app.mainui.compose.motion.MotionTokens
 import com.openless.app.mainui.compose.navigation.GlobalDockContract
 import com.openless.app.mainui.compose.navigation.GlobalDockItem
+import com.openless.app.mainui.compose.navigation.GlobalNavigationAccessibilityLabels
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationState
 
@@ -64,6 +65,7 @@ object GlobalDockSemantics {
 fun GlobalDock(
     state: PrimaryNavigationState,
     labels: DockLabels,
+    accessibilityLabels: GlobalNavigationAccessibilityLabels,
     onIntent: (PrimaryNavigationIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -71,6 +73,8 @@ fun GlobalDock(
     if (!state.visible) {
         Box(
             modifier = modifier
+                .height(tokens.spacing.tabBar)
+                .fillMaxWidth()
                 .testTag(GlobalDockSemantics.ROOT)
                 .semantics(mergeDescendants = true) { invisibleToUser() },
         ) {}
@@ -104,7 +108,7 @@ fun GlobalDock(
 
         OpenLessGlassSurface(
             modifier = Modifier.fillMaxSize(),
-            contentDescription = "Primary navigation",
+            contentDescription = accessibilityLabels.dock,
         ) {
             Box(Modifier.fillMaxSize()) {
                 Box(
@@ -177,6 +181,7 @@ fun GlobalDockClearance(modifier: Modifier = Modifier) {
 fun GlobalDockAndFab(
     state: PrimaryNavigationState,
     labels: DockLabels,
+    accessibilityLabels: GlobalNavigationAccessibilityLabels,
     onIntent: (PrimaryNavigationIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -190,6 +195,7 @@ fun GlobalDockAndFab(
         GlobalDock(
             state = state,
             labels = labels,
+            accessibilityLabels = accessibilityLabels,
             onIntent = onIntent,
             modifier = Modifier.weight(1f),
         )
@@ -203,6 +209,7 @@ fun GlobalDockAndFab(
             GlobalNavigationFab(
                 state = state,
                 labels = labels,
+                accessibilityLabels = accessibilityLabels,
                 onIntent = onIntent,
             )
         }

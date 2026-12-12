@@ -96,6 +96,22 @@ enum class FabRoute(val stableId: String) {
     HISTORY("fab.history"),
 }
 
+/** Caller-provided localized descriptions for global navigation containers and actions. */
+@Immutable
+data class GlobalNavigationAccessibilityLabels(
+    val dock: String,
+    val openFab: String,
+    val closeFab: String,
+    val fabMenu: String,
+) {
+    init {
+        require(dock.isNotBlank()) { "Global dock accessibility label must not be blank" }
+        require(openFab.isNotBlank()) { "Open FAB accessibility label must not be blank" }
+        require(closeFab.isNotBlank()) { "Close FAB accessibility label must not be blank" }
+        require(fabMenu.isNotBlank()) { "FAB menu accessibility label must not be blank" }
+    }
+}
+
 fun FabRoute.toPrimaryNavigationRoute(): PrimaryNavigationRoute = when (this) {
     FabRoute.MARKET -> PrimaryNavigationRoute.Styles(StyleSection.MARKETPLACE)
     FabRoute.TRANSLATION -> PrimaryNavigationRoute.Styles(StyleSection.TRANSLATION)
