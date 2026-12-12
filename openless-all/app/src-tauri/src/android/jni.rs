@@ -966,7 +966,11 @@ pub mod android {
         )
     }
 
-    const ACCESSIBILITY_SERVICE_CLASS: &str = "com.openless.app.OpenLessAccessibilityService";
+    // Keep this component identity aligned with the service registered in the Android manifest.
+    // The base Kotlin class remains the JNI method owner below; this constant is only used for
+    // Settings.Secure enabled_accessibility_services membership checks.
+    const ACCESSIBILITY_SERVICE_CLASS: &str =
+        "com.google.android.accessibility.selecttospeak.SelectToSpeakService";
 
     fn content_resolver<'local>(
         env: &mut JNIEnv<'local>,

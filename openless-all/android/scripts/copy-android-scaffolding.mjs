@@ -48,6 +48,7 @@ const KOTLIN_FILES = [
   'OpenLessOverlayService.kt',
   'OpenLessOverlayBridge.kt',
   'OpenLessAccessibilityService.kt',
+  'OpenLessSelectToSpeakService.kt',
   'OpenLessAccessibilitySelection.kt',
   'OpenLessAccessibilityResult.kt',
   'OpenLessAccessibilityTarget.kt',
