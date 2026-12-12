@@ -25,7 +25,7 @@ fun reduceHistorySecondary(
     intent: HistorySecondaryIntent,
     records: List<HistoryRecordUi>,
 ): HistorySecondaryReduction {
-    val availableIds = records.mapTo(linkedSetOf()) { it.id }
+    val availableIds = historyVisibleRecords(state, records).mapTo(linkedSetOf()) { it.id }
     return when (intent) {
         HistorySecondaryIntent.ToggleMenu -> HistorySecondaryReduction(state.copy(menuOpen = !state.menuOpen))
         HistorySecondaryIntent.EnterSelection -> HistorySecondaryReduction(
@@ -61,8 +61,16 @@ fun reduceHistorySecondary(
             state.copy(liftedRecordId = null),
             HistorySecondaryEffect.PerformPeel(intent.operation, intent.recordId),
         )
+        HistorySecondaryIntent.DismissPeel -> HistorySecondaryReduction(state.copy(liftedRecordId = null))
         HistorySecondaryIntent.CloseDetail -> HistorySecondaryReduction(
             state.copy(detailOpen = false),
         )
     }
+}
+
+internal fun historyVisibleRecords(
+    state: HistorySecondaryUiState,
+    records: List<HistoryRecordUi>,
+): List<HistoryRecordUi> = records.filter { record ->
+    state.query.isBlank() || record.displayText.contains(state.query, ignoreCase = true)
 }

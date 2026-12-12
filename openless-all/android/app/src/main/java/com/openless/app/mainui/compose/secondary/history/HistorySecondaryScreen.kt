@@ -49,9 +49,7 @@ fun HistorySecondaryScreen(
     modifier: Modifier = Modifier,
 ) {
     val tokens = OpenLessTheme.tokens
-    val visibleRecords = records.filter { record ->
-        state.query.isBlank() || record.displayText.contains(state.query, ignoreCase = true)
-    }
+    val visibleRecords = historyVisibleRecords(state, records)
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -146,6 +144,7 @@ sealed interface HistorySecondaryIntent {
     data class PerformSelection(val operation: HistorySelectionOperation) : HistorySecondaryIntent
     data class LiftRecord(val recordId: String) : HistorySecondaryIntent
     data class PerformPeel(val recordId: String, val operation: HistoryPeelOperation) : HistorySecondaryIntent
+    data object DismissPeel : HistorySecondaryIntent
     data object CloseDetail : HistorySecondaryIntent
 }
 
@@ -289,6 +288,9 @@ private fun BoxScope.HistoryPeelActions(
             }
             HistoryMenuAction("Delete", HistoryPeelOperation.DELETE.stableId) {
                 onIntent(HistorySecondaryIntent.PerformPeel(recordId, HistoryPeelOperation.DELETE))
+            }
+            HistoryMenuAction("Cancel", HistorySecondarySemantics.DISMISS_PEEL) {
+                onIntent(HistorySecondaryIntent.DismissPeel)
             }
         }
     }

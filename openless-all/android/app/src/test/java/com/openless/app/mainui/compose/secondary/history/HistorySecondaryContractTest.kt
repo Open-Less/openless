@@ -2,6 +2,7 @@ package com.openless.app.mainui.compose.secondary.history
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -51,6 +52,16 @@ class HistorySecondaryContractTest {
     }
 
     @Test
+    fun selectAllUsesOnlyRecordsVisibleForTheActiveQuery() {
+        val result = reduceHistorySecondary(
+            HistorySecondaryUiState(query = "needle", selection = HistorySelectionState(isSelecting = true)),
+            HistorySecondaryIntent.SelectAll,
+            listOf(fakeRecord("visible", "needle"), fakeRecord("hidden", "other")),
+        )
+        assertEquals(setOf("visible"), result.state.selection.selectedIds)
+    }
+
+    @Test
     fun peelLongPressProducesTypedEffectAndClearsLiftedSurface() {
         val lifted = reduceHistorySecondary(
             HistorySecondaryUiState(),
@@ -72,17 +83,33 @@ class HistorySecondaryContractTest {
     }
 
     @Test
+    fun peelDismissalClearsLiftedSurfaceWithoutEmittingAnEffect() {
+        val lifted = reduceHistorySecondary(
+            HistorySecondaryUiState(),
+            HistorySecondaryIntent.LiftRecord("known"),
+            listOf(fakeRecord("known")),
+        )
+        val dismissed = reduceHistorySecondary(
+            lifted.state,
+            HistorySecondaryIntent.DismissPeel,
+            listOf(fakeRecord("known")),
+        )
+        assertNull(dismissed.state.liftedRecordId)
+        assertNull(dismissed.effect)
+    }
+
+    @Test
     fun detailUsesContainerTransformRouteAndRejectsBlankIdentity() {
         val detail = HistorySecondaryRouteContract.detail(HistorySecondaryEntry.STATISTIC_CARD, "known")
         assertEquals("known", detail.recordId)
         assertTrue(HistorySecondaryRouteContract.AVOIDS_WHITE_FLASH_DURING_REFLOW)
     }
 
-    private fun fakeRecord(id: String) = com.openless.app.mainui.compose.history.HistoryRecordUi(
+    private fun fakeRecord(id: String, finalText: String = "final") = com.openless.app.mainui.compose.history.HistoryRecordUi(
         id = id,
         createdAt = "now",
         raw = "raw",
-        finalText = "final",
+        finalText = finalText,
         hasAudio = null,
     )
 }
