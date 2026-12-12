@@ -125,7 +125,7 @@ private fun StyleRouteContent(
         ) {
             BasicText(
                 text = "Could not load styles: ${content.message}",
-                style = tokens.typography.secondary,
+                style = tokens.typography.footnote,
             )
             OpenLessSemanticButton(
                 label = "Retry",
@@ -136,7 +136,7 @@ private fun StyleRouteContent(
         is StyleRouteContent.Unavailable -> BasicText(
             text = "Unavailable: ${content.reason}",
             modifier = modifier.testTag(StyleRouteSemantics.UNAVAILABLE),
-            style = tokens.typography.secondary,
+            style = tokens.typography.footnote,
         )
         is StyleRouteContent.Empty -> BasicText(
             text = if (content.total == 0) "No styles yet." else "No styles match this search.",
@@ -165,7 +165,7 @@ private fun StyleRouteContent(
                         item(key = "style-bound") {
                             BasicText(
                                 text = "Showing the first ${STYLE_ROUTE_MAX_ITEMS} styles.",
-                                style = tokens.typography.secondary,
+                                style = tokens.typography.footnote,
                             )
                         }
                     }
@@ -205,7 +205,7 @@ private fun StyleCard(
             Column(modifier = Modifier.weight(1f)) {
                 BasicText(text = item.name, style = tokens.typography.headline)
                 if (item.description.isNotBlank()) {
-                    BasicText(text = item.description, style = tokens.typography.secondary)
+                    BasicText(text = item.description, style = tokens.typography.footnote)
                 }
                 BasicText(
                     text = if (item.enabled) "Enabled" else "Disabled",

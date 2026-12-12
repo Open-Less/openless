@@ -98,7 +98,7 @@ private fun SettingsRouteContent(
             modifier = modifier.testTag(SettingsRouteSemantics.ERROR),
             verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
         ) {
-            BasicText(text = "Could not load settings: ${load.message}", style = tokens.typography.secondary)
+            BasicText(text = "Could not load settings: ${load.message}", style = tokens.typography.footnote)
             OpenLessSemanticButton(
                 label = "Retry",
                 state = OpenLessComponentState(contentDescription = "Retry loading settings"),
@@ -108,7 +108,7 @@ private fun SettingsRouteContent(
         is SettingsRouteLoad.Unavailable -> BasicText(
             text = "Unavailable: ${load.reason}",
             modifier = modifier.testTag(SettingsRouteSemantics.UNAVAILABLE),
-            style = tokens.typography.secondary,
+            style = tokens.typography.footnote,
         )
         is SettingsRouteLoad.Ready -> SettingsReadyContent(state, load.snapshot, onIntent, modifier)
     }
@@ -195,7 +195,7 @@ private fun SettingsRetentionSection(
                         .padding(tokens.spacing.control),
                 )
                 draft.validationMessage?.let {
-                    BasicText(text = it, style = tokens.typography.secondary.copy(color = tokens.colors.error))
+                    BasicText(text = it, style = tokens.typography.footnote.copy(color = tokens.colors.error))
                 }
                 OpenLessSemanticButton(
                     label = if (draft.debugAudio) "Debug audio: On" else "Debug audio: Off",
@@ -294,7 +294,7 @@ private fun SettingsSection(
                         horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control),
                     ) {
                         BasicText(row.title, modifier = Modifier.weight(1f), style = tokens.typography.body)
-                        row.value?.let { BasicText(it, style = tokens.typography.secondary) }
+                        row.value?.let { BasicText(it, style = tokens.typography.footnote) }
                     }
                     if (index != rows.lastIndex) {
                         Spacer(
@@ -331,7 +331,7 @@ private fun SettingsFeedback(state: SettingsRouteState, onIntent: (SettingsRoute
     ) {
         BasicText(
             text = message,
-            style = tokens.typography.secondary.copy(
+            style = tokens.typography.footnote.copy(
                 color = if (feedback is SettingsRouteFeedback.Saved) tokens.colors.contentSecondary else tokens.colors.error,
             ),
         )
