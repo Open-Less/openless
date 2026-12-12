@@ -1,0 +1,251 @@
+package com.openless.app.mainui.compose.routes.settings
+
+import androidx.compose.runtime.Immutable
+import com.openless.app.mainui.screens.NativeSettingsSnapshot
+
+const val SETTINGS_ROUTE_MAX_QUERY_LENGTH = 120
+const val SETTINGS_ROUTE_MAX_ERROR_LENGTH = 240
+const val SETTINGS_ROUTE_VERSION = "OpenLess 0.1.0"
+
+@Immutable
+data class SettingsRouteSnapshot(
+    val theme: SettingsRouteTheme,
+    val retentionDays: Int,
+    val debugAudio: Boolean,
+    val revision: Long,
+) {
+    init {
+        require(retentionDays >= 0) { "Retention days must be non-negative" }
+        require(revision >= 0L) { "Settings revision must be non-negative" }
+    }
+
+    companion object {
+        fun fromNative(value: NativeSettingsSnapshot): SettingsRouteSnapshot? = runCatching {
+            SettingsRouteSnapshot(
+                theme = SettingsRouteTheme.fromWire(value.preferences.theme) ?: error("Unknown theme"),
+                retentionDays = value.preferences.retentionDays,
+                debugAudio = value.preferences.debugAudio,
+                revision = value.revision,
+            )
+        }.getOrNull()
+    }
+}
+
+enum class SettingsRouteTheme(val wireValue: String, val label: String) {
+    SYSTEM("system", "System"),
+    LIGHT("light", "Light"),
+    DARK("dark", "Dark");
+
+    companion object {
+        fun fromWire(value: String): SettingsRouteTheme? = values().firstOrNull { it.wireValue == value }
+    }
+}
+
+@Immutable
+data class SettingsRouteDraft(
+    val baseRevision: Long,
+    val theme: SettingsRouteTheme,
+    val retentionDaysText: String,
+    val debugAudio: Boolean,
+) {
+    init {
+        require(baseRevision >= 0L) { "Draft revision must be non-negative" }
+    }
+
+    val retentionDays: Int? get() = retentionDaysText.toIntOrNull()?.takeIf { it >= 0 }
+    val validationMessage: String?
+        get() = when {
+            retentionDaysText.isBlank() -> "Retention days are required."
+            retentionDays == null -> "Retention days must be a non-negative integer."
+            else -> null
+        }
+
+    companion object {
+        const val MAX_RETENTION_INPUT_LENGTH = 10
+
+        fun from(snapshot: SettingsRouteSnapshot): SettingsRouteDraft = SettingsRouteDraft(
+            baseRevision = snapshot.revision,
+            theme = snapshot.theme,
+            retentionDaysText = snapshot.retentionDays.toString(),
+            debugAudio = snapshot.debugAudio,
+        )
+    }
+}
+
+@Immutable
+data class SettingsRouteEdits(
+    val theme: SettingsRouteTheme? = null,
+    val retentionDays: Int? = null,
+    val debugAudio: Boolean? = null,
+) {
+    val isEmpty: Boolean get() = theme == null && retentionDays == null && debugAudio == null
+
+    companion object {
+        fun between(snapshot: SettingsRouteSnapshot, draft: SettingsRouteDraft): SettingsRouteEdits? {
+            if (snapshot.revision != draft.baseRevision) return null
+            val days = draft.retentionDays ?: return null
+            return SettingsRouteEdits(
+                theme = draft.theme.takeIf { it != snapshot.theme },
+                retentionDays = days.takeIf { it != snapshot.retentionDays },
+                debugAudio = draft.debugAudio.takeIf { it != snapshot.debugAudio },
+            )
+        }
+    }
+}
+
+@Immutable
+data class SettingsRouteSaveRequest(
+    val expectedRevision: Long,
+    val edits: SettingsRouteEdits,
+) {
+    init {
+        require(!edits.isEmpty) { "At least one settings edit is required" }
+    }
+}
+
+sealed interface SettingsRouteLoad {
+    data object Loading : SettingsRouteLoad
+
+    @Immutable
+    data class Ready(val snapshot: SettingsRouteSnapshot) : SettingsRouteLoad
+
+    @Immutable
+    data class Error(val message: String) : SettingsRouteLoad
+
+    @Immutable
+    data class Unavailable(val reason: String) : SettingsRouteLoad
+}
+
+sealed interface SettingsRouteFeedback {
+    data object Idle : SettingsRouteFeedback
+    data object Saving : SettingsRouteFeedback
+    data class Saved(val revision: Long) : SettingsRouteFeedback
+    data class Error(val message: String) : SettingsRouteFeedback
+    data class Conflict(val expectedRevision: Long, val actualRevision: Long?) : SettingsRouteFeedback
+    data class Validation(val message: String) : SettingsRouteFeedback
+    data object NoChanges : SettingsRouteFeedback
+    data class Uncertain(val message: String) : SettingsRouteFeedback
+}
+
+@Immutable
+data class SettingsRouteState(
+    val load: SettingsRouteLoad = SettingsRouteLoad.Loading,
+    val draft: SettingsRouteDraft? = null,
+    val feedback: SettingsRouteFeedback = SettingsRouteFeedback.Idle,
+    val query: String = "",
+    val requestGeneration: Long = 0L,
+) {
+    init {
+        require(query.length <= SETTINGS_ROUTE_MAX_QUERY_LENGTH) { "Settings query is too long" }
+        require(requestGeneration >= 0L) { "Settings request generation must be non-negative" }
+    }
+
+    val canEdit: Boolean
+        get() = load is SettingsRouteLoad.Ready && feedback !is SettingsRouteFeedback.Saving &&
+            feedback !is SettingsRouteFeedback.Uncertain
+
+    fun saveRequest(): SettingsRouteSaveRequest? {
+        val snapshot = (load as? SettingsRouteLoad.Ready)?.snapshot ?: return null
+        val currentDraft = draft ?: return null
+        if (!canEdit) return null
+        val edits = SettingsRouteEdits.between(snapshot, currentDraft) ?: return null
+        return edits.takeUnless { it.isEmpty }?.let { SettingsRouteSaveRequest(snapshot.revision, it) }
+    }
+
+    companion object {
+        fun initial(): SettingsRouteState = SettingsRouteState()
+        fun ready(snapshot: SettingsRouteSnapshot): SettingsRouteState = SettingsRouteState(
+            load = SettingsRouteLoad.Ready(snapshot),
+            draft = SettingsRouteDraft.from(snapshot),
+        )
+    }
+}
+
+sealed interface SettingsRouteIntent {
+    data class SearchChanged(val value: String) : SettingsRouteIntent
+    data class SetTheme(val theme: SettingsRouteTheme) : SettingsRouteIntent
+    data class SetRetentionDaysText(val value: String) : SettingsRouteIntent
+    data class SetDebugAudio(val enabled: Boolean) : SettingsRouteIntent
+    data object Save : SettingsRouteIntent
+    data object RetryLoad : SettingsRouteIntent
+    data class LoadSucceeded(val generation: Long, val snapshot: SettingsRouteSnapshot) : SettingsRouteIntent
+    data class LoadFailed(val generation: Long, val message: String) : SettingsRouteIntent
+    data class Restore(val query: String, val draft: SettingsRouteDraft?) : SettingsRouteIntent
+}
+
+sealed interface SettingsRouteEffect {
+    data class Load(val generation: Long) : SettingsRouteEffect
+    data class Save(val request: SettingsRouteSaveRequest) : SettingsRouteEffect
+}
+
+@Immutable
+data class SettingsRouteReduction(
+    val state: SettingsRouteState,
+    val effect: SettingsRouteEffect? = null,
+)
+
+fun reduceSettingsRoute(
+    state: SettingsRouteState,
+    intent: SettingsRouteIntent,
+): SettingsRouteReduction = when (intent) {
+    is SettingsRouteIntent.SearchChanged -> SettingsRouteReduction(
+        state.copy(query = intent.value.take(SETTINGS_ROUTE_MAX_QUERY_LENGTH)),
+    )
+    is SettingsRouteIntent.SetTheme -> editSettingsRoute(state) { copy(theme = intent.theme) }
+    is SettingsRouteIntent.SetRetentionDaysText -> editSettingsRoute(state) {
+        copy(retentionDaysText = intent.value.take(SettingsRouteDraft.MAX_RETENTION_INPUT_LENGTH))
+    }
+    is SettingsRouteIntent.SetDebugAudio -> editSettingsRoute(state) { copy(debugAudio = intent.enabled) }
+    SettingsRouteIntent.Save -> beginSettingsRouteSave(state)
+    SettingsRouteIntent.RetryLoad -> {
+        val generation = state.requestGeneration + 1L
+        SettingsRouteReduction(
+            state.copy(load = SettingsRouteLoad.Loading, feedback = SettingsRouteFeedback.Idle, requestGeneration = generation),
+            SettingsRouteEffect.Load(generation),
+        )
+    }
+    is SettingsRouteIntent.LoadSucceeded -> if (intent.generation != state.requestGeneration) {
+        SettingsRouteReduction(state)
+    } else {
+        SettingsRouteReduction(
+            SettingsRouteState.ready(intent.snapshot).copy(query = state.query),
+        )
+    }
+    is SettingsRouteIntent.LoadFailed -> if (intent.generation != state.requestGeneration) {
+        SettingsRouteReduction(state)
+    } else {
+        SettingsRouteReduction(
+            state.copy(load = SettingsRouteLoad.Error(intent.message.take(SETTINGS_ROUTE_MAX_ERROR_LENGTH)), feedback = SettingsRouteFeedback.Idle),
+        )
+    }
+    is SettingsRouteIntent.Restore -> SettingsRouteReduction(
+        state.copy(
+            query = intent.query.take(SETTINGS_ROUTE_MAX_QUERY_LENGTH),
+            draft = intent.draft,
+            feedback = SettingsRouteFeedback.Idle,
+        ),
+    )
+}
+
+private fun editSettingsRoute(
+    state: SettingsRouteState,
+    update: SettingsRouteDraft.() -> SettingsRouteDraft,
+): SettingsRouteReduction {
+    if (!state.canEdit) return SettingsRouteReduction(state)
+    val draft = state.draft ?: return SettingsRouteReduction(state)
+    return SettingsRouteReduction(state.copy(draft = draft.update(), feedback = SettingsRouteFeedback.Idle))
+}
+
+private fun beginSettingsRouteSave(state: SettingsRouteState): SettingsRouteReduction {
+    val snapshot = (state.load as? SettingsRouteLoad.Ready)?.snapshot ?: return SettingsRouteReduction(state)
+    val draft = state.draft ?: return SettingsRouteReduction(state)
+    if (!state.canEdit) return SettingsRouteReduction(state)
+    if (draft.baseRevision != snapshot.revision) {
+        return SettingsRouteReduction(state.copy(feedback = SettingsRouteFeedback.Conflict(draft.baseRevision, snapshot.revision)))
+    }
+    draft.validationMessage?.let { return SettingsRouteReduction(state.copy(feedback = SettingsRouteFeedback.Validation(it))) }
+    val edits = SettingsRouteEdits.between(snapshot, draft) ?: return SettingsRouteReduction(state)
+    if (edits.isEmpty) return SettingsRouteReduction(state.copy(feedback = SettingsRouteFeedback.NoChanges))
+    val request = SettingsRouteSaveRequest(snapshot.revision, edits)
+    return SettingsRouteReduction(state.copy(feedback = SettingsRouteFeedback.Saving), SettingsRouteEffect.Save(request))
+}
