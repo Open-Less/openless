@@ -189,11 +189,12 @@ impl AskHost {
         };
         let started_at = std::time::Instant::now();
         let mut events = self.service.subscribe();
+        // `submit_prepared_guarded` invokes `current` while holding `StandaloneQaService`'s
+        // internal state mutex; never call `self.current()` here or it will self-deadlock.
         let current = || {
-            self.current() == Some(conversation_id)
-                && desktop
-                    .as_ref()
-                    .is_none_or(|desktop| desktop.voice_qa_epoch() == epoch)
+            desktop
+                .as_ref()
+                .is_none_or(|desktop| desktop.voice_qa_epoch() == epoch)
         };
         let turn_id = self
             .service

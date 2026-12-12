@@ -526,9 +526,11 @@ impl ActiveVoiceQa {
 }
 
 fn clear_voice_qa_owners(desktop: &Desktop, id: SessionId) {
-    let mut qa_owner = desktop.voice.voice_qa_owner.lock();
-    if qa_owner.is_some_and(|(_, current)| current == id) {
-        *qa_owner = None;
+    {
+        let mut qa_owner = desktop.voice.voice_qa_owner.lock();
+        if qa_owner.is_some_and(|(_, current)| current == id) {
+            *qa_owner = None;
+        }
     }
     let mut owner = desktop.voice.owner.lock();
     if *owner == Some(id) {
