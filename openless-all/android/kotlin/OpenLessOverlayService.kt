@@ -28,6 +28,14 @@ import java.util.concurrent.atomic.AtomicLong
 internal fun shouldIgnoreOverlayRecordingFrame(processing: Boolean, message: String?): Boolean =
     processing && message.isNullOrBlank()
 
+internal fun isOverlayRootLive(isAttachedToWindow: Boolean, hasParent: Boolean): Boolean =
+    isAttachedToWindow || hasParent
+
+internal fun shouldHandleOverlayServiceInteraction(
+    destroyed: Boolean,
+    isCurrentInstance: Boolean,
+): Boolean = !destroyed && isCurrentInstance
+
 internal enum class OverlayRecordingFrameAction {
     /** 排队中的电平帧，忽略。 */
     IGNORE,
@@ -78,6 +86,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             if (nativeCapture == null && wasRecording && !value) demoteFromRecordingForeground()
         }
     private var processing = false
+    private var destroyed = false
     private var keyboardVisible = false
     private var armed = false
     private var dragStartX = 0
@@ -374,6 +383,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     override fun onDestroy() {
+        destroyed = true
         nativeAlive = false
         revokeNativeRoot()
         sessionOwnership.release()
@@ -614,6 +624,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         layoutParams = params
         iconContainer = root
         (root.getChildAt(0) as? ImageView)?.let { iconButton = it }
+        if (nativeCapture == null) root.setOnClickListener { handleIconClick() }
         applyOverlaySize(root)
         attachDragHandler(root, params)
         clampToScreen(params)
@@ -629,7 +640,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             return@withOverlayLock
         }
         val root = overlayRoots.lastOrNull() ?: rootView
-        if (root == null || !root.isAttachedToWindow) {
+        if (root == null || !isOverlayRootLive(root.isAttachedToWindow, root.parent != null)) {
             Log.i(TAG, "overlay refresh skipped roots=0")
             return@withOverlayLock
         }
@@ -644,16 +655,19 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun reconcileOverlayRoots() {
-        val roots =
+        val candidates =
             synchronized(overlayRoots) {
-                (overlayRoots + listOfNotNull(rootView))
-                    .distinct()
-                    .filter { it.isAttachedToWindow }
-                    .also {
-                        overlayRoots.clear()
-                        overlayRoots.addAll(it)
-                    }
+                (overlayRoots + listOfNotNull(rootView)).distinct()
             }
+        val (roots, detachedRoots) =
+            candidates.partition { isOverlayRootLive(it.isAttachedToWindow, it.parent != null) }
+        detachedRoots.forEach { staleRoot ->
+            removeOverlayRoot(staleRoot)
+        }
+        synchronized(overlayRoots) {
+            overlayRoots.clear()
+            overlayRoots.addAll(roots)
+        }
         if (roots.isEmpty()) {
             revokeNativeRoot()
             rootView = null
@@ -677,14 +691,26 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun removeOverlayRoot(view: FrameLayout) {
+        view.setOnClickListener(null)
+        view.setOnTouchListener(null)
         try {
-            if (view.isAttachedToWindow) {
-                windowManager?.removeViewImmediate(view)
-            }
+            // Do not gate on isAttachedToWindow: WindowManager.addView() registers the
+            // view synchronously, while isAttachedToWindow remains false until the first
+            // ViewRootImpl traversal. Skipping removeViewImmediate() in that window leaks
+            // an orphaned overlay when ACTION_HIDE arrives right after ACTION_SHOW.
+            windowManager?.removeViewImmediate(view)
+        } catch (_: IllegalArgumentException) {
+            // View was already detached from WindowManager.
         } catch (error: Throwable) {
             Log.w(TAG, "remove overlay root failed", error)
         }
     }
+
+    private fun isActiveService(): Boolean =
+        shouldHandleOverlayServiceInteraction(
+            destroyed = destroyed,
+            isCurrentInstance = instance === this,
+        )
 
     private fun buildIconButton(): ImageView {
         return ImageView(this).apply {
@@ -719,6 +745,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun handleIconClick() {
+        if (!isActiveService()) return
         if (nativeCapture != null) {
             val binding = nativeBinding ?: return
             if (nativeMirrorSession != null || binding.ending) return
@@ -754,6 +781,15 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         val capturedBinding = if (native) nativeBinding else null
         if (native && (capturedBinding == null || nativeRoot !== view)) return
         view.setOnTouchListener { touchedView, event ->
+            if (!isActiveService()) {
+                val orphaned = synchronized(overlayRoots) { overlayRoots.none { it === touchedView } }
+                if (orphaned) {
+                    touchedView.setOnTouchListener(null)
+                    touchedView.setOnClickListener(null)
+                    (touchedView as? FrameLayout)?.let { removeOverlayRoot(it) }
+                }
+                return@setOnTouchListener false
+            }
             if (native && (capturedBinding == null || touchedView !== view || !nativeListenerLive(view, capturedBinding))) {
                 return@setOnTouchListener true
             }
