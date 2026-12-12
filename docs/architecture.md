@@ -4,7 +4,10 @@ OpenLess 采用 **界面层（UI）→ 平台宿主层（Host）→ 共享核心
 
 ```mermaid
 flowchart LR
-  UI["React / ArkWeb 界面"] --> API["分域 API / 宿主传输"]
+  Main["共享 egui 主窗<br/>openless-desktop-ui"] --> Bridge["私有管道<br/>openless-desktop-bridge"]
+  Bridge --> DesktopHost
+  Bridge --> LinuxHost
+  UI["辅助窗口和回退界面<br/>React / ArkWeb"] --> API["分域 API / 宿主传输"]
   API --> DesktopHost["macOS / Windows Tauri 宿主\n(macos/src-tauri · windows/src-tauri)"]
   API --> MobileHost["Android（原生 JNI/Kotlin） / HarmonyOS 宿主\n(android · harmony)"]
   API --> LinuxHost["Linux Qt6 WebEngine / GTK / CLI 宿主\n(linux/host · linux/qt · linux/web)"]
@@ -22,14 +25,20 @@ flowchart LR
 
 | 平台 | 客户端形态与核心模块 | 当前状态 | 对应规格文档 |
 | --- | --- | --- | --- |
-| **macOS 14 Sonoma+** | 独立 Tauri 2 宿主（`macos/src-tauri/`）+ 统一原生胶囊（`app/crates/openless-native-capsule/`）+ React | 完整桌面应用（DMG / Homebrew） | [全平台构建与 CI](../openless-all/README.zh.md) · [Homebrew 更新提醒](guides/homebrew.md) |
-| **Windows 10+** | 独立 Tauri 2 宿主（`windows/src-tauri/`）+ 统一原生胶囊（`app/crates/openless-native-capsule/`）+ TSF 输入法（`windows/ime/`）+ React | 完整桌面应用（NSIS / MSI） | [全平台构建与 CI](../openless-all/README.zh.md) |
-| **Linux** | Rust 常驻宿主（`linux/host/`、`linux/web/`）+ Qt6 WebEngine（`linux/qt/`，含 `linux/gtk/` 与 CLI 回退）+ `linux/fcitx5-plugin/` | 完整支持 `.deb` / `.rpm` 及 CLI-only 发行版 | [Linux CLI 与回退链路](linux-cli-and-fallbacks.md) |
+| **macOS 14 Sonoma+** | Tauri 2 宿主（`macos/src-tauri/`）、egui 主窗与原生胶囊 | DMG / Homebrew | [全平台构建与 CI](../openless-all/README.zh.md) · [Homebrew 更新提醒](guides/homebrew.md) |
+| **Windows 10+** | Tauri 2 宿主（`windows/src-tauri/`）、egui 主窗与原生胶囊、TSF 输入法（`windows/ime/`） | NSIS / MSI | [全平台构建与 CI](../openless-all/README.zh.md) |
+| **Linux** | Rust 常驻宿主（`linux/host/`、`linux/web/`）、Qt6、egui 主窗与 `linux/fcitx5-plugin/` | `.deb` / `.rpm`、GTK 回退与 CLI-only 发行版 | [Linux CLI 与回退链路](linux-cli-and-fallbacks.md) |
 | **Android 8.0+** | 原生 Rust JNI 宿主（`android/rust/`）+ Kotlin 服务（`android/kotlin/`）+ 共享 Mobile Rime（`app/mobile-ime/`） | **需回炉重造，暂停分发**（旧产物已清空） | [Android 与 Mobile Rime 规格](../openless-all/android/README.md) |
 | **iOS 16+** | 原生 Swift 主应用 + Dictus/Rime/SymSpell 键盘 + `CoreHost`（`openless-all/ios/`） | 从零重写中，暂停分发 | [iOS 权威规格](design/ios-spec.md) · [交互原型](design/mobile-ui-wireframe.html) |
 | **HarmonyOS** | ArkTS + ArkWeb + Node-API Core（`harmony/`）+ 共享 Mobile Rime（`app/mobile-ime/`） | 适配中（未签名 HAP） | [全平台构建与 CI](../openless-all/README.zh.md) · [Mobile Rime](../openless-all/android/README.md#4-共享移动端-rime-输入法核心openless-allappmobile-ime) |
 
 ## 分层与核心模块职责
+
+三个桌面宿主共用 `openless-all/app/crates/openless-desktop-ui` 的页面、控件、翻译与视图状态。macOS 和 Windows 通过 `openless-native-capsule --desktop` 启动主窗，Linux Qt 通过 Rust 后端启动同目录的 `openless-egui`。主窗和录音胶囊使用独立进程与不同协议。
+
+宿主管理单实例、托盘、全局快捷键、系统权限和持久化。`openless-desktop-bridge` 在私有标准输入输出管道上使用带长度前缀的消息，核对协议版本和允许的命令。页面订阅宿主的数据变更通知，按需读取快照。主窗关闭后，宿主仍可响应托盘和快捷键。
+
+`OPENLESS_DESKTOP_UI=web` 保留原版对照路径。辅助进程不可用、启动握手失败或异常退出时，宿主可恢复 WebView 主窗。独立问答、语音编辑、选区意图、错误卡片等辅助视图仍依赖前端资源。GTK、无界面模式及移动端沿用已有入口。
 
 | 模块 | 源码入口与职责 |
 | --- | --- |

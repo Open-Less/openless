@@ -743,9 +743,9 @@ fn run_desktop() {
     // Runtime effects follow Core startup/recovery
     // in tauri_events::start; pending restore must not mutate the old vault here.
     let mut context = tauri::generate_context!();
-    desktop_resources::configure(&mut context, false);
     let native_main = coordinator.startup_error().is_none()
-        .then(|| openless_desktop_tauri::native::configure(&mut context)).flatten();
+        .then(|| openless_desktop_tauri::native::desktop_helper(&context)).flatten();
+    desktop_resources::configure(&mut context, native_main.is_some());
     let builder = tauri::Builder::default();
     // Keep one instance across installed and development copies sharing the same app identifier.
     #[cfg(feature = "qa-harness")]

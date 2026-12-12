@@ -832,7 +832,7 @@ async function main() {
 
   if (opts.suite === 'egui') {
     const { runDesktop } = await import('./desktop.mjs');
-    return runDesktop(new RealAppHarness(opts, dirs));
+    return runDesktop(new RealAppHarness(opts, dirs), runNativeCapsuleProbe);
   }
 
   const mock = await startMockCloudServer();

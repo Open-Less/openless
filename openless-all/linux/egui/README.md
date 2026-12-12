@@ -1,9 +1,9 @@
-# Optional shared desktop window
+# Shared desktop window
 
-The normal launcher and packages keep Qt as the default. A UI package built with
-`OPENLESS_DESKTOP_UI=egui` additionally installs `/usr/lib/openless/openless-egui`.
-At runtime, `OPENLESS_DESKTOP_UI=egui openless` selects that helper only when Qt
-owns the backend. GTK, CLI and explicit headless startup do not select it.
+The standard Qt package installs `/usr/lib/openless/openless-egui`. Qt selects
+that main window when it owns the backend. `OPENLESS_DESKTOP_UI=web openless`
+uses the Qt WebView main window for comparison or recovery. GTK, CLI and
+explicit headless startup keep their existing behavior.
 
 Qt keeps the single-instance endpoint, tray-event handling and existing auxiliary
 windows. Main-window requests use one Qt function and a private QProcess stdin
@@ -29,8 +29,7 @@ promoted to a native focus proof.
 
 Run only in an isolated Linux CI source tree with the usual Linux package build
 dependencies, Rust 1.99+ and Node.js 22.6+ available. No local Mac build is needed.
-The first helper build generates its independent `Cargo.lock`; retain that lock
-with the report for reproducibility. Subsequent builds use `--locked`.
+The helper has a checked-in `Cargo.lock`. Build it with `--locked`.
 
 ```bash
 verification_root=$(mktemp -d)
@@ -54,11 +53,11 @@ cp "$OPENLESS_PACKAGE_OUTPUT"/*.deb "$OPENLESS_PACKAGE_OUTPUT/SHA256SUMS" "$repo
 cp openless-all/linux/egui/Cargo.lock "$report_root/egui-Cargo.lock"
 ```
 
-Provide the existing React bundle first: Qt auxiliary windows still use it.
-For a distro-native RPM, use `build-linux-packages.sh rpm`; the build and install
+Provide the existing React bundle for Qt auxiliary windows.
+For a distro-native RPM, use `build-linux-packages.sh rpm`. The build and install
 checks run in separate Fedora containers and inherit `OPENLESS_DESKTOP_UI`.
-To check the normal Qt package, unset `OPENLESS_DESKTOP_UI` and use a separate
-output directory; its payload must not contain `openless-egui`. A CLI package
+To check a WebView-only Qt package, set `OPENLESS_DESKTOP_UI=web` and use a separate
+output directory. Its payload must not contain `openless-egui`. A CLI package
 must never contain the helper, even when the variable is set.
 
 On real X11 and Wayland sessions, verify a visible manual launch, a hidden

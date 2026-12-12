@@ -112,10 +112,16 @@ const firstLaunch = [
   click('nav.overview'),
   click('nav.group.tools'),
   click('nav.group.style'),
-  ...navigation,
   { width: 620, height: 540 },
   capture('overview.metricTotal', '16-compact'),
   { width: 931, height: 616 },
+  ...navigation,
+  click('nav.history'),
+  capture('history.backToList', 'native-history'),
+  click('shell.footer.settings'),
+  capture('settings.generalPages.recordingTitle', 'native-settings'),
+  click('uiRefinement.back'),
+  click('nav.overview'),
   capture('overview.metricTotal', 'native-overview'),
 ];
 const restart = [
@@ -170,6 +176,16 @@ async function runJourney(app, name, steps) {
     if (name === 'first-launch') {
       assert.ok(result.completed.find(({ step }) => step.capture === '16-compact').width < 760, 'compact navigation did not activate');
       assert.equal(result.navigation.length, 10, 'incomplete page transitions');
+      for (const sample of result.navigation) {
+        assert.ok(sample.releaseToNextFrameMs >= sample.releaseToLayoutMs);
+      }
+      if (app.opts.platform !== 'linux') {
+        const state = await app.qaGet('/qa/state');
+        const labels = state.extra.windows.map(window => window.label);
+        writeFileSync(join(app.dirs.dumps, 'native-webviews.json'), JSON.stringify(labels));
+        assert.equal(state.historyCount, 65);
+        assert.ok(!labels.some(label => ['main', 'capsule', 'capsule-rail'].includes(label)), `unexpected WebViews ${labels.join(', ')}`);
+      }
       if (app.opts.platform === 'macos') {
         await delay(1600);
         const native = measure(app.proc.pid, result.pid);
@@ -199,13 +215,17 @@ async function runJourney(app, name, steps) {
   }
 }
 
-export async function runDesktop(app) {
+export async function runDesktop(app, runNativeCapsuleProbe) {
   const journeys = [];
   const summary = { platform: app.opts.platform, suite: 'egui', journeys, passed: false };
   try {
     seedWorkspace(app.dataDir);
     journeys.push(await runJourney(app, 'first-launch', firstLaunch));
     journeys.push(await runJourney(app, 'restart', restart));
+    if (app.opts.capsuleBin) {
+      summary.capsule = await runNativeCapsuleProbe(app.opts.capsuleBin, app.dirs.root, app);
+      assert.equal(summary.capsule.exitCode, 0);
+    }
     if (app.opts.platform === 'macos') await compareWebView(app);
     assert.equal(app.rustPanics.length, 0, app.rustPanics.join('\n'));
     summary.passed = true;

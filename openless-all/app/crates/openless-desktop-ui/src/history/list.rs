@@ -94,7 +94,7 @@ impl History {
                 scroll = scroll.vertical_scroll_offset(offset.max(0.0));
             }
             if narrow && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter)) {
-                self.detail_on_narrow = true;
+                self.narrow_list_requested = false;
                 ui.ctx().request_repaint();
             }
         }
@@ -125,7 +125,7 @@ impl History {
         });
         if let Some(item) = clicked {
             self.select(item);
-            self.detail_on_narrow = narrow;
+            self.narrow_list_requested = false;
             ui.ctx().request_repaint();
         }
     }

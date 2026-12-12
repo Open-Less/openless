@@ -799,9 +799,9 @@ fn run_desktop() {
     // Runtime effects follow Core startup/recovery
     // in tauri_events::start; pending restore must not mutate the old vault here.
     let mut context = tauri::generate_context!();
-    desktop_resources::configure(&mut context, false);
     let native_main = coordinator.startup_error().is_none()
-        .then(|| openless_desktop_tauri::native::configure(&mut context)).flatten();
+        .then(|| openless_desktop_tauri::native::desktop_helper(&context)).flatten();
+    desktop_resources::configure(&mut context, native_main.is_some());
     let builder = tauri::Builder::default();
     // macOS: the capsule must overlay other apps' fullscreen Spaces, which requires a
     // non-activating NSPanel (a plain NSWindow cannot do this even with collectionBehavior —

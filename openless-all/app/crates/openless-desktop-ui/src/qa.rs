@@ -20,6 +20,7 @@ pub(super) struct Journey {
     started: Instant,
     changed: Instant,
     pending_target: Option<(String, Instant)>,
+    pending_image: Option<PathBuf>,
     layout_ready: Option<Instant>,
     startup: Value,
     measured: Vec<Value>,
@@ -43,6 +44,7 @@ impl Journey {
             started,
             changed: started,
             pending_target: None,
+            pending_image: None,
             layout_ready: None,
             startup: Value::Null,
             measured: Vec::new(),
@@ -104,6 +106,16 @@ impl Journey {
             }
         }
         context.request_repaint_after(Duration::from_millis(40));
+        if let Some(path) = &self.pending_image {
+            if !path.exists() {
+                if self.changed.elapsed() >= Duration::from_secs(15) {
+                    let failure = json!({"error":"Screenshot was not delivered","step":self.completed.last()});
+                    self.finish(Some(failure));
+                }
+                return;
+            }
+            self.pending_image = None;
+        }
         if !self.events.is_empty() || self.changed.elapsed() < Duration::from_millis(350) {
             return;
         }
@@ -141,6 +153,7 @@ impl Journey {
         if !missing {
             if let Some(name) = step["capture"].as_str() {
                 capture(context, &self.root, name);
+                self.pending_image = Some(self.root.join(format!("{name}.png")));
             }
             if step["click"] == true {
                 if let Some(target) = step["measure"].as_str() {
@@ -250,6 +263,8 @@ fn capture(context: &Context, root: &Path, name: &str) {
                 .collect(),
         };
         let bytes = icon.to_png_bytes().expect("encode native QA screenshot");
-        std::fs::write(destination, bytes).expect("write native QA screenshot");
+        let staging = destination.with_extension("png.tmp");
+        std::fs::write(&staging, bytes).expect("write native QA screenshot");
+        std::fs::rename(staging, destination).expect("finish native QA screenshot");
     });
 }

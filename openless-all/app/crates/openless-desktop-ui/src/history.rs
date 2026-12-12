@@ -30,7 +30,7 @@ pub(crate) struct History {
     originals: Option<HashSet<String>>,
     can_select: bool,
     can_clear: bool,
-    detail_on_narrow: bool,
+    narrow_list_requested: bool,
     tab: Tab,
     repolish_style: String,
     export_directory: Option<String>,
@@ -57,10 +57,13 @@ impl History {
         let narrow = ui.available_width() < 690.0;
         let focus = ui.memory(|memory| memory.allows_interaction(ui.layer_id()))
             && ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::K));
-        if focus || !narrow {
-            self.detail_on_narrow = false;
-        }
         self.filter(items, view.revision("history"), notes);
+        if !narrow {
+            self.narrow_list_requested = false;
+        } else if focus {
+            self.narrow_list_requested = true;
+        }
+        let detail_on_narrow = narrow && !self.narrow_list_requested && !self.indices.is_empty();
         if has_more && (notes || !self.search.trim().is_empty() || self.originals.is_some()) {
             view.more_history();
         }
@@ -79,7 +82,7 @@ impl History {
             return;
         }
         let mut detail = area;
-        if !self.detail_on_narrow {
+        if !detail_on_narrow {
             let mut list = area;
             if !narrow {
                 list.set_width((area.width() - 32.0) / 3.0);
@@ -94,7 +97,7 @@ impl History {
         let mut right = card(ui, detail, 16.0, "detail");
         if narrow {
             if right.button(view.t("history.backToList")).clicked() {
-                self.detail_on_narrow = false;
+                self.narrow_list_requested = true;
                 ui.ctx().request_repaint();
                 return;
             }
@@ -147,7 +150,6 @@ impl History {
             selected.retain(|id| valid.contains(id.as_str()));
         }
         if !selected_visible {
-            self.detail_on_narrow = false;
             if let Some(&first) = self.indices.first() {
                 self.select(&items[first]);
             } else {

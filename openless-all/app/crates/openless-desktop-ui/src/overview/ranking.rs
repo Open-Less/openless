@@ -51,13 +51,14 @@ impl Ranking {
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, view: &mut View<'_>, year: i32) {
+    pub(super) fn show(&mut self, ui: &mut Ui, view: &mut View<'_>, year: i32, vertical: bool) {
         self.refresh(ui, view, year);
-        let height = 52.0 + self.extra_height();
+        let header_height = if vertical { 52.0 } else { 44.0 };
+        let height = header_height + self.extra_height();
         let (_, area) = ui.allocate_space(vec2(ui.available_width(), height));
         ui.painter().rect_filled(area, 15, ui.visuals().panel_fill);
         let mut header = area;
-        header.set_height(52.0);
+        header.set_height(header_height);
         let button = ui.interact(header, ui.scope_id().with("apps"), Sense::click());
         let label = view.t(if self.expanded {
             "overview.activityAppsHide"

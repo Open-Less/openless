@@ -29,7 +29,7 @@ pub fn helper_path() -> Option<PathBuf> {
     candidates.into_iter().flatten().find(|path| path.is_file())
 }
 
-pub fn configure(context: &mut tauri::Context<tauri::Wry>) -> Option<PathBuf> {
+pub fn desktop_helper(context: &tauri::Context<tauri::Wry>) -> Option<PathBuf> {
     if std::env::var("OPENLESS_DESKTOP_UI").is_ok_and(|renderer| renderer != "egui") {
         return None;
     }
@@ -37,13 +37,12 @@ pub fn configure(context: &mut tauri::Context<tauri::Wry>) -> Option<PathBuf> {
         log::warn!("native desktop helper unavailable");
         return None;
     };
-    let main = context
-        .config_mut()
+    context
+        .config()
         .app
         .windows
-        .iter_mut()
+        .iter()
         .find(|window| window.label == "main")?;
-    main.create = false;
     Some(path)
 }
 

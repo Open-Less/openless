@@ -4,7 +4,27 @@ use super::Settings;
 
 pub(super) struct Draft {
     source: Value,
-    pub(super) text: String,
+    text: String,
+    candidate: Option<Value>,
+    focused: bool,
+    submitted: bool,
+}
+
+impl Draft {
+    fn new(source: &Value) -> Self {
+        let text = match source {
+            Value::String(text) => text.clone(),
+            Value::Null => String::new(),
+            value => value.to_string(),
+        };
+        Self {
+            source: source.clone(),
+            text,
+            candidate: None,
+            focused: false,
+            submitted: false,
+        }
+    }
 }
 
 pub(super) fn card(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {
@@ -18,32 +38,38 @@ pub(super) fn card(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egu
 }
 
 impl Settings {
-    pub(super) fn draft(&mut self, key: &'static str, source: Value) -> &mut String {
-        let text = source.as_str().map(str::to_owned).unwrap_or_else(|| {
-            if source.is_null() {
-                String::new()
-            } else {
-                source.to_string()
-            }
-        });
-        let draft = self.drafts.entry(key).or_insert_with(|| Draft {
-            source: source.clone(),
-            text: text.clone(),
-        });
-        if draft.source != source {
-            let previous = draft.source.as_str().map(str::to_owned).unwrap_or_else(|| {
-                if draft.source.is_null() {
-                    String::new()
-                } else {
-                    draft.source.to_string()
-                }
-            });
-            if draft.text == previous {
-                draft.text = text;
-            }
-            draft.source = source;
+    fn draft(&mut self, key: &'static str, source: &Value) -> &mut Draft {
+        let draft = self.drafts.entry(key).or_insert_with(|| Draft::new(source));
+        if &draft.source != source && draft.candidate.is_none() {
+            *draft = Draft::new(source);
         }
-        &mut draft.text
+        draft
+    }
+
+    pub(crate) fn finish_edits(&mut self, view: &mut crate::View<'_>) {
+        let busy = view.busy("update_setting_fields");
+        self.drafts.retain(|key, draft| {
+            if std::mem::take(&mut draft.focused) {
+                return true;
+            }
+            if draft.submitted {
+                return busy || view.loading("get_settings_snapshot");
+            }
+            if let Some(value) = draft.candidate.take() {
+                if value != draft.source && view.prefs().pointer(key) == Some(&draft.source) {
+                    view.edit(*key, value);
+                    draft.submitted = true;
+                    return true;
+                }
+            }
+            false
+        });
+    }
+
+    pub(super) fn cancel_edit(&mut self) -> bool {
+        let editing = self.drafts.values().any(|draft| !draft.submitted);
+        self.drafts.retain(|_, draft| draft.submitted);
+        editing
     }
 
     pub(super) fn toggle(
@@ -161,47 +187,41 @@ impl Settings {
             return;
         }
         ui.push_id(pointer, |ui| {
-            ui.label(view.t(label));
-            let draft = self.draft(pointer, source.clone());
             ui.horizontal_wrapped(|ui| {
-                ui.add(egui::TextEdit::singleline(draft).desired_width(90.0));
+                ui.label(view.t(label));
+                let draft = self.draft(pointer, &source);
+                let edit = ui.add_enabled(
+                    !draft.submitted,
+                    egui::TextEdit::singleline(&mut draft.text).desired_width(94.0),
+                );
+                draft.focused = edit.has_focus();
+                let text = draft.text.trim();
                 let optional =
                     matches!(pointer, "/historyMaxEntries" | "/audioRecordingMaxEntries");
-                let parsed = if draft.trim().is_empty() && optional {
+                let parsed = if text.is_empty() && optional {
                     Some(Value::Null)
                 } else if integer {
-                    draft
-                        .trim()
-                        .parse::<i64>()
+                    text.parse::<i64>()
                         .ok()
-                        .filter(|value| (*value as f64) >= minimum && (*value as f64) <= maximum)
+                        .filter(|value| (minimum..=maximum).contains(&(*value as f64)))
                         .map(Value::from)
                 } else {
-                    draft
-                        .trim()
-                        .parse::<f64>()
+                    text.parse::<f64>()
                         .ok()
-                        .filter(|value| value.is_finite() && *value >= minimum && *value <= maximum)
+                        .filter(|value| value.is_finite() && (minimum..=maximum).contains(value))
                         .map(Value::from)
                 };
-                let changed = parsed.as_ref().is_some_and(|value| value != &source);
-                if ui
-                    .add_enabled(
-                        changed && !view.busy("update_setting_fields"),
-                        egui::Button::new(view.t("style.pack.save")),
-                    )
-                    .clicked()
-                {
-                    if let Some(value) = parsed {
-                        view.edit(pointer, value);
-                    }
+                if parsed.is_none() && edit.has_focus() {
+                    ui.painter().rect_stroke(
+                        edit.rect,
+                        8,
+                        egui::Stroke::new(1.0, ui.visuals().error_fg_color),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.weak(format!("{minimum} – {maximum}"));
                 }
-                if ui.small_button(view.t("common.cancel")).clicked() {
-                    *draft = if source.is_null() {
-                        String::new()
-                    } else {
-                        source.to_string()
-                    };
+                if edit.changed() {
+                    draft.candidate = parsed;
                 }
             });
         });
@@ -226,35 +246,21 @@ impl Settings {
         };
         ui.push_id(pointer, |ui| {
             ui.label(view.t(label));
-            let draft = self.draft(pointer, source.clone());
-            if multiline {
-                ui.add(
-                    egui::TextEdit::multiline(draft)
-                        .desired_rows(10)
-                        .desired_width(f32::INFINITY)
-                        .code_editor(),
-                );
+            let draft = self.draft(pointer, &source);
+            let edit = if multiline {
+                egui::TextEdit::multiline(&mut draft.text)
+                    .desired_rows(10)
+                    .desired_width(f32::INFINITY)
+                    .code_editor()
             } else {
-                ui.add(
-                    egui::TextEdit::singleline(draft)
-                        .desired_width(ui.available_width().min(360.0)),
-                );
+                egui::TextEdit::singleline(&mut draft.text)
+                    .desired_width(ui.available_width().min(360.0))
+            };
+            let response = ui.add_enabled(!draft.submitted, edit);
+            draft.focused = response.has_focus();
+            if response.changed() {
+                draft.candidate = Some(Value::String(draft.text.clone()));
             }
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(
-                        source.as_str() != Some(draft.as_str())
-                            && !view.busy("update_setting_fields"),
-                        egui::Button::new(view.t("style.pack.save")),
-                    )
-                    .clicked()
-                {
-                    view.edit(pointer, Value::String(draft.clone()));
-                }
-                if ui.small_button(view.t("common.cancel")).clicked() {
-                    *draft = source.as_str().unwrap_or_default().to_owned();
-                }
-            });
         });
         ui.add_space(6.0);
     }

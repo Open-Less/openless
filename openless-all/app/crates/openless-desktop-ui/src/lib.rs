@@ -287,6 +287,7 @@ impl eframe::App for Desktop {
             );
         }
         self.workspace.show(ui, &mut view, self.reduce_motion);
+        self.workspace.settings.finish_edits(&mut view);
         if !self.ready {
             self.workspace
                 .settings

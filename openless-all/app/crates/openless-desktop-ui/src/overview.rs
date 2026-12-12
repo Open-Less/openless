@@ -423,8 +423,8 @@ impl Overview {
             summary.max.y = inner.top() + 44.0;
         }
         let mut ranking = grid;
-        ranking.min.y = grid.bottom() - 52.0 - extra;
-        grid.max.y = ranking.top() - 6.0;
+        ranking.min.y = grid.bottom() - if vertical { 52.0 } else { 44.0 } - extra;
+        grid.max.y = ranking.top() - 4.0;
         let heading_width = if !vertical && width >= 500.0 {
             summary.left() - grid.left() - 10.0
         } else {
@@ -436,8 +436,12 @@ impl Overview {
             activity,
             heading_width,
         );
-        self.ranking
-            .show(&mut design::child(ui, ranking, "app-ranking"), view, year);
+        self.ranking.show(
+            &mut design::child(ui, ranking, "app-ranking"),
+            view,
+            year,
+            vertical,
+        );
         Self::year_summary(
             &mut design::child(ui, summary, "year-summary"),
             view,
@@ -456,7 +460,7 @@ impl Overview {
         let shared_header = heading_width < ui.available_width() - 1.0;
         let (_, heading_rect) = ui.allocate_space(egui::vec2(
             heading_width,
-            if shared_header { 38.0 } else { 25.0 },
+            if shared_header { 33.0 } else { 25.0 },
         ));
         design::line(
             ui,
@@ -466,7 +470,8 @@ impl Overview {
             ui.visuals().text_color(),
         );
         let available = ui.available_height();
-        let max_stride = ((available - 22.0) / 7.0).clamp(6.0, 14.0);
+        let month_height = if shared_header { 16.0 } else { 22.0 };
+        let max_stride = ((available - month_height) / 7.0).clamp(6.0, 14.0);
         egui::ScrollArea::horizontal()
             .id_salt("overview_year_grid")
             .auto_shrink([false, true])
@@ -477,14 +482,14 @@ impl Overview {
                 let side = stride - 2.0;
                 let width = ui.available_width().max(stride * columns as f32);
                 let (bounds, response) = ui.allocate_exact_size(
-                    Vec2::new(width, stride * 7.0 + 22.0),
+                    Vec2::new(width, stride * 7.0 + month_height),
                     egui::Sense::hover(),
                 );
                 if !ui.is_rect_visible(bounds) {
                     return;
                 }
                 let offset = ((width - stride * columns as f32) / 2.0).max(0.0);
-                let origin = bounds.min + egui::vec2(offset, 22.0);
+                let origin = bounds.min + egui::vec2(offset, month_height);
                 let accent = egui::Color32::from_rgb(59, 130, 246);
                 let neutral = if ui.visuals().dark_mode {
                     egui::Color32::from_rgb(51, 51, 54)
@@ -543,7 +548,7 @@ impl Overview {
     }
 
     fn year_summary(ui: &mut egui::Ui, view: &View<'_>, activity: &ActivityCache, compact: bool) {
-        let bounds = ui.max_rect();
+        let mut bounds = ui.max_rect();
         let statistics = [
             (
                 "overview.activityActiveDays",
@@ -559,7 +564,17 @@ impl Overview {
             ),
         ];
         let ink = ui.visuals().text_color();
-        if !compact {
+        if compact && bounds.width() >= 220.0 {
+            let year = egui::Rect::from_min_size(bounds.min, egui::vec2(52.0, 40.0));
+            design::line(
+                ui,
+                year,
+                view.t("overview.activityYearTitle"),
+                design::medium(11.0),
+                ink,
+            );
+            bounds.min.x += 52.0;
+        } else if !compact {
             let title = egui::Rect::from_min_size(bounds.min, egui::vec2(bounds.width(), 22.0));
             design::line(
                 ui,
@@ -771,7 +786,7 @@ impl Overview {
                         item["mode"].as_str().unwrap_or_default(),
                         view,
                     );
-                    let meta_width = if row.width() < 340.0 { 60.0 } else { 72.0 };
+                    let meta_width = 72.0;
                     let badge = egui::Rect::from_min_size(
                         origin + egui::vec2(0.0, 21.0),
                         egui::vec2(meta_width - 9.0, 23.0),
@@ -1005,7 +1020,7 @@ impl Overview {
                     ),
                 ];
                 let columns = if ui.available_width() >= 600.0 { 4 } else { 2 };
-                let gap = if compact { 10.0 } else { 16.0 };
+                let gap = 16.0;
                 let width = (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
                 for (row_index, group) in metrics.chunks(columns).enumerate() {
                     let (_, row) =

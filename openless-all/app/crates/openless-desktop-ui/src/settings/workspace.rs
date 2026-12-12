@@ -269,7 +269,13 @@ impl Settings {
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.memory(|memory| memory.allows_interaction(ui.layer_id()));
         if accept_keys && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
-            if self.navigation.back() {
+            if self.cancel_edit() {
+                ui.memory_mut(|memory| {
+                    if let Some(id) = memory.focused() {
+                        memory.surrender_focus(id);
+                    }
+                });
+            } else if self.navigation.back() {
                 return true;
             }
             ui.ctx().request_repaint();
