@@ -120,12 +120,11 @@ data class OpenLessTokens(
                     control = tokens.shapes.control,
                     row = tokens.shapes.control,
                 ),
-                // The design-system seam currently exposes reduced motion and
-                // solid-glass fallback, so use those capabilities without
-                // claiming a separate transparency preference is available.
+                // Keep implementation fallback separate from the accessibility
+                // preference represented by the foundation motion policy.
                 motion = OpenLessMotionPolicy(
                     reducedMotion = tokens.motion.reduced,
-                    reducedTransparency = tokens.glass.usesSolidFallback,
+                    reducedTransparency = tokens.motion.reducedTransparency,
                 ),
             )
         }

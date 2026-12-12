@@ -59,7 +59,15 @@ class OpenLessTokensTest {
 
     @Test
     fun motionPolicyProjectsDesignSystemAccessibilityCapabilities() {
-        val designTokens = OpenLessMochiAdapter.tokens(
+        val standardTokens = OpenLessMochiAdapter.tokens(
+            OpenLessAppearance(
+                accessibility = OpenLessAccessibilityPreferences(
+                    reduceMotion = true,
+                    reduceTransparency = false,
+                ),
+            ),
+        )
+        val reducedTransparencyTokens = OpenLessMochiAdapter.tokens(
             OpenLessAppearance(
                 accessibility = OpenLessAccessibilityPreferences(
                     reduceMotion = true,
@@ -68,9 +76,11 @@ class OpenLessTokensTest {
             ),
         )
 
-        val tokens = OpenLessTokens.from(designTokens)
+        val standard = OpenLessTokens.from(standardTokens)
+        val reducedTransparency = OpenLessTokens.from(reducedTransparencyTokens)
 
-        assertTrue(tokens.motion.reducedMotion)
-        assertEquals(designTokens.glass.usesSolidFallback, tokens.motion.reducedTransparency)
+        assertTrue(standard.motion.reducedMotion)
+        assertEquals(false, standard.motion.reducedTransparency)
+        assertEquals(true, reducedTransparency.motion.reducedTransparency)
     }
 }
