@@ -28,6 +28,10 @@ import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
 import com.openless.app.mainui.compose.designsystem.OpenLessMochiAdapter
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
+import com.openless.app.mainui.components.DockLabels
+import com.openless.app.mainui.components.MainDestination
+import com.openless.app.mainui.components.MainDockModel
+import java.util.Locale
 
 internal data class ComposeHostDockItem(
     val route: String,
@@ -35,13 +39,27 @@ internal data class ComposeHostDockItem(
 )
 
 internal object ComposeHostDockContract {
-    val items = listOf(
-        ComposeHostDockItem("overview", "Overview"),
-        ComposeHostDockItem("history", "History"),
-        ComposeHostDockItem("vocabulary", "Vocabulary"),
-        ComposeHostDockItem("style", "Styles"),
-        ComposeHostDockItem("settings", "Settings"),
+    private val collapsedPlan = MainDockModel.plan(MainDestination.OVERVIEW)
+    private val dockLabels = DockLabels(
+        overview = "Overview",
+        history = "History",
+        vocabulary = "Vocabulary",
+        settings = "Settings",
+        style = "Styles",
+        myStyles = "My styles",
+        marketplace = "Market",
+        translation = "Translate",
     )
+
+    val items = (collapsedPlan.primary + collapsedPlan.styles).map { entry ->
+        val destination = requireNotNull(entry.destination) {
+            "Compose host dock entries must target a destination"
+        }
+        ComposeHostDockItem(
+            route = destination.name.lowercase(Locale.ROOT),
+            label = MainDockModel.label(entry, dockLabels),
+        )
+    }
 
     val labels = items.map { it.label }
 
