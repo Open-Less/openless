@@ -7,7 +7,6 @@ pub(super) struct Editor {
     fresh: bool,
     dirty: bool,
     discard: bool,
-    target_path: String,
     saved_before: Option<u64>,
     reset_before: Option<u64>,
     preview_changed: bool,
@@ -27,7 +26,6 @@ impl Editor {
             fresh: false,
             dirty: false,
             discard: false,
-            target_path: String::new(),
             saved_before: None,
             reset_before: None,
             preview_changed: true,
@@ -306,21 +304,16 @@ impl Editor {
 
     fn transfer(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         egui::CollapsingHeader::new(view.t("style.pack.exportZip")).show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.target_path)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("/…/style.zip"),
-            );
             if action(
                 ui,
                 view,
                 "export_style_pack_to_zip",
                 "style.pack.exportZip",
-                !self.dirty && !self.target_path.trim().is_empty(),
+                !self.dirty,
             ) {
                 view.run(
                     "export_style_pack_to_zip",
-                    json!({"id":self.draft["id"],"targetPath":self.target_path.trim()}),
+                    json!({"id":self.draft["id"]}),
                     &[],
                 );
             }

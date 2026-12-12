@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
 
 type PlatformCommand = fn(&AppHandle, &str, &Value) -> Result<Value, String>;
 
@@ -158,6 +159,18 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
                 .map_err(|error| error.to_string()),
         ),
         "get_settings_snapshot" => reply(commands::get_settings_snapshot(core)),
+        "pick_style_pack_zip" | "pick_style_pack_zip_target" => {
+            let file = app.dialog().file().add_filter("Style Pack ZIP", &["zip"]);
+            let selected = if command == "pick_style_pack_zip_target" {
+                file.set_file_name("style-pack.zip").blocking_save_file()
+            } else {
+                file.blocking_pick_file()
+            };
+            selected
+                .map(|path| path.into_path().map_err(|error| error.to_string()))
+                .transpose()
+                .and_then(|path| reply(Ok(path)))
+        }
         "experimental_asr_status" => reply(commands::experimental_asr::model_status(&core)),
         "experimental_asr_set_enabled" => reply(
             commands::experimental_asr::service(&core)?

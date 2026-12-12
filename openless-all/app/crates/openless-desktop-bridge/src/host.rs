@@ -515,6 +515,29 @@ async fn serve(
                     .ok_or_else(|| "Shortcut listener busy".to_owned())
                     .and_then(|mut session| session.set(&request.args)),
                 "recording_playback" => player.execute(&core, &request.args),
+                "import_style_pack_from_zip" | "export_style_pack_to_zip" => {
+                    let exporting = request.command == "export_style_pack_to_zip";
+                    let picker = if exporting {
+                        "pick_style_pack_zip_target"
+                    } else {
+                        "pick_style_pack_zip"
+                    };
+                    handler(picker, &serde_json::json!({"fileName":"style-pack.zip"})).and_then(
+                        |selection| {
+                            let Some(path) =
+                                selection.as_str().filter(|selected| !selected.is_empty())
+                            else {
+                                return Ok(Value::Null);
+                            };
+                            let args = if exporting {
+                                serde_json::json!({"id":request.args["id"], "targetPath":path})
+                            } else {
+                                serde_json::json!({"zipPath":path})
+                            };
+                            handler(&request.command, &args)
+                        },
+                    )
+                }
                 "get_search_settings" | "save_search_settings" => {
                     let update =
                         (request.command == "save_search_settings").then_some(&request.args);

@@ -79,7 +79,10 @@ const firstLaunch = [
   capture(word, '06-saved'),
   click('nav.group.style'),
   click('nav.polishMode'),
-  capture('style.pack.addPackTileTitle', '07-styles'),
+  capture('style.pack.listDesc', '07-styles'),
+  click('style.pack.selectionTab'),
+  capture('style.pack.selectionListDesc', '07-selection'),
+  click('style.pack.dictationTab'),
   click('nav.group.tools'),
   click('nav.corrections'),
   capture('vocab.corrections.patternPlaceholder', '08-corrections'),
@@ -91,6 +94,9 @@ const firstLaunch = [
   capture('desktopUsage.description', '11-usage'),
   click('shell.footer.settings'),
   capture('settings.generalPages.recordingTitle', '12-settings'),
+  { type: 'microphone' },
+  capture('modal.searchResults', '12-search'),
+  { key: 'Escape' },
   click('settings.generalPages.recordingTitle'),
   capture('settings.recording.microphoneLabel', '12-recording'),
   { key: 'Escape' },
@@ -104,6 +110,8 @@ const firstLaunch = [
   click('uiRefinement.back'),
   { target: 'desktopUsage.description' },
   click('nav.overview'),
+  click('nav.group.tools'),
+  click('nav.group.style'),
   ...navigation,
   { width: 620, height: 540 },
   capture('overview.metricTotal', '16-compact'),
@@ -260,12 +268,14 @@ async function compareWebView(app) {
     const timings = await app.webviewEval(`
       const samples = [];
       const open = async (name, selector) => {
-        const button = Array.from(document.querySelectorAll('aside button')).find(node => name.test(node.textContent.trim()));
+        const button = Array.from(document.querySelectorAll('.ol-sidebar-nav-btn')).find(node => name.test(node.innerText.trim()));
         if (!button) throw new Error('No sidebar ' + name);
         const start = performance.now();
         button.click();
-        while (!document.querySelector(selector)?.getBoundingClientRect().width) {
-          if (performance.now() - start > 3000) throw new Error('No destination ' + selector);
+        while (!Array.from(document.querySelectorAll(selector)).some(node => node.getBoundingClientRect().width && !node.closest('[inert]'))) {
+          if (performance.now() - start > 6000) {
+            return { error: 'No destination', selector, heading: document.querySelector('h1')?.textContent, dialog: Boolean(document.querySelector('[role="dialog"]')) };
+          }
           await new Promise(requestAnimationFrame);
         }
         const clickToLayoutMs = performance.now() - start;
@@ -274,12 +284,15 @@ async function compareWebView(app) {
         await new Promise(resolve => setTimeout(resolve, 350));
       };
       for (let cycle = 0; cycle < 5; cycle++) {
-        await open(/^(历史|History)$/i, '.ol-history-list-scroll');
-        await open(/^(概览|Overview)$/i, '.ol-overview-metric');
+        const history = await open(/^(历史|History)$/i, '.ol-history-list-scroll, .ol-history-detail-card');
+        if (history) return history;
+        const overview = await open(/^(概览|Overview)$/i, '.ol-overview-metric');
+        if (overview) return overview;
       }
       return samples;
     `);
     writeFileSync(join(app.dirs.dumps, 'web-navigation.json'), JSON.stringify(timings, null, 2));
+    assert.equal(timings.length, 10, JSON.stringify(timings));
     for (const [name, pattern] of [['history', '历史|History'], ['settings', '设置|Settings']]) {
       await app.webviewEval(`
         const button = Array.from(document.querySelectorAll('aside button')).find(node => /^(${pattern})$/i.test(node.textContent.trim()));

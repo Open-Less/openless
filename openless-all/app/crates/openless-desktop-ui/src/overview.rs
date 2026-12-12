@@ -99,20 +99,6 @@ impl Overview {
             .replace("{{minutes}}", &Self::number(remaining_minutes))
     }
 
-    fn card_frame<R>(
-        ui: &mut egui::Ui,
-        add_contents: impl FnOnce(&mut egui::Ui) -> R,
-    ) -> egui::InnerResponse<R> {
-        design::panel(ui).show(ui, |ui| {
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 6.0;
-                add_contents(ui)
-            })
-            .inner
-        })
-    }
-
     fn field<'a>(value: &'a Value, camel: &str, snake: &str) -> Option<&'a Value> {
         value.get(camel).or_else(|| value.get(snake))
     }
@@ -185,201 +171,214 @@ impl Overview {
         view: &mut View<'_>,
         today: &str,
         panel_height: f32,
+        compact: bool,
     ) -> f32 {
-        Self::card_frame(ui, |ui| {
-            let content_top = ui.next_widget_position().y;
-            let content_height = (panel_height - 32.0).max(198.0);
-            ui.set_min_height(content_height);
-            let period = [
-                (7, "overview.period.last7Days"),
-                (30, "overview.period.last30Days"),
-            ];
-            let metric = [
-                (0, "overview.metricName.count"),
-                (1, "overview.metricName.chars"),
-                (2, "overview.metricName.duration"),
-            ];
-            let width = |keys: &[(usize, &'static str)]| {
-                keys.iter()
-                    .map(|(_, key)| {
-                        ui.painter()
-                            .layout_no_wrap(
-                                view.t(key).to_owned(),
-                                design::medium(12.0),
-                                ui.visuals().text_color(),
-                            )
-                            .size()
-                            .x
-                            + 19.0
-                    })
-                    .sum::<f32>()
-                    + 10.0
-            };
-            let needed = width(&period) + width(&metric);
-            let gap = ui.available_width() - needed;
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = gap.max(6.0);
-                for (current, choices) in [
-                    (&mut self.period_days, period.as_slice()),
-                    (&mut self.metric, metric.as_slice()),
-                ] {
-                    design::segments(ui, |ui| {
-                        for &(value, key) in choices {
-                            if ui
-                                .selectable_label(
-                                    *current == value,
-                                    RichText::new(view.t(key)).size(12.0),
+        let padding = if compact { 8 } else { 16 };
+        design::panel(ui)
+            .inner_margin(padding)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = if compact { 3.0 } else { 6.0 };
+                let content_top = ui.next_widget_position().y;
+                let content_height = panel_height - padding as f32 * 2.0;
+                ui.set_min_height(content_height);
+                let period = [
+                    (7, "overview.period.last7Days"),
+                    (30, "overview.period.last30Days"),
+                ];
+                let metric = [
+                    (0, "overview.metricName.count"),
+                    (1, "overview.metricName.chars"),
+                    (2, "overview.metricName.duration"),
+                ];
+                let width = |keys: &[(usize, &'static str)]| {
+                    keys.iter()
+                        .map(|(_, key)| {
+                            ui.painter()
+                                .layout_no_wrap(
+                                    view.t(key).to_owned(),
+                                    design::medium(12.0),
+                                    ui.visuals().text_color(),
                                 )
-                                .clicked()
-                            {
-                                *current = value;
+                                .size()
+                                .x
+                                + 19.0
+                        })
+                        .sum::<f32>()
+                        + 10.0
+                };
+                let needed = width(&period) + width(&metric);
+                let gap = ui.available_width() - needed;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap.max(6.0);
+                    for (current, choices) in [
+                        (&mut self.period_days, period.as_slice()),
+                        (&mut self.metric, metric.as_slice()),
+                    ] {
+                        design::segments(ui, |ui| {
+                            for &(value, key) in choices {
+                                if ui
+                                    .selectable_label(
+                                        *current == value,
+                                        RichText::new(view.t(key)).size(12.0),
+                                    )
+                                    .clicked()
+                                {
+                                    *current = value;
+                                }
                             }
-                        }
-                    });
-                }
-            });
+                        });
+                    }
+                });
 
-            if self.activity_cache.is_none() {
-                let message = if view.loading("get_activity_stats") {
-                    Self::text(view, "common.loading")
-                } else {
-                    Self::text(view, "overview.activityLoadError")
+                if self.activity_cache.is_none() {
+                    let message = if view.loading("get_activity_stats") {
+                        Self::text(view, "common.loading")
+                    } else {
+                        Self::text(view, "overview.activityLoadError")
+                    };
+                    ui.label(message);
+                    return;
+                }
+                let mut bars = Vec::with_capacity(self.period_days);
+                let Some((year, month, day)) = parse_date(today) else {
+                    ui.label(Self::text(view, "overview.activityLoadError"));
+                    return;
                 };
-                ui.label(message);
-                return;
-            }
-            let mut bars = Vec::with_capacity(self.period_days);
-            let Some((year, month, day)) = parse_date(today) else {
-                ui.label(Self::text(view, "overview.activityLoadError"));
-                return;
-            };
-            for offset in (0..self.period_days).rev() {
-                let Some(date) = shift_date(year, month, day, -(offset as i32)) else {
-                    continue;
-                };
-                let key = date_string(date);
-                let (count, chars, duration) = self.activity_values(&key);
-                let value = match self.metric {
-                    0 => count,
-                    1 => chars,
-                    _ => duration,
-                };
-                bars.push((key, value));
-            }
-            let total = bars.iter().map(|(_, value)| value).sum::<u64>();
-            let tallest = bars
-                .iter()
-                .map(|(_, value)| *value)
-                .max()
-                .unwrap_or(0)
-                .max(1);
-            let average = total as f64 / self.period_days as f64;
-            ui.label(
-                RichText::new(Self::period_value(view, total, self.metric))
-                    .size(28.0)
-                    .strong(),
-            );
-            let average_label = Self::period_value(view, average.round() as u64, self.metric);
-            ui.label(
-                RichText::new(Self::translated(
+                for offset in (0..self.period_days).rev() {
+                    let Some(date) = shift_date(year, month, day, -(offset as i32)) else {
+                        continue;
+                    };
+                    let key = date_string(date);
+                    let (count, chars, duration) = self.activity_values(&key);
+                    let value = match self.metric {
+                        0 => count,
+                        1 => chars,
+                        _ => duration,
+                    };
+                    bars.push((key, value));
+                }
+                let total = bars.iter().map(|(_, value)| value).sum::<u64>();
+                let tallest = bars
+                    .iter()
+                    .map(|(_, value)| *value)
+                    .max()
+                    .unwrap_or(0)
+                    .max(1);
+                let average = total as f64 / self.period_days as f64;
+                let average_label = Self::period_value(view, average.round() as u64, self.metric);
+                let sum = RichText::new(Self::period_value(view, total, self.metric))
+                    .font(design::semibold(if compact { 22.0 } else { 26.0 }));
+                let average = RichText::new(Self::translated(
                     view,
                     "overview.period.dailyAverage",
                     "{{value}}",
                     &average_label,
                 ))
-                .weak(),
-            );
-            let desired_width = ui.available_width().max(1.0);
-            let column_width = desired_width / bars.len().max(1) as f32;
-            let bar_width = (column_width * 0.84).max(1.0);
-            let chart_height =
-                (content_height - (ui.next_widget_position().y - content_top)).max(100.0);
-            let (rect, _) = ui
-                .allocate_exact_size(Vec2::new(desired_width, chart_height), egui::Sense::hover());
-            let painter = ui.painter_at(rect);
-            let baseline = rect.bottom() - 24.0;
-            let chart_top = rect.top() + 24.0;
-            let gap = (rect.width() - bar_width * bars.len() as f32) / bars.len().max(1) as f32;
-            if total == 0 {
-                painter.text(
-                    egui::pos2(rect.center().x, (chart_top + baseline) * 0.5),
-                    egui::Align2::CENTER_CENTER,
-                    Self::text(view, "overview.metricNoData"),
-                    egui::FontId::proportional(14.0),
-                    ui.visuals().weak_text_color(),
-                );
-            }
-            for (index, (date, value)) in bars.iter().enumerate() {
-                let height = (baseline - chart_top) * (*value as f32 / tallest as f32);
-                let left = rect.left() + index as f32 * (bar_width + gap) + gap / 2.0;
-                let bar = egui::Rect::from_min_max(
-                    egui::pos2(left, baseline - height),
-                    egui::pos2(left + bar_width, baseline),
-                );
-                let color = if index + 1 == bars.len() {
-                    ui.visuals().hyperlink_color
+                .size(12.0)
+                .weak();
+                if compact {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(sum);
+                        ui.label(average);
+                    });
                 } else {
-                    ui.visuals().weak_text_color().gamma_multiply(0.75)
-                };
-                painter.rect_filled(bar, 3.0, color);
-                if self.period_days == 7 && total > 0 {
-                    painter.text(
-                        egui::pos2(left + bar_width / 2.0, bar.top() - 6.0),
-                        egui::Align2::CENTER_BOTTOM,
-                        Self::period_value(view, *value, self.metric),
-                        egui::FontId::proportional(10.0),
-                        color,
-                    );
+                    ui.label(sum);
+                    ui.label(average);
                 }
-                let hover_rect = egui::Rect::from_min_max(
-                    egui::pos2(left - gap / 2.0, chart_top),
-                    egui::pos2(left + bar_width + gap / 2.0, baseline),
-                );
-                ui.interact(
-                    hover_rect,
-                    ui.scope_id().with(("activity_day", date)),
+                let desired_width = ui.available_width().max(1.0);
+                let column_width = desired_width / bars.len().max(1) as f32;
+                let bar_width = (column_width * 0.84).max(1.0);
+                let chart_height =
+                    (content_height - (ui.next_widget_position().y - content_top)).max(100.0);
+                let (rect, _) = ui.allocate_exact_size(
+                    Vec2::new(desired_width, chart_height),
                     egui::Sense::hover(),
-                )
-                .on_hover_text(format!(
-                    "{date} · {}",
-                    Self::period_value(view, *value, self.metric)
-                ));
-                if self.period_days == 7
-                    || index == 0
-                    || index + 1 == bars.len()
-                    || index == bars.len() / 2
-                {
-                    let label = if self.period_days == 7 {
-                        let names = [
-                            "overview.weekDays.0",
-                            "overview.weekDays.1",
-                            "overview.weekDays.2",
-                            "overview.weekDays.3",
-                            "overview.weekDays.4",
-                            "overview.weekDays.5",
-                            "overview.weekDays.6",
-                        ];
-                        parse_date(date)
-                            .map(|(year, month, day)| {
-                                Self::text(view, names[weekday(year, month, day) as usize])
-                            })
-                            .unwrap_or_else(|| date.clone())
-                    } else {
-                        date.get(5..).unwrap_or(date).to_owned()
-                    };
+                );
+                let painter = ui.painter_at(rect);
+                let baseline = rect.bottom() - if compact { 18.0 } else { 24.0 };
+                let chart_top = rect.top() + if compact { 18.0 } else { 24.0 };
+                let gap = (rect.width() - bar_width * bars.len() as f32) / bars.len().max(1) as f32;
+                if total == 0 {
                     painter.text(
-                        egui::pos2(left + bar_width / 2.0, rect.bottom() - 7.0),
+                        egui::pos2(rect.center().x, (chart_top + baseline) * 0.5),
                         egui::Align2::CENTER_CENTER,
-                        label,
-                        egui::FontId::proportional(12.0),
+                        Self::text(view, "overview.metricNoData"),
+                        egui::FontId::proportional(14.0),
                         ui.visuals().weak_text_color(),
                     );
                 }
-            }
-        })
-        .response
-        .rect
-        .height()
+                for (index, (date, value)) in bars.iter().enumerate() {
+                    let height = (baseline - chart_top) * (*value as f32 / tallest as f32);
+                    let left = rect.left() + index as f32 * (bar_width + gap) + gap / 2.0;
+                    let bar = egui::Rect::from_min_max(
+                        egui::pos2(left, baseline - height),
+                        egui::pos2(left + bar_width, baseline),
+                    );
+                    let color = if index + 1 == bars.len() {
+                        ui.visuals().hyperlink_color
+                    } else {
+                        ui.visuals().weak_text_color().gamma_multiply(0.52)
+                    };
+                    painter.rect_filled(bar, 3.0, color);
+                    if self.period_days == 7 && total > 0 {
+                        painter.text(
+                            egui::pos2(left + bar_width / 2.0, bar.top() - 6.0),
+                            egui::Align2::CENTER_BOTTOM,
+                            Self::period_value(view, *value, self.metric),
+                            egui::FontId::proportional(10.0),
+                            color,
+                        );
+                    }
+                    let hover_rect = egui::Rect::from_min_max(
+                        egui::pos2(left - gap / 2.0, chart_top),
+                        egui::pos2(left + bar_width + gap / 2.0, baseline),
+                    );
+                    ui.interact(
+                        hover_rect,
+                        ui.scope_id().with(("activity_day", date)),
+                        egui::Sense::hover(),
+                    )
+                    .on_hover_text(format!(
+                        "{date} · {}",
+                        Self::period_value(view, *value, self.metric)
+                    ));
+                    if self.period_days == 7
+                        || index == 0
+                        || index + 1 == bars.len()
+                        || index == bars.len() / 2
+                    {
+                        let label = if self.period_days == 7 {
+                            let names = [
+                                "overview.weekDays.0",
+                                "overview.weekDays.1",
+                                "overview.weekDays.2",
+                                "overview.weekDays.3",
+                                "overview.weekDays.4",
+                                "overview.weekDays.5",
+                                "overview.weekDays.6",
+                            ];
+                            parse_date(date)
+                                .map(|(year, month, day)| {
+                                    Self::text(view, names[weekday(year, month, day) as usize])
+                                })
+                                .unwrap_or_else(|| date.clone())
+                        } else {
+                            date.get(5..).unwrap_or(date).to_owned()
+                        };
+                        painter.text(
+                            egui::pos2(left + bar_width / 2.0, rect.bottom() - 7.0),
+                            egui::Align2::CENTER_CENTER,
+                            label,
+                            egui::FontId::proportional(12.0),
+                            ui.visuals().weak_text_color(),
+                        );
+                    }
+                }
+            })
+            .response
+            .rect
+            .height()
     }
 
     fn heatmap(&mut self, ui: &mut egui::Ui, view: &mut View<'_>, today: &str) {
@@ -397,7 +396,13 @@ impl Overview {
         let width = ui.available_width();
         let vertical = width >= 956.0;
         let padding = if vertical { 16.0 } else { 12.0 };
-        let height = if vertical { 256.0 } else { 240.0 };
+        let height = if vertical {
+            256.0
+        } else if width < 500.0 {
+            252.0
+        } else {
+            214.0
+        };
         let extra = self.ranking.extra_height();
         let (_, area) = ui.allocate_space(egui::vec2(width, height + extra));
         ui.painter()
@@ -409,15 +414,28 @@ impl Overview {
             grid.max.x -= 180.0;
             summary.min.x = grid.max.x + 30.0;
             summary.max.y = inner.top() + height - padding * 2.0;
-        } else {
+        } else if width < 500.0 {
             summary.min.y = inner.bottom() - extra - 52.0;
             summary.max.y = inner.bottom() - extra;
             grid.max.y -= 60.0;
+        } else {
+            summary.min.x = inner.right() - (width * 0.4).min(260.0);
+            summary.max.y = inner.top() + 44.0;
         }
         let mut ranking = grid;
         ranking.min.y = grid.bottom() - 52.0 - extra;
         grid.max.y = ranking.top() - 6.0;
-        Self::year_grid(&mut design::child(ui, grid, "year-grid"), view, activity);
+        let heading_width = if !vertical && width >= 500.0 {
+            summary.left() - grid.left() - 10.0
+        } else {
+            grid.width()
+        };
+        Self::year_grid(
+            &mut design::child(ui, grid, "year-grid"),
+            view,
+            activity,
+            heading_width,
+        );
         self.ranking
             .show(&mut design::child(ui, ranking, "app-ranking"), view, year);
         Self::year_summary(
@@ -428,17 +446,24 @@ impl Overview {
         );
     }
 
-    fn year_grid(ui: &mut egui::Ui, view: &View<'_>, activity: &ActivityCache) {
+    fn year_grid(ui: &mut egui::Ui, view: &View<'_>, activity: &ActivityCache, heading_width: f32) {
         let heading = Self::translated(
             view,
             "overview.activityCount",
             "{{count}}",
             &Self::number(activity.year_total),
         );
-        ui.label(
-            RichText::new(format!("{heading} · {}", activity.year))
-                .size(16.0)
-                .strong(),
+        let shared_header = heading_width < ui.available_width() - 1.0;
+        let (_, heading_rect) = ui.allocate_space(egui::vec2(
+            heading_width,
+            if shared_header { 38.0 } else { 25.0 },
+        ));
+        design::line(
+            ui,
+            heading_rect,
+            &format!("{heading} · {}", activity.year),
+            design::medium(if shared_header { 14.0 } else { 16.0 }),
+            ui.visuals().text_color(),
         );
         let available = ui.available_height();
         let max_stride = ((available - 22.0) / 7.0).clamp(6.0, 14.0);
@@ -844,20 +869,22 @@ impl Overview {
         let heatmap = view.prefs()["showOverviewActivityHeatmap"] != false;
         let compact = ui.available_height() < 600.0
             || (ui.available_width() < 956.0 && ui.available_height() < 740.0);
-        let metric_height = if compact { 86.0 } else { 110.0 };
+        let metric_height = if compact { 78.0 } else { 110.0 };
         let chart_space = ui.available_height()
             - metric_height
             - 52.0
             - if heatmap {
-                if ui.available_width() < 956.0 {
-                    248.0
+                if ui.available_width() < 500.0 {
+                    260.0
+                } else if ui.available_width() < 956.0 {
+                    222.0
                 } else {
                     264.0
                 }
             } else {
                 0.0
             };
-        let panel_height = chart_space.max(230.0);
+        let panel_height = chart_space.max(if compact { 184.0 } else { 230.0 });
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1048,14 +1075,17 @@ impl Overview {
                 let wide_layout = content_width >= 600.0;
                 if wide_layout {
                     let gap = ui.spacing().item_spacing.x;
-                    let left_width = (content_width + gap) * 5.0 / 12.0 - gap;
+                    let span = if compact { 7.0 } else { 5.0 };
+                    let left_width = (content_width + gap) * span / 12.0 - gap;
                     let right_width = content_width - gap - left_width;
                     ui.horizontal_top(|row| {
                         let chart_height = row
                             .allocate_ui_with_layout(
                                 Vec2::new(left_width, 0.0),
                                 egui::Layout::top_down(egui::Align::Min),
-                                |panel| self.activity_chart(panel, view, today, panel_height),
+                                |panel| {
+                                    self.activity_chart(panel, view, today, panel_height, compact)
+                                },
                             )
                             .inner;
                         row.allocate_ui_with_layout(
@@ -1065,7 +1095,7 @@ impl Overview {
                         );
                     });
                 } else {
-                    self.activity_chart(ui, view, today, panel_height);
+                    self.activity_chart(ui, view, today, panel_height, compact);
                     ui.add_space(8.0);
                     self.recent(ui, view, 250.0);
                 }

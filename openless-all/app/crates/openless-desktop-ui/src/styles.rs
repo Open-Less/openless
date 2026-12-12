@@ -25,8 +25,6 @@ const MARKET_INVALIDATE: &[&str] = &[
 pub(crate) struct Styles {
     selection: bool,
     editor: Option<editor::Editor>,
-    import_open: bool,
-    import_path: String,
     app_search: String,
     member_search: String,
     app_indices: Vec<usize>,
@@ -66,7 +64,28 @@ impl Styles {
     }
 
     fn local(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
-        header(ui, view.t("style.pack.title"), view.t("style.pack.desc"));
+        ui.horizontal_top(|ui| {
+            let width = (ui.available_width() - 160.0).max(160.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.label(RichText::new(view.t("style.pack.kicker")).size(11.0).weak());
+                    header(ui, view.t("style.pack.title"), view.t("style.pack.desc"));
+                },
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if action(
+                    ui,
+                    view,
+                    "import_style_pack_from_zip",
+                    "style.pack.importZip",
+                    self.editor.is_none(),
+                ) {
+                    view.run("import_style_pack_from_zip", Value::Null, LOCAL_INVALIDATE);
+                }
+            });
+        });
         if let Some(editor) = &mut self.editor {
             if editor.show(ui, view, self.selection) {
                 self.editor = None;
@@ -74,42 +93,30 @@ impl Styles {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(
-                &mut self.selection,
-                false,
-                view.t("style.pack.dictationTab"),
-            );
-            ui.selectable_value(&mut self.selection, true, view.t("style.pack.selectionTab"));
-            if ui.button(view.t("style.pack.addPackTileTitle")).clicked() {
-                self.editor = Some(editor::Editor::new(view));
-            }
-            if ui.button(view.t("style.pack.importZip")).clicked() {
-                self.import_open = !self.import_open;
-            }
-        });
-        if self.import_open {
-            card(ui, |ui| {
-                ui.label(view.t("style.pack.importZip"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.import_path)
-                        .hint_text("/…/style.zip")
-                        .desired_width(f32::INFINITY),
+            ui.label(RichText::new(view.t("style.pack.listTitle")).font(crate::ui::semibold(15.0)));
+            if !self.selection
+                && ui
+                    .selectable_label(
+                        view.prefs()["activeStylePackId"] == "builtin.raw",
+                        view.t("style.modes.raw.name"),
+                    )
+                    .clicked()
+            {
+                view.run(
+                    "set_active_style_pack",
+                    json!({"id":"builtin.raw"}),
+                    LOCAL_INVALIDATE,
                 );
-                if action(
-                    ui,
-                    view,
-                    "import_style_pack_from_zip",
-                    "style.pack.importZip",
-                    !self.import_path.trim().is_empty(),
-                ) {
-                    view.run(
-                        "import_style_pack_from_zip",
-                        json!({"zipPath":self.import_path.trim()}),
-                        LOCAL_INVALIDATE,
-                    );
-                }
+            }
+            crate::ui::segments(ui, |ui| {
+                ui.selectable_value(
+                    &mut self.selection,
+                    false,
+                    view.t("style.pack.dictationTab"),
+                );
+                ui.selectable_value(&mut self.selection, true, view.t("style.pack.selectionTab"));
             });
-        }
+        });
         ui.weak(view.t(if self.selection {
             "style.pack.selectionListDesc"
         } else {
@@ -122,105 +129,196 @@ impl Styles {
         let selection_id = view.prefs()["selectionPolishStylePackId"]
             .as_str()
             .unwrap_or("builtin.light");
-        for pack in packs {
-            if self.selection && text(pack, "id") == "builtin.raw" {
-                continue;
-            }
-            ui.push_id(text(pack, "id"), |ui| {
-                card(ui, |ui| {
-                    let active = if self.selection {
-                        text(pack, "id") == selection_id
-                    } else {
-                        flag(pack, "active")
-                    };
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(pack_name(pack, view)).strong().size(16.0));
-                        badge(
-                            ui,
-                            view.t(if text(pack, "kind") == "builtin" {
-                                "style.pack.builtin"
-                            } else {
-                                "style.pack.imported"
-                            }),
+        let mut packs: Vec<_> = packs
+            .iter()
+            .filter(|pack| text(pack, "id") != "builtin.raw")
+            .collect();
+        packs.sort_by_key(|pack| match (text(pack, "kind"), text(pack, "id")) {
+            ("builtin", "builtin.light") => 1,
+            ("builtin", "builtin.structured") => 2,
+            ("builtin", "builtin.formal") => 3,
+            ("builtin", _) => 0,
+            _ => 4,
+        });
+        let columns = if view.prefs()["stackedRowLayout"] == true || ui.available_width() < 550.0 {
+            1
+        } else if ui.available_width() < 790.0 {
+            2
+        } else {
+            3
+        };
+        ui.spacing_mut().item_spacing = egui::vec2(16.0, 16.0);
+        for row in 0..(packs.len() + 1).div_ceil(columns) {
+            ui.columns(columns, |panels| {
+                for (column, ui) in panels.iter_mut().enumerate() {
+                    let index = row * columns + column;
+                    if index == packs.len() {
+                        let (rect, button) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 204.0),
+                            egui::Sense::click(),
                         );
-                        if active {
-                            badge(ui, view.t("style.pack.active"));
-                        }
-                    });
-                    ui.label(presentation::description(pack, view));
-                    ui.horizontal_wrapped(|ui| {
-                        for tag in array(&pack["tags"]) {
-                            badge(
-                                ui,
-                                presentation::tag(pack, tag.as_str().unwrap_or_default(), view),
-                            );
-                        }
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        if action(
+                        ui.painter().rect_stroke(
+                            rect,
+                            23,
+                            ui.visuals().window_stroke,
+                            egui::StrokeKind::Inside,
+                        );
+                        crate::ui::hover(ui, &button, false, 23);
+                        crate::icons::paint(
                             ui,
-                            view,
-                            if self.selection {
-                                "update_setting_fields"
+                            "plus",
+                            rect.center() - egui::vec2(0.0, 22.0),
+                            22.0,
+                            crate::ui::secondary(ui),
+                        );
+                        ui.painter().text(
+                            rect.center() + egui::vec2(0.0, 12.0),
+                            egui::Align2::CENTER_CENTER,
+                            view.t("style.pack.addPackTileTitle"),
+                            crate::ui::semibold(14.0),
+                            ui.visuals().text_color(),
+                        );
+                        if button.clicked() {
+                            self.editor = Some(editor::Editor::new(view));
+                        }
+                        continue;
+                    }
+                    let Some(&pack) = packs.get(index) else {
+                        continue;
+                    };
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 8.0);
+                    ui.push_id(text(pack, "id"), |ui| {
+                        card(ui, |ui| {
+                            ui.set_min_height(172.0);
+                            let start = ui.next_widget_position().y;
+                            let active = if self.selection {
+                                text(pack, "id") == selection_id
                             } else {
-                                "set_active_style_pack"
-                            },
-                            if self.selection {
-                                "style.pack.useForSelection"
-                            } else {
-                                "style.pack.activate"
-                            },
-                            !active && flag(pack, "enabled"),
-                        ) {
-                            if self.selection {
-                                view.edit("selectionPolishStylePackId", pack["id"].clone());
-                            } else {
-                                view.run(
-                                    "set_active_style_pack",
-                                    json!({"id":pack["id"]}),
-                                    LOCAL_INVALIDATE,
+                                flag(pack, "active")
+                            };
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(pack_name(pack, view)).strong().size(16.0));
+                                badge(
+                                    ui,
+                                    view.t(if text(pack, "kind") == "builtin" {
+                                        "style.pack.builtin"
+                                    } else {
+                                        "style.pack.imported"
+                                    }),
                                 );
-                            }
-                        }
-                        if ui.button(view.t("style.pack.edit")).clicked() {
-                            self.editor = Some(editor::Editor::existing(pack));
-                        }
-                        let mut enabled = flag(pack, "enabled");
-                        if ui
-                            .add_enabled(
-                                !view.busy("set_style_pack_enabled"),
-                                egui::Checkbox::without_text(&mut enabled),
-                            )
-                            .on_hover_text(view.t("style.masterToggle"))
-                            .changed()
-                        {
-                            view.run(
-                                "set_style_pack_enabled",
-                                json!({"id":pack["id"],"enabled":enabled}),
-                                LOCAL_INVALIDATE,
+                                if active {
+                                    badge(ui, view.t("style.pack.active"));
+                                }
+                            });
+                            ui.label(
+                                RichText::new(presentation::description(pack, view))
+                                    .size(13.0)
+                                    .line_height(Some(19.0))
+                                    .weak(),
                             );
-                        }
-                        if text(pack, "kind") != "builtin"
-                            && action(
-                                ui,
-                                view,
-                                "delete_style_pack",
-                                "style.pack.deleteImported",
-                                true,
-                            )
-                        {
-                            view.confirm(
-                                interpolate(
-                                    view.t("style.pack.deleteLocalScope"),
-                                    &[("name", &pack_name(pack, view))],
-                                ),
-                                "delete_style_pack",
-                                json!({"id":pack["id"]}),
-                                LOCAL_INVALIDATE,
-                            );
-                        }
+                            ui.add_space((start + 106.0 - ui.next_widget_position().y).max(0.0));
+                            ui.horizontal_wrapped(|ui| {
+                                for tag in array(&pack["tags"]) {
+                                    badge(
+                                        ui,
+                                        presentation::tag(
+                                            pack,
+                                            tag.as_str().unwrap_or_default(),
+                                            view,
+                                        ),
+                                    );
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                if action(
+                                    ui,
+                                    view,
+                                    if self.selection {
+                                        "update_setting_fields"
+                                    } else {
+                                        "set_active_style_pack"
+                                    },
+                                    if active {
+                                        "style.pack.current"
+                                    } else if self.selection {
+                                        "style.pack.useForSelection"
+                                    } else {
+                                        "style.pack.activate"
+                                    },
+                                    !active && flag(pack, "enabled"),
+                                ) {
+                                    if self.selection {
+                                        view.edit("selectionPolishStylePackId", pack["id"].clone());
+                                    } else {
+                                        view.run(
+                                            "set_active_style_pack",
+                                            json!({"id":pack["id"]}),
+                                            LOCAL_INVALIDATE,
+                                        );
+                                    }
+                                }
+                                if action(
+                                    ui,
+                                    view,
+                                    "export_style_pack_to_zip",
+                                    "style.pack.exportShort",
+                                    true,
+                                ) {
+                                    view.run(
+                                        "export_style_pack_to_zip",
+                                        json!({"id":pack["id"]}),
+                                        &[],
+                                    );
+                                }
+                                if ui
+                                    .add_enabled(
+                                        text(pack, "kind") != "builtin",
+                                        egui::Button::new(view.t("style.pack.edit")),
+                                    )
+                                    .clicked()
+                                {
+                                    self.editor = Some(editor::Editor::existing(pack));
+                                }
+                                let mut enabled = flag(pack, "enabled");
+                                if ui
+                                    .add_enabled_ui(
+                                        !active && !view.busy("set_style_pack_enabled"),
+                                        |ui| {
+                                            ui.set_max_width(48.0);
+                                            crate::ui::toggle(ui, "", None, &mut enabled)
+                                        },
+                                    )
+                                    .inner
+                                {
+                                    view.run(
+                                        "set_style_pack_enabled",
+                                        json!({"id":pack["id"],"enabled":enabled}),
+                                        LOCAL_INVALIDATE,
+                                    );
+                                }
+                                if text(pack, "kind") != "builtin"
+                                    && action(
+                                        ui,
+                                        view,
+                                        "delete_style_pack",
+                                        "style.pack.deleteImported",
+                                        true,
+                                    )
+                                {
+                                    view.confirm(
+                                        interpolate(
+                                            view.t("style.pack.deleteLocalScope"),
+                                            &[("name", &pack_name(pack, view))],
+                                        ),
+                                        "delete_style_pack",
+                                        json!({"id":pack["id"]}),
+                                        LOCAL_INVALIDATE,
+                                    );
+                                }
+                            });
+                        });
                     });
-                });
+                }
             });
         }
     }
@@ -269,12 +367,10 @@ fn header(ui: &mut egui::Ui, title: &str, description: &str) {
 }
 
 fn card(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::group(ui.style())
-        .inner_margin(14.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            content(ui);
-        });
+    crate::ui::panel(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        content(ui);
+    });
 }
 
 fn badge(ui: &mut egui::Ui, label: &str) {
