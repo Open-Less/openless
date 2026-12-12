@@ -245,6 +245,7 @@ function AskScreen({ client }: { client: AskClient }) {
   const discardedReference = useRef<string>();
   const referenceOperation = useRef(false);
   const voiceQaEventSeq = useRef(0);
+  const lastRequestedHeight = useRef(0);
   const [referenceBusy, setReferenceBusy] = useState(false);
   const [referenceRecovery, setReferenceRecovery] = useState(false);
   const [manualReference, setManualReference] = useState<{ conversationId: string; text: string; draft: string }>();
@@ -286,6 +287,7 @@ function AskScreen({ client }: { client: AskClient }) {
   const clearPresentation = useCallback(() => {
     visibilityGeneration.current++;
     expanding.current = undefined;
+    lastRequestedHeight.current = 0;
     clearNotice();
     setReceipt(undefined);
     setExpansion(undefined);
@@ -680,6 +682,41 @@ function AskScreen({ client }: { client: AskClient }) {
       frame.style.removeProperty('--ask-start-bottom');
     };
   }, [expansion]);
+
+  useLayoutEffect(() => {
+    if (!expansion || !shown.current || !client.resizeWindow) return;
+    const frame = presentation.current;
+    if (!frame) return;
+    let rafId: number | undefined;
+    const syncHeight = () => {
+      rafId = undefined;
+      if (!shown.current) return;
+      const list = frame.querySelector<HTMLElement>('.ask-thread-list');
+      const composer = frame.querySelector<HTMLElement>('.composer-content');
+      const listHeight = list ? Math.ceil(list.getBoundingClientRect().height) : 0;
+      const composerHeight = composer ? Math.ceil(composer.getBoundingClientRect().height) : 0;
+      if (listHeight === 0 && composerHeight === 0) return;
+      // 44px surface vertical padding + 16px breathing room between thread and composer
+      const desired = Math.ceil(listHeight + composerHeight + 60);
+      if (Math.abs(desired - lastRequestedHeight.current) < 4) return;
+      lastRequestedHeight.current = desired;
+      void client.resizeWindow?.(desired).catch(() => {});
+    };
+    const schedule = () => {
+      if (rafId !== undefined) return;
+      rafId = window.requestAnimationFrame(syncHeight);
+    };
+    schedule();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
+    const list = frame.querySelector<HTMLElement>('.ask-thread-list');
+    const composer = frame.querySelector<HTMLElement>('.composer-content');
+    if (list) observer?.observe(list);
+    if (composer) observer?.observe(composer);
+    return () => {
+      if (rafId !== undefined) window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+    };
+  }, [client, expansion, snapshot, voiceQa]);
   const manual = manualReference?.conversationId === snapshot?.conversationId ? manualReference : undefined;
   const hasActiveOrCompletedTurn = Boolean(
     snapshot && (snapshot.turns.length > 0 || snapshot.activeTurnId !== null),

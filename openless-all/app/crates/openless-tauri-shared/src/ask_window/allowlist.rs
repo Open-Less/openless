@@ -9,6 +9,7 @@ pub fn restricted_command_allowed(command: &str) -> bool {
             | "ask_open_source"
             | "ask_window_hide"
             | "ask_expand_chat"
+            | "ask_resize_window"
             | "ask_new_conversation"
             | "ask_end_conversation"
             | "ask_submit"

@@ -359,10 +359,14 @@ impl AskHost {
         let committed_settings = self.entry_settings.read().map_err(|_| {
             BackendError::new(BackendErrorCode::Persistence, "askEntrySettingsUnavailable")
         })?;
-        let intent_mode = match committed_settings.intent_mode {
-            AskEntryIntentMode::SemanticHybrid => ask::AskIntentMode::SemanticHybrid,
-            AskEntryIntentMode::SeparateModel => ask::AskIntentMode::SeparateModel,
-            AskEntryIntentMode::MainModelTool => ask::AskIntentMode::MainModelTool,
+        let intent_mode = if generation.is_none() {
+            ask::AskIntentMode::DirectAnswer
+        } else {
+            match committed_settings.intent_mode {
+                AskEntryIntentMode::SemanticHybrid => ask::AskIntentMode::SemanticHybrid,
+                AskEntryIntentMode::SeparateModel => ask::AskIntentMode::SeparateModel,
+                AskEntryIntentMode::MainModelTool => ask::AskIntentMode::MainModelTool,
+            }
         };
         let app_grant = self.context.app_metadata_grant();
         let access = self.context_access();
@@ -1249,6 +1253,21 @@ pub async fn ask_expand_chat(
     desktop
         .inner()
         .expand_chat(window, conversation_id)
+        .await
+        .map_err(|message| json!({"code":"platform","message":message}))?;
+    Ok(Value::Null)
+}
+
+#[tauri::command]
+pub async fn ask_resize_window(
+    window: WebviewWindow,
+    desktop: State<'_, Arc<super::Desktop>>,
+    height: f64,
+) -> IpcResult {
+    authorize(&window)?;
+    desktop
+        .inner()
+        .resize_window(window, height)
         .await
         .map_err(|message| json!({"code":"platform","message":message}))?;
     Ok(Value::Null)

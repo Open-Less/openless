@@ -401,6 +401,7 @@ async fn listen(desktop: Weak<Desktop>, mut inbox: mpsc::UnboundedReceiver<Messa
                             "[voice-qa] stop gesture_id={gesture_id} recording_id={} record_ms={record_ms}",
                             recording.id
                         );
+                        desktop.suppress_capsule_for_recording(recording.id);
                         desktop.ports.hide_voice_qa_capsule();
                         match desktop.ports.open_voice_qa_conversation() {
                             Ok(conversation_id) => {
@@ -423,7 +424,7 @@ async fn listen(desktop: Weak<Desktop>, mut inbox: mpsc::UnboundedReceiver<Messa
                         let desktop_show = desktop.clone();
                         let epoch = recording.epoch;
                         tauri::async_runtime::spawn(async move {
-                            if let Err(error) = desktop_show.show_voice_qa_window(epoch).await {
+                            if let Err(error) = desktop_show.show_voice_qa_window(gesture_id, epoch).await {
                                 log::warn!("[voice-qa] could not show ask window: {error}");
                             }
                         });
@@ -444,6 +445,7 @@ async fn listen(desktop: Weak<Desktop>, mut inbox: mpsc::UnboundedReceiver<Messa
                             );
                             recording.cancel(&desktop);
                             clear_voice_qa_owners(&desktop, recording.id);
+                            desktop.suppress_capsule_for_recording(recording.id);
                             desktop.bump_voice_qa_epoch();
                             desktop.ports.revoke_requests();
                             desktop.ports.hide_voice_qa_capsule();
@@ -464,11 +466,12 @@ async fn listen(desktop: Weak<Desktop>, mut inbox: mpsc::UnboundedReceiver<Messa
                         if voice_qa.as_ref().is_some_and(|rec| rec.id == id && rec.gesture_id == gesture_id) {
                             let recording = voice_qa.take().unwrap();
                             clear_voice_qa_owners(&desktop, recording.id);
-                            super::hotkey::finish_voice_qa(Some(recording.gesture_id));
+                            desktop.suppress_capsule_for_recording(recording.id);
                             if recording.cancelled.load(Ordering::Acquire)
                                 || desktop.voice_qa_epoch() != recording.epoch
                                 || matches!(code, BackendErrorCode::Cancelled)
                             {
+                                super::hotkey::finish_voice_qa(Some(recording.gesture_id));
                                 continue;
                             }
                             let error_code = classify_backend_error_code(code, &message);
@@ -488,7 +491,7 @@ async fn listen(desktop: Weak<Desktop>, mut inbox: mpsc::UnboundedReceiver<Messa
                             let desktop_show = desktop.clone();
                             let epoch = recording.epoch;
                             tauri::async_runtime::spawn(async move {
-                                let _ = desktop_show.show_voice_qa_window(epoch).await;
+                                let _ = desktop_show.show_voice_qa_window(gesture_id, epoch).await;
                             });
                         }
                     }
@@ -545,6 +548,8 @@ fn handle_voice_qa_transcribed(
     raw_text: &str,
 ) {
     clear_voice_qa_owners(desktop, recording.id);
+    desktop.suppress_capsule_for_recording(recording.id);
+    desktop.ports.hide_voice_qa_capsule();
     let asr_ms = recording
         .stopped_at
         .map(|stopped| stopped.elapsed().as_millis())
@@ -565,11 +570,11 @@ fn handle_voice_qa_transcribed(
             "empty_transcript",
             "No speech detected.",
         )));
-        super::hotkey::finish_voice_qa(Some(recording.gesture_id));
         let desktop_show = desktop.clone();
+        let gesture_id = recording.gesture_id;
         let epoch = recording.epoch;
         tauri::async_runtime::spawn(async move {
-            let _ = desktop_show.show_voice_qa_window(epoch).await;
+            let _ = desktop_show.show_voice_qa_window(gesture_id, epoch).await;
         });
         return;
     };
@@ -578,7 +583,6 @@ fn handle_voice_qa_transcribed(
             "[voice-qa] duplicate submission suppressed recording_id={}",
             recording.id
         );
-        super::hotkey::finish_voice_qa(Some(recording.gesture_id));
         return;
     }
     let conversation_id = match recording.conversation_id {
@@ -595,7 +599,7 @@ fn handle_voice_qa_transcribed(
                     "ask-connection",
                     error,
                 )));
-                super::hotkey::finish_voice_qa(Some(recording.gesture_id));
+                super::hotkey::notify_voice_qa_window_open(recording.gesture_id);
                 return;
             }
         },
@@ -611,7 +615,7 @@ fn handle_voice_qa_transcribed(
         recording.id,
         conversation_id,
     )));
-    super::hotkey::finish_voice_qa(Some(recording.gesture_id));
+    super::hotkey::notify_voice_qa_window_open(recording.gesture_id);
     let desktop_submit = desktop.clone();
     let epoch = recording.epoch;
     let recording_id = recording.id;
@@ -654,8 +658,9 @@ fn handle_voice_qa_transcribed(
 
 fn handle_voice_qa_failed(desktop: &Arc<Desktop>, recording: ActiveVoiceQa, reason: &str) {
     clear_voice_qa_owners(desktop, recording.id);
-    super::hotkey::finish_voice_qa(Some(recording.gesture_id));
+    desktop.suppress_capsule_for_recording(recording.id);
     if recording.cancelled.load(Ordering::Acquire) || desktop.voice_qa_epoch() != recording.epoch {
+        super::hotkey::finish_voice_qa(Some(recording.gesture_id));
         return;
     }
     let error_code = classify_voice_qa_dictation_error(reason);
@@ -673,9 +678,10 @@ fn handle_voice_qa_failed(desktop: &Arc<Desktop>, recording: ActiveVoiceQa, reas
         reason,
     )));
     let desktop_show = desktop.clone();
+    let gesture_id = recording.gesture_id;
     let epoch = recording.epoch;
     tauri::async_runtime::spawn(async move {
-        let _ = desktop_show.show_voice_qa_window(epoch).await;
+        let _ = desktop_show.show_voice_qa_window(gesture_id, epoch).await;
     });
 }
 

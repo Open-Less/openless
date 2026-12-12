@@ -11,7 +11,7 @@ import {
   Info,
   RotateCcw,
 } from 'lucide-react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { motion, useReducedMotion } from 'motion/react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   askErrorCode,
@@ -124,6 +124,7 @@ export function ConversationLayout({
   const copyTimer = useRef<number>();
   const [copiedTurnId, setCopiedTurnId] = useState<string>();
   const [jumpVisible, setJumpVisible] = useState(false);
+  const [overflowing, setOverflowing] = useState(false);
   const reduced = useReducedMotion();
   const locale = askLocale();
   const labels = conversationActionLabels(locale);
@@ -149,8 +150,10 @@ export function ConversationLayout({
   const refreshScroll = useCallback(() => {
     const thread = threadRef.current;
     if (!thread) return;
+    const isOverflowing = thread.scrollHeight > thread.clientHeight + 6;
+    setOverflowing(isOverflowing);
     if (follow.current) thread.scrollTop = thread.scrollHeight;
-    setJumpVisible(!follow.current && thread.scrollHeight - thread.clientHeight - thread.scrollTop > 24);
+    setJumpVisible(isOverflowing && !follow.current && thread.scrollHeight - thread.clientHeight - thread.scrollTop > 24);
   }, []);
 
   useLayoutEffect(() => {
@@ -180,16 +183,18 @@ export function ConversationLayout({
         {expanded && turns.length > 0 && (
           <div
             ref={threadRef}
-            className="ask-thread -mx-2 min-h-0 flex-1 overflow-y-auto px-2 pb-8 [scrollbar-width:none]"
-            style={{ maskImage: FADE, WebkitMaskImage: FADE }}
+            className="ask-thread -mx-2 min-h-0 flex-1 overflow-y-auto px-2 pb-4 [scrollbar-width:none]"
+            style={overflowing ? { maskImage: FADE, WebkitMaskImage: FADE } : undefined}
             onScroll={(event) => {
               const thread = event.currentTarget;
+              const isOverflowing = thread.scrollHeight > thread.clientHeight + 6;
+              setOverflowing(isOverflowing);
               const atBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight <= 24;
               follow.current = atBottom;
-              setJumpVisible(!atBottom);
+              setJumpVisible(isOverflowing && !atBottom);
             }}
           >
-            <div ref={listRef} className="flex min-h-full flex-col justify-end gap-8 pt-40">
+            <div ref={listRef} className="ask-thread-list flex flex-col gap-5 pt-9 pb-2">
               {turns.map((turn) => {
                 const { state, label } = statusFor(turn, locale);
                 const answerText = turn.assistantMessage?.text ?? '';
@@ -233,20 +238,15 @@ export function ConversationLayout({
                         <AiStatus state={state} label={label} />
                       </div>
                       <ToolActivity tools={turn.tools} />
-                      <AnimatePresence initial={false}>
-                        {turn.assistantMessage?.text && (
-                          <motion.p
-                            key={turn.assistantMessage.messageId}
-                            data-message-id={turn.assistantMessage.messageId}
-                            initial={reduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
-                            animate={{ opacity: 1, height: 'auto' }}
-                            transition={{ duration: (reduced ? motionDuration.reduced : motionDuration.md) / 1000, ease: motionCurve.out }}
-                            className="assistant-text font-runde text-[15px] leading-6 whitespace-pre-wrap break-words"
-                          >
-                            {turn.assistantMessage.text}
-                          </motion.p>
-                        )}
-                      </AnimatePresence>
+                      {turn.assistantMessage?.text && (
+                        <p
+                          key={turn.assistantMessage.messageId}
+                          data-message-id={turn.assistantMessage.messageId}
+                          className="assistant-text font-runde text-[15px] leading-6 whitespace-pre-wrap break-words"
+                        >
+                          {turn.assistantMessage.text}
+                        </p>
+                      )}
 
                       {turnErrorText && (
                         <div className="turn-error-callout" role="alert">

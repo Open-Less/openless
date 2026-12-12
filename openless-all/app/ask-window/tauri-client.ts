@@ -37,6 +37,7 @@ export const tauriAskClient: AskClient = {
   hide: () => invoke('ask_window_hide'),
   cancelVoiceQa: () => invoke('ask_window_hide'),
   expandChat: (conversationId, turnId) => invoke('ask_expand_chat', { conversationId, turnId }),
+  resizeWindow: (height) => invoke('ask_resize_window', { height }),
   syncEditor: (focus, editor) => invoke('ask_sync_editor', { ...focus, editor }),
   acknowledgeVoice: (recordingId) => invoke('ask_ack_voice', { recordingId }),
   onEvent: (handler) => onWindowMessage<AskEvent>('ask:event', handler),

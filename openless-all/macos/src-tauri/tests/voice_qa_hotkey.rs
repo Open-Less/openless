@@ -1328,3 +1328,117 @@ fn space_first_buffering_contract_works_for_fn_and_non_fn_bindings() {
         assert!(!voice_qa_is_active());
     }
 }
+
+// 16. Enter confirms recording in Armed state and consumes Return pair cleanly
+#[test]
+fn enter_key_in_armed_stops_and_submits_and_consumes_pair() {
+    let (_guard, desktop) = acquire_harness();
+    const KEY_RETURN: u16 = 36;
+
+    assert_eq!(
+        set_binding(&fn_binding(), HotkeyMode::Auto),
+        Availability::Available
+    );
+    assert_eq!(keyboard_edge(KEY_FN, true, false, false), Disposition::Pass);
+    assert_eq!(
+        keyboard_edge(KEY_SPACE, true, false, false),
+        Disposition::Consume
+    );
+    let gesture_id = match wait_for_voice_qa_count(&desktop, 1)[0] {
+        VoiceQaGestureAction::Start { gesture_id } => gesture_id,
+        other => panic!("expected Start, got {other:?}"),
+    };
+    assert_eq!(
+        keyboard_edge(KEY_SPACE, false, false, false),
+        Disposition::Consume
+    );
+    assert_eq!(keyboard_edge(KEY_FN, false, false, false), Disposition::Pass);
+
+    // Pressing Enter while Armed confirms & stops recording, consuming Enter↓/Enter↑.
+    assert_eq!(
+        keyboard_edge(KEY_RETURN, true, false, false),
+        Disposition::Consume
+    );
+    assert_eq!(
+        keyboard_edge(KEY_RETURN, true, true, false),
+        Disposition::Consume
+    );
+    assert_eq!(
+        keyboard_edge(KEY_RETURN, false, false, false),
+        Disposition::Consume
+    );
+    assert_eq!(
+        wait_for_voice_qa_count(&desktop, 2),
+        vec![
+            VoiceQaGestureAction::Start { gesture_id },
+            VoiceQaGestureAction::StopAndSubmit { gesture_id },
+        ]
+    );
+    assert!(desktop.ports.dictation_edges().is_empty());
+    finish_voice_qa(Some(gesture_id));
+    assert!(!voice_qa_is_active());
+}
+
+// 17. Open Voice Q&A window passes Enter for typing and dismisses cleanly on Fn without ordinary dictation
+#[test]
+fn fn_dismisses_open_voice_qa_window_without_ordinary_dictation_and_window_open_passes_enter() {
+    let (_guard, desktop) = acquire_harness();
+    const KEY_RETURN: u16 = 36;
+
+    assert_eq!(
+        set_binding(&fn_binding(), HotkeyMode::Auto),
+        Availability::Available
+    );
+    assert_eq!(keyboard_edge(KEY_FN, true, false, false), Disposition::Pass);
+    assert_eq!(
+        keyboard_edge(KEY_SPACE, true, false, false),
+        Disposition::Consume
+    );
+    let gesture_id = match wait_for_voice_qa_count(&desktop, 1)[0] {
+        VoiceQaGestureAction::Start { gesture_id } => gesture_id,
+        other => panic!("expected Start, got {other:?}"),
+    };
+    assert_eq!(
+        keyboard_edge(KEY_SPACE, false, false, false),
+        Disposition::Consume
+    );
+    assert_eq!(keyboard_edge(KEY_FN, false, false, false), Disposition::Pass);
+    assert_eq!(
+        keyboard_edge(KEY_RETURN, true, false, false),
+        Disposition::Consume
+    );
+    assert_eq!(
+        keyboard_edge(KEY_RETURN, false, false, false),
+        Disposition::Consume
+    );
+    assert_eq!(wait_for_voice_qa_count(&desktop, 2).len(), 2);
+
+    // Host opens the Ask window -> hotkey enters WindowOpen.
+    ask_window::hotkey::notify_voice_qa_window_open(gesture_id);
+    assert!(voice_qa_is_active());
+
+    // While WindowOpen, Enter passes through (Disposition::Stock) so typing in composer submits.
+    assert_eq!(
+        keyboard_edge(KEY_RETURN, true, false, false),
+        Disposition::Stock
+    );
+    assert_eq!(
+        keyboard_edge(KEY_RETURN, false, false, false),
+        Disposition::Stock
+    );
+
+    // Pressing Fn while WindowOpen emits Dismiss and absorbs Fn↓/Fn↑ without starting dictation.
+    assert_eq!(keyboard_edge(KEY_FN, true, false, false), Disposition::Pass);
+    assert_eq!(keyboard_edge(KEY_FN, false, false, false), Disposition::Pass);
+    assert_eq!(
+        wait_for_voice_qa_count(&desktop, 3),
+        vec![
+            VoiceQaGestureAction::Start { gesture_id },
+            VoiceQaGestureAction::StopAndSubmit { gesture_id },
+            VoiceQaGestureAction::Dismiss { gesture_id },
+        ]
+    );
+    assert!(!voice_qa_is_active());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(desktop.ports.dictation_edges().is_empty());
+}

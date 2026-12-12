@@ -113,7 +113,7 @@ body,
   height: 100%;
   align-items: center;
   flex-direction: column;
-  padding: 24px clamp(12px, 4vw, 24px) 32px;
+  padding: 18px clamp(12px, 4vw, 24px) 22px;
 }
 
 .composer-surface {
@@ -123,7 +123,7 @@ body,
 
 .ask-layout-column {
   display: flex;
-  width: min(560px, 100%);
+  width: min(600px, 100%);
   min-height: 0;
   flex: 1;
   flex-direction: column;
@@ -135,6 +135,10 @@ body,
   width: 100%;
   max-height: 100%;
   margin: auto auto 0;
+}
+
+.transcript-surface .composer-content {
+  margin-top: 12px;
 }
 
 .composer-content .composer {

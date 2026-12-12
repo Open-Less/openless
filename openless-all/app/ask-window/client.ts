@@ -192,6 +192,7 @@ export interface AskClient {
   hide(): Promise<void>;
   cancelVoiceQa?(): Promise<void>;
   expandChat?(conversationId: string, turnId: string): Promise<void>;
+  resizeWindow?(height: number): Promise<void>;
   syncEditor?(focus: AskFocus, editor: AskEditor): Promise<boolean>;
   acknowledgeVoice?(recordingId: string): Promise<boolean>;
   onEvent(handler: (event: AskEvent) => void): Promise<() => void>;

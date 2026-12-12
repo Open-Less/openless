@@ -62,9 +62,23 @@ impl ScreenPoint {
     }
 }
 
+const MIN_DYNAMIC_HEIGHT: f64 = 180.0;
+const MAX_DYNAMIC_HEIGHT: f64 = 780.0;
+const INITIAL_EXPANDED_HEIGHT: f64 = 320.0;
+const DYNAMIC_EXPANDED_WIDTH: f64 = 680.0;
+
 pub(super) fn position(
     window: &WebviewWindow,
     at: ScreenPoint,
+    expanded: bool,
+) -> Result<(), String> {
+    position_with_height(window, at, None, expanded)
+}
+
+pub(super) fn position_with_height(
+    window: &WebviewWindow,
+    at: ScreenPoint,
+    target_height: Option<f64>,
     expanded: bool,
 ) -> Result<(), String> {
     let native = window
@@ -96,31 +110,41 @@ pub(super) fn position(
         let frame: NSRect = msg_send![selected, frame];
         let work: NSRect = msg_send![selected, visibleFrame];
         let scale: f64 = msg_send![selected, backingScaleFactor];
-        let (nominal_width, nominal_height, bottom) = if expanded {
-            (
-                CONVERSATION_WIDTH,
-                CONVERSATION_HEIGHT,
-                work.origin.y + WINDOW_GAP,
-            )
+        let max_width = (work.size.width - WINDOW_GAP * 2.0).max(320.0);
+        let max_height = (work.size.height - WINDOW_GAP * 2.0)
+            .min(MAX_DYNAMIC_HEIGHT)
+            .max(MIN_DYNAMIC_HEIGHT);
+        let preferred_bottom = (frame.origin.y + COMPOSER_BOTTOM_PIXELS / scale.max(1.0)
+            - COMPOSER_CONTENT_INSET_POINTS)
+            .max(work.origin.y + WINDOW_GAP);
+        let (width, height) = if let Some(requested_height) = target_height {
+            let nominal_width = if expanded {
+                DYNAMIC_EXPANDED_WIDTH
+            } else {
+                COMPOSER_WIDTH
+            };
+            let width = nominal_width.min(max_width);
+            let height = requested_height.clamp(MIN_DYNAMIC_HEIGHT, max_height);
+            (width, height)
+        } else if expanded {
+            let width = DYNAMIC_EXPANDED_WIDTH.min(max_width);
+            let height = INITIAL_EXPANDED_HEIGHT.clamp(MIN_DYNAMIC_HEIGHT, max_height);
+            (width, height)
         } else {
-            (
-                COMPOSER_WIDTH,
-                COMPOSER_HEIGHT,
-                (frame.origin.y + COMPOSER_BOTTOM_PIXELS / scale.max(1.0)
-                    - COMPOSER_CONTENT_INSET_POINTS)
-                    .max(work.origin.y),
-            )
+            let fit = ((work.size.width - WINDOW_GAP * 2.0) / COMPOSER_WIDTH)
+                .min((work.origin.y + work.size.height - preferred_bottom - WINDOW_GAP) / COMPOSER_HEIGHT)
+                .clamp(0.01, 1.0);
+            (COMPOSER_WIDTH * fit, COMPOSER_HEIGHT * fit)
         };
-        let fit = ((work.size.width - WINDOW_GAP * 2.0) / nominal_width)
-            .min((work.origin.y + work.size.height - bottom - WINDOW_GAP) / nominal_height)
-            .clamp(0.01, 1.0);
-        let width = nominal_width * fit;
-        let height = nominal_height * fit;
+        let top_limit = work.origin.y + work.size.height - WINDOW_GAP;
+        let bottom = preferred_bottom
+            .min((top_limit - height).max(work.origin.y + WINDOW_GAP))
+            .max(work.origin.y + WINDOW_GAP);
         let ask = NSRect::new(
             NSPoint::new(work.origin.x + (work.size.width - width) / 2.0, bottom),
             NSSize::new(width, height),
         );
-        let _: () = msg_send![native, setFrame: ask, display: Bool::NO];
+        let _: () = msg_send![native, setFrame: ask, display: Bool::YES];
     }
     Ok(())
 }

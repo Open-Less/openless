@@ -142,6 +142,7 @@ pub(crate) enum VoiceQaGestureAction {
     Start { gesture_id: u64 },
     StopAndSubmit { gesture_id: u64 },
     Cancel { gesture_id: u64 },
+    Dismiss { gesture_id: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +239,12 @@ pub(crate) fn finish_voice_qa(gesture_id: Option<u64>) {
     }
 }
 
+pub(crate) fn notify_voice_qa_window_open(gesture_id: u64) {
+    if let Some(runtime) = RUNTIME.get() {
+        runtime.native.lock().mark_voice_qa_window_open(gesture_id);
+    }
+}
+
 pub(crate) fn voice_qa_is_active() -> bool {
     RUNTIME
         .get()
@@ -318,6 +325,9 @@ enum VoiceQaState {
     Finalizing {
         gesture_id: u64,
     },
+    WindowOpen {
+        gesture_id: u64,
+    },
 }
 
 impl VoiceQaState {
@@ -325,12 +335,22 @@ impl VoiceQaState {
         !matches!(self, Self::Idle)
     }
 
+    fn is_capturing_or_finalizing(self) -> bool {
+        matches!(
+            self,
+            Self::RecordingAwaitRelease { .. }
+                | Self::RecordingArmed { .. }
+                | Self::Finalizing { .. }
+        )
+    }
+
     fn gesture_id(self) -> Option<u64> {
         match self {
             Self::Idle => None,
             Self::RecordingAwaitRelease { gesture_id, .. }
             | Self::RecordingArmed { gesture_id }
-            | Self::Finalizing { gesture_id } => Some(gesture_id),
+            | Self::Finalizing { gesture_id }
+            | Self::WindowOpen { gesture_id } => Some(gesture_id),
         }
     }
 }
@@ -347,6 +367,8 @@ struct Native {
     fn_only_down_clean: bool,
     voice_qa: VoiceQaState,
     fn_stop_consumed: bool,
+    fn_dismiss_at: Option<Instant>,
+    enter_stop_consumed: Option<u16>,
     voice_qa_escape_captured: bool,
 }
 
@@ -405,11 +427,34 @@ impl Native {
 
     fn cancel_voice_qa(&mut self, tx: &mpsc::UnboundedSender<Message>) {
         if let Some(gesture_id) = self.voice_qa.gesture_id() {
+            let was_window_open = matches!(self.voice_qa, VoiceQaState::WindowOpen { .. });
             self.voice_qa = VoiceQaState::Idle;
-            let _ = tx.send(Message::VoiceQa(VoiceQaGestureAction::Cancel { gesture_id }));
+            let action = if was_window_open {
+                VoiceQaGestureAction::Dismiss { gesture_id }
+            } else {
+                VoiceQaGestureAction::Cancel { gesture_id }
+            };
+            let _ = tx.send(Message::VoiceQa(action));
         }
         self.fn_stop_consumed = false;
+        self.fn_dismiss_at = None;
+        self.enter_stop_consumed = None;
         self.voice_qa_escape_captured = false;
+    }
+
+    fn mark_voice_qa_window_open(&mut self, gesture_id: u64) {
+        match self.voice_qa {
+            VoiceQaState::Finalizing { gesture_id: current }
+            | VoiceQaState::WindowOpen { gesture_id: current }
+                if current == gesture_id =>
+            {
+                self.voice_qa = VoiceQaState::WindowOpen { gesture_id };
+            }
+            VoiceQaState::Idle => {
+                self.voice_qa = VoiceQaState::WindowOpen { gesture_id };
+            }
+            _ => {}
+        }
     }
 
     fn finish_voice_qa(&mut self, gesture_id: Option<u64>) {
@@ -421,7 +466,9 @@ impl Native {
             self.voice_qa = VoiceQaState::Idle;
             if self.modifiers & FN == 0 {
                 self.fn_stop_consumed = false;
+                self.fn_dismiss_at = None;
             }
+            self.enter_stop_consumed = None;
         }
     }
 
@@ -462,16 +509,20 @@ impl Native {
             if down && self.voice_qa_escape_captured {
                 return Disposition::Consume;
             }
-            if down && !repeat && !disabled {
+            if down && !repeat && !disabled && self.voice_qa.is_capturing_or_finalizing() {
                 if let Some(gesture_id) = self.voice_qa.gesture_id() {
                     self.voice_qa = VoiceQaState::Idle;
                     self.voice_qa_escape_captured = true;
                     self.fn_stop_consumed = self.modifiers & FN != 0;
+                    self.enter_stop_consumed = None;
                     let _ = tx.send(Message::VoiceQa(VoiceQaGestureAction::Cancel { gesture_id }));
                     return Disposition::Consume;
                 }
             }
-            if self.voice_qa.is_active() {
+            if self.voice_qa.is_capturing_or_finalizing() {
+                return Disposition::Stock;
+            }
+            if matches!(self.voice_qa, VoiceQaState::WindowOpen { .. }) {
                 return Disposition::Stock;
             }
             if down && !disabled {
@@ -489,6 +540,26 @@ impl Native {
                 }
                 self.escape_captured = true;
                 return Disposition::Consume;
+            }
+        }
+        if key == RETURN || key == KEYPAD_ENTER {
+            if !down && self.enter_stop_consumed == Some(key) {
+                self.enter_stop_consumed = None;
+                return Disposition::Consume;
+            }
+            if down && repeat && self.enter_stop_consumed == Some(key) {
+                return Disposition::Consume;
+            }
+            if down && !repeat && !disabled && self.modifiers == 0 {
+                if let VoiceQaState::RecordingArmed { gesture_id } = self.voice_qa {
+                    self.voice_qa = VoiceQaState::Finalizing { gesture_id };
+                    self.enter_stop_consumed = Some(key);
+                    self.released_fn_tap = None;
+                    let _ = tx.send(Message::VoiceQa(VoiceQaGestureAction::StopAndSubmit {
+                        gesture_id,
+                    }));
+                    return Disposition::Consume;
+                }
             }
         }
         if key == SPACE {
@@ -522,7 +593,9 @@ impl Native {
                         Disposition::Stock
                     };
                 }
-                VoiceQaState::RecordingArmed { .. } | VoiceQaState::Finalizing { .. } => {
+                VoiceQaState::RecordingArmed { .. }
+                | VoiceQaState::Finalizing { .. }
+                | VoiceQaState::WindowOpen { .. } => {
                     let handled = self.space.edge(down, repeat, || false);
                     return if handled {
                         Disposition::Consume
@@ -540,6 +613,8 @@ impl Native {
                 let paired_primary = &mut self.paired_primary;
                 let released_fn_tap = &mut self.released_fn_tap;
                 let fn_only_down_clean = &mut self.fn_only_down_clean;
+                let fn_dismiss_at = &mut self.fn_dismiss_at;
+                let fn_stop_consumed = &mut self.fn_stop_consumed;
                 let voice_qa = &mut self.voice_qa;
                 self.space.edge(down, repeat, || {
                     if disabled
@@ -549,7 +624,13 @@ impl Native {
                     {
                         return false;
                     }
-                    let can_start = if binding.is_some_and(is_mac_fn) {
+                    let dismissed_chord =
+                        fn_dismiss_at.is_some_and(|at| at.elapsed() < FN_GRACE);
+                    let can_start = if dismissed_chord {
+                        *fn_dismiss_at = None;
+                        *fn_stop_consumed = false;
+                        true
+                    } else if binding.is_some_and(is_mac_fn) {
                         if let Some(held_state) = held.as_mut().filter(|held_state| {
                             is_mac_fn(held_state.stroke.binding)
                                 && !held_state.chord_taken
@@ -703,9 +784,26 @@ impl Native {
                     }
                     return Disposition::Pass;
                 }
+                VoiceQaState::WindowOpen { gesture_id } => {
+                    self.fn_only_down_clean = false;
+                    if down && !repeat && !disabled && self.modifiers == FN {
+                        self.voice_qa = VoiceQaState::Idle;
+                        self.fn_stop_consumed = true;
+                        self.fn_dismiss_at = Some(Instant::now());
+                        self.released_fn_tap = None;
+                        let _ = tx.send(Message::VoiceQa(VoiceQaGestureAction::Dismiss {
+                            gesture_id,
+                        }));
+                    } else if !down {
+                        self.fn_stop_consumed = false;
+                        self.fn_dismiss_at = None;
+                    }
+                    return Disposition::Pass;
+                }
                 VoiceQaState::Idle => {
                     if !down {
                         self.fn_only_down_clean = false;
+                        self.fn_dismiss_at = None;
                         if std::mem::take(&mut self.fn_stop_consumed) {
                             return Disposition::Pass;
                         }
@@ -715,6 +813,7 @@ impl Native {
                         }
                     } else {
                         self.fn_stop_consumed = false;
+                        self.fn_dismiss_at = None;
                         if !self.binding.is_some_and(is_mac_fn) {
                             self.fn_only_down_clean = !disabled && self.modifiers == FN;
                         }
@@ -1116,11 +1215,15 @@ impl Dispatch {
     }
 }
 
+const RETURN: u16 = 36;
+
 const SPACE: u16 = 49;
 
 const ESCAPE: u16 = 53;
 
 const FN_KEY: u16 = 63;
+
+const KEYPAD_ENTER: u16 = 76;
 
 fn native_modifier(key: u16) -> u16 {
     match key {

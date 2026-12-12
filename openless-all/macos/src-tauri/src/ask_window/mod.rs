@@ -181,6 +181,7 @@ pub(crate) struct Desktop {
     voice_result: Mutex<Option<voice::Delivery>>,
     voice_qa_ui: Mutex<Option<VoiceQaUiState>>,
     submitted_voice_recordings: Mutex<VecDeque<openless_core::SessionId>>,
+    suppressed_capsule_recordings: Mutex<VecDeque<openless_core::SessionId>>,
     recent_recordings: Mutex<VecDeque<openless_core::SessionId>>,
     voice: voice::Controller,
 }
@@ -281,6 +282,7 @@ impl Desktop {
             voice_result: Mutex::new(None),
             voice_qa_ui: Mutex::new(None),
             submitted_voice_recordings: Mutex::new(VecDeque::new()),
+            suppressed_capsule_recordings: Mutex::new(VecDeque::new()),
             recent_recordings: Mutex::new(VecDeque::new()),
             voice: voice::Controller::new(),
         });
@@ -386,6 +388,24 @@ impl Desktop {
         self.recent_recordings.lock().contains(&id)
     }
 
+    pub(super) fn suppress_capsule_for_recording(&self, id: openless_core::SessionId) {
+        let mut suppressed = self.suppressed_capsule_recordings.lock();
+        if !suppressed.contains(&id) {
+            suppressed.push_back(id);
+            if suppressed.len() > 16 {
+                suppressed.pop_front();
+            }
+        }
+    }
+
+    pub(crate) fn capsule_is_suppressed(&self, recording_id: &str) -> bool {
+        let Ok(uuid) = uuid::Uuid::parse_str(recording_id) else {
+            return false;
+        };
+        let id = openless_core::SessionId::from_uuid(uuid);
+        self.suppressed_capsule_recordings.lock().contains(&id)
+    }
+
     pub(super) fn voice_qa_epoch(&self) -> u64 {
         self.voice_qa_epoch.load(Ordering::Acquire)
     }
@@ -462,7 +482,11 @@ impl Desktop {
         );
     }
 
-    pub(super) async fn show_voice_qa_window(self: &Arc<Self>, epoch: u64) -> Result<(), String> {
+    pub(super) async fn show_voice_qa_window(
+        self: &Arc<Self>,
+        gesture_id: u64,
+        epoch: u64,
+    ) -> Result<(), String> {
         if !crate::build_identity::ask_anything_available() {
             return Err(UNAVAILABLE.into());
         }
@@ -485,6 +509,7 @@ impl Desktop {
             if !desktop.is_focused() {
                 focus_composer(&window)?;
             }
+            hotkey::notify_voice_qa_window_open(gesture_id);
             desktop.notify_frontend("ask-window:shown");
             if let Some(state) = desktop.voice_qa_ui_state() {
                 let _ = desktop.app.emit_to(
@@ -499,6 +524,23 @@ impl Desktop {
             Ok(())
         })
         .await
+    }
+
+    pub(super) fn dismiss_voice_qa_window(&self) {
+        self.bump_voice_qa_epoch();
+        self.voice.voice_qa_cancel(None);
+        self.ports.revoke_requests();
+        self.ports.hide_voice_qa_capsule();
+        self.set_voice_qa_ui(None);
+        let app = self.app.clone();
+        let _ = self.app.run_on_main_thread(move || {
+            if let (Some(window), Some(desktop)) = (
+                app.get_webview_window(LABEL),
+                app.try_state::<Arc<Desktop>>(),
+            ) {
+                let _ = desktop.hide(&window);
+            }
+        });
     }
 
     fn remember_recording(&self, id: openless_core::SessionId) {
@@ -656,6 +698,9 @@ impl Desktop {
             }
             hotkey::VoiceQaGestureAction::Cancel { gesture_id } => {
                 self.voice.voice_qa_cancel(Some(gesture_id));
+            }
+            hotkey::VoiceQaGestureAction::Dismiss { .. } => {
+                self.dismiss_voice_qa_window();
             }
         }
     }
@@ -918,6 +963,34 @@ impl Desktop {
         })
         .await
     }
+
+    pub(crate) async fn resize_window(
+        self: &Arc<Self>,
+        window: WebviewWindow,
+        height: f64,
+    ) -> Result<(), String> {
+        if !height.is_finite() {
+            return Ok(());
+        }
+        let generation = self.invocation_epoch.load(Ordering::Acquire);
+        let desktop = self.clone();
+        on_ui_thread(window, move |window| {
+            if desktop.invocation_epoch.load(Ordering::Acquire) != generation
+                || !window.is_visible().map_err(|error| error.to_string())?
+            {
+                return Ok(());
+            }
+            let expanded = desktop.expanded.load(Ordering::Acquire);
+            desktop
+                .placement
+                .lock()
+                .clone()
+                .unwrap_or_default()
+                .position_with_height(&window, Some(height), expanded)?;
+            Ok(())
+        })
+        .await
+    }
 }
 
 struct PendingOpen<'a>(&'a AtomicU64, u64);
@@ -940,6 +1013,15 @@ impl Placement {
 
     fn position(&self, window: &WebviewWindow, expanded: bool) -> Result<(), String> {
         macos_window::position(window, self.0, expanded)
+    }
+
+    fn position_with_height(
+        &self,
+        window: &WebviewWindow,
+        target_height: Option<f64>,
+        expanded: bool,
+    ) -> Result<(), String> {
+        macos_window::position_with_height(window, self.0, target_height, expanded)
     }
 }
 
