@@ -50,7 +50,7 @@ test('all nine acceptance surfaces are native, actionable, and in prototype grou
   let offset = -1;
   for (const group of groups) { const next = appearance.indexOf(group); assert.ok(next > offset, group); offset = next; }
   assert.match(read('components/settings/AppearanceSegment.ets'), /Segmented\(\{/);
-  assert.match(read('components/Kit.ets'), /SegmentButton\(\{ options: this\.options, selectedIndexes: \$indexes \}\)/);
+  assert.match(read('components/Kit.ets'), /SegmentButton\(\{ options: this\.options, selectedIndexes: \$indexes, maxFontScale: 2 \}\)/);
   assert.match(read('pages/Index.ets'), /canvasStyle === 'sky'/);
   assert.doesNotMatch(read('components/AppShell.ets'), /linearGradient/);
 });

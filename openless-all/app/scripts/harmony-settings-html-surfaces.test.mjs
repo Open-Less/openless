@@ -53,9 +53,12 @@ test('native settings switches retain the palette and request-only Core-confirme
   assert.match(source, /\.width\(51\)\.height\(31\)/);
   assert.doesNotMatch(source, /Circle\(|thumbX|animateTo|\.fill\(/);
   assert.match(source, /accessibilityRole\(AccessibilityRoleType\.SWITCH\)/);
-  assert.match(source, /hitTestBehavior\(this\.requestOnly \? HitTestMode\.None : HitTestMode\.Default\)/);
-  assert.match(source, /focusable\(!this\.requestOnly\)/);
-  assert.match(source, /accessibilityLevel\(this\.requestOnly \? 'no-hide-descendants' : 'auto'\)/);
+  assert.match(source, /hitTestBehavior\(HitTestMode\.None\)/);
+  assert.match(source, /focusable\(false\)/);
+  assert.match(source, /accessibilityLevel\('no-hide-descendants'\)/);
+  assert.match(source, /Button\(\{ type: ButtonType\.Normal \}\)/);
+  assert.match(source, /stopButtonKeyBubbling\(event\)/);
+  assert.doesNotMatch(source, /onChange\(|activateOnKey|nativeChange/);
   const controller = source.slice(0, source.indexOf('  build() {'))
     .replace('export struct', 'export class')
     .replace(/@(StorageLink|Watch)\('[^']*'\)\s*|@(State|Prop)\s*/g, '') + '\n}';
@@ -68,8 +71,6 @@ test('native settings switches retain the palette and request-only Core-confirme
   const requests = [];
   row.onToggle = (value) => requests.push(value);
   row.requestOnly = true;
-  row.nativeChange(true);
-  assert.deepEqual(requests, [], 'request-only switch cannot optimistically activate');
   row.requestChange();
   assert.equal(row.checked, false, 'a password/consent request does not turn on the switch');
   assert.deepEqual(requests, [true]);
@@ -79,8 +80,7 @@ test('native settings switches retain the palette and request-only Core-confirme
   assert.deepEqual(requests, [true, false]);
   row.requestOnly = false;
   row.requestChange();
-  assert.deepEqual(requests, [true, false], 'native switch click bubbling cannot duplicate a request');
-  row.nativeChange(false);
+  assert.equal(row.checked, true, 'ordinary settings also wait for a successful Core/flush acknowledgement');
   assert.deepEqual(requests, [true, false, false]);
 });
 

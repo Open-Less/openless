@@ -1,4 +1,6 @@
-# Harmony ArkUI 系统组件化（PR #1276，本地待复审）
+# Harmony ArkUI 系统组件化（PR #1276，初次实现记录）
+
+> 下文为 `6697ce0f2` 的实现和初次验证记录。独立复审发现的受控状态缺陷、修复及最新门禁结果见 [独立复审闭环](harmony-arkui-system-components-review.md)；以该记录描述的最终行为为准。
 
 ## 盘点与本轮边界
 

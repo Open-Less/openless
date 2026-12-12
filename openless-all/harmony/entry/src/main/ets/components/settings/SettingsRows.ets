@@ -118,7 +118,7 @@ export struct SettingsActionRow {
       }
       .width('100%').padding(0).backgroundColor(Color.Transparent)
       .enabled(this.usable).hoverEffect(HoverEffect.Highlight)
-      .accessibilityText(this.label)
+      .accessibilityText(this.label + (this.value.length > 0 ? '，' + this.value : ''))
       .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
       .onClick(() => { if (this.usable) this.onTap(); })
 
@@ -228,7 +228,7 @@ export struct SettingsMeterRow {
       }
       .width('100%').padding(0).backgroundColor(Color.Transparent)
       .hoverEffect(HoverEffect.Highlight)
-      .accessibilityText(this.title)
+      .accessibilityText([this.title, this.hint, this.label].filter((text: string) => text.length > 0).join('，'))
       .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
       .onClick(() => this.onTap())
 

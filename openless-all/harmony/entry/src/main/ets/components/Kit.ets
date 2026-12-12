@@ -442,7 +442,12 @@ export struct Segmented {
   aboutToAppear(): void { this.updateOptions(); }
 
   private syncSelection(): void {
-    this.indexes = this.selected >= 0 && this.selected < this.items.length ? [this.selected] : [];
+    const valid: boolean = Number.isInteger(this.selected) && this.selected >= 0 && this.selected < this.items.length;
+    if (valid) {
+      if (this.indexes.length !== 1 || this.indexes[0] !== this.selected) this.indexes = [this.selected];
+    } else if (this.indexes.length > 0) {
+      this.indexes = [];
+    }
   }
 
   private updateOptions(): void {
@@ -460,21 +465,28 @@ export struct Segmented {
 
   private selectionChanged(): void {
     const index: number = this.indexes.length === 1 ? this.indexes[0] : -1;
-    if (index >= 0 && index < this.items.length && index !== this.selected) this.onSelect(index);
+    // @Link is a user request, not a committed preference. A busy/rejected or
+    // asynchronous owner may leave selected unchanged, so restore it explicitly.
+    try {
+      if (Number.isInteger(index) && index >= 0 && index < this.items.length && index !== this.selected) this.onSelect(index);
+    } finally {
+      this.syncSelection();
+    }
   }
 
   build() {
     if (this.items.length >= 2 && this.items.length <= 5) {
-      SegmentButton({ options: this.options, selectedIndexes: $indexes })
+      SegmentButton({ options: this.options, selectedIndexes: $indexes, maxFontScale: 2 })
     } else {
       // The official component supports 2–5 options; never truncate larger dynamic sets.
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
         ForEach(this.items, (item: string, index: number) => {
-          Button(item, { type: ButtonType.Normal })
-            .fontSize(Type.caption)
-            .fontColor(index === this.selected ? Palette.text1() : Palette.text2())
-            .fontWeight(index === this.selected ? FontWeight.Medium : FontWeight.Normal)
-            .constraintSize({ minHeight: 30 })
+          Button({ type: ButtonType.Normal }) {
+            Text(item).fontSize(Type.caption).lineHeight(Leading.caption)
+              .fontColor(index === this.selected ? Palette.text1() : Palette.text2())
+              .fontWeight(index === this.selected ? FontWeight.Medium : FontWeight.Normal)
+          }
+            .constraintSize({ minHeight: Size.touch })
             .padding({ left: Space.sm, right: Space.sm }).margin(2)
             .backgroundColor(index === this.selected ? Palette.controlSelected() : Color.Transparent)
             .borderRadius(Radius.control).hoverEffect(HoverEffect.Highlight)
@@ -536,7 +548,7 @@ export struct SearchField {
       .textFont({ size: Type.body })
       .fontColor(Palette.text1()).placeholderColor(Palette.text3())
       .searchIcon({ color: Palette.text3(), size: Size.iconSmall })
-      .cancelButton({ style: CancelButtonStyle.INPUT })
+      .cancelButton({ style: CancelButtonStyle.INPUT, icon: { color: Palette.text3() } })
       .backgroundColor(Palette.cardAlt()).borderRadius(Radius.control)
       .accessibilityText(this.placeholder)
       .onChange((text: string) => this.onInput(text))
@@ -746,21 +758,23 @@ export struct SettingSwitch {
   @Prop label: string;
   @Prop hint: string = '';
   @Prop checked: boolean = false;
-  /** Password/consent flows must not visually turn on before Core confirms. */
+  /** Consent flows use success ink; ALL switches wait for their owner's value. */
   @Prop requestOnly: boolean = false;
   @Prop showDivider: boolean = true;
   onToggle: (value: boolean) => void = (value: boolean) => {};
 
-  private nativeChange(value: boolean): void {
-    if (!this.requestOnly) this.onToggle(value);
+  private requestChange(): void {
+    this.onToggle(!this.checked);
   }
 
-  private requestChange(): void {
-    if (this.requestOnly) this.onToggle(!this.checked);
+  private accessibilityLabel(): string {
+    return [this.label, this.hint].filter((text: string) => text.length > 0)
+      .map((text: string) => I18n.t(text, this.uiLanguage)).join('，');
   }
 
   build() {
     Column() {
+      Button({ type: ButtonType.Normal }) {
       Row({ space: Space.md }) {
         Column({ space: Space.xxs }) {
           Text(I18n.t(this.label, this.uiLanguage))
@@ -777,30 +791,29 @@ export struct SettingSwitch {
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
 
-        // Consent/password requests are owned by the row. The native switch is
-        // read-only in that mode: no optimistic thumb movement before Core commits.
+        // Toggle owns the native appearance, Button owns the only activation
+        // path. Never let its internal state get ahead of async Core/flush ACKs.
         Toggle({ type: ToggleType.Switch, isOn: this.checked })
           .width(51).height(31)
           .selectedColor(this.requestOnly ? Palette.success() : $r('app.color.c_settings_switch_on'))
           .switchPointColor(Color.White)
           .switchStyle({ unselectedColor: $r('app.color.c_settings_switch_off') })
-          .accessibilityText(I18n.t(this.label, this.uiLanguage))
-          .accessibilityLevel(this.requestOnly ? 'no-hide-descendants' : 'auto')
-          .hitTestBehavior(this.requestOnly ? HitTestMode.None : HitTestMode.Default)
-          .focusable(!this.requestOnly)
-          .onChange((value: boolean) => this.nativeChange(value))
+          .accessibilityLevel('no-hide-descendants')
+          .hitTestBehavior(HitTestMode.None)
+          .focusable(false)
       }
       .width('100%')
       .padding({ left: Space.md, right: Space.md, top: Space.sm, bottom: Space.sm })
-      .focusable(this.requestOnly)
-      .accessibilityLevel(this.requestOnly ? 'yes' : 'no')
+      .constraintSize({ minHeight: Size.touch })
+      }
+      .width('100%').padding(0).backgroundColor(Color.Transparent)
+      .hoverEffect(HoverEffect.Highlight)
+      .accessibilityLevel('yes')
       .accessibilityRole(AccessibilityRoleType.SWITCH)
-      .accessibilityText(I18n.t(this.label, this.uiLanguage))
+      .accessibilityText(this.accessibilityLabel())
       .accessibilityChecked(this.checked)
+      .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
       .onClick(() => this.requestChange())
-      .onKeyEvent((event: KeyEvent) => {
-        if (this.requestOnly) activateOnKey(event, () => this.requestChange());
-      })
 
       if (this.showDivider) {
         Divider()

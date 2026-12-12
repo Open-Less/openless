@@ -1,13 +1,12 @@
 import { I18n } from '../../common/I18n';
 import { Palette, Type } from '../../common/Theme';
-import { activateOnKey, PressFeedback } from '../Kit';
+import { stopButtonKeyBubbling } from '../Kit';
 import { symbolOf } from '../Icons';
 
 /** Wireframe L1: flat duo icon, readable label, trailing live value and disclosure. */
 @Component
 export struct SettingsEntryRow {
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
-  @State private press: PressFeedback = new PressFeedback();
   @Prop title: string;
   @Prop subtitle: string = '';
   @Prop symbol: string = 'settings';
@@ -20,6 +19,7 @@ export struct SettingsEntryRow {
 
   build() {
     Column() {
+      Button({ type: ButtonType.Normal }) {
       Row({ space: 14 }) {
         Stack() {
           if (this.icon !== undefined) {
@@ -50,12 +50,11 @@ export struct SettingsEntryRow {
       }
       .width('100%').constraintSize({ minHeight: this.featured ? 88 : 56 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-      .scale({ x: this.press.scale, y: this.press.scale })
-      .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, '', 0.985))
+      }
+      .width('100%').padding(0).backgroundColor(Color.Transparent)
       .hoverEffect(HoverEffect.Highlight)
-      .stateStyles({ pressed: { .opacity(0.6) }, normal: { .opacity(1) } })
-      .focusable(true).accessibilityText(I18n.t(this.title, this.uiLanguage) + ' ' + I18n.t(this.value, this.uiLanguage) + ' ' + I18n.t(this.subtitle, this.uiLanguage))
-      .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onTap()))
+      .accessibilityText(I18n.t(this.title, this.uiLanguage) + ' ' + I18n.t(this.value, this.uiLanguage) + ' ' + I18n.t(this.subtitle, this.uiLanguage))
+      .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
       .onClick(() => this.onTap())
       if (this.showDivider) {
         Divider().color(Palette.line()).strokeWidth(0.5).margin({ left: 62 })

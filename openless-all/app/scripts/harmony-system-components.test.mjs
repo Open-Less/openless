@@ -55,7 +55,7 @@ test('native segmentation synchronizes initial/external state without writes and
 test('segmentation respects the SDK 2–5 item limit and retains all larger dynamic choices', () => {
   const source = component('Segmented');
   assert.match(source, /this\.items\.length >= 2 && this\.items\.length <= 5/);
-  assert.match(source, /SegmentButton\(\{ options: this\.options, selectedIndexes: \$indexes \}\)/);
+  assert.match(source, /SegmentButton\(\{ options: this\.options, selectedIndexes: \$indexes, maxFontScale: 2 \}\)/);
   assert.match(source, /Flex\(\{ wrap: FlexWrap\.Wrap/);
   assert.match(source, /ForEach\(this\.items/);
   assert.doesNotMatch(source, /enableStateAnimation|onItemClicked|trackWidth|thumbX|PanGesture/);
@@ -75,7 +75,7 @@ test('shared and market searches delegate input, search glyph and clear handling
   const market = read('components/library/MarketSearchBar.ets');
   for (const source of [search, market]) {
     assert.match(source, /Search\(\{/);
-    assert.match(source, /cancelButton\(\{ style: CancelButtonStyle\.INPUT \}\)/);
+    assert.match(source, /cancelButton\(\{ style: CancelButtonStyle\.INPUT, icon: \{ color: Palette\.text3\(\) \} \}\)/);
     assert.match(source, /onChange\(\(text: string\) => this\.onInput\(text\)\)/);
     assert.doesNotMatch(source, /TextInput\(|market_search|onInput\(''\)/);
   }
@@ -96,4 +96,123 @@ test('shared settings rows delegate activation and disabled state to native Butt
   assert.match(row, /Button\(\{ type: ButtonType\.Normal \}\)/);
   assert.match(row, /stopButtonKeyBubbling\(event\)/);
   assert.doesNotMatch(row, /PressFeedback|activateOnKey|onTouch/);
+});
+
+// ArkUI @Watch callbacks are synchronous. Exercise re-entrant @Link writes,
+// rather than only calling the controller methods after a plain assignment.
+function watchSelection(row) {
+  let indexes = row.indexes;
+  let depth = 0;
+  Object.defineProperty(row, 'indexes', {
+    get: () => indexes,
+    set: value => {
+      indexes = value;
+      assert.ok(++depth < 8, 'restoring owner state must not loop');
+      try { row.selectionChanged(); } finally { depth--; }
+    },
+  });
+}
+
+test('native @Link requests roll back on busy/rejection, await async ACK and never echo external state', async () => {
+  const row = segment();
+  row.items = ['Traditional', 'Multimodal']; row.selected = 0; row.aboutToAppear();
+  watchSelection(row);
+  const requests = [];
+  row.onSelect = index => requests.push(index); // busy/failed owner does not commit
+  row.indexes = [1];
+  assert.deepEqual(requests, [1]);
+  assert.equal(JSON.stringify(row.indexes), '[0]');
+  row.indexes = [1];
+  assert.deepEqual(requests, [1, 1], 'the same choice is retryable after a failure');
+  assert.equal(JSON.stringify(row.indexes), '[0]');
+  let acknowledge;
+  const pending = new Promise(resolve => { acknowledge = resolve; });
+  row.onSelect = index => {
+    requests.push(index);
+    void pending.then(() => { row.selected = index; row.syncSelection(); });
+  };
+  row.indexes = [1];
+  assert.equal(JSON.stringify(row.indexes), '[0]', 'pending is not saved');
+  acknowledge(); await pending; await Promise.resolve();
+  assert.equal(JSON.stringify(row.indexes), '[1]');
+  assert.deepEqual(requests, [1, 1, 1], 'ACK and its watcher must not emit another request');
+  row.selected = 0; row.syncSelection();
+  assert.deepEqual(requests, [1, 1, 1]);
+  for (const invalid of [[], [-1], [2], [0, 1], [0.5], [NaN]]) {
+    row.indexes = invalid;
+    assert.equal(JSON.stringify(row.indexes), '[0]');
+  }
+  assert.deepEqual(requests, [1, 1, 1]);
+  row.onSelect = () => { throw new Error('request failed'); };
+  assert.throws(() => { row.indexes = [1]; }, /request failed/);
+  assert.equal(JSON.stringify(row.indexes), '[0]', 'even a throwing request cannot stick the native selection');
+});
+
+test('native selection accepts synchronous owner updates once and preserves localized/large choices', () => {
+  const row = segment(); row.items = ['A', 'B']; row.aboutToAppear(); watchSelection(row);
+  const requests = [];
+  row.onSelect = index => { requests.push(index); row.selected = index; row.syncSelection(); };
+  row.indexes = [1];
+  assert.deepEqual(requests, [1]);
+  assert.equal(JSON.stringify(row.indexes), '[1]');
+  row.items = ['甲', '乙']; row.updateOptions();
+  assert.deepEqual(requests, [1]);
+  assert.equal(row.options.buttons[1].text, '乙');
+  row.items = Array.from({ length: 6 }, (_, i) => `a long wrapped choice ${i}`); row.updateOptions();
+  row.selected = 5; row.syncSelection();
+  assert.equal(JSON.stringify(row.indexes), '[5]');
+  row.items = ['A', 'B']; row.selected = 0; row.updateOptions();
+  assert.equal(JSON.stringify(row.indexes), '[0]');
+  assert.deepEqual(requests, [1], '2–5/fallback transitions are external synchronization');
+  assert.match(component('Segmented'), /Button\(\{ type: ButtonType\.Normal \}\)\s*\{\s*Text\(item\)/,
+    'fallback must wrap Text, not truncate Button(label) to one line');
+});
+
+test('all switch input paths share one native Button, retain hints and cannot commit ahead of the owner', async () => {
+  const source = component('SettingSwitch');
+  const controller = source.slice(0, source.indexOf('  build() {'))
+    .replace('export struct', 'export class')
+    .replace(/@(StorageLink|Watch)\('[^']*'\)\s*|@(State|Prop)\s*/g, '') + '\n}';
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(controller, { compilerOptions: {
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
+  } }).outputText, { exports, I18n: { t: text => text } });
+  const row = new exports.SettingSwitch();
+  row.label = 'Voice'; row.hint = 'Local only';
+  assert.equal(row.accessibilityLabel(), 'Voice，Local only');
+  for (const consent of [false, true]) {
+    row.requestOnly = consent; row.checked = false;
+    const requests = [];
+    row.onToggle = value => requests.push(value);
+    row.requestChange(); row.requestChange();
+    assert.deepEqual(requests, [true, true], 'a rejected/busy action remains retryable');
+    assert.equal(row.checked, false, 'failure and consent cancellation cannot fake success');
+    let acknowledge;
+    const pending = new Promise(resolve => { acknowledge = resolve; });
+    row.onToggle = value => { void pending.then(() => { row.checked = value; }); };
+    row.requestChange();
+    assert.equal(row.checked, false);
+    acknowledge(); await pending; await Promise.resolve();
+    assert.equal(row.checked, true);
+    row.onToggle = value => requests.push(value);
+    row.requestChange();
+    assert.equal(row.checked, true, 'turning off also waits for the owner');
+    assert.equal(requests.at(-1), false);
+  }
+  assert.equal((source.match(/\.onClick\(/g) || []).length, 1);
+  assert.doesNotMatch(source, /\.onChange\(|activateOnKey|\.enabled\(false\)/);
+  assert.match(source, /hitTestBehavior\(HitTestMode\.None\)/);
+  assert.match(source, /focusable\(false\)/);
+  assert.match(source, /accessibilityChecked\(this\.checked\)/);
+  assert.match(source, /constraintSize\(\{ minHeight: Size\.touch \}\)/);
+});
+
+test('remaining L1 setting entries use native Button and grouped rows announce live values', () => {
+  const entry = read('components/settings/SettingsEntryRow.ets');
+  assert.match(entry, /Button\(\{ type: ButtonType\.Normal \}\)/);
+  assert.match(entry, /stopButtonKeyBubbling\(event\)/);
+  assert.doesNotMatch(entry, /PressFeedback|activateOnKey|onTouch|stateStyles/);
+  const rows = read('components/settings/SettingsRows.ets');
+  assert.match(rows, /accessibilityText\(this\.label \+ \(this\.value\.length/);
+  assert.match(rows, /accessibilityText\(\[this\.title, this\.hint, this\.label\]/);
 });

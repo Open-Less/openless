@@ -18,7 +18,7 @@ export struct MarketSearchBar {
         .id('market-search-input').layoutWeight(1).height(48)
         .textFont({ size: Type.label }).fontColor(Palette.text1()).placeholderColor(Palette.text3())
         .searchIcon({ size: 18, color: Palette.text3() })
-        .cancelButton({ style: CancelButtonStyle.INPUT })
+        .cancelButton({ style: CancelButtonStyle.INPUT, icon: { color: Palette.text3() } })
         .backgroundColor(Palette.card()).borderRadius(24).shadow(cardShadow())
         .accessibilityText(this.placeholder)
         .onFocus(() => this.onExpand()).onChange((text: string) => this.onInput(text))
