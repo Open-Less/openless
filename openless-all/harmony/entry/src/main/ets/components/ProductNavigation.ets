@@ -22,6 +22,7 @@ export struct ProductDock {
   @Prop route: string = Nav.OVERVIEW;
   @Prop navBarBottomVp: number = 0;
   @Link moreOpen: boolean;
+  @StorageLink('reduceMotion') reduceMotion: boolean = false;
   @StorageLink('styleSection') section: number = 0;
   /** Opaque stops are deterministic from the first composition frame. */
   private pillGradient(): LinearGradientOptions {
@@ -68,6 +69,7 @@ export struct ProductDock {
 
       Button({ type: ButtonType.Circle }) {
         SymbolGlyph(symbolOf('add')).fontSize(Size.iconLarge).fontColor([Palette.text1()])
+          .rotate({ angle: this.moreOpen ? 45 : 0 })
       }
       .id('dock-more')
       .width(DOCK_HEIGHT)
@@ -77,7 +79,11 @@ export struct ProductDock {
       .hoverEffect(HoverEffect.None)
       .scale({ x: this.press.value('more'), y: this.press.value('more') })
       .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, 'more', 0.92))
-      .onClick(() => { this.moreOpen = !this.moreOpen; })
+      .onClick(() => {
+        this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 200, curve: Curve.Friction }, () => {
+          this.moreOpen = !this.moreOpen;
+        });
+      })
       .linearGradient(this.pillGradient())
       .backgroundColor($r('app.color.c_dock_surface_lo'))
       .borderRadius(Radius.pill)
@@ -125,6 +131,7 @@ export struct ProductDock {
 @Component
 export struct DockMoreMenu {
   @Link moreOpen: boolean;
+  @StorageLink('reduceMotion') reduceMotion: boolean = false;
 
   build() {
     Column() {
@@ -145,7 +152,10 @@ export struct DockMoreMenu {
       .width('100%').height(Size.touch).borderRadius(Radius.control)
       .fontSize(Type.label).fontColor(Palette.text1()).backgroundColor(Color.Transparent)
       .onClick(() => {
-        this.moreOpen = false;
+        this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 180, curve: Curve.Friction }, () => {
+          this.moreOpen = false;
+        });
+        // Routing is synchronous and never waits for a presentation callback.
         Nav.go(route);
       })
   }

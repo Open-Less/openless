@@ -79,11 +79,12 @@ test('bottom searches use a linked native editor and one independent clear targe
   assert.match(market, /Search\(\{ value: \$\$this\.value, placeholder: this\.placeholder, controller: this\.controller \}\)/);
   assert.match(market, /CancelButtonStyle\.INVISIBLE/);
   assert.match(market, /enableKeyboardOnFocus\(true\)/);
-  assert.match(market, /onFocus\(\(\) => this\.onExpand\(\)\)/);
+  assert.match(market, /onFocus\(\(\) => \{\s*this\.getUIContext\(\)\.animateTo\([\s\S]*?duration: this\.reduceMotion \? 0 : 180[\s\S]*?this\.onExpand\(\)/);
+  assert.match(market, /this\.controller\.stopEditing\(\);\s*this\.getUIContext\(\)\.animateTo\([\s\S]*?this\.onClose\(\)/);
   assert.match(market, /onChange\(\(text: string\) => this\.onInput\(text\)\)/);
   assert.match(market, /onSubmit\(\(\) => this\.controller\.stopEditing\(\)\)/);
   assert.match(market, /if \(this\.expanded \|\| this\.value\.length > 0\) \{\s*Button\(/);
-  assert.match(market, /onClick\(\(\) => \{\s*this\.controller\.stopEditing\(\);\s*this\.onClose\(\)/);
+  assert.match(market, /onClick\(\(\) => \{\s*this\.controller\.stopEditing\(\);\s*this\.getUIContext\(\)\.animateTo\([\s\S]*?this\.onClose\(\)/);
 });
 
 test('native searches preserve aligned text and a full-size sibling clear button', () => {

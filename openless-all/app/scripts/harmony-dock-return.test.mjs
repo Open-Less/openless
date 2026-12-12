@@ -32,8 +32,14 @@ test('hidden Dock retains native host geometry and shadow nodes rather than coll
   assert.match(builder, /\.visibility\(this\.dockHidden\(\) \? Visibility\.Hidden : Visibility\.Visible\)/);
   assert.match(builder, /\.enabled\(!this\.dockHidden\(\)\)/);
   for (const file of ['AppShell', 'ProductNavigation', 'Nav']) {
-    assert.doesNotMatch(read('components/' + file + '.ets'), /setTimeout|setInterval|onAreaChange|\.animation\(/);
+    const source = read('components/' + file + '.ets');
+    assert.doesNotMatch(source, /setTimeout|setInterval|onAreaChange/);
+    // TransitionEffect.animation configures insertion/removal; it is not a
+    // component/AttributeModifier implicit animation of the retained dock.
+    assert.doesNotMatch(builder, /\.animation\(/);
+    if (file !== 'AppShell') assert.doesNotMatch(source, /\.animation\(/);
   }
+  assert.match(shell, /\.transition\(TransitionEffect\.OPACITY\.combine\([\s\S]*?this\.reduceMotion \? 0 : 10[\s\S]*?duration: this\.reduceMotion \? 0 : 200, curve: Curve\.Friction/);
   const kit = read('components/Kit.ets');
   const thumb = kit.slice(kit.indexOf('export struct SlidingSelection'), kit.indexOf('export struct CapsuleTrack'));
   assert.match(thumb, /\.onSizeChange\(/);

@@ -24,6 +24,7 @@ import { LocalAsrPage } from '../pages/ModelsPage';
 @Component
 export struct AppShell {
   @Link dockMoreOpen: boolean;
+  @StorageLink('reduceMotion') reduceMotion: boolean = false;
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @StorageLink('appearanceOpacity') appearanceOpacity: number = 1;
   @StorageLink('bp') bp: string = 'sm';
@@ -126,6 +127,9 @@ export struct AppShell {
         if (this.dockMoreOpen && !this.dockHidden()) {
           DockMoreMenu({ moreOpen: $dockMoreOpen })
             .margin({ right: Space.md, bottom: Layout.DOCK_HEIGHT + Space.xs })
+            .transition(TransitionEffect.OPACITY.combine(
+              TransitionEffect.translate({ y: this.reduceMotion ? 0 : 10 }))
+              .animation({ duration: this.reduceMotion ? 0 : 200, curve: Curve.Friction }))
         }
       }
       // Index owns system insets; the dock adds no second navigation inset.

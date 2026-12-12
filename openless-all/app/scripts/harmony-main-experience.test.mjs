@@ -18,11 +18,23 @@ test('dock + stays open across primary tab replacement, and only explicit action
   assert.doesNotMatch(dock, /bindMenu|bindPopup|setTimeout|@Watch|aboutToAppear|aboutToDisappear/, 'no window-level outside-tap dismissal or route reset');
   const routeChanges = [];
   const Nav = { openPrimary: (id) => routeChanges.push(id), go: (id) => routeChanges.push(id) };
-  const state = { moreOpen: false };
-  const runClick = (body, args = {}) => vm.runInNewContext(`(function () { ${body} })`, { Nav, ...args }).call(state);
-  const toggle = dock.match(/\.id\('dock-more'\)[\s\S]*?\.onClick\(\(\) => \{([^}]+)\}/)[1];
-  const selectTab = dock.match(/\.onClick\(\(\) => \{([^}]*Nav\.openPrimary\(id\);)\s*\}/)[1];
-  const selectAction = dock.match(/\.onClick\(\(\) => \{([^}]*Nav\.go\(route\);)\s*\}/)[1];
+  const animations = [];
+  const state = { moreOpen: false, reduceMotion: false,
+    getUIContext: () => ({ animateTo: (options, update) => { animations.push(options); update(); } }) };
+  const runClick = (body, args = {}) => vm.runInNewContext(`(function () { ${body} })`, { Nav, Curve: { Friction: 'friction' }, ...args }).call(state);
+  // Extract the complete handler, including nested native animation closures.
+  const handler = (source) => {
+    const start = source.indexOf('.onClick(() => {') + '.onClick(() => {'.length;
+    let depth = 1;
+    for (let end = start; end < source.length; end++) {
+      if (source[end] === '{') depth++;
+      if (source[end] === '}' && --depth === 0) return source.slice(start, end);
+    }
+    throw new Error('unterminated click handler');
+  };
+  const toggle = handler(dock.slice(dock.indexOf(".id('dock-more')")));
+  const selectTab = handler(dock.slice(dock.indexOf('.accessibilitySelected(this.primaryActive(id))')));
+  const selectAction = handler(dock.slice(dock.indexOf('export struct DockMoreMenu')));
   runClick(toggle);
   runClick(selectTab, { id: 'settings' });
   assert.equal(state.moreOpen, true);
@@ -32,6 +44,11 @@ test('dock + stays open across primary tab replacement, and only explicit action
   runClick(toggle);
   runClick(toggle);
   assert.equal(state.moreOpen, false);
+  assert.ok(animations.every(options => options.duration <= 200 && options.curve === 'friction'));
+  state.reduceMotion = true;
+  runClick(toggle);
+  assert.equal(animations.at(-1).duration, 0);
+  assert.equal(state.moreOpen, true, 'reduced motion must preserve the action');
 });
 
 test('both settings account surfaces use one bundled mark without a remote image or load callback', () => {

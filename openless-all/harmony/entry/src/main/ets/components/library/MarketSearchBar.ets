@@ -26,7 +26,11 @@ export struct MarketSearchBar {
         .enableKeyboardOnFocus(true)
         .backgroundColor(Palette.card()).borderRadius(24).shadow(cardShadow())
         .accessibilityText(this.placeholder)
-        .onFocus(() => this.onExpand())
+        .onFocus(() => {
+          this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 180, curve: Curve.Friction }, () => {
+            this.onExpand();
+          });
+        })
         .onChange((text: string) => this.onInput(text))
         .onSubmit(() => this.controller.stopEditing())
       if (this.expanded || this.value.length > 0) {
@@ -36,7 +40,9 @@ export struct MarketSearchBar {
           .transition(TransitionEffect.OPACITY.animation({ duration: this.reduceMotion ? 0 : 150 }))
           .accessibilityText(this.value.length > 0 ? '清空搜索' : '关闭搜索').onClick(() => {
             this.controller.stopEditing();
-            this.onClose();
+            this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 180, curve: Curve.Friction }, () => {
+              this.onClose();
+            });
           })
       }
     }.width('100%').padding({ top: Space.xs, bottom: Space.xs })
