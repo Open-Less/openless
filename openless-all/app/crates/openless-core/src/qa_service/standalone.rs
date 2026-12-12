@@ -26,7 +26,7 @@ mod prompt;
 mod tests;
 
 pub use entry::*;
-pub use model::ConfiguredAskModels;
+pub use model::{AskModelConfig, ConfiguredAskModels, ASK_MODEL_CONFIG_ACCOUNT};
 
 const MAX_ATTACHMENTS: usize = 4;
 const MAX_REQUEST_ID_BYTES: usize = 128;

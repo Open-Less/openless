@@ -362,6 +362,8 @@ struct CredsRoot {
     web_search: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     deepseek_suite: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ask_model: Option<String>,
     #[serde(default = "credsroot_default_version")]
     version: u32,
     #[serde(default)]
@@ -3001,6 +3003,21 @@ impl CredentialsVault {
         }
         mutate_credentials(openless_core::credentials::ChangeOrigin::User, |root| {
             root.web_search = (!value.is_empty()).then(|| value.to_string());
+            Ok(true)
+        })
+    }
+
+    pub fn get_ask_model_config() -> Result<Option<String>> {
+        let _guard = credentials_lock().lock();
+        Ok(load_credentials_for_update()?.ask_model)
+    }
+
+    pub fn set_ask_model_config(value: &str) -> Result<()> {
+        if !value.is_empty() {
+            openless_core::ask::AskModelConfig::parse(value)?;
+        }
+        mutate_credentials(openless_core::credentials::ChangeOrigin::User, |root| {
+            root.ask_model = (!value.is_empty()).then(|| value.to_string());
             Ok(true)
         })
     }

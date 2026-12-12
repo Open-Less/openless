@@ -128,6 +128,7 @@ pub fn credential_key(
         CredentialNamespace::Marketplace
     } else if account == crate::credentials::CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT
         || account == crate::deepseek_suite::CONFIG_ACCOUNT
+        || account == crate::qa_service::standalone::ASK_MODEL_CONFIG_ACCOUNT
         || account == "web_search.config"
     {
         CredentialNamespace::Application
@@ -178,7 +179,11 @@ mod tests {
 
     #[test]
     fn application_configs_match_their_shared_service_namespace() {
-        for account in [crate::deepseek_suite::CONFIG_ACCOUNT, "web_search.config"] {
+        for account in [
+            crate::deepseek_suite::CONFIG_ACCOUNT,
+            crate::qa_service::standalone::ASK_MODEL_CONFIG_ACCOUNT,
+            "web_search.config",
+        ] {
             let key = credential_key(account, None).unwrap();
             assert_eq!(key.namespace, CredentialNamespace::Application);
             assert!(key.provider_id.is_none());

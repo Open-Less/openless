@@ -607,6 +607,167 @@ async fn independent_deepseek_suite_fallback_works_without_changing_pipeline_or_
 }
 
 #[tokio::test]
+async fn dedicated_ask_model_override_routes_independently_of_dictation_polish_llm() {
+    use crate::credentials::{ChannelKind, ChannelMutation, CredentialKey, CredentialNamespace};
+    use crate::shared_types::{PipelineMode, UserPreferences};
+    use crate::{InMemoryCredentialStore, PlatformProfile, PreferencesStore, SecretValue};
+
+    let dir = std::env::temp_dir().join(format!("openless-ask-model-override-{}", Uuid::new_v4()));
+    crate::fs_ops::create_dir_all(&dir).unwrap();
+    let prefs_path = dir.join("preferences.json");
+    let preferences = Arc::new(
+        PreferencesStore::open(&prefs_path, &PlatformProfile::portable()).unwrap(),
+    );
+    preferences
+        .set(UserPreferences {
+            pipeline_mode: PipelineMode::Traditional,
+            multimodal_pipeline_enabled: false,
+            active_asr_provider: "volcengine".into(),
+            active_llm_provider: String::new(),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let credentials = Arc::new(InMemoryCredentialStore::default());
+    // Create Channel 1 (fast polish LLM) and Channel 2 (dedicated Ask LLM, even disabled for polish)
+    credentials
+        .mutate_channel(ChannelMutation::Create {
+            kind: ChannelKind::Llm,
+            provider_type: "openai-compatible".into(),
+            name: "Fast Polish".into(),
+        })
+        .await
+        .unwrap();
+    credentials
+        .mutate_channel(ChannelMutation::Create {
+            kind: ChannelKind::Llm,
+            provider_type: "openai-compatible".into(),
+            name: "Smart Q&A".into(),
+        })
+        .await
+        .unwrap();
+    let channels = credentials.list_channels(ChannelKind::Llm).await.unwrap();
+    let polish_id = channels[0].id.clone();
+    let ask_id = channels[1].id.clone();
+
+    credentials
+        .mutate_channel(ChannelMutation::SetEnabled {
+            kind: ChannelKind::Llm,
+            id: ask_id.clone(),
+            enabled: false,
+        })
+        .await
+        .unwrap();
+
+    for (channel_id, model_id, api_key) in [
+        (&polish_id, "gpt-4o-mini", "sk-polish-fixture"),
+        (&ask_id, "gpt-4.1", "sk-ask-fixture"),
+    ] {
+        for (account, value) in [
+            ("ark.endpoint", "https://api.openai.com/v1"),
+            ("ark.api_key", api_key),
+            ("ark.model_id", model_id),
+        ] {
+            credentials
+                .write(
+                    CredentialKey::new(CredentialNamespace::Llm, Some(channel_id.clone()), account)
+                        .unwrap(),
+                    SecretValue::new(value),
+                )
+                .await
+                .unwrap();
+        }
+    }
+    credentials
+        .write(
+            CredentialKey::new(
+                CredentialNamespace::Application,
+                None,
+                crate::deepseek_suite::CONFIG_ACCOUNT,
+            )
+            .unwrap(),
+            SecretValue::new(r#"{"apiKey":"sk-deepseek-suite-fixture","voice":"stella"}"#),
+        )
+        .await
+        .unwrap();
+
+    let factory = ConfiguredAskModels::new(credentials.clone(), preferences.clone());
+
+    // Default (no override): follows active polish channel
+    let default_model = factory.prepare(false).await.unwrap();
+    assert_eq!(default_model.label().channel, polish_id);
+    assert_eq!(default_model.label().model, "gpt-4o-mini");
+
+    // Override to dedicated LLM channel (even while disabled for dictation polish!)
+    let ask_config_key = CredentialKey::new(
+        CredentialNamespace::Application,
+        None,
+        ASK_MODEL_CONFIG_ACCOUNT,
+    )
+    .unwrap();
+    credentials
+        .write(
+            ask_config_key.clone(),
+            SecretValue::new(format!(r#"{{"providerId":"{ask_id}"}}"#)),
+        )
+        .await
+        .unwrap();
+
+    let dedicated_model = factory.prepare(false).await.unwrap();
+    assert_eq!(dedicated_model.label().channel, ask_id);
+    assert_eq!(dedicated_model.label().model, "gpt-4.1");
+
+    // Even when pipeline_mode switches to Deepseek Suite, explicit Ask channel override still wins
+    let mut prefs = preferences.get();
+    prefs.pipeline_mode = PipelineMode::Deepseek;
+    preferences.set(prefs).unwrap();
+    let dedicated_in_suite = factory.prepare(false).await.unwrap();
+    assert_eq!(dedicated_in_suite.label().channel, ask_id);
+    assert_eq!(dedicated_in_suite.label().model, "gpt-4.1");
+
+    // Override to DeepSeek Suite works even in Traditional mode
+    let mut prefs = preferences.get();
+    prefs.pipeline_mode = PipelineMode::Traditional;
+    preferences.set(prefs).unwrap();
+    credentials
+        .write(
+            ask_config_key.clone(),
+            SecretValue::new(format!(
+                r#"{{"providerId":"{}"}}"#,
+                crate::deepseek_suite::CHANNEL_ID
+            )),
+        )
+        .await
+        .unwrap();
+    let suite_override = factory.prepare(false).await.unwrap();
+    assert_eq!(suite_override.label().channel, crate::deepseek_suite::CHANNEL_ID);
+    assert_eq!(suite_override.label().model, crate::deepseek_suite::MODEL);
+
+    // Clearing providerId returns to following dictation polish LLM
+    credentials
+        .write(ask_config_key.clone(), SecretValue::new(r#"{"providerId":""}"#))
+        .await
+        .unwrap();
+    let back_to_default = factory.prepare(false).await.unwrap();
+    assert_eq!(back_to_default.label().channel, polish_id);
+    assert_eq!(back_to_default.label().model, "gpt-4o-mini");
+
+    // Deleted / nonexistent dedicated channel returns askModelNotConfigured cleanly
+    credentials
+        .write(
+            ask_config_key,
+            SecretValue::new(r#"{"providerId":"deleted-channel-id"}"#),
+        )
+        .await
+        .unwrap();
+    let missing_err = factory.prepare(false).await.err().unwrap();
+    assert_eq!(missing_err.code, BackendErrorCode::Provider);
+    assert_eq!(missing_err.message, "askModelNotConfigured");
+
+    let _ = crate::fs_ops::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn model_http_errors_are_categorized_and_never_leak_api_key() {
     let secret_key = "sk-canary-never-leak-987654321";
 

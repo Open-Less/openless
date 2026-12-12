@@ -24,6 +24,7 @@ import { OmniChannelSection } from '../../providers/ProvidersSection';
 import { WebSearchSection } from '../sections/WebSearchSection';
 import { ensureDeepSeekSuiteConfig } from '../../providers/deepseekSuite';
 import { DeepSeekSuiteSection } from '../../providers/DeepSeekSuiteSection';
+import { VoiceQaSettingsSection } from '../../providers/VoiceQaSettingsSection';
 import { NetworkSection } from '../sections/NetworkSection';
 import { MarketplaceSection } from '../sections/MarketplaceSection';
 import { PermissionsSection } from '../../input/PermissionsSection';
@@ -478,10 +479,25 @@ export function ServicesTab({
                 : null
             }
           >
-            {selectedView === 'llm' && <ProvidersSection kind="llm" />}
+            {selectedView === 'llm' && (
+              <>
+                <ProvidersSection kind="llm" />
+                {os === 'mac' && <VoiceQaSettingsSection />}
+              </>
+            )}
             {selectedView === 'asr' && <ProvidersSection kind="asr" />}
-            {selectedView === 'omni' && <OmniChannelSection />}
-            {selectedView === 'deepseek' && <DeepSeekSuiteSection />}
+            {selectedView === 'omni' && (
+              <>
+                <OmniChannelSection />
+                {os === 'mac' && <VoiceQaSettingsSection />}
+              </>
+            )}
+            {selectedView === 'deepseek' && (
+              <>
+                <DeepSeekSuiteSection />
+                {os === 'mac' && <VoiceQaSettingsSection />}
+              </>
+            )}
             {showLocalModel && selectedView === 'models' && (
               <>
                 {multimodal && voiceActivationModels && (
