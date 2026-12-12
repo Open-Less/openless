@@ -9,6 +9,7 @@ import {
   ensureScratchDir,
   isCi,
   runCommand,
+  writeGithubOutput,
 } from '../context.mjs';
 import { buildCargoEnv, sanitizeSigningEnv } from '../toolchain.mjs';
 import { readAllVersions } from '../version.mjs';
@@ -124,6 +125,10 @@ export function runMacosBundleSmoke({ appPath, expectedVersion, arch, dryRun = f
     dryRun,
     title: `Verify macOS Mach-O architecture (${machoArch})`,
   });
+  runCommand('lipo', [join(appPath, 'Contents', 'MacOS', 'openless-native-capsule'), '-verify_arch', machoArch], {
+    dryRun,
+    title: `Verify macOS capsule architecture (${machoArch})`,
+  });
   runCommand('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath], {
     dryRun,
     title: 'Verify macOS bundle signature integrity',
@@ -162,6 +167,10 @@ export function buildMacos({
   if (process.platform !== 'darwin' && !dryRun) {
     throw new Error('macOS builds require a macOS host runner.');
   }
+  const updaterArch = { x64: 'x86_64', arm64: 'aarch64' }[arch] ?? arch;
+  if (!['x86_64', 'aarch64'].includes(updaterArch)) throw new Error(`Unsupported macOS architecture: ${arch}`);
+  const crossTarget = updaterArch === detectHostArch() ? '' : `${updaterArch}-apple-darwin`;
+  const bundleDir = join(MACOS_TAURI_ROOT, 'target', crossTarget, 'release', 'bundle');
 
   ensureNodeModules({ appRoot: APP_ROOT, dryRun, env });
   const distState = prebuiltDist
@@ -174,6 +183,7 @@ export function buildMacos({
   try {
     const buildEnv = {
       ...signing.env,
+      OPENLESS_MACOS_CROSS_TARGET: crossTarget,
       INSTALL: install && !isCi(env) ? '1' : '0',
       ...(distState.reusedPrebuilt ? { OPENLESS_SKIP_BEFORE_BUILD: '1' } : {}),
     };
@@ -185,8 +195,7 @@ export function buildMacos({
       title: `Build & package macOS (${arch}, mode=${mode})`,
     });
 
-    const updaterArch = arch === 'x86_64' || arch === 'x64' ? 'x86_64' : 'aarch64';
-    const macBundleDir = join(MACOS_TAURI_ROOT, 'target', 'release', 'bundle', 'macos');
+    const macBundleDir = join(bundleDir, 'macos');
     const plainTar = join(macBundleDir, 'OpenLess.app.tar.gz');
     const archTar = join(macBundleDir, `OpenLess_${updaterArch}.app.tar.gz`);
     if (!dryRun && existsSync(plainTar)) {
@@ -205,6 +214,7 @@ export function buildMacos({
         dryRun,
       });
     }
+    if (!dryRun) writeGithubOutput({ bundle_dir: bundleDir }, env);
   } finally {
     signing.cleanup();
   }

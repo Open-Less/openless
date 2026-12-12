@@ -539,7 +539,7 @@ fn run_desktop() {
     }
     // Runtime effects follow Core startup/recovery
     // in tauri_events::start; pending restore must not mutate the old vault here.
-    let mut context = tauri::generate_context!();
+    let mut context = tauri::tauri_build_context!();
     desktop_resources::configure(&mut context, false);
     let builder = tauri::Builder::default();
     // macOS: the capsule must overlay other apps' fullscreen Spaces, which requires a

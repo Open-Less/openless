@@ -435,6 +435,7 @@ jobs:
     with:
       source_sha: ${{ github.sha }}
       ci: true
+      remote_objects: ${{ vars.OPENLESS_LINUX_REMOTE_OBJECTS == 'true' }}
 
   ci-gate:
     name: CI Gate

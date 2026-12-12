@@ -90,10 +90,17 @@ export function buildIos({
     title: 'Prepare & verify local speech models and xcframeworks',
   });
 
+  runCommand(py.command, [...py.prefixArgs, 'scripts/build-predictions.py'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Build offline prediction lexicon',
+  });
+
   if (!rimeReady) {
     runCommand('bash', ['scripts/build-rime.sh', 'host'], {
       cwd: IOS_ROOT,
-      env: cargoEnv,
+      env: { ...cargoEnv, OPENLESS_PREDICTIONS_READY: '1' },
       dryRun,
       title: 'Build Rime host deployer & table assets',
     });
@@ -105,32 +112,31 @@ export function buildIos({
     });
     runCommand('bash', ['scripts/build-rime.sh', target], {
       cwd: IOS_ROOT,
-      env: cargoEnv,
+      env: { ...cargoEnv, OPENLESS_RIME_TABLES_READY: '1' },
       dryRun,
       title: `Build libOpenLessRime.a (${target})`,
     });
   }
 
-  runCommand(py.command, [...py.prefixArgs, 'scripts/build-predictions.py'], {
-    cwd: IOS_ROOT,
-    env: cargoEnv,
-    dryRun,
-    title: 'Build offline prediction lexicon',
-  });
-
-  runCommand('bash', ['scripts/build-core.sh', target], {
-    cwd: IOS_ROOT,
-    env: cargoEnv,
-    dryRun,
-    title: `Build libOpenLessCore.a (${target})`,
-  });
-
-  runCommand(py.command, [...py.prefixArgs, 'scripts/collect-rust-licenses.py'], {
-    cwd: IOS_ROOT,
-    env: cargoEnv,
-    dryRun,
-    title: 'Collect iOS Rust license attributions',
-  });
+  const cachedCore = target === 'device' && env.OPENLESS_IOS_CACHED_DEVICE_CORE === 'true' &&
+    existsSync(join(IOS_ROOT, 'Frameworks/device/libOpenLessCore.a')) &&
+    existsSync(join(IOS_ROOT, 'Resources/Licenses/Rust/manifest.json'));
+  if (cachedCore) {
+    process.stdout.write('[ios] Reusing the device Core archive and Rust licenses for matching inputs\n');
+  } else {
+    runCommand('bash', ['scripts/build-core.sh', target], {
+      cwd: IOS_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: `Build libOpenLessCore.a (${target})`,
+    });
+    runCommand(py.command, [...py.prefixArgs, 'scripts/collect-rust-licenses.py'], {
+      cwd: IOS_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: 'Collect iOS Rust license attributions',
+    });
+  }
 
   runCommand(py.command, [...py.prefixArgs, 'scripts/validate-project.py'], {
     cwd: IOS_ROOT,

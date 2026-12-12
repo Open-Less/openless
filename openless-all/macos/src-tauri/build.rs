@@ -46,7 +46,8 @@ fn main() {
     if target_arch == "aarch64" {
         build_experimental_gemma();
     }
-    tauri_build::build();
+    let config = tauri_build::Attributes::new().codegen(tauri_build::CodegenContext::new());
+    tauri_build::try_build(config).expect("generate macOS Tauri context");
 }
 
 fn build_experimental_gemma() {

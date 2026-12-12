@@ -6,7 +6,7 @@ name: Release
 # 2. Packages invokes build.yml (mode=release, smoke=true, read-only permissions)
 #    OR promotes already-verified artifacts from an existing Build run on the same SHA.
 # 3. Publish consolidates updater-signatures.json + complete SHA256SUMS + CDN
-#    updater manifests and attaches all verified installers atomically to the Draft.
+#    updater manifests and attaches verified installers to the Draft.
 
 on:
   push:
@@ -28,6 +28,10 @@ on:
         type: string
         required: false
         default: ''
+      publish_beta:
+        description: Build every platform from the tagged sources and publish the verified Beta to GitHub and OSS
+        type: boolean
+        default: false
       macos_arm_runner:
         description: Override the release ARM64 runner when the default queue is saturated
         type: choice
@@ -48,11 +52,15 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       tag_sha: ${{ steps.meta.outputs.tag_sha }}
       channel: ${{ steps.prep.outputs.channel }}
+      full_beta: ${{ steps.meta.outputs.full_beta }}
       harmony_channel: ${{ steps.meta.outputs.harmony_channel }}
+      candidate_run: ${{ steps.candidate.outputs.run_id }}
+      candidate_artifacts: ${{ steps.candidate.outputs.artifact_ids }}
     steps:
       - name: Verify administrator permission for manual dispatch
         if: github.event_name == 'workflow_dispatch'
@@ -73,17 +81,14 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Check release signing credentials & resolve immutable tag SHA
+      - name: Resolve immutable tag SHA
         id: meta
         env:
           TARGET_TAG: ${{ inputs.tag || github.ref_name }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           AUTO_HARMONY: ${{ vars.HARMONY_AUTO_CHANNEL || 'none' }}
-          INPUT_PLATFORMS: ${{ inputs.platforms || 'all' }}
+          PUBLISH_BETA: ${{ inputs.publish_beta || (github.event_name == 'push' && contains(github.ref_name, '-Beta.') && vars.OPENLESS_AUTO_PUBLISH_BETA == 'true') }}
+          PLATFORMS: ${{ inputs.platforms || 'all' }}
+          REUSE_RUN: ${{ inputs.reuse_run_id }}
         run: |
           set -euo pipefail
           tag_sha="$(git rev-parse HEAD)"
@@ -97,32 +102,67 @@ jobs:
             echo "::error::Release tag $TARGET_TAG ($tag_sha) must point to a commit reachable from main or beta."
             exit 1
           fi
-          [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || {
-            echo "::error::TAURI_SIGNING_PRIVATE_KEY is required for release auto-update signing."
-            exit 1
-          }
-          if [ "$INPUT_PLATFORMS" = "all" ] || [ "$INPUT_PLATFORMS" = "android" ]; then
-            for k in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-              [ -n "${!k:-}" ] || { echo "::error::Missing required Android signing secret: $k"; exit 1; }
-            done
-          fi
           {
+            if [ "$PUBLISH_BETA" = 'true' ]; then
+              [[ "$TARGET_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-Beta\.[0-9]+-tauri$ && "$PLATFORMS" = all && -z "$REUSE_RUN" ]]
+              AUTO_HARMONY=release
+            fi
+            echo "full_beta=$PUBLISH_BETA"
             echo "tag=$TARGET_TAG"
             echo "tag_sha=$tag_sha"
             echo "harmony_channel=$AUTO_HARMONY"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Find signed release candidate for this commit
+        id: candidate
+        if: >-
+          (inputs.platforms || 'all') == 'all' && steps.meta.outputs.harmony_channel == 'none' &&
+          hashFiles('scripts/cicd/lib/release/candidate.mjs') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_SHA: ${{ steps.meta.outputs.tag_sha }}
+          TARGET_TAG: ${{ steps.meta.outputs.tag }}
+          REQUESTED_RUN: ${{ inputs.reuse_run_id }}
+        run: |
+          node scripts/cicd/cli.mjs release find-candidate "$TAG_SHA" --tag "$TARGET_TAG" "--run=$REQUESTED_RUN" ||
+            echo '::notice::Candidate lookup unavailable. Using the requested Build or building from source.'
+
+      - name: Check credentials for builds requiring signing
+        if: steps.candidate.outputs.run_id == ''
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          IOS_SIGNING_READY: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 != '' && secrets.IOS_APP_PROFILE_BASE64 != '' && secrets.IOS_KEYBOARD_PROFILE_BASE64 != '' }}
+          FULL_BETA: ${{ steps.meta.outputs.full_beta }}
+          INPUT_PLATFORMS: ${{ inputs.platforms || 'all' }}
+        run: |
+          set -euo pipefail
+          : "${TAURI_SIGNING_PRIVATE_KEY:?Release updater key required}"
+          if [ "$FULL_BETA" = true ] && [ "$IOS_SIGNING_READY" != true ]; then
+            echo 'Missing iOS distribution identity or app/keyboard provisioning profiles' >&2
+            exit 1
+          fi
+          if [ "$INPUT_PLATFORMS" = all ] || [ "$INPUT_PLATFORMS" = android ]; then
+            for k in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+              [ -n "${!k:-}" ] || { echo "::error::Missing required Android signing secret: $k"; exit 1; }
+            done
+          fi
 
       - name: Verify version gate & prepare shared GitHub Release draft
         id: prep
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_TAG: ${{ steps.meta.outputs.tag }}
+          OPENLESS_FULL_BETA: ${{ steps.meta.outputs.full_beta }}
         run: node scripts/cicd/cli.mjs release prepare "$TARGET_TAG" --github-output
 
   packages:
     name: Build & Verify Release Packages
     needs: [preflight]
-    if: ${{ (inputs.reuse_run_id || '') == '' }}
+    if: ${{ (inputs.reuse_run_id || '') == '' && needs.preflight.outputs.candidate_run == '' }}
     permissions:
       contents: read
     uses: ./.github/workflows/build.yml
@@ -131,7 +171,8 @@ jobs:
       mode: release
       android_abis: all
       harmony_channel: ${{ needs.preflight.outputs.harmony_channel }}
-      upload_appgallery: true
+      upload_appgallery: ${{ needs.preflight.outputs.full_beta != 'true' }}
+      full_beta: ${{ needs.preflight.outputs.full_beta == 'true' }}
       smoke: true
       source_ref: ${{ needs.preflight.outputs.tag_sha }}
       macos_arm_runner: ${{ inputs.macos_arm_runner != 'default' && inputs.macos_arm_runner || vars.OPENLESS_MACOS_ARM_RUNNER || 'macos-latest' }}
@@ -141,7 +182,7 @@ jobs:
   sign-promoted:
     name: Validate & Sign Promoted Artifacts
     needs: [preflight]
-    if: ${{ (inputs.reuse_run_id || '') != '' }}
+    if: ${{ (inputs.reuse_run_id || '') != '' && needs.preflight.outputs.candidate_run == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -198,6 +239,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: openless-promoted-artifacts
+          compression-level: 0
           retention-days: 3
           if-no-files-found: error
           path: ${{ runner.temp }}/promoted-raw/**
@@ -208,19 +250,20 @@ jobs:
     if: >-
       !cancelled() &&
       needs.preflight.result == 'success' &&
-      (needs.packages.result == 'success' || needs.packages.result == 'skipped') &&
-      (needs.sign-promoted.result == 'success' || needs.sign-promoted.result == 'skipped')
+      (needs.packages.result == 'success' || needs.sign-promoted.result == 'success' ||
+       (needs.preflight.outputs.candidate_run != '' && needs.packages.result == 'skipped' && needs.sign-promoted.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: write
+      actions: read
     concurrency:
-      group: openless-release-publish-${{ needs.preflight.outputs.tag }}
+      group: ${{ needs.preflight.outputs.full_beta == 'true' && 'openless-oss-release-mirror' || format('openless-release-publish-{0}', needs.preflight.outputs.tag) }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.workflow_sha || needs.preflight.outputs.tag_sha }}
+          ref: ${{ (needs.preflight.outputs.full_beta == 'true' || needs.preflight.outputs.candidate_run != '') && needs.preflight.outputs.tag_sha || github.workflow_sha || needs.preflight.outputs.tag_sha }}
           submodules: false
           persist-credentials: false
 
@@ -229,18 +272,41 @@ jobs:
           node-version: '22'
 
       - name: Download built or promoted artifacts
+        if: needs.preflight.outputs.candidate_run == ''
         uses: actions/download-artifact@v7
         with:
           pattern: openless-*
           path: ${{ runner.temp }}/release-raw-artifacts
 
+      - name: Download exact signed candidate packages
+        if: needs.preflight.outputs.candidate_run != ''
+        uses: actions/download-artifact@v8
+        with:
+          digest-mismatch: error
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.preflight.outputs.candidate_run }}
+          artifact-ids: ${{ needs.preflight.outputs.candidate_artifacts }}
+          path: ${{ runner.temp }}/release-raw-artifacts
+
+      - name: Install release verification tools
+        if: needs.preflight.outputs.candidate_run != '' || needs.preflight.outputs.full_beta == 'true'
+        env:
+          FULL_BETA: ${{ needs.preflight.outputs.full_beta }}
+        run: |
+          packages=()
+          command -v minisign || packages+=(minisign)
+          if [ "$FULL_BETA" = true ]; then command -v rclone || packages+=(rclone); fi
+          if (( ${#packages[@]} )); then sudo apt-get install -y --no-install-recommends "${packages[@]}" || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends "${packages[@]}"); fi
+
       - name: Consolidate updater-signatures.json + SHA256SUMS & upload to Draft
         env:
           GH_TOKEN: ${{ github.token }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.preflight.outputs.candidate_run == '' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.preflight.outputs.candidate_run == '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          REQUIRE_SIGNED_CANDIDATE: ${{ needs.preflight.outputs.candidate_run != '' }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
           EXPECTED_PLATFORMS: ${{ inputs.platforms || 'all' }}
+          OPENLESS_FULL_BETA: ${{ needs.preflight.outputs.full_beta }}
           LINUX_ACCEPTED_RELEASE_TAG: ${{ vars.LINUX_ACCEPTED_RELEASE_TAG }}
         run: |
           set -euo pipefail
@@ -251,10 +317,39 @@ jobs:
             --aliases-dir "$RUNNER_TEMP/release-download-aliases" \
             --platforms "$EXPECTED_PLATFORMS"
 
+      - name: Seal the Beta inventory for this source commit
+        if: needs.preflight.outputs.full_beta == 'true'
+        env:
+          SOURCE: ${{ needs.preflight.outputs.tag_sha }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: python3 scripts/cicd/lib/release/public-beta.py seal "$RUNNER_TEMP/release-staged" "$SOURCE"
+
+      - name: Publish the complete Beta and rolling manifests
+        if: needs.preflight.outputs.full_beta == 'true'
+        env:
+          SOURCE: ${{ needs.preflight.outputs.tag_sha }}
+          GH_TOKEN: ${{ github.token }}
+          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
+          RCLONE_CONFIG_OSS_TYPE: s3
+          RCLONE_CONFIG_OSS_PROVIDER: Alibaba
+          RCLONE_CONFIG_OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_OSS_SECRET_ACCESS_KEY: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          RCLONE_CONFIG_OSS_ENDPOINT: ${{ vars.OSS_ENDPOINT || 'oss-cn-zhangjiakou.aliyuncs.com' }}
+        run: python3 scripts/cicd/lib/release/public-beta.py activate "$RUNNER_TEMP/release-staged" "$SOURCE"
+
+      - name: Verify public Beta downloads and rolling update URLs without credentials
+        if: needs.preflight.outputs.full_beta == 'true'
+        env:
+          SOURCE: ${{ needs.preflight.outputs.tag_sha }}
+        run: python3 scripts/cicd/lib/release/public-beta.py observe "$SOURCE" --timeout 240
+
       - name: Upload CDN updater manifests & compatibility aliases
+        if: needs.preflight.outputs.full_beta != 'true'
         uses: actions/upload-artifact@v6
         with:
           name: openless-updater-manifests-${{ needs.preflight.outputs.tag }}
+          compression-level: 0
           retention-days: 30
           if-no-files-found: warn
           path: |

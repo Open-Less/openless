@@ -25,7 +25,7 @@ inputs:
     required: false
     default: 'openless-all/app/src-tauri -> target'
   profile:
-    description: Build profile hint ('check', 'fast', or 'release')
+    description: Build profile hint ('check', 'fast', 'beta', or 'release')
     required: false
     default: 'check'
   desktop-package:
@@ -36,6 +36,15 @@ inputs:
     description: Allow saving partial Rust dependencies on a failed job
     required: false
     default: 'true'
+  persistent-beta:
+    description: Keep Cargo intermediates on a dedicated self-hosted Beta builder
+    default: 'false'
+  machine-image:
+    description: Toolchain image identity for a persistent worker
+    default: ''
+  remote-objects:
+    description: Reuse individual Linux compiler results across workers
+    default: 'false'
 
 outputs:
   cache-hit:
@@ -77,6 +86,11 @@ runs:
             echo "CARGO_PROFILE_RELEASE_LTO=false"
             echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
           } >> "$GITHUB_ENV"
+        elif [ "$INPUT_PROFILE" = beta ]; then
+          {
+            echo 'CARGO_PROFILE_RELEASE_LTO=off'
+            echo 'CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16'
+          } >> "$GITHUB_ENV"
         fi
 
         if [ "${RUNNER_OS:-}" = "macOS" ]; then
@@ -94,6 +108,7 @@ runs:
         fi
 
     - name: Restore & maintain Cargo dependency cache
+      if: inputs.persistent-beta != 'true' && inputs.remote-objects != 'true'
       id: cargo-cache
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
@@ -102,6 +117,46 @@ runs:
         workspaces: ${{ inputs.workspaces }}
         cache-on-failure: ${{ inputs.desktop-package != 'true' && inputs.cache-on-failure == 'true' }}
         save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+
+    - uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
+      if: inputs.remote-objects == 'true'
+      with:
+        version: v0.20.1
+
+    - name: Use remote compiler objects for the Linux package
+      if: inputs.remote-objects == 'true'
+      shell: bash
+      env:
+        CACHE_MODE: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && 'READ_WRITE' || 'READ_ONLY' }}
+      run: |
+        {
+          echo 'RUSTC_WRAPPER=sccache'
+          echo 'CARGO_INCREMENTAL=0'
+          echo 'SCCACHE_GHA_ENABLED=on'
+          echo 'SCCACHE_GHA_VERSION=openless-linux-objects-v1'
+          echo "SCCACHE_GHA_RW_MODE=$CACHE_MODE"
+        } >> "$GITHUB_ENV"
+
+    - name: Retain intermediate compilation state across release commits
+      if: inputs.persistent-beta == 'true'
+      shell: bash
+      env:
+        MACHINE_IMAGE: ${{ inputs.machine-image }}
+        REPOSITORY_ID: ${{ github.repository_id }}
+        BUILD_PROFILE: ${{ inputs.profile }}
+      run: |
+        set -euo pipefail
+        [[ "$MACHINE_IMAGE" =~ ^[a-zA-Z0-9._-]+$ ]]
+        [[ "$MACHINE_IMAGE" != . && "$MACHINE_IMAGE" != .. ]]
+        echo "OPENLESS_BETA_TOOLCHAIN_ID=$MACHINE_IMAGE" >> "$GITHUB_ENV"
+        # Toolchain and dependency-cache actions set CARGO_INCREMENTAL=0.
+        # This global setting overrides Cargo profile settings.
+        if [ "$BUILD_PROFILE" = beta ]; then echo 'CARGO_INCREMENTAL=1' >> "$GITHUB_ENV"; fi
+          node -e '
+          const path = require("node:path");
+          const dir = path.join(process.env.RUNNER_TOOL_CACHE, "openless-beta", process.env.REPOSITORY_ID,
+            process.env.MACHINE_IMAGE, "{workspace-path-hash}");
+          console.log(`CARGO_BUILD_BUILD_DIR=${dir}`);' >> "$GITHUB_ENV"
 
     - name: Set desktop package compiler concurrency
       if: inputs.desktop-package == 'true'
