@@ -18,6 +18,7 @@ SOURCES = {
     'GPL-3.0.txt': ('iDvel/rime-ice/88bf44d41b4f33ed2578b896e9d9606b572f7592/LICENSE', '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986'),
     'wubi86.dict.yaml': ('rime/rime-wubi/152a0d3f3efe40cae216d1e3b338242446848d07/wubi86.dict.yaml', 'f833d86b72341fe82e069a425b6625f29ef85f1bc0f34f6fb7975fe514888b5a'),
     'wubi98.dict.yaml': ('lotem/rime-wubi98/0bc5b2b296f536d38ffe38381d37e5011da55e59/wubi98.dict.yaml', '3aa57de7f4457c0eada32447a2b38a8180863cc09ec3ce3160d4c07850c37037'),
+    '8105.yaml': ('iDvel/rime-ice/88bf44d41b4f33ed2578b896e9d9606b572f7592/cn_dicts/8105.dict.yaml', '1f9a42b91dea6982baee2551981780271aeffd78876662b9c9f324e56b37b120'),
     'base.yaml': ('iDvel/rime-ice/88bf44d41b4f33ed2578b896e9d9606b572f7592/cn_dicts/base.dict.yaml', 'c1f07daa4680a437a04169211e4a80b19923fd61cff322753d3ee98a7e1bffc8'),
     'en-frequency.txt': ('hermitdave/FrequencyWords/525f9b560de45753a5ea01069454e72e9aa541c6/content/2018/en/en_50k.txt', '5351ff405b1126ef555791dd4d9798a48e3e9a501a9fc481a9da957752cfb458'),
 }
@@ -136,7 +137,23 @@ def generate_lexicon(out):
             continue
         key = (pinyin, text)
         zh[key] = max(zh.get(key, 0), int(count))
+    # Keep the general word budget, but retain explicitly reviewed everyday phrases
+    # whose upstream counts put them below the cutoff.
+    everyday = {'红烧排骨'}
+    supplements = {key: count for key, count in zh.items() if key[1] in everyday}
     zh = sorted(zh.items(), key=lambda p: (-p[1], p[0]))[:24000]
+    singles = {}
+    for line in fetch('8105.yaml').read_text(encoding='utf-8').splitlines():
+        fields = line.split('\t')
+        if len(fields) < 3:
+            continue
+        text, pinyin, count = fields[:3]
+        if (len(text) == 1 and '\u3400' <= text <= '\u9fff'
+                and re.fullmatch('[a-z]{1,6}', pinyin) and count.isdigit() and int(count) > 0):
+            key = (pinyin, text)
+            singles[key] = max(singles.get(key, 0), int(count))
+    if not singles or {key[1] for key in supplements} != everyday:
+        raise RuntimeError('Missing upstream IME fallback rows')
     en = []
     for line in fetch('en-frequency.txt').read_text(encoding='utf-8').splitlines():
         word, count = line.rsplit(' ', 1)
@@ -145,7 +162,9 @@ def generate_lexicon(out):
     en = sorted(en, key=lambda p: (-p[1], p[0]))[:16000]
     if (len(zh), len(en)) != (24000, 16000):
         raise RuntimeError('Unexpected upstream lexicon counts')
-    (out / 'zh.tsv').write_text(''.join(f'{p}\t{t}\t{n}\n' for (p, t), n in zh), encoding='utf-8')
+    rows = dict(zh) | supplements | singles
+    rows = sorted(rows.items(), key=lambda p: (-p[1], p[0]))
+    (out / 'zh.tsv').write_text(''.join(f'{p}\t{t}\t{n}\n' for (p, t), n in rows), encoding='utf-8')
     (out / 'en.tsv').write_text(''.join(f'{w}\t{n}\n' for w, n in en), encoding='utf-8')
     notices = APP / 'crates/openless-core/src/ime_host_bridge/data'
     for name in ('RIME-LICENSE', 'CC-BY-SA-4.0.txt', 'README.md'):

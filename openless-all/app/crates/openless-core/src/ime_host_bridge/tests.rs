@@ -850,6 +850,83 @@ fn mixed_and_touch_commands_protect_boundaries_and_keep_raw_preferred() {
     }
 }
 #[test]
+fn shared_pro_recalls_initials_and_single_characters_without_raw_duplicates() {
+    for platform in [Platform::Android, Platform::Harmony] {
+        let mut d = Driver::new(platform);
+        for (input, native, expected, end, preferred) in [
+            ("hspg", vec!["hspg"], "红烧排骨", 4, "红烧排骨"),
+            ("ni", vec![], "你", 2, "你"),
+            ("nixxx", vec![], "你", 2, "nixxx"),
+            ("nihao", vec!["nihao", "你好"], "你好", 5, "你好"),
+            ("hel", vec!["hel", "hello"], "hello", 3, "hello"),
+        ] {
+            d.refresh(input);
+            let plan = d.send(Command::PlanPro {
+                scope: d.bridge.controller.transaction.scope().into(),
+                input: input.into(),
+                english: false,
+            });
+            ok(&plan);
+            let (ticket, queries) = plan
+                .events
+                .iter()
+                .find_map(|event| match event {
+                    Event::ProPlanned {
+                        ticket, queries, ..
+                    } => Some((*ticket, queries)),
+                    _ => None,
+                })
+                .unwrap();
+            let mut results = vec![Vec::new(); queries.len()];
+            results[0] = native.into_iter().map(String::from).collect();
+            ok(&d.send(Command::PublishPro {
+                ticket,
+                results,
+                evidence: vec![],
+                clock: crate::ime_pro::Clock {
+                    year: 2026,
+                    month: 1,
+                    day: 1,
+                    hour: 0,
+                    minute: 0,
+                },
+            }));
+            let snapshot = d.bridge.controller.transaction.snapshot().unwrap();
+            assert!(snapshot.candidates().iter().all(|c| c.text() != input));
+            assert_eq!(snapshot.preferred().text(), preferred, "{input}");
+            assert!(snapshot
+                .candidates()
+                .iter()
+                .any(|c| c.text() == expected && c.consume_range() == (0..end)));
+            if input == "nihao" {
+                assert!(snapshot
+                    .candidates()
+                    .iter()
+                    .all(|c| c.consume_range() == (0..5)));
+            }
+        }
+        d.bridge.executor.assert_zero_violations();
+    }
+}
+
+#[test]
+fn mixed_identity_row_is_replaced_by_the_existing_raw_slot() {
+    let mut d = Driver::new(Platform::Android);
+    d.refresh("用 Docker");
+    let ticket = d.reserve(tx::CandidateSource::Local);
+    ok(&d.send(Command::PublishMixed {
+        ticket,
+        id: Id(1),
+        consume_end: 8,
+        edits: vec![],
+    }));
+    let snapshot = d.bridge.controller.transaction.snapshot().unwrap();
+    assert!(snapshot.candidates().is_empty());
+    assert_eq!(snapshot.preferred().id(), tx::CandidateId(0));
+    assert_eq!(snapshot.raw().text(), "用 Docker");
+}
+
+#[test]
 fn cancellation_during_slow_write_keeps_barrier_but_revokes_local_consumption() {
     let mut d = Driver::new(Platform::Harmony);
     d.publish("你好");

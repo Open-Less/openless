@@ -1801,7 +1801,17 @@ impl Controller {
                 let candidate = input
                     .candidate(tx::CandidateId(id.0), consume_end as usize, &edits)
                     .map_err(|_| Error::InvalidInput)?;
-                self.transaction.publish(request, vec![candidate])?;
+                // An unchanged full-input mixed candidate is already present as the
+                // raw escape (ID 0). A prefix with its own consumption is not a duplicate.
+                let output = if candidate.id().0 != 0
+                    && candidate.text() == input.text()
+                    && candidate.consume_range().end == input.scalar_len()
+                {
+                    Vec::new()
+                } else {
+                    vec![candidate]
+                };
+                self.transaction.publish(request, output)?;
             }
             Command::TouchSuggest {
                 segment,

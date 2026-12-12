@@ -439,6 +439,7 @@ impl ModelCatalog {
                 ],
             },
         );
+        entries.push(crate::ime_offline_asr::catalog_entry());
         entries.extend(crate::experimental_asr::catalog_entries());
         Self { entries }
     }
@@ -2562,7 +2563,7 @@ fn validate_range_response(
     }
 }
 
-fn sha256_file(path: &Path) -> Result<String, BackendError> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String, BackendError> {
     let mut file = crate::fs_ops::open_file(path).map_err(platform_error)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];

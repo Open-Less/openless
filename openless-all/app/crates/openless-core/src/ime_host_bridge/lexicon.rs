@@ -9,12 +9,13 @@ struct Term {
 #[derive(Default)]
 struct InitialIndex {
     syllables: BTreeMap<String, InitialIndex>,
-    words: Vec<(String, u64)>,
+    words: Vec<usize>,
 }
 type EndpointIndex = BTreeMap<(u8, u8), Vec<(String, u64)>>;
 #[derive(Default)]
 pub(super) struct Lexicon {
     zh: Vec<Term>,
+    singles: BTreeMap<String, Vec<String>>,
     en: Vec<Term>,
     emoji: std::collections::BTreeMap<String, Vec<String>>,
     initials: OnceLock<InitialIndex>,
@@ -52,11 +53,16 @@ impl Lexicon {
                 let frequency = fields[fields.len() - 1]
                     .parse::<u64>()
                     .map_err(|_| invalid())?;
-                if !(2..=32).contains(&key.len())
+                let min_key = if !en && text.chars().count() == 1 {
+                    1
+                } else {
+                    2
+                };
+                if !(min_key..=32).contains(&key.len())
                     || !key.bytes().all(|b| b.is_ascii_lowercase())
                     || frequency == 0
                     || (!en
-                        && (!(2..=12).contains(&text.chars().count())
+                        && (!(1..=12).contains(&text.chars().count())
                             || !text.chars().all(|c| ('\u{3400}'..='\u{9fff}').contains(&c))))
                 {
                     return Err(invalid());
@@ -109,8 +115,23 @@ impl Lexicon {
                 std::str::from_utf8(owners[i].bytes(0, owners[i].len()).unwrap())
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
             };
+            let mut singles = BTreeMap::<String, Vec<String>>::new();
+            let mut zh = Self::parse(source(0)?, false)?;
+            // Generator orders rows by frequency. Keep a small per-syllable fallback;
+            // single characters must not change the phrase/glide/prediction vocabularies.
+            zh.retain(|term| {
+                if term.text.chars().count() != 1 {
+                    return true;
+                }
+                let rows = singles.entry(term.key.clone()).or_default();
+                if rows.len() < 8 && !rows.contains(&term.text) {
+                    rows.push(term.text.clone());
+                }
+                false
+            });
             let mut data = Self {
-                zh: Self::parse(source(0)?, false)?,
+                zh,
+                singles,
                 en: Self::parse(source(1)?, true)?,
                 ..Self::default()
             };
@@ -166,12 +187,48 @@ impl Lexicon {
     #[cfg(test)]
     fn fixture() -> Self {
         // Deliberately tiny synthetic test vocabulary, NOT a production fallback dictionary.
-        Self { zh: Self::parse("nihao\t你好\t100\nzhongguo\t中国\t90\njisuanji\t计算机\t80\nshurufa\t输入法\t70\ngongzuo\t工作\t60\n", false).unwrap(),
+        Self { zh: Self::parse("nihao\t你好\t100\nzhongguo\t中国\t90\njisuanji\t计算机\t80\nshurufa\t输入法\t70\ngongzuo\t工作\t60\nhongshaopaigu\t红烧排骨\t50\n", false).unwrap(),
+            singles: BTreeMap::from([("ni".into(), vec!["你".into(), "尼".into()]), ("a".into(), vec!["啊".into()])]),
             en: Self::parse("hello\t100\ncomputer\t90\nkeyboard\t80\ntomorrow\t70\nmeeting\t60\n", true).unwrap(), ..Self::default() }
     }
+    pub(super) fn single_fallback(&self, input: &str) -> (usize, &[String]) {
+        if input.len() > 32 || !input.bytes().all(|b| b.is_ascii_lowercase()) {
+            return (0, &[]);
+        }
+        (1..=6.min(input.len()))
+            .rev()
+            .find_map(|end| {
+                self.singles
+                    .get(&input[..end])
+                    .map(|rows| (end, rows.as_slice()))
+            })
+            .unwrap_or((0, &[]))
+    }
+
     // Match dictionary-backed syllables, not a Cartesian product of all possible finals.
     // A bounded segmentation is cached once; matching preserves a full-query first lane.
     pub(super) fn initial_queries(&self, input: &str) -> Vec<String> {
+        let mut keys = Vec::new();
+        for term in self.initial_terms(input) {
+            if !keys.contains(&term.key) {
+                keys.push(term.key.clone());
+                if keys.len() == 7 {
+                    break;
+                }
+            }
+        }
+        keys
+    }
+
+    pub(super) fn initial_candidates(&self, input: &str) -> Vec<&str> {
+        self.initial_terms(input)
+            .into_iter()
+            .take(8)
+            .map(|term| term.text.as_str())
+            .collect()
+    }
+
+    fn initial_terms(&self, input: &str) -> Vec<&Term> {
         if input.len() < 2 || input.len() > 32 || !input.bytes().all(|b| b.is_ascii_lowercase()) {
             return vec![];
         }
@@ -209,12 +266,7 @@ impl Lexicon {
                 }
             }
         }
-        fn lookup<'a>(
-            node: &'a InitialIndex,
-            input: &str,
-            abbreviated: bool,
-            out: &mut Vec<&'a (String, u64)>,
-        ) {
+        fn lookup(node: &InitialIndex, input: &str, abbreviated: bool, out: &mut Vec<usize>) {
             if input.is_empty() {
                 if abbreviated {
                     out.extend(&node.words);
@@ -243,7 +295,7 @@ impl Lexicon {
         }
         let index = self.initials.get_or_init(|| {
             let mut root = InitialIndex::default();
-            for t in &self.zh {
+            for (index, t) in self.zh.iter().enumerate() {
                 let count = t.text.chars().count();
                 if !(2..=8).contains(&count) {
                     continue;
@@ -255,24 +307,19 @@ impl Lexicon {
                     for part in parts {
                         node = node.syllables.entry(part.to_owned()).or_default();
                     }
-                    node.words.push((t.key.clone(), t.frequency));
+                    node.words.push(index);
                 }
             }
             root
         });
         let mut matches = Vec::new();
         lookup(index, input, false, &mut matches);
-        matches.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        let mut result = Vec::new();
-        for (key, _) in matches {
-            if !result.contains(key) {
-                result.push(key.clone());
-            }
-            if result.len() == 7 {
-                break;
-            }
-        }
-        result
+        matches.sort_unstable_by_key(|&i| {
+            let term = &self.zh[i];
+            (std::cmp::Reverse(term.frequency), &term.key, i)
+        });
+        matches.dedup();
+        matches.into_iter().map(|i| &self.zh[i]).collect()
     }
     pub(super) fn glide(&self, points: &[spatial::Point], en: bool) -> Vec<spatial::WordPrior> {
         let (Some(first), Some(last)) = (points.first(), points.last()) else {
@@ -632,7 +679,11 @@ mod tests {
             return;
         };
         let data = Lexicon::load(Path::new(&dir)).unwrap();
-        assert_eq!((data.zh.len(), data.en.len()), (24000, 16000));
+        assert_eq!((data.zh.len(), data.en.len()), (24001, 16000));
+        assert!(data.initial_candidates("hspg").contains(&"红烧排骨"));
+        let (end, singles) = data.single_fallback("nixxx");
+        assert_eq!(end, 2);
+        assert!(singles.iter().any(|text| text == "你"));
         if Path::new(&dir).join("emoji_word.txt").is_file() {
             assert!(data.emoji.len() > 3000);
             assert!(!data.emoji("恐龙").is_empty());
@@ -659,7 +710,7 @@ mod tests {
     #[test]
     fn small_fixture_is_frequency_weighted_and_assets_are_validated() {
         let data = Lexicon::fixture();
-        assert_eq!((data.zh.len(), data.en.len()), (5, 5));
+        assert_eq!((data.zh.len(), data.en.len()), (6, 5));
         let words = data.glide(&[center(b'c'), center(b'r')], true);
         assert_eq!(words.len(), 5);
         assert!(words.iter().any(|t| t.word == "computer"));

@@ -22,6 +22,7 @@ pub mod audio_dsp;
 pub mod browser_scene;
 pub mod ime_actor_registry;
 pub mod ime_asr;
+pub mod ime_offline_asr;
 pub mod ime_context_prediction;
 pub mod ime_eval_harness;
 pub mod ime_resources;

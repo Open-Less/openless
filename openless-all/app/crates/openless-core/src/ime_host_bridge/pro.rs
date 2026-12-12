@@ -282,6 +282,13 @@ impl Controller {
             return Err(Error::InvalidInput);
         }
         let mut native_rows = BTreeMap::new();
+        let lexicon = self.lexicon.clone();
+        let initial_candidates = if p.lexicon_enabled {
+            lexicon.initial_candidates(&p.input)
+        } else {
+            Vec::new()
+        };
+        let initial_penalty = self.pro.config.penalty;
         let lane = |text: &str| {
             p.queries
                 .iter()
@@ -300,6 +307,11 @@ impl Controller {
                         },
                         q.cost,
                     )
+                })
+                .or_else(|| {
+                    initial_candidates
+                        .contains(&text)
+                        .then_some((rerank::Origin::Initial, initial_penalty))
                 })
         };
         // Only the unchanged, zero-cost full-pinyin lane carries raw coverage. Never lend
@@ -362,6 +374,11 @@ impl Controller {
                 } else if texts.len() < 28 {
                     texts.push((text.clone(), query.cost));
                 }
+            }
+        }
+        for &text in &initial_candidates {
+            if texts.len() < 28 && !texts.iter().any(|(s, _)| s == text) {
+                texts.push((text.to_owned(), initial_penalty));
             }
         }
         let mut metadata = vec![rerank::RerankCandidate::new(
@@ -450,8 +467,25 @@ impl Controller {
             .map(|(s, _)| s.clone())
             .collect();
         let snippet = !output.is_empty();
+        let has_conversion = ranked
+            .iter()
+            .any(|r| r.0.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)));
         output.extend(ranked.into_iter().map(|r| r.0));
-        let no_words = output.is_empty();
+        let (single_end, singles) = if p.lexicon_enabled && !abbreviation && !has_conversion {
+            self.lexicon.single_fallback(&p.input)
+        } else {
+            (0, &[][..])
+        };
+        let prefer_single = single_end == p.input.len() && !singles.is_empty();
+        let no_words = output.is_empty() && !prefer_single;
+        let mut consumption = BTreeMap::new();
+        for single in singles {
+            consumption.insert(
+                crate::ime_fourteen::script(single, self.pro.config.traditional),
+                single_end,
+            );
+            output.push(single.clone());
+        }
         output.extend(
             extra
                 .into_iter()
@@ -477,6 +511,12 @@ impl Controller {
                 (hit.text.clone(), hit)
             })
             .collect();
+        let consume_end = |text: &str| {
+            consumption
+                .get(text)
+                .copied()
+                .unwrap_or_else(|| p.input.chars().count())
+        };
         let external = |text: &str| {
             display_hits
                 .get(text)
@@ -496,11 +536,15 @@ impl Controller {
                 if leased.len() == 32 {
                     break;
                 }
-                if !leased.iter().any(|c| c.text() == text) {
+                let end = consume_end(&text);
+                if !leased
+                    .iter()
+                    .any(|c| c.text() == text && c.consume_range().end == end)
+                {
                     id = id.checked_add(1).ok_or(Error::CounterExhausted)?;
                     let is_external = external(&text);
                     leased.push(
-                        tx::Candidate::new(tx::CandidateId(id), text, 0..p.input.chars().count())
+                        tx::Candidate::new(tx::CandidateId(id), text, 0..end)
                             .with_external_context(is_external),
                     );
                 }
@@ -515,15 +559,12 @@ impl Controller {
                 .enumerate()
                 .map(|(i, text)| {
                     let is_external = external(&text);
-                    tx::Candidate::new(
-                        tx::CandidateId(i as u64 + 1),
-                        text,
-                        0..p.input.chars().count(),
-                    )
-                    .with_external_context(is_external)
+                    let end = consume_end(&text);
+                    tx::Candidate::new(tx::CandidateId(i as u64 + 1), text, 0..end)
+                        .with_external_context(is_external)
                 })
                 .collect();
-            if no_words || (prefer_raw && !snippet) {
+            if no_words || (prefer_raw && !snippet && !prefer_single) {
                 self.transaction
                     .publish_raw_preferred(p.reservation, converted)?
             } else {
@@ -577,7 +618,11 @@ impl Controller {
                         .originals
                         .get(c.text())
                         .map_or(c.text(), String::as_str);
-                    candidate.native = native_rows.get(original).copied();
+                    // A same-text prefix fallback cannot inherit a later full-span
+                    // native row's evidence when its frozen identity consumes less.
+                    if c.consume_range().end == p.input.chars().count() {
+                        candidate.native = native_rows.get(original).copied();
+                    }
                     (candidate.facts.whole_phrase, candidate.facts.english_word) =
                         self.lexicon.rank_hits(original);
                     if let Some((origin, cost)) = lane(original) {
