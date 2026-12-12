@@ -7,6 +7,8 @@ publish = false
 
 [features]
 host = ["dep:chrono", "dep:log", "dep:openless-core", "dep:tokio"]
+linux-host = ["host", "dep:cpal-linux"]
+tauri-host = ["host", "dep:cpal-native"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -15,3 +17,5 @@ chrono = { version = "0.4", default-features = false, features = ["clock"], opti
 log = { version = "0.4", optional = true }
 openless-core = { path = "../openless-core", optional = true }
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"], optional = true }
+cpal-linux = { package = "cpal", path = "../../vendor/cpal-linux", version = "0.18.2", default-features = false, features = ["pipewire", "pulseaudio"], optional = true }
+cpal-native = { package = "cpal", path = "../../vendor/cpal", version = "=0.15.3", optional = true }

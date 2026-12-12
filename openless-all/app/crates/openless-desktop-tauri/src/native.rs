@@ -13,7 +13,7 @@ type PlatformCommand = fn(&AppHandle, &str, &Value) -> Result<Value, String>;
 struct MainWindow(parking_lot::Mutex<Option<NativeWindow>>);
 
 pub fn configure(context: &mut tauri::Context<tauri::Wry>) -> Option<PathBuf> {
-    if std::env::var("OPENLESS_DESKTOP_UI").as_deref() != Ok("egui") {
+    if std::env::var("OPENLESS_DESKTOP_UI").is_ok_and(|renderer| renderer != "egui") {
         return None;
     }
     let helper = format!("openless-native-capsule{}", std::env::consts::EXE_SUFFIX);
@@ -122,6 +122,10 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
     let core: CoreState<'_> = app.state();
     let coord: CoordinatorOpsState<'_> = app.state();
     match command {
+        "set_shortcut_recording_active" => {
+            commands::set_shortcut_recording_active(coord, argument(args, "active")?);
+            Ok(Value::Null)
+        }
         "get_desktop_onboarding_state" => reply(commands::get_desktop_onboarding_state()),
         "set_desktop_onboarding_finished" => {
             let manifest: Value = serde_json::from_str(include_str!(

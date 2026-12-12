@@ -193,9 +193,11 @@ class RealAppHarness {
     };
     const native = this.opts.suite === 'egui';
     if (native) {
-      env.OPENLESS_DESKTOP_UI = 'egui';
+      delete env.OPENLESS_DESKTOP_UI;
       env.OPENLESS_QT_DESKTOP_CONTROL = '1';
       delete env.OPENLESS_NO_TRANSITION;
+    } else {
+      env.OPENLESS_DESKTOP_UI = 'web';
     }
 
     if (this.opts.platform === 'linux') {

@@ -7,6 +7,7 @@ mod overview;
 mod qa;
 mod services;
 mod settings;
+mod shortcut;
 mod state;
 mod styles;
 mod usage;
@@ -215,7 +216,10 @@ impl eframe::App for Desktop {
         if context.options(|options| options.theme_preference) != theme {
             context.set_theme(theme);
         }
-        if self.confirm.is_none() && self.store.error.is_none() {
+        if self.confirm.is_none()
+            && self.store.error.is_none()
+            && !self.workspace.settings.capturing()
+        {
             if context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Comma)) {
                 self.workspace.settings_open = true;
             }
@@ -226,6 +230,11 @@ impl eframe::App for Desktop {
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let cancel_capture = self.store.shortcut.failed()
+            || self.confirm.is_some()
+            || self.store.error.is_some()
+            || ui.input(|input| !input.focused || input.viewport().close_requested());
+        self.workspace.settings.begin_capture_frame(cancel_capture);
         let mut actions = Actions::default();
         let mut language_changed = false;
         if self.interface_revision != self.store.revision(INTERFACE) {
@@ -284,6 +293,17 @@ impl eframe::App for Desktop {
             ui.ctx().request_repaint();
         }
         self.store.submit(&self.requests, actions);
+        let holding_keys = ui.input(|input| !input.keys_down.is_empty() || input.modifiers.any());
+        let capturing = (self.workspace.settings.finish_capture_frame()
+            || (self.store.shortcut.ready() && holding_keys))
+            && !cancel_capture;
+        if let Some(error) = self.store.shortcut.update(capturing, &self.requests) {
+            self.store.error = Some(error);
+        }
+        if self.store.shortcut.needs_repaint() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
         self.dialogs(ui.ctx());
         #[cfg(feature = "desktop-qa")]
         if let Some(journey) = &mut self.journey {

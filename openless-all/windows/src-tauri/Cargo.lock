@@ -4539,6 +4539,7 @@ name = "openless-desktop-bridge"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "cpal",
  "log",
  "openless-core",
  "serde",

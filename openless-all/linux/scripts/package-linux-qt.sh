@@ -75,15 +75,12 @@ require_file() {
 require_file "$HOST_BIN"
 if [ "$EDITION" != cli ]; then
 EGUI_ENABLED=0
-if [ "${OPENLESS_DESKTOP_UI:-qt}" = egui ]; then
+if [ "${OPENLESS_DESKTOP_UI:-egui}" = egui ]; then
   EGUI_ENABLED=1
   EGUI_MANIFEST="$APP_ROOT/../linux/egui/Cargo.toml"
   EGUI_TARGET=${CARGO_TARGET_DIR:-$APP_ROOT/target}/linux-egui
   EGUI_BIN=${OPENLESS_EGUI_BINARY:-$EGUI_TARGET/release/openless-egui}
   if [ -z "${OPENLESS_EGUI_BINARY:-}" ]; then
-    if [ ! -f "${EGUI_MANIFEST%/*}/Cargo.lock" ]; then
-      cargo generate-lockfile --manifest-path "$EGUI_MANIFEST"
-    fi
     cargo build --locked --release --manifest-path "$EGUI_MANIFEST" --target-dir "$EGUI_TARGET"
   fi
   require_file "$EGUI_BIN"

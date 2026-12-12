@@ -27,6 +27,7 @@ fn allowed(command: &str) -> bool {
             | "delete_history_entry"
             | "clear_history"
             | "export_audio_recording"
+            | "recording_playback"
             | "retranscribe_recording"
             | "repolish"
             | "apply_quick_note_repolish"
@@ -34,6 +35,7 @@ fn allowed(command: &str) -> bool {
             | "update_setting_fields"
             | "get_platform_capabilities"
             | "get_hotkey_status"
+            | "set_shortcut_recording_active"
             | "get_update_channel"
             | "set_update_channel"
             | "get_remote_input_status"
@@ -153,6 +155,7 @@ pub struct NativeWindow {
     focus: Mutex<Option<mpsc::Sender<()>>>,
     failed: Arc<AtomicBool>,
     fallback: Arc<dyn Fn() + Send + Sync>,
+    shortcut_owner: Arc<Mutex<Option<String>>>,
 }
 
 impl NativeWindow {
@@ -173,6 +176,7 @@ impl NativeWindow {
             focus: Mutex::default(),
             failed: Arc::default(),
             fallback: Arc::new(fallback),
+            shortcut_owner: Arc::default(),
         }
     }
 
@@ -211,8 +215,11 @@ impl NativeWindow {
         let locale = self.locale.clone();
         let failed = self.failed.clone();
         let fallback = self.fallback.clone();
+        let shortcut_owner = self.shortcut_owner.clone();
         self.runtime.spawn(async move {
-            if let Err(error) = serve(child, receiver, backend, dispatch, locale).await {
+            if let Err(error) =
+                serve(child, receiver, backend, dispatch, locale, shortcut_owner).await
+            {
                 log::warn!("desktop window closed: {error}");
                 failed.store(true, Ordering::Release);
                 fallback();
@@ -226,6 +233,67 @@ impl NativeWindow {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take();
+    }
+}
+
+struct ShortcutSession {
+    dispatch: Arc<Dispatch>,
+    shared_owner: Arc<Mutex<Option<String>>>,
+    owner: Option<String>,
+}
+
+impl ShortcutSession {
+    fn set(&mut self, args: &Value) -> Result<Value, String> {
+        let active = args["active"].as_bool().ok_or("missing active")?;
+        let owner = args["owner"]
+            .as_str()
+            .filter(|owner| !owner.is_empty())
+            .ok_or("missing owner")?;
+        let mut current = self
+            .shared_owner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if active {
+            if current.as_deref().is_some_and(|current| current != owner) {
+                return Err("Another shortcut editor is active".into());
+            }
+            *current = Some(owner.to_owned());
+            self.owner = Some(owner.to_owned());
+        } else if current.as_deref().is_some_and(|current| current != owner)
+            || self.owner.as_deref() != Some(owner)
+        {
+            return Ok(Value::Null);
+        }
+        let result = (self.dispatch)("set_shortcut_recording_active", args);
+        if !active || result.is_err() {
+            *current = None;
+            if result.is_ok() {
+                self.owner = None;
+            }
+        }
+        result
+    }
+}
+
+impl Drop for ShortcutSession {
+    fn drop(&mut self) {
+        let Some(owner) = self.owner.take() else {
+            return;
+        };
+        let dispatch = self.dispatch.clone();
+        let shared_owner = self.shared_owner.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut current = shared_owner
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if current.is_none() || current.as_ref() == Some(&owner) {
+                let args = serde_json::json!({"active":false,"owner":owner});
+                if let Err(error) = dispatch("set_shortcut_recording_active", &args) {
+                    log::warn!("desktop shortcut release failed: {error}");
+                }
+                *current = None;
+            }
+        });
     }
 }
 
@@ -315,7 +383,13 @@ async fn serve(
     backend: Arc<OpenLessBackend>,
     dispatch: Arc<Dispatch>,
     locale: String,
+    shortcut_owner: Arc<Mutex<Option<String>>>,
 ) -> io::Result<()> {
+    let shortcut = Arc::new(tokio::sync::Mutex::new(ShortcutSession {
+        dispatch: dispatch.clone(),
+        shared_owner: shortcut_owner,
+        owner: None,
+    }));
     let mut events = backend.subscribe();
     let mut input = child
         .stdout
@@ -353,6 +427,7 @@ async fn serve(
     )
     .await?;
     let mut jobs = tokio::task::JoinSet::new();
+    let playback = crate::playback::Playback::default();
     let mut ready = false;
     let startup = tokio::time::sleep(Duration::from_secs(12));
     let midnight = tokio::time::sleep(until_midnight());
@@ -417,9 +492,17 @@ async fn serve(
         }
         let handler = dispatch.clone();
         let core = backend.clone();
+        let player = playback.clone();
+        let capture = (request.command == "set_shortcut_recording_active")
+            .then(|| shortcut.clone().try_lock_owned().ok())
+            .flatten();
         jobs.spawn_blocking(move || {
             let result = match request.command.as_str() {
                 command if !allowed(command) => Err("Unsupported main window request".into()),
+                "set_shortcut_recording_active" => capture
+                    .ok_or_else(|| "Shortcut listener busy".to_owned())
+                    .and_then(|mut session| session.set(&request.args)),
+                "recording_playback" => player.execute(&core, &request.args),
                 "cloud_sync_e2ee_delete_remote" if !deletion_matches(&core, &request.args) => {
                     Err("revision_conflict".into())
                 }

@@ -14,11 +14,30 @@ pub(crate) struct Settings {
     drafts: BTreeMap<&'static str, controls::Draft>,
     language_query: String,
     capture: Option<&'static str>,
+    capture_visible: bool,
     shortcut_drafts: BTreeMap<&'static str, Value>,
     shortcut_success: BTreeMap<&'static str, u64>,
 }
 
 impl Settings {
+    pub(crate) fn begin_capture_frame(&mut self, cancel: bool) {
+        self.capture_visible = false;
+        if cancel {
+            self.capture = None;
+        }
+    }
+
+    pub(crate) fn capturing(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    pub(crate) fn finish_capture_frame(&mut self) -> bool {
+        if !self.capture_visible {
+            self.capture = None;
+        }
+        self.capturing()
+    }
+
     pub(crate) fn close(&mut self) {
         self.capture = None;
         self.services.clear_sensitive();

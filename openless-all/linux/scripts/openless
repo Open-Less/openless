@@ -28,7 +28,7 @@ while (($#)); do
     --headless) headless=1; shift ;;
     --version) cat "$share/version"; exit 0 ;;
     --help|-h)
-      printf 'OpenLess\nUsage: openless [--frontend=qt|gtk|auto] [--minimized]\n       openless --headless\n       openless ctl <daemon|status|events|dictate|config|wallet|toggle|styles|style|mics|mic|history|init|quit>\nDefault frontend: qt; gtk is an optional WebKitGTK shell.\nOPENLESS_DESKTOP_UI=egui enables the optional shared main window with the Qt shell.\nCLI-only edition (no UI shells): defaults to foreground headless mode.\n'
+      printf 'OpenLess\nUsage: openless [--frontend=qt|gtk|auto] [--minimized]\n       openless --headless\n       openless ctl <daemon|status|events|dictate|config|wallet|toggle|styles|style|mics|mic|history|init|quit>\nDefault frontend: qt with an egui main window. GTK is an optional WebKitGTK shell.\nSet OPENLESS_DESKTOP_UI=web to use the Qt WebView main window.\nCLI-only edition (no UI shells): defaults to foreground headless mode.\n'
       exit 0 ;;
     --minimized) args+=("$1"); shift ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;

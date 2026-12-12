@@ -824,6 +824,8 @@ export const de: typeof zhCN = {
     copyFailed: 'Kopieren fehlgeschlagen: {{err}}',
     actionMenu: 'Aufnahmeaktionen',
     playRecording: 'Aufnahme abspielen',
+    pauseRecording: 'Wiedergabe pausieren',
+    resumeRecording: 'Wiedergabe fortsetzen',
     audioLoading: 'Wird geladen…',
     audioDecodeFailed: 'Audio konnte nicht dekodiert werden: {{err}}',
     exportRecording: 'Aufnahme exportieren',

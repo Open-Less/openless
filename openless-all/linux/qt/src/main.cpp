@@ -666,7 +666,7 @@ int main(int argc, char **argv) {
         QProcessEnvironment backendEnv = QProcessEnvironment::systemEnvironment();
         backendEnv.insert("OPENLESS_HEADLESS", "1");
         backendEnv.remove("OPENLESS_QT_DESKTOP_CONTROL");
-        if (qEnvironmentVariable("OPENLESS_DESKTOP_UI") == QStringLiteral("egui")) {
+        if (qEnvironmentVariable("OPENLESS_DESKTOP_UI", QStringLiteral("egui")) == QStringLiteral("egui")) {
             backendEnv.insert("OPENLESS_QT_DESKTOP_CONTROL", "1");
         }
         nativeToken = QUuid::createUuid().toString(QUuid::WithoutBraces);

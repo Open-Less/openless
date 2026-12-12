@@ -820,6 +820,8 @@ export const es: typeof zhCN = {
     copyFailed: 'No se pudo copiar: {{err}}',
     actionMenu: 'Acciones de grabación',
     playRecording: 'Reproducir grabación',
+    pauseRecording: 'Pausar reproducción',
+    resumeRecording: 'Reanudar reproducción',
     audioLoading: 'Cargando…',
     audioDecodeFailed: 'No se pudo decodificar el audio: {{err}}',
     exportRecording: 'Exportar grabación',

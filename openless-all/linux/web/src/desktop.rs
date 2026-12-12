@@ -94,7 +94,7 @@ fn fallback() {
 }
 
 fn requested(headless: bool, renderer: Option<&str>, control: Option<&str>) -> bool {
-    !headless && renderer == Some("egui") && control == Some("1")
+    !headless && renderer.unwrap_or("egui") == "egui" && control == Some("1")
 }
 
 #[cfg(test)]
@@ -104,7 +104,9 @@ mod tests {
         assert!(super::requested(false, Some("egui"), Some("1")));
         assert!(!super::requested(true, Some("egui"), Some("1")));
         assert!(!super::requested(false, Some("egui"), None));
-        assert!(!super::requested(false, None, Some("1")));
+        assert!(super::requested(false, None, Some("1")));
+        assert!(!super::requested(false, None, None));
+        assert!(!super::requested(false, Some("web"), Some("1")));
         assert!(!super::requested(false, Some("qt"), Some("1")));
     }
 }

@@ -23,16 +23,11 @@ case "$MODE" in
     export OPENLESS_FCITX5_PLUGIN_ROOT=/build/fcitx5-plugin
     export OPENLESS_PACKAGE_OUTPUT=/build/packages
     unset OPENLESS_HOST_BINARY OPENLESS_QT_BINARY OPENLESS_GTK_BINARY OPENLESS_EGUI_BINARY
-    package_source=/src
-    if [ "${OPENLESS_DESKTOP_UI:-qt}" = egui ]; then
+    if [ "${OPENLESS_DESKTOP_UI:-egui}" = egui ]; then
       dnf install -y --setopt=max_parallel_downloads=10 nodejs fontconfig-devel \
         mesa-libGL-devel mesa-libEGL-devel libXcursor-devel libXi-devel libXrandr-devel
-      package_source=/build/source
-      mkdir -p "$package_source"
-      tar -C /src --exclude=target --exclude=node_modules --exclude=.git --exclude=build \
-        -cf - VERSION openless-all | tar -C "$package_source" -xf -
     fi
-    bash "$package_source/openless-all/linux/scripts/package-linux-qt.sh" --formats rpm
+    bash /src/openless-all/linux/scripts/package-linux-qt.sh --formats rpm
     cp "$OPENLESS_PACKAGE_OUTPUT"/*.rpm "$OPENLESS_PACKAGE_OUTPUT/SHA256SUMS" /artifacts/
     ;;
   verify)

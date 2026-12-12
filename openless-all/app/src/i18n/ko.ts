@@ -791,6 +791,8 @@ export const ko: typeof zhCN = {
     copyFailed: '복사 실패: {{err}}',
     actionMenu: '녹음 작업',
     playRecording: '녹음 재생',
+    pauseRecording: '재생 일시 중지',
+    resumeRecording: '재생 계속',
     audioLoading: '로딩 중…',
     audioDecodeFailed: '오디오 디코딩 실패: {{err}}',
     exportRecording: '녹음 내보내기',

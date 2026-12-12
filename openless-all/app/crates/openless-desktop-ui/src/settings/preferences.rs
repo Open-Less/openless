@@ -1182,9 +1182,10 @@ impl Settings {
                         format!("{modifiers} + {primary}")
                     });
                     let recording = self.capture == Some(field);
+                    self.capture_visible |= recording;
                     let recorder = ui.add_enabled(
                         !view.busy(command),
-                        egui::Button::new(view.t(if recording {
+                        egui::Button::new(view.t(if recording && view.store.shortcut.ready() {
                             "settings.recording.comboRecordHint"
                         } else {
                             "settings.recording.comboRecordBtn"
@@ -1192,7 +1193,11 @@ impl Settings {
                     );
                     if recorder.clicked() {
                         self.capture = Some(field);
+                        self.capture_visible = true;
                         recorder.request_focus();
+                    }
+                    if self.capture == Some(field) && !view.store.shortcut.ready() {
+                        ui.spinner();
                     }
                     if self.capture == Some(field) {
                         ui.memory_mut(|memory| {
@@ -1207,10 +1212,10 @@ impl Settings {
                             );
                         });
                     }
-                    if recording && !recorder.has_focus() {
+                    if recording && (!recorder.has_focus() || !ui.input(|input| input.focused)) {
                         self.capture = None;
                     }
-                    if recording && recorder.has_focus() {
+                    if recording && self.capture == Some(field) {
                         let events = ui.input(|input| input.events.clone());
                         for event in events {
                             if let egui::Event::Key {
@@ -1223,7 +1228,13 @@ impl Settings {
                             {
                                 if key == egui::Key::Escape {
                                     self.capture = None;
+                                    ui.input_mut(|input| {
+                                        input.consume_key(modifiers, key);
+                                    });
                                     break;
+                                }
+                                if !view.store.shortcut.ready() {
+                                    continue;
                                 }
                                 let mut tags = Vec::new();
                                 if modifiers.ctrl {

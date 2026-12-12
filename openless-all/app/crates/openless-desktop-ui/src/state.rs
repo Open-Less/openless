@@ -54,6 +54,7 @@ enum Pending {
 
 #[derive(Default)]
 pub(crate) struct Store {
+    pub(crate) shortcut: crate::shortcut::Capture,
     entries: HashMap<Key, Entry>,
     pending: HashMap<u64, Pending>,
     success: HashMap<Key, u64>,
@@ -70,6 +71,7 @@ pub(crate) struct Actions {
     pub(crate) navigate: Option<Page>,
     pub(crate) confirm: Option<Confirmation>,
     pub(crate) sign_in: bool,
+    pub(crate) playback_visible: bool,
     pub(crate) invalidate: Vec<Key>,
 }
 
@@ -312,6 +314,18 @@ impl Store {
         for mutation in actions.writes {
             self.write(sender, mutation);
         }
+        let playback = self.data(crate::history::PLAYBACK);
+        if !actions.playback_visible && playback["finished"] == false {
+            let args = json!({"sessionId":playback["sessionId"],"action":"stop"});
+            self.write(
+                sender,
+                Mutation {
+                    command: crate::history::PLAYBACK,
+                    args,
+                    invalidate: &[],
+                },
+            );
+        }
         for key in actions.invalidate {
             self.invalidate(key);
         }
@@ -330,6 +344,14 @@ impl Store {
     }
 
     pub(crate) fn receive(&mut self, message: Message) {
+        if let Message::Reply { id, .. } = &message {
+            if *id & (1_u64 << 63) != 0 {
+                if let Some(error) = self.shortcut.receive(&message) {
+                    self.error = Some(error);
+                }
+                return;
+            }
+        }
         let (id, result) = match message {
             Message::Invalidate(keys) => {
                 for key in keys {
@@ -387,8 +409,10 @@ impl Store {
                     for key in invalidate {
                         self.invalidate(key);
                     }
-                    if matches!(command, "repolish" | "retranscribe_recording")
-                        || command.starts_with("cloud_sync_e2ee_")
+                    if matches!(
+                        command,
+                        "repolish" | "retranscribe_recording" | crate::history::PLAYBACK
+                    ) || command.starts_with("cloud_sync_e2ee_")
                     {
                         if command == "retranscribe_recording" && data.is_object() {
                             data["sessionId"] = Value::from(session);
@@ -406,7 +430,12 @@ impl Store {
                         }
                     }
                 }
-                Err(error) => self.error = Some(display_error(command, error)),
+                Err(error) => {
+                    if command == crate::history::PLAYBACK {
+                        self.entries.remove(command);
+                    }
+                    self.error = Some(display_error(command, error));
+                }
             },
         }
     }

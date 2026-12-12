@@ -42,7 +42,7 @@ try {
     }
     const host = join(temp, 'backend');
     copyFileSync('/bin/true', host);
-    writeFileSync(host, Buffer.concat([readFileSync(host), Buffer.from('OPENLESS_READY=')]));
+    writeFileSync(host, Buffer.concat([readFileSync(host), Buffer.from('OPENLESS_READY= OPENLESS_DESKTOP_UI=egui OPENLESS_DESKTOP_SHOW')]));
     chmodSync(host, 0o755);
     copyFileSync('/bin/true', join(plugin, 'libopenless.so'));
     writeFileSync(join(plugin, 'openless.conf'), '[Addon]\nName=fixture\n');
@@ -52,7 +52,7 @@ try {
       PATH: `${bin}:${process.env.PATH}`,
       OPENLESS_LINUX_VERSION: version,
       OPENLESS_HOST_BINARY: host,
-      OPENLESS_QT_BINARY: '/bin/true', OPENLESS_GTK_BINARY: '/bin/true',
+      OPENLESS_QT_BINARY: host, OPENLESS_GTK_BINARY: '/bin/true', OPENLESS_EGUI_BINARY: '/bin/true',
       OPENLESS_FCITX5_PLUGIN_ROOT: plugin, OPENLESS_WEB_DIST: dist,
       OPENLESS_SKIP_QT_BUILD: '1', OPENLESS_SKIP_DIST_CHECK: '1', OPENLESS_SKIP_FCITX5_PLUGIN: '1',
       OPENLESS_PACKAGE_OUTPUT: output,
@@ -99,7 +99,7 @@ try {
     assert.equal(run('dpkg-deb', ['-f', uiDeb, 'Package']).stdout.trim(), 'openless');
     assert.equal(run('dpkg-deb', ['-f', cliDeb, 'Package']).stdout.trim(), 'openless-cli');
     const uiFiles = run('dpkg-deb', ['-c', uiDeb]).stdout;
-    for (const path of ['openless-qt', 'openless-gtk', 'web/dist/index.html', 'fcitx5/libopenless.so', 'applications/openless.desktop']) {
+    for (const path of ['openless-egui', 'openless-qt', 'openless-gtk', 'web/dist/index.html', 'fcitx5/libopenless.so', 'applications/openless.desktop']) {
       assert.ok(uiFiles.includes(path), path);
     }
     success(run('bash', ['-c', 'cd "$OPENLESS_PACKAGE_OUTPUT" && sha256sum --check --strict SHA256SUMS'], env));

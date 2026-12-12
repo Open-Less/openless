@@ -767,6 +767,8 @@ export const zhCN = {
     copyFailed: '复制失败：{{err}}',
     actionMenu: '录音操作',
     playRecording: '播放录音',
+    pauseRecording: '暂停播放',
+    resumeRecording: '继续播放',
     audioLoading: '加载中…',
     audioDecodeFailed: '音频解码失败：{{err}}',
     exportRecording: '导出录音',

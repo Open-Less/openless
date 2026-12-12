@@ -798,6 +798,8 @@ export const ja: typeof zhCN = {
     copyFailed: 'コピーに失敗：{{err}}',
     actionMenu: '録音の操作',
     playRecording: '録音を再生',
+    pauseRecording: '再生を一時停止',
+    resumeRecording: '再生を再開',
     audioLoading: '読み込み中…',
     audioDecodeFailed: '音声デコード失敗：{{err}}',
     exportRecording: '録音をエクスポート',

@@ -2,8 +2,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{self, Read, Write};
 
-#[cfg(feature = "host")]
+#[cfg(any(feature = "linux-host", feature = "tauri-host"))]
 pub mod host;
+#[cfg(any(feature = "linux-host", feature = "tauri-host"))]
+mod playback;
 
 pub const VERSION: u32 = 1;
 const MAX_FRAME: usize = 16 * 1024 * 1024;

@@ -119,7 +119,7 @@ check_ui() {
   appstreamcli validate --no-net "$root/usr/share/metainfo/top.openless.OpenLess.metainfo.xml"
   check_elf "$root/usr/lib/openless/openless-qt" qt
   check_elf "$root/usr/lib/openless/openless-gtk" gtk
-  if [ "${OPENLESS_DESKTOP_UI:-qt}" = egui ]; then
+  if [ "${OPENLESS_DESKTOP_UI:-egui}" = egui ]; then
     test -x "$root/usr/lib/openless/openless-egui"
     check_elf "$root/usr/lib/openless/openless-egui" egui
     grep -aq 'OPENLESS_DESKTOP_UI=egui' "$root/usr/lib/openless/openless-linux-web"

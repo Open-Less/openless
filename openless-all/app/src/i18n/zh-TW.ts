@@ -769,6 +769,8 @@ export const zhTW: typeof zhCN = {
     copyFailed: '複製失敗：{{err}}',
     actionMenu: '錄音操作',
     playRecording: '播放錄音',
+    pauseRecording: '暫停播放',
+    resumeRecording: '繼續播放',
     audioLoading: '載入中…',
     audioDecodeFailed: '音訊解碼失敗：{{err}}',
     exportRecording: '匯出錄音',

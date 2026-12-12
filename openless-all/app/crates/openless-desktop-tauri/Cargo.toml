@@ -15,7 +15,7 @@ openless-core = { path = "../openless-core", features = ["ask-attachments"] }
 openless-tauri-shared = { path = "../openless-tauri-shared" }
 openless-sherpa-engine = { path = "../openless-sherpa-engine" }
 openless-capsule = { path = "../openless-capsule", features = ["host"] }
-openless-desktop-bridge = { path = "../openless-desktop-bridge", features = ["host"] }
+openless-desktop-bridge = { path = "../openless-desktop-bridge", features = ["tauri-host"] }
 
 tauri = { version = "=2.12.4", features = ["tray-icon"] }
 tauri-runtime = "=2.12.2"
