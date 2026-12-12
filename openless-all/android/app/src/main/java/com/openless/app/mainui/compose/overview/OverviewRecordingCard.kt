@@ -13,9 +13,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.capture.MainRecordingPhase
-import com.openless.app.mainui.compose.foundation.OpenLessComponentState
-import com.openless.app.mainui.compose.foundation.OpenLessSemanticAction
-import com.openless.app.mainui.compose.foundation.OpenLessTheme
+import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
+import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
+import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 
 @Composable
 fun OverviewRecordingCard(
@@ -96,20 +96,20 @@ fun OverviewRecordingCard(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         BasicText("Voice input", style = tokens.typography.body)
-        BasicText(status, style = tokens.typography.secondary)
+        BasicText(status, style = tokens.typography.footnote)
         if (live) {
             val level = if (recording.level.isFinite()) recording.level.coerceIn(0f, 1f) else 0f
-            BasicText("Input level ${(level * 100).toInt()}%", style = tokens.typography.secondary)
+            BasicText("Input level ${(level * 100).toInt()}%", style = tokens.typography.footnote)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OpenLessSemanticAction(
+            OpenLessSemanticButton(
                 label = primaryLabel,
                 state = OpenLessComponentState(enabled = primaryEnabled),
                 modifier = Modifier.testTag("overview.recording.primary"),
                 onClick = { onIntent(primaryIntent) },
             )
             if (busy || live) {
-                OpenLessSemanticAction(
+                OpenLessSemanticButton(
                     label = "Cancel recording",
                     state = OpenLessComponentState(enabled = nativeReady),
                     modifier = Modifier.testTag("overview.recording.cancel"),
@@ -126,7 +126,7 @@ fun OverviewRecordingCard(
             style = tokens.typography.body,
         )
         if (result != null) {
-            OpenLessSemanticAction(
+            OpenLessSemanticButton(
                 label = "Copy result",
                 state = OpenLessComponentState(enabled = !busy && !live),
                 modifier = Modifier.testTag("overview.recording.copy"),

@@ -5,6 +5,9 @@ import com.openless.app.mainui.compose.bridge.Issue14UiError
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
 import com.openless.app.mainui.screens.NativeVocabulary
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.readText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -57,5 +60,26 @@ class VocabularyRouteContractTest {
 
         assertEquals(VocabularyFilter.ALL, activeFilter)
         assertEquals(VocabularyRouteIntent.SetFilter(VocabularyFilter.ALL), emitted)
+    }
+
+    @Test fun listSemanticsBindToTheRouteLazyColumnWithoutChangingItsLayout() {
+        val source = locateComposeRoot().resolve("routes/vocab/VocabularyRoute.kt").readText()
+        val list = source.substringAfter("LazyColumn(").substringBefore(") {")
+
+        assertTrue(list.contains(".testTag(VocabularyRouteSemantics.LIST)"))
+        assertTrue(list.contains("state = listState"))
+        assertTrue(list.contains(".weight(1f)"))
+        assertTrue(list.contains(".padding(horizontal = tokens.spacing.page)"))
+        assertTrue(list.contains("contentPadding"))
+        assertTrue(source.contains(".testTag(VocabularyRouteSemantics.ROOT)"))
+        assertTrue(source.contains(".testTag(VocabularyRouteSemantics.LARGE_TITLE)"))
+    }
+
+    private fun locateComposeRoot(): Path {
+        val cwd = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
+        return generateSequence(cwd) { it.parent }
+            .map { it.resolve("app/src/main/java/com/openless/app/mainui/compose") }
+            .firstOrNull { Files.isDirectory(it) }
+            ?: error("Cannot locate Compose source root from $cwd")
     }
 }

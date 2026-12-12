@@ -162,7 +162,8 @@ fun VocabularyRoute(
             state = listState,
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = tokens.spacing.page),
+                .padding(horizontal = tokens.spacing.page)
+                .testTag(VocabularyRouteSemantics.LIST),
             verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = tokens.spacing.dockClearance),
         ) {

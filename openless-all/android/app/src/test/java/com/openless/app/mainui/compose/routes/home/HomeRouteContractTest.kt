@@ -9,7 +9,11 @@ import com.openless.app.mainui.compose.overview.OverviewHistoryState
 import com.openless.app.mainui.compose.overview.OverviewIntent
 import com.openless.app.mainui.compose.overview.OverviewPermissionState
 import com.openless.app.mainui.compose.overview.OverviewUiState
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.readText
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -54,5 +58,24 @@ class HomeRouteContractTest {
             null,
             homeStartupRetryIntent(OverviewBackendState.Error("native unavailable", canRetry = false)),
         )
+    }
+
+    @Test fun recordingCardResolvesTheSameDesignSystemThemeAsTheRoute() {
+        val root = locateComposeRoot()
+        val routeSource = root.resolve("routes/home/HomeRoute.kt").readText()
+        val cardSource = root.resolve("overview/OverviewRecordingCard.kt").readText()
+
+        assertTrue(routeSource.contains("OverviewRecordingCard("))
+        assertFalse(routeSource.contains("com.openless.app.mainui.compose.foundation."))
+        assertTrue(cardSource.contains("import com.openless.app.mainui.compose.designsystem.OpenLessTheme"))
+        assertFalse(cardSource.contains("com.openless.app.mainui.compose.foundation."))
+    }
+
+    private fun locateComposeRoot(): Path {
+        val cwd = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
+        return generateSequence(cwd) { it.parent }
+            .map { it.resolve("app/src/main/java/com/openless/app/mainui/compose") }
+            .firstOrNull { Files.isDirectory(it) }
+            ?: error("Cannot locate Compose source root from $cwd")
     }
 }
