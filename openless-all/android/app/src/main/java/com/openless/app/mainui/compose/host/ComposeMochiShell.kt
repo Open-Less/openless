@@ -67,6 +67,11 @@ internal object ComposeHostDockContract {
         items.indexOfFirst { it.route == route }.takeIf { it >= 0 } ?: 0
 
     fun routeAt(index: Int): String = items[index].route
+
+    fun navigationIntent(state: ComposeHostState, index: Int): Issue14UiIntent.Navigate {
+        val route = routeAt(index)
+        return Issue14UiIntent.Navigate(route = route, section = state.bridge.section)
+    }
 }
 
 /**
@@ -214,8 +219,9 @@ private fun ComposeMochiShellContent(
             labels = routeLabels,
             selectedIndex = selectedIndex,
             onSelected = { index ->
-                val route = ComposeHostDockContract.routeAt(index)
-                onIntent(ComposeHostIntent.Bridge(Issue14UiIntent.Navigate(route)))
+                onIntent(ComposeHostIntent.Bridge(
+                    ComposeHostDockContract.navigationIntent(state, index),
+                ))
             },
             modifier = Modifier
                 .align(Alignment.BottomCenter)

@@ -2,6 +2,8 @@ package com.openless.app.mainui.compose.host
 
 import android.content.Intent
 import com.openless.app.mainui.compose.bridge.Issue14Restoration
+import com.openless.app.mainui.compose.bridge.Issue14UiIntent
+import com.openless.app.mainui.compose.bridge.Issue14UiState
 import com.openless.app.mainui.components.MainDestination
 import com.openless.app.mainui.components.MainDockModel
 import org.junit.Assert.assertEquals
@@ -40,6 +42,16 @@ class HostModeTest {
         )
         assertEquals(1, ComposeHostDockContract.selectedIndex("history"))
         assertEquals("history", ComposeHostDockContract.routeAt(1))
+    }
+
+    @Test fun composeDockNavigationPreservesActiveStyleSection() {
+        listOf("translation", "marketplace").forEach { section ->
+            val current = Issue14UiState(route = "style", section = section)
+            assertEquals(
+                Issue14UiIntent.Navigate(route = "history", section = section),
+                ComposeHostDockContract.navigationIntent(ComposeHostState(bridge = current), index = 1),
+            )
+        }
     }
 
     @Test fun successfulStartClearsStaleHostError() {
