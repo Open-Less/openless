@@ -33,6 +33,8 @@ pub mod ime_host_bridge;
 pub mod ime_learning;
 pub mod ime_live_host;
 pub mod ime_mixed;
+pub mod ime_joint;
+pub mod ime_knowledge_sync;
 pub mod ime_pro;
 pub mod ime_reranker;
 pub mod ime_context_lexicon;

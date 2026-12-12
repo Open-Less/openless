@@ -142,6 +142,18 @@ impl MixedInput {
         })
     }
 
+    /// Explicit presentation-only alternatives; the lossless candidate/commit
+    /// path below remains unchanged. Hosts must mint transaction identities
+    /// for these suggestions rather than borrowing an existing candidate ID.
+    pub fn joint_suggestions(
+        &self,
+        names: &[&str],
+        options: crate::ime_joint::Options,
+        exact_field: bool,
+    ) -> Vec<crate::ime_joint::Suggestion> {
+        crate::ime_joint::joint_candidates(&self.text, names, options, exact_field)
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }

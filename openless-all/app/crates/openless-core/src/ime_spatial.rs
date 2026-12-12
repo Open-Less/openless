@@ -246,7 +246,7 @@ pub fn next_letter_priors(
         .collect())
 }
 fn validate_dictionary(words: &[WordPrior]) -> Result<(), Error> {
-    if words.is_empty() || words.len() > 1024 {
+    if words.is_empty() || words.len() > 100_000 {
         return Err(Error::Limit);
     }
     let mut seen = std::collections::HashSet::new();
@@ -316,6 +316,41 @@ fn corners(points: &[Point]) -> Vec<Point> {
     result.push(*points.last().unwrap());
     result
 }
+// Shared-prefix word graph. Each node carries a monotone alignment row:
+// staying on a key tolerates slow movement; advancing tolerates speed changes.
+// Repeated letters may advance without motion, but are not discarded from
+// lexical identity. Geometry is softened to tolerate adjacent-key offsets.
+fn word_graph_costs(trace: &[Point], words: &[WordPrior]) -> Result<Vec<f64>, Error> {
+    // Lexicographic traversal is an implicit trie. Retain only the active
+    // prefix's rows: O(max_word_length * samples), not O(vocabulary * samples).
+    let mut ordered: Vec<_> = words.iter().enumerate().collect();
+    ordered.sort_unstable_by(|a, b| a.1.word.cmp(&b.1.word));
+    let mut rows = vec![vec![f64::INFINITY; trace.len() + 1]];
+    rows[0][0] = 0.0;
+    let mut costs = vec![0.0; words.len()];
+    let mut previous = "";
+    for (index, word) in ordered {
+        let shared = previous
+            .bytes()
+            .zip(word.word.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        rows.truncate(shared + 1);
+        for letter in word.word.bytes().skip(shared) {
+            let key = center(letter)?;
+            let parent = rows.last().unwrap();
+            let mut row = vec![f64::INFINITY; trace.len() + 1];
+            for (i, point) in trace.iter().enumerate() {
+                let geometry = (distance(*point, key) / 0.14).powi(2).min(36.0);
+                row[i + 1] = geometry + parent[i].min(parent[i + 1] + 0.15).min(row[i] + 0.05);
+            }
+            rows.push(row);
+        }
+        costs[index] = rows.last().unwrap()[trace.len()] / trace.len() as f64;
+        previous = &word.word;
+    }
+    Ok(costs)
+}
 pub fn decode_glide(
     policy: PrivacyPolicy,
     calibration: &TouchCalibration,
@@ -342,7 +377,8 @@ pub fn decode_glide(
     let trace = resample(&corrected).ok_or(Error::DegenerateTrace)?;
     let bends = corners(&trace);
     let mut result = Vec::new();
-    for word in dictionary {
+    let graph_costs = word_graph_costs(&trace, dictionary)?;
+    for (word, graph_cost) in dictionary.iter().zip(graph_costs) {
         let mut template = Vec::new();
         let mut previous = None;
         for c in word.word.bytes() {
@@ -370,9 +406,11 @@ pub fn decode_glide(
             })
             .sum::<f64>()
             / bends.len() as f64;
-        let score =
-            -0.5 * cost - 10.0 * bend_cost - 1.5 * (length(&corrected) - length(&template)).abs()
-                + word.probability.ln();
+        let score = -0.15 * cost
+            - 0.7 * graph_cost
+            - 10.0 * bend_cost
+            - 1.5 * (length(&corrected) - length(&template)).abs()
+            + word.probability.ln();
         result.push(GlideCandidate {
             word: word.word.clone(),
             log_score: score,
@@ -400,6 +438,47 @@ mod tests {
             field: FieldKind::Normal,
             allow_personalization: true,
         }
+    }
+    #[test]
+    fn graph_repeat_neighbor_and_large_dictionary() {
+        let points: Vec<_> = b"helo"
+            .iter()
+            .map(|c| {
+                let mut p = center(*c).unwrap();
+                p.x += 0.015;
+                p
+            })
+            .collect();
+        let words = vec![
+            WordPrior {
+                word: "hello".into(),
+                probability: 0.5,
+            },
+            WordPrior {
+                word: "helo".into(),
+                probability: 0.5,
+            },
+            WordPrior {
+                word: "world".into(),
+                probability: 0.5,
+            },
+        ];
+        let result =
+            decode_glide(normal(), &TouchCalibration::default(), &points, &words, 3).unwrap();
+        assert!(result.candidates[..2].iter().any(|c| c.word == "hello"));
+        assert!(result.candidates[..2].iter().any(|c| c.word == "helo"));
+        let large: Vec<_> = (0..2000)
+            .map(|i| WordPrior {
+                word: format!(
+                    "a{}{}{}",
+                    (b'a' + (i / 676) as u8) as char,
+                    (b'a' + ((i / 26) % 26) as u8) as char,
+                    (b'a' + (i % 26) as u8) as char
+                ),
+                probability: 0.001,
+            })
+            .collect();
+        assert!(decode_glide(normal(), &TouchCalibration::default(), &points, &large, 5).is_ok());
     }
     #[test]
     fn likelihood_prior_and_personal_shift_are_bounded() {
