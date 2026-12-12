@@ -10,7 +10,7 @@ desktop-qa = []
 
 [dependencies]
 egui = "=0.37.0"
-eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "glow"] }
+eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts"] }
 openless-desktop-bridge = { path = "../openless-desktop-bridge" }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }

@@ -48,7 +48,6 @@ pub fn run(install_fonts: fn(&Context), reduce_motion: bool) -> eframe::Result<(
         };
     let options = eframe::NativeOptions {
         viewport,
-        renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
     eframe::run_native(

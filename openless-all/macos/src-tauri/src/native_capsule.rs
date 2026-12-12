@@ -62,23 +62,8 @@ fn projected_dictation_session(
 
 impl NativeCapsule {
     pub(crate) fn new(app: tauri::AppHandle) -> Result<Self, String> {
-        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-        let helper_name = "openless-native-capsule";
-        // Installed bundles keep the helper next to the host executable.
-        let packaged = executable
-            .parent()
-            .ok_or("executable has no directory")?
-            .join(helper_name);
-        let dev = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../app/crates/openless-native-capsule/target/debug")
-            .join(helper_name);
-        let path = if packaged.is_file() { packaged } else { dev };
-        if !path.is_file() {
-            return Err(format!(
-                "native capsule helper missing: {} (build the native-capsule crate)",
-                path.display()
-            ));
-        }
+        let path = openless_desktop_tauri::native::helper_path()
+            .ok_or_else(|| "native capsule helper missing".to_owned())?;
         let app_for_action = app.clone();
         let action: Arc<dyn Fn(String, Action) + Send + Sync> =
             Arc::new(move |session_id: String, action: Action| {

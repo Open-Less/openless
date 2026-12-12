@@ -202,6 +202,10 @@ class RealAppHarness {
 
     if (this.opts.platform === 'linux') {
       env.OPENLESS_DIST = this.opts.dist;
+      if (native) {
+        env.OPENLESS_GUI_EXECUTABLE = join(REPO_ROOT, 'openless-all', 'linux', 'scripts', 'openless');
+        env.XDG_CONFIG_HOME = join(this.dataDir, 'config');
+      }
     } else if (this.opts.platform === 'windows' && !native) {
       this.cdpPort = await getFreePort();
       env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${this.cdpPort}`;

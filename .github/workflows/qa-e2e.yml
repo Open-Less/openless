@@ -8,7 +8,7 @@ on:
       platform:
         description: Platform(s) to launch and verify end-to-end
         type: choice
-        options: [all, desktop, linux, windows, macos, android, harmony]
+        options: [all, desktop, linux, windows, macos, android, harmony, native-lock]
         default: all
       suite:
         description: Real-app journey suite depth
@@ -29,8 +29,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  native-lock:
+    if: inputs.platform == 'native-lock'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-host-checks
+      - name: Resolve native graphics dependencies
+        run: |
+          cargo metadata --manifest-path openless-all/app/crates/openless-native-capsule/Cargo.toml --format-version 1 --filter-platform x86_64-pc-windows-msvc >/dev/null
+          cargo metadata --locked --manifest-path openless-all/app/Cargo.toml --format-version 1 --filter-platform x86_64-unknown-linux-gnu >/dev/null
+          cargo metadata --locked --manifest-path openless-all/linux/egui/Cargo.toml --format-version 1 --filter-platform x86_64-unknown-linux-gnu >/dev/null
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: native-graphics-lock
+          path: openless-all/app/crates/openless-native-capsule/Cargo.lock
+          retention-days: 1
+
   frontend:
     name: Build Frontend Dist
+    if: inputs.platform != 'native-lock'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

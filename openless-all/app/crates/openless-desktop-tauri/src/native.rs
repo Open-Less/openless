@@ -12,16 +12,12 @@ type PlatformCommand = fn(&AppHandle, &str, &Value) -> Result<Value, String>;
 
 struct MainWindow(parking_lot::Mutex<Option<NativeWindow>>);
 
-pub fn configure(context: &mut tauri::Context<tauri::Wry>) -> Option<PathBuf> {
-    if std::env::var("OPENLESS_DESKTOP_UI").is_ok_and(|renderer| renderer != "egui") {
-        return None;
-    }
+pub fn helper_path() -> Option<PathBuf> {
     let helper = format!("openless-native-capsule{}", std::env::consts::EXE_SUFFIX);
     let executable = std::env::current_exe().ok()?;
     let executable_dir = executable.parent()?;
     let candidates = [
         Some(executable_dir.join(&helper)),
-        #[cfg(windows)]
         Some(executable_dir.join("resources").join(&helper)),
         cfg!(debug_assertions).then(|| {
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -29,7 +25,14 @@ pub fn configure(context: &mut tauri::Context<tauri::Wry>) -> Option<PathBuf> {
                 .join(&helper)
         }),
     ];
-    let Some(path) = candidates.into_iter().flatten().find(|path| path.is_file()) else {
+    candidates.into_iter().flatten().find(|path| path.is_file())
+}
+
+pub fn configure(context: &mut tauri::Context<tauri::Wry>) -> Option<PathBuf> {
+    if std::env::var("OPENLESS_DESKTOP_UI").is_ok_and(|renderer| renderer != "egui") {
+        return None;
+    }
+    let Some(path) = helper_path() else {
         log::warn!("native desktop helper unavailable");
         return None;
     };

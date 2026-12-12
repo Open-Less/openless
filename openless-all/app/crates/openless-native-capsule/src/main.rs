@@ -300,7 +300,6 @@ fn main() -> eframe::Result<()> {
             .with_active(false)
             .with_visible(false)
             .with_resizable(false),
-        renderer: eframe::Renderer::Glow,
         window_builder: Some(Box::new(platform::configure_window)),
         event_loop_builder: Some(Box::new(platform::configure_event_loop)),
         ..Default::default()

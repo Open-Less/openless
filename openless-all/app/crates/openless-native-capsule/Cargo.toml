@@ -12,7 +12,6 @@ desktop-qa = ["openless-desktop-ui/desktop-qa"]
 [dependencies]
 openless-capsule = { path = "../openless-capsule", features = ["ui"] }
 openless-desktop-ui = { path = "../openless-desktop-ui" }
-eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "glow"] }
 memmap2 = "0.9"
 raw-window-handle = "0.6"
 # Font metrics only; already part of egui's text stack.
@@ -21,9 +20,12 @@ skrifa = "0.44"
 winit = { version = "=0.30.13", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "glow"] }
 objc2 = "0.5"
 objc2-app-kit = { version = "0.2", features = ["NSPanel", "NSAppearance", "NSView", "NSVisualEffectView"] }
 objc2-foundation = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "wgpu_no_default_features"] }
+wgpu = { version = "30.0", default-features = false, features = ["std", "dx12", "wgsl"] }
 windows = { version = "0.58", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] }
