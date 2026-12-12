@@ -11,7 +11,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.runner.RunWith
 
-/** Real packaged JNI + dictionary test, using a non-learning disposable session. */
 @RunWith(AndroidJUnit4::class)
 class RimeEngineIntegrationTest {
     @Before fun keepDictionaryTestsOffline() {
@@ -19,6 +18,80 @@ class RimeEngineIntegrationTest {
             .getSharedPreferences("openless_ime_ui", android.content.Context.MODE_PRIVATE)
             .edit().putBoolean("public_dictionary_updates", false).commit()
     }
+    /** Explicit opt-in only: downloads 384 MB from the real official Release on the device. */
+    @Test fun wanxiangOfficialDownloadInstallDecodeDelete() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("wanxiang_download") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val manager = WanxiangModels.get(context)
+        fun awaitIdle() {
+            val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5)
+            while (manager.state.phase in setOf(WanxiangModelDownload.Phase.CHECKING, WanxiangModelDownload.Phase.DOWNLOADING,
+                    WanxiangModelDownload.Phase.INSTALLING, WanxiangModelDownload.Phase.DELETING)) {
+                check(System.nanoTime() < deadline) { "Model operation timed out: ${manager.state}" }
+                Thread.sleep(100)
+            }
+        }
+        awaitIdle()
+        org.junit.Assume.assumeFalse("Do not delete an existing user's model", manager.state.installed)
+        val decoder = ImeLiveRimeDecoder(context)
+        try {
+            manager.download(); awaitIdle()
+            assertEquals(manager.state.toString(), WanxiangModelDownload.Phase.INSTALLED, manager.state.phase)
+            val store = WanxiangModels.store(context)
+            assertTrue(store.valid())
+            assertTrue(decoder.decode("nihao").get(30, TimeUnit.SECONDS).contains("你好"))
+            manager.delete(); awaitIdle()
+            assertEquals(WanxiangModelDownload.Phase.ABSENT, manager.state.phase)
+            assertFalse(store.model.exists())
+            assertTrue(decoder.decode("nihao").get(30, TimeUnit.SECONDS).contains("你好"))
+        } finally {
+            if (manager.state.installed) { manager.delete(); awaitIdle() }
+            decoder.close()
+        }
+    }
+
+    @Test fun modelReloadRecreatesLiveSessionsAndKeepsBaseInputAvailable() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val decoder = ImeLiveRimeDecoder(context)
+        try {
+            assertTrue(decoder.decode("nihao").get(30, TimeUnit.SECONDS).contains("你好"))
+            repeat(2) {
+                val generation = OpenLessRime.sessionGeneration
+                OpenLessRime.changeWanxiangModel(context) {} // Reload without changing the user's model.
+                assertTrue(OpenLessRime.sessionGeneration > generation)
+                assertTrue(decoder.decode("nihao").get(30, TimeUnit.SECONDS).contains("你好"))
+            }
+        } finally { decoder.close() }
+    }
+
+    @Test fun liveFullPinyinDecodesBundledInitialOnlyPhrases() {
+        val decoder = ImeLiveRimeDecoder(InstrumentationRegistry.getInstrumentation().targetContext)
+        try {
+            assertTrue(decoder.decode("hspg").get(30, TimeUnit.SECONDS).contains("红烧排骨"))
+            assertTrue(decoder.decode("zgr").get(30, TimeUnit.SECONDS).contains("中国人"))
+        } finally { decoder.close() }
+    }
+
+    @Test fun liveFullPinyinFallsBackWithoutConfirmingUndecodableTail() {
+        val decoder = ImeLiveRimeDecoder(InstrumentationRegistry.getInstrumentation().targetContext)
+        try {
+            val raw = "ni'vvv"
+            val whole = decoder.decode(raw).get(30, TimeUnit.SECONDS)
+            assertFalse(whole.any { it.startsWith("你") && it.endsWith("vvv") })
+            val prefix = ImePinyinRecall.fallback(raw, listOf(whole), { true }, decoder::decodePrefix)
+                .get(30, TimeUnit.SECONDS) ?: error("No single-character fallback")
+            assertEquals(3, prefix.consumeEnd)
+            assertTrue(prefix.characters.contains("你"))
+            assertTrue(prefix.characters.all { it.length == 1 })
+        } finally { decoder.close() }
+    }
+
+    @Test fun bundledPredictionDbFindsSimplifiedContinuationByContextSuffix() {
+        OpenLessRime.initialize(InstrumentationRegistry.getInstrumentation().targetContext)
+        val rows = OpenLessRime.request("predict", "", "今天天气").getJSONArray("candidates")
+        assertTrue((0 until rows.length()).any { rows.getString(it) == "预报" })
+    }
+
     @Test fun externalCandidateUsesRevisionAndPendingCommitContract() {
         OpenLessRime.initialize(InstrumentationRegistry.getInstrumentation().targetContext)
         val session = OpenLessRime.request("create", "", "private").getString("session")
@@ -152,8 +225,6 @@ class RimeEngineIntegrationTest {
                 OpenLessRime.request("ack", session)
             } finally { OpenLessRime.request("destroy", session) }
         }
-        // Each preceding session was destroyed, closing its user dictionary.
-        // Private sessions neither consult nor update the personal ranking.
         repeat(6) {
             session = OpenLessRime.request("create", "", "private").getString("session")
             try {
@@ -216,7 +287,6 @@ class RimeEngineIntegrationTest {
         val incoming = java.io.File(context.cacheDir, "test-import-pinyin_simp.userdb.txt")
         try {
             assertTrue(OpenLessRime.exportUserDictionary(context, exported))
-            // Exporting closes every session so the dictionary can be read.
             try {
                 OpenLessRime.request("state", open)
                 fail("Sessions must be closed by an export")
@@ -224,10 +294,6 @@ class RimeEngineIntegrationTest {
             val text = exported.readText()
             assertTrue(RimeUserDictionaryFile.entryCount(text) > 0)
             assertTrue(text.lines().any { it.split('\t').getOrNull(1) == "拟蚝" })
-            // Another device's snapshot holding a word this one never learned —
-            // on a spelling no other test types, since the dictionary is shared,
-            // and made of rare characters that sentence composition (which
-            // builds 剖剖 from the common 剖) never puts together on its own.
             val header = text.lines().filter { it.startsWith("#") }.joinToString("\n")
             fun importRow(row: String) {
                 incoming.writeText("$header\n$row\n")
@@ -248,8 +314,6 @@ class RimeEngineIntegrationTest {
                 importRow("pou pou \t抔掊\tc=-10 d=0 t=1")
                 assertTrue("Importing a deletion marker must retain local words", "抔掊" in candidatesFor("poupou"))
             } finally {
-                // Fixture cleanup deliberately uses the raw native restore; the
-                // keyboard import API above filters tombstones before calling it.
                 incoming.writeText("$header\npou pou \t抔掊\tc=-10 d=0 t=1\n")
                 RimeTaskQueue.run { OpenLessRime.request("user_dict_import", "", incoming.absolutePath) }
             }
@@ -285,7 +349,6 @@ class RimeEngineIntegrationTest {
         drain(controller) { for (letter in "ni") controller.appendLetter(letter) {} }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         OpenLessRime.exportUserDictionary(context, java.io.File(context.cacheDir, "test-reset-pinyin_simp.userdb.txt").apply { deleteOnExit() })
-        // The half-typed "ni" went with the closed session; typing continues in a new one.
         drain(controller) {
             for (letter in "nihao") controller.appendLetter(letter) {}
             controller.space {}
@@ -350,6 +413,7 @@ class RimeEngineIntegrationTest {
         val selected = setOf(KeyboardDataFile.Section.SETTINGS, KeyboardDataFile.Section.STROKE)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val intent = android.content.Intent(context, OpenLessKeyboardSettingsActivity::class.java)
+            .putExtra("legacy_keyboard_maintenance", true)
         assertNotNull("Keyboard settings must be registered in the target app", context.packageManager.resolveActivity(intent, 0))
         try {
             ActivityScenario.launch<OpenLessKeyboardSettingsActivity>(intent).use { scenario ->
@@ -366,8 +430,6 @@ class RimeEngineIntegrationTest {
                 scenario.onActivity { activity -> assertEquals(emptySet<KeyboardDataFile.Section>(), field.get(activity)) }
             }
         } finally {
-            // Each recreation queues a dictionary count/export. Finish those
-            // before later tests create disposable raw native sessions.
             val worker = OpenLessKeyboardSettingsActivity::class.java.getDeclaredField("rimeWorker").apply { isAccessible = true }
                 .get(null) as java.util.concurrent.ExecutorService
             worker.submit {}.get(30, TimeUnit.SECONDS)
@@ -376,8 +438,6 @@ class RimeEngineIntegrationTest {
 
     private fun withController(test: (RimePinyinController, StringBuilder) -> Unit) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        // Cold dictionary compilation is a one-time deployment, not input queue work.
-        // Complete it on the test thread before applying the queue's 30-second deadline.
         OpenLessRime.initialize(instrumentation.targetContext)
         val controller = RimePinyinController(instrumentation.targetContext)
         val committed = StringBuilder()
@@ -400,7 +460,6 @@ class RimeEngineIntegrationTest {
         drain(controller) {
             for (letter in "nihao") controller.appendLetter(letter) {}
             controller.space {}
-            // The second space must reach the editor, not the now-empty Rime session.
             controller.space {}
             controller.backspace({}, { deletions.incrementAndGet() })
         }
@@ -415,15 +474,31 @@ class RimeEngineIntegrationTest {
         assertTrue(controller.isEmpty())
     }
 
-    @Test fun queuedEnterConfirmsOnlyOnceThenUsesEditorAction() = withController { controller, committed ->
+    @Test fun queuedEnterCommitsRawOnlyOnceThenUsesEditorAction() = withController { controller, committed ->
         val enters = AtomicInteger()
         drain(controller) {
             for (letter in "nihao") controller.appendLetter(letter) {}
-            controller.confirmFirst({}, { enters.incrementAndGet() })
-            controller.confirmFirst({}, { enters.incrementAndGet() })
+            controller.commitRawInput({}, { enters.incrementAndGet() })
+            controller.commitRawInput({}, { enters.incrementAndGet() })
         }
-        assertEquals("你好", committed.toString())
+        assertEquals("nihao", committed.toString())
         assertEquals(1, enters.get())
+        assertTrue(controller.isEmpty())
+    }
+
+    @Test fun pinyinCursorEditsInsideRawCompositionWithoutCommitting() = withController { controller, committed ->
+        drain(controller) {
+            for (letter in "nihao") controller.appendLetter(letter) {}
+            controller.setCursor(2) {}
+            controller.appendLetter('m') {}
+        }
+        assertEquals("nimhao", controller.currentEncoding())
+        assertEquals("", committed.toString())
+        drain(controller) {
+            controller.backspace({}, {})
+            controller.commitRawInput({}, {})
+        }
+        assertEquals("nihao", committed.toString())
         assertTrue(controller.isEmpty())
     }
 

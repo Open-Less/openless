@@ -4,7 +4,13 @@
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">#60A5FA</item>
         <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarDividerColor">@android:color/transparent</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
         <item name="android:windowActionModeOverlay">true</item>
-        <item name="android:windowBackground">#18181B</item>
+        <item name="android:windowBackground">#000000</item>
     </style>
 </resources>

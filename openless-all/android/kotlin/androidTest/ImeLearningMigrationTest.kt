@@ -35,7 +35,6 @@ class ImeLearningMigrationTest {
         assertTrue(result.applied.isEmpty())
         assertTrue(result.errors.containsKey(OpenLessSettingsExport.Category.HAPTIC))
         assertEquals(80, prefs.getInt("key_haptic_amplitude", 0))
-        // LitePinyin backups are no longer offered for import.
         assertTrue(OpenLessSettingsExport.categoriesPresent(
             """{"openlessSettingsExportVersion":1,"pinyinLearnedPhrases":{"mm":"legacy,3"}}""").isEmpty())
     }

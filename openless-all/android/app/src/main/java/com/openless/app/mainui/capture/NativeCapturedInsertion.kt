@@ -15,12 +15,27 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
-/** Worker-only IPC client. No field text or target fingerprints leave the
- * accessibility process. A timeout is unknown, never permission to retry. */
+/** Worker-only IPC client for captured accessibility insertion targets. */
 object NativeCapturedInsertion {
     @JvmStatic fun capture(): String = call("capture", "", "")
     @JvmStatic fun finish(token: String, text: String): String = call("finish", token, text)
     @JvmStatic fun abort(token: String) { call("abort", token, "") }
+    /** No editor was captured: never look up current focus or claim insertion. */
+    @JvmStatic fun copyFallback(text: String): String {
+        check(Looper.myLooper() != Looper.getMainLooper()) { "Captured insertion IPC requires a worker" }
+        if (text.isEmpty() || text.length > 131072) return "unavailable"
+        val context = OpenLessAppContext.context ?: return "unavailable"
+        return try {
+            val clip = android.content.ClipData.newPlainText("OpenLess", text)
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                clip.description.extras = android.os.PersistableBundle().apply {
+                    putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+            context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
+            "copied"
+        } catch (_: RuntimeException) { "unavailable" }
+    }
     private fun call(op: String, token: String, text: String): String {
         check(Looper.myLooper() != Looper.getMainLooper()) { "Captured insertion IPC requires a worker" }
         val context=OpenLessAppContext.context ?: return "unavailable"
@@ -36,8 +51,6 @@ object NativeCapturedInsertion {
     }
 }
 
-/** Registered non-exported in :accessibility. Explicit component only; no Intent
- * filter. Android UID isolation is the IPC boundary, not user-supplied metadata. */
 class NativeCapturedInsertionReceiver:BroadcastReceiver() {
     @Suppress("DEPRECATION")
     override fun onReceive(context:Context,intent:Intent?) {
@@ -71,8 +84,7 @@ class NativeCapturedInsertionReceiver:BroadcastReceiver() {
     }
 }
 
-/** Process-local opaque target table. Kept separate for tests with no editor,
- * accessibility service, clipboard, permissions or platform side effects. */
+/** Process-local opaque target table for captured insertion tokens. */
 internal class CapturedInsertionTargets(
     private val capture:()->String,
     private val replace:(Long,String)->String,
@@ -88,8 +100,6 @@ internal class CapturedInsertionTargets(
         val parts=capture.invoke().split('|',limit=6)
         if(parts.size!=6)return "unavailable"
         val generation=parts[0].toLongOrNull()?.takeIf{it>0}?:return "unavailable"
-        // A valid generation may already own sourceText/node in the service;
-        // malformed metadata must release those references too.
         fun reject():String {release(generation);return "unavailable"}
         if(parts[1].isBlank() || parts[2].toIntOrNull()?.let{it>=0}!=true)return reject()
         val a=parts[3].toIntOrNull()?:return reject();val b=parts[4].toIntOrNull()?:return reject()
@@ -103,8 +113,6 @@ internal class CapturedInsertionTargets(
         return token
     }
     @Synchronized fun finish(token:String,text:String):String {
-        // Consume before any effect; rejected writes/timeouts must never cause a
-        // second submission. Delay underlying release until final verification.
         val target=targets.remove(token)?:return "target_changed"
         try {
             target.timer?.close();target.timer=null

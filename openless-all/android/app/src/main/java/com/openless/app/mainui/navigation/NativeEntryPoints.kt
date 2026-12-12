@@ -9,7 +9,6 @@ import android.util.Log
 import com.openless.app.MainActivity
 import java.lang.ref.WeakReference
 
-/** Native destinations for existing IME/overlay callers; no embedded browser. */
 object NativeEntryPoints {
     const val EXTRA_DESTINATION = "com.openless.app.native.DESTINATION"
     const val EXTRA_PANEL = "com.openless.app.native.PANEL"
@@ -38,20 +37,17 @@ object NativeEntryPoints {
         }
     }
 
-    /** Reports scheduling, not proof that Android granted a background launch. */
     fun open(context: Context, destination: String = "overview", panel: String? = null): Boolean {
         val application = requireNotNull(context.applicationContext)
         val request = intent(application, destination, panel)
         return main.post {
             runCatching { application.startActivity(request) }.onFailure {
-                // Never log route payloads, editor content, tokens or credentials.
                 Log.w("OpenLessNativeUi", "Native activity launch was rejected")
             }
         }
     }
 
-    /** Compatibility with strict Voice Edit target restoration; target checks
-     * must still confirm the actual external editor after this queued action. */
+    /** Backgrounds the active main Activity for Voice Edit target restoration. */
     fun backgroundMain(): Boolean {
         val captured = synchronized(lock) { if (active?.get() == null) null else epoch } ?: return false
         return main.post {

@@ -1,9 +1,6 @@
 package com.openless.app
 
-/**
- * Pure contract for a captured accessibility selection. The node itself remains
- * in the service; this value is only a short-lived target fingerprint.
- */
+/** Short-lived target fingerprint for a captured accessibility selection. */
 internal data class OpenLessAccessibilitySelection(
     val packageName: String,
     val windowId: Int,
@@ -14,7 +11,6 @@ internal data class OpenLessAccessibilitySelection(
     val normalizedStart: Int = minOf(selectionStart, selectionEnd)
     val normalizedEnd: Int = maxOf(selectionStart, selectionEnd)
 
-    /** A captured editor field is valid even when the caret has no selection. */
     fun isFieldUsable(): Boolean =
         packageName.isNotBlank() &&
             windowId >= 0 &&
@@ -51,7 +47,6 @@ internal data class OpenLessAccessibilitySelection(
         }
     }
 
-    /** Replaces the captured selection, or the complete field when only a caret was captured. */
     fun replaceTarget(source: String, replacement: String): String? {
         if (!isFieldUsable() || source != sourceText) return null
         if (normalizedStart == normalizedEnd) return replacement

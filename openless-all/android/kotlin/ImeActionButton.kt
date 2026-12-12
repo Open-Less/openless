@@ -15,25 +15,7 @@ import android.view.ViewConfiguration
 import android.widget.TextView
 import kotlin.math.abs
 
-/**
- * 通用动作键（剪贴板 / 笔画 / 语音 footer 共用）。
- *
- * 交互契约：
- * - 轻点（UP 在当前边界内）→ [onAction] 恰好一次。
- * - 按住超过 [holdDelayMs] → 有 [onHold] 时触发一次；否则 [repeatOnHold] 时按固定间隔重复
- *   [onAction]。hold / repeat 一旦触发，本次 UP 不再 [onAction]（互斥）。
- * - 有 [onSwipeUp] 的键：明确的向上手势允许终点越出**上边界**（横向需在合理范围内），
- *   中途即取消 hold timer，UP 时按当前终点解析：仍满足上滑 → 只触发 [onSwipeUp]；
- *   终点不再满足 → 不操作（不会退化成点击）。
- * - 无 [onSwipeUp] 的普通功能键：一旦移出边界，UP 不操作。
- * - ACTION_CANCEL / 多指：只清理手势，绝不执行任何动作。
- * - 未附着窗口时不启动/不续排定时器；detach 时清理全部定时器与待处理输入事件。
- * - performClick / performLongClick 供无障碍使用，与触摸路径共享同一互斥语义；
- *   若框架在触摸 tracking 中调用 performLongClick，会停掉 timer 并置 holdFired，
- *   避免随后的 UP 再次点击。
- *
- * 只做展示与手势分派：不读 Service/JNI/偏好，也不主动播放触觉或声音。
- */
+/** Shared action button supporting tap, hold/repeat, and upward swipe gestures. */
 internal class ImeActionButton(
     context: Context,
     private val palette: ImePalette,
@@ -104,8 +86,6 @@ internal class ImeActionButton(
             super.onDraw(canvas)
             return
         }
-        // Custom centered two-line rendering (e.g. "1\n一", "历史\n长按编辑") so
-        // RelativeSizeSpan line metrics never push the main glyph off-center.
         background?.apply {
             setBounds(0, 0, width, height)
             draw(canvas)
@@ -216,7 +196,6 @@ internal class ImeActionButton(
                     if (!movedOutside && !swipeArmed) isPressed = true
                     return true
                 }
-                // 越界：有上滑能力且仍是明确向上手势时，允许越出上边界并取消 hold。
                 if (onSwipeUp != null && qualifiesSwipe(dx, dy)) {
                     swipeArmed = true
                     isPressed = false
@@ -263,11 +242,9 @@ internal class ImeActionButton(
     }
 
     override fun performClick(): Boolean {
-        // 框架/无障碍可能在手指仍按下时调用 click：先结束当前手势，避免 UP 再提交一次。
         val wasTracking = tracking
         if (wasTracking) cancelInteraction()
         if (!isEnabled) return false
-        // 触摸路径的 DOWN 已反馈过；无障碍 click 没有 DOWN，这里补一次反馈。
         commitClick(withFeedback = !wasTracking)
         return true
     }
@@ -275,20 +252,16 @@ internal class ImeActionButton(
     override fun performLongClick(): Boolean {
         if (!isEnabled) return false
         val wasTracking = tracking
-        // 框架/无障碍可能在手指仍按下时调用长按：停 timer 并标记，避免 UP 再 click。
         if (wasTracking) handler.removeCallbacks(holdRunnable)
         return commitHold(withFeedback = !wasTracking)
     }
 
-    /** 统一点击提交：触摸路径 DOWN 已反馈，故 withFeedback=false；无障碍路径补一次。 */
     private fun commitClick(withFeedback: Boolean) {
-        // 保留 TextView 自身的 click 语义（点击提示音等），再分发动作。
         super.performClick()
         if (withFeedback) onFeedback()
         onAction()
     }
 
-    /** 统一长按提交；触摸路径 DOWN 已反馈，故不重复，无障碍路径补一次。 */
     private fun commitHold(withFeedback: Boolean): Boolean {
         val hold = onHold
         if (hold != null) {
@@ -306,14 +279,12 @@ internal class ImeActionButton(
         return false
     }
 
-    /** 下发统一互动策略：值变化时先中止旧计时器/当前触摸；相同值不动进行中的交互。 */
     fun applyInteractionPolicy(policy: ImeInteractionPolicy) {
         if (policy == this.policy) return
         cancelInteraction()
         this.policy = policy
     }
 
-    /** 取消当前手势与全部定时器（模式切换、父容器重建等场景调用）。 */
     fun cancelInteraction() {
         handler.removeCallbacksAndMessages(null)
         tracking = false
@@ -332,10 +303,6 @@ internal class ImeActionButton(
 
     private fun inside(x: Float, y: Float): Boolean = x >= 0f && y >= 0f && x < width && y < height
 
-    /**
-     * 明确向上：纵向主导、超过阈值，且横向偏移仍在合理范围。
-     * 允许终点越出上边界（y<0），但左右不能飘太远。
-     */
     private fun qualifiesSwipe(dx: Float, dy: Float): Boolean {
         val threshold = swipeThreshold()
         val horizontalLimit = maxOf(width.toFloat(), dp(72).toFloat())

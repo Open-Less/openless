@@ -101,10 +101,6 @@ class OverlayProducerBindingTest {
     }
 }
 
-/** Real Service native branch with a fake process owner only. No permission,
- * real platform foreground service, recorder, Core or JNI is started. Retained
- * root tests use Robolectric's Activity window attachment only, never grant an
- * overlay permission or start actual capture. Platform admission is tested separately. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[29],manifest=Config.NONE,application=OverlayProducerServiceRoutingTest.TestApplication::class)
 class OverlayProducerServiceRoutingTest {
@@ -148,8 +144,20 @@ class OverlayProducerServiceRoutingTest {
     private fun setField(service:OpenLessOverlayService,name:String,value:Any?) {
         OpenLessOverlayService::class.java.getDeclaredField(name).apply { isAccessible=true }.set(service,value)
     }
-    /** Saved listener references model a framework event already queued before
-     * replacement; clearing listeners alone cannot make these closures safe. */
+    @Test fun imeOwnedCaptureHidesOverlayControlAndRestoresItWithoutSendingStopToForeignSession() {
+        val (controller,service,fake)=bound()
+        try {
+            val root=field(service,"nativeRoot") as View
+            setField(service,"rootView",root)
+            service.onCapsuleStateChangedWithSession("recording",null,0f,external)
+            assertEquals(View.GONE,root.visibility)
+            call(service,"handleIconClick")
+            assertTrue(fake.commands.isEmpty())
+            service.onCapsuleStateChangedWithSession("done",null,0f,external)
+            assertEquals(View.VISIBLE,root.visibility)
+            assertTrue(fake.commands.isEmpty())
+        } finally { controller.destroy() }
+    }
     private fun retainedRootCannotControlReplacement(nextState:String) {
         val controller=Robolectric.buildService(OpenLessOverlayService::class.java).create()
         val service=controller.get();val fake=(service.application as TestApplication).fake
@@ -175,7 +183,7 @@ class OverlayProducerServiceRoutingTest {
             call(service,"bindNativeRoot",b);call(service,"attachDragHandler",b,paramsB)
             val newOwner=fake.owner!!;assertNotEquals(oldOwner,newOwner)
             if(nextState!="idle") {
-                assertTrue(b.performClick()) // Prove the current live root is actionable.
+                assertTrue(b.performClick())
                 assertEquals("start",fake.commands.last().getString("action"))
                 if(nextState=="bound") fake.event("started",fake.commands.last().getLong("requestId"),sid)
             }
@@ -183,8 +191,6 @@ class OverlayProducerServiceRoutingTest {
             val currentBinding=field(service,"nativeBinding") as OverlayProducerBinding
             val requestBefore=currentBinding.requestId
             val sessionBefore=currentBinding.sessionId
-            // B stays actionable/attached. Sending saved A handlers must not
-            // stop, cancel, start, mutate global drag flags or move either root.
             oldClick.onClick(a)
             a.performClick()
             for(action in listOf(MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL,MotionEvent.ACTION_MOVE)) {
@@ -236,6 +242,75 @@ class OverlayProducerServiceRoutingTest {
             assertEquals(sid,fake.commands.last().getString("sessionId"))
         } finally {controller.destroy()}
     }
+
+    @Test fun repeatedShowReconciliationRetainsRegisteredRootBeforeFirstAttachment() {
+        val(controller,service,fake)=bound()
+        val root=field(service,"nativeRoot") as FrameLayout
+        val pendingParent=FrameLayout(service)
+        try {
+            pendingParent.addView(root)
+            root.layoutParams=WindowManager.LayoutParams()
+            setField(service,"rootView",root)
+            assertFalse("First traversal has not attached the registered root",root.isAttachedToWindow)
+            assertNotNull(root.parent)
+            val owner=fake.owner
+            repeat(4) { call(service,"reconcileOverlayRoots") }
+            assertSame("Do not orphan an accepted but not yet attached window",root,field(service,"rootView"))
+            assertSame(root,field(service,"nativeRoot"))
+            assertEquals(owner,fake.owner)
+            assertTrue(root.isEnabled)
+            assertTrue(fake.revoked.isEmpty())
+        } finally { controller.destroy();pendingParent.removeAllViews() }
+    }
+
+    @Test fun repeatedTapWhileFinishingDoesNotCancelRecognitionOrPendingStop() {
+        for (acknowledged in listOf(false,true)) {
+            val(controller,service,fake)=bound()
+            fake.commands.clear()
+            try {
+                call(service,"handleIconClick")
+                val request=fake.commands.single().getLong("requestId")
+                if(acknowledged) fake.event("started",request,sid)
+                call(service,"handleIconClick") // stop, possibly queued before reservation
+                repeat(3) { call(service,"handleIconClick") }
+                if(!acknowledged) fake.event("started",request,sid)
+                assertEquals(listOf("start","stop"),fake.commands.map{it.getString("action")})
+                assertTrue((field(service,"nativeBinding") as OverlayProducerBinding).ending)
+                fake.event("completed",request,sid)
+                assertFalse((field(service,"nativeBinding") as OverlayProducerBinding).active)
+            } finally { controller.destroy() }
+        }
+    }
+
+    private fun touchCancellation(hold:Boolean,finish:Boolean=false) {
+        val(controller,service,fake)=bound()
+        val activity=Robolectric.buildActivity(Activity::class.java).setup().visible()
+        try {
+            val root=field(service,"nativeRoot") as FrameLayout
+            activity.get().setContentView(root);Shadows.shadowOf(Looper.getMainLooper()).idle()
+            setField(service,"rootView",root)
+            call(service,"attachDragHandler",root,WindowManager.LayoutParams())
+            assertTrue(root.isAttachedToWindow)
+            val touch=Shadows.shadowOf(root).onTouchListener!!
+            fun dispatch(action:Int) {
+                MotionEvent.obtain(1,2,action,0f,0f,0).also{touch.onTouch(root,it);it.recycle()}
+            }
+            call(service,"beginDictationFromOverlay",false)
+            dispatch(MotionEvent.ACTION_DOWN)
+            // Model a hold-owned stream, without creating a second overlay window
+            // in Robolectric's Activity attachment fixture.
+            setField(service,"longPressRecording",hold)
+            val request=fake.commands.single().getLong("requestId")
+            fake.event("started",request,sid)
+            if(finish) call(service,"stopRecordingFromOverlay",false)
+            dispatch(MotionEvent.ACTION_CANCEL)
+            val expected=if(finish) listOf("start","stop") else if(hold) listOf("start","cancel") else listOf("start")
+            assertEquals(expected,fake.commands.map{it.getString("action")})
+        } finally { controller.destroy();activity.pause().stop().destroy() }
+    }
+    @Test fun cancelledTapStreamDoesNotDiscardActiveTapRecording() = touchCancellation(false)
+    @Test fun cancelledHoldStreamCancelsOnlyItsOwnRecording() = touchCancellation(true)
+    @Test fun cancelledTouchCannotDiscardRecognitionAfterHoldRelease() = touchCancellation(true,true)
 
     @Test fun matchingNonterminalStyleNoticeShowsFailureWithoutReleasingCapture() {
         val(controller,service,fake)=bound()

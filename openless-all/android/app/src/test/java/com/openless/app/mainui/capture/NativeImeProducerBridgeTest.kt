@@ -35,12 +35,15 @@ class NativeImeProducerBridgeTest {
         var startReply = "12345678-1234-1234-1234-123456789abc"
         var finishReply = JSONObject().put("sessionId", startReply).put("polishedText", "result")
         var beforeStartReply: (() -> Unit)? = null
+        var cloudFailure = false
+        var finishFailure: String? = null
+        var beforeFinishReply: (() -> Unit)? = null
         private val queue = NativeCommandQueue(worker, delivery) { command, raw ->
             calls += command to JSONObject(raw)
             when (command) {
                 "capture_start" -> { beforeStartReply?.invoke(); JSONObject.quote(startReply) }
-                "capture_finish" -> finishReply.toString()
-                "capture_cloud" -> "null"
+                "capture_finish" -> { beforeFinishReply?.invoke(); finishFailure?.let { error(it) }; finishReply.toString() }
+                "capture_cloud" -> { check(!cloudFailure) { "marker persistence failure" }; "null" }
                 "capture_previous_style" -> "null"
                 else -> error("Unexpected IME business command: $command")
             }
@@ -64,6 +67,7 @@ class NativeImeProducerBridgeTest {
     private class Control : CaptureControlTransport {
         val calls = mutableListOf<JSONObject>()
         var epoch = 0L; var granted = false; var nextAdmission = 0L
+        var cancelFailure = false
         val admissions = linkedMapOf<Long, CapturePromotionRequest>()
         override fun control(requestJson: String): String {
             val a = JSONObject(requestJson); calls += a
@@ -84,7 +88,7 @@ class NativeImeProducerBridgeTest {
                     if (a.getString("op") != "validate_launch") check(a.getLong("serviceGeneration") > 0)
                     true
                 }
-                "abandon", "cancel_admission" -> { assertRequest(a); true }
+                "abandon", "cancel_admission" -> { assertRequest(a); check(a.getString("op")!="cancel_admission" || !cancelFailure); true }
                 else -> error("Unexpected capture op: ${a.getString("op")}")
             }
             return JSONObject().put("ok", true).put("value", value).toString()
@@ -114,9 +118,9 @@ class NativeImeProducerBridgeTest {
             bridge.updateOwner(candidate, active, attached, sensitive)
         }
         fun command(action: String, id: Long = 11, candidate: CaptureProducerOwner = owner,
-            session: String? = null, raw: Boolean = false, quick: Boolean = false, cloud: Boolean = false): JSONObject {
+            session: String? = null, raw: Boolean = false, quick: Boolean = false, cloud: Boolean = false, translation: Boolean = false): JSONObject {
             val a = JSONObject().put("action", action).put("requestId", id)
-                .put("raw", raw).put("quickNote", quick).put("cloud", cloud)
+                .put("raw", raw).put("quickNote", quick).put("cloud", cloud).put("translation", translation)
             if (session != null) a.put("sessionId", session)
             return JSONObject(bridge.command(candidate, a.toString()))
         }
@@ -166,7 +170,6 @@ class NativeImeProducerBridgeTest {
         assertTrue(f.command("stop", raw = true).getBoolean("ok"))
         f.promote(); f.ui.pump(); assertEquals(0, f.ui.count("capture_finish"))
         f.bound()
-        // Two same-owner STOPs before worker completion must be one Core finish.
         f.command("stop", session = sid, raw = true)
         f.ui.pump()
         assertEquals(1, f.ui.count("capture_finish"))
@@ -174,6 +177,29 @@ class NativeImeProducerBridgeTest {
         assertEquals(sid, finish.getString("sessionId")); assertTrue(finish.getBoolean("raw"))
         assertEquals(f.request().admissionId, finish.getLong("admissionId"))
         assertEquals(f.lease().serviceGeneration, finish.getLong("serviceGeneration"))
+        f.close()
+    }
+
+    @Test fun voiceSlideFinalRegionCarriesRawTranslationAndPolishFlagsEvenBeforePromotion() {
+        // Release may precede both microphone promotion and Core session binding.
+        for ((raw, translation) in listOf(true to false, false to true, false to false)) {
+            val f = Fixture(); f.attach(); f.command("start")
+            assertTrue(f.command("stop", raw = raw, translation = translation).getBoolean("ok"))
+            f.promote(); f.ui.pump(); f.bound(); f.ui.pump()
+            val flags = f.ui.calls.single { it.first == "capture_finish" }.second
+            assertEquals(raw, flags.getBoolean("raw"))
+            assertEquals(translation, flags.getBoolean("translation"))
+            assertEquals(sid, flags.getString("sessionId"))
+            f.close()
+        }
+    }
+
+    @Test fun cancelledVoiceSlideNeverFinishesOrProducesCompletedText() {
+        val f = Fixture(); f.attach(); f.command("start"); f.promote(); f.ui.pump(); f.bound()
+        assertTrue(f.command("cancel", session = sid).getBoolean("ok"))
+        f.ui.pump()
+        assertEquals(0, f.ui.count("capture_finish"))
+        assertFalse(f.events.any { it.optString("kind") == "completed" })
         f.close()
     }
 
@@ -193,9 +219,47 @@ class NativeImeProducerBridgeTest {
         quick.close()
     }
 
+    @Test fun failedCoreFrameDoesNotSwallowPreciseFinishFailure() {
+        val f = Fixture(); f.attach(); f.command("start"); f.promote(); f.ui.pump(); f.bound()
+        f.ui.beforeFinishReply = { f.core("dictation_state_changed", JSONObject().put("sessionId",sid).put("phase","failed").put("message","Unsupported")) }
+        f.ui.finishFailure = "captured insertion target changed, rejected or outcome unconfirmed"
+        f.command("stop", session=sid); f.ui.pump()
+        val failure = f.events.single { it.optString("kind")=="error" }
+        assertEquals("InsertionTargetChanged",failure.getString("error"))
+        assertTrue(f.events.none { it.optString("kind")=="completed" })
+        f.close()
+    }
+
+    @Test fun shortRecordingFailureSurvivesFailedFrameAndIsNotProviderFailure() {
+        val f=Fixture(); f.attach(); f.command("start"); f.promote(); f.ui.pump(); f.bound()
+        f.ui.beforeFinishReply={ f.core("dictation_state_changed",JSONObject().put("sessionId",sid).put("phase","failed").put("message","InvalidArgument")) }
+        f.ui.finishFailure="recording is too short (less than 100 ms of audio)"
+        f.command("stop",session=sid); f.ui.pump()
+        assertEquals("RecordingTooShort",f.events.single { it.optString("kind")=="error" }.getString("error"))
+        assertTrue(f.events.none { it.optString("kind")=="completed" })
+        f.close()
+    }
+
+    @Test fun clipboardResultIsExplicitAndCancellationIsNotAnError() {
+        val f = Fixture(); f.attach(); f.command("start"); f.promote(); f.ui.pump(); f.bound()
+        f.ui.finishReply.put("inserted","copiedFallback")
+        f.command("stop",session=sid); f.ui.pump()
+        val completed = f.events.single { it.optString("kind")=="completed" }
+        assertEquals("copiedFallback",completed.getString("inserted"))
+        assertEquals("result",completed.getString("text"))
+        f.close()
+        val cancel = Fixture(CaptureProducerSource.OVERLAY)
+        val overlay=owner.copy(source=CaptureProducerSource.OVERLAY)
+        cancel.attach(candidate=overlay)
+        val observation=cancel.bridge.observe(overlay){cancel.events+=JSONObject(it)}
+        cancel.command("start",candidate=overlay); cancel.command("cancel",candidate=overlay)
+        assertEquals("cancelled",cancel.events.single().getString("kind"))
+        assertTrue(cancel.events.none { it.optString("kind")=="error" })
+        observation.close();cancel.bridge.revokeOwner(overlay);cancel.capture.close()
+    }
+
     @Test fun cancellationBeforeBindingUsesExactAdmissionAndLateAcknowledgementCannotRevive() {
         val f = Fixture(); f.attach(); f.command("start"); f.promote()
-        // capture_start is queued but RPC/actual-bound has not returned yet.
         f.command("cancel")
         val cancel = f.control.calls.single { it.getString("op") == "cancel_admission" }
         assertEquals(f.request().admissionId, cancel.getLong("admissionId"))
@@ -242,7 +306,7 @@ class NativeImeProducerBridgeTest {
 
     @Test fun cloudChangeAfterStartDispatchButBeforeSessionAckMustReachCoreBeforeFinish() {
         val f = Fixture(); f.attach(); f.command("start"); f.promote()
-        f.ui.worker.one() // Core has received the original cloud=false start.
+        f.ui.worker.one()
         f.ui.delivery.one()
         f.command("cloud", cloud = true)
         f.command("stop")
@@ -254,6 +318,64 @@ class NativeImeProducerBridgeTest {
         assertTrue(f.ui.calls[cloudAt].second.getBoolean("cloud"))
         f.close()
     }
+    @Test fun failedCloudDestinationCancelsAdmissionBeforeTerminalErrorAndNeverFinishes() {
+        val f=Fixture();f.attach();f.command("start");f.promote();f.ui.pump();f.bound()
+        f.ui.cloudFailure=true
+        f.command("cloud",cloud=true);f.command("stop")
+        f.ui.pump()
+        val cancel=f.control.calls.single{it.getString("op")=="cancel_admission"}
+        assertEquals(f.request().admissionId,cancel.getLong("admissionId"))
+        assertEquals(0,f.ui.count("capture_finish"))
+        assertTrue(f.events.none{it.optString("kind")=="error"})
+        assertFalse(f.command("stop",session=sid).getBoolean("ok"))
+        f.capture.onCoreEvent("capture:event",Control.json(f.request()).put("serviceGeneration",f.lease().serviceGeneration)
+            .put("kind","released").put("sessionId",sid).toString())
+        assertEquals("DestinationChangeFailed",f.events.last().getString("error"))
+        assertEquals("error",f.events.last().getString("kind"))
+        assertFalse(f.command("cancel",session=sid).getBoolean("ok"))
+        f.close()
+    }
+    @Test fun destinationFailureAfterRecorderReleaseUsesExistingReleaseProofWithoutWaitingForever() {
+        val f=Fixture();f.attach();f.command("start");f.promote();f.ui.pump();f.bound()
+        f.ui.cloudFailure=true;f.command("cloud",cloud=true)
+        f.capture.onCoreEvent("capture:event",Control.json(f.request()).put("serviceGeneration",f.lease().serviceGeneration)
+            .put("kind","released").put("sessionId",sid).toString())
+        f.ui.pump()
+        assertEquals(1,f.control.calls.count{it.getString("op")=="cancel_admission"})
+        assertEquals("error",f.events.last().getString("kind"))
+        assertEquals("DestinationChangeFailed",f.events.last().getString("error"))
+        f.close()
+    }
+    @Test fun failedDestinationCancellationRemainsOwnedAndCanBeExplicitlyRetried() {
+        val f=Fixture();f.attach();f.command("start");f.promote();f.ui.pump();f.bound()
+        f.ui.cloudFailure=true;f.control.cancelFailure=true
+        f.command("cloud",cloud=true);f.ui.pump()
+        assertEquals("CaptureCancellationUnconfirmed",f.events.last().getString("error"))
+        assertTrue(f.events.none{it.optString("kind")=="error"})
+        f.control.cancelFailure=false
+        assertTrue(f.command("cancel",session=sid).getBoolean("ok"))
+        f.capture.onCoreEvent("capture:event",Control.json(f.request()).put("serviceGeneration",f.lease().serviceGeneration)
+            .put("kind","released").put("sessionId",sid).toString())
+        assertEquals("DestinationChangeFailed",f.events.last().getString("error"))
+        assertEquals(2,f.control.calls.count{it.getString("op")=="cancel_admission"})
+        assertEquals(0,f.ui.count("capture_finish"))
+        f.close()
+    }
+
+    @Test fun overlayNotificationStopDeliversOwnedResultButCannotAcceptAnotherSession() {
+        val f=Fixture(CaptureProducerSource.OVERLAY)
+        val overlay=owner.copy(source=CaptureProducerSource.OVERLAY)
+        f.attach(candidate=overlay)
+        val observation=f.bridge.observe(overlay){f.events+=JSONObject(it)}
+        f.command("start",candidate=overlay);f.promote();f.ui.pump();f.bound()
+        f.core("dictation_completed",JSONObject().put("sessionId",otherSid).put("polishedText","foreign"))
+        assertTrue(f.events.none{it.optString("kind")=="completed"})
+        f.core("dictation_completed",JSONObject().put("sessionId",sid).put("polishedText","result").put("inserted","copiedFallback"))
+        assertEquals("copiedFallback",f.events.single{it.optString("kind")=="completed"}.getString("inserted"))
+        assertTrue(f.events.none{it.optString("kind")=="error"})
+        observation.close();f.bridge.revokeOwner(overlay);f.capture.close()
+    }
+
     @Test fun overlayStyleGestureIsScopedAuxiliaryAndDoesNotFinalizeCapture() {
         val f=Fixture(CaptureProducerSource.OVERLAY)
         val overlay=owner.copy(source=CaptureProducerSource.OVERLAY)

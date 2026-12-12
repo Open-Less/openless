@@ -2,6 +2,8 @@ package com.openless.app
 
 import android.content.Context
 import android.os.Handler
+import android.os.Build
+import android.os.Trace
 import android.os.Looper
 import android.util.Log
 import java.util.concurrent.CountDownLatch
@@ -9,8 +11,20 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
+// Perfetto sections carry no arguments, text, or key values. No per-key file log.
+private inline fun <T> imeStage(name: String, action: () -> T): T {
+    Trace.beginSection(name)
+    try { return action() } finally { Trace.endSection() }
+}
+
 /** The common Rime engine owns composition; the host owns target-editor writes. */
-internal class RimePinyinController(context: Context) {
+internal class RimePinyinController(
+    context: Context,
+    private val request: (String,String,String) -> org.json.JSONObject = { op,session,arg -> OpenLessRime.request(op,session,arg) },
+    private val initialize: () -> Unit = { OpenLessRime.initialize(context) },
+    private val ready: () -> Boolean = { OpenLessRime.isReady },
+    private val engineGeneration: () -> Long = { OpenLessRime.sessionGeneration },
+) {
     private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val worker = RimeTaskQueue.executor
@@ -20,36 +34,74 @@ internal class RimePinyinController(context: Context) {
     @Volatile private var learning = false
     @Volatile private var encoding = ""
     @Volatile private var preeditText = ""
+    @Volatile private var cursor = -1
+    private var workerCursor = -1
+    // Worker-owned spelling survives maintenance which destroys native sessions.
+    private var workerInput = ""
+    private val pendingRequests = AtomicInteger(0)
+    @Volatile private var publishedRequestId = 0L
+    fun hasCompositionWork(): Boolean = encoding.isNotEmpty() || recovery != null || pendingRequests.get() > 0 || requestId != publishedRequestId
+    fun inputRevision(): Long = requestId
+    fun currentCursor(): Int = cursor
     @Volatile private var statusHint: String? = null
     @Volatile private var candidates: List<String> = emptyList()
     @Volatile private var cloudChoices: Set<String> = emptySet()
     @Volatile private var candidateRevision = 0L
+    @Volatile private var candidateSession = ""
+    @Volatile private var candidateEngineGeneration = -1L
     private var session = ""
     private var sessionGeneration = 0L
-    private var pending = ""
-    private var pendingLiteral = ""
-    private var commit: (String) -> Boolean = { false }
-    private var onCommitted: ((String) -> Unit)? = null
-    private val confirmedText = StringBuilder()
-    val associationLearning = TypedContinuationHistory()
-    private var associationEpoch = 0L
-    fun bindCommit(handler: (String) -> Boolean) { commit = handler }
-    fun bindAfterCommit(handler: (String) -> Unit) { onCommitted = handler }
+    private val pending = ImePendingWrite()
+    private val pendingLiteral = ImePendingWrite()
+    private var pendingSession = ""
+    private var pendingGeneration = -1L
+    private var commit: (String) -> ImePendingWrite.Outcome = { ImePendingWrite.Outcome.NOT_SENT }
+    private enum class Recovery(val hint: String) {
+        UNKNOWN("写入结果未知，请检查正文"), ACK("已写入，词库确认失败"), UNSENT("未派发，写入失败")
+    }
+    @Volatile private var recovery: Recovery? = null
+    private fun failureState(): Recovery? = when {
+        pending.phase == ImePendingWrite.Phase.UNKNOWN || pendingLiteral.phase == ImePendingWrite.Phase.UNKNOWN -> Recovery.UNKNOWN
+        pending.phase == ImePendingWrite.Phase.NEED_ACK -> Recovery.ACK
+        pending.text.isNotEmpty() || pendingLiteral.text.isNotEmpty() -> Recovery.UNSENT
+        else -> null
+    }
+    fun outcomeUnknown() = recovery == Recovery.UNKNOWN
+    fun discardAction(update: (List<String>) -> Unit): () -> Unit {
+        val owner = generation
+        return { if (owner == generation && outcomeUnknown()) { clear(); update(emptyList()) } }
+    }
+    @Volatile private var predictionContext = ""
+    fun bindCommit(handler: (String) -> Boolean) { commit = { if (handler(it)) ImePendingWrite.Outcome.APPLIED else ImePendingWrite.Outcome.NOT_SENT } }
+    fun bindDelivery(handler: (String) -> ImePendingWrite.Outcome) { commit = handler }
     fun currentEncoding(): String = encoding
     fun currentPreedit(): String = preeditText.ifEmpty { encoding }
-    fun statusHint(): String? = statusHint
+    fun statusHint(): String? = recovery?.hint ?: statusHint
     fun isEmpty(): Boolean = encoding.isEmpty()
     fun preload() { OpenLessRime.preloadAsync(context) }
     fun setLearningAllowed(allowed: Boolean) { learning = allowed; clear(); resetAssociationContext() }
     fun refresh(update: (List<String>) -> Unit) { submit("state", "", update) }
-    private fun deliver(text: String, epoch: Long): Boolean = onEditor(epoch) { commit(text) }
+    private fun deliver(text: String, epoch: Long): ImePendingWrite.Outcome {
+        var outcome = ImePendingWrite.Outcome.NOT_SENT
+        onEditor(epoch) { outcome = ImePendingWrite.Outcome.UNKNOWN; outcome = commit(text); true }
+        return outcome
+    }
+    private fun flushWrites(epoch: Long): org.json.JSONObject? {
+        var acknowledged: org.json.JSONObject? = null
+        pending.flush({ deliver(it, epoch) }) {
+            if (session == pendingSession && sessionGeneration == pendingGeneration)
+                acknowledged = request("ack", session, "")
+        }
+        pendingLiteral.flush({ deliver(it, epoch) })
+        return acknowledged
+    }
     private fun onEditor(epoch: Long, action: () -> Boolean): Boolean {
         val ready = CountDownLatch(1)
         val delivery = AtomicInteger(0) // waiting, executing, complete, cancelled
         var accepted = false
         if (!main.post {
             if (!delivery.compareAndSet(0, 1)) { ready.countDown(); return@post }
-            try { if (epoch == generation) accepted = runCatching(action).getOrDefault(false) }
+            try { if (epoch == generation) accepted = imeStage("OL.ime.editor") { runCatching(action).getOrDefault(false) } }
             finally { delivery.set(2); ready.countDown() }
         }) return false
         if (!ready.await(5, TimeUnit.SECONDS)) {
@@ -59,47 +111,74 @@ internal class RimePinyinController(context: Context) {
         }
         return accepted && epoch == generation
     }
-    private fun submit(operation: String, argument: String, update: (List<String>) -> Unit, emptyAction: (() -> Unit)? = null) {
+    private fun submit(operation: String, argument: String, update: (List<String>) -> Unit, emptyAction: (() -> Unit)? = null, selectionSession: String? = null, selectionGeneration: Long? = null, valid: () -> Boolean = { true }, completed: () -> Unit = {}) {
+        if (outcomeUnknown()) { completed(); update(emptyList()); return }
         val epoch = generation
         val revision = ++requestId
-        if (!OpenLessRime.isReady && operation != "state") {
+        if (!ready() && operation != "state") {
             statusHint = "词库初始化中…"
             main.post {
-                if (epoch == generation && revision == requestId && !OpenLessRime.isReady) update(candidates)
+                if (epoch == generation && revision == requestId && !ready()) update(candidates)
             }
         }
-        worker.execute {
+        val traceQueue = Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()
+        if (traceQueue) Trace.beginAsyncSection("OL.ime.queue", revision.toInt())
+        val traceEnded = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun endQueueTrace() {
+            if (traceQueue && traceEnded.compareAndSet(false, true)) Trace.endAsyncSection("OL.ime.queue", revision.toInt())
+        }
+        pendingRequests.incrementAndGet()
+        val accepted = RimeTaskQueue.offerInput(this, completed = {
+            endQueueTrace(); pendingRequests.decrementAndGet(); completed()
+        }) task@{
+            endQueueTrace()
             try {
-                if (epoch != generation) return@execute
-                OpenLessRime.initialize(context)
+                if (epoch != generation || !valid()) return@task
+                initialize()
+                if (epoch != generation || !valid()) return@task
                 // A dictionary import/export or a fuzzy-pinyin redeploy closed every native session.
-                if (session.isNotEmpty() && sessionGeneration != OpenLessRime.sessionGeneration) {
+                if (session.isNotEmpty() && sessionGeneration != engineGeneration()) {
                     // A failed editor write still belongs to this editor even if
                     // maintenance closed the native session before its retry.
                     session = ""
                 }
                 if (session.isEmpty()) {
-                    sessionGeneration = OpenLessRime.sessionGeneration
-                    session = OpenLessRime.request("create", "", if (learning) "learning" else "private").getString("session")
+                    sessionGeneration = engineGeneration()
+                    session = request("create", "", if (learning) "learning" else "private").getString("session")
+                    for (letter in workerInput) request("key", session, letter.code.toString())
                 }
-                var committedNow: String? = null
-                if (pending.isNotEmpty()) {
-                    check(deliver(pending, epoch)) { "Editor write failed" }
-                    committedNow = pending
-                    OpenLessRime.request("ack", session); pending = ""
-                }
-                if (pendingLiteral.isNotEmpty()) {
-                    check(deliver(pendingLiteral, epoch)) { "Editor write failed" }
-                    pendingLiteral = ""
-                }
+                check(selectionSession == null || selectionSession == session && selectionGeneration == sessionGeneration) { "Candidate session expired" }
+                flushWrites(epoch)
                 // Inspect the native composition on the worker, after all earlier keys.
                 // UI snapshots may lag behind fast typing or an in-flight commit.
-                var state = OpenLessRime.request("state", session)
-                val composing = state.optString("input").isNotEmpty()
-                val nativeOperation = when (operation) {
+                var state = imeStage("OL.ime.state") { request("state", session, "") }
+                val previousLength = state.optString("input").length
+                val composing = previousLength > 0
+                if (!composing) workerCursor = -1
+                // Schemas may bind Home/Right to candidate navigation or ignore
+                // them. Keep an explicit raw-input cursor and replay a revised
+                // spelling atomically on this queue, never into the editor.
+                // Execution permission is independent of candidate publication. Recheck after
+                // initialization/state IO, immediately before any composing mutation.
+                if (epoch != generation || !valid()) return@task
+                val editsAtCursor = composing && workerCursor >= 0 &&
+                    (operation == "key" || operation == "backspace" || operation == "literal" && argument == "'")
+                if (editsAtCursor) {
+                    val raw = state.optString("input")
+                    val position = workerCursor.coerceIn(0, raw.length)
+                    val revised = when (operation) {
+                        "backspace" -> if (position > 0) raw.removeRange(position - 1, position) else raw
+                        "literal" -> raw.substring(0, position) + argument + raw.substring(position)
+                        else -> raw.substring(0, position) + argument.toInt().toChar() + raw.substring(position)
+                    }
+                    state = request("clear", session, "")
+                    for (letter in revised) state = request("key", session, letter.code.toString())
+                }
+                val nativeOperation = if (editsAtCursor) "state" else when (operation) {
                     "backspace", "space", "confirmFirst" -> if (composing) "key" else "state"
                     "literal" -> if (argument == "'" && composing) "key" else "confirm"
                     "commitRaw" -> if (composing) "clear" else "state"
+                    "cursor", "cursorRelative" -> "state"
                     else -> operation
                 }
                 val rawBeforeClear = if (operation == "commitRaw" && composing) state.optString("input") else ""
@@ -111,53 +190,86 @@ internal class RimePinyinController(context: Context) {
                     else -> argument
                 }
                 if (!composing && operation in listOf("backspace", "space", "confirmFirst", "commitRaw")) {
-                    if (operation == "space") check(deliver(" ", epoch)) { "Editor write failed" }
-                    else check(onEditor(epoch) { emptyAction?.invoke(); true }) { "Editor unavailable" }
+                    if (operation == "space") pendingLiteral.stage(" ")
+                    else check(onEditor(epoch) { if (valid()) emptyAction?.invoke(); true }) { "Editor unavailable" }
                 } else {
-                    state = OpenLessRime.request(nativeOperation, session, nativeArgument)
+                    state = imeStage("OL.ime.operation") { request(nativeOperation, session, nativeArgument) }
                 }
-                if (operation == "literal" && nativeOperation == "confirm") pendingLiteral = argument
-                if (rawBeforeClear.isNotEmpty()) pendingLiteral = rawBeforeClear
-                pending = state.optString("commit")
-                if (pending.isNotEmpty()) {
-                    check(deliver(pending, epoch)) { "Editor write failed" }
-                    committedNow = pending
-                    state = OpenLessRime.request("ack", session); pending = ""
+                if (operation == "literal" && nativeOperation == "confirm") pendingLiteral.stage(argument)
+                if (rawBeforeClear.isNotEmpty()) pendingLiteral.stage(rawBeforeClear)
+                // Snapshot before editor delivery: a rejected write may be retried
+                // after maintenance, but its consumed spelling must not be replayed.
+                workerInput = state.optString("input")
+                pending.stage(state.optString("commit"))
+                pendingSession = session; pendingGeneration = sessionGeneration
+                state = flushWrites(epoch) ?: state
+                // Queue state must advance even when a newer request coalesces
+                // this operation's UI publication (e.g. tap, letter, refresh).
+                workerInput = state.optString("input")
+                val finalLength = workerInput.length
+                workerCursor = when {
+                    finalLength == 0 -> -1
+                    operation == "cursor" -> argument.toInt().coerceIn(0, finalLength)
+                    operation == "cursorRelative" -> ((if (workerCursor < 0) finalLength else workerCursor) + argument.toInt()).coerceIn(0, finalLength)
+                    workerCursor >= 0 && operation in listOf("key", "literal", "backspace") ->
+                        (workerCursor + finalLength - previousLength).coerceIn(0, finalLength)
+                    else -> workerCursor
                 }
-                if (pendingLiteral.isNotEmpty()) {
-                    check(deliver(pendingLiteral, epoch)) { "Editor write failed" }
-                    pendingLiteral = ""
-                }
-                if (epoch != generation || revision != requestId) return@execute
-                state = OpenLessRime.request("candidates", session)
+                if (epoch != generation || revision != requestId) return@task
+                state = imeStage("OL.ime.candidates") { request("candidates", session, "") }
                 val input = state.optString("input")
+                val deliveredCursor = workerCursor
+                val deliveredSession = session
+                val deliveredGeneration = sessionGeneration
                 val preedit = state.optString("preedit").ifEmpty { input }
                 val rows = state.optJSONArray("candidates")
                 val result = if (rows == null) emptyList() else (0 until rows.length()).map { rows.getString(it) }
-                val committedForHook = committedNow
+                val contextForPrediction = predictionContext
+                val ranked = if (input.isNotEmpty() && learning &&
+                    OpenLessAndroidPreferences.strokeAssociationEnabled(context)) {
+                    RimePrediction.rank(result, contextForPrediction)
+                } else if (input.isEmpty() && operation != "backspace" &&
+                    (previousLength > 0 || operation == "literal") && predictionContext.isNotEmpty()) {
+                    runCatching {
+                        val values = request("predict", "", predictionContext.takeLast(8)).optJSONArray("candidates")
+                        if (values == null) emptyList() else List(values.length()) { values.getString(it) }.take(6)
+                    }.getOrDefault(emptyList())
+                } else result
                 main.post {
                     if (epoch != generation || revision != requestId) return@post
-                    statusHint = null
-                    encoding = input; preeditText = preedit; candidates = result; cloudChoices = emptySet()
-                    candidateRevision = state.optLong("revision"); update(result)
-                    if (committedForHook != null && input.isEmpty()) onCommitted?.invoke(committedForHook)
-                    scheduleCloud(input, result, epoch, revision, update)
+                    val displayed = if (predictionContext == contextForPrediction) ranked else result
+                    publishedRequestId = revision
+                    recovery = null; statusHint = null
+                    // Keep the native order for selection indices; only reorder the visible list.
+                    encoding = input; preeditText = preedit; cursor = deliveredCursor; candidates = result; cloudChoices = emptySet()
+                    candidateSession = deliveredSession; candidateEngineGeneration = deliveredGeneration
+                    candidateRevision = state.optLong("revision")
+                    resetPages(state, displayed)
+                    predictionRows = if (input.isEmpty()) displayed else emptyList()
+                    imeStage("OL.ime.renderCandidates") { update(displayed) }
+                    scheduleCloud(input, displayed, epoch, revision, update)
                 }
             } catch (error: Throwable) {
                 Log.e("OpenLessRime", "engine request failed: ${error.javaClass.simpleName}: ${error.message}", error)
                 // Retain the native composition on a rejected stale selection or
                 // failed editor write, rather than presenting an empty candidate bar.
+                val failed = failureState()
                 val recovered = runCatching {
-                    val state = OpenLessRime.request("candidates", session)
+                    val state = request("candidates", session, "")
                     val rows = state.getJSONArray("candidates")
                     val result = (0 until rows.length()).map { rows.getString(it) }
                     val input = state.optString("input")
+                    workerInput = input
                     val preedit = state.optString("preedit").ifEmpty { input }
+                    val recoveredSession = session
+                    val recoveredGeneration = sessionGeneration
                     main.post {
                         if (epoch == generation && revision == requestId) {
-                            statusHint = null
-                            encoding = input; preeditText = preedit; candidates = result
-                            candidateRevision = state.optLong("revision"); update(result)
+                            publishedRequestId = revision
+                            recovery = failed; statusHint = null
+                            encoding = input; preeditText = preedit; candidates = result; cloudChoices = emptySet()
+                            candidateSession = recoveredSession; candidateEngineGeneration = recoveredGeneration
+                            candidateRevision = state.optLong("revision"); resetPages(state, result); update(result)
                         }
                     }
                 }
@@ -165,54 +277,173 @@ internal class RimePinyinController(context: Context) {
                     val reason = error.message ?: error.javaClass.simpleName
                     main.post {
                         if (epoch == generation && revision == requestId) {
-                            statusHint = "拼音引擎异常：$reason"
+                            publishedRequestId = revision
+                            recovery = failed; statusHint = "拼音引擎异常：$reason"
                             update(emptyList())
                         }
                     }
                 }
-            }
+            } finally { /* InputTask releases admission and completion exactly once. */ }
         }
+        if (!accepted) {
+            pendingRequests.decrementAndGet(); completed()
+            endQueueTrace()
+            requestId-- // A rejected key must not supersede accepted publication.
+            statusHint = "输入队列已满，本次按键未接收，请稍后重试"
+            update(candidates)
+            OpenLessNativeNotice.makeText(context, statusHint.orEmpty(), android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun moveCursor(delta: Int, update: (List<String>) -> Unit) {
+        submit("cursorRelative", delta.coerceIn(-1, 1).toString(), update)
+    }
+    fun setCursor(position: Int, update: (List<String>) -> Unit) {
+        submit("cursor", position.toString(), update)
     }
     fun appendLetter(letter: Char, update: (List<String>) -> Unit) {
         submit("key", letter.code.toString(), update)
     }
-    fun backspace(update: (List<String>) -> Unit, deleteFromEditor: () -> Unit) {
-        submit("backspace", "", update, deleteFromEditor)
-    }
-    fun selectCandidate(text: String, update: (List<String>) -> Unit) {
-        if (cloudChoices.contains(text)) {
-            submit("external", "$candidateRevision@$text", update)
-            return
+    fun backspace(update: (List<String>) -> Unit, deleteFromEditor: () -> Unit,
+        valid: () -> Boolean = { true }, completed: () -> Unit = {}) {
+        if (encoding.isEmpty() && predictionRows.isNotEmpty()) {
+            requestId++; predictionRows = emptyList(); displayedRows = emptyList()
+            update(emptyList()); completed(); return
         }
-        val index = candidates.indexOf(text)
-        if (index >= 0) submit("select_absolute", "$index@$candidateRevision", update)
+        submit("backspace", "", update, deleteFromEditor, valid = valid, completed = completed)
     }
-    fun deleteCandidate(text: String, update: (List<String>) -> Unit, onResult: (Boolean) -> Unit = {}) {
-        if (cloudChoices.contains(text)) { onResult(false); return }
-        val index = candidates.indexOf(text)
-        if (index < 0) { onResult(false); return }
-        val epoch = generation
-        val revision = ++requestId
-        val targetRev = candidateRevision
-        worker.execute {
-            val deleted = runCatching {
-                if (epoch != generation || session.isEmpty()) return@runCatching false
-                OpenLessRime.request("delete_candidate", session, "$index@$targetRev")
-                true
-            }.getOrDefault(false)
-            if (epoch != generation || revision != requestId) return@execute
-            val refreshed = runCatching { OpenLessRime.request("candidates", session) }.getOrNull()
-            main.post {
-                if (epoch != generation || revision != requestId) return@post
-                if (refreshed != null) {
-                    val input = refreshed.optString("input")
-                    val preedit = refreshed.optString("preedit").ifEmpty { input }
-                    val rows = refreshed.optJSONArray("candidates")
-                    val result = if (rows == null) emptyList() else (0 until rows.length()).map { rows.getString(it) }
-                    encoding = input; preeditText = preedit; candidates = result
-                    candidateRevision = refreshed.optLong("revision"); update(result)
+    private data class CommitHandle(val epoch: Long,val session: String,val generation: Long,val revision: Long,val index: Int,val cloud: Boolean)
+    private var displayedRows: List<String> = emptyList()
+    private var predictionRows: List<String> = emptyList()
+    private val nativeIndices = HashMap<String, MutableList<Int>>()
+    private var more = false
+    private var inFlight: ImeRangeTicket? = null
+    private fun indexRows(rows: List<String>, offset: Int) {
+        rows.forEachIndexed { i, text -> nativeIndices.getOrPut(text) { ArrayList() }.add(offset + i) }
+    }
+    private fun resetPages(state: org.json.JSONObject, displayed: List<String>) {
+        displayedRows = displayed; inFlight = null
+        nativeIndices.clear(); indexRows(candidates, 0)
+        more = state.optBoolean("candidateHasNext") && candidates.isNotEmpty()
+    }
+    private fun ticket() = ImeRangeTicket(generation, candidateSession, candidateEngineGeneration, candidateRevision, candidates.size, publishedRequestId)
+    fun nextPageLoader(update: (List<String>) -> Unit): (() -> Unit)? {
+        if (!more || statusHint() != null) return null
+        val expected = ticket()
+        return load@{
+            if (inFlight != null || ticket() != expected || requestId != expected.publication) return@load
+            inFlight = expected
+            worker.execute {
+                val page = runCatching {
+                    check(generation == expected.epoch && requestId == expected.publication && session == expected.session && engineGeneration() == expected.engine)
+                    val response = request("candidates", session, "${expected.offset}@${expected.revision}")
+                    check(expected.accepts(response))
+                    val rows = response.getJSONArray("candidates")
+                    List(rows.length()) { rows.getString(it) } to response.optBoolean("candidateHasNext")
+                }.getOrNull()
+                main.post {
+                    if (inFlight != expected) return@post
+                    inFlight = null
+                    if (ticket() != expected || requestId != expected.publication || engineGeneration() != expected.engine) return@post
+                    if (page == null) { more = false; update(displayedRows); return@post }
+                    val (rows, hasNext) = page
+                    more = hasNext && rows.isNotEmpty()
+                    indexRows(rows, expected.offset)
+                    candidates = candidates + rows
+                    displayedRows = displayedRows + rows
+                    update(displayedRows)
                 }
-                onResult(deleted)
+            }
+        }
+    }
+    fun candidateIdentity(text: String, occurrence: Int = 0): ImeCandidateIdentity {
+        if (encoding.isEmpty() && text in predictionRows) return ImeCandidateIdentity(text, "rime-prediction", text, generation to publishedRequestId)
+        val cloud = occurrence == 0 && cloudChoices.contains(text)
+        val index = if (cloud) -1 else nativeIndices[text]?.getOrNull(occurrence - if (text in cloudChoices) 1 else 0) ?: -1
+        val handle = CommitHandle(generation,candidateSession,candidateEngineGeneration,candidateRevision,index,cloud)
+        val source = if (cloud) "rime-cloud" else "rime-local"
+        return ImeCandidateIdentity(text,source,"$index:$text",handle)
+    }
+    fun compositionIdentity(): Any? = encoding.takeIf { it.isNotEmpty() }?.let { Triple(generation,candidateSession,it) }
+    fun candidateSelection(text: String, update: (List<String>) -> Unit): () -> Unit = candidateSelection(text,update,candidateIdentity(text))
+    fun candidateSelection(text: String, update: (List<String>) -> Unit, identity: ImeCandidateIdentity): () -> Unit {
+        if (identity.source == "rime-prediction") {
+            val expected = generation to publishedRequestId
+            return {
+                if (identity.commitHandle == expected && expected == (generation to requestId) && encoding.isEmpty() && text in predictionRows) {
+                    predictionRows = emptyList()
+                    submit("literal", text, update)
+                }
+            }
+        }
+        val handle = identity.commitHandle as CommitHandle
+        val epoch = handle.epoch
+        val revision = handle.revision
+        val targetSession = handle.session
+        val targetGeneration = handle.generation
+        val cloud = handle.cloud
+        val index = handle.index
+        return {
+            if (epoch == generation && (cloud || index >= 0)) {
+                submit(if (cloud) "external" else "select_absolute",
+                    if (cloud) "$revision@$text" else "$index@$revision", update, selectionSession = targetSession, selectionGeneration = targetGeneration)
+            }
+        }
+    }
+    fun selectCandidate(text: String, update: (List<String>) -> Unit) = candidateSelection(text, update).invoke()
+    fun deleteCandidate(text: String, update: (List<String>) -> Unit, onResult: (Boolean) -> Unit = {}) =
+        candidateDeletion(text, update, onResult).invoke()
+
+    fun candidateDeletion(text: String, update: (List<String>) -> Unit, onResult: (Boolean) -> Unit = {}): () -> Unit {
+        return candidateDeletion(candidateIdentity(text), update, onResult)
+    }
+    fun candidateDeletion(identity: ImeCandidateIdentity, update: (List<String>) -> Unit, onResult: (Boolean) -> Unit): () -> Unit {
+        val handle = identity.commitHandle as CommitHandle
+        val index = if (handle.cloud) -1 else handle.index
+        val epoch = handle.epoch
+        val targetRev = handle.revision
+        val targetSession = handle.session
+        val targetGeneration = handle.generation
+        return deletion@{
+            if (index < 0 || epoch != generation || recovery != null) { onResult(false); return@deletion }
+            val revision = ++requestId
+            pendingRequests.incrementAndGet()
+            val accepted = RimeTaskQueue.offerInput(this, { pendingRequests.decrementAndGet() }) deletionTask@{
+                if (epoch != generation) return@deletionTask
+                if (sessionGeneration != engineGeneration()) {
+                    // Never query a destroyed handle: Rime may reuse it for a
+                    // different controller. Recreate/replay on the normal path.
+                    main.post {
+                        if (epoch == generation && revision == requestId) { refresh(update); onResult(false) }
+                    }
+                    return@deletionTask
+                }
+                val deleted = runCatching {
+                    if (epoch != generation || session != targetSession || sessionGeneration != targetGeneration ||
+                        engineGeneration() != targetGeneration) return@runCatching false
+                    request("delete_candidate", session, "$index@$targetRev")
+                    true
+                }.getOrDefault(false)
+                if (epoch != generation || revision != requestId) return@deletionTask
+                val refreshed = runCatching { request("candidates", session, "") }.getOrNull()
+                main.post {
+                    if (epoch != generation || revision != requestId) return@post
+                    publishedRequestId = revision
+                    if (refreshed != null) {
+                        val input = refreshed.optString("input")
+                        val preedit = refreshed.optString("preedit").ifEmpty { input }
+                        val rows = refreshed.optJSONArray("candidates")
+                        val result = if (rows == null) emptyList() else (0 until rows.length()).map { rows.getString(it) }
+                        encoding = input; preeditText = preedit; candidates = result; cloudChoices = emptySet()
+                        candidateRevision = refreshed.optLong("revision"); resetPages(refreshed, result); update(result)
+                    }
+                    onResult(deleted)
+                }
+            }
+            if (!accepted) {
+                pendingRequests.decrementAndGet(); requestId--
+                statusHint = "输入队列已满，本次操作未接收，请稍后重试"
+                update(candidates); onResult(false)
+                OpenLessNativeNotice.makeText(context, statusHint.orEmpty(), android.widget.Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -225,10 +456,14 @@ internal class RimePinyinController(context: Context) {
     }
     fun insertLiteral(text: String, update: (List<String>) -> Unit) { submit("literal", text, update) }
     fun clear() {
-        generation++; requestId++; encoding = ""; preeditText = ""; candidates = emptyList(); cloudChoices = emptySet()
+        predictionRows = emptyList()
+        predictionContext = ""
+        generation++; requestId++; publishedRequestId = requestId; encoding = ""; preeditText = ""; cursor = -1; candidates = emptyList(); cloudChoices = emptySet()
+        recovery = null; statusHint = null; inFlight = null; more = false; displayedRows = emptyList(); nativeIndices.clear()
+        RimeTaskQueue.cancelInput(this)
         worker.execute {
-            try { if (session.isNotEmpty()) OpenLessRime.request("destroy", session) }
-            catch (_: Throwable) {} finally { session = ""; pending = ""; pendingLiteral = "" }
+            try { if (session.isNotEmpty()) request("destroy", session, "") }
+            catch (_: Throwable) {} finally { session = ""; workerInput = ""; workerCursor = -1; pending.reset(); pendingLiteral.reset() }
         }
     }
     // The input queue also belongs to other controllers and dictionary maintenance.
@@ -248,25 +483,16 @@ internal class RimePinyinController(context: Context) {
                 }.getOrDefault(emptyList())
                 main.post {
                     if (!cloudEnabled() || epoch != generation || revision != requestId || encoding != input) return@post
-                    cloudChoices = rows.toSet()
-                    update(local.take(1) + rows + local.drop(1))
+                    cloudChoices = rows.toSet() - nativeIndices.keys
+                    displayedRows = displayedRows + cloudChoices
+                    update(displayedRows)
                 }
             }
         }, 180)
     }
     fun recordCommittedText(text: String) {
-        if (!learning) return
-        confirmedText.append(text)
-        if (confirmedText.length > StrokeInputController.MAX_ASSOCIATION_CONTEXT)
-            confirmedText.delete(0, confirmedText.length - StrokeInputController.MAX_ASSOCIATION_CONTEXT)
+        predictionContext = RimePrediction.append(predictionContext, text)
     }
-    /** What was committed just before the next commit, for StrokePhraseRepository.recordTypedContinuation(). */
-    fun associationContext(): String = confirmedText.toString()
-    fun resetAssociationContext() { confirmedText.clear(); associationLearning.reset(); associationEpoch++ }
-    fun queryAssociations(repository: StrokePhraseRepository, update: (List<StrokePhraseRepository.Candidate>) -> Unit) {
-        val text = confirmedText.toString()
-        if (text.isEmpty()) { update(emptyList()); return }
-        val epoch = ++associationEpoch
-        repository.searchAsync(text) { result -> if (epoch == associationEpoch) update(result) }
-    }
+    fun associationContext(): String = predictionContext
+    fun resetAssociationContext() { predictionContext = "" }
 }

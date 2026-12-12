@@ -10,6 +10,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.util.Locale
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(application = android.app.Application::class, sdk = [28])
 class HostModeTest {
     @Test fun defaultsToViewsWithoutAnExplicitCandidate() {
         assertEquals(HostMode.VIEWS, HostModeResolver.resolve(Intent(), debuggable = true))
@@ -27,9 +29,9 @@ class HostModeTest {
     @Test fun composeDockOrderMatchesSharedCollapsedDockContract() {
         val sharedOrder = MainDockModel.plan(MainDestination.OVERVIEW)
             .let { it.primary + it.styles }
-            .map { entry -> requireNotNull(entry.destination).name.lowercase(Locale.ROOT) }
+            .map { entry -> (entry.destination ?: MainDestination.STYLE).name.lowercase(Locale.ROOT) }
         assertEquals(
-            listOf("overview", "history", "vocabulary", "settings", "style"),
+            listOf("overview", "vocabulary", "style", "settings", "history"),
             sharedOrder,
         )
         assertEquals(
@@ -37,11 +39,11 @@ class HostModeTest {
             ComposeHostDockContract.items.map { it.route },
         )
         assertEquals(
-            listOf("Overview", "History", "Vocabulary", "Settings", "Styles"),
+            listOf("Overview", "Vocabulary", "My styles", "Settings", "History"),
             ComposeHostDockContract.labels,
         )
-        assertEquals(1, ComposeHostDockContract.selectedIndex("history"))
-        assertEquals("history", ComposeHostDockContract.routeAt(1))
+        assertEquals(4, ComposeHostDockContract.selectedIndex("history"))
+        assertEquals("history", ComposeHostDockContract.routeAt(4))
     }
 
     @Test fun composeDockNavigationPreservesActiveStyleSection() {
@@ -49,7 +51,7 @@ class HostModeTest {
             val current = Issue14UiState(route = "style", section = section)
             assertEquals(
                 Issue14UiIntent.Navigate(route = "history", section = section),
-                ComposeHostDockContract.navigationIntent(ComposeHostState(bridge = current), index = 1),
+                ComposeHostDockContract.navigationIntent(ComposeHostState(bridge = current), index = 4),
             )
         }
     }

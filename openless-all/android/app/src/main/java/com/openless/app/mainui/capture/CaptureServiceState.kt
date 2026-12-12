@@ -1,8 +1,6 @@
 package com.openless.app.mainui.capture
 
-/** Session/tuple filtering independent of Android; notification lifecycle is not
- * inferred from a global recording frame, stop request, or timeout.
- */
+/** Pure state machine tracking service lease binding and release events. */
 internal class CaptureServiceState(val lease: CaptureServiceLease) {
     enum class Effect { IGNORED, UPDATE, RELEASE }
     var sessionId: String? = null
@@ -46,8 +44,6 @@ internal class CaptureServiceState(val lease: CaptureServiceLease) {
                 else { sessionId = event.sessionId; quarantined = true; Effect.UPDATE }
             }
             is CaptureServiceEvent.ReleaseConfirmed -> {
-                // Quarantine is permanent for this owner: an old delayed success
-                // must never clear unknown release or demote its notification.
                 if (quarantined || sessionId != event.sessionId) Effect.IGNORED
                 else { released = true; Effect.RELEASE }
             }

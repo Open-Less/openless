@@ -26,7 +26,6 @@ sealed class OpenLessWriteResult {
     }
 }
 
-/** Writes bounded bytes to a user-selected SAF document. */
 @Keep
 object OpenLessContentWriter {
     private const val TAG = "OpenLessContentWriter"
@@ -72,14 +71,7 @@ object OpenLessContentWriter {
     fun writeBytes(context: Context, uriString: String, bytes: ByteArray): Boolean =
         writeStrict(context, uriString, bytes) is OpenLessWriteResult.Success
 
-    /**
-     * Writes an app-generated export into Downloads without a SAF picker.
-     *
-     * Android 10+ uses MediaStore public Downloads (no storage permission).
-     * Older Android writes to the app-specific external Downloads directory
-     * instead — public Downloads would need WRITE_EXTERNAL_STORAGE which this
-     * app does not declare.
-     */
+    /** Writes an export into Downloads (MediaStore on API 29+, app-external Downloads below). */
     @Keep
     @JvmStatic
     fun writePublicDownload(context: Context, fileName: String, bytes: ByteArray): String {
@@ -117,9 +109,6 @@ object OpenLessContentWriter {
             return displayFile.absolutePath
         }
 
-        // Pre-Android 10: public Downloads needs WRITE_EXTERNAL_STORAGE which
-        // this app does not declare. Write to app-specific external Downloads
-        // instead (no runtime permission; still a real on-device .log path).
         val appDownloads = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?: throw IOException("app-specific Downloads directory unavailable")
         if (!appDownloads.exists() && !appDownloads.mkdirs()) {

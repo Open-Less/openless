@@ -1,7 +1,6 @@
 package com.openless.app
 
 import android.content.Context
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.SpannableString
 import android.text.Spanned
@@ -13,23 +12,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/**
- * 笔画 / 数字 / 符号面板（独立 View 组件）。
- *
- * 纯展示与手势：不读 Service、JNI、InputConnection、SharedPreferences；
- * 所有业务动作都通过 [onCommand] / [onText] / [onPunctuationPage] 回调交给 root
- * （StrokeInputController 适配层）决定。命令字面量与 root 侧约定：
- * `h,s,p,n,z,*,segment,script,space,voice,symbols,numbers,backspace,enter,clear,back,prev,next,toggle_symbols`；
- * 标点/冒号/分号/数字等直接上屏内容走 [onText]。
- *
- * 几何结构（与旧 StrokeInputController 语义一致）：
- * - 主面板：左标点 rail（上一组/下一组 + 当前组标点）、中间 4×3 九键、右动作列；
- * - 数字页：4×5（@ 1 2 3 退格 / : 4 5 6 回车 / , 7 8 9 语音 / + 0 . 符号 返回）；
- * - 符号页：12 项符号分 3 行 4 列 + 第 4 行 上一页/页码/下一页/数字/返回（页码不可点）。
- *
- * 候选区使用共享 [ImeCandidateStrip]（固定高度区域），展开视图叠加在 body 之上，
- * 不挤压键盘高度；展开时隐藏下方网格/rail 的无障碍节点。
- */
+/** Stroke, number, and symbol input panel with punctuation rail and candidate strip. */
 internal class ImeStrokePanel(
     context: Context,
     private val palette: ImePalette,
@@ -40,6 +23,7 @@ internal class ImeStrokePanel(
     private val onPunctuationPage: (Int) -> Unit,
     private val onFeedback: () -> Unit = {},
     interactionPolicy: ImeInteractionPolicy = ImeInteractionPolicy.DEFAULT,
+    private val onKeyboardChoice: (String) -> Unit = {},
 ) : LinearLayout(context) {
 
     internal data class Candidate(val label: String, val select: () -> Unit)
@@ -63,10 +47,11 @@ internal class ImeStrokePanel(
     private val divider = View(context).apply { setBackgroundColor(palette.separator) }
     private val bodyHost = FrameLayout(context)
     private val body = LinearLayout(context).apply { orientation = VERTICAL }
+    private val keyboardSwipe by lazy { ImeKeyboardSwipePicker(bodyHost, palette,
+        { !blocked && isShown }, { onKeyboardChoice("english") }, onKeyboardChoice, onFeedback) }
 
     private var geometry = Geometry.STROKE
     private var preeditText: CharSequence = ""
-    private var traditional = false
     private var symbolPage = 0
     private var symbolPageCount = 1
     private var symbols: List<String> = emptyList()
@@ -79,7 +64,6 @@ internal class ImeStrokePanel(
     private var punctuationKeys = emptyList<ImeActionButton>()
     private var symbolKeys = emptyList<ImeActionButton>()
     private var symbolPageLabel: TextView? = null
-    private var scriptKey: ImeActionButton? = null
 
     init {
         orientation = VERTICAL
@@ -101,10 +85,7 @@ internal class ImeStrokePanel(
         rebuildBody()
     }
 
-    /**
-     * 单一渲染入口。同一几何形态下只更新标签/选中态/候选与 preedit，
-     * 不重建键盘；形态切换（笔画↔数字↔符号）或标点页容量变化时先取消旧触摸再重建。
-     */
+    /** Updates labels, selection, candidates, and preedit; rebuilds body only on geometry change. */
     fun render(
         preedit: CharSequence,
         traditional: Boolean,
@@ -124,7 +105,6 @@ internal class ImeStrokePanel(
             nextGeometry == Geometry.STROKE && punctuation.size != this.punctuation.size
 
         this.preeditText = preedit
-        this.traditional = traditional
         this.symbolPage = symbolPage
         this.symbolPageCount = symbolPageCount.coerceAtLeast(1)
         this.symbols = symbols
@@ -138,38 +118,34 @@ internal class ImeStrokePanel(
             updateDynamicContent()
         }
         updatePreedit()
-        updateScriptState()
         refreshStrip()
         refreshBlockedVisuals()
     }
 
-    /** 候选列表由 root 查询得到，这里只负责呈现；不触发键盘重建。 */
     fun submitCandidates(items: List<Candidate>) {
         lastCandidates = items
         refreshStrip()
     }
 
-    /** 下发统一互动策略：值变化时先中止旧触摸/计时器，再更新已存在与后续新建的全部按键。 */
     fun applyInteractionPolicy(policy: ImeInteractionPolicy) {
         if (policy == this.policy) return
         cancelInteractions()
         this.policy = policy
         keys.forEach { it.applyInteractionPolicy(policy) }
         clearPreedit.applyInteractionPolicy(policy)
-        scriptKey?.applyInteractionPolicy(policy)
     }
 
-    /** 取消所有进行中的触摸/长按/重复动作（设置变化、面板重建、隐藏前调用）。 */
     fun cancelInteractions() {
+        keyboardSwipe.cancel()
         keys.forEach { it.cancelInteraction() }
         clearPreedit.cancelInteraction()
         strip.cancelInteractions()
     }
 
-    /** 屏蔽/恢复全部交互（例如正在录音、字段敏感或输入连接失效时）。 */
     fun setBlocked(blocked: Boolean) {
         this.blocked = blocked
         if (blocked) {
+            keyboardSwipe.cancel()
             closeExpandedOverlay()
             keys.forEach { it.cancelInteraction() }
             clearPreedit.cancelInteraction()
@@ -178,15 +154,12 @@ internal class ImeStrokePanel(
         if (!blocked) updateDynamicContent()
     }
 
-    // ---- 几何构建 ----
-
     private fun rebuildBody() {
         closeExpandedOverlay()
         keys.clear()
         punctuationKeys = emptyList()
         symbolKeys = emptyList()
         symbolPageLabel = null
-        scriptKey = null
         body.removeAllViews()
         when (geometry) {
             Geometry.STROKE -> buildStrokeBody()
@@ -257,7 +230,9 @@ internal class ImeStrokePanel(
                 textKey("9\n；", ui("分号", "Semicolon"), ";", swipeDigit = "9"),
             ),
             listOf(
-                scriptButton(),
+                commandKey("中/EN", ui("切换中英文", "Switch language"), "language", labelSize = 14f).apply {
+                    tag = "ime-stroke-language"; keyboardSwipe.bind(this)
+                },
                 spaceButton(),
                 commandKey("符号", ui("符号", "Symbols"), "symbols", labelSize = 15f),
             ),
@@ -310,7 +285,6 @@ internal class ImeStrokePanel(
                 )
             }
             val trailing = if (content.size == 3) {
-                // 最后一行是「+ 0 . 符号 返回」，符号之后还有返回键。
                 listOf(last, commandKey("返回", ui("返回笔画", "Back to stroke"), "back", labelSize = 15f))
             } else {
                 listOf(last)
@@ -390,8 +364,6 @@ internal class ImeStrokePanel(
         body.addView(column, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
-    // ---- 动态更新 ----
-
     private fun updateDynamicContent() {
         when (geometry) {
             Geometry.STROKE -> {
@@ -412,7 +384,6 @@ internal class ImeStrokePanel(
                     key.text = label
                     key.contentDescription = if (label.isEmpty()) "" else ui("输入 $label", "Type $label")
                     key.visibility = if (label.isEmpty()) INVISIBLE else VISIBLE
-                    // 稀疏页 -> 更满页（同 geometry 不重建）时，新出现的非空槽必须恢复可点。
                     key.isEnabled = label.isNotEmpty() && isEnabled && !blocked
                 }
                 symbolPageLabel?.let { indicator ->
@@ -427,19 +398,6 @@ internal class ImeStrokePanel(
         clearPreedit.visibility = if (preeditText.isEmpty()) INVISIBLE else VISIBLE
     }
 
-    private fun updateScriptState() {
-        scriptKey?.let { key ->
-            key.isSelected = traditional
-            key.setTextColor(if (traditional) palette.accent else palette.text)
-            key.setTypeface(key.typeface, if (traditional) Typeface.BOLD else Typeface.NORMAL)
-            key.contentDescription = if (traditional) {
-                ui("繁体输出，已开启", "Traditional output, on")
-            } else {
-                ui("简体输出，点击切换繁体", "Simplified output, tap for traditional")
-            }
-        }
-    }
-
     private fun refreshStrip() {
         strip.submit(
             lastCandidates.map { ImeCandidateStrip.Item(it.label, it.select) },
@@ -447,10 +405,6 @@ internal class ImeStrokePanel(
         )
     }
 
-    /**
-     * 单一交互可用性入口：父级 `isEnabled`、`blocked`、以及"空槽不可点"三者同时生效。
-     * 供 setEnabled / setBlocked / render 后统一调用。
-     */
     private fun refreshBlockedVisuals() {
         val interactive = isEnabled && !blocked
         keys.forEach { key ->
@@ -461,8 +415,6 @@ internal class ImeStrokePanel(
         clearPreedit.alpha = if (interactive) 1f else 0.45f
         strip.setBlocked(!interactive)
     }
-
-    // ---- 候选展开叠加 ----
 
     private fun setExpandedOverlay(expanded: Boolean) {
         body.importantForAccessibility = if (expanded) {
@@ -491,8 +443,6 @@ internal class ImeStrokePanel(
         strip.closeExpanded()
     }
 
-    // ---- 小组件 ----
-
     private fun commandKey(
         label: String,
         description: String,
@@ -518,17 +468,6 @@ internal class ImeStrokePanel(
             onSwipeUp = swipeDigit?.let { digit -> { onText(digit) } },
             labelSize = labelSize,
         )
-
-    private fun scriptButton(): ImeActionButton {
-        val key = keyButton(
-            label = "繁",
-            description = ui("简体输出，点击切换繁体", "Simplified output, tap for traditional"),
-            onAction = { onCommand("script") },
-            labelSize = 17f,
-        )
-        scriptKey = key
-        return key
-    }
 
     private fun spaceButton(): ImeActionButton = keyButton(
         label = ui("空格", "space"),
@@ -596,10 +535,17 @@ internal class ImeStrokePanel(
 
     override fun setEnabled(enabled: Boolean) {
         super.setEnabled(enabled)
-        // 父级禁用必须同时收起子交互：只 enable 非空槽，并同步 clearPreedit 与候选条。
         refreshBlockedVisuals()
     }
 
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility != VISIBLE && childCount > 0) cancelInteractions()
+    }
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w != oldw || h != oldh) cancelInteractions()
+    }
     override fun onDetachedFromWindow() {
         cancelInteractions()
         super.onDetachedFromWindow()

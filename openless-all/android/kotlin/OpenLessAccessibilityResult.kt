@@ -1,9 +1,6 @@
 package com.openless.app
 
-/**
- * Structured result for accessibility command IPC. [code] values are sent via
- * [android.os.ResultReceiver].
- */
+/** Structured result codes for accessibility command IPC via ResultReceiver. */
 enum class AccessibilityPasteResult(val code: Int) {
     SUCCESS(1),
     SERVICE_NOT_CONNECTED(2),

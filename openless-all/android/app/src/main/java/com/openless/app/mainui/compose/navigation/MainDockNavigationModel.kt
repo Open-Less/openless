@@ -49,14 +49,15 @@ class MainDockUiState(
         Collections.unmodifiableList(backStack.takeLast(MAX_BACK_STACK).toList())
 
     val backStack: List<String> get() = backStackSnapshot
-    val expanded: Boolean get() = route.destination == MainDestination.STYLE
+    val expanded: Boolean get() = plan.expanded
     val plan: MainDockPlan get() = MainDockModel.plan(route.destination)
     val entries: List<MainDockEntry> get() = plan.primary + plan.styles
     val selectedEntries: List<MainDockEntry>
         get() = entries.filter(::isSelected)
 
     fun isSelected(entry: MainDockEntry): Boolean =
-        MainDockModel.selected(entry, route.destination, route.section)
+        MainDockModel.selected(entry, route.destination,
+            if (route.destination == MainDestination.STYLE) StyleSection.MY_STYLES else route.section)
 
     fun copy(
         route: MainRoute = this.route,

@@ -10,6 +10,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -21,14 +22,9 @@ import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import org.json.JSONObject
 
-/**
- * Full-screen native settings window opened by long-pressing the OpenLess
- * logo in the keyboard panels. Keyboard-only preferences that don't need the
- * full WebView app live here. Framework only for now (vibration intensity
- * and duration) — more rows get appended to `content` in buildContent() as
- * they're added.
- */
+/** Native settings window for keyboard-only preferences. */
 class OpenLessKeyboardSettingsActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE) }
 
@@ -40,7 +36,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
     private fun ui(zh: String, en: String) = if (englishUi) en else zh
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    /** Same "which theme is the keyboard actually showing" logic as OpenLessImeService.isDarkTheme, so this screen matches whatever the user is looking at when they long-press the Logo to get here. */
     private val isDarkTheme: Boolean
         get() = when (prefs.getString("theme_mode", null)) {
             "light" -> false
@@ -52,19 +47,17 @@ class OpenLessKeyboardSettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Native L2/L3 settings are always available. Keep explicit IME maintenance
+        // for import/export/redeployment, not a fallback to another host.
+        if (!intent.getBooleanExtra("legacy_keyboard_maintenance", false)) {
+            startActivity(android.content.Intent(this, NativeKeyboardSettingsActivity::class.java))
+            finish()
+            return
+        }
         val exportKeys = savedInstanceState?.getStringArrayList(STATE_EXPORT_SECTIONS).orEmpty()
         pendingExport = KeyboardDataFile.Section.entries.filter { it.key in exportKeys }.toSet()
-        // Explicit rather than relying on targetSdk 36's implicit
-        // edge-to-edge enforcement — guarantees the IME-inset listener in
-        // buildContent() actually fires so the "云笔记提交" URL/Token fields
-        // stay reachable once the keyboard covers part of the screen.
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(buildContent())
-        // Some OEM ROMs only wire up the WindowInsets/IME dispatch chain
-        // correctly once a WindowInsetsControllerCompat has actually been
-        // instantiated for this window — never used for show()/hide() here,
-        // just created as the standard companion call to
-        // setDecorFitsSystemWindows(false) above.
         WindowCompat.getInsetsController(window, window.decorView)
     }
 
@@ -118,11 +111,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         scroll.addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // Height/raise are adjusted in their own bottom sheet (see
-        // showKeyboardSizeDialog()), not docked under this form: the 1:1
-        // footprint is as tall as the keyboard itself, so keeping it on this
-        // page permanently left everything above it only a sliver to scroll
-        // in. This row just names the current values and opens the sheet.
         content.addView(sectionLabel(ui("键盘外观", "Keyboard appearance")))
         val sizeSummary = TextView(this).apply {
             text = keyboardSizeSummary()
@@ -159,24 +147,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
             },
         )
 
-        // Paired with onCreate()'s setDecorFitsSystemWindows(false): now that
-        // the window draws edge-to-edge, this restores the padding the
-        // system used to apply automatically (status bar / nav bar / cutouts)
-        // AND — the actual point of going edge-to-edge here — adds the IME's
-        // own height as bottom padding whenever it's taller than the nav bar,
-        // so `scroll` (layout_weight=1) genuinely loses that much height
-        // while the keyboard is up — targetSdk 36 otherwise neutralizes the
-        // manifest's windowSoftInputMode="adjustResize" (the window no
-        // longer physically shrinks on its own), which is exactly why the
-        // 云笔记提交 URL/Token fields were unreachable once the keyboard
-        // covered them. Shrinking the viewport alone isn't enough on its
-        // own, though: if a field already had focus before the keyboard
-        // finished animating in, nothing re-triggers ScrollView's normal
-        // "bring the focused child into view" behavior on a pure padding
-        // change (that behavior only fires at the moment focus is first
-        // requested) — so once the inset is actually nonzero, explicitly
-        // scroll whatever's currently focused into the new, smaller
-        // viewport instead of leaving it wherever it happened to sit before.
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
@@ -195,12 +165,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
             insets
         }
 
-        // Gates the "进程重启统计（今天）" section further down (see its own
-        // guard) — off by default, since those counters are only meaningful
-        // for diagnosing a specific problem, not everyday reading. Read once
-        // here, up top, rather than re-reading prefs at the exact point it's
-        // used, so this row and the section it controls can never disagree
-        // within a single render of this page.
         content.addView(sectionLabel(ui("主设置", "Main settings")))
         val debugFeaturesEnabled = prefs.getBoolean("key_debug_features_enabled", false)
         val debugRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -217,10 +181,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
                 isChecked = debugFeaturesEnabled
                 setOnCheckedChangeListener { _, checked ->
                     saveMigrationSetting { prefs.edit().putBoolean("key_debug_features_enabled", checked).apply() }
-                    // The restart-stats section's own visibility is decided
-                    // once, above, when this page was built — rebuild it so
-                    // toggling here shows/hides it immediately instead of
-                    // only taking effect the next time this page opens.
                     setContentView(buildContent())
                 }
             },
@@ -286,6 +246,118 @@ class OpenLessKeyboardSettingsActivity : Activity() {
             })
         }
         content.addView(View(this), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(14)))
+        content.addView(sectionLabel(ui("输入法实验室与感知（默认关闭）", "IME laboratory and context (opt-in)")))
+        listOf("contacts" to "联系人姓名 / 备注联想（只读、本地）", "calendar" to "近期日历标题 / 地点联想（±7 天，只读）").forEach { (source, label) ->
+            content.addView(Switch(this).apply {
+                text = label; isChecked = prefs.getBoolean("ime_context_$source", false)
+                setOnCheckedChangeListener { _, checked ->
+                    prefs.edit().putBoolean("ime_context_$source", checked).apply()
+                    ImeContextSources.clear(source)
+                    if (checked && !ImeContextSources.allowed(this@OpenLessKeyboardSettingsActivity, source)) {
+                        requestPermissions(arrayOf(if (source == "contacts") android.Manifest.permission.READ_CONTACTS else android.Manifest.permission.READ_CALENDAR), 86)
+                    }
+                }
+            })
+        }
+        content.addView(Button(this).apply {
+            text = ui("手机说话、电脑上屏（原生 LAN 麦克风）", "Phone microphone → paired LAN computer")
+            setOnClickListener {
+                startActivity(android.content.Intent(this@OpenLessKeyboardSettingsActivity, RemoteMicrophoneActivity::class.java))
+            }
+        })
+        listOf(
+            Triple("ime_actor_enabled", "启用事务候选与智能退格（确认上屏）", "Transactional compose / Undo (confirm to commit)"),
+            Triple("ime_speech_draft", "语音实时草稿（原生宿主；仅一次最终润色）", "Streaming speech draft (native host; one final polish)"),
+            Triple("ime_actor_learning", "实验会话个性化（仅普通字段）", "Session personalization (normal fields only)"),
+            Triple("ime_actor_calibration", "原文确认时校准触控偏移", "Calibrate touches on explicit raw confirmation")
+        ).forEach { (key, zh, en) -> content.addView(Switch(this).apply {
+            text = ui(zh, en); textSize = 14f; setTextColor(tone(Color.rgb(220,220,220),Color.rgb(40,40,44))); isChecked = prefs.getBoolean(key, false)
+            setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean(key, checked).apply() }
+        }) }
+        content.addView(TextView(this).apply { textSize = 12f; setTextColor(tone(Color.rgb(180,180,184),Color.rgb(80,80,86))); text = ui("实验模式使用本地草稿：空格/候选/回车确认；空草稿回车才执行编辑器动作。仅普通短文本，为核验写入会临时读回有界全文（不上传/记录）；无法验证时保持旧路径。", "Experimental word composition: Space/candidate/Enter confirms. Normal short documents only; bounded full readback verifies edits (not uploaded/logged). Unverifiable editors stay on legacy.") })
+        content.addView(Button(this).apply {
+            text = ui("清除实验学习、拒绝、触控校准与两套符号频率", "Clear experimental learning / rejection / calibration / symbol frequency")
+            setOnClickListener { prefs.edit().putBoolean("ime_actor_clear_requested", true).apply()
+                android.widget.Toast.makeText(this@OpenLessKeyboardSettingsActivity, ui("返回键盘后清除；不影响旧词库", "Clears on return; legacy dictionary unchanged"), android.widget.Toast.LENGTH_SHORT).show() }
+        })
+        content.addView(sectionLabel(ui("打字体验", "Typing experience")))
+        listOf(
+            Triple("ime_ink_fade","手写笔迹柔和淡化（保留识别笔画）",true),
+            Triple("ime_number_row","顶部独立数字行",false),
+            Triple("ime_secondary_preview","显示按键副字符（不影响长按/上滑）",true),
+            Triple("ime_double_space","双击空格插入句号（事务模式）",false),
+            Triple("ime_shift_lock","Shift 单击锁定大写",false),
+            Triple("ime_swipe_symbols","上滑输入数字/符号",true),
+            Triple("ime_auto_space_letters","中英自动空格（事务模式）",false),
+            Triple("ime_auto_space_digits","中数自动空格（事务模式）",false),
+            Triple("ime_key_popup","按键气泡",true),
+            Triple("ime_key_sound","按键提示音（遵循系统声音设置）",false),
+            Triple("ime_preedit_candidates","拼音显示在候选栏（关闭：输入框）",false)
+        ).forEach { (key,label,default) -> content.addView(Switch(this).apply {
+            text=label;isChecked=prefs.getBoolean(key,default)
+            setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean(key,checked).apply() }
+        }) }
+        content.addView(Button(this).apply {
+            fun title() = "动态热区：" + when(ImeDynamicHitField.Mode.parse(prefs.getString("ime_dynamic_hit_mode","SHADOW"))) {
+                ImeDynamicHitField.Mode.OFF -> "关闭"
+                ImeDynamicHitField.Mode.SHADOW -> "Shadow（仅聚合观测，默认）"
+                ImeDynamicHitField.Mode.GAP_ONLY -> "Gap-only（仅隙缝，实验）"
+                ImeDynamicHitField.Mode.BOUNDED -> "Bounded Voronoi（60% 核心保护，实验）"
+            }
+            text=title()
+            setOnClickListener {
+                val modes=ImeDynamicHitField.Mode.entries
+                val current=ImeDynamicHitField.Mode.parse(prefs.getString("ime_dynamic_hit_mode","SHADOW"))
+                prefs.edit().putString("ime_dynamic_hit_mode",modes[(current.ordinal+1)%modes.size].name).apply()
+                text=title()
+            }
+        })
+        content.addView(TextView(this).apply { text="热区不改变键帽；读屏、精确/隐私输入回退静态。无匹配引擎 revision 的先验时使用几何基线，不读取个人模型。" })
+        content.addView(Button(this).apply {
+            fun title()="候选字大小："+listOf("小","中","大")[prefs.getInt("ime_candidate_size",1).coerceIn(0,2)]
+            text=title();setOnClickListener { prefs.edit().putInt("ime_candidate_size",(prefs.getInt("ime_candidate_size",1)+1)%3).apply();text=title() }
+        })
+        listOf(Triple("ime_hold_delay","长按触发延迟（毫秒）",listOf(250,350,500,650,800)),Triple("ime_swipe_distance","上滑触发位移（dp）",listOf(18,26,36,48,64))).forEach { (key,title,values) ->
+            content.addView(Button(this).apply {
+                val fallback=if(key=="ime_hold_delay")500 else 26
+                fun label()="$title：${prefs.getInt(key,fallback)}"
+                text=label();setOnClickListener { val index=values.indexOf(prefs.getInt(key,fallback));prefs.edit().putInt(key,values[(index+1)%values.size]).apply();text=label() }
+            })
+        }
+        content.addView(Button(this).apply {
+            fun title()="手写笔宽：${prefs.getInt("ime_ink_width",3)}dp"
+            text=title()
+            setOnClickListener { val values=listOf(1,3,5,8);prefs.edit().putInt("ime_ink_width",values[(values.indexOf(prefs.getInt("ime_ink_width",3))+1)%values.size]).apply();text=title() }
+        })
+        content.addView(Button(this).apply {
+            val colors=listOf(0xff2865ba.toInt(),0xff252525.toInt(),0xffa33b36.toInt())
+            fun title()="手写笔色：${listOf("蓝","黑","红")[colors.indexOf(prefs.getInt("ime_ink_color",colors[0])).coerceAtLeast(0)]}"
+            text=title()
+            setOnClickListener { prefs.edit().putInt("ime_ink_color",colors[(colors.indexOf(prefs.getInt("ime_ink_color",colors[0]))+1)%colors.size]).apply();text=title() }
+        })
+        content.addView(Button(this).apply {
+            fun title()="字母区主手势：${ImeLetterGestureMode.read(prefs).name}"
+            text=title()
+            setOnClickListener { val values=ImeLetterGestureMode.entries.filter { it != ImeLetterGestureMode.SwipeCursor };val next=values[(values.indexOf(ImeLetterGestureMode.read(prefs))+1)%values.size];if(next==ImeLetterGestureMode.OverlayHandwriting){val config=runCatching{JSONObject(prefs.getString("ime_actor_pro","{}")?:"{}")}.getOrElse{JSONObject()};config.put("handwriting",true);prefs.edit().putString("ime_actor_pro",config.toString()).apply()};prefs.edit().putString("ime_letter_gesture_mode",next.name).apply();text=title() }
+        })
+        for ((key, title) in listOf("ime_letter_cursor" to "左右滑移光标", "ime_long_press_symbols" to "长按横滑气泡")) {
+            content.addView(Switch(this).apply {
+                text = "$title（与普通点按、上滑共存）"; isChecked = prefs.getBoolean(key, true)
+                setOnCheckedChangeListener { _, enabled -> prefs.edit().putBoolean(key, enabled).apply() }
+            })
+        }
+        content.addView(TextView(this).apply{text="自定义工具栏（显隐 / 顺序；返回键盘生效）"})
+        val toolbarEditor=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};content.addView(toolbarEditor)
+        fun renderToolbar(){
+            toolbarEditor.removeAllViews();val order=ImeToolbarConfig.order(prefs);val visible=ImeToolbarConfig.visible(prefs)
+            toolbarEditor.addView(TextView(this).apply{text="已添加 ${visible.size} / ${ImeToolbarConfig.MAX_VISIBLE} 项；达到上限后请先移除一项"})
+            order.forEachIndexed{index,id->val row=LinearLayout(this)
+                row.addView(Switch(this).apply{text=ImeToolbarConfig.labels.getValue(id);isChecked=id in visible;isEnabled=isChecked||visible.size<ImeToolbarConfig.MAX_VISIBLE;setOnCheckedChangeListener{_,on->if(on && id !in ImeToolbarConfig.visible(prefs) && ImeToolbarConfig.visible(prefs).size>=ImeToolbarConfig.MAX_VISIBLE)return@setOnCheckedChangeListener;val hidden=(ImeToolbarConfig.labels.keys-ImeToolbarConfig.visible(prefs).toSet()).toMutableSet();if(on)hidden.remove(id)else hidden.add(id);prefs.edit().putString("ime_toolbar_hidden",hidden.joinToString(",")).apply();renderToolbar()}},LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
+                listOf(-1 to "↑",1 to "↓").forEach{(delta,label)->row.addView(Button(this).apply{text=label;isEnabled=index+delta in order.indices;setOnClickListener{val updated=order.toMutableList();java.util.Collections.swap(updated,index,index+delta);prefs.edit().putString("ime_toolbar_order",updated.joinToString(",")).apply();renderToolbar()}})}
+                toolbarEditor.addView(row)
+            }
+        };renderToolbar()
+        ImeProSettings.add(this,content,prefs)
         content.addView(sectionLabel(ui("英文键盘", "English keyboard")))
         val englishSuggestionsRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         englishSuggestionsRow.addView(
@@ -309,17 +381,8 @@ class OpenLessKeyboardSettingsActivity : Activity() {
             },
         )
 
-        // Amplitude's 255 ceiling is Android's own VibrationEffect max, not a
-        // choice made here — the hardware/API can't go any stronger than
-        // that regardless of what this slider allows. Duration's ceiling
-        // started at 500ms, halved to 250, then halved again to 125 so the
-        // same slider width covers a quarter of the original range, for
-        // finer-grained adjustment.
         var currentAmplitude = prefs.getInt("key_haptic_amplitude", 55).coerceIn(1, 255)
         var currentDurationMs = prefs.getLong("key_haptic_duration_ms", 12L).toInt().coerceIn(1, 125)
-        // No separate test button — letting go of either slider fires one
-        // vibration with the values as they now stand, so adjusting and
-        // feeling the result is a single motion.
         content.addView(
             sliderRow(
                 label = ui("震动强度（系统上限）", "Intensity (platform ceiling)"),
@@ -348,15 +411,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         )
 
         content.addView(sectionLabel(ui("后台运行", "Background")))
-        // OEM background-task killers (observed on-device: this app's own
-        // settings Activity gets reclaimed by the system 16+ times/day even
-        // with a foreground service running) largely ignore that
-        // protection but do respect the standard "ignore battery
-        // optimizations" exemption — offering a direct link to it here is
-        // the most effective single thing a user can do about the restart
-        // counts below. isIgnoringBatteryOptimizations() re-reads live each
-        // time this screen builds, so returning here after granting it in
-        // system settings shows the up-to-date state without extra wiring.
         val powerManager = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
         if (powerManager.isIgnoringBatteryOptimizations(packageName)) {
             content.addView(
@@ -398,12 +452,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
                             data = android.net.Uri.parse("package:$packageName")
                         }
                         runCatching { startActivity(direct) }
-                            // A handful of heavily customized OEM systems
-                            // block or silently no-op this specific system
-                            // intent — the general app-details screen at
-                            // least lands the user in the right area, one
-                            // tap further from the actual toggle, instead
-                            // of nothing happening on tap.
                             .onFailure { runCatching { startActivity(fallback) } }
                     }
                 },
@@ -414,45 +462,8 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         }
 
         val monospace = android.graphics.Typeface.MONOSPACE
-        // Diagnostic-only — hidden unless "调试功能" above is on (see that
-        // switch's own comment). These counters help debug a specific
-        // problem; they're noise for everyday reading otherwise.
         if (debugFeaturesEnabled) {
             content.addView(sectionLabel(ui("进程重启统计（今天）", "Process restarts (today)")))
-            // Short, purposefully un-translated keys (not meant to be pretty —
-            // meant to be pasted into a screenshot and read back verbatim).
-            // All reset to 0 whenever OpenLessBuildInfo.VERSION changes (see
-            // OpenLessApplication.resetRestartStatsOnVersionBump()), so these
-            // are always "since this build was installed", not lifetime totals:
-            //   main/access  - raw restarts of the main / :accessibility process
-            //   sticky       - OpenLessRuntimeService.onStartCommand() got a
-            //                  null Intent: Android's own restart-after-death
-            //                  signal for a START_STICKY service, the strongest
-            //                  evidence the whole process was actually killed
-            //   warmup       - OpenLessBackendWarmupActivity.ensureBackendReady()
-            //                  found the backend not registered and launched
-            //                  the warmup Activity
-            //   mictap       - user tapped the mic and toggleDictation() found
-            //                  the backend not ready (the user-visible symptom)
-            //   actkill      - OpenLessBackendWarmupActivity.onDestroy() fired,
-            //                  total across all reasons below (doesn't
-            //                  necessarily mean the process itself died)
-            //   actkill_config - onDestroy() from a configuration change
-            //                    (rotation/density/locale) — expected, harmless
-            //   actkill_finishing - isFinishing was true (unexpected; this
-            //                       Activity never calls finish() on itself
-            //                       deliberately)
-            //   actkill_os     - none of the above: the only sub-category that
-            //                    is actually the system reclaiming this task
-            //   rtexit       - Tauri's RunEvent::Exit actually fired despite
-            //                  ExitRequested being prevented (see
-            //                  mobile_runtime.rs) — should stay at 0 if that fix
-            //                  is holding
-            //   unclean      - previous main-process session never reached
-            //                  OpenLessImeService.onDestroy() (best-effort
-            //                  crash/force-stop signal, can't tell those apart)
-            // Chinese gloss for each key — just enough to read at a glance
-            // without cross-referencing the doc comment above.
             val restartCategories = listOf(
                 Triple(OpenLessProcessRestartStats.MAIN, "main", "主进程"),
                 Triple(OpenLessProcessRestartStats.ACCESSIBILITY, "access", "无障碍进程"),
@@ -482,16 +493,7 @@ class OpenLessKeyboardSettingsActivity : Activity() {
             content.addView(View(this), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(14)))
         }
 
-        // "个人偏好数据": read-only counters for the two local, on-device-only
-        // learning stores that make repeated input steadily rank better
-        // (笔画/拼音 both benefit — see each row's own comment). No toggle
-        // here — matches this section's existing convention of pure
-        // display; the underlying preferences (strokeUsageEnabled etc.)
-        // live in the app's own WebView settings, not this native page.
         content.addView(sectionLabel(ui("个人偏好数据", "Personal preference data")))
-        // 笔画输入的个人调频数据：记录"这个笔画码你选过哪个字"，越用越靠前
-        // 排序，不影响词库本身，也不会同步到云端。联想学习单独一个存储、单独
-        // 计上限，两者不再互相挤占。
         val strokePicks = StrokeUserFrequency.strokeCodes(this)
         val associationPicks = StrokeUserFrequency.associations(this)
         for ((labelZh, labelEn, store) in listOf(
@@ -509,7 +511,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
                 },
             )
         }
-        // 拼音的选词调频和造词由 Rime 的用户词典完成；这里只读条数。
         pinyinDictionaryText = TextView(this).apply {
             text = ui("拼音用户词典：读取中…", "Pinyin user dictionary: loading…")
             textSize = 14f
@@ -517,8 +518,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         }
         content.addView(pinyinDictionaryText)
         refreshPinyinDictionaryCount()
-        // 键盘自己的学习数据（上面三项）单独导出 / 导入，和 App 设置无关：
-        // 设置走云同步，这里不进迁移文件，也不参与加密同步。
         val dataActions = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         dataActions.addView(dictionaryAction(ui("导出键盘数据 →", "Export keyboard data →")) { showKeyboardDataExportChoices() })
         dataActions.addView(dictionaryAction(ui("导入键盘数据 →", "Import keyboard data →")) { pickKeyboardDataImportSource() })
@@ -535,11 +534,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
             },
         )
 
-        // 话筒右划进入"云笔记"：录音经 LLM 整理后的文字（跟正常上屏用的是
-        // 同一条润色流程——见 OpenLessImeService.handleImeTextReady()）会以
-        // JSON POST 到这里配置的地址，不插入任何输入框，也不在本机留存。
-        // 两项都填了才会真的提交——留空时只会在状态栏提示去设置里补上，不会
-        // 静默失败。
         content.addView(sectionLabel(ui("云笔记提交", "Cloud notes webhook")))
         content.addView(
             TextView(this).apply {
@@ -570,9 +564,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
             ),
         )
 
-        // "语音识别来源": how many dictations in history the cloud and the local
-        // model each recognized (with the local standby racing the cloud
-        // either can win), the latest one's kind highlighted.
         content.addView(sectionLabel(ui("语音识别来源", "Speech recognition source")))
         val asrUsageText = TextView(this).apply {
             text = ui("读取中…", "Loading…")
@@ -585,11 +576,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
             runOnUiThread { asrUsageText.text = asrUsageSummary(usage) }
         }.apply { name = "openless-asr-usage" }.start()
 
-        // build_first_seen_wall_time is written by OpenLessApplication's
-        // resetRestartStatsOnVersionBump() at the exact moment it last
-        // zeroed the restart-cause counters below — i.e. "counting since
-        // when" for whatever counts are on screen right now, so a
-        // screenshot of this page carries both together.
         val buildFirstSeenAt = getSharedPreferences("openless_runtime", Context.MODE_PRIVATE)
             .getLong("build_first_seen_wall_time", 0L)
         val installedAtText = if (buildFirstSeenAt > 0L) {
@@ -628,7 +614,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         OpenLessNativeNotice.show(this, ui(zh, en), Toast.LENGTH_LONG, isDarkTheme)
     }
 
-    /** Applies the saved fuzzy-pinyin groups; toggles made while one redeploy runs are folded into the next. */
     private fun scheduleFuzzyRedeploy() {
         if (!fuzzyRedeployPending.compareAndSet(false, true)) return
         toast("正在更新拼音方案…", "Updating the pinyin schema…")
@@ -643,7 +628,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         }
     }
 
-    /** Exports to a scratch file and counts it — the only way to read the dictionary while Rime owns it. */
     private fun refreshPinyinDictionaryCount() {
         val app = applicationContext
         rimeWorker.execute {
@@ -660,7 +644,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         }
     }
 
-    // A result without a saved checklist must never silently export every section.
     private var pendingExport: Set<KeyboardDataFile.Section> = emptySet()
 
     /** A checklist of [sections], [preset] checked; [onConfirm] gets the checked ones (never called with none). */
@@ -708,14 +691,12 @@ class OpenLessKeyboardSettingsActivity : Activity() {
     private fun pickKeyboardDataImportSource() {
         val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(android.content.Intent.CATEGORY_OPENABLE)
-            // Shared files often lose their JSON MIME type on the way.
             type = "*/*"
         }
         runCatching { startActivityForResult(intent, REQUEST_KEYBOARD_DATA_IMPORT) }
             .onFailure { toast("找不到文件管理器", "No file manager available") }
     }
 
-    /** Lists the parts [contents] actually holds, with counts, all but the token checked. */
     private fun showKeyboardDataImportChoices(contents: KeyboardDataFile.Contents) {
         val sections = contents.present()
         if (sections.isEmpty()) {
@@ -788,13 +769,10 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         const val REQUEST_KEYBOARD_DATA_EXPORT = 7101
         const val REQUEST_KEYBOARD_DATA_IMPORT = 7102
         const val STATE_EXPORT_SECTIONS = "keyboardDataExportSections"
-        // Outlives the Activity. OpenLessRime serializes session-closing work with input;
-        // JSON parsing and document I/O can stay off the input queue.
         val rimeWorker: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newSingleThreadExecutor()
         val fuzzyRedeployPending = java.util.concurrent.atomic.AtomicBoolean(false)
     }
 
-    /** Fires a one-shot vibration with the sliders' current (already-saved) values, so a change is felt immediately. */
     private fun fireTestVibration(amplitude: Int, durationMs: Int) {
         runCatching {
             val vibrator = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
@@ -844,13 +822,7 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         return ui("按键区 ${heightDp}dp · 抬高 ${raiseDp}dp", "Keys ${heightDp}dp · raise ${raiseDp}dp")
     }
 
-    /**
-     * Bottom sheet for the key-area height and raise: two sliders over a
-     * 1:1 footprint that sits flush with the bottom of the screen — exactly
-     * where the real keyboard will. Values save as they change, same as
-     * every other row on this page; onClosed lets the caller refresh
-     * whatever it shows of them.
-     */
+    /** Bottom sheet for adjusting keyboard height and raise over a 1:1 footprint preview. */
     private fun showKeyboardSizeDialog(onClosed: () -> Unit) {
         var heightDp = OpenLessImeService.panelHeightDp(this)
         var raiseDp = OpenLessImeService.raiseHeightDp(this)
@@ -957,9 +929,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         dialog.setContentView(sheet)
         dialog.setOnDismissListener { onClosed() }
         dialog.window?.let { window ->
-            // The stock dialog background carries its own inset and rounded
-            // card; clearing it is what lets the sheet span the full width
-            // and sit flush with the bottom edge.
             window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
             window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             window.setGravity(Gravity.BOTTOM)
@@ -970,12 +939,7 @@ class OpenLessKeyboardSettingsActivity : Activity() {
 
     private class SteppedSlider(val view: View, val set: (Int) -> Unit)
 
-    /**
-     * Slider row for the keyboard-size sheet: the value reads as a plain
-     * "300 dp" on the right, and −/+ buttons give the single-dp nudges a
-     * drag can't hit reliably. `set` moves the slider from code (恢复默认)
-     * and reports through onChange exactly like a drag would.
-     */
+    /** Slider row with value readout and -/+ single-dp nudge buttons. */
     private fun steppedSliderRow(label: String, min: Int, max: Int, current: Int, onChange: (Int) -> Unit): SteppedSlider {
         var value = current.coerceIn(min, max)
         val textColor = tone(Color.rgb(220, 220, 220), Color.rgb(40, 40, 44))
@@ -1042,11 +1006,7 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         return SteppedSlider(row, set = { update(it, fromSeekBar = false) })
     }
 
-    /**
-     * Full-width 1:1 IME footprint at the bottom of the keyboard-size sheet.
-     * Key-area block uses the stretch height; raise strip is empty lift
-     * space below keys.
-     */
+    /** Full-width 1:1 IME footprint preview showing key area and raise strip. */
     private fun buildKeyboardFootprintPreview(): KeyboardFootprintPreview {
         val caption = TextView(this).apply {
             textSize = 11f
@@ -1104,12 +1064,7 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         }
     }
 
-    /** One labeled slider row. Reusable as more settings rows get added here. */
     private fun sliderRow(label: String, min: Int, max: Int, current: Int, onChange: (Int) -> Unit, onRelease: (() -> Unit)? = null): View {
-        // Computed before building the SeekBar itself, since inside that
-        // view's own apply{} block an unqualified "max" would resolve to
-        // SeekBar's own max property (shadowing this function's max: Int
-        // parameter), not the value intended here.
         val range = (max - min).coerceAtLeast(1)
         val initialProgress = (current - min).coerceIn(0, range)
         val row = LinearLayout(this).apply {
@@ -1146,7 +1101,6 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         return row
     }
 
-    /** One labeled single-line text field, auto-saving on every keystroke (matches every other row on this page — no separate save button). Used by the "云笔记提交" section for its URL/token; reusable for any future free-text setting. */
     private fun textFieldRow(label: String, hint: String, initial: String, isSecret: Boolean = false, onChange: (String) -> Unit): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

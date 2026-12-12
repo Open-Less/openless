@@ -1,0 +1,34 @@
+package com.openless.app
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.widget.TextView
+import java.util.concurrent.Executors
+
+/** Exported=false. All contact access starts at a fresh, explicit native consent UI. */
+class ImeContactsActivity:Activity() {
+    private var token=0L
+    private val worker=Executors.newSingleThreadExecutor()
+    override fun onCreate(state:Bundle?){super.onCreate(state);token=ImeContactNames.cancelImports()
+        setContentView(TextView(this).apply{text="联系人仅保存在本机输入法独立来源组；不会自动上传到云 ASR。";setPadding(24,24,24,24)})
+        AlertDialog.Builder(this).setTitle("联系人本地词库")
+            .setMessage("仅导入最多256个姓名，不读取号码、邮箱或照片。不自动更新；重新导入会整组替换。删除会撤销本组在途导入。本组非空时暂停实验会话学习，避免复制到其他学习库；删除后下次聚焦恢复原学习偏好。新聚焦后生效。")
+            .setNegativeButton("取消"){_,_->finish()}
+            .setNeutralButton("删除整组"){_,_->ImeContactNames.clear(this);finish()}
+            .setPositiveButton("授权并导入姓名"){_,_->if(ImeContactNames.permitted(this))read()else requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS),71)}
+            .setOnCancelListener{finish()}.show()
+    }
+    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,results:IntArray){super.onRequestPermissionsResult(requestCode,permissions,results)
+        if(requestCode==71&&results.isNotEmpty()&&results[0]==PackageManager.PERMISSION_GRANTED)read()else finish()
+    }
+    private fun read(){if(isFinishing||isDestroyed)return;val app=applicationContext;val current=token
+        worker.execute { val result=runCatching{check(ImeContactNames.isCurrent(current));val names=ImeContactNames.query(app);check(ImeContactNames.save(app,current,names));names.size}
+            runOnUiThread{if(!isFinishing&&!isDestroyed)AlertDialog.Builder(this).setMessage(if(result.isSuccess)"已导入 ${result.getOrNull()} 个本机姓名；可在此整组删除。" else "未导入：权限、联系人服务或本次授权已失效。旧来源组未更改。")
+                .setPositiveButton("完成"){_,_->finish()}.setOnCancelListener{finish()}.show()}
+        }
+    }
+    override fun onDestroy(){ImeContactNames.cancelImports();worker.shutdownNow();super.onDestroy()}
+}

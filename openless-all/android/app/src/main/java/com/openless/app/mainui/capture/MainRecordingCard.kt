@@ -3,16 +3,15 @@ package com.openless.app.mainui.capture
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import com.openless.app.mainui.components.*
 import com.openless.app.mainui.screens.MainUiCopy
 
-/** Native card; displays only actual port frames. No microphone, JNI, fake waveform or external insertion. */
 class MainRecordingCard(
     context: Context,
     private val port: MainRecordingPort?,
@@ -36,11 +35,7 @@ class MainRecordingCard(
     private val title = MainUiViews.text(context, t("语音输入", "Voice input"), 20f, theme.text, true)
     private val status = MainUiViews.text(context, "", 14f, theme.secondaryText)
     private val permission = MainUiViews.text(context, "", 13f, theme.secondaryText)
-    private val level = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
-        max = 100
-        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        isIndeterminate = false
-    }
+    private val level = NativeLevelMeter(context, theme)
     private val startStop = MainUiViews.action(context, "", theme, true) { primaryGesture() }
     private val cancel = MainUiViews.action(context, t("取消本次录音", "Cancel recording"), theme, false) {
         dispatchControl { port?.cancelFromUserGesture() }
@@ -49,6 +44,15 @@ class MainRecordingCard(
     private val raw = MainUiViews.text(context, "", 16f, theme.text)
     private val finalTitle = MainUiViews.text(context, t("结果", "Result"), 14f, theme.secondaryText)
     private val result = MainUiViews.text(context, "", 16f, theme.text)
+    private val shareResult = MainUiViews.action(context, t("分享结果", "Share result"), theme, false) {
+        val text = state.finalText.ifBlank { state.rawText }
+        if (!closed && text.isNotBlank()) {
+            runCatching {
+                val share=Intent(Intent.ACTION_SEND).apply { type="text/plain"; putExtra(Intent.EXTRA_TEXT,text) }
+                context.startActivity(Intent.createChooser(share,t("分享到…","Share via…")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure { permissionMessage=t("分享未完成，请重试。","Share did not complete. Please retry.");render() }
+        }
+    }
     private val copyResult = MainUiViews.action(context, t("复制结果", "Copy result"), theme, false) {
         val text = state.finalText.ifBlank { state.rawText }
         if (!closed && text.isNotBlank()) {
@@ -70,9 +74,8 @@ class MainRecordingCard(
     init {
         orientation = VERTICAL
         setPadding(context.dp(16), context.dp(16), context.dp(16), context.dp(16))
-        // Use the shared card surface without reaching into internal drawable helpers.
         background = MainUiViews.card(context, theme).background
-        for (view in listOf(title, status, permission, level, startStop, cancel, rawTitle, raw, finalTitle, result, copyResult)) {
+        for (view in listOf(title, status, permission, level, startStop, cancel, rawTitle, raw, finalTitle, result, copyResult, shareResult)) {
             addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = context.dp(10) })
         }
         render()
@@ -111,7 +114,7 @@ class MainRecordingCard(
         generation++
         observer?.close(); observer = null
         pendingFrom = null
-        startStop.isEnabled = false; cancel.isEnabled = false; copyResult.isEnabled = false
+        startStop.isEnabled = false; cancel.isEnabled = false; copyResult.isEnabled = false; shareResult.isEnabled = false
         // Closing the View is intentionally not a cancellation of process-owned capture.
     }
 
@@ -181,6 +184,8 @@ class MainRecordingCard(
         raw.visibility = if (state.rawText.isBlank()) GONE else VISIBLE; rawTitle.visibility = raw.visibility
         result.visibility = if (state.finalText.isBlank()) GONE else VISIBLE; finalTitle.visibility = result.visibility
         copyResult.visibility = if (state.finalText.isBlank() && state.rawText.isBlank()) GONE else VISIBLE
+        shareResult.visibility = copyResult.visibility
         copyResult.isEnabled = !closed && !busy && copyResult.visibility == VISIBLE
+        shareResult.isEnabled = copyResult.isEnabled
     }
 }
