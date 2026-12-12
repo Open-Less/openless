@@ -157,6 +157,12 @@ data class SettingsRouteEdits(
 ) {
     val isEmpty: Boolean get() = theme == null && retentionDays == null && debugAudio == null
 
+    /** True when every requested field is represented by the returned authoritative document. */
+    fun isReflectedIn(snapshot: SettingsRouteSnapshot): Boolean =
+        (theme == null || theme == snapshot.theme) &&
+            (retentionDays == null || retentionDays == snapshot.retentionDays) &&
+            (debugAudio == null || debugAudio == snapshot.debugAudio)
+
     companion object {
         fun between(snapshot: SettingsRouteSnapshot, draft: SettingsRouteDraft): SettingsRouteEdits? {
             if (snapshot.revision != draft.baseRevision) return null
@@ -177,6 +183,27 @@ data class SettingsRouteSaveRequest(
 ) {
     init {
         require(!edits.isEmpty) { "At least one settings edit is required" }
+    }
+
+    /**
+     * True only when the returned document can belong to this request. The native
+     * `update_setting_fields` contract is a strict compare-and-swap on
+     * [expectedRevision], so an accepted commit always lands on a later revision;
+     * the exact delta is not typed, so require a strict advance. The document must
+     * also reflect every field this request asked to change.
+     */
+    fun acceptsCompletion(snapshot: SettingsRouteSnapshot): Boolean =
+        snapshot.revision > expectedRevision && edits.isReflectedIn(snapshot)
+}
+
+/** Save request context retained while a [SettingsRouteEffect.Save] is in flight. */
+@Immutable
+data class SettingsRoutePendingSave(
+    val generation: Long,
+    val request: SettingsRouteSaveRequest,
+) {
+    init {
+        require(generation >= 0L) { "Pending save generation must be non-negative" }
     }
 }
 
@@ -212,11 +239,18 @@ data class SettingsRouteState(
     val query: String = "",
     val requestGeneration: Long = 0L,
     val saveGeneration: Long = 0L,
+    val pendingSave: SettingsRoutePendingSave? = null,
 ) {
     init {
         require(query.length <= SETTINGS_ROUTE_MAX_QUERY_LENGTH) { "Settings query is too long" }
         require(requestGeneration >= 0L) { "Settings request generation must be non-negative" }
         require(saveGeneration >= 0L) { "Settings save generation must be non-negative" }
+        require(pendingSave == null || pendingSave.generation == saveGeneration) {
+            "Pending save must match the save generation"
+        }
+        require(pendingSave == null || feedback is SettingsRouteFeedback.Saving) {
+            "Pending save requires saving feedback"
+        }
     }
 
     val canEdit: Boolean
@@ -287,7 +321,12 @@ fun reduceSettingsRoute(
     SettingsRouteIntent.RetryLoad -> {
         val generation = state.requestGeneration + 1L
         SettingsRouteReduction(
-            state.copy(load = SettingsRouteLoad.Loading, feedback = SettingsRouteFeedback.Idle, requestGeneration = generation),
+            state.copy(
+                load = SettingsRouteLoad.Loading,
+                feedback = SettingsRouteFeedback.Idle,
+                requestGeneration = generation,
+                pendingSave = null,
+            ),
             SettingsRouteEffect.Load(generation),
         )
     }
@@ -299,6 +338,7 @@ fun reduceSettingsRoute(
                 load = SettingsRouteLoad.Ready(intent.snapshot),
                 draft = SettingsRouteDraft.from(intent.snapshot),
                 feedback = SettingsRouteFeedback.Idle,
+                pendingSave = null,
             ),
         )
     }
@@ -306,36 +346,55 @@ fun reduceSettingsRoute(
         SettingsRouteReduction(state)
     } else {
         SettingsRouteReduction(
-            state.copy(load = SettingsRouteLoad.Error(intent.message.take(SETTINGS_ROUTE_MAX_ERROR_LENGTH)), feedback = SettingsRouteFeedback.Idle),
-        )
-    }
-    is SettingsRouteIntent.SaveSucceeded -> if (
-        state.feedback !is SettingsRouteFeedback.Saving || intent.generation != state.saveGeneration
-    ) {
-        SettingsRouteReduction(state)
-    } else {
-        SettingsRouteReduction(
             state.copy(
-                load = SettingsRouteLoad.Ready(intent.snapshot),
-                draft = SettingsRouteDraft.from(intent.snapshot),
-                feedback = SettingsRouteFeedback.Saved(intent.snapshot.revision),
+                load = SettingsRouteLoad.Error(intent.message.take(SETTINGS_ROUTE_MAX_ERROR_LENGTH)),
+                feedback = SettingsRouteFeedback.Idle,
+                pendingSave = null,
             ),
         )
     }
-    is SettingsRouteIntent.SaveFailed -> if (
-        state.feedback !is SettingsRouteFeedback.Saving || intent.generation != state.saveGeneration
-    ) {
+    is SettingsRouteIntent.SaveSucceeded -> {
+        val pending = state.pendingSaveFor(intent.generation)
+        if (pending == null || !pending.request.acceptsCompletion(intent.snapshot)) {
+            SettingsRouteReduction(state)
+        } else {
+            SettingsRouteReduction(
+                state.copy(
+                    load = SettingsRouteLoad.Ready(intent.snapshot),
+                    draft = SettingsRouteDraft.from(intent.snapshot),
+                    feedback = SettingsRouteFeedback.Saved(intent.snapshot.revision),
+                    pendingSave = null,
+                ),
+            )
+        }
+    }
+    is SettingsRouteIntent.SaveFailed -> if (state.pendingSaveFor(intent.generation) == null) {
         SettingsRouteReduction(state)
     } else {
-        SettingsRouteReduction(state.copy(feedback = intent.failure.toFeedback()))
+        SettingsRouteReduction(
+            state.copy(feedback = intent.failure.toFeedback(), pendingSave = null),
+        )
     }
     is SettingsRouteIntent.Restore -> SettingsRouteReduction(
         state.copy(
             query = intent.query.take(SETTINGS_ROUTE_MAX_QUERY_LENGTH),
             draft = intent.draft,
             feedback = SettingsRouteFeedback.Idle,
+            pendingSave = null,
         ),
     )
+}
+
+/**
+ * The completion fence: only the save issued for [generation] that is still
+ * saving may be completed, and the retained request decides which returned
+ * document corresponds to it.
+ */
+private fun SettingsRouteState.pendingSaveFor(generation: Long): SettingsRoutePendingSave? {
+    if (feedback !is SettingsRouteFeedback.Saving) return null
+    val pending = pendingSave ?: return null
+    if (generation != saveGeneration || generation != pending.generation) return null
+    return pending
 }
 
 private fun editSettingsRoute(
@@ -360,7 +419,11 @@ private fun beginSettingsRouteSave(state: SettingsRouteState): SettingsRouteRedu
     val request = SettingsRouteSaveRequest(snapshot.revision, edits)
     val generation = state.saveGeneration + 1L
     return SettingsRouteReduction(
-        state.copy(feedback = SettingsRouteFeedback.Saving, saveGeneration = generation),
+        state.copy(
+            feedback = SettingsRouteFeedback.Saving,
+            saveGeneration = generation,
+            pendingSave = SettingsRoutePendingSave(generation, request),
+        ),
         SettingsRouteEffect.Save(request, generation),
     )
 }

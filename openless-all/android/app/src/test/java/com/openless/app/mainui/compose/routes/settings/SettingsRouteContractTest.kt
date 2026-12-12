@@ -35,7 +35,11 @@ class SettingsRouteContractTest {
         )
         val saving = reduceSettingsRoute(edited.state, SettingsRouteIntent.Save)
         val effect = saving.effect as SettingsRouteEffect.Save
-        val authoritative = SettingsRouteSnapshot(SettingsRouteTheme.LIGHT, 45, true, 5L)
+        assertEquals(effect.request, saving.state.pendingSave?.request)
+        assertEquals(effect.generation, saving.state.pendingSave?.generation)
+
+        // The requested theme is reflected; untouched fields stay authoritative.
+        val authoritative = SettingsRouteSnapshot(SettingsRouteTheme.DARK, 45, true, 5L)
 
         val completed = reduceSettingsRoute(
             saving.state,
@@ -45,8 +49,118 @@ class SettingsRouteContractTest {
         assertEquals(SettingsRouteLoad.Ready(authoritative), completed.load)
         assertEquals(SettingsRouteDraft.from(authoritative), completed.draft)
         assertEquals(SettingsRouteFeedback.Saved(5L), completed.feedback)
+        assertEquals(null, completed.pendingSave)
         assertEquals(0L, completed.requestGeneration)
         assertEquals(null, completed.saveRequest())
+    }
+
+    @Test
+    fun sameRevisionOrRegressingCompletionIsIgnoredWithoutConsumingThePendingSave() {
+        val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L)
+        val edited = reduceSettingsRoute(
+            SettingsRouteState.ready(snapshot),
+            SettingsRouteIntent.SetTheme(SettingsRouteTheme.DARK),
+        )
+        val saving = reduceSettingsRoute(edited.state, SettingsRouteIntent.Save)
+        val effect = saving.effect as SettingsRouteEffect.Save
+
+        val sameRevision = reduceSettingsRoute(
+            saving.state,
+            SettingsRouteIntent.SaveSucceeded(
+                effect.generation,
+                SettingsRouteSnapshot(SettingsRouteTheme.DARK, 30, false, 4L),
+            ),
+        )
+        assertEquals(saving.state, sameRevision.state)
+        assertEquals(null, sameRevision.effect)
+
+        val regressed = reduceSettingsRoute(
+            saving.state,
+            SettingsRouteIntent.SaveSucceeded(
+                effect.generation,
+                SettingsRouteSnapshot(SettingsRouteTheme.DARK, 30, false, 3L),
+            ),
+        )
+        assertEquals(saving.state, regressed.state)
+
+        // Rejected completions keep the fence intact, so the real completion still lands.
+        val authoritative = SettingsRouteSnapshot(SettingsRouteTheme.DARK, 30, false, 5L)
+        val completed = reduceSettingsRoute(
+            saving.state,
+            SettingsRouteIntent.SaveSucceeded(effect.generation, authoritative),
+        ).state
+        assertEquals(SettingsRouteLoad.Ready(authoritative), completed.load)
+        assertEquals(SettingsRouteFeedback.Saved(5L), completed.feedback)
+        assertEquals(null, completed.pendingSave)
+    }
+
+    @Test
+    fun advancedRevisionWithMismatchedEditsIsIgnored() {
+        val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L)
+        val themed = reduceSettingsRoute(
+            SettingsRouteState.ready(snapshot),
+            SettingsRouteIntent.SetTheme(SettingsRouteTheme.DARK),
+        ).state
+        val retentive = reduceSettingsRoute(themed, SettingsRouteIntent.SetRetentionDaysText("45")).state
+        val edited = reduceSettingsRoute(retentive, SettingsRouteIntent.SetDebugAudio(true)).state
+        val saving = reduceSettingsRoute(edited, SettingsRouteIntent.Save)
+        val effect = saving.effect as SettingsRouteEffect.Save
+        assertEquals(SettingsRouteEdits(SettingsRouteTheme.DARK, 45, true), effect.request.edits)
+
+        val mismatched = listOf(
+            SettingsRouteSnapshot(SettingsRouteTheme.LIGHT, 45, true, 5L),
+            SettingsRouteSnapshot(SettingsRouteTheme.DARK, 44, true, 5L),
+            SettingsRouteSnapshot(SettingsRouteTheme.DARK, 45, false, 5L),
+        )
+        mismatched.forEach { candidate ->
+            val reduction = reduceSettingsRoute(
+                saving.state,
+                SettingsRouteIntent.SaveSucceeded(effect.generation, candidate),
+            )
+            assertEquals(saving.state, reduction.state)
+            assertEquals(null, reduction.effect)
+        }
+
+        val authoritative = SettingsRouteSnapshot(SettingsRouteTheme.DARK, 45, true, 5L)
+        val completed = reduceSettingsRoute(
+            saving.state,
+            SettingsRouteIntent.SaveSucceeded(effect.generation, authoritative),
+        ).state
+        assertEquals(SettingsRouteLoad.Ready(authoritative), completed.load)
+        assertEquals(SettingsRouteFeedback.Saved(5L), completed.feedback)
+    }
+
+    @Test
+    fun duplicateCompletionAfterAcceptedSuccessIsIgnored() {
+        val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L)
+        val edited = reduceSettingsRoute(
+            SettingsRouteState.ready(snapshot),
+            SettingsRouteIntent.SetTheme(SettingsRouteTheme.DARK),
+        )
+        val saving = reduceSettingsRoute(edited.state, SettingsRouteIntent.Save)
+        val effect = saving.effect as SettingsRouteEffect.Save
+        val authoritative = SettingsRouteSnapshot(SettingsRouteTheme.DARK, 30, false, 5L)
+        val accepted = reduceSettingsRoute(
+            saving.state,
+            SettingsRouteIntent.SaveSucceeded(effect.generation, authoritative),
+        ).state
+
+        val replay = reduceSettingsRoute(
+            accepted,
+            SettingsRouteIntent.SaveSucceeded(effect.generation, authoritative),
+        )
+        assertEquals(accepted, replay.state)
+        assertEquals(null, replay.effect)
+
+        val lateAdvance = reduceSettingsRoute(
+            accepted,
+            SettingsRouteIntent.SaveSucceeded(
+                effect.generation,
+                SettingsRouteSnapshot(SettingsRouteTheme.DARK, 30, false, 6L),
+            ),
+        )
+        assertEquals(accepted, lateAdvance.state)
+        assertEquals(SettingsRouteLoad.Ready(authoritative), lateAdvance.state.load)
     }
 
     @Test
@@ -66,6 +180,7 @@ class SettingsRouteContractTest {
         assertTrue(error.feedback is SettingsRouteFeedback.Error)
         assertTrue(error.canEdit)
         assertEquals(saving.state.load, error.load)
+        assertEquals(null, error.pendingSave)
 
         val conflict = reduceSettingsRoute(
             saving.state,
@@ -76,6 +191,7 @@ class SettingsRouteContractTest {
         ).state
         assertEquals(SettingsRouteFeedback.Conflict(4L, 5L), conflict.feedback)
         assertTrue(conflict.canEdit)
+        assertEquals(null, conflict.pendingSave)
 
         val uncertain = reduceSettingsRoute(
             saving.state,
@@ -83,6 +199,7 @@ class SettingsRouteContractTest {
         ).state
         assertEquals(SettingsRouteFeedback.Uncertain("unknown outcome"), uncertain.feedback)
         assertFalse(uncertain.canEdit)
+        assertEquals(null, uncertain.pendingSave)
 
         val stale = reduceSettingsRoute(
             saving.state,
@@ -95,6 +212,33 @@ class SettingsRouteContractTest {
             SettingsRouteIntent.SaveSucceeded(effect.generation, SettingsRouteSnapshot(SettingsRouteTheme.LIGHT, 1, false, 6L)),
         )
         assertEquals(error, duplicate.state)
+
+        // Even a completion that would satisfy the original request cannot resurrect a failed save.
+        val requestCorresponding = SettingsRouteSnapshot(SettingsRouteTheme.DARK, 30, false, 5L)
+        assertEquals(
+            error,
+            reduceSettingsRoute(
+                error,
+                SettingsRouteIntent.SaveSucceeded(effect.generation, requestCorresponding),
+            ).state,
+        )
+        assertEquals(
+            uncertain,
+            reduceSettingsRoute(
+                uncertain,
+                SettingsRouteIntent.SaveSucceeded(effect.generation, requestCorresponding),
+            ).state,
+        )
+
+        // A stale failure cannot clear or complete the newer in-flight save.
+        val secondSaving = reduceSettingsRoute(error, SettingsRouteIntent.Save)
+        assertEquals(2L, secondSaving.state.saveGeneration)
+        val staleFailure = reduceSettingsRoute(
+            secondSaving.state,
+            SettingsRouteIntent.SaveFailed(effect.generation, SettingsRouteSaveFailure.Error("late")),
+        )
+        assertEquals(secondSaving.state, staleFailure.state)
+        assertEquals(secondSaving.state.pendingSave, staleFailure.state.pendingSave)
     }
 
     @Test
