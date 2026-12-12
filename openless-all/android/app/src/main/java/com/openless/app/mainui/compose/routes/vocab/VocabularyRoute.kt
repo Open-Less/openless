@@ -1,0 +1,374 @@
+package com.openless.app.mainui.compose.routes.vocab
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.openless.app.mainui.compose.bridge.ConnectionState
+import com.openless.app.mainui.compose.bridge.Issue14UiError
+import com.openless.app.mainui.compose.bridge.Issue14UiIntent
+import com.openless.app.mainui.compose.bridge.Issue14UiState
+import com.openless.app.mainui.compose.bridge.MutationState
+import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
+import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
+import com.openless.app.mainui.compose.designsystem.OpenLessTheme
+import com.openless.app.mainui.screens.NativeVocabulary
+
+@Immutable
+enum class VocabularyFilter(val label: String) {
+    ALL("All"),
+    AUTOMATIC("Automatic"),
+    MANUAL("Manual"),
+}
+
+sealed interface VocabularyRouteIntent {
+    data object Add : VocabularyRouteIntent
+    data object Menu : VocabularyRouteIntent
+    data object Refresh : VocabularyRouteIntent
+    data class SetFilter(val filter: VocabularyFilter) : VocabularyRouteIntent
+    data class ToggleEnabled(val row: NativeVocabulary) : VocabularyRouteIntent
+}
+
+/** Stable semantics for the P02 vocabulary root route. */
+object VocabularyRouteSemantics {
+    const val ROOT = "vocabulary.route"
+    const val LARGE_TITLE = "vocabulary.large.title"
+    const val COMPACT_TITLE = "vocabulary.compact.title"
+    const val ADD = "vocabulary.add"
+    const val MENU = "vocabulary.menu"
+    const val FILTERS = "vocabulary.filters"
+    const val LIST = "vocabulary.list"
+    const val LOADING = "vocabulary.loading"
+    const val EMPTY = "vocabulary.empty"
+    const val ERROR = "vocabulary.error"
+    fun row(id: String) = "vocabulary.row.$id"
+    fun toggle(id: String) = "vocabulary.toggle.$id"
+}
+
+@Composable
+fun VocabularyRoute(
+    state: Issue14UiState,
+    filter: VocabularyFilter = VocabularyFilter.ALL,
+    onIntent: (VocabularyRouteIntent) -> Unit,
+    onBridgeIntent: (Issue14UiIntent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = OpenLessTheme.tokens
+    var activeFilter by remember { mutableStateOf(filter) }
+    val listState = rememberLazyListState()
+    val compactTitle by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 28
+        }
+    }
+    val visibleRows = remember(state.vocabulary, activeFilter) {
+        filterVocabularyRows(state.vocabulary, activeFilter)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(tokens.colors.canvas)
+            .testTag(VocabularyRouteSemantics.ROOT),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = tokens.spacing.page, vertical = 8.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            VocabularyTopButton(
+                label = "+",
+                description = "Add new word",
+                tag = VocabularyRouteSemantics.ADD,
+                onClick = { onIntent(VocabularyRouteIntent.Add) },
+                accent = true,
+            )
+            Spacer(modifier = Modifier.size(8.dp))
+            VocabularyTopButton(
+                label = "···",
+                description = "Vocabulary menu",
+                tag = VocabularyRouteSemantics.MENU,
+                onClick = { onIntent(VocabularyRouteIntent.Menu) },
+            )
+        }
+
+        if (compactTitle) {
+            BasicText(
+                text = "Vocabulary",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(tokens.colors.glassContainer)
+                    .testTag(VocabularyRouteSemantics.COMPACT_TITLE)
+                    .semantics { heading() }
+                    .padding(horizontal = tokens.spacing.page, vertical = 14.dp),
+                style = tokens.typography.navTitle,
+            )
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = tokens.spacing.page),
+            verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = tokens.spacing.dockClearance),
+        ) {
+            item {
+                BasicText(
+                    text = "Vocabulary",
+                    modifier = Modifier
+                        .testTag(VocabularyRouteSemantics.LARGE_TITLE)
+                        .semantics { heading() },
+                    style = tokens.typography.largeTitle,
+                )
+            }
+            item {
+                VocabularyFilters(
+                    activeFilter = activeFilter,
+                    onFilterSelected = { candidate ->
+                        activeFilter = candidate
+                        onIntent(VocabularyRouteIntent.SetFilter(candidate))
+                    },
+                )
+            }
+            vocabularyContentItems(
+                state = state,
+                rows = visibleRows,
+                filter = activeFilter,
+                onIntent = onIntent,
+                onBridgeIntent = onBridgeIntent,
+            )
+        }
+    }
+}
+
+private fun LazyListScope.vocabularyContentItems(
+    state: Issue14UiState,
+    rows: List<NativeVocabulary>,
+    filter: VocabularyFilter,
+    onIntent: (VocabularyRouteIntent) -> Unit,
+    onBridgeIntent: (Issue14UiIntent) -> Unit,
+) {
+    val tokens = OpenLessTheme.tokens
+    when {
+        state.connection == ConnectionState.CONNECTING || state.vocabularyLoading -> {
+            item {
+                BasicText(
+                    text = "Loading vocabulary…",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(VocabularyRouteSemantics.LOADING),
+                    style = tokens.typography.body,
+                )
+            }
+        }
+        state.connection == ConnectionState.FAILED && rows.isEmpty() -> {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(VocabularyRouteSemantics.ERROR),
+                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+                ) {
+                    BasicText(
+                        text = vocabularyError(state.error),
+                        style = tokens.typography.body.copy(color = tokens.colors.error),
+                    )
+                    OpenLessSemanticButton(
+                        label = "Retry",
+                        state = OpenLessComponentState(),
+                        onClick = { onBridgeIntent(Issue14UiIntent.RetryStartup) },
+                    )
+                }
+            }
+        }
+        rows.isEmpty() -> {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(VocabularyRouteSemantics.EMPTY),
+                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+                ) {
+                    BasicText(
+                        text = if (state.vocabulary.isEmpty()) "No vocabulary yet" else "No ${filter.label.lowercase()} words",
+                        style = tokens.typography.body,
+                    )
+                    if (state.vocabulary.isNotEmpty()) {
+                        OpenLessSemanticButton(
+                            label = "Show all",
+                            state = OpenLessComponentState(),
+                            onClick = { onIntent(VocabularyRouteIntent.SetFilter(VocabularyFilter.ALL)) },
+                        )
+                    }
+                }
+            }
+        }
+        else -> {
+            items(rows, key = { it.id }) { row ->
+                VocabularyCard(
+                    row = row,
+                    busy = state.mutation == MutationState.IN_FLIGHT,
+                    onToggle = { onIntent(VocabularyRouteIntent.ToggleEnabled(row)) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VocabularyFilters(
+    activeFilter: VocabularyFilter,
+    onFilterSelected: (VocabularyFilter) -> Unit,
+) {
+    val tokens = OpenLessTheme.tokens
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(tokens.colors.surfaceMuted, tokens.shapes.pill)
+            .testTag(VocabularyRouteSemantics.FILTERS)
+            .semantics { contentDescription = "Vocabulary filters" }
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        VocabularyFilter.entries.forEach { candidate ->
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .background(
+                        if (activeFilter == candidate) tokens.colors.surface else tokens.colors.surfaceMuted,
+                        tokens.shapes.pill,
+                    )
+                    .clickable(role = Role.Button) { onFilterSelected(candidate) }
+                    .semantics {
+                        role = Role.Button
+                        selected = activeFilter == candidate
+                        contentDescription = candidate.label
+                    }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText(candidate.label, style = tokens.typography.footnote)
+            }
+        }
+    }
+}
+
+@Composable
+private fun VocabularyCard(
+    row: NativeVocabulary,
+    busy: Boolean,
+    onToggle: () -> Unit,
+) {
+    val tokens = OpenLessTheme.tokens
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(tokens.colors.surface, tokens.shapes.card)
+            .border(1.dp, tokens.colors.outline, tokens.shapes.card)
+            .testTag(VocabularyRouteSemantics.row(row.id))
+            .semantics { contentDescription = "Vocabulary word ${row.phrase}" }
+            .padding(tokens.spacing.card),
+        horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            BasicText(row.phrase, style = tokens.typography.body)
+            if (row.note.isNotBlank()) BasicText("Manual", style = tokens.typography.caption)
+            if (!row.enabled) BasicText("Disabled", style = tokens.typography.caption)
+        }
+        OpenLessSemanticButton(
+            label = if (row.enabled) "Enabled" else "Disabled",
+            state = OpenLessComponentState(
+                enabled = !busy,
+                selected = row.enabled,
+                busy = busy,
+                contentDescription = VocabularyRouteSemantics.toggle(row.id),
+                stateDescription = if (row.enabled) "Enabled" else "Disabled",
+            ),
+            modifier = Modifier.testTag(VocabularyRouteSemantics.toggle(row.id)),
+            onClick = onToggle,
+        )
+    }
+}
+
+@Composable
+private fun VocabularyTopButton(
+    label: String,
+    description: String,
+    tag: String,
+    onClick: () -> Unit,
+    accent: Boolean = false,
+) {
+    val tokens = OpenLessTheme.tokens
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .background(if (accent) tokens.colors.accentContainer else tokens.colors.glassContainer, CircleShape)
+            .border(1.dp, tokens.colors.glassBorder, CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .testTag(tag)
+            .semantics {
+                role = Role.Button
+                contentDescription = description
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(label, style = tokens.typography.headline.copy(
+            color = if (accent) tokens.colors.accent else tokens.colors.contentPrimary,
+        ))
+    }
+}
+
+private fun vocabularyError(error: Issue14UiError?): String = when (error) {
+    Issue14UiError.NativeUnavailable -> "Vocabulary service is unavailable."
+    is Issue14UiError.ContractViolation -> error.detail
+    is Issue14UiError.ExecutorRejected -> error.detail
+    is Issue14UiError.OperationFailed -> error.detail
+    Issue14UiError.MutationUncertain -> "Refresh vocabulary before trying again."
+    null -> "Vocabulary could not be loaded."
+}
+
+internal fun filterVocabularyRows(
+    rows: List<NativeVocabulary>,
+    filter: VocabularyFilter,
+): List<NativeVocabulary> = rows.filter { row ->
+    when (filter) {
+        VocabularyFilter.ALL -> true
+        VocabularyFilter.AUTOMATIC -> row.note.isBlank()
+        VocabularyFilter.MANUAL -> row.note.isNotBlank()
+    }
+}
