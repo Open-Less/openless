@@ -13,7 +13,7 @@ const workflowFiles = readdirSync(workflowsDir)
   .sort();
 assert.deepEqual(
   workflowFiles,
-  ['build.yml', 'ci.yml', 'distribute.yml', 'ios-dev-ipa.yml', 'linux-packages.yml', 'qa-e2e.yml', 'release.yml'],
+  ['build.yml', 'ci.yml', 'distribute.yml', 'ios-dev-ipa.yml', 'ios-sim-verify.yml', 'linux-packages.yml', 'qa-e2e.yml', 'release.yml'],
   'Workflow topology must include the dedicated iOS development and real-app QA E2E entry points',
 );
 

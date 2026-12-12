@@ -1,0 +1,82 @@
+name: iOS Simulator Cloud Verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios-simulator:
+    runs-on: xcode-27
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: openless-all/ios
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Prepare simulator dependencies
+        run: |
+          set -euo pipefail
+          bash scripts/bootstrap.sh
+          bash scripts/bootstrap-local-speech.sh --with-test-model
+          bash scripts/build-rime.sh host
+          bash scripts/build-rime.sh simulator
+          bash scripts/build-core.sh simulator
+          python3 scripts/validate-project.py
+
+      - name: Test the installed app and keyboard
+        timeout-minutes: 30
+        env:
+          UI_RESULT_BUNDLE: ${{ runner.temp }}/OpenLess.xcresult
+          OPENLESS_TEST_SENSEVOICE_MODEL_DIR: ${{ github.workspace }}/openless-all/ios/Resources/SenseVoiceCoreML
+        run: |
+          set -euo pipefail
+          template="$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime in sorted(devices, reverse=True):
+              if ".iOS-" not in runtime:
+                  continue
+              for device in devices[runtime]:
+                  if device["name"].startswith("iPhone") and device.get("deviceTypeIdentifier"):
+                      print(device["deviceTypeIdentifier"], runtime)
+                      sys.exit(0)
+          sys.exit("No iPhone simulator available")')"
+          read -r model runtime <<< "$template"
+          device="$(xcrun simctl create "OpenLess-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$model" "$runtime")"
+          trap 'xcrun simctl shutdown "$device" || true; xcrun simctl delete "$device"' EXIT
+          export IOS_SIMULATOR_ID="$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl spawn "$device" defaults write NSGlobalDomain AppleLanguages -array zh-Hans en
+          xcrun simctl spawn "$device" defaults write com.apple.Preferences AppleKeyboards \
+            -array 'en_US@sw=QWERTY;hw=Automatic' app.openless.ios.keyboard
+          bash scripts/test.sh ui
+
+      - name: Export UI evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/OpenLess.xcresult"
+          if [[ -f "$result/Info.plist" ]]; then
+            python3 scripts/export-ui-evidence.py "$result" --tag "$GITHUB_SHA" --output "$RUNNER_TEMP/review"
+            xcrun xcresulttool get test-results summary --path "$result" > "$RUNNER_TEMP/review/summary.json"
+          fi
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: ios-ui-${{ github.sha }}
+          path: ${{ runner.temp }}/review
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Clean simulator test products
+        if: always()
+        run: |
+          rm -rf -- DerivedData .build/core-ios16 .build/rime-host .build/rime-simulator \
+            Frameworks/simulator Resources/SenseVoiceCoreML Artifacts/OpenLess-attachments \
+            "${RUNNER_TEMP:?}/OpenLess.xcresult" "$RUNNER_TEMP/review"
