@@ -69,6 +69,18 @@ for (const wfName of workflowFiles) {
     assert.ok(Object.hasOwn(doc.jobs, 'ios'));
   }
 
+  if (wfName === 'ci.yml' || wfName === 'build.yml') {
+    const steps = doc.jobs.android.steps;
+    const gradle = steps.find((step) => step.uses === './.github/actions/setup-android-gradle');
+    if (wfName === 'ci.yml') {
+      assert.match(gradle.with['read-only'], /github\.event_name == 'pull_request'/);
+    } else {
+      assert.match(gradle.with['read-only'], /release_signing == 'true' \|\| matrix\.abi != 'x86_64'/);
+      const warm = steps.find((step) => step.id === 'apk');
+      assert.ok(warm.if.includes(`matrix.abi == 'x86_64' && steps.${gradle.id}.outputs.cache-hit != 'true'`));
+    }
+  }
+
   for (const [jobId, job] of Object.entries(doc.jobs ?? {})) {
     const qualified = `${wfName}:${jobId}`;
     const hasWrite = Object.values(job.permissions ?? {}).includes('write');

@@ -1,0 +1,63 @@
+name: Set up Android Gradle
+description: Restore the wrapper and Maven artifacts together, including buildSrc dependencies.
+inputs:
+  read-only:
+    description: Prevent saving dependencies from signing jobs or parallel ABI builds
+    default: 'true'
+outputs:
+  cache-hit:
+    description: Whether the exact dependency snapshot was restored
+    value: ${{ steps.restore.outputs.cache-hit || steps.maintain.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      with:
+        # Avoid a second, partial restoration of the same modules-2 directory.
+        cache-disabled: 'true'
+
+    - id: cache
+      shell: bash
+      env:
+        INPUTS_HASH: ${{ hashFiles('openless-all/android/scripts/patch-android-shizuku-deps.mjs', 'openless-all/android/scripts/copy-android-scaffolding.mjs', '.github/actions/setup-android-gradle/mirror.init.gradle') }}
+        WRITABLE: ${{ inputs.read-only == 'false' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+      run: |
+        set -euo pipefail
+        home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+        mkdir -p "$home/init.d"
+        cp "$GITHUB_ACTION_PATH/mirror.init.gradle" "$home/init.d/openless-mirror.init.gradle"
+        # Tauri generates the wrapper and build scripts after cache restoration.
+        # Ignore app version bumps and unrelated npm / Cargo lockfile churn.
+        prefix="gradle-android-v1-$RUNNER_OS-$RUNNER_ARCH-"
+        digest="$({
+          node -p "require('./openless-all/app/package-lock.json').packages['node_modules/@tauri-apps/cli'].version"
+          awk '/^name = "tauri(-plugin-[^"]+)?"$/ { print; getline; print }' openless-all/app/src-tauri/Cargo.lock
+          echo "$INPUTS_HASH"
+        } | sha256sum | cut -d' ' -f1)"
+        {
+          echo "writable=$WRITABLE"
+          echo "prefix=$prefix"
+          echo "key=$prefix$digest"
+          echo 'paths<<END_PATHS'
+          echo "$home/wrapper/dists"
+          echo "!$home/wrapper/dists/**/*.lck"
+          echo "$home/caches/modules-2/files-2.1"
+          echo "$home/caches/modules-2/metadata-*"
+          echo 'END_PATHS'
+        } >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache/restore@v5
+      id: restore
+      if: steps.cache.outputs.writable != 'true'
+      with:
+        path: ${{ steps.cache.outputs.paths }}
+        key: ${{ steps.cache.outputs.key }}
+        restore-keys: ${{ steps.cache.outputs.prefix }}
+
+    - uses: actions/cache@v5
+      id: maintain
+      if: steps.cache.outputs.writable == 'true'
+      with:
+        path: ${{ steps.cache.outputs.paths }}
+        key: ${{ steps.cache.outputs.key }}
+        restore-keys: ${{ steps.cache.outputs.prefix }}

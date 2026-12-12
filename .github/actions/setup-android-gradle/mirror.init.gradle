@@ -1,0 +1,29 @@
+import org.gradle.api.initialization.resolve.RepositoriesMode
+
+// Tauri generates a separate buildSrc build. Its kotlin-dsl plugin resolves
+// before the root project's repositories are available.
+def addCentralMirror = { repositories ->
+    repositories.maven {
+        url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+    }
+}
+
+gradle.beforeSettings { settings ->
+    def plugins = settings.pluginManagement.repositories
+    addCentralMirror(plugins)
+    // Declaring any plugin repository disables Gradle's implicit portal.
+    plugins.gradlePluginPortal()
+    addCentralMirror(settings.dependencyResolutionManagement.repositories)
+}
+
+gradle.settingsEvaluated { settings ->
+    def mode = settings.dependencyResolutionManagement.repositoriesMode.get()
+    gradle.projectsLoaded { build ->
+        build.rootProject.allprojects { project ->
+            addCentralMirror(project.buildscript.repositories)
+            if (mode == RepositoriesMode.PREFER_PROJECT) {
+                addCentralMirror(project.repositories)
+            }
+        }
+    }
+}

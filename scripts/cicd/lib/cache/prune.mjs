@@ -85,9 +85,13 @@ export function planCachePruning(
       sharedFamilies.add(family);
       sharedLatest.add(entry.id);
     }
-    const evictable = [...retained].sort((a, b) =>
-      Number(sharedLatest.has(a.id)) - Number(sharedLatest.has(b.id)) || byAge(a, b),
-    );
+    // A cold Android build can exhaust Maven Central's shared runner quota.
+    // Evict the latest shared dependency snapshot last, still within budget.
+    const priority = (entry) => {
+      if (!sharedLatest.has(entry.id)) return 0;
+      return entry.key.startsWith('gradle-android-v1-') ? 2 : 1;
+    };
+    const evictable = [...retained].sort((a, b) => priority(a) - priority(b) || byAge(a, b));
     const evictedIds = new Set();
     for (const candidate of evictable) {
       if (retainedBytes <= limitBytes) break;
