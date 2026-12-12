@@ -29,10 +29,10 @@ class StyleRouteContractTest {
     }
 
     @Test
-    fun editModeExposesRemovalOnlyForRemovableCardsAndPreservesBuiltInCard() {
+    fun reducerRejectsCraftedBuiltInRemovalButAllowsUserStyleRemoval() {
         val state = StyleRouteState(
             content = StyleRouteContent.Ready(
-                StyleRoutePage(2, listOf(item("builtin.raw", removable = false), item("clean"))),
+                StyleRoutePage(2, listOf(item("builtin.raw"), item("clean"))),
             ),
             editMode = true,
         )

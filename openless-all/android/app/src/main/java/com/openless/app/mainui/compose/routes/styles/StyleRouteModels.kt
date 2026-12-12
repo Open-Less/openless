@@ -156,7 +156,7 @@ fun reduceStyleRoute(
     is StyleRouteIntent.RequestRemoveStyle -> {
         val removable = (state.content as? StyleRouteContent.Ready)?.page?.items
             ?.firstOrNull { it.id == intent.id }?.removable == true
-        if (state.editMode && removable) {
+        if (state.editMode && intent.id !in BUILT_IN_STYLE_IDS && removable) {
             StyleRouteReduction(state, StyleRouteEffect.RequestRemoval(intent.id))
         } else {
             StyleRouteReduction(state)
