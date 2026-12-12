@@ -44,6 +44,7 @@ import com.openless.app.mainui.compose.bridge.MutationState
 import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
+import com.openless.app.mainui.compose.designsystem.OpenLessTokens
 import com.openless.app.mainui.screens.NativeVocabulary
 
 @Immutable
@@ -186,6 +187,7 @@ fun VocabularyRoute(
                 state = state,
                 rows = visibleRows,
                 filter = activeFilter,
+                tokens = tokens,
                 onIntent = onIntent,
                 onBridgeIntent = onBridgeIntent,
                 onFilterSelected = selectFilter,
@@ -198,11 +200,11 @@ private fun LazyListScope.vocabularyContentItems(
     state: Issue14UiState,
     rows: List<NativeVocabulary>,
     filter: VocabularyFilter,
+    tokens: OpenLessTokens,
     onIntent: (VocabularyRouteIntent) -> Unit,
     onBridgeIntent: (Issue14UiIntent) -> Unit,
     onFilterSelected: (VocabularyFilter) -> Unit,
 ) {
-    val tokens = OpenLessTheme.tokens
     val recoveryIntent = vocabularyRecoveryIntent(state)
     when {
         state.connection == ConnectionState.CONNECTING || state.vocabularyLoading -> {
