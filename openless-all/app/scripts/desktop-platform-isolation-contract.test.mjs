@@ -38,25 +38,27 @@ for (const file of rustFiles(core)) {
 for (const [host, entry] of [
   ['macos/src-tauri', 'lib.rs'],
   ['windows/src-tauri', 'lib.rs'],
-  ['app/src-tauri', 'lib.rs'],
+  ['ios/CoreHost', 'lib.rs'],
   ['android/rust', 'lib.rs'],
   ['harmony/rust', 'lib.rs'],
   ['linux/host', 'backend.rs'],
 ]) {
   const source = read(join(all, host, 'src', entry));
-  assert.match(source, /filesystem::install\(\)/, host);
+  const adapterName = host === 'ios/CoreHost' ? 'host_filesystem' : 'filesystem';
+  assert.ok(source.includes(`${adapterName}::install()`), host);
   if (host === 'linux/host') {
     assert.ok(source.indexOf('filesystem::install()') < source.indexOf('UsageLedger::at_data_dir'), 'Linux must install before the shared-provider factory opens stores');
   }
-  const adapter = source.match(/#\[path = "([^"]*hosts\/filesystem\.rs)"\]\s*mod filesystem;/);
+  const adapter = source.match(/#\[path = "([^"]*hosts\/filesystem\.rs)"\]\s*mod (\w+);/);
   assert.ok(adapter, `${host}: missing explicit native filesystem adapter`);
+  assert.equal(adapter[2], adapterName, host);
   assert.ok(existsSync(join(all, host, 'src', adapter[1])), host);
 }
 // linux-web tests also open Core directly, without running the host entry point.
-for (const host of ['macos/src-tauri', 'windows/src-tauri', 'app/src-tauri', 'android/rust', 'harmony/rust', 'linux/host', 'linux/web']) {
+for (const host of ['macos/src-tauri', 'windows/src-tauri', 'android/rust', 'harmony/rust', 'linux/host', 'linux/web']) {
   const manifest = read(join(all, host, 'Cargo.toml'));
   const dev = manifest.split('[dev-dependencies]')[1]?.split(/\n\[/)[0];
-  assert.match(dev ?? '', /features = \["test-filesystem"\]/, host);
+  assert.match(dev ?? '', /features = \[[^\]]*"test-filesystem"[^\]]*\]/, host);
   assert.equal((manifest.match(/"test-filesystem"/g) ?? []).length, 1, `${host}: test adapter must not be a production feature`);
 }
 

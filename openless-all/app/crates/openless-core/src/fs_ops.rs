@@ -61,16 +61,13 @@ pub fn write_private_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     sync_directory(parent)
 }
 
-/// StreamingWavWriter exposes native file handles to the host recorder.
-pub fn create_private_rw_file(path: &Path) -> io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
+pub fn create_private_rw_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .private(true)
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
 }
 
 pub fn create_private_file(path: &Path) -> io::Result<File> {
@@ -181,6 +178,10 @@ impl Default for OpenOptions {
 impl OpenOptions {
     pub fn new() -> Self {
         Self(crate::filesystem::OpenOptions::default())
+    }
+    pub fn private(&mut self, value: bool) -> &mut Self {
+        self.0.private = value;
+        self
     }
     pub fn read(&mut self, value: bool) -> &mut Self {
         self.0.read = value;

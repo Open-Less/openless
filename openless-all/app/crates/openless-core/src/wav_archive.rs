@@ -3,7 +3,6 @@
 //! and Core external audio recording.
 
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +15,7 @@ use crate::audio::{
     canonical_archive_pcm_len, checked_dictation_wav_header, decode_dictation_wav,
     dictation_wav_header, read_canonical_archive_pcm_range,
 };
+use crate::fs_ops::{self as fs, File, OpenOptions};
 use crate::{BackendError, BackendErrorCode, RecordingArchive};
 
 fn persistence(message: impl std::fmt::Display) -> BackendError {
@@ -48,13 +48,13 @@ impl StreamingWavWriter {
     /// Create a brand-new read+write private WAV file (`create_new`), writing the initial header
     /// and updating it on every append. Removes the file if the initial header write fails.
     pub fn create_live(path: PathBuf) -> Result<Self, BackendError> {
-        let mut file = crate::fs_ops::create_private_rw_file(&path).map_err(persistence)?;
+        let mut file = fs::create_private_rw_file(&path).map_err(persistence)?;
         if let Err(error) = file
             .write_all(&dictation_wav_header(0))
             .and_then(|_| file.flush())
         {
             drop(file);
-            let _ = std::fs::remove_file(&path);
+            let _ = fs::remove_file(&path);
             return Err(persistence(error));
         }
         Ok(Self {
@@ -72,9 +72,10 @@ impl StreamingWavWriter {
     /// Create (or truncate) a WAV file with periodic header checkpointing and finalize-on-Drop.
     pub fn create_truncate(path: &Path, checkpoint_interval_bytes: u64) -> std::io::Result<Self> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            fs::create_dir_all(parent)?;
         }
         let mut file = OpenOptions::new()
+            .private(true)
             .write(true)
             .create(true)
             .truncate(true)
@@ -275,7 +276,7 @@ impl FileSessionArchive {
         } else {
             root.join("recordings")
         };
-        std::fs::create_dir_all(&directory).map_err(persistence)?;
+        fs::create_dir_all(&directory).map_err(persistence)?;
         let main = if processed {
             Some(StreamingWavWriter::create_live(
                 directory.join(format!("{session}.wav")),
@@ -290,7 +291,7 @@ impl FileSessionArchive {
                     if let Some(main) = main {
                         let path = main.path().to_path_buf();
                         drop(main);
-                        let _ = std::fs::remove_file(path);
+                        let _ = fs::remove_file(path);
                     }
                     return Err(error);
                 }
@@ -403,7 +404,7 @@ impl FileSessionArchive {
         } else {
             self.root.join("recordings")
         };
-        std::fs::create_dir_all(&directory).map_err(persistence)?;
+        fs::create_dir_all(&directory).map_err(persistence)?;
         let SessionArchiveState { main, raw, .. } = &mut *state;
         for wav in [main, raw].into_iter().flatten() {
             let name = wav
@@ -412,9 +413,9 @@ impl FileSessionArchive {
                 .ok_or_else(|| persistence("archive filename missing"))?;
             let target = directory.join(name);
             if target != wav.path() {
-                std::fs::hard_link(wav.path(), &target).map_err(persistence)?;
-                if let Err(error) = std::fs::remove_file(wav.path()) {
-                    let _ = std::fs::remove_file(&target);
+                fs::hard_link(wav.path(), &target).map_err(persistence)?;
+                if let Err(error) = fs::remove_file(wav.path()) {
+                    let _ = fs::remove_file(&target);
                     return Err(persistence(error));
                 }
                 wav.set_path(target);
@@ -431,7 +432,7 @@ impl FileSessionArchive {
         state.discarded = true;
         let mut first = None;
         for wav in [&state.main, &state.raw].into_iter().flatten() {
-            if let Err(error) = std::fs::remove_file(wav.path()) {
+            if let Err(error) = fs::remove_file(wav.path()) {
                 if error.kind() != std::io::ErrorKind::NotFound {
                     first.get_or_insert(error);
                 }
@@ -541,7 +542,7 @@ impl RecordingArchive for PathRecordingArchive {
         let path = self.path.clone();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let mut file = File::open(path).map_err(persistence)?;
+                let mut file = fs::open_file(path).map_err(persistence)?;
                 canonical_archive_pcm_len(&mut file)
             })
             .await
@@ -557,7 +558,7 @@ impl RecordingArchive for PathRecordingArchive {
         let path = self.path.clone();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let mut file = File::open(path).map_err(persistence)?;
+                let mut file = fs::open_file(path).map_err(persistence)?;
                 read_canonical_archive_pcm_range(&mut file, offset, len)
             })
             .await
@@ -569,7 +570,7 @@ impl RecordingArchive for PathRecordingArchive {
         let path = self.path.clone();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let wav = std::fs::read(path).map_err(persistence)?;
+                let wav = fs::read(path).map_err(persistence)?;
                 decode_dictation_wav(&wav).map(ToOwned::to_owned)
             })
             .await
@@ -581,7 +582,7 @@ impl RecordingArchive for PathRecordingArchive {
         let path = self.path.clone();
         let available = Arc::clone(&self.available);
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || match std::fs::remove_file(path) {
+            tokio::task::spawn_blocking(move || match fs::remove_file(path) {
                 Ok(()) => {
                     available.store(false, Ordering::Release);
                     Ok(())
@@ -613,7 +614,7 @@ pub fn prune_wav_recordings(
     is_leased: impl Fn(&Path) -> bool,
     remove_file: impl Fn(&Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    if !dir.exists() {
+    if !fs::exists(dir)? {
         return Ok(());
     }
     let cap = max_entries
@@ -623,7 +624,7 @@ pub fn prune_wav_recordings(
 
     if group_by_session_stem {
         let mut groups: HashMap<uuid::Uuid, (SystemTime, Vec<PathBuf>)> = HashMap::new();
-        for entry in std::fs::read_dir(dir)?.flatten() {
+        for entry in fs::read_dir(dir)?.flatten() {
             let path = entry.path();
             if path.extension().and_then(|ext| ext.to_str()) != Some("wav") {
                 continue;
@@ -678,7 +679,7 @@ pub fn prune_wav_recordings(
 
     if retention_days > 0 {
         let cutoff = now - Duration::from_secs(u64::from(retention_days) * 86_400);
-        for entry in std::fs::read_dir(dir)?.flatten() {
+        for entry in fs::read_dir(dir)?.flatten() {
             let path = entry.path();
             if path.extension().and_then(|ext| ext.to_str()) != Some("wav") {
                 continue;
@@ -699,7 +700,7 @@ pub fn prune_wav_recordings(
         }
     }
 
-    let mut entries: Vec<(PathBuf, SystemTime)> = std::fs::read_dir(dir)?
+    let mut entries: Vec<(PathBuf, SystemTime)> = fs::read_dir(dir)?
         .flatten()
         .filter_map(|e| {
             let path = e.path();
@@ -758,10 +759,10 @@ mod tests {
         a.discard_now().unwrap();
         a.discard_now().unwrap();
         assert!(!a.is_available());
-        assert!(!root.join("recordings/abcdef-123.wav").exists());
-        assert!(!root.join("recordings/abcdef-123.raw.wav").exists());
+        assert!(!fs::exists(root.join("recordings/abcdef-123.wav")).unwrap());
+        assert!(!fs::exists(root.join("recordings/abcdef-123.raw.wav")).unwrap());
         drop(a);
-        std::fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -774,7 +775,7 @@ mod tests {
         assert_eq!(a.with_main(canonical_archive_pcm_len).unwrap(), 2);
         a.discard_now().unwrap();
         drop(a);
-        std::fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -784,13 +785,13 @@ mod tests {
         a.append(Some(&[1, 0]), Some(&[2, 0])).unwrap();
         a.relocate(true).unwrap();
         a.append(Some(&[3, 0]), Some(&[4, 0])).unwrap();
-        assert!(root.join("quick-notes/recordings/aa.raw.wav").exists());
+        assert!(fs::exists(root.join("quick-notes/recordings/aa.raw.wav")).unwrap());
         a.relocate(false).unwrap();
         a.finalize().unwrap();
         assert_eq!(a.with_main(canonical_archive_pcm_len).unwrap(), 4);
         a.discard_now().unwrap();
         drop(a);
-        std::fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -803,7 +804,7 @@ mod tests {
         assert!(a.with_main(canonical_archive_pcm_len).is_err());
         a.discard_now().unwrap();
         drop(a);
-        std::fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
@@ -812,7 +813,7 @@ mod tests {
             "openless-path-archive-range-{}.wav",
             uuid::Uuid::new_v4()
         ));
-        std::fs::write(
+        fs::write(
             &path,
             crate::audio::encode_dictation_wav(&[1, 2, 3, 4, 5, 6]).unwrap(),
         )
@@ -821,7 +822,7 @@ mod tests {
         assert_eq!(archive.pcm_byte_len().await.unwrap(), 6);
         assert_eq!(archive.read_pcm_range(2, 4).await.unwrap(), [3, 4, 5, 6]);
         assert!(archive.read_pcm_range(4, 4).await.is_err());
-        std::fs::OpenOptions::new()
+        OpenOptions::new()
             .write(true)
             .open(&path)
             .unwrap()

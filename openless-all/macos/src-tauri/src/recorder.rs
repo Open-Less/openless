@@ -9,6 +9,10 @@ mod playback_reference;
 struct MacosRecorderHooks;
 
 impl RecorderPlatformHooks for MacosRecorderHooks {
+    fn detect_input_dropout(&self) -> bool {
+        true
+    }
+
     fn start_playback_reference(
         &self,
         stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,

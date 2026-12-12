@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
-use std::fs;
+use crate::fs_ops as fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -376,10 +376,10 @@ impl QaHarnessState {
         let preferences = backend.get_preferences();
         let history = backend.list_history().unwrap_or_default();
         let data_dir = self.data_dir();
-        let wal_bytes = fs::metadata(data_dir.join("history.json.wal"))
+        let database_bytes = fs::metadata(crate::store::database_path(&data_dir))
             .map(|meta| meta.len())
             .unwrap_or(0);
-        let history_json_bytes = fs::metadata(data_dir.join("history.json"))
+        let wal_bytes = fs::metadata(data_dir.join(format!("{}-wal", crate::store::DB_FILE_NAME)))
             .map(|meta| meta.len())
             .unwrap_or(0);
         json!({
@@ -393,8 +393,8 @@ impl QaHarnessState {
             "historyCount": history.len(),
             "historyLatest": history.first(),
             "storage": {
-                "historyJsonBytes": history_json_bytes,
-                "historyWalBytes": wal_bytes,
+                "sqliteBytes": database_bytes,
+                "sqliteWalBytes": wal_bytes,
             },
             "faults": self.faults.lock().clone(),
             "queuedAudioCount": self.audio_queue.lock().len(),

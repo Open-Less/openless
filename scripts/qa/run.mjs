@@ -968,11 +968,15 @@ async function main() {
         'all 3 dictated segments must reach TextInserter::finish(Inserted)',
       );
 
-      // Hard kill (SIGKILL / taskkill /F) to verify real CRC32 WAL crash recovery + sandboxed vault durability
+      const beforeKill = await app.invoke('list_history', {});
+      assert.ok(Array.isArray(beforeKill) && beforeKill.length >= 3);
+      const { sqliteBytes, sqliteWalBytes } = preCrashState.storage;
+      assert.ok(Number.isSafeInteger(sqliteBytes) && sqliteBytes > 0, 'expected a SQLite database');
+      assert.ok(Number.isSafeInteger(sqliteWalBytes) && sqliteWalBytes >= 0, 'missing SQLite WAL metric');
       await app.restart({ hardKill: true });
 
       const recoveredHistory = await app.invoke('list_history', {});
-      assert.ok(Array.isArray(recoveredHistory) && recoveredHistory.length >= 3, `WAL recovery must preserve all 3 entries (got ${recoveredHistory?.length})`);
+      assert.deepEqual(recoveredHistory, beforeKill, 'SQLite recovery must preserve every history entry in order');
       const recoveredVocab = await app.invoke('list_vocab', {});
       assert.ok(
         Array.isArray(recoveredVocab) && recoveredVocab.some((v) => v.phrase === vocabWord),
@@ -984,7 +988,8 @@ async function main() {
         asrCalls: asrReqs.length,
         llmCalls: llmReqs.length,
         recoveredHistoryCount: recoveredHistory.length,
-        walBytesBeforeCrash: preCrashState.storage?.historyWalBytes ?? 0,
+        sqliteBytesBeforeCrash: sqliteBytes,
+        sqliteWalBytesBeforeCrash: sqliteWalBytes,
       };
     });
 

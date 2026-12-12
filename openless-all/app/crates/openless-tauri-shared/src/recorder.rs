@@ -200,6 +200,10 @@ pub struct MicModeInfo {
 
 /// Platform-specific audio capture hooks injected by each desktop host at startup.
 pub trait RecorderPlatformHooks: Send + Sync + 'static {
+    fn detect_input_dropout(&self) -> bool {
+        false
+    }
+
     fn start_playback_reference(
         &self,
         stop: &Arc<AtomicBool>,
@@ -3860,7 +3864,12 @@ impl StreamState {
             input_reopen_request: Mutex::new(None),
             input_reopen_attempts: AtomicU32::new(0),
             input_reopen_rearms: AtomicU32::new(0),
-            input_dropout_detection: AtomicBool::new(cfg!(any(target_os = "macos", test))),
+            input_dropout_detection: AtomicBool::new(
+                cfg!(test)
+                    || RECORDER_PLATFORM_HOOKS
+                        .get()
+                        .is_some_and(|hooks| hooks.detect_input_dropout()),
+            ),
             current_stream_generation: AtomicU64::new(0),
             last_stream_generation: AtomicU64::new(0),
         }
@@ -6102,7 +6111,7 @@ mod tests {
             let mut archiver = WavArchiver::create(&path).unwrap();
             archiver.append(&[1, 2, 3, 4]).unwrap();
             // Swap in a read-only handle so the next write fails cleanly across platforms.
-            *archiver.0.file_mut() = std::fs::File::open(&path).unwrap();
+            *archiver.0.file_mut() = openless_core::fs_ops::open_file(&path).unwrap();
             let err = archiver.append(&[5, 6, 7, 8]).unwrap_err();
             assert!(!err.is_empty());
             assert_eq!(archiver.append(&[9, 10]).unwrap_err(), err);
@@ -6123,9 +6132,12 @@ mod tests {
             archiver.append(&pcm).unwrap();
             let before = std::fs::read(&path).unwrap();
             assert_eq!(&before[40..44], &0u32.to_le_bytes());
-            *archiver.0.file_mut() = std::fs::File::open(&path).unwrap();
+            *archiver.0.file_mut() = openless_core::fs_ops::open_file(&path).unwrap();
             let original_error = archiver.append(&[3, 4]).unwrap_err();
-            *archiver.0.file_mut() = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            *archiver.0.file_mut() = openless_core::fs_ops::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap();
             // Model a partial tail whose immediate rollback could not complete.
             archiver.0.file_mut().seek(SeekFrom::End(0)).unwrap();
             archiver.0.file_mut().write_all(&[0x7f]).unwrap();
@@ -6151,10 +6163,13 @@ mod tests {
         let path = archive_test_path("openless-archive-header-repair");
         let mut archiver = WavArchiver::create(&path).unwrap();
         archiver.append(&[1, 2, 3, 4]).unwrap();
-        *archiver.0.file_mut() = std::fs::File::open(&path).unwrap();
+        *archiver.0.file_mut() = openless_core::fs_ops::open_file(&path).unwrap();
         let original_error = archiver.append(&[5, 6]).unwrap_err();
         assert_eq!(archiver.checkpoint_header().unwrap_err(), original_error);
-        *archiver.0.file_mut() = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        *archiver.0.file_mut() = openless_core::fs_ops::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap();
         assert_eq!(archiver.finalize().unwrap_err(), original_error);
         drop(archiver);
         let wav = std::fs::read(&path).unwrap();

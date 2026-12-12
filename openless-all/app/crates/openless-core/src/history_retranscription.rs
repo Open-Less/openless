@@ -63,14 +63,14 @@ pub fn find_recording_file(
 ) -> Result<Option<PathBuf>, BackendError> {
     Ok(recording_file_candidates(data_dir, session_id)?
         .into_iter()
-        .find(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())))
+        .find(|path| crate::fs_ops::symlink_metadata(path).is_ok_and(|meta| meta.is_file())))
 }
 
 /// Delete both `.wav` and `.raw.wav` archive files for `session_id` across recording roots.
 pub fn remove_recording_files(data_dir: &Path, session_id: &str) -> Result<(), BackendError> {
     for wav in recording_file_candidates(data_dir, session_id)? {
         for path in [wav.with_extension("raw.wav"), wav] {
-            match std::fs::remove_file(path) {
+            match crate::fs_ops::remove_file(path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
@@ -90,7 +90,7 @@ pub fn read_recording_data_url(
     path: &Path,
     max_bytes: Option<u64>,
 ) -> Result<String, BackendError> {
-    let metadata = std::fs::symlink_metadata(path)
+    let metadata = crate::fs_ops::symlink_metadata(path)
         .map_err(|error| BackendError::new(BackendErrorCode::Persistence, error.to_string()))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(BackendError::new(
@@ -104,7 +104,7 @@ pub fn read_recording_data_url(
             "recording is empty or too large",
         ));
     }
-    let wav = std::fs::read(path)
+    let wav = crate::fs_ops::read(path)
         .map_err(|error| BackendError::new(BackendErrorCode::Persistence, error.to_string()))?;
     let pcm = crate::audio::decode_dictation_wav(&wav)?;
     if pcm.is_empty() {
