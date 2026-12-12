@@ -3,7 +3,7 @@
 //! Covers:
 //! 1. SQLite history appends, indexed lookups and pagination over 10,000 rows.
 //! 2. Legacy WAL migration with a torn tail and subsequent SQLite writes.
-//! 3. Stale WAL detection before migration and database precedence afterwards.
+//! 3. Stale WAL rejection before import and conflicting snapshot preservation afterwards.
 //! 4. Loading large local `history.json` snapshots (>15 MiB) without bricking.
 //! 5. Dictionary and correction persistence across legacy file replacement.
 //! 6. `CapturedPcm` 30-minute hard memory cap, 2-byte s16le alignment, and zero-copy `take()`.
@@ -291,11 +291,8 @@ fn history_store_ignores_stale_wal_after_external_snapshot_replacement() {
     // Externally replace history.json with a newer snapshot (e.g. cloud restore / backup),
     // leaving the stale WAL behind on disk.
     let external_snapshot = vec![quick_note_session(777, "external-snapshot")];
-    fs::write(
-        &history_path,
-        serde_json::to_vec(&external_snapshot).unwrap(),
-    )
-    .unwrap();
+    let imported = serde_json::to_vec(&external_snapshot).unwrap();
+    fs::write(&history_path, &imported).unwrap();
 
     let store2 = HistoryStore::at_data_dir(&dir.0);
     let rows = store2.list().expect("load replaced snapshot");
@@ -307,7 +304,22 @@ fn history_store_ignores_stale_wal_after_external_snapshot_replacement() {
         .append_with_retention(added.clone(), 0, None)
         .unwrap();
     drop(store2);
-    fs::write(history_path, snapshot).unwrap();
+    // A different legacy file reappearing after import must block opening
+    // without overwriting either the incoming file or the migration evidence.
+    fs::write(&history_path, &snapshot).unwrap();
+    let conflict = HistoryStore::at_data_dir(&dir.0).list().unwrap_err();
+    assert_eq!(conflict.code, openless_core::BackendErrorCode::Persistence);
+    assert!(conflict
+        .message
+        .contains("legacy source changed after import"));
+    assert_eq!(fs::read(&history_path).unwrap(), snapshot);
+    assert_eq!(
+        fs::read(dir.0.join("history.json.migrated.bak")).unwrap(),
+        imported
+    );
+
+    // Quarantine the conflicting file and reopen from the original database.
+    fs::rename(&history_path, dir.0.join("history.conflict.json")).unwrap();
     let reopened = HistoryStore::at_data_dir(&dir.0);
     assert_eq!(
         reopened.list().unwrap(),
