@@ -11,7 +11,7 @@ import { SymbolGesture, letterSymbol, digitSymbol, symbolRows, localizedSymbol, 
 import { KeyHoldGesture } from '../inputmethod/KeyHoldGesture';
 import { LetterGestureMode } from '../inputmethod/LetterGestureMode';
 import { ImeTheme } from '../inputmethod/ImeTheme';
-import { CandidateHandle, FractionalDrag, GestureFeedback, viewportPage, ClipboardSuggestion, DraftRun, draftRuns } from '../inputmethod/FrontendPolicy';
+import { CandidateHandle, FractionalDrag, GestureFeedback, viewportPage, ClipboardSuggestion, DraftRun, draftRuns, draftDisplayLabel } from '../inputmethod/FrontendPolicy';
 import { ClipboardEntry } from '../inputmethod/ClipboardHistory';
 
 class ImePresentationFrame extends FrameCallback {
@@ -314,6 +314,7 @@ struct InputMethodPanel {
   @LocalStorageLink('imeReducedMotion') reducedMotion: boolean = false;
   @LocalStorageLink('imeHighContrast') highContrast: boolean = false;
   @LocalStorageLink('imeHaptic') haptic: boolean = false;
+  @LocalStorageLink('feedbackProfile') feedbackProfile: number = 1;
   @State private candidatePage: number = 0;
   private candidatePageIndex(): number { return viewportPage(this.candidatePage, this.actorActive ? this.actorRows.length : this.candidateHandles.length); }
   private visibleHandles(expanded: boolean): CandidateHandle[] {
@@ -1262,6 +1263,10 @@ struct InputMethodPanel {
         Button(this.reducedMotion?'本次减少动态效果：开':'本次减少动态效果：关').height(40).width('100%').onClick(()=>{inputSession.toggleAccessibility('imeReducedMotion');})
         Button(this.highContrast?'本次高对比阅读：开':'本次高对比阅读：关').height(40).width('100%').onClick(()=>{inputSession.toggleAccessibility('imeHighContrast');})
         Button(this.haptic?'本次分层触觉：开':'本次分层触觉：关（默认）').height(40).width('100%').onClick(()=>{inputSession.toggleAccessibility('imeHaptic');})
+        Button('本次音触舒适度：' + ['轻柔','标准','清晰'][this.feedbackProfile]).height(40).width('100%')
+          .accessibilityText('切换音触舒适度，当前' + ['轻柔','标准','清晰'][this.feedbackProfile] + '，不会自动开启音效或触觉')
+          .onClick(()=>{inputSession.cycleFeedbackProfile();})
+        Text('舒适度仅调整音量和触觉时长，不代表机型校准；遵循系统音量，安静环境请关闭音效。').fontSize(11).fontColor(MUTED).width('100%')
         Button('候选字大小：'+['小','中','大'][this.candidateSize]).width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleUx('candidateSize');})
         Button(this.preeditCandidates?'拼音位置：候选栏':'拼音位置：输入框').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleUx('preeditCandidates');})
         Button('颜文字独立面板').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{this.utility=13;})
@@ -2538,15 +2543,24 @@ struct InputMethodPanel {
   private candidateFont():number { return [17,21,25][this.candidateSize]||21; }
   @Builder
   draftEditor() {
+    Column({space:2}) {
+      Row({space:4}) {
+        Text('草稿码点 ' + (this.draftCursor < 0 ? Array.from(this.preedit).length : this.draftCursor) + '/' + Array.from(this.preedit).length)
+          .fontSize(11).fontColor(this.highContrast ? '#000000' : MUTED).layoutWeight(1)
+        Button('前段').height(26).fontSize(12).accessibilityText('草稿向前移动十六个字符组，不修改宿主正文')
+          .onClick(()=>{inputSession.actorMoveCursor(-16);})
+        Button('后段').height(26).fontSize(12).accessibilityText('草稿向后移动十六个字符组，不修改宿主正文')
+          .onClick(()=>{inputSession.actorMoveCursor(16);})
+      }.width('100%')
     Row({space:0}) {
       Button('首').height(30).width(32).accessibilityText('移到草稿开头').onClick(()=>{inputSession.actorDraftCursor(0);})
       Button('‹').fontSize(16).height(30).width(32).accessibilityText('草稿光标向前移动一个字符组').focusable(false).onClick(()=>{inputSession.actorMoveCursor(-1);})
       Scroll() {
         Row({space:0}) {
           ForEach(this.visibleDraftRuns(),(run:DraftRun)=>{
-            Button((this.draftCursor===run.start?'│':'')+run.text).height(30).padding({left:3,right:3}).fontSize(this.highContrast?18:14)
+            Button((this.draftCursor===run.start?'│':'')+draftDisplayLabel(run.text)).height(30).padding({left:3,right:3}).fontSize(this.highContrast?18:14)
               .fontColor(this.highContrast?'#000000':ACCENT).backgroundColor(this.highContrast?'#FFFFFF':Color.Transparent).focusable(false)
-              .accessibilityText('定位草稿第'+(run.start+1)+'字符：'+run.text)
+              .accessibilityText('定位草稿第'+(run.start+1)+'码点：'+draftDisplayLabel(run.text))
               .onClick(()=>{inputSession.actorDraftCursor(run.start);})
           },(run:DraftRun)=>run.start.toString()+run.text)
           Button(this.draftCursor<0||this.draftCursor===Array.from(this.preedit).length?'│':'末尾').height(26).fontSize(14).focusable(false)
@@ -2554,6 +2568,7 @@ struct InputMethodPanel {
         }
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).constraintSize({maxWidth:220})
       Button('›').fontSize(16).height(30).width(32).accessibilityText('草稿光标向后移动一个字符组').focusable(false).onClick(()=>{inputSession.actorMoveCursor(1);})
+    }
     }
   }
   @Builder

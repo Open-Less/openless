@@ -14,30 +14,43 @@ export class KeySound {
   // observe the same pool; it must be released exactly once).
   private releasedPools: Set<media.SoundPool> = new Set();
 
-  play(context: InputMethodExtensionContext, allowed: () => boolean): void {
+  private ready: boolean = false;
+  // Numeric, process-local only: requested / dispatched / cold-or-stale / failed.
+  private counts: number[] = [0, 0, 0, 0];
+  diagnostics(): string { return this.counts.join('/'); }
+
+  /** Preload without playing: editor attachment must never make a sound. */
+  prewarm(context: InputMethodExtensionContext, allowed: () => boolean): void {
     if (!allowed()) return;
     const epoch = this.epoch;
     if (!this.loading) {
       this.loading = this.load(context, epoch).catch(() => {
         if (epoch === this.epoch) {
+          this.counts[3]++;
+          this.ready = false;
           this.discardPool();
           this.loading = undefined;
         }
       });
     }
-    const ready = this.loading;
-    if (!ready) return;
-    ready.then(() => {
-      if (epoch !== this.epoch || !allowed()) return;
-      const pool = this.pool;
-      const sound = this.sound;
-      if (pool && sound >= 0) pool.play(sound, { leftVolume: 0.18, rightVolume: 0.18 }).catch(() => {});
-    }).catch(() => {});
+  }
+
+  play(context: InputMethodExtensionContext, allowed: () => boolean, volume: number = 0.18): void {
+    if (!allowed()) return;
+    this.counts[0]++;
+    this.prewarm(context, allowed);
+    // Never queue clicks behind a cold load: a burst of delayed clicks is worse
+    // than visual-only feedback for the first key. No input waits on audio.
+    if (!this.ready || !this.pool || this.sound < 0) { this.counts[2]++; return; }
+    const gain = Math.max(0, Math.min(0.3, Number.isFinite(volume) ? volume : 0.18));
+    this.counts[1]++;
+    this.pool.play(this.sound, { leftVolume: gain, rightVolume: gain }).catch(() => { this.counts[3]++; });
   }
 
   /** Revocation/detach: release the pool now and make any in-flight load a no-op. */
   async dispose(): Promise<void> {
     this.epoch++;
+    this.ready = false;
     this.loading = undefined;
     const pool = this.pool;
     this.pool = undefined;
@@ -49,7 +62,7 @@ export class KeySound {
     const pool = this.pool;
     this.pool = undefined;
     this.sound = -1;
-    if (pool) pool.release().catch(() => {});
+    if (pool) this.releasePool(pool).catch(() => {});
   }
 
   private async load(context: InputMethodExtensionContext, epoch: number): Promise<void> {
@@ -61,12 +74,13 @@ export class KeySound {
     }
     this.pool = pool;
     let timer: number = -1;
+    let timedOut: boolean = false;
     let finishReady: () => void = () => {};
     const ready = new Promise<void>((resolve) => { finishReady = resolve; });
     try {
       pool.on('loadComplete', () => { clearTimeout(timer); finishReady(); });
       timer = setTimeout(() => {
-        if (epoch === this.epoch) this.sound = -1;
+        timedOut = true;
         finishReady();
       }, 1500);
       const fd = await context.resourceManager.getRawFd('ime_click.wav');
@@ -80,6 +94,8 @@ export class KeySound {
         }
         this.sound = loaded;
         await ready;
+        if (epoch === this.epoch && !timedOut) this.ready = true;
+        if (timedOut) throw new Error('sound preload timeout');
       } finally {
         await context.resourceManager.closeRawFd('ime_click.wav');
       }

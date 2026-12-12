@@ -1,6 +1,6 @@
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, candidateAuthorized, actorSlotKey, ClipboardSuggestion, containsOtp, structuredClipboard, feedbackDuration, clipboardNeedsPreview } from './FrontendPolicy';
+import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, candidateAuthorized, actorSlotKey, ClipboardSuggestion, containsOtp, structuredClipboard, tunedFeedbackDuration, feedbackGain, clipboardNeedsPreview } from './FrontendPolicy';
 import { vibrator } from '@kit.SensorServiceKit';
 import { initializeRime, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo } from './RimeClient';
 import { preferences } from '@kit.ArkData';
@@ -66,6 +66,7 @@ class InputPanelState {
   imeReducedMotion: boolean = false;
   imeHighContrast: boolean = false;
   imeHaptic: boolean = false;
+  feedbackProfile: number = 1;
   clipboardAutoRead: boolean = false;
   rimeReady: boolean = false;
   page: number = 0;
@@ -801,6 +802,7 @@ class InputSession {
         imeStorage.setOrCreate('keyFontSize', [20, 22, 24, 26].includes(font) ? font : 22);
         imeStorage.setOrCreate('swipeSymbols', swipe !== false);
         imeStorage.setOrCreate('keySound', sound === true);
+        this.prewarmKeySound();
         if (typeof toolbar === 'string') {
           const actions = toolbar.split(',');
           if (actions.length === 4 && actions.every((action: string) => this.toolbarActionAllowed(action))) {
@@ -1182,7 +1184,11 @@ class InputSession {
   }
   frontendDiagnostics(): string {
     return '匿名本机会话计数（请求/回调应用/合并/取消）：基础 ' + this.presentation.diagnostics().join('/') +
-      '；实验 ' + this.actorPresentation.diagnostics().join('/') + '。回调应用不代表实际像素呈现；真机延迟尚未测量。';
+      '；实验 ' + this.actorPresentation.diagnostics().join('/') + '。回调应用不代表实际像素呈现；真机延迟尚未测量。' +
+      ' 音效请求/派发/冷态跳过/失败：' + (this.sound?.diagnostics() || '0/0/0/0') +
+      '；仅内存数字，不含文本、不持久化、不上传；派发不等于硬件发声。' +
+      ' 首次排队至帧回调等待桶（≤4/8/16/32/100/>100ms）：基础 ' + this.presentation.timingDiagnostics().join('/') +
+      '；实验 ' + this.actorPresentation.timingDiagnostics().join('/') + '。系统时钟回退样本丢弃，非触摸到像素延迟。';
   }
 
   private symbolMessage(message: string): void {
@@ -1380,12 +1386,28 @@ class InputSession {
     });
   }
 
+  private prewarmKeySound(): void {
+    if (!this.context || !this.client || !this.fullAccess() || !imeStorage.get<boolean>('keySound')) return;
+    if (!this.sound) this.sound = new KeySound();
+    const generation = this.generation;
+    this.sound.prewarm(this.context, () => this.fullAccess() && this.generation === generation &&
+      imeStorage.get<boolean>('keySound') === true && this.client !== undefined);
+  }
+
+  cycleFeedbackProfile(): void {
+    if (!this.requireFullAccess('音触舒适度')) return;
+    const current = imeStorage.get<number>('feedbackProfile') ?? 1;
+    imeStorage.setOrCreate('feedbackProfile', (current + 1) % 3);
+    // Changing comfort must not implicitly enable sound or vibration.
+  }
+
   private lastFeedbackAt: number = 0;
   feedback(intent: string): void { this.playKeySound(intent); }
   private playKeySound(intent: string = 'tap'): void {
     if (!this.fullAccess() || !this.client) return;
     const now = Date.now();
-    const duration = feedbackDuration(intent, imeStorage.get<boolean>('imeReducedMotion') === true);
+    const profile = imeStorage.get<number>('feedbackProfile') ?? 1;
+    const duration = tunedFeedbackDuration(intent, imeStorage.get<boolean>('imeReducedMotion') === true, profile);
     if (imeStorage.get<boolean>('imeHaptic') && duration > 0 && now - this.lastFeedbackAt >= 45) {
       this.lastFeedbackAt = now;
       // API 9 time-mode vibration. Unsupported hardware/permission is visual-only.
@@ -1395,7 +1417,8 @@ class InputSession {
     if (!this.sound) this.sound = new KeySound();
     const generation = this.generation;
     this.sound.play(this.context, () => this.fullAccess() && this.generation === generation &&
-      imeStorage.get<boolean>('keySound') === true && this.client !== undefined);
+      imeStorage.get<boolean>('keySound') === true && this.client !== undefined,
+      feedbackGain(intent, profile));
   }
 
   private clipboardSuggestions: ClipboardSuggestion[] = [];

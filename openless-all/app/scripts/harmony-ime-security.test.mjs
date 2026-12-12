@@ -577,13 +577,16 @@ function createKeySoundHarness() {
 }
 
 {
-  // FULL: one normal load/play.
+  // Cold clicks are discarded; silent prewarm makes subsequent clicks immediate.
   const h = createKeySoundHarness();
   const sound = new h.KeySound();
   sound.play(h.context, () => true);
   await h.pump();
   assert.equal(h.created.length, 1);
-  assert.deepEqual(h.plays, [7], 'FULL plays the loaded click once');
+  assert.deepEqual(h.plays, [], 'cold click never replays after loading');
+  assert.equal(sound.diagnostics(), '1/0/1/0');
+  sound.play(h.context, () => true);
+  assert.deepEqual(h.plays, [7], 'warm click dispatches synchronously');
 }
 
 {
@@ -637,8 +640,10 @@ function createKeySoundHarness() {
   const h = createKeySoundHarness();
   const sound = new h.KeySound();
   let allowed = true;
-  sound.play(h.context, () => allowed);
+  sound.prewarm(h.context, () => allowed);
   await h.pump();
+  assert.deepEqual(h.plays, [], 'prewarm is silent');
+  sound.play(h.context, () => allowed);
   assert.deepEqual(h.plays, [7]);
   await sound.dispose();
   assert.equal(h.releases.length, 1, 'dispose releases the live pool');
@@ -661,13 +666,36 @@ function createKeySoundHarness() {
   sound.play(h.context, () => true);
   await h.pump();
   assert.equal(h.created.length, 2, 'a fresh play after dispose creates a new pool');
-  assert.deepEqual(h.plays, [7], 'only the new run plays');
+  assert.deepEqual(h.plays, [], 'neither cold run queues a delayed click');
+  sound.play(h.context, () => true);
+  assert.deepEqual(h.plays, [7], 'only the warm new run plays');
   assert.equal(oldPool === h.created[1], false);
   resolveLoad(9);
   await h.pump();
   assert.deepEqual(h.plays, [7], 'late old load never plays');
   assert.equal(h.releases.includes(oldPool), true, 'old pool is released');
   assert.equal(h.releases.includes(h.created[1]), false, 'new pool is untouched');
+}
+
+{
+  const h = createKeySoundHarness();
+  const sound = new h.KeySound();
+  sound.prewarm(h.context, () => false);
+  await h.pump();
+  assert.equal(h.created.length, 0, 'restricted editor cannot even preload audio');
+  const resolveLoad = h.deferLoad();
+  for (let i = 0; i < 100; i++) sound.play(h.context, () => true);
+  await h.pump();
+  assert.equal(h.created.length, 1, 'cold burst shares a single preload');
+  resolveLoad(7);
+  await h.pump();
+  assert.deepEqual(h.plays, [], '100 stale cold clicks are never replayed');
+  assert.equal(sound.diagnostics(), '100/0/100/0');
+  sound.play(h.context, () => false);
+  assert.deepEqual(h.plays, [], 'warm pool still obeys revocation');
+  await sound.dispose();
+  await sound.dispose();
+  assert.equal(h.releases.length, 1, 'pool release remains exactly once');
 }
 
 /* --------------------- Q2 wiring: revocation disposes the live KeySound */

@@ -94,7 +94,25 @@ export function feedbackDuration(intent: string, reduced: boolean): number {
   return 7;
 }
 
+/** User comfort recipes, not a claim of actuator-specific calibration. */
+export function feedbackGain(intent: string, profile: number): number {
+  const base = intent === 'selection' ? 0.22 : intent === 'function' ? 0.14 : 0.18;
+  return base * (profile === 0 ? 0.6 : profile === 2 ? 1.2 : 1);
+}
+
+export function tunedFeedbackDuration(intent: string, reduced: boolean, profile: number): number {
+  return Math.round(feedbackDuration(intent, reduced) * (profile === 0 ? 0.65 : profile === 2 ? 1.15 : 1));
+}
+
 export interface DraftRun { text: string; start: number; end: number; }
+
+/** Display-only whitespace hints: never feed these glyphs into the writer. */
+export function draftDisplayLabel(text: string): string {
+  if (text === ' ') return '␠';
+  if (text === '\t') return '⇥';
+  if (text === '\r\n' || text === '\n' || text === '\r') return '↵';
+  return text;
+}
 
 /** Code-point offsets match actor protocol; common composed emoji/marks stay together. */
 export function draftRuns(text: string): DraftRun[] {
@@ -107,7 +125,10 @@ export function draftRuns(text: string): DraftRun[] {
     const mark = (cp >= 0x300 && cp <= 0x36f) || (cp >= 0x1ab0 && cp <= 0x1aff) ||
       (cp >= 0x1dc0 && cp <= 0x1dff) || (cp >= 0x20d0 && cp <= 0x20ff) ||
       (cp >= 0xfe20 && cp <= 0xfe2f) || (cp >= 0xfe00 && cp <= 0xfe0f) ||
-      (cp >= 0x1f3fb && cp <= 0x1f3ff) || (cp >= 0xe0100 && cp <= 0xe01ef) || cp === 0x20e3;
+      (cp >= 0x1f3fb && cp <= 0x1f3ff) || (cp >= 0xe0100 && cp <= 0xe01ef) ||
+      // Emoji subdivision flags use tag letters plus CANCEL TAG. Keep their
+      // invisible suffix with the visible flag during positioning/backspace.
+      (cp >= 0xe0020 && cp <= 0xe007f) || cp === 0x200c || cp === 0x20e3;
     const flag = cp >= 0x1f1e6 && cp <= 0x1f1ff;
     const left = hangulClass(previous || 0); const right = hangulClass(cp);
     const hangul = (left === 1 && [1, 2, 4, 5].includes(right)) ||
@@ -165,11 +186,27 @@ export function sameStrings(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((value: string, index: number) => value === right[index]);
 }
 
+/** Fixed-size anonymous timing ledger; no event IDs, timestamps or text retained.
+ * Bucket counts describe CPU callback wait, never actual display presentation. */
+export class FrontendTimingLedger {
+  private buckets: number[] = [0, 0, 0, 0, 0, 0];
+  record(milliseconds: number): void {
+    if (!Number.isFinite(milliseconds) || milliseconds < 0) return;
+    const limits = [4, 8, 16, 32, 100];
+    let index = limits.findIndex((limit: number) => milliseconds <= limit);
+    if (index < 0) index = 5;
+    this.buckets[index] = Math.min(2147483647, this.buckets[index] + 1);
+  }
+  snapshot(): number[] { return this.buckets.slice(); }
+}
+
 /** Capacity-one presentation mailbox. The attached native panel supplies the frame scheduler. */
 export class PresentationBatch {
   private pending?: () => void;
   private scheduled: boolean = false;
   private epoch: number = 0;
+  private waitLedger: FrontendTimingLedger = new FrontendTimingLedger();
+  timingDiagnostics(): number[] { return this.waitLedger.snapshot(); }
   // Anonymous local counters. Callback completion is NOT proof of pixels
   // presented; no raw/preedit/candidate/clipboard payload enters diagnostics.
   private offered: number = 0;
@@ -189,12 +226,16 @@ export class PresentationBatch {
     if (this.scheduled) return;
     this.scheduled = true;
     const epoch = this.epoch;
+    const queuedAt = Date.now();
     this.schedule(() => {
       if (epoch !== this.epoch) return;
       this.scheduled = false;
       const next = this.pending;
       this.pending = undefined;
-      if (next) { this.applied = Math.min(2147483647, this.applied + 1); next(); }
+      if (next) {
+        this.waitLedger.record(Date.now() - queuedAt);
+        this.applied = Math.min(2147483647, this.applied + 1); next();
+      }
     });
   }
   cancel(): void {
