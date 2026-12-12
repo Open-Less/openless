@@ -218,7 +218,7 @@ RPM_RECOMMENDS='Recommends: python3-gobject, ibus-libs, gtk4, webkitgtk6.0, gtk4
 if [ "$edition" = ui ] && [ "${EGUI_ENABLED:-0}" = 1 ]; then
   DEB_DEPENDS+=', libegl1, libgl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxcursor1, libxi6, libxrandr2, fontconfig'
   DEB_RECOMMENDS+=', fonts-noto-cjk'
-  RPM_DEPENDS+=', libglvnd-egl, libglvnd-glx, libxkbcommon, libxkbcommon-x11, wayland-libs-client, wayland-libs-cursor, wayland-libs-egl, libX11, libXcursor, libXi, libXrandr, fontconfig'
+  RPM_DEPENDS+=', libglvnd-egl, libglvnd-glx, libxkbcommon, libxkbcommon-x11, libwayland-client, libwayland-cursor, libwayland-egl, libX11, libXcursor, libXi, libXrandr, fontconfig'
   RPM_RECOMMENDS+=', google-noto-sans-cjk-vf-fonts'
 fi
 if [ "$edition" = cli ]; then
