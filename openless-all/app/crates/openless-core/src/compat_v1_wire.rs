@@ -235,6 +235,10 @@ struct UserPreferencesWire {
     history_retention_days: u32,
     #[serde(default = "default_polish_context_window_minutes")]
     polish_context_window_minutes: u32,
+    #[serde(default = "default_polish_context_max_turns")]
+    polish_context_max_turns: u32,
+    #[serde(default)]
+    multimodal_history_enabled: bool,
     #[serde(default = "default_polish_skip_max_chars")]
     polish_skip_max_chars: u32,
     #[serde(default)]
@@ -665,6 +669,8 @@ impl UserPreferencesWire {
             update_channel_explicit,
             history_retention_days: wire.history_retention_days,
             polish_context_window_minutes: wire.polish_context_window_minutes,
+            polish_context_max_turns: wire.polish_context_max_turns.min(MAX_POLISH_CONTEXT_TURNS),
+            multimodal_history_enabled: wire.multimodal_history_enabled,
             polish_skip_max_chars: wire.polish_skip_max_chars,
             polish_strategy_enabled: wire.polish_strategy_enabled,
             polish_strategy_script: wire.polish_strategy_script,

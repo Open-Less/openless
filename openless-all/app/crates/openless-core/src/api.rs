@@ -10077,16 +10077,18 @@ impl OpenLessBackend {
                 };
                 if current_context.output_target != DictationOutputTarget::AskComposer
                     && current_context.polish.context_window_minutes > 0
+                    && current_context.polish.history_max_turns > 0
                 {
                     match delivery_history
                         .recent_within_minutes(current_context.polish.context_window_minutes)
                     {
                         Ok(sessions) => {
                             let refreshed_turns =
-                                crate::dictation_context::eligible_polish_context_turns(
+                                crate::dictation_context::eligible_polish_context_turns_with_limit(
                                     sessions,
                                     &current_context.polish.style_pack_id,
                                     current_context.polish.translation_active,
+                                    current_context.polish.history_max_turns,
                                 );
                             if refreshed_turns != current_context.polish.prior_turns {
                                 let mut updated = (*current_context).clone();
@@ -11447,6 +11449,7 @@ impl OpenLessBackend {
         let deferred_llm_error = providers.llm_error;
         let recent_history = if options.output_target == DictationOutputTarget::AskComposer
             || preferences.polish_context_window_minutes == 0
+            || preferences.polish_context_max_turns == 0
         {
             Vec::new()
         } else {

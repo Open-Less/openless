@@ -78,8 +78,9 @@ pub const POLISH_TRANSLATE_SRC_MARKER: &str = "[[OPENLESS_POLISHED_SOURCE]]";
 pub const POLISH_TRANSLATE_TGT_MARKER: &str = "[[OPENLESS_TRANSLATION]]";
 
 const MAX_GLOSSARY_ENTRIES: usize = 120;
-const MAX_RECENT_TURNS: usize = 2;
-const MAX_RECENT_CHARS: usize = 240;
+const DEFAULT_RECENT_CHARS: usize = 240;
+const HISTORY_ENTRY_TEXT_LIMIT: usize = 2_000;
+pub(crate) const EXTENDED_HISTORY_TEXT_BUDGET: usize = 12_000;
 const MAX_SCENE_INLINE_CHARS: usize = 640;
 
 const RECENT_ENVELOPE_TAGS: &[&str] = &[
@@ -262,9 +263,11 @@ pub fn compile_dictation_prompt(req: &PromptCompileRequest<'_>) -> CompiledPromp
         }
     }
 
-    // Inject <recent> ONLY when live <document> is absent/empty AND input is speech dictation.
+    // History is fallback context when a dictation request has no live document.
     let mut has_recent = false;
-    if req.input_kind == PromptInputKind::SpeechTranscript && parsed_cursor.is_none() {
+    if matches!(req.input_kind, PromptInputKind::SpeechTranscript | PromptInputKind::AudioStream)
+        && parsed_cursor.is_none()
+    {
         if let Some(recent_block) = render_recent_block(req.recent_polished_turns) {
             user_parts.push(recent_block);
             has_recent = true;
@@ -575,33 +578,39 @@ fn clip_tail_chars(text: &str, max_chars: usize) -> String {
     format!("…{tail}")
 }
 
-fn render_recent_block(recent_polished_turns: &[String]) -> Option<String> {
-    let newest_first: Vec<&str> = recent_polished_turns
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .take(MAX_RECENT_TURNS)
-        .collect();
-    if newest_first.is_empty() {
-        return None;
-    }
-    // Allocate character budget newest-first so an older turn can never starve the latest turn.
-    let mut lines_newest_first = Vec::new();
-    let mut used = 0usize;
-    for text in newest_first {
-        let remaining = MAX_RECENT_CHARS.saturating_sub(used);
+/// Keep recent non-empty results within a character budget, in chronological order.
+pub(crate) fn bounded_history_text<'a>(
+    newest_first: impl Iterator<Item = &'a str>,
+    budget: usize,
+) -> Vec<String> {
+    let mut remaining = budget;
+    let mut lines = Vec::new();
+    for text in newest_first.map(str::trim).filter(|text| !text.is_empty()) {
         if remaining == 0 {
             break;
         }
-        let clipped = clip_tail_chars(text, remaining);
-        used += clipped.chars().count();
-        lines_newest_first.push(prompts::escape_xml_envelopes(&clipped, RECENT_ENVELOPE_TAGS));
+        let clipped = clip_tail_chars(text, remaining.min(HISTORY_ENTRY_TEXT_LIMIT));
+        remaining -= clipped.chars().count();
+        lines.push(clipped);
     }
-    if lines_newest_first.is_empty() {
+    lines.reverse();
+    lines
+}
+
+fn render_recent_block(recent_polished_turns: &[String]) -> Option<String> {
+    let budget = if recent_polished_turns.len()
+        <= crate::shared_types::DEFAULT_POLISH_CONTEXT_MAX_TURNS as usize
+    {
+        DEFAULT_RECENT_CHARS
+    } else {
+        EXTENDED_HISTORY_TEXT_BUDGET
+    };
+    let lines = bounded_history_text(recent_polished_turns.iter().map(String::as_str), budget);
+    if lines.is_empty() {
         return None;
     }
-    lines_newest_first.reverse();
-    Some(format!("<recent>\n{}\n</recent>", lines_newest_first.join("\n")))
+    let escaped = prompts::escape_xml_envelopes(&lines.join("\n"), RECENT_ENVELOPE_TAGS);
+    Some(format!("<recent>\n{escaped}\n</recent>"))
 }
 
 /// Builds the static language & script policy block (omitted when everything is Auto/empty).
