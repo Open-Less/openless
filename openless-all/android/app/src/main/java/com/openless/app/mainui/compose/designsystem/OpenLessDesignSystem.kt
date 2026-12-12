@@ -336,7 +336,10 @@ object OpenLessMochiAdapter : OpenLessVisualAdapter {
         OpenLessTokens.from(appearance)
 }
 
-private val LocalOpenLessTokens = staticCompositionLocalOf { OpenLessMochiAdapter.tokens() }
+internal val LocalOpenLessTokens = staticCompositionLocalOf { OpenLessMochiAdapter.tokens() }
+
+@Composable
+internal fun currentOpenLessDesignTokens(): OpenLessTokens = LocalOpenLessTokens.current
 
 object OpenLessTheme {
     val tokens: OpenLessTokens
