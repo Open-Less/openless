@@ -171,7 +171,7 @@ pub mod contract {
         SelectionVoiceDisposition, SelectionVoiceEditAction, SelectionVoiceEditPreviewResult,
         SelectionVoiceEditRequest, SelectionVoiceInstructionRequest, SelectionVoiceIntentPrompt,
         SelectionVoicePhase, SelectionVoicePreview, SelectionVoicePreviewUpdate,
-        SelectionVoiceSnapshot, VoiceEditPlanRequest, VoiceEditPlanResult,
+        SelectionVoiceSnapshot, VerifiedGithubIdentity, VoiceEditPlanRequest, VoiceEditPlanResult,
     };
     pub use crate::host_document::{
         edit_is_within_typed_text, is_vocab_worthy, learned_rule, minimal_edit, plan_window,

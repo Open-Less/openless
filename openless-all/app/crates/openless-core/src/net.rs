@@ -117,6 +117,39 @@ where
     CACHE.lock().entry(key).or_insert_with(build).clone()
 }
 
+/// Uses the same pool for prewarming and provider requests.
+pub(crate) fn provider_http(base_url: &str, timeout_secs: u64) -> HttpClient {
+    let no_proxy = should_bypass_proxy(base_url, use_system_proxy());
+    cached_client((timeout_secs, no_proxy), || {
+        crate::polish::http_client_builder(base_url, timeout_secs)
+            .build()
+            .unwrap_or_else(|_| HttpClient::new())
+    })
+}
+
+/// Best-effort connection prewarm for text polish and translation.
+pub async fn prewarm_llm_origin(base_url: &str) {
+    prewarm_provider_origin(base_url, crate::polish::POLISH_CLIENT_HARD_CAP_SECS).await;
+}
+
+/// Best-effort connection prewarm for the Omni dictation pipeline.
+pub async fn prewarm_omni_origin(base_url: &str) {
+    prewarm_provider_origin(base_url, crate::omni::OMNI_DEFAULT_REQUEST_TIMEOUT_SECS).await;
+}
+
+async fn prewarm_provider_origin(base_url: &str, timeout_secs: u64) {
+    let base_url = base_url.trim();
+    let Ok(url) = reqwest::Url::parse(base_url) else {
+        return;
+    };
+    if !matches!(url.scheme(), "http" | "https") || is_loopback_url(base_url) {
+        return;
+    }
+    let client = provider_http(base_url, timeout_secs);
+    let origin = url.origin().ascii_serialization();
+    let _ = tokio::time::timeout(Duration::from_secs(3), client.head(origin).send()).await;
+}
+
 /// Render a user-configured URL for logs without credentials or secret-bearing components.
 pub fn sanitized_url_for_logs(raw_url: &str) -> String {
     let Ok(mut url) = reqwest::Url::parse(raw_url.trim()) else {

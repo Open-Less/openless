@@ -592,6 +592,43 @@ async fn materialized_preference_receipt_invalidates_ui_once() {
     fixture.service.shutdown().await;
 }
 
+#[tokio::test]
+async fn reset_forgets_unlock_key_and_live_session_without_signing_out() {
+    let server = Server::start().await;
+    let fixture = Fixture::new(&server).await;
+    fixture.prepare().await;
+    fixture.create(true).await.unwrap();
+    let has_unlock_key = || {
+        fixture
+            .vault
+            .secrets
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|id| id.starts_with("cloud-sync.e2ee.key."))
+    };
+    assert!(has_unlock_key());
+    fixture.vault.deny_remove.store(true, Ordering::Release);
+    assert!(fixture.service.reset_local_state().await.is_err());
+    assert!(fixture.local(&server).initialized().unwrap());
+    fixture.vault.deny_remove.store(false, Ordering::Release);
+    let status = fixture.service.reset_local_state().await.unwrap();
+    assert!(!status.enabled && !status.key_remembered);
+    assert!(status.vault_id.is_none() && status.remote_revision.is_none());
+    assert!(!has_unlock_key());
+    assert!(!fixture.local(&server).initialized().unwrap());
+    assert_eq!(
+        fixture
+            .service
+            .prepare_enable(CONSENT_VERSION.into())
+            .await
+            .unwrap()
+            .next_step,
+        EnableStep::Unlock
+    );
+    fixture.service.shutdown().await;
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = crate::fs_ops::remove_dir_all(&self.root);
@@ -638,6 +675,7 @@ impl Fixture {
             SyncServiceConfig {
                 origin: server.origin.clone(),
                 github_client_id: CLIENT.into(),
+                mobile_product_whitelist: false,
             },
             Arc::clone(&marketplace),
             local,
@@ -669,6 +707,7 @@ impl Fixture {
             SyncServiceConfig {
                 origin: server.origin.clone(),
                 github_client_id: CLIENT.into(),
+                mobile_product_whitelist: false,
             },
             self.marketplace.clone(),
             self.local(server),

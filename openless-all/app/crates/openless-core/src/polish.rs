@@ -27,7 +27,7 @@ const CODEX_MIN_TOKEN_TTL_SECS: u64 = 60;
 /// Idle chunk timeout after the first token is received.
 const POLISH_STREAM_IDLE_TIMEOUT_SECS: u64 = 20;
 /// Connection-leak hard cap for the polish HTTP client.
-const POLISH_CLIENT_HARD_CAP_SECS: u64 = 900;
+pub(crate) const POLISH_CLIENT_HARD_CAP_SECS: u64 = 900;
 
 /// Dynamic first-token timeout: max(30, ceil(chars * 0.05) + 30) seconds.
 pub(crate) fn polish_first_token_timeout_secs(input_chars: usize) -> Duration {
@@ -569,14 +569,8 @@ pub struct OpenAICompatibleLLMProvider {
 
 impl OpenAICompatibleLLMProvider {
     pub fn new(config: OpenAICompatibleConfig) -> Self {
-        let no_proxy =
-            crate::net::should_bypass_proxy(&config.base_url, crate::net::use_system_proxy());
-        let polish_base_url = config.base_url.clone();
-        let polish_client = crate::net::cached_client((POLISH_CLIENT_HARD_CAP_SECS, no_proxy), || {
-            http_client_builder(&polish_base_url, POLISH_CLIENT_HARD_CAP_SECS)
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new())
-        });
+        let polish_client =
+            crate::net::provider_http(&config.base_url, POLISH_CLIENT_HARD_CAP_SECS);
         Self {
             config,
             qa_web_search: false,
@@ -1826,7 +1820,10 @@ pub(crate) fn chat_completions_url(base_url: &str) -> String {
 pub fn http_client_builder(base_url: &str, timeout_secs: u64) -> reqwest::ClientBuilder {
     let builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(timeout_secs));
+        .timeout(Duration::from_secs(timeout_secs))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(8)
+        .tcp_keepalive(Duration::from_secs(30));
     if crate::net::should_bypass_proxy(base_url, crate::net::use_system_proxy()) {
         builder.no_proxy()
     } else {

@@ -637,6 +637,27 @@ impl DictationContext {
         self
     }
 
+    pub fn apply_session_translation_target(
+        &mut self,
+        target: String,
+        translation_requested: bool,
+    ) {
+        let was_active = self.polish.translation_active;
+        self.polish.translation_target_language = target;
+        self.polish.translation_active = translation_effective(
+            translation_requested,
+            &self.polish.translation_target_language,
+            &self.polish.working_languages,
+        );
+        if self.polish.translation_active != was_active {
+            // Re-sync expression instructions and unconfigured-LLM downgrade state,
+            // and drop prior turns captured under the opposite translation mode.
+            self.polish.prior_turns.clear();
+            self.style_choices.automatic_prior_turns.clear();
+        }
+        self.restore_or_apply_unconfigured_llm_raw();
+    }
+
     fn restore_or_apply_unconfigured_llm_raw(&mut self) {
         let unconfigured_raw = self.unconfigured_llm_raw.is_some()
             && self.is_plain_dictation_output() && !self.polish.translation_active;

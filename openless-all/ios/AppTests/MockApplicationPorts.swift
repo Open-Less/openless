@@ -1,0 +1,228 @@
+import Foundation
+import OpenLessShared
+@testable import OpenLess
+
+@MainActor
+final class MockCoreControlPort: CoreControlPort {
+  struct RecordedCall {
+    let action: String
+    let payload: [String: Any]
+  }
+
+  struct RecordedReply {
+    let requestID: String
+    let ok: Bool
+    let value: [String: Any]?
+    let error: String?
+  }
+
+  var calls: [RecordedCall] = []
+  var replies: [RecordedReply] = []
+  var fedPCM: [(session: String, data: Data)] = []
+  var handlers: [String: @MainActor ([String: Any]) async throws -> Data] = [:]
+
+  func control(_ payload: [String: Any]) async throws -> Data {
+    let action = payload["action"] as? String ?? ""
+    calls.append(RecordedCall(action: action, payload: payload))
+    if let handler = handlers[action] {
+      return try await handler(payload)
+    }
+    return Data("{}".utf8)
+  }
+
+  func reply(requestID: String, ok: Bool, value: [String: Any]?, error: String?) {
+    replies.append(RecordedReply(requestID: requestID, ok: ok, value: value, error: error))
+  }
+
+  func feedPCM(session: String, data: Data) {
+    fedPCM.append((session: session, data: data))
+  }
+}
+
+@MainActor
+final class MockVoiceMailboxPort: VoiceMailboxPort, ContentMailboxPort {
+  var capabilitiesHistory: [KeyboardVoiceCapabilities] = []
+  var runtimeSummaries: [ProviderRuntimeSummary] = []
+  var hostStatuses: [VoiceHostStatus] = []
+  var storedInsertions: [InsertionRequest] = []
+  var pendingCommand: VoiceIPCCommand?
+  var preferences = KeyboardPreferences()
+  var publishedVocabSnapshots: [VocabularySnapshot] = []
+
+  func currentCapabilities() throws -> KeyboardVoiceCapabilities? {
+    capabilitiesHistory.last
+  }
+
+  func publishCapabilities(_ capabilities: KeyboardVoiceCapabilities) throws {
+    capabilitiesHistory.append(capabilities)
+  }
+
+  func publishProviderRuntime(_ runtime: ProviderRuntimeSummary) throws {
+    runtimeSummaries.append(runtime)
+  }
+
+  func publishHostStatus(_ status: VoiceHostStatus) throws {
+    hostStatuses.append(status)
+  }
+
+  func storeInsertion(_ insertion: InsertionRequest) throws {
+    storedInsertions.append(insertion)
+  }
+
+  func consumeCommand(id: UUID?) throws -> VoiceIPCCommand? {
+    defer { pendingCommand = nil }
+    return pendingCommand
+  }
+
+  func loadPreferences() throws -> KeyboardPreferences {
+    preferences
+  }
+
+  func savePreferences(_ preferences: KeyboardPreferences) throws {
+    self.preferences = preferences
+  }
+
+  func publishVocabulary(_ snapshot: VocabularySnapshot) throws {
+    publishedVocabSnapshots.append(snapshot)
+  }
+}
+
+@MainActor
+final class MockHostLivenessPort: HostLivenessPort {
+  struct Beat: Equatable {
+    let foreground: Bool
+    let pipActive: Bool
+    let captureReady: Bool
+    let activeSessionID: UUID?
+  }
+
+  var beats: [Beat] = []
+  var inactiveCount = 0
+
+  func publishHeartbeat(
+    foreground: Bool,
+    pipActive: Bool,
+    captureReady: Bool,
+    activeSessionID: UUID?
+  ) {
+    beats.append(Beat(foreground: foreground, pipActive: pipActive, captureReady: captureReady, activeSessionID: activeSessionID))
+  }
+
+  func markInactive() {
+    inactiveCount += 1
+  }
+}
+
+@MainActor
+final class MockAudioRuntimePort: AudioRuntimePort {
+  var isAvailable = true
+  var isPiPSupported = true
+  var isPiPActive = false
+  var pipStatusTitle: String { isPiPActive ? "已就绪" : "未开启" }
+
+  var startCount = 0
+  var stopCount = 0
+  var cancelCount = 0
+  var displayedPhases: [VoicePhase] = []
+  var capturedOnPCM: (@Sendable (Data) -> Void)?
+  var capturedOnLevel: (@Sendable (Float) -> Void)?
+  var shouldFailStart: Error?
+
+  func activatePiP() { isPiPActive = true }
+  func deactivatePiP() { isPiPActive = false }
+
+  func startCapture(
+    onPCM: @escaping @Sendable (Data) -> Void,
+    onLevel: @escaping @Sendable (Float) -> Void,
+    onElapsed: @escaping @Sendable (TimeInterval) -> Void
+  ) async throws {
+    startCount += 1
+    if let shouldFailStart { throw shouldFailStart }
+    capturedOnPCM = onPCM
+    capturedOnLevel = onLevel
+    onElapsed(0.1)
+  }
+
+  func stopCaptureAndDrain() async { stopCount += 1 }
+  func cancelCapture() async { cancelCount += 1 }
+  func updatePiPVisual(phase: VoicePhase) { displayedPhases.append(phase) }
+}
+
+@MainActor
+final class MockNativeSpeechPort: NativeSpeechPort {
+  var nextAvailability: SpeechEngineAvailabilityState = .ready
+  var nextTranscript = "测试转写文本"
+  var prepareCount = 0
+  var invalidateCount = 0
+  var startedSessions: [(id: UUID, engine: LocalSpeechEngineKind, locale: Locale)] = []
+  var lastHotwords: [String] = []
+  var cancelledSessions: [UUID] = []
+
+  func availability(for engine: LocalSpeechEngineKind, locale: Locale) async -> SpeechEngineAvailabilityState {
+    nextAvailability
+  }
+
+  func prepareEngine(
+    _ engine: LocalSpeechEngineKind,
+    locale: Locale,
+    allowDownload: Bool,
+    onProgress: (@MainActor @Sendable (Double) -> Void)?
+  ) async throws {
+    prepareCount += 1
+    onProgress?(1.0)
+    nextAvailability = .ready
+  }
+
+  func startSession(
+    id: UUID,
+    engine: LocalSpeechEngineKind,
+    locale: Locale,
+    hotwords: [String],
+    onPartial: @escaping @Sendable (String) -> Void
+  ) async throws {
+    startedSessions.append((id, engine, locale))
+    lastHotwords = hotwords
+    onPartial("部分")
+  }
+
+  func feedPCM(sessionID: UUID, data: Data) {}
+
+  func finishSession(id: UUID) async throws -> String {
+    nextTranscript
+  }
+
+  func cancelSession(id: UUID) async {
+    cancelledSessions.append(id)
+  }
+
+  func invalidatePreparation() async {
+    invalidateCount += 1
+  }
+}
+
+@MainActor
+final class MockStagedAudioPort: StagedAudioPort {
+  var files: [String: URL] = [:]
+  var removedURLs: [URL] = []
+
+  func resolveStagedAudioURL(filename: String) -> URL? {
+    files[filename]
+  }
+
+  func removeStagedAudio(at url: URL) {
+    removedURLs.append(url)
+  }
+}
+
+@MainActor
+final class MockAccountIdentityCachePort: AccountIdentityCachePort {
+  var cached: AccountStatus?
+  var clearCount = 0
+
+  func load() -> AccountStatus? { cached }
+  func save(_ status: AccountStatus) { cached = status }
+  func clear() {
+    cached = nil
+    clearCount += 1
+  }
+}

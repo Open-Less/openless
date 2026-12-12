@@ -128,6 +128,8 @@ gh workflow run build.yml --ref beta -f platform=macos
 
 CI 比较 PR 合并结果与其基线，或比较 `main` / `beta` 推送的前后提交。基线无法读取时运行完整矩阵。`platform=all` 始终运行完整矩阵。iOS 暂不纳入通用 CI 矩阵和 `CI Gate`，开发自测使用 `ios-dev-ipa.yml`，也可通过 `build.yml` 手动选择 `platform=ios` 出包。CI、开发打包和发版可复用同一源码提交的前端 bundle。前端 bundle 上传后，各平台检查与前端契约检查并行，`CI Gate` 汇总所有结果。
 
+iOS 侧载沿用 `OpenLess` 的 `Release` 配置；商店归档使用 `OpenLessAppStore` 的 `AppStore` 配置，编译时移除私有兼容接口和后台音频声明。准备好原生依赖后，可在 `openless-all/ios` 运行 `bash scripts/build.sh device AppStore unsigned` 检查商店构建产物。签名及加密出口合规申报在提交 App Store Connect 时处理。
+
 最新正式版发布后，`homebrew-cask` 会从 `automation/homebrew-cask` 向默认分支创建或更新配方 PR，由维护者审核合并。自动建 PR 需要在 **Settings → Actions → General → Workflow permissions** 开启 **Allow GitHub Actions to create and approve pull requests**。如果 GitHub 拒绝创建 PR，可从该任务的运行摘要打开已准备好的分支比较页，手动发起 PR。
 
 ## 5. 缓存分层、失效条件与安全隔离
@@ -138,7 +140,7 @@ CI 先应用明确的路径规则，在需要判断 Cargo 包归属时才读取 
 | --- | --- | --- | --- |
 | **Node / npm 依赖包** | `node-cache-<OS>-<arch>-npm-<deps_hash>`（剥离根包 `version` 后计算锁文件依赖哈希） | `main`/`beta` 读写；PR 只读恢复 | 改版本号**绝不击穿**三端 npm 缓存；前端 `dist/` 在 Ubuntu 编译一次后通过 Artifact 分发给 macOS/Windows/Android，消除每轮 5–7 次重复 `tsc + vite build` |
 | **Rust 编译缓存** | `v2-rust` + 固定 `1.99.0` 编译器 + 目标三元组与 Profile 环境变量哈希 | `main`/`beta` 读写；PR 只读恢复 | 统一固定 `1.99.0` 同时覆盖 MSRV 门禁与常规测试/发版，消除旧体系双倍 MSRV 虚拟机与 1.65 GiB 重复缓存 |
-| **iOS 原生依赖缓存** | `ios-native-v5-<arch>-<xcode>-<inputs hash>` | Build 和 iOS Dev IPA 共享 XcodeGen、`SettingPresets`、设备端 `libOpenLessRime.a`、librime 头文件、Rime 词表、预测词源及本地语音框架 | 热缓存跳过 XcodeGen 和 Rime 重编；缓存不完整时从固定提交重新准备依赖 |
+| **iOS 原生依赖缓存** | `ios-native-v6-<arch>-<xcode>-<inputs hash>` | Build 和 iOS Dev IPA 共享 XcodeGen、`SettingPresets`、设备端 `libOpenLessRime.a`、librime 头文件、Rime 词表、预测词源及本地语音框架 | 热缓存跳过 XcodeGen 和 Rime 重编；缓存不完整时从固定提交重新准备依赖 |
 | **Android Rime** | `rime-android-stage` 加 Ubuntu 版本、NDK、ABI 与 Rime 输入指纹 | Android CI 和 Build 共用 x86_64 缓存；四个发布 ABI 分开保存已编译 JNI 库和词表 | 命中后直接暂存 JNI 和词表，跳过 CMake、依赖下载与词表生成 |
 | **Gradle / HarmonyOS** | Gradle 依赖缓存与按输入哈希划分的 HarmonyOS Rime 缓存 | `main`/`beta` 写入，PR 和标签只读；Harmony SDK 通过配置的 URL 下载并校验 SHA-256 | 复用依赖，控制缓存空间 |
 

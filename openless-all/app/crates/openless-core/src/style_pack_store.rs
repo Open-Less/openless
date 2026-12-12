@@ -415,6 +415,8 @@ impl StylePackStore {
                 slot.description = incoming.description.trim().to_string();
                 slot.author = normalized_optional(incoming.author);
                 slot.version = normalized_version(&incoming.version);
+                slot.base_mode = incoming.base_mode;
+                slot.enabled = incoming.enabled;
                 slot.selection_prompt = incoming.selection_prompt;
                 slot.voice_edit_prompt = incoming.voice_edit_prompt;
                 slot.prompt = incoming.prompt;

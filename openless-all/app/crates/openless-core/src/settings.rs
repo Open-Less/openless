@@ -330,6 +330,56 @@ pub struct StylePackRemovalOutcome {
     pub effects: SettingsEffectPlan,
 }
 
+/// Canonicalizes a translation target name or language code using the shared
+/// language catalog, falling back to the trimmed input for historical custom names.
+pub fn canonical_translation_target(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    crate::language_catalog::native_language_name(trimmed).unwrap_or_else(|| trimmed.to_owned())
+}
+
+/// Validates a newly added translation target against the built-in language catalog.
+pub fn validate_new_translation_target(raw: &str) -> Result<String, BackendError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(BackendError::new(
+            crate::BackendErrorCode::InvalidArgument,
+            "translation target language must not be blank",
+        ));
+    }
+    crate::language_catalog::native_language_name(trimmed).ok_or_else(|| {
+        BackendError::new(
+            crate::BackendErrorCode::InvalidArgument,
+            "unsupported translation language",
+        )
+    })
+}
+
+/// Canonicalizes and deduplicates an ordered list of translation target languages.
+pub fn ordered_translation_targets(targets: Vec<String>) -> Vec<String> {
+    let mut ordered = Vec::new();
+    for raw in targets {
+        let canonical = canonical_translation_target(&raw);
+        if !canonical.is_empty() && !ordered.contains(&canonical) {
+            ordered.push(canonical);
+        }
+    }
+    ordered
+}
+
+/// Returns the effective ordered list of configured translation targets,
+/// migrating legacy single-value `translation_target_language` when the list is empty.
+pub fn effective_translation_targets(preferences: &UserPreferences) -> Vec<String> {
+    let mut targets = ordered_translation_targets(preferences.translation_target_languages.clone());
+    let selected = canonical_translation_target(&preferences.translation_target_language);
+    if !selected.is_empty() && !targets.contains(&selected) {
+        targets.push(selected);
+    }
+    targets
+}
+
 #[cfg(test)]
 mod tests {
     use crate::host_profiles::HostProfileFactories as _;

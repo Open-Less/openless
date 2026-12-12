@@ -1528,6 +1528,13 @@ pub enum OAuthPollResult {
     Error { message: String },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifiedGithubIdentity {
+    pub github_id: u64,
+    pub login: String,
+}
+
 pub trait MarketplaceApi: Send + Sync {
     fn list(
         &self,
@@ -1565,6 +1572,16 @@ pub trait MarketplaceApi: Send + Sync {
         flow_id: Option<String>,
     ) -> BoxFuture<'static, Result<(), BackendError>>;
     fn logout(&self) -> BoxFuture<'static, Result<(), BackendError>>;
+    fn verify_github_identity(
+        &self,
+    ) -> BoxFuture<'static, Result<VerifiedGithubIdentity, BackendError>> {
+        Box::pin(async {
+            Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "verify_github_identity is not configured",
+            ))
+        })
+    }
 }
 
 pub trait CodingAgentApi: Send + Sync {

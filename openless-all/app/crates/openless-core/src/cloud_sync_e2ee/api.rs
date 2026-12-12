@@ -164,6 +164,12 @@ impl OpenLessBackend {
             .await
     }
 
+    pub async fn cloud_sync_e2ee_reset_local_state(
+        &self,
+    ) -> Result<EncryptedSyncStatus, BackendError> {
+        self.encrypted_sync_service()?.reset_local_state().await
+    }
+
     pub async fn cloud_sync_e2ee_lock(&self) -> Result<EncryptedSyncStatus, BackendError> {
         self.encrypted_sync_service()?.lock().await
     }

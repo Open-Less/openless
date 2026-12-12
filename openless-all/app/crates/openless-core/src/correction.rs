@@ -80,11 +80,7 @@ impl CorrectionRuleStore {
         pattern: String,
         replacement: String,
     ) -> Result<CorrectionRule, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
-            self.path(),
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
-            || self.add_with_source(pattern, replacement, RuleSource::Manual),
-        )
+        self.add_with_source(pattern, replacement, RuleSource::Manual)
     }
 
     pub fn add_with_source(
@@ -93,25 +89,63 @@ impl CorrectionRuleStore {
         replacement: String,
         source: RuleSource,
     ) -> Result<CorrectionRule, BackendError> {
+        self.save_with_source(None, pattern, replacement, None, source)
+    }
+
+    pub(crate) fn save(
+        &self,
+        id: Option<&str>,
+        pattern: String,
+        replacement: String,
+        enabled: Option<bool>,
+    ) -> Result<CorrectionRule, BackendError> {
+        self.save_with_source(id, pattern, replacement, enabled, RuleSource::Manual)
+    }
+
+    fn save_with_source(
+        &self,
+        id: Option<&str>,
+        pattern: String,
+        replacement: String,
+        enabled: Option<bool>,
+        source: RuleSource,
+    ) -> Result<CorrectionRule, BackendError> {
+        let pattern = pattern.trim().to_owned();
+        let replacement = replacement.trim().to_owned();
+        validate_correction_rule_syntax(&pattern, &replacement)?;
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
             self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
-                let pattern = pattern.trim().to_string();
-                let replacement = replacement.trim().to_string();
-                validate_correction_rule_syntax(&pattern, &replacement)?;
                 let _guard = self.lock_store()?;
-                let rule = CorrectionRule {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    pattern,
-                    replacement,
-                    enabled: true,
-                    created_at: Utc::now().to_rfc3339(),
-                    source,
-                };
-                self.doc
-                    .store(|tx| crate::store::correction_rows::insert_front(tx, &rule))?;
-                Ok(rule)
+                self.doc.store(|tx| {
+                    if let Some(id) = id {
+                        let mut rule = crate::store::correction_rows::load_all(tx)?
+                            .into_iter()
+                            .find(|rule| rule.id == id)
+                            .ok_or_else(|| {
+                                BackendError::new(
+                                    BackendErrorCode::InvalidArgument,
+                                    "correction rule not found",
+                                )
+                            })?;
+                        rule.pattern = pattern;
+                        rule.replacement = replacement;
+                        rule.enabled = enabled.unwrap_or(rule.enabled);
+                        crate::store::correction_rows::update(tx, &rule)?;
+                        return Ok(rule);
+                    }
+                    let rule = CorrectionRule {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        pattern,
+                        replacement,
+                        enabled: enabled.unwrap_or(true),
+                        created_at: Utc::now().to_rfc3339(),
+                        source,
+                    };
+                    crate::store::correction_rows::insert_front(tx, &rule)?;
+                    Ok(rule)
+                })
             },
         )
     }

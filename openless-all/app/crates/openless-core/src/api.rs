@@ -3017,6 +3017,19 @@ pub struct AsrUsage {
 #[path = "history_learning.rs"]
 pub mod history_learning;
 
+struct PendingDictationPersistence {
+    count: Arc<std::sync::atomic::AtomicUsize>,
+    drained: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for PendingDictationPersistence {
+    fn drop(&mut self) {
+        if self.count.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.drained.notify_waiters();
+        }
+    }
+}
+
 pub struct OpenLessBackend {
     config: Arc<BackendConfig>,
     startup_error: Option<BackendError>,
@@ -3050,6 +3063,8 @@ pub struct OpenLessBackend {
     local_asr_channel_gate: tokio::sync::Mutex<()>,
     dictation_delivery_queue: Arc<OrderedDeliveryQueue>,
     capture_stopping_count: Arc<std::sync::atomic::AtomicUsize>,
+    pending_persistence_count: Arc<std::sync::atomic::AtomicUsize>,
+    persistence_drained: Arc<tokio::sync::Notify>,
     cloud_sync: Option<crate::cloud_sync::CloudSyncService>,
     encrypted_sync: Option<crate::cloud_sync_e2ee::EncryptedSyncService>,
     encrypted_sync_store: Option<Arc<crate::cloud_sync_e2ee_store::CoreSyncStore>>,
@@ -3734,6 +3749,7 @@ impl OpenLessBackend {
         let cloud_sync = if let Some(mut marketplace_config) = deps.marketplace_config.take() {
             let github_client_id = marketplace_config.github_client_id.clone();
             let sync_config = marketplace_config.encrypted_sync_config.take();
+            let mobile_product_whitelist = marketplace_config.mobile_product_whitelist;
             let marketplace = Arc::new(crate::marketplace::MarketplaceService::new(
                 marketplace_config,
                 Arc::clone(&deps.credential_store),
@@ -3746,6 +3762,7 @@ impl OpenLessBackend {
             if let Some(sync_config) = sync_config {
                 let (service, store) = crate::cloud_sync_e2ee::build(
                     sync_config,
+                    mobile_product_whitelist,
                     &config.data_dir,
                     repositories.clone(),
                     Arc::clone(&deps.credential_store),
@@ -3973,6 +3990,8 @@ impl OpenLessBackend {
             local_asr_channel_gate: tokio::sync::Mutex::new(()),
             dictation_delivery_queue: Arc::new(OrderedDeliveryQueue::default()),
             capture_stopping_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            pending_persistence_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            persistence_drained: Arc::new(tokio::sync::Notify::new()),
             cloud_sync,
             encrypted_sync,
             encrypted_sync_store,
@@ -6987,14 +7006,181 @@ impl OpenLessBackend {
         };
         // Keep finalization outside this critical section. A failed save changes neither
         // the active target nor the remembered choice, and no other preference is overwritten.
-        self.preferences
-            .update(|preferences| preferences.translation_target_language = target)?;
+        self.preferences.update(|preferences| {
+            if !preferences.translation_target_languages.is_empty()
+                && !preferences.translation_target_languages.contains(&target)
+            {
+                preferences.translation_target_languages.push(target.clone());
+            }
+            preferences.translation_target_language = target;
+        })?;
         state.dictation_context = Some(Arc::new(updated));
         // The common stop boundary must also send the changed context to a streaming engine.
         state.dictation_translation_requested = Some(true);
         drop(state);
         self.publish_preferences_changed();
         Ok(result)
+    }
+
+    pub fn list_translation_targets(&self) -> (Vec<String>, String) {
+        let preferences = self.preferences.get();
+        let targets = crate::settings::effective_translation_targets(&preferences);
+        let selected = crate::settings::canonical_translation_target(
+            &preferences.translation_target_language,
+        );
+        (targets, selected)
+    }
+
+    pub fn set_translation_targets(
+        &self,
+        targets: Vec<String>,
+    ) -> Result<crate::SettingsUpdateOutcome, BackendError> {
+        let mut normalized = Vec::with_capacity(targets.len());
+        let existing = self.list_translation_targets().0;
+        for raw in targets {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "translation target language must not be blank",
+                ));
+            }
+            let target = match crate::settings::validate_new_translation_target(trimmed) {
+                Ok(canonical) => canonical,
+                Err(_) if existing.iter().any(|item| item == trimmed) => trimmed.to_owned(),
+                Err(error) => return Err(error),
+            };
+            if !normalized.contains(&target) {
+                normalized.push(target);
+            }
+        }
+        self.mutate_translation_targets(move |preferences| {
+            preferences.translation_target_languages = normalized;
+            if !preferences
+                .translation_target_languages
+                .contains(&preferences.translation_target_language)
+            {
+                preferences.translation_target_language = preferences
+                    .translation_target_languages
+                    .first()
+                    .cloned()
+                    .unwrap_or_default();
+            }
+            Ok(())
+        })
+    }
+
+    pub fn add_translation_target(
+        &self,
+        target: String,
+    ) -> Result<crate::SettingsUpdateOutcome, BackendError> {
+        let canonical = crate::settings::validate_new_translation_target(&target)?;
+        self.mutate_translation_targets(move |preferences| {
+            let mut list = crate::settings::effective_translation_targets(preferences);
+            if !list.contains(&canonical) {
+                list.push(canonical.clone());
+            }
+            if preferences.translation_target_language.trim().is_empty() {
+                preferences.translation_target_language = canonical;
+            }
+            preferences.translation_target_languages = list;
+            Ok(())
+        })
+    }
+
+    pub fn delete_translation_target(
+        &self,
+        target: String,
+    ) -> Result<crate::SettingsUpdateOutcome, BackendError> {
+        let canonical = crate::settings::canonical_translation_target(&target);
+        self.mutate_translation_targets(move |preferences| {
+            let mut list = crate::settings::effective_translation_targets(preferences);
+            if !canonical.is_empty() {
+                list.retain(|item| item != &canonical);
+            }
+            preferences.translation_target_languages = list;
+            if !canonical.is_empty()
+                && crate::settings::canonical_translation_target(
+                    &preferences.translation_target_language,
+                ) == canonical
+            {
+                preferences.translation_target_language = preferences
+                    .translation_target_languages
+                    .first()
+                    .cloned()
+                    .unwrap_or_default();
+            }
+            Ok(())
+        })
+    }
+
+    pub fn reorder_translation_targets(
+        &self,
+        targets: Vec<String>,
+    ) -> Result<crate::SettingsUpdateOutcome, BackendError> {
+        self.mutate_translation_targets(move |preferences| {
+            let current = crate::settings::effective_translation_targets(preferences);
+            let ordered = crate::settings::ordered_translation_targets(targets);
+            if ordered.len() != current.len()
+                || ordered.iter().any(|item| !current.contains(item))
+            {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "reordered translation targets must match configured languages",
+                ));
+            }
+            preferences.translation_target_languages = ordered;
+            Ok(())
+        })
+    }
+
+    pub fn select_translation_target(
+        &self,
+        target: Option<String>,
+    ) -> Result<crate::SettingsUpdateOutcome, BackendError> {
+        self.mutate_translation_targets(move |preferences| {
+            let mut list = crate::settings::effective_translation_targets(preferences);
+            match target {
+                Some(raw) if !raw.trim().is_empty() => {
+                    let canonical = crate::settings::canonical_translation_target(&raw);
+                    if !list.contains(&canonical) {
+                        let validated = crate::settings::validate_new_translation_target(&raw)?;
+                        list.push(validated.clone());
+                        preferences.translation_target_language = validated;
+                    } else {
+                        preferences.translation_target_language = canonical;
+                    }
+                    preferences.translation_target_languages = list;
+                }
+                _ => {
+                    preferences.translation_target_language.clear();
+                    preferences.translation_target_languages = list;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn mutate_translation_targets(
+        &self,
+        mutate: impl FnOnce(&mut UserPreferences) -> Result<(), BackendError>,
+    ) -> Result<crate::SettingsUpdateOutcome, BackendError> {
+        let _write_guard = self
+            .settings_write_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut next = self.preferences.get();
+        mutate(&mut next)?;
+        self.preferences.update(|current| {
+            current.translation_target_languages = next.translation_target_languages.clone();
+            current.translation_target_language = next.translation_target_language.clone();
+        })?;
+        self.publish_preferences_changed();
+        Ok(crate::SettingsUpdateOutcome {
+            preferences: self.preferences.get(),
+            reconciled_hotkey_count: 0,
+            effects: crate::SettingsEffectPlan::default(),
+        })
     }
 
     pub fn siwc_service(&self) -> Result<Arc<crate::siwc::SiwcService>, BackendError> {
@@ -8656,9 +8842,13 @@ impl OpenLessBackend {
     }
 
     pub fn clear_history(&self) -> Result<(), BackendError> {
-        self.history.clear()?;
+        self.clear_history_with_removed_ids().map(|_| ())
+    }
+
+    pub fn clear_history_with_removed_ids(&self) -> Result<Vec<String>, BackendError> {
+        let ids = self.history.clear_with_removed_ids()?;
         self.publish_history_changed();
-        Ok(())
+        Ok(ids)
     }
 
     fn publish_history_changed(&self) {
@@ -9043,6 +9233,20 @@ impl OpenLessBackend {
         Ok(rule)
     }
 
+    pub fn save_correction_rule(
+        &self,
+        id: Option<&str>,
+        pattern: String,
+        replacement: String,
+        enabled: Option<bool>,
+    ) -> Result<CorrectionRule, BackendError> {
+        let rule = self
+            .correction_rules
+            .save(id, pattern, replacement, enabled)?;
+        self.publish_vocabulary_changed();
+        Ok(rule)
+    }
+
     pub fn remove_correction_rule(&self, id: &str) -> Result<(), BackendError> {
         self.correction_rules.remove(id)?;
         self.publish_vocabulary_changed();
@@ -9282,6 +9486,49 @@ impl OpenLessBackend {
             .await
     }
 
+    /// Starts a dictation session with an explicit session-local translation
+    /// target language override without mutating persisted user preferences.
+    pub async fn start_dictation_with_translation_target(
+        &self,
+        options: DictationStartOptions,
+        target_language: Option<String>,
+    ) -> Result<SessionId, BackendError> {
+        self.start_dictation_with_translation_target_and_observer(
+            options,
+            target_language,
+            |_| Ok(()),
+        )
+        .await
+    }
+
+    /// Starts a dictation session with an explicit session-local translation
+    /// target language override AND invokes `on_reserved(session_id)` BEFORE
+    /// any recorder or transcription engine starts.
+    pub async fn start_dictation_with_translation_target_and_observer(
+        &self,
+        options: DictationStartOptions,
+        target_language: Option<String>,
+        on_reserved: impl FnOnce(SessionId) -> Result<(), BackendError> + Send,
+    ) -> Result<SessionId, BackendError> {
+        let mut reservation = self.reserve_dictation_session(&options, None)?;
+        let session_id = reservation.session_id;
+        let admission =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_reserved(session_id)))
+                .unwrap_or_else(|_| {
+                    Err(BackendError::new(
+                        BackendErrorCode::Platform,
+                        "host reservation observer failed",
+                    ))
+                });
+        if let Err(error) = admission {
+            self.schedule_pending_audio_capture_discard(reservation.pending_capture.take());
+            let _ = self.cancel_dictation(Some(session_id)).await;
+            return Err(error);
+        }
+        self.start_reserved_dictation_policy(reservation, options, false, target_language)
+            .await
+    }
+
     /// Bind a host's already-authorized request to the actual Core session before
     /// context/credential awaits or any recording engine can run. The observer is
     /// synchronous bookkeeping only: it must not call platform/UI services or
@@ -9353,7 +9600,8 @@ impl OpenLessBackend {
             let _ = self.cancel_dictation(Some(reservation.session_id)).await;
             return Err(error);
         }
-        self.start_reserved_dictation_policy(reservation, options, true).await
+        self.start_reserved_dictation_policy(reservation, options, true, None)
+            .await
     }
 
     async fn start_reserved_dictation(
@@ -9361,7 +9609,8 @@ impl OpenLessBackend {
         reservation: DictationReservation,
         options: DictationStartOptions,
     ) -> Result<SessionId, BackendError> {
-        self.start_reserved_dictation_policy(reservation, options, false).await
+        self.start_reserved_dictation_policy(reservation, options, false, None)
+            .await
     }
 
     async fn start_reserved_dictation_policy(
@@ -9369,6 +9618,7 @@ impl OpenLessBackend {
         reservation: DictationReservation,
         options: DictationStartOptions,
         terminal_silence_stop: bool,
+        session_translation_target: Option<String>,
     ) -> Result<SessionId, BackendError> {
         let DictationReservation {
             session_id,
@@ -9413,6 +9663,13 @@ impl OpenLessBackend {
             Ok(mut context) => {
                 if terminal_silence_stop {
                     context.recording.silence_after_ms = Some(15_000);
+                }
+                if let Some(target) = session_translation_target
+                    .as_deref()
+                    .map(crate::settings::canonical_translation_target)
+                    .filter(|value| !value.is_empty())
+                {
+                    context.apply_session_translation_target(target, options.translation_requested);
                 }
                 Arc::new(context)
             }
@@ -9778,6 +10035,41 @@ impl OpenLessBackend {
         .await
     }
 
+    /// Stops a dictation session and returns the completed transcript immediately
+    /// while committing history, vocabulary hits, and activity stats asynchronously
+    /// on a background blocking thread. Call `flush_pending_persistence()` before
+    /// reading history/activity or shutting down to observe all committed writes.
+    pub async fn stop_dictation_session_fast(
+        self: &Arc<Self>,
+        session_id: SessionId,
+    ) -> Result<DictationResult, BackendError> {
+        self.stop_dictation_session_inner(
+            Some(session_id),
+            DictationStopOptions::default(),
+            None,
+            Some(Arc::clone(self)),
+        )
+        .await
+    }
+
+    /// Waits for any background `stop_dictation_session_fast` persistence tasks
+    /// to finish committing to SQLite.
+    pub async fn flush_pending_persistence(&self) {
+        loop {
+            let notified = self.persistence_drained.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self
+                .pending_persistence_count
+                .load(std::sync::atomic::Ordering::Acquire)
+                == 0
+            {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     /// Preserve the recorded question while releasing Dictation before QA takes over.
     pub async fn stop_dictation_for_qa(
         &self,
@@ -9793,9 +10085,20 @@ impl OpenLessBackend {
 
     pub async fn stop_dictation_session_with_options(
         &self,
+        expected_session_id: Option<SessionId>,
+        options: DictationStopOptions,
+        output_target: Option<DictationOutputTarget>,
+    ) -> Result<DictationResult, BackendError> {
+        self.stop_dictation_session_inner(expected_session_id, options, output_target, None)
+            .await
+    }
+
+    async fn stop_dictation_session_inner(
+        &self,
         mut expected_session_id: Option<SessionId>,
         options: DictationStopOptions,
         output_target: Option<DictationOutputTarget>,
+        defer_persistence_host: Option<Arc<Self>>,
     ) -> Result<DictationResult, BackendError> {
         let (session_id, context, context_changed) = loop {
             // Register before inspecting the phase so a Starting -> Recording
@@ -10459,19 +10762,47 @@ impl OpenLessBackend {
         // Reuse the same identity-checked reset as failure/cancellation. A
         // delayed successful completion must not clear its successor's state,
         // transcript, silence detector or physical-hotkey generation.
+        // Register before releasing the session: a new start can flush as soon
+        // as it observes Idle, including while async cleanup is still running.
+        let deferred = defer_persistence_host.map(|host| {
+            self.pending_persistence_count
+                .fetch_add(1, Ordering::AcqRel);
+            let pending = PendingDictationPersistence {
+                count: Arc::clone(&self.pending_persistence_count),
+                drained: Arc::clone(&self.persistence_drained),
+            };
+            (host, pending)
+        });
         self.reset_dictation_session(session_id);
         self.cleanup_voice_activation_after_dictation(session_id)
             .await;
-        self.persist_completed_dictation(
-            &context,
-            &result,
-            insert_outcome,
-            &engine_result,
-            &references,
-        );
-        self.cleanup_cloud_note(session_id, true)?;
-        host_result?;
-        Ok(result)
+        if let Some((host, pending)) = deferred {
+            let result_clone = result.clone();
+            tokio::task::spawn_blocking(move || {
+                let _pending = pending;
+                host.persist_completed_dictation(
+                    &context,
+                    &result_clone,
+                    insert_outcome,
+                    &engine_result,
+                    &references,
+                );
+                let _ = host.cleanup_cloud_note(session_id, true);
+            });
+            host_result?;
+            Ok(result)
+        } else {
+            self.persist_completed_dictation(
+                &context,
+                &result,
+                insert_outcome,
+                &engine_result,
+                &references,
+            );
+            self.cleanup_cloud_note(session_id, true)?;
+            host_result?;
+            Ok(result)
+        }
     }
 
     fn history_source_for_context(context: &DictationContext) -> HistorySource {
