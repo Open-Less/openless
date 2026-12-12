@@ -107,7 +107,7 @@ body,
 
 .ask-thread,
 .ask-presentation[data-expanded='true'] .window-bar {
-  animation: ask-reveal-chat var(--duration-md) 190ms var(--ease-out-strong) both;
+  animation: ask-reveal-chat var(--duration-md) 40ms var(--ease-out-strong) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -128,7 +128,7 @@ body,
   height: 100%;
   align-items: center;
   flex-direction: column;
-  padding: 18px clamp(12px, 4vw, 24px) 22px;
+  padding: 54px clamp(16px, 4vw, 28px) 26px;
 }
 
 .composer-surface {
@@ -422,7 +422,12 @@ button:focus-visible {
   color: var(--ol-ink);
 }
 
-.user-bubble,
+.user-bubble {
+  background: linear-gradient(180deg, rgba(57, 121, 243, 0.16) 0%, rgba(37, 99, 235, 0.1) 100%);
+  border: 1px solid rgba(57, 121, 243, 0.24);
+  color: #0f172a;
+}
+
 .attachment-card {
   background: var(--ol-surface-2);
 }
@@ -435,7 +440,8 @@ button:focus-visible {
 }
 
 .assistant-text {
-  color: var(--ol-ink-2);
+  color: #111827;
+  letter-spacing: 0.01em;
 }
 
 .icon-button,
@@ -902,9 +908,23 @@ button:focus-visible {
 }
 
 .dark .user-bubble {
-  background: linear-gradient(180deg, rgba(57, 121, 243, 0.28) 0%, rgba(37, 99, 235, 0.18) 100%);
-  border: 1px solid rgba(167, 199, 255, 0.24);
-  color: #eef5ff;
+  background: linear-gradient(180deg, rgba(57, 121, 243, 0.34) 0%, rgba(37, 99, 235, 0.22) 100%);
+  border: 1px solid rgba(167, 199, 255, 0.34);
+  color: #ffffff;
+}
+
+.dark .assistant-text {
+  color: #f3f7ff;
+}
+
+.dark .turn-action-btn {
+  border-color: rgba(167, 199, 255, 0.24);
+  color: rgba(220, 234, 255, 0.84);
+}
+
+.dark .composer [data-slot='prompt-box'] {
+  border-color: rgba(167, 199, 255, 0.22);
+  background: rgba(20, 29, 44, 0.92);
 }
 
 .dark .ask-presentation[data-expanded='true'] #close-window {

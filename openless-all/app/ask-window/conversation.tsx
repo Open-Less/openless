@@ -31,7 +31,7 @@ import {
 export { hasSourcesOrSearch, searchNoteForTurn, statusFor } from './client';
 
 const FADE =
-  'linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.04) 20px, rgba(0,0,0,0.15) 48px, rgba(0,0,0,0.35) 80px, rgba(0,0,0,0.6) 112px, rgba(0,0,0,0.85) 144px, black 176px, black calc(100% - 28px), transparent 100%)';
+  'linear-gradient(to bottom, transparent 0, black 16px, black calc(100% - 16px), transparent 100%)';
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -194,7 +194,7 @@ export function ConversationLayout({
               setJumpVisible(isOverflowing && !atBottom);
             }}
           >
-            <div ref={listRef} className="ask-thread-list flex flex-col gap-5 pt-9 pb-2">
+            <div ref={listRef} className="ask-thread-list flex flex-col gap-5 pt-1 pb-2">
               {turns.map((turn) => {
                 const { state, label } = statusFor(turn, locale);
                 const answerText = turn.assistantMessage?.text ?? '';
@@ -213,8 +213,8 @@ export function ConversationLayout({
                 return (
                   <motion.article
                     key={turn.turnId}
-                    initial={{ opacity: 0, y: reduced ? 0 : 12, filter: reduced ? 'none' : 'blur(4px)' }}
-                    animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                    initial={{ opacity: 0, y: reduced ? 0 : 8 }}
+                    animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: (reduced ? motionDuration.reduced : motionDuration.md) / 1000, ease: motionCurve.out }}
                     className="flex flex-col gap-3"
                   >
@@ -222,7 +222,7 @@ export function ConversationLayout({
                       className="flex flex-col items-end gap-1.5"
                       data-message-id={turn.userMessage.messageId}
                     >
-                      <div className="user-bubble max-w-[80%] rounded-[20px] px-4 py-2.5 font-runde text-[15px] leading-6 whitespace-pre-wrap break-words">
+                      <div className="user-bubble max-w-[85%] rounded-[20px] px-4 py-2.5 font-runde text-[15px] font-medium leading-[1.55] whitespace-pre-wrap break-words">
                         {turn.userMessage.text && <p>{turn.userMessage.text}</p>}
                         {turn.attachments.length > 0 && (
                           <ul className="sent-attachments" aria-label="Sent attachments">
@@ -233,7 +233,7 @@ export function ConversationLayout({
                         )}
                       </div>
                     </div>
-                    <div className="flex flex-col gap-1.5">
+                    <div className="flex flex-col gap-2">
                       <div style={{ minHeight: 24 }}>
                         <AiStatus state={state} label={label} />
                       </div>
@@ -242,7 +242,7 @@ export function ConversationLayout({
                         <p
                           key={turn.assistantMessage.messageId}
                           data-message-id={turn.assistantMessage.messageId}
-                          className="assistant-text font-runde text-[15px] leading-6 whitespace-pre-wrap break-words"
+                          className="assistant-text font-runde text-[15.5px] leading-[1.68] whitespace-pre-wrap break-words"
                         >
                           {turn.assistantMessage.text}
                         </p>

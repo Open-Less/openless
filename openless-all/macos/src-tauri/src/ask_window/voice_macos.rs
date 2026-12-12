@@ -373,10 +373,28 @@ async fn listen(desktop: Weak<Desktop>, mut inbox: mpsc::UnboundedReceiver<Messa
                         });
                         let desktop_task = desktop.clone();
                         tauri::async_runtime::spawn(async move {
-                            let result = desktop_task.backend.start_dictation_for_ask_composer(id, || {
-                                !cancelled.load(Ordering::Acquire)
-                                    && desktop_task.voice_qa_epoch() == epoch
-                            }).await;
+                            let mut attempt = 0u8;
+                            let result = loop {
+                                let res = desktop_task
+                                    .backend
+                                    .start_dictation_for_ask_composer(id, || {
+                                        !cancelled.load(Ordering::Acquire)
+                                            && desktop_task.voice_qa_epoch() == epoch
+                                    })
+                                    .await;
+                                match res {
+                                    Err(ref error)
+                                        if error.code == BackendErrorCode::Busy
+                                            && attempt < 12
+                                            && !cancelled.load(Ordering::Acquire)
+                                            && desktop_task.voice_qa_epoch() == epoch =>
+                                    {
+                                        attempt += 1;
+                                        tokio::time::sleep(Duration::from_millis(25)).await;
+                                    }
+                                    other => break other,
+                                }
+                            };
                             if let Err(error) = result {
                                 let _ = desktop_task.voice.tx.send(Message::VoiceQaStartFailed {
                                     gesture_id,

@@ -718,41 +718,69 @@ fn ordinary_space_other_modifier_combos_and_fn_companion_keys_preserved() {
     assert!(!voice_qa_is_active());
 }
 
-// 9. Fn held >= FN_GRACE (150ms) before Space when dictation binding is Fn does NOT hijack
+// 9. Fn held >= FN_GRACE (150ms) before Space when dictation binding is Fn upgrades cleanly to
+// Voice Q&A by cancelling the just-started ordinary dictation via Combined edge.
 #[test]
-fn fn_held_past_grace_before_space_does_not_hijack_ordinary_dictation() {
+fn fn_held_past_grace_before_space_upgrades_to_voice_qa_and_cancels_ordinary_dictation() {
     let (_guard, desktop) = acquire_harness();
-    assert_eq!(
-        set_binding(&fn_binding(), HotkeyMode::Hold),
-        Availability::Available
-    );
+    for mode in [HotkeyMode::Hold, HotkeyMode::Auto, HotkeyMode::Toggle] {
+        reset_physical_state();
+        finish_voice_qa(None);
+        desktop.reset_records();
+        desktop.ports.set_ordinary_dictation_active(false);
+        assert_eq!(set_binding(&fn_binding(), mode), Availability::Available);
 
-    assert_eq!(keyboard_edge(KEY_FN, true, false, false), Disposition::Pass);
-    std::thread::sleep(Duration::from_millis(180));
+        assert_eq!(keyboard_edge(KEY_FN, true, false, false), Disposition::Pass);
+        std::thread::sleep(Duration::from_millis(180));
 
-    // Ordinary Fn dictation has already committed after FN_GRACE.
-    let edges = wait_for_dictation_edges(&desktop, 1);
-    assert!(matches!(
-        edges[0],
-        (DictationHotkeyEdge::Pressed { .. }, Some(FnCommit::Held))
-    ));
+        // Ordinary Fn dictation has already committed after FN_GRACE.
+        let edges = wait_for_dictation_edges(&desktop, 1);
+        assert!(matches!(
+            edges[0],
+            (DictationHotkeyEdge::Pressed { .. }, Some(FnCommit::Held))
+        ));
+        desktop.ports.set_ordinary_dictation_active(true);
 
-    // Pressing Space now must NOT start Voice Q&A and must NOT abort ordinary dictation.
-    assert_eq!(
-        keyboard_edge(KEY_SPACE, true, false, false),
-        Disposition::Stock
-    );
-    assert_eq!(
-        keyboard_edge(KEY_SPACE, false, false, false),
-        Disposition::Stock
-    );
-    assert!(!voice_qa_is_active());
-    assert!(desktop.voice_qa_actions().is_empty());
+        // Pressing Space while still holding that same Fn press upgrades to Voice Q&A,
+        // cancelling the just-started ordinary dictation with Combined.
+        assert_eq!(
+            keyboard_edge(KEY_SPACE, true, false, false),
+            Disposition::Consume
+        );
+        assert!(voice_qa_is_active());
 
-    assert_eq!(keyboard_edge(KEY_FN, false, false, false), Disposition::Pass);
-    let edges = wait_for_dictation_edges(&desktop, 2);
-    assert!(matches!(edges[1], (DictationHotkeyEdge::Released { .. }, None)));
-    assert!(desktop.voice_qa_actions().is_empty());
+        let edges = wait_for_dictation_edges(&desktop, 2);
+        assert!(matches!(
+            edges[1],
+            (DictationHotkeyEdge::Combined { .. }, None)
+        ));
+        let actions = wait_for_voice_qa_count(&desktop, 1);
+        let gesture_id = match actions[0] {
+            VoiceQaGestureAction::Start { gesture_id } => gesture_id,
+            other => panic!("expected Start, got {other:?}"),
+        };
+
+        // Releasing Space and Fn arms recording; pressing Fn again stops and submits.
+        assert_eq!(
+            keyboard_edge(KEY_SPACE, false, false, false),
+            Disposition::Consume
+        );
+        assert_eq!(keyboard_edge(KEY_FN, false, false, false), Disposition::Pass);
+        settle_async();
+        assert_eq!(desktop.voice_qa_actions().len(), 1);
+
+        assert_eq!(keyboard_edge(KEY_FN, true, false, false), Disposition::Pass);
+        assert_eq!(keyboard_edge(KEY_FN, false, false, false), Disposition::Pass);
+        let actions = wait_for_voice_qa_count(&desktop, 2);
+        assert_eq!(
+            actions,
+            vec![
+                VoiceQaGestureAction::Start { gesture_id },
+                VoiceQaGestureAction::StopAndSubmit { gesture_id },
+            ]
+        );
+        finish_voice_qa(Some(gesture_id));
+    }
 }
 
 // 10. Busy (ordinary_dictation_is_active() == true) blocks Voice Q&A

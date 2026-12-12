@@ -376,6 +376,7 @@ struct Held {
     stroke: Arc<Stroke>,
     chord_taken: bool,
     companion: bool,
+    started_while_ordinary_active: bool,
 }
 
 struct Stroke {
@@ -413,6 +414,7 @@ enum Message {
     Abort(u64),
     Escape,
     VoiceQa(VoiceQaGestureAction),
+    VoiceQaUpgrade { stroke_id: u64, gesture_id: u64 },
 }
 
 impl Native {
@@ -501,6 +503,7 @@ impl Native {
         }
         if down && key != FN_KEY && key != SPACE {
             self.fn_only_down_clean = false;
+            self.fn_dismiss_at = None;
         }
         if key == ESCAPE {
             if !down && std::mem::take(&mut self.voice_qa_escape_captured) {
@@ -620,22 +623,25 @@ impl Native {
                     if disabled
                         || !crate::build_identity::ask_anything_available()
                         || crate::unicode_keystroke::is_secure_input_enabled()
-                        || desktop.ports.ordinary_dictation_is_active()
                     {
                         return false;
                     }
-                    let dismissed_chord =
-                        fn_dismiss_at.is_some_and(|at| at.elapsed() < FN_GRACE);
+                    let dismissed_chord = fn_dismiss_at.is_some();
+                    let mut upgrade_stroke_id: Option<u64> = None;
                     let can_start = if dismissed_chord {
-                        *fn_dismiss_at = None;
-                        *fn_stop_consumed = false;
-                        true
+                        if desktop.ports.ordinary_dictation_is_active() {
+                            false
+                        } else {
+                            *fn_dismiss_at = None;
+                            *fn_stop_consumed = false;
+                            true
+                        }
                     } else if binding.is_some_and(is_mac_fn) {
                         if let Some(held_state) = held.as_mut().filter(|held_state| {
                             is_mac_fn(held_state.stroke.binding)
                                 && !held_state.chord_taken
                                 && !held_state.companion
-                                && held_state.stroke.at.elapsed() < FN_GRACE
+                                && !held_state.started_while_ordinary_active
                         }) {
                             held_state.chord_taken = true;
                             let stroke_id = held_state.stroke.id;
@@ -644,23 +650,27 @@ impl Native {
                                 *paired_primary = None;
                             }
                             *released_fn_tap = None;
-                            let _ = tx.send(Message::Abort(stroke_id));
+                            upgrade_stroke_id = Some(stroke_id);
                             true
                         } else {
                             false
                         }
                     } else {
-                        *fn_only_down_clean
+                        !desktop.ports.ordinary_dictation_is_active() && *fn_only_down_clean
                     };
                     if !can_start {
                         return false;
                     }
                     *fn_only_down_clean = false;
                     let gesture_id = next_voice_qa_gesture_id();
-                    if tx
-                        .send(Message::VoiceQa(VoiceQaGestureAction::Start { gesture_id }))
-                        .is_err()
-                    {
+                    let msg = match upgrade_stroke_id {
+                        Some(stroke_id) => Message::VoiceQaUpgrade {
+                            stroke_id,
+                            gesture_id,
+                        },
+                        None => Message::VoiceQa(VoiceQaGestureAction::Start { gesture_id }),
+                    };
+                    if tx.send(msg).is_err() {
                         return false;
                     }
                     *voice_qa = VoiceQaState::RecordingAwaitRelease {
@@ -918,16 +928,19 @@ impl Native {
         if binding.key.is_some() {
             self.paired_primary = Some((key, disposition));
         }
+        let started_while_ordinary_active = desktop.ports.ordinary_dictation_is_active();
         self.held = Some(Held {
             stroke,
             chord_taken: false,
             companion: false,
+            started_while_ordinary_active,
         });
         disposition
     }
 
     fn abort_for_companion(&mut self, tx: &mpsc::UnboundedSender<Message>) {
         self.fn_only_down_clean = false;
+        self.fn_dismiss_at = None;
         if let Some(held) = self
             .held
             .as_mut()
@@ -1134,6 +1147,40 @@ async fn dispatch(desktop: Weak<Desktop>, mut receiver: mpsc::UnboundedReceiver<
             }
             Message::VoiceQa(action) => {
                 desktop.on_voice_qa_gesture(action);
+            }
+            Message::VoiceQaUpgrade {
+                stroke_id,
+                gesture_id,
+            } => {
+                if let Some(state) = current
+                    .as_mut()
+                    .filter(|state| state.stroke.id == stroke_id && !state.completed)
+                {
+                    state.completed = true;
+                    if state.started && !state.stop_only {
+                        match state.stroke.origin {
+                            Origin::Ordinary => {
+                                desktop
+                                    .ports
+                                    .ordinary_dictation_edge(
+                                        DictationHotkeyEdge::Combined {
+                                            press_id: stroke_id,
+                                            at: Instant::now(),
+                                        },
+                                        None,
+                                    )
+                                    .await;
+                            }
+                            Origin::Ask(_) => desktop.voice.cancel_press(stroke_id),
+                        }
+                    }
+                }
+                let still_expecting = RUNTIME.get().is_some_and(|runtime| {
+                    runtime.native.lock().voice_qa.gesture_id() == Some(gesture_id)
+                });
+                if still_expecting {
+                    desktop.on_voice_qa_gesture(VoiceQaGestureAction::Start { gesture_id });
+                }
             }
         }
     }

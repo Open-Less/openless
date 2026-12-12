@@ -691,13 +691,30 @@ function AskScreen({ client }: { client: AskClient }) {
     const syncHeight = () => {
       rafId = undefined;
       if (!shown.current) return;
+      const surface = frame.querySelector<HTMLElement>('.transcript-surface');
+      const thread = frame.querySelector<HTMLElement>('.ask-thread');
       const list = frame.querySelector<HTMLElement>('.ask-thread-list');
       const composer = frame.querySelector<HTMLElement>('.composer-content');
-      const listHeight = list ? Math.ceil(list.getBoundingClientRect().height) : 0;
+      const listHeight = list ? Math.ceil(Math.max(list.scrollHeight, list.getBoundingClientRect().height)) : 0;
       const composerHeight = composer ? Math.ceil(composer.getBoundingClientRect().height) : 0;
       if (listHeight === 0 && composerHeight === 0) return;
-      // 44px surface vertical padding + 16px breathing room between thread and composer
-      const desired = Math.ceil(listHeight + composerHeight + 60);
+      const surfaceStyle = surface ? window.getComputedStyle(surface) : null;
+      const surfacePadding = surfaceStyle
+        ? (Number.parseFloat(surfaceStyle.paddingTop) || 0) +
+          (Number.parseFloat(surfaceStyle.paddingBottom) || 0)
+        : 80;
+      const threadStyle = thread ? window.getComputedStyle(thread) : null;
+      const threadPadding = threadStyle
+        ? (Number.parseFloat(threadStyle.paddingTop) || 0) +
+          (Number.parseFloat(threadStyle.paddingBottom) || 0)
+        : 16;
+      const composerStyle = composer ? window.getComputedStyle(composer) : null;
+      const composerMargin = composerStyle
+        ? (Number.parseFloat(composerStyle.marginTop) || 0) +
+          (Number.parseFloat(composerStyle.marginBottom) || 0)
+        : 12;
+      // Add 16px safety buffer so short/medium answers never trigger premature scroll clipping.
+      const desired = Math.ceil(listHeight + composerHeight + surfacePadding + threadPadding + composerMargin + 16);
       if (Math.abs(desired - lastRequestedHeight.current) < 4) return;
       lastRequestedHeight.current = desired;
       void client.resizeWindow?.(desired).catch(() => {});
