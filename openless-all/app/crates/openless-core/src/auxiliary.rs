@@ -1319,13 +1319,23 @@ mod tests {
             &endpoint,
         )
         .await;
-        write_omni_secret(
-            &credentials,
-            "openai",
-            crate::credentials::OMNI_MODEL_ACCOUNT,
-            "gpt-audio-test",
-        )
-        .await;
+        // Desktop unscoped reads return the active channel's model.
+        credentials
+            .set_active_provider(ProviderSlot::Omni, "gemini".into())
+            .await
+            .unwrap();
+        credentials
+            .write(
+                CredentialKey::new(
+                    crate::credentials::CredentialNamespace::Omni,
+                    None,
+                    crate::credentials::OMNI_MODEL_ACCOUNT,
+                )
+                .unwrap(),
+                SecretValue::new("active-gemini-model"),
+            )
+            .await
+            .unwrap();
         let (service, path) = service_with_credentials(
             Arc::new(FixtureTextPolisher::successful("unused")),
             Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
@@ -1347,6 +1357,10 @@ mod tests {
             .unwrap();
 
         let request_body = server.await.unwrap().pop().unwrap();
+        assert_eq!(
+            request_body["model"].as_str(),
+            crate::provider_rules::default_omni_model("openai")
+        );
         assert_eq!(result.channel, RetranscriptionChannel::Omni);
         assert_eq!(result.asr.provider, "openai");
         assert_eq!(result.text, "整理后的口述内容");

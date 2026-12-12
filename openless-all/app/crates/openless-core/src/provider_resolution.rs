@@ -136,20 +136,9 @@ pub(crate) async fn resolve_omni_provider_invocation(
 ) -> Result<ProviderInvocation, BackendError> {
     let channel_id = ProviderChannelId::new(provider_id)?;
     let provider_type = ProviderType::new(provider_id)?;
-    let model = match read_scoped_omni_model(credential_store, channel_id.as_str()).await? {
-        Some(model) => Some(model),
-        None => {
-            let legacy_key =
-                CredentialKey::new(CredentialNamespace::Omni, None, OMNI_MODEL_ACCOUNT)?;
-            match credential_store.read(legacy_key).await {
-                Ok(value) => value
-                    .map(crate::credentials::SecretValue::into_exposed)
-                    .filter(|value| !value.trim().is_empty()),
-                Err(error) if error.code == BackendErrorCode::Unsupported => None,
-                Err(error) => return Err(error),
-            }
-        }
-    };
+    // An unscoped read targets the active channel. Leave the recorded channel's
+    // model unset so the provider builder can apply its own default.
+    let model = read_scoped_omni_model(credential_store, channel_id.as_str()).await?;
     Ok(ProviderInvocation {
         provider_id: channel_id.into_inner(),
         provider_type: provider_type.into_inner(),
