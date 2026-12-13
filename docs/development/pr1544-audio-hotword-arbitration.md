@@ -27,6 +27,14 @@ Exhaustive configuration tests cover NS/model-AEC exclusivity and processor test
 cover legacy/platform echo precedence. Physical device firmware behavior and
 perceptual speech quality are not established by unit tests.
 
+### Settings UI audit
+
+Compared the pinned upstream [AudioSection.vue](https://github.com/MicYou-Dev/MicYou/blob/1d7df165d4720345ef344bb890a196d223307f4a/tauri-app/src/features/settings/components/sections/AudioSection.vue) and [useAudioSettings.ts](https://github.com/MicYou-Dev/MicYou/blob/1d7df165d4720345ef344bb890a196d223307f4a/tauri-app/src/features/settings/composables/useAudioSettings.ts) against the imported DSP settings and the OpenLess capture adapter.
+
+- The settings page follows upstream's gain → AEC → noise mode and strength → comb filter → AGC → speech gate order. EQ retains its own foldout, followed by the processing-chain editor. Page order does not alter the saved chain order. The comb filter now has an explicit switch: off maps to 0%, enabling starts at upstream's 50%.
+- PureVox, RNNoise and spectral subtraction (upstream `Speexdsp` selector) share one selector. The UI displays the same effective ownership as core, shows why competing controls are disabled, and sends non-conflicting settings on save. Light AEC can coexist with a software denoiser; model AEC cannot. Hosts without speaker-reference capture do not offer software AEC activation. Android keeps its device effects and opt-in spectrum monitor.
+- Neither the upstream page nor the imported settings struct exposes high-pass, DC removal or a configurable limiter. OpenLess's fixed anti-alias filter is not a high-pass/DC filter; MicYou's output soft clip is fixed, so the UI describes it rather than offering a no-op control. Upstream playback buffering and plugin nodes are not OpenLess microphone DSP parameters.
+
 ## Opt-in subscription in Unified Context Lexicon Hub
 
 No default feed, bundled hotword list, network access, or closed-source data was

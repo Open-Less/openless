@@ -532,6 +532,8 @@ function VoiceEnhancementSection() {
       <div>
         <AudioDspSettings
           page
+          softwareAecSupported={platformCaps?.platform === 'desktop' && !platformCaps.linuxHost}
+          playbackEchoEnabled={prefs.echoCancellationEnabled}
           value={prefs.audioDsp}
           onChange={(audioDsp) => void updatePrefs((current) => ({ ...current, audioDsp }))}
         />

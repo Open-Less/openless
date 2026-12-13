@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AudioDspConfig, AudioDspStage } from '../../api/contracts';
-import { audioEqualizerPresets, defaultAudioDsp, equalizerFrequencies } from '../../lib/audioDsp';
+import { audioEqualizerPresets, defaultAudioDsp, equalizerFrequencies, resolveAudioDspEffects } from '../../lib/audioDsp';
 import { isAndroid } from '../../runtime/platform';
 import { AndroidAudioEffects } from './AndroidAudioEffects';
 import { SelectLite } from '../../components/ui/SelectLite';
@@ -13,16 +13,19 @@ export function AudioDspSettings({
   value,
   onChange,
   page = false,
+  softwareAecSupported,
+  playbackEchoEnabled = false,
 }: {
   value?: AudioDspConfig;
   onChange: (value: AudioDspConfig) => void;
   page?: boolean;
+  softwareAecSupported: boolean;
+  playbackEchoEnabled?: boolean;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(page);
   const [draft, setDraft] = useState<AudioDspConfig>({ ...defaultAudioDsp, ...value });
   const draftRef = useRef(draft);
-  draftRef.current = draft;
   useEffect(() => {
     const next = { ...defaultAudioDsp, ...value };
     draftRef.current = next;
@@ -30,11 +33,21 @@ export function AudioDspSettings({
   }, [value]);
   const label = (key: string, fallback: string) =>
     t(`settings.recording.dsp.${key}`, { defaultValue: fallback });
-  const save = (patch: Partial<AudioDspConfig>) => {
-    const next = { ...draftRef.current, ...patch };
+  const effects = resolveAudioDspEffects(draft, playbackEchoEnabled);
+  const commit = () => {
+    const next = resolveAudioDspEffects(draftRef.current, playbackEchoEnabled).config;
     draftRef.current = next;
     setDraft(next);
     onChange(next);
+  };
+  const save = (patch: Partial<AudioDspConfig>) => {
+    draftRef.current = { ...draftRef.current, ...patch };
+    commit();
+  };
+  const changeSlider = (patch: Partial<AudioDspConfig>) => {
+    const next = { ...draftRef.current, ...patch };
+    draftRef.current = next;
+    setDraft(next);
   };
   const slider = (
     field: keyof AudioDspConfig,
@@ -51,12 +64,8 @@ export function AudioDspSettings({
           max={max}
           step={1}
           value={draft[field] as number}
-          onValueChange={(value) => {
-            const next = { ...draftRef.current, [field]: value };
-            draftRef.current = next;
-            setDraft(next);
-          }}
-          onValueCommitted={() => onChange(draftRef.current)}
+          onValueChange={(value) => changeSlider({ [field]: value })}
+          onValueCommitted={commit}
         />
         <output style={{ minWidth: 52, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
           {draft[field] as number}
@@ -66,7 +75,7 @@ export function AudioDspSettings({
     </SettingRow>
   );
   const stageLabels: Record<AudioDspStage, string> = {
-    acousticEchoCancellation: label('aec', 'Echo cancellation'),
+    acousticEchoCancellation: label('softwareAec', 'Software echo cancellation'),
     noiseReduction: label('noise', 'Noise reduction'),
     dereverb: label('dereverb', 'Comb filter'),
     equalizer: label('equalizer', 'Equalizer'),
@@ -81,6 +90,15 @@ export function AudioDspSettings({
     [order[index], order[target]] = [order[target], order[index]];
     save({ processingOrder: order });
   };
+  const aecHint = effects.aecBlockedBy === 'systemAec'
+    ? label('blockedBySystemAec', 'Turn off system echo cancellation to use software echo cancellation.')
+    : effects.aecBlockedBy === 'systemNoise'
+      ? label('blockedBySystemNoise', 'Turn off system noise suppression to use software echo cancellation or noise reduction.')
+      : effects.aecBlockedBy === 'playbackEcho'
+        ? label('blockedByPlaybackEcho', 'Turn off playback echo cancellation to use this mode.')
+        : !softwareAecSupported
+          ? label('softwareAecUnavailable', 'The recording host does not provide a speaker reference for this effect.')
+          : label('softwareAecHint', 'Requires a speaker reference. Model mode also suppresses noise and turns off separate noise reduction.');
   const body = (
     <>
       {!page && (
@@ -88,47 +106,68 @@ export function AudioDspSettings({
           {label('description', 'Adjust noise reduction, echo cancellation, volume and equalization.')}
         </p>
       )}
-      <SettingRow
-        label={stageLabels.acousticEchoCancellation}
-        desc={label('aecHint', 'Reduces speaker playback picked up by the microphone.')}
-      >
+      {isAndroid() && expanded && <AndroidAudioEffects value={draft} onChange={save} />}
+      {slider('gainDb', stageLabels.amplifier, -50, 50, ' dB')}
+      <SettingRow label={stageLabels.acousticEchoCancellation} desc={aecHint} descriptionPlacement="inline">
         <SelectLite
           ariaLabel={stageLabels.acousticEchoCancellation}
-          value={draft.aecMode}
+          value={effects.config.aecMode}
+          disabled={!!effects.aecBlockedBy || (!softwareAecSupported && effects.config.aecMode === 'off')}
           onChange={(v) => save({ aecMode: v as AudioDspConfig['aecMode'] })}
           options={[
             { value: 'off', label: label('aecOff', 'Off') },
-            { value: 'light', label: label('aecLight', 'Light (low CPU)') },
-            { value: 'model', label: label('aecModel', 'Model (stronger)') },
+            { value: 'light', label: label('aecLight', 'Light (low CPU)'), disabled: !softwareAecSupported },
+            { value: 'model', label: label('aecModel', 'Model (stronger)'), disabled: !softwareAecSupported },
           ]}
         />
       </SettingRow>
-      {draft.aecMode === 'model' && (
+      {softwareAecSupported && effects.config.aecMode === 'model' && (
         <p className="ol-section-note">
           {label('aecModelHint', 'Stronger echo cancellation with higher CPU use.')}
         </p>
       )}
-      {isAndroid() && expanded && <AndroidAudioEffects value={draft} onChange={save} />}
-      <SettingRow label={stageLabels.noiseReduction}>
+      <SettingRow
+        label={stageLabels.noiseReduction}
+        descriptionPlacement="inline"
+        desc={effects.noiseBlockedBy === 'systemNoise'
+          ? label('blockedBySystemNoise', 'Turn off system noise suppression to use software echo cancellation or noise reduction.')
+          : effects.noiseBlockedBy === 'modelAec'
+            ? label('blockedByModelAec', 'Model echo cancellation already suppresses noise. Choose Off or Light above to use a separate denoiser.')
+            : label('singleDenoiser', 'Choose one noise reduction algorithm.')}
+      >
         <SelectLite
           ariaLabel={stageLabels.noiseReduction}
-          value={draft.noiseReduction}
+          value={effects.config.noiseReduction}
+          disabled={!!effects.noiseBlockedBy}
           onChange={(v) => save({ noiseReduction: v as AudioDspConfig['noiseReduction'] })}
           options={[
             { value: 'off', label: label('off', 'Off') },
-            { value: 'rnnoise', label: 'RNNoise' },
             { value: 'purevox', label: 'PureVox 6' },
+            { value: 'rnnoise', label: 'RNNoise' },
             { value: 'spectral', label: label('spectral', 'Spectral subtraction') },
           ]}
         />
       </SettingRow>
-      {draft.noiseReduction !== 'off' &&
+      {effects.config.noiseReduction !== 'off' &&
         slider('noiseStrength', label('strength', 'Noise reduction strength'), 0, 100, '%')}
-      {slider('gainDb', stageLabels.amplifier, -50, 50, ' dB')}
-      <SettingRow label={stageLabels.agc}>
-        <Toggle on={draft.agcEnabled} onToggle={() => save({ agcEnabled: !draft.agcEnabled })} />
+      <SettingRow label={stageLabels.dereverb} desc={label('combHint', 'Adjusts resonance and vocal tone.')}>
+        <Toggle on={draft.dereverbLevel > 0} onToggle={(on) => save({ dereverbLevel: on ? 50 : 0 })} />
       </SettingRow>
-      {draft.agcEnabled && (
+      {draft.dereverbLevel > 0 && slider('dereverbLevel', label('combLevel', 'Comb filter strength'), 1, 100, '%')}
+      <SettingRow
+        label={stageLabels.agc}
+        descriptionPlacement="inline"
+        desc={draft.androidAgcEnabled
+          ? label('blockedBySystemAgc', 'Turn off system automatic gain to use software automatic gain.')
+          : undefined}
+      >
+        <Toggle
+          on={effects.config.agcEnabled}
+          disabled={draft.androidAgcEnabled}
+          onToggle={(agcEnabled) => save({ agcEnabled })}
+        />
+      </SettingRow>
+      {effects.config.agcEnabled && (
         <>
           {slider('agcTarget', label('target', 'Target level'), 0, 100, '%')}
           {slider('agcAttack', label('attack', 'Attack speed'), 1, 100)}
@@ -145,12 +184,8 @@ export function AudioDspSettings({
         slider('vadThresholdDb', label('threshold', 'Speech gate threshold'), -100, 0, ' dB')}
       <details style={{ marginTop: 10 }}>
         <summary style={{ cursor: 'pointer', fontSize: 12 }}>
-          {label('tone', 'Tone and room adjustments')}
+          {stageLabels.equalizer}
         </summary>
-        <p style={{ fontSize: 12, color: 'var(--ol-muted)' }}>
-          {label('combHint', 'Adjusts resonance and vocal tone.')}
-        </p>
-        {slider('dereverbLevel', stageLabels.dereverb, 0, 100, '%')}
         <SettingRow label={stageLabels.equalizer}>
           <Toggle
             on={draft.equalizerEnabled}
@@ -191,11 +226,9 @@ export function AudioDspSettings({
                     onValueChange={(value) => {
                       const bands = [...draftRef.current.equalizerBandsDb];
                       bands[index] = value;
-                      const next = { ...draftRef.current, equalizerBandsDb: bands };
-                      draftRef.current = next;
-                      setDraft(next);
+                      changeSlider({ equalizerBandsDb: bands });
                     }}
-                    onValueCommitted={() => onChange(draftRef.current)}
+                    onValueCommitted={commit}
                   />
                 </label>
               ))}
@@ -207,6 +240,9 @@ export function AudioDspSettings({
         <summary style={{ cursor: 'pointer', fontSize: 12 }}>
           {label('order', 'Processing order')}
         </summary>
+        <p className="ol-section-note">
+          {label('fixedProcessing', 'Anti-alias filtering and output soft clipping are automatic and are not part of this reorderable chain.')}
+        </p>
         <ol style={{ paddingLeft: 20 }}>
           {draft.processingOrder.map((stage, index) => (
             <li key={stage} style={{ fontSize: 12, marginTop: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
