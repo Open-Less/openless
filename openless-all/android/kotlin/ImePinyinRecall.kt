@@ -9,6 +9,64 @@ internal object ImePinyinRecall {
     fun isSpelling(raw: String) = raw.length <= 129 && spelling.matches(raw)
     fun showCandidate(raw: String, text: String) = !text.equals(raw, ignoreCase = true)
 
+    // Only leading boundaries are selectable: selecting one must never drop intervening input.
+    fun boundaries(draft: String): List<String> {
+        val run = draft.dropWhile(::isPinyinHan).substringBefore('\'')
+        if (run.isEmpty() || run.any { it !in 'a'..'z' }) return emptyList()
+        return (minOf(6, run.length) downTo 1).map(run::take)
+            .filter { it.length == 1 || ImePinyinPrior.complete(it) || it in listOf("zh", "ch", "sh") }
+    }
+
+    private val neighbors = buildMap<Char, List<Char>> {
+        val keys = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm").flatMapIndexed { y, row ->
+            row.mapIndexed { x, c -> Triple(c, x + listOf(0.0, .25, .75)[y], y) }
+        }
+        for ((c, x, y) in keys) put(c, keys.filter { (other, u, v) ->
+            other != c && kotlin.math.abs(y - v) <= 1 && kotlin.math.abs(x - u) <= 1
+        }.sortedBy { kotlin.math.abs(it.third - y) }.map { it.first })
+    }
+
+    private fun units(input: String) = ImePinyinPrior.segmented(input).split(' ')
+        .takeIf { it.all(ImePinyinPrior::complete) }?.size ?: 0
+
+    /** One edit only. Prefer fewer complete syllables; never search arbitrary Rime initials. */
+    fun corrections(input: String): List<Pair<String, Int>> {
+        if (input.length !in 3..24 || input.any { it !in 'a'..'z' }) return emptyList()
+        val variants = linkedSetOf<String>()
+        for (i in 1 until input.length) if (input[i] == input[i-1]) variants += input.removeRange(i-1, i)
+        for (i in 1 until input.length) if (input[i] != input[i-1])
+            variants += input.replaceRange(i-1, i+1, "${input[i]}${input[i-1]}")
+        // Same-row vowel slips (u/i, i/o, ...) are common and often still legal syllables.
+        for (i in input.indices.sortedByDescending { input[it] in "aeiouv" }) for (key in neighbors.getValue(input[i]))
+            variants += input.replaceRange(i, i+1, key.toString())
+        return variants.map { it to units(it) }.filter { (word, size) ->
+            size >= 2 || (word.length < input.length && size == 1)
+        }.sortedBy { it.second }.take(8)
+    }
+
+    fun improve(input: String, rows: List<String>, current: () -> Boolean, whole: Set<String> = rows.toSet(),
+                decode: (String) -> CompletableFuture<List<String>>): CompletableFuture<List<String>> {
+        fun phrase(text: String, count: Int) = count > 0 && text.length == count && text.all(::isPinyinHan)
+        if (input.length !in 3..24 || input.any { it !in 'a'..'z' } || !current()) return CompletableFuture.completedFuture(rows)
+        val count = units(input)
+        val repeated = (1 until input.length).any { input[it] == input[it-1] }
+        if (!repeated && (input.length < 4 || count == 1 || whole.count { phrase(it, count) } >= 3))
+            return CompletableFuture.completedFuture(rows)
+        val variants = corrections(input)
+        fun probe(index: Int, found: List<String>): CompletableFuture<List<String>> {
+            if (!current() || index == variants.size || found.size >= 3) {
+                if (!current() || found.isEmpty()) return CompletableFuture.completedFuture(rows)
+                val keep = if (rows.firstOrNull()?.let { phrase(it, count) } == true) 1 else 0
+                return CompletableFuture.completedFuture((rows.take(keep) + found + rows.drop(keep)).distinct().take(128))
+            }
+            val (variant, size) = variants[index]
+            return decode(variant).handle { values, error ->
+                if (error == null) values.firstOrNull { phrase(it, size) } else null
+            }.thenCompose { hit -> probe(index + 1, if (hit == null || hit in rows || hit in found) found else found + hit) }
+        }
+        return probe(0, emptyList())
+    }
+
     data class Prefix(val consumeEnd: Int, val characters: List<String>)
 
     /** Only ask Rime for a single syllable (or initial) prefix, never commit the tail. */

@@ -18,7 +18,8 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     private val executor: Executor = RimeTaskQueue.executor,
 ) : ImeLiveDecoder {
     private val app = context.applicationContext
-    private data class Menu(val raw: String, val preedit: String, val partial: Map<String, String>)
+    private data class Menu(val raw: String, val preedit: String, val partial: Map<String, String>, val whole: Set<String>)
+    override fun wholeChoices(raw: String, rows: List<String>) = menu?.takeIf { it.raw == raw }?.whole ?: rows.toSet()
     @Volatile private var menu: Menu? = null
     override fun partialChoices(raw: String): Map<String, String> =
         menu?.takeIf { it.raw == raw.lowercase() }?.partial.orEmpty()
@@ -28,7 +29,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
         return menu?.takeIf { it.raw == suffix.lowercase() }?.let { prefix + it.preedit }
     }
     private data class Job(val raw: String, val prefixOnly: Boolean, val glide: Boolean,
-                           val future: CompletableFuture<List<String>>, val primary: Boolean, val retry: Boolean = false)
+                           val future: CompletableFuture<List<String>>, val primary: Boolean, val retry: Boolean = false, val correction: Boolean = false)
     private val pending = AtomicReference<Job?>(null)
     private val running = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -70,16 +71,17 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     @Volatile private var hints: Map<String, String> = emptyMap()
     fun label(raw: String, text: String): String = if (isWubi) hints["$raw\u0000$text"]?.let { "$text $it" } ?: text else text
     override fun decode(raw: String): CompletableFuture<List<String>> = submit(raw, prefixOnly = false)
+    override fun decodeCorrection(raw: String) = submit(raw, prefixOnly = false, primary = false, correction = true)
     override fun decodeVariant(raw: String) = submit(raw, prefixOnly = false, primary = false)
     override fun decodePrefix(raw: String): CompletableFuture<List<String>> = submit(raw, prefixOnly = true)
     override fun decodeGlide(raw: String): CompletableFuture<List<String>> = submit(raw, prefixOnly = false, glide = true)
 
     private fun submit(raw: String, prefixOnly: Boolean, glide: Boolean = false,
-                       primary: Boolean = fullPinyinRecall && !prefixOnly && !glide): CompletableFuture<List<String>> {
+                       primary: Boolean = fullPinyinRecall && !prefixOnly && !glide, correction: Boolean = false): CompletableFuture<List<String>> {
         val result = trackedResult()
         if (isWubi && !Regex("[a-z]{1,4}").matches(raw)) { result.complete(emptyList()); return result }
         if (!pinyin || closed.get() || !Regex("[a-z'][a-z']{0,127}[，。！？；：、,.!?;:]?").matches(raw)) { result.complete(emptyList()); return result }
-        val job = Job(raw, prefixOnly, glide, result, primary)
+        val job = Job(raw, prefixOnly, glide, result, primary, correction = correction)
         pending.getAndSet(job)?.future?.complete(emptyList())
         if (closed.get()) {
             pending.compareAndSet(job, null)
@@ -140,8 +142,9 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                         val rows = state?.getJSONArray("candidates")
                         val valid = mutableListOf<String>()
                         val partial = linkedMapOf<String, String>()
+                        val whole = mutableSetOf<String>()
                         val codes = mutableMapOf<String, String>()
-                        if (rows != null) for (index in 0 until minOf(rows.length(), if (job.glide) 12 else 128)) {
+                        if (rows != null) for (index in 0 until minOf(rows.length(), when { job.correction -> 1; job.glide -> 12; else -> 128 })) {
                             val label = rows.getString(index)
                             if (job.prefixOnly && (label.length != 1 || !isPinyinHan(label[0]))) continue
                             if (superseded()) break
@@ -155,6 +158,8 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             // Finish it inside this private, non-learning session so the actor
                             // receives a whole-query sentence, never a partial consume claim.
                             val segmented = chosen.optString("commit").isEmpty() && chosen.optString("input").isNotEmpty()
+                            // Never fabricate a correction by confirming an unrelated partial tail.
+                            if (segmented && job.correction) break
                             if (segmented && !job.prefixOnly) {
                                 // Preserve the native segment BEFORE private confirmation.
                                 // Never infer consumed spelling from a Han character count.
@@ -173,17 +178,18 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             if (committed.isNotEmpty() && chosen.optString("input").isEmpty() &&
                                 (!fullPinyinRecall || !segmented || committed.all(::isPinyinHan))) {
                                 valid.add(committed + suffix)
+                                if (job.primary && !segmented) whole.add(committed + suffix)
                                 if ((job.prefixOnly && valid.size == 16) || (job.glide && valid.count { it.any(::isPinyinHan) } == 3)) break
                                 if (isWubi) codes["${job.raw}\u0000$label"] = state?.optJSONArray("comments")?.optString(index).orEmpty().ifEmpty { "〔${job.raw}〕" }
                             }
                         }
                         if (superseded()) continue
-                        val result = if (job.prefixOnly || job.glide) valid else ImeContactNames.complete(job.raw,valid,
+                        val result = if (job.prefixOnly || job.glide || job.correction) valid else ImeContactNames.complete(job.raw,valid,
                             (ImeContactNames.names(app) + contextCompletions()).distinct())
                         if (superseded()) continue
                         check(generation() == currentGeneration)
                         if (job.primary) {
-                            menu = Menu(job.raw, state?.optString("preedit").orEmpty().ifEmpty { input } + suffix, partial)
+                            menu = Menu(job.raw, state?.optString("preedit").orEmpty().ifEmpty { input } + suffix, partial, whole)
                         }
                         hints = codes
                         job.future.complete(result)

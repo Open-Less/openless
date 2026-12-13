@@ -58,6 +58,7 @@ internal class ImeTypingPanel(
     private val onToolbarRoute: ((String)->Unit)? = null,
     private val onExtensionHeightChanged: (Int) -> Unit = {},
     private val onSemanticFeedback: (ImeFeedbackIntent) -> Unit = { onFeedback() },
+    private val onLegacyBoundary: ((String, String?) -> Unit)? = null,
     private val onRepeatDelete: (() -> Boolean, () -> Unit) -> Unit = { valid, done ->
         try { if(valid()) onAction(ImeKeyAction.Backspace) } finally { done() }
     },
@@ -705,6 +706,7 @@ internal class ImeTypingPanel(
     private var candidateExpanded = false
     private val candidateStrip = ImeCandidateStrip(context, palette, interfaceEnglish, onPreeditCursor={ if(!onPreeditCursor(it))onCommitRawPreedit() }) { expanded ->
         candidateExpanded = expanded
+        topSlot.visibility = if (expanded) GONE else VISIBLE
         updateGridAccessibility()
     }
     private val voiceSheetLazy = lazy { createVoiceSheet() }
@@ -895,6 +897,11 @@ internal class ImeTypingPanel(
         body.addView(letterInk, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         body.addView(t9Panel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         body.addView(experimentHistory, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        candidateStrip.expandedView.delete = { onFeedback(); onAction(ImeKeyAction.Backspace) }
+        candidateStrip.expandedView.filter = { source, prefix ->
+            val owner = studioOwner
+            if (owner != null) owner.filterBoundary(source, prefix) else onLegacyBoundary?.invoke(source, prefix)
+        }
         body.addView(candidateStrip.expandedView, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         body.addView(studioInkFrame, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         body.addView(handControls, FrameLayout.LayoutParams(dp(60), LayoutParams.MATCH_PARENT))
@@ -1087,9 +1094,13 @@ internal class ImeTypingPanel(
         val prediction = !hasPreedit && items.isNotEmpty() && items.all {
             it.identity?.source in setOf("actor:prediction", "rime-prediction")
         }
+        candidateStrip.composing = hasPreedit
+        val canSplit = studioOwner?.supportsBoundaries ?: (currentLanguage == ImeTypingLanguage.PINYIN && onLegacyBoundary != null && statusHint == null)
+        candidateStrip.expandedView.bind(if (canSplit) preedit.orEmpty() else "")
         candidateStrip.setPredictionDismiss(if (prediction) ({ onClearPreedit() }) else null)
         candidateStrip.submit(
-            items.map { ImeCandidateStrip.Item(it.label, it.select, it.forget,it.identity) },
+            items.map { ImeCandidateStrip.Item(it.label, it.select, it.forget,it.identity,
+                singleChar = it.identity.contentKey.codePointCount(0, it.identity.contentKey.length) == 1) },
             preedit = null,
             emptyHint = "",
             composition = composition,

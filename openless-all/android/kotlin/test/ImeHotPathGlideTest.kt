@@ -138,6 +138,8 @@ class ImeHotPathGlideTest {
             } })
         try {
             assertEquals(listOf("我想去北京"), decoder.decode(raw).get(3, TimeUnit.SECONDS))
+            assertTrue(decoder.wholeChoices(raw, listOf("我想去北京")).isEmpty())
+            assertTrue(decoder.decodeCorrection("woxiangqubeijin").get(3, TimeUnit.SECONDS).isEmpty())
             decoder.decodeVariant("woxiangqubeijin").get(3, TimeUnit.SECONDS)
             assertEquals(mapOf("我想" to "qubeijing"), decoder.partialChoices(raw))
             assertTrue(decoder.partialChoices("other").isEmpty())
@@ -158,6 +160,7 @@ class ImeHotPathGlideTest {
             } })
         try {
             assertEquals(listOf("你好", "拟好"),decoder.decode("nihao").get(3,TimeUnit.SECONDS))
+            assertEquals(setOf("你好", "拟好"), decoder.wholeChoices("nihao", emptyList()))
             assertEquals(2,sets)
             assertEquals(1,menuReads)
         } finally { decoder.close() }

@@ -55,6 +55,61 @@ class ImeCandidateRaceTest {
     private fun controller(engine: Engine) = RimePinyinController(context,
         request = engine::request, initialize = {}, ready = { true }, engineGeneration = { engine.generation })
 
+    @Test fun compatibilityMenuUsesPrivateProbesAndRequeriesWithoutEditorDelete() {
+        var raw = ""
+        var probe = ""
+        var revision = 0
+        val external = mutableListOf<String>()
+        val model = RimePinyinController(context, request = { op, session, argument ->
+            val state = JSONObject()
+            when {
+                op == "create" -> state.put("session", "editor")
+                op == "create_exact" -> state.put("session", "scratch")
+                session == "scratch" -> when (op) {
+                    "set_spelling" -> { probe = argument; state.put("revision", 42) }
+                    "candidates" -> state.put("candidates", JSONArray(when (probe) {
+                        "nihao" -> listOf("你好")
+                        "ni" -> listOf("你", "泥")
+                        else -> emptyList()
+                    }))
+                    "select_absolute" -> { check(argument == "0@42"); state.put("input", "").put("commit", "你好") }
+                    else -> state
+                }
+                else -> {
+                    if (op == "key") {
+                        raw = if (argument == "65288") raw.dropLast(1) else raw + argument.toInt().toChar()
+                        revision++
+                    }
+                    if (op == "external") { external += argument; raw = ""; revision++ }
+                    val labels = when (raw) {
+                        "nihao" -> listOf("你好", "你", "好", "泥")
+                        "nihaoo" -> listOf("噢")
+                        else -> emptyList()
+                    }
+                    state.put("input", raw).put("revision", revision).put("candidates", JSONArray(labels))
+                }
+            }
+            state
+        }, initialize = {}, ready = { true }, engineGeneration = { 0 })
+        var rows = emptyList<String>()
+        try {
+            for (letter in "nihaoo") model.appendLetter(letter) { rows = it }
+            drain()
+            assertEquals("nihaoo", model.currentEncoding())
+            assertEquals(listOf("你好", "噢"), rows)
+            assertEquals("rime-correction", model.candidateIdentity("你好").source)
+            model.backspace({ rows = it }, { fail("composition must own DEL") }); drain()
+            assertEquals("nihao", model.currentEncoding()); assertEquals("你好", rows.first())
+            model.filterBoundary("nihao", "ni") { rows = it }; drain()
+            assertEquals(listOf("你", "泥"), rows)
+            model.filterBoundary("nihao", null) { rows = it }; drain()
+            assertEquals("你好", rows.first())
+            model.appendLetter('o') { rows = it }; drain()
+            model.selectCandidate("你好") {}; drain()
+            assertEquals(listOf("8@你好"), external)
+        } finally { model.shutdown(); drain() }
+    }
+
     @Test fun confirmedWordPredictsAndBackspaceDismissesWithoutDeletingDocument() {
         val engine = Engine()
         val controller = RimePinyinController(context, request = { op, session, argument ->

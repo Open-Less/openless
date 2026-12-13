@@ -46,6 +46,8 @@ internal class RimePinyinController(
     @Volatile private var statusHint: String? = null
     @Volatile private var candidates: List<String> = emptyList()
     @Volatile private var cloudChoices: Set<String> = emptySet()
+    private var corrections = emptySet<String>()
+    private var boundary: String? = null
     @Volatile private var candidateRevision = 0L
     @Volatile private var candidateSession = ""
     @Volatile private var candidateEngineGeneration = -1L
@@ -111,6 +113,39 @@ internal class RimePinyinController(
         }
         return accepted && epoch == generation
     }
+    fun filterBoundary(source: String, prefix: String?, update: (List<String>) -> Unit) {
+        if (source != encoding || requestId != publishedRequestId || recovery != null) return
+        if (prefix != null && prefix !in ImePinyinRecall.boundaries(source)) return
+        submit("boundary", prefix.orEmpty(), update, selectionSession = candidateSession, selectionGeneration = candidateEngineGeneration)
+    }
+
+    /** Worker-only scratch session. Never replace the composing session or use scratch indices for selection. */
+    private fun probeMenu(raw: String, rows: List<String>, prefix: String?, current: () -> Boolean): List<String> {
+        var scratch: String? = null
+        fun probe(spelling: String): List<String> {
+            val id = scratch ?: request("create_exact", "", "android_full").getString("session").also { scratch = it }
+            val revision = request("set_spelling", id, spelling).getLong("revision")
+            val values = request("candidates", id, "").getJSONArray("candidates")
+            if (prefix != null) return List(values.length()) { values.getString(it) }
+            if (values.length() == 0) return emptyList()
+            // A segment label alone cannot authorize consumption of the whole spelling.
+            val selected = request("select_absolute", id, "0@$revision")
+            return if (selected.optString("input").isEmpty()) listOf(selected.optString("commit")) else emptyList()
+        }
+        return try {
+            if (prefix != null) {
+                val matching = probe(prefix).toSet()
+                rows.filter { it.length == 1 && isPinyinHan(it[0]) && it in matching }
+            } else ImePinyinRecall.improve(raw, rows, current) {
+                java.util.concurrent.CompletableFuture.completedFuture(probe(it))
+            }.join()
+        } catch (_: Exception) {
+            rows // Older bridges may not support private spelling probes.
+        } finally {
+            scratch?.let { runCatching { request("destroy", it, "") } }
+        }
+    }
+
     private fun submit(operation: String, argument: String, update: (List<String>) -> Unit, emptyAction: (() -> Unit)? = null, selectionSession: String? = null, selectionGeneration: Long? = null, valid: () -> Boolean = { true }, completed: () -> Unit = {}) {
         if (outcomeUnknown()) { completed(); update(emptyList()); return }
         val epoch = generation
@@ -178,7 +213,7 @@ internal class RimePinyinController(
                     "backspace", "space", "confirmFirst" -> if (composing) "key" else "state"
                     "literal" -> if (argument == "'" && composing) "key" else "confirm"
                     "commitRaw" -> if (composing) "clear" else "state"
-                    "cursor", "cursorRelative" -> "state"
+                    "cursor", "cursorRelative", "boundary" -> "state"
                     else -> operation
                 }
                 val rawBeforeClear = if (operation == "commitRaw" && composing) state.optString("input") else ""
@@ -235,9 +270,13 @@ internal class RimePinyinController(
                         if (values == null) emptyList() else List(values.length()) { values.getString(it) }.take(6)
                     }.getOrDefault(emptyList())
                 } else result
+                val prefix = argument.takeIf { operation == "boundary" && it.isNotEmpty() }
+                val menu = if (input.isNotEmpty() && preedit.firstOrNull()?.let(::isPinyinHan) != true)
+                    probeMenu(input, ranked, prefix) { epoch == generation && revision == requestId }
+                else ranked
                 main.post {
                     if (epoch != generation || revision != requestId) return@post
-                    val displayed = if (predictionContext == contextForPrediction) ranked else result
+                    val displayed = if (predictionContext == contextForPrediction) menu else result
                     publishedRequestId = revision
                     recovery = null; statusHint = null
                     // Keep the native order for selection indices; only reorder the visible list.
@@ -245,9 +284,12 @@ internal class RimePinyinController(
                     candidateSession = deliveredSession; candidateEngineGeneration = deliveredGeneration
                     candidateRevision = state.optLong("revision")
                     resetPages(state, displayed)
+                    boundary = prefix
+                    corrections = if (input.isEmpty()) emptySet() else displayed.toSet() - nativeIndices.keys
+                    if (prefix != null) more = false
                     predictionRows = if (input.isEmpty()) displayed else emptyList()
                     imeStage("OL.ime.renderCandidates") { update(displayed) }
-                    if (preedit.firstOrNull()?.let(::isPinyinHan) != true) scheduleCloud(input, displayed, epoch, revision, update)
+                    if (prefix == null && preedit.firstOrNull()?.let(::isPinyinHan) != true) scheduleCloud(input, displayed, epoch, revision, update)
                 }
             } catch (error: Throwable) {
                 Log.e("OpenLessRime", "engine request failed: ${error.javaClass.simpleName}: ${error.message}", error)
@@ -311,7 +353,7 @@ internal class RimePinyinController(
         }
         submit("backspace", "", update, deleteFromEditor, valid = valid, completed = completed)
     }
-    private data class CommitHandle(val epoch: Long,val session: String,val generation: Long,val revision: Long,val index: Int,val cloud: Boolean)
+    private data class CommitHandle(val epoch: Long,val session: String,val generation: Long,val revision: Long,val index: Int,val external: Boolean)
     private var displayedRows: List<String> = emptyList()
     private var predictionRows: List<String> = emptyList()
     private val nativeIndices = HashMap<String, MutableList<Int>>()
@@ -321,6 +363,7 @@ internal class RimePinyinController(
         rows.forEachIndexed { i, text -> nativeIndices.getOrPut(text) { ArrayList() }.add(offset + i) }
     }
     private fun resetPages(state: org.json.JSONObject, displayed: List<String>) {
+        corrections = emptySet(); boundary = null
         displayedRows = displayed; inFlight = null
         nativeIndices.clear(); indexRows(candidates, 0)
         more = state.optBoolean("candidateHasNext") && candidates.isNotEmpty()
@@ -357,17 +400,18 @@ internal class RimePinyinController(
     }
     fun candidateIdentity(text: String, occurrence: Int = 0): ImeCandidateIdentity {
         if (encoding.isEmpty() && text in predictionRows) return ImeCandidateIdentity(text, "rime-prediction", text, generation to publishedRequestId)
-        val cloud = occurrence == 0 && cloudChoices.contains(text)
-        val index = if (cloud) -1 else nativeIndices[text]?.getOrNull(occurrence - if (text in cloudChoices) 1 else 0) ?: -1
-        val handle = CommitHandle(generation,candidateSession,candidateEngineGeneration,candidateRevision,index,cloud)
-        val source = if (cloud) "rime-cloud" else "rime-local"
+        val external = text in cloudChoices || text in corrections
+        val injected = occurrence == 0 && external
+        val index = if (injected) -1 else nativeIndices[text]?.getOrNull(occurrence - if (external) 1 else 0) ?: -1
+        val handle = CommitHandle(generation,candidateSession,candidateEngineGeneration,candidateRevision,index,injected)
+        val source = when { !injected -> "rime-local"; text in corrections -> "rime-correction"; else -> "rime-cloud" }
         return ImeCandidateIdentity(text,source,"$index:$text",handle)
     }
     // Selecting a segment advances the menu revision without changing get_input.
     // Only pages and reranks of the same native menu may retain exposed slots.
     private data class Menu(val epoch: Long, val session: String, val engine: Long, val revision: Long, val raw: String)
     fun compositionIdentity(): Any? = encoding.takeIf { it.isNotEmpty() }?.let {
-        Menu(generation, candidateSession, candidateEngineGeneration, candidateRevision, it)
+        Menu(generation, candidateSession, candidateEngineGeneration, candidateRevision, it) to boundary
     }
     fun candidateSelection(text: String, update: (List<String>) -> Unit): () -> Unit = candidateSelection(text,update,candidateIdentity(text))
     fun candidateSelection(text: String, update: (List<String>) -> Unit, identity: ImeCandidateIdentity): () -> Unit {
@@ -385,12 +429,12 @@ internal class RimePinyinController(
         val revision = handle.revision
         val targetSession = handle.session
         val targetGeneration = handle.generation
-        val cloud = handle.cloud
+        val external = handle.external
         val index = handle.index
         return {
-            if (epoch == generation && (cloud || index >= 0)) {
-                submit(if (cloud) "external" else "select_absolute",
-                    if (cloud) "$revision@$text" else "$index@$revision", update, selectionSession = targetSession, selectionGeneration = targetGeneration)
+            if (epoch == generation && (external || index >= 0)) {
+                submit(if (external) "external" else "select_absolute",
+                    if (external) "$revision@$text" else "$index@$revision", update, selectionSession = targetSession, selectionGeneration = targetGeneration)
             }
         }
     }
@@ -403,7 +447,7 @@ internal class RimePinyinController(
     }
     fun candidateDeletion(identity: ImeCandidateIdentity, update: (List<String>) -> Unit, onResult: (Boolean) -> Unit): () -> Unit {
         val handle = identity.commitHandle as CommitHandle
-        val index = if (handle.cloud) -1 else handle.index
+        val index = if (handle.external) -1 else handle.index
         val epoch = handle.epoch
         val targetRev = handle.revision
         val targetSession = handle.session
@@ -464,6 +508,7 @@ internal class RimePinyinController(
         predictionRows = emptyList()
         predictionContext = ""
         generation++; requestId++; publishedRequestId = requestId; encoding = ""; preeditText = ""; cursor = -1; candidates = emptyList(); cloudChoices = emptySet()
+        corrections = emptySet(); boundary = null
         recovery = null; statusHint = null; inFlight = null; more = false; displayedRows = emptyList(); nativeIndices.clear()
         RimeTaskQueue.cancelInput(this)
         worker.execute {

@@ -29,6 +29,8 @@ interface ImeLiveDecoder {
     val fullPinyinRecall: Boolean get() = false
     fun partialChoices(raw: String): Map<String, String> = emptyMap()
     fun decode(raw: String): CompletableFuture<List<String>>
+    fun wholeChoices(raw: String, rows: List<String>): Set<String> = rows.toSet()
+    fun decodeCorrection(raw: String): CompletableFuture<List<String>> = decodeVariant(raw)
     fun decodeVariant(raw: String): CompletableFuture<List<String>> = decode(raw)
     fun decodePrefix(raw: String): CompletableFuture<List<String>> = decode(raw)
     fun decodeGlide(raw: String): CompletableFuture<List<String>> = decode(raw)
@@ -546,6 +548,36 @@ class ImeLiveSession(
     // the exact row and source; stale taps cannot adopt a different spelling.
     private data class Segment(val source: String, val tail: String)
     private var segments = emptyMap<ImeLiveRow, Segment>()
+    internal val supportsBoundaries get() = decoder.fullPinyinRecall && !english && !t9Enabled
+
+    internal fun filterBoundary(source: String, prefix: String?) {
+        if (blocked || !supportsBoundaries || source != raw) return
+        if (prefix != null && prefix !in ImePinyinRecall.boundaries(source)) return
+        val event = invalidate()
+        enqueue {
+            if (event != epoch.get() || source != raw || !fullPinyinStrip(raw.dropWhile(::isPinyinHan))) return@enqueue
+            val snapshot = captureDraft()
+            if (knownDocumentRevision != snapshot.state.getString("document_revision")) return@enqueue
+            // Retire the previous commit handles, even when the spelling stays the same.
+            refresh(snapshot, paint = false)
+            candidatePage = null
+            segments = emptyMap()
+            lastRows = emptyList()
+            render(source, lastRows, "", event)
+            if (prefix == null) { query(event); return@enqueue }
+            val tail = source.dropWhile(::isPinyinHan).drop(prefix.length).removePrefix("'")
+            decodeCurrent(event) { decoder.decodePrefix(prefix) }.whenComplete { values, error ->
+                enqueue publish@{
+                    if (event != epoch.get() || source != raw) return@publish
+                    val chars = if (error == null) values.filter { it.length == 1 && isPinyinHan(it[0]) }.distinct() else emptyList()
+                    lastRows = if (tail.isEmpty()) segmentRows(source, emptyMap(), chars)
+                        else segmentRows(source, chars.associateWith { tail }, emptyList())
+                    render(source, lastRows, "", event)
+                }
+            }
+        }
+    }
+
     private fun segmentRows(source: String, choices: Map<String, String>, whole: List<String>): List<ImeLiveRow> {
         val entries = linkedMapOf<ImeLiveRow, Segment>()
         fun add(label: String, tail: String) {
@@ -991,7 +1023,11 @@ class ImeLiveSession(
         val suffix=source.takeLastWhile { it in 'a'..'z' || it=='\'' }
         if (suffix.isNotEmpty() && suffix.length < source.length && fullPinyinStrip(suffix) && source.dropLast(suffix.length).all(::isPinyinHan)) {
             val expected = revision
-            decodeCurrent(event) { decoder.decode(suffix) }.whenComplete { values, error -> enqueue {
+            decodeCurrent(event) { decoder.decode(suffix) }.thenCompose { rows ->
+                ImePinyinRecall.improve(suffix, rows, { !closed.get() && event == epoch.get() }, decoder.wholeChoices(suffix, rows)) { variant ->
+                    decodeCurrent(event) { decoder.decodeCorrection(variant) }
+                }
+            }.whenComplete { values, error -> enqueue {
                 if (event != epoch.get() || source != raw || expected != revision) return@enqueue
                 val choices = if (error == null) decoder.partialChoices(suffix) else emptyMap()
                 val rows = segmentRows(source, choices, values.orEmpty())
@@ -1029,6 +1065,13 @@ class ImeLiveSession(
             }
         }
         val androidFull = androidFullProtocol && fullPinyinStrip(source)
+        val primary = (0 until queries.length()).firstOrNull { queries.getString(it) == source }
+        if (fullPinyinStrip(source) && primary != null) work = work.thenCompose { rows ->
+            ImePinyinRecall.improve(source, rows[primary], { !closed.get() && event == epoch.get() }, decoder.wholeChoices(source, rows[primary])) { variant ->
+                // Use the bounded, non-learning whole-word probe, never its preedit or offsets.
+                decodeCurrent(event) { decoder.decodeCorrection(variant) }
+            }.thenApply { improved -> rows.mapIndexed { i, values -> if (i == primary) improved else values } }
+        }
         work.thenCompose { rows ->
             if (!androidFull) CompletableFuture.completedFuture(rows to null)
             else ImePinyinRecall.fallback(source, rows, { !closed.get() && event == epoch.get() }) { prefix ->
@@ -1051,6 +1094,9 @@ class ImeLiveSession(
                 if (prefix != null) publish.put("prefix", JSONObject().put("consume_end", prefix.consumeEnd)
                     .put("characters", JSONArray(prefix.characters)))
                 val partial = if (fullPinyinStrip(source)) decoder.partialChoices(source).toMutableMap() else mutableMapOf()
+                // A correction can also be the native prefix of the typo (你好 + o).
+                // A verified whole row must consume the original input, not adopt that stale tail.
+                if (primary != null) partial.keys.removeAll(rows[primary].toSet())
                 if (prefix != null) prefix.characters.forEach { partial[it] = source.drop(prefix.consumeEnd) }
                 command(publish, tolerate = true, candidateEvent = event, partial = partial)
                 if(event==epoch.get() && t9Rows.isNotEmpty() && raw==t9Source){lastRows=lastRows+t9Rows.map{it.copy(revision=revision)};render(raw,lastRows,"事务候选 · 音节筛选",event)}

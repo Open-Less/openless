@@ -650,6 +650,54 @@ class ImeLiveSessionTest {
         } finally { h.model.close() }
     }
 
+    @Test fun c2CorrectionsConsumeOriginalSpellingExactlyOnce() {
+        for ((source, expected) in mapOf("nihaoo" to "你好", "xieixe" to "谢谢", "nuhao" to "你好")) {
+            val h = Harness(partial = { if (it == "nihaoo") mapOf("你好" to "o") else emptyMap() }, pinyinRecall = { when (it) {
+                "nihao" -> listOf("你好")
+                "xiexie" -> listOf("谢谢")
+                source -> listOf("你")
+                else -> emptyList()
+            } })
+            try {
+                h.model.input(source)
+                val menu = h.await { it.first == source && it.second.any { row -> row.text == expected } }
+                assertEquals(0, h.editor.writes)
+                h.model.choose(menu.second.single { it.text == expected })
+                h.await { it.first.isEmpty() && h.editor.text == expected }
+                assertEquals(1, h.editor.writes)
+            } finally { h.model.close() }
+        }
+    }
+
+    @Test fun c2DeleteRequeriesRawAndConvertedDraftAndBoundaryKeepsTailLocal() {
+        val h = Harness(pinyinRecall = { when (it) {
+            "nihaox" -> listOf("你好些")
+            "nihao" -> listOf("你好")
+            "ni" -> listOf("你", "泥", "你好")
+            "hao" -> listOf("好")
+            "ha" -> listOf("哈")
+            else -> emptyList()
+        } })
+        try {
+            fun menu(draft: String, word: String) = h.await { it.first == draft && it.second.any { r -> r.text == word } }.second
+            h.model.input("nihaox")
+            menu("nihaox", "你好些")
+            h.model.backspace()
+            menu("nihao", "你好")
+            h.model.filterBoundary("nihao", "ni")
+            val filtered = menu("nihao", "泥")
+            assertEquals(listOf("你", "泥"), filtered.map { it.text })
+            h.model.choose(filtered.first())
+            menu("你hao", "好")
+            h.model.backspace()
+            menu("你ha", "哈")
+            assertEquals(0, h.editor.writes)
+            repeat(3) { h.model.backspace() }
+            h.await { it.first.isEmpty() }
+            assertEquals(0, h.editor.writes)
+        } finally { h.model.close() }
+    }
+
     @Test fun singleCharacterFallbackConsumesOnlyItsPrefixAndDecodesRemainder() {
         val h = Harness(pinyinRecall = { when (it) {
             "ni" -> listOf("你", "泥", "你好")

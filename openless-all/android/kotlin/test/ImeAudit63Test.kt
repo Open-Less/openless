@@ -148,9 +148,8 @@ class ImeAudit63Test {
             val rows = List(100) { i -> ImeCandidateStrip.Item(if (i == 0) "多字" else (0x4e00+i).toChar().toString(),{selected=i}) }
             strip.submit(rows,composition="same",displayFrame=true)
             strip.findViewWithTag<View>("ime-cand-expand").performClick()
-            val scroll = strip.expandedView as android.widget.ScrollView
-            val content = scroll.getChildAt(0) as android.view.ViewGroup
-            (content.getChildAt(0) as android.view.ViewGroup).getChildAt(1).performClick()
+            val scroll = strip.expandedView.findViewWithTag<android.widget.ScrollView>("ime-candidate-expanded-scroll")
+            strip.expandedView.findViewWithTag<View>("ime-expanded-mode").performClick()
             host.measure(View.MeasureSpec.makeMeasureSpec(420,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(260,View.MeasureSpec.EXACTLY))
             host.layout(0,0,420,260)
             assertTrue(strip.handleHardwareKey(KeyEvent.KEYCODE_1)); assertEquals(1,selected)

@@ -120,14 +120,12 @@ class ImeP2OptimizationTest {
         val expanded = strip.expandedView as ViewGroup
         fun labels(view: View): List<TextView> = if (view is TextView) listOf(view) else
             if (view is ViewGroup) (0 until view.childCount).flatMap { labels(view.getChildAt(it)) } else emptyList()
-        val all = labels(expanded).first { it.text.toString() == "全部" }
-        val single = labels(expanded).first { it.text.toString() == "单字" }
-        val allBackground = all.background
-        val singleBackground = single.background
+        val mode = labels(expanded).first { it.text.toString() == "全字" }
+        val modeBackground = mode.background
         repeat(100) {
-            single.performClick(); all.performClick()
-            assertSame(allBackground, all.background)
-            assertSame(singleBackground, single.background)
+            mode.performClick(); assertEquals("单字", mode.text.toString())
+            mode.performClick(); assertEquals("全字", mode.text.toString())
+            assertSame(modeBackground, mode.background)
             assertTrue(strip.widthCache.size <= 512)
             assertTrue(strip.widthCache.bytes <= 256 * 1024)
         }

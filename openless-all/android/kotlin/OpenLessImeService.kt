@@ -1609,6 +1609,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             onHideKeyboard = ::hideKeyboardPanel,
             onSystemInputMethod = { if(!dictationEditingLocked()) (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showInputMethodPicker() },
             onLiteral = ::insertTypingLiteral,
+            onLegacyBoundary = { source, prefix ->
+                if (liveIme == null && !liveQuarantined && latinInputMode == LatinInputMode.PINYIN && !recording && !processing)
+                    rimePinyinController.filterBoundary(source, prefix, ::renderPinyinCandidates)
+            },
             onPreeditCursor = { position ->
                 val actor=liveIme
                 if(actor!=null) actor.setDraftCursor(position)

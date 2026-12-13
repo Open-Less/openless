@@ -27,6 +27,8 @@ internal object ImePinyinPrior {
         sa sai san sang sao se sen seng si song sou su suan sui sun suo
         ya yan yang yao ye yi yin ying yo yong you yu yuan yue yun wa wai wan wang wei wen weng wo wu
     """.trim().split(Regex("\\s+")).toSet()
+    fun complete(part: String) = part in syllables
+
     private val next = buildMap<String, MutableSet<Char>> {
         for (word in syllables) for (i in word.indices) getOrPut(word.take(i)) { mutableSetOf() }.add(word[i])
     }

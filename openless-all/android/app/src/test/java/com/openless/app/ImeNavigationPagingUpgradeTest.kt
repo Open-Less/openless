@@ -46,7 +46,7 @@ class ImeNavigationPagingUpgradeTest {
                 layout(root,500,260)
                 var requests=0
                 strip.setPagination(loader = { requests++ })
-                val scroller=if(expanded) strip.expandedView as ScrollView else strip.findViewWithTag<HorizontalScrollView>("ime-candidate-horizontal-scroll")
+                val scroller=if(expanded) strip.expandedView.findViewWithTag<ScrollView>("ime-candidate-expanded-scroll") else strip.findViewWithTag<HorizontalScrollView>("ime-candidate-horizontal-scroll")
                 scrollChanged(scroller)
                 assertEquals(0,requests)
                 root.visibility=View.INVISIBLE

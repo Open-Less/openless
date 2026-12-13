@@ -114,7 +114,7 @@ class ImeBatchThreeRenderingTest {
         layout(strip.expandedView, 280)
         val firstSlots = getField<List<*>>(strip, "expandedSlots").size
         assertTrue(firstSlots in 1..128)
-        val scroll = strip.expandedView as android.widget.ScrollView
+        val scroll = strip.expandedView.findViewWithTag<android.widget.ScrollView>("ime-candidate-expanded-scroll")
         for (y in 0..12000 step 250) {
             scroll.scrollTo(0, y); layout(scroll, 280)
             assertTrue(getField<List<*>>(strip, "expandedSlots").size <= 128)
