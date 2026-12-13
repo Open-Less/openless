@@ -1,6 +1,6 @@
 use super::*;
 use crate::{ui as design, View};
-use egui::{Button, Ui};
+use egui::{vec2, Color32, Sense, Ui};
 
 pub(crate) fn models_available(view: &View<'_>) -> bool {
     models::supported(view)
@@ -54,37 +54,77 @@ impl Services {
             && !view.busy("update_setting_fields")
             && !view.busy("create_channel")
             && !view.busy("desktop_deepseek_save");
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         ui.add_enabled_ui(unlocked, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let width = ui.available_width();
-                let label_width = if width < 490.0 {
-                    width
-                } else {
-                    (width * 0.34).clamp(190.0, 280.0)
-                };
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let modes = [
+                ("traditional", "settings.providers.pipelineModeTraditional"),
+                ("multimodal", "settings.providers.pipelineModeMultimodal"),
+                ("deepseek", "settings.providers.pipelineModeDeepseek"),
+            ];
+            let width = ui.available_width();
+            let label_width = (width * 0.34).clamp(190.0, 280.0);
+            let labels_width = modes
+                .iter()
+                .map(|(_, key)| {
+                    ui.painter()
+                        .layout_no_wrap(
+                            view.t(key).to_owned(),
+                            design::medium(12.0),
+                            Color32::WHITE,
+                        )
+                        .size()
+                        .x
+                })
+                .sum::<f32>();
+            let compact = width - label_width - 16.0 < labels_width + 64.0;
+            let available = if compact {
+                width
+            } else {
+                width - label_width - 16.0
+            };
+            let line = ui.available_rect_before_wrap().left_top();
+            ui.painter()
+                .line_segment([line, line + vec2(width, 0.0)], ui.visuals().window_stroke);
+            ui.add_space(5.0);
+            let layout = if compact {
+                egui::Layout::top_down(egui::Align::Min)
+            } else {
+                egui::Layout::left_to_right(egui::Align::Center)
+            };
+            ui.allocate_ui_with_layout(vec2(width, 34.0), layout, |ui| {
+                ui.spacing_mut().item_spacing = vec2(16.0, 4.0);
+                let column = if compact { width } else { label_width };
                 ui.allocate_ui_with_layout(
-                    egui::vec2(label_width, 32.0),
+                    vec2(column, 34.0),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        ui.set_width(label_width);
-                        ui.label(
-                            RichText::new(view.t("settings.providers.pipelineModeLabel"))
-                                .font(design::medium(13.0)),
-                        )
-                        .on_hover_text(view.t("settings.providers.pipelineModeHint"));
+                        ui.set_width(column);
+                        let label = ui.add(
+                            egui::Label::new(
+                                RichText::new(view.t("settings.providers.pipelineModeLabel"))
+                                    .font(design::medium(13.0)),
+                            )
+                            .wrap(),
+                        );
+                        let mut x = label.rect.left();
+                        while x + 1.5 < label.rect.right() {
+                            ui.painter().hline(
+                                x..=x + 1.5,
+                                label.rect.bottom() + 2.0,
+                                egui::Stroke::new(0.8, design::dim(ui)),
+                            );
+                            x += 3.5;
+                        }
+                        label.on_hover_text(view.t("settings.providers.pipelineModeHint"));
                     },
                 );
                 design::segments(ui, |ui| {
-                    for (mode, label) in [
-                        ("traditional", "settings.providers.pipelineModeTraditional"),
-                        ("multimodal", "settings.providers.pipelineModeMultimodal"),
-                        ("deepseek", "settings.providers.pipelineModeDeepseek"),
-                    ] {
-                        let response = ui.selectable_label(
-                            mode == current,
-                            RichText::new(view.t(label)).size(13.0),
-                        );
+                    if !compact && available >= labels_width + 88.0 {
+                        ui.spacing_mut().button_padding.x = 12.0;
+                    }
+                    for (mode, label) in modes {
+                        let response = design::segment(ui, mode == current, view.t(label));
                         #[cfg(feature = "desktop-qa")]
                         crate::qa::button(ui.ctx(), view.t(label), &response);
                         if response.clicked() && current != mode {
@@ -103,11 +143,12 @@ impl Services {
                     }
                 });
             });
-            ui.add_space(6.0);
+            ui.add_space(11.0);
             ui.label(
                 RichText::new(view.t("settings.providers.pipelineIsolationNotice"))
-                    .size(12.0)
-                    .color(design::dim(ui)),
+                    .size(11.0)
+                    .line_height(Some(16.5))
+                    .color(Color32::from_rgb(113, 113, 122)),
             );
             if current == "deepseek" {
                 return;
@@ -116,7 +157,7 @@ impl Services {
                 view.query(LLM, "list_channels", json!({"kind":"llm"}));
                 view.query(ASR, "list_channels", json!({"kind":"asr"}));
             }
-            ui.add_space(11.0);
+            ui.add_space(14.0);
             let tabs = [
                 (1, "modal.serviceViews.llm"),
                 (0, "modal.serviceViews.asr"),
@@ -130,14 +171,39 @@ impl Services {
                     *kind != MODELS || cfg!(target_os = "macos") || models::supported(view)
                 })
                 .collect();
-            let columns = if ui.available_width() < 500.0 {
+            let columns = if width < 380.0 {
+                2
+            } else if width < 500.0 {
                 3
             } else {
                 tabs.len()
             };
+            let selected = transition.map_or(self.kind, |(kind, _)| kind);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let cell_width = ((width - 4.0 * (columns - 1) as f32) / columns as f32).max(1.0);
             for row in tabs.chunks(columns) {
-                ui.columns(columns, |cells| {
-                    for (cell, &(kind, label)) in cells.iter_mut().zip(row) {
+                let labels: Vec<_> = row
+                    .iter()
+                    .map(|&(kind, key)| {
+                        let font = if kind == selected {
+                            design::semibold(13.0)
+                        } else {
+                            design::medium(13.0)
+                        };
+                        ui.painter().layout(
+                            view.t(key).to_owned(),
+                            font,
+                            Color32::PLACEHOLDER,
+                            (cell_width - 16.0).max(1.0),
+                        )
+                    })
+                    .collect();
+                let height = labels
+                    .iter()
+                    .map(|label| label.size().y + 24.0)
+                    .fold(48.0, f32::max);
+                ui.horizontal(|ui| {
+                    for (&(kind, key), galley) in row.iter().zip(labels) {
                         let active = enabled(kind, view);
                         let source = if kind == 0 { ASR } else { LLM };
                         let missing = active
@@ -155,47 +221,64 @@ impl Services {
                                                 | "apple-whisper"
                                         ))
                             });
-                        let selected = kind == transition.map_or(self.kind, |(kind, _)| kind);
-                        let ink = if selected {
-                            cell.visuals().text_color()
-                        } else {
-                            design::secondary(cell)
-                        };
-                        let text = RichText::new(view.t(label))
-                            .font(if selected {
-                                design::semibold(14.0)
+                        let (rect, response) = ui.allocate_exact_size(
+                            vec2(cell_width, height),
+                            if active {
+                                Sense::click()
                             } else {
-                                design::medium(14.0)
-                            })
-                            .color(ink);
-                        let width = cell.available_width();
-                        let response = cell
-                            .with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                                ui.spacing_mut().button_padding.x = 3.0;
-                                ui.add_enabled(
-                                    active,
-                                    Button::new(text)
-                                        .frame(false)
-                                        .wrap()
-                                        .min_size(egui::vec2(width, 38.0)),
-                                )
-                            })
-                            .inner;
+                                Sense::hover()
+                            },
+                        );
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::Button,
+                                active && unlocked,
+                                kind == selected,
+                                view.t(key),
+                            )
+                        });
                         #[cfg(feature = "desktop-qa")]
-                        crate::qa::button(cell.ctx(), view.t(label), &response);
-                        if response.clicked() && !selected {
+                        if active {
+                            crate::qa::button(ui.ctx(), view.t(key), &response);
+                        }
+                        let ink = if !active {
+                            let disabled = if ui.visuals().dark_mode {
+                                Color32::from_rgb(74, 74, 82)
+                            } else {
+                                Color32::from_rgb(180, 180, 187)
+                            };
+                            ui.visuals().panel_fill.lerp_to_gamma(disabled, 0.42)
+                        } else if kind == selected || response.hovered() {
+                            ui.visuals().text_color()
+                        } else {
+                            design::dim(ui)
+                        };
+                        let pos = rect.center_bottom()
+                            - vec2(galley.size().x * 0.5, galley.size().y + 8.0);
+                        ui.painter().galley(pos, galley, ink);
+                        if response.has_focus() && !response.hovered() {
+                            ui.painter().rect_stroke(
+                                rect.shrink(2.0),
+                                10,
+                                egui::Stroke::new(1.0, ui.visuals().hyperlink_color),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        if response.clicked() && active && kind != selected {
                             transition = (self.kind != kind).then_some((kind, now));
                         }
                         if !active {
-                            response
-                                .on_disabled_hover_text(view.t("modal.serviceViews.unavailable"));
+                            response.on_hover_text(view.t("modal.serviceViews.unavailable"));
                         } else if missing {
-                            let dot = response.rect.center_top()
-                                + egui::vec2((width * 0.36).min(50.0), 2.0);
-                            cell.painter().circle_filled(
-                                dot,
-                                3.5,
-                                egui::Color32::from_rgb(248, 105, 112),
+                            let color = if ui.visuals().dark_mode {
+                                Color32::from_rgb(248, 113, 113)
+                            } else {
+                                Color32::from_rgb(220, 38, 38)
+                            };
+                            ui.painter().circle_filled(
+                                rect.right_top() + vec2(-13.0, 9.0),
+                                3.0,
+                                color,
                             );
                             response.on_hover_text(view.t("modal.serviceViews.statusMissing"));
                         }

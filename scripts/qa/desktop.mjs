@@ -70,7 +70,27 @@ const firstLaunch = [
   capture('desktopGuide.skipAll', '01-welcome'),
   click('desktopGuide.start'),
   capture('desktopGuide.microphoneTitle', '02-microphone'),
+  click('desktopGuide.later'),
+  ...(process.platform === 'darwin' ? [
+    capture('desktopGuide.accessibilityTitle', '02-accessibility'),
+    click('desktopGuide.later'),
+  ] : []),
+  capture('desktopGuide.modeTitle', '02-mode'),
+  click('desktopGuide.next'),
+  capture('desktopGuide.notConfigured', '02-recognition'),
+  click('desktopGuide.checkConfig'),
+  capture('desktopGuide.configRequired', '02-service-missing'),
+  click('desktopGuide.configure'),
+  capture('settings.channels.autoSaveHint', '02-service-setup'),
+  click('settings.channels.done'),
+  click('desktopGuide.later'),
+  capture('desktopGuide.polishTitle', '02-polish'),
   click('desktopGuide.back'),
+  click('desktopGuide.back'),
+  ...(process.platform === 'darwin' ? [click('desktopGuide.back')] : []),
+  click('desktopGuide.back'),
+  click('desktopGuide.back'),
+  { target: 'desktopGuide.start' },
   click('desktopGuide.skipAll'),
   { width: 1273, height: 818 },
   capture('overview.metricTotal', '03-overview'),
@@ -131,6 +151,10 @@ const firstLaunch = [
     click('Fn'),
     capture('dictation-key-ready', '13-capture-fn'),
     capture('Fn', '13-restored-fn'),
+    click('Fn'),
+    capture('dictation-key-ready', '13-rearm-fn'),
+    { key: 'Escape' },
+    capture('Fn', '13-cancelled-fn'),
   ] : []),
   click('modal.sections.services'),
   capture('settings.providers.pipelineModeLabel', '14-services'),
@@ -219,7 +243,7 @@ async function runJourney(app, name, steps) {
         if (current && current !== progress) {
           progress = current;
           advanced = Date.now();
-          if (current.endsWith('}') && JSON.parse(current).step?.target === 'dictation-key-ready') {
+          if (current.endsWith('}') && JSON.parse(current).step?.capture === '13-capture-fn') {
             await app.qaPost('/qa/inject/hotkey', { capture: 'Fn' });
           }
         }

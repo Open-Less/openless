@@ -146,8 +146,8 @@ impl Models {
         }
         if cfg!(windows) {
             design::segments(ui, |ui| {
-                ui.selectable_value(&mut self.foundry, false, "sherpa-onnx");
-                ui.selectable_value(&mut self.foundry, true, "Foundry Local Whisper");
+                design::segment_value(ui, &mut self.foundry, false, "sherpa-onnx");
+                design::segment_value(ui, &mut self.foundry, true, "Foundry Local Whisper");
             });
         }
         if !view.busy(DOWNLOAD) && self.downloading.take().is_some() {

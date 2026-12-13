@@ -616,7 +616,13 @@ impl Workspace {
         }
         let margin = if ui.available_width() < 620.0 { 14 } else { 24 };
         let mut padding = egui::Margin::same(margin);
-        if cfg!(target_os = "macos") && (guiding || ui.ctx().content_rect().width() >= 760.0) {
+        if guiding {
+            let narrow = ui.available_width() <= 700.0;
+            padding = egui::Margin::symmetric(if narrow { 20 } else { 32 }, 24);
+            if !cfg!(windows) {
+                padding.top = if narrow { 44 } else { 48 };
+            }
+        } else if cfg!(target_os = "macos") && ui.ctx().content_rect().width() >= 760.0 {
             padding.top = 38;
         }
         let frame = Frame::new()

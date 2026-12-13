@@ -144,12 +144,14 @@ impl Styles {
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     crate::ui::segments(ui, |ui| {
-                        ui.selectable_value(
+                        crate::ui::segment_value(
+                            ui,
                             &mut self.selection,
                             false,
                             view.t("style.pack.dictationTab"),
                         );
-                        ui.selectable_value(
+                        crate::ui::segment_value(
+                            ui,
                             &mut self.selection,
                             true,
                             view.t("style.pack.selectionTab"),

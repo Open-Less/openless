@@ -302,11 +302,7 @@ impl Settings {
                     if segmented {
                         design::segments(ui, |ui| {
                             for &(value, key) in options {
-                                ui.selectable_value(
-                                    &mut selected,
-                                    value,
-                                    RichText::new(caption(key)).size(12.5),
-                                );
+                                design::segment_value(ui, &mut selected, value, caption(key));
                             }
                         });
                     } else {

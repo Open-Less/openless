@@ -107,30 +107,32 @@ impl Navigation {
         let mut close = false;
         let padding = Margin {
             top: if cfg!(target_os = "macos") { 48 } else { 20 },
-            bottom: 16,
+            bottom: if cfg!(target_os = "macos") { 16 } else { 20 },
             left: 12,
             right: 12,
         };
-        let frame = Frame::new().fill(design::sidebar(ui)).inner_margin(padding);
+        let frame = Frame::new().fill(design::sidebar(ui));
         if compact {
-            Panel::top("settings-compact").frame(frame).show(ui, |ui| {
-                if locked {
-                    ui.disable();
-                }
-                ui.horizontal_wrapped(|ui| {
-                    close = ui.button(view.t("uiRefinement.back")).clicked();
-                    ui.menu_button(view.t("modal.categoriesLabel"), |ui| {
-                        ui.set_width(218.0_f32.min(ui.ctx().content_rect().width() - 48.0));
-                        egui::ScrollArea::vertical()
-                            .max_height((ui.ctx().content_rect().height() - 150.0).max(100.0))
-                            .show(ui, |ui| {
-                                self.sections(ui, view, None);
-                                Self::links(ui, view);
-                            });
+            Panel::top("settings-compact")
+                .frame(frame.inner_margin(padding))
+                .show(ui, |ui| {
+                    if locked {
+                        ui.disable();
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        close = ui.button(view.t("uiRefinement.back")).clicked();
+                        ui.menu_button(view.t("modal.categoriesLabel"), |ui| {
+                            ui.set_width(218.0_f32.min(ui.ctx().content_rect().width() - 48.0));
+                            egui::ScrollArea::vertical()
+                                .max_height((ui.ctx().content_rect().height() - 150.0).max(100.0))
+                                .show(ui, |ui| {
+                                    self.sections(ui, view, true);
+                                    Self::links(ui, view);
+                                });
+                        });
                     });
+                    self.search_box(ui, view);
                 });
-                self.search_box(ui, view);
-            });
         } else {
             let width = (ui.available_width() * 0.28).clamp(226.0, 248.0);
             Panel::left("settings-rail")
@@ -142,52 +144,57 @@ impl Navigation {
                     if locked {
                         ui.disable();
                     }
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    close = rail_row(
-                        ui,
-                        view.t("uiRefinement.back"),
-                        "chevLeft",
-                        false,
-                        false,
-                        36.0,
-                    )
-                    .clicked();
-                    ui.add_space(18.0);
-                    self.search_box(ui, view);
-                    ui.add_space(12.0);
-                    // Reserve both external links even when the categories need scrolling.
-                    let remaining = ui.available_height();
-                    let list_height = (remaining - 94.0).max(38.0);
+                    // The entire rail scrolls, including search and the two external links.
+                    let scroll = &mut ui.spacing_mut().scroll;
+                    scroll.floating = false;
+                    scroll.bar_width = 10.0;
+                    scroll.bar_inner_margin = 3.0;
+                    scroll.bar_outer_margin = 3.0;
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
-                        .max_height(list_height)
-                        .id_salt("settings-links")
+                        .id_salt("settings-rail-scroll")
                         .show(ui, |ui| {
-                            self.sections(ui, view, Some(list_height));
+                            Frame::new().inner_margin(padding).show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                close = rail_row(
+                                    ui,
+                                    view.t("uiRefinement.back"),
+                                    "chevLeft",
+                                    false,
+                                    false,
+                                    36.0,
+                                )
+                                .clicked();
+                                ui.add_space(18.0);
+                                self.search_box(ui, view);
+                                ui.add_space(12.0);
+                                self.sections(ui, view, false);
+                                Self::links(ui, view);
+                            });
                         });
-                    Self::links(ui, view);
                 });
         }
         close
     }
 
-    fn sections(&mut self, ui: &mut Ui, view: &View<'_>, height_limit: Option<f32>) {
-        ui.spacing_mut().item_spacing.y = 4.0;
-        let entries: Vec<_> = SECTIONS
+    fn sections(&mut self, ui: &mut Ui, view: &View<'_>, menu: bool) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (index, entry) in SECTIONS
             .iter()
             .filter(|entry| available(entry, view))
-            .collect();
-        let height = height_limit.map_or(36.0, |height| {
-            (height / entries.len().max(1) as f32 - 4.0).clamp(36.0, 44.0)
-        });
-        for entry in entries {
+            .enumerate()
+        {
+            if index > 0 {
+                ui.add_space(4.0);
+            }
             let selected = self.section == entry.id && self.query.trim().is_empty();
+            let height = if menu { 36.0 } else { 43.0 };
             if rail_row(ui, view.t(entry.title), entry.icon, selected, false, height).clicked() {
                 self.section = entry.id;
                 self.page = None;
                 self.return_to = None;
                 self.query.clear();
-                if height_limit.is_none() {
+                if menu {
                     ui.close();
                 }
             }
@@ -195,23 +202,38 @@ impl Navigation {
     }
 
     fn links(ui: &mut Ui, view: &View<'_>) {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.add_space(5.0);
-        ui.separator();
-        ui.add_space(5.0);
+        ui.add_space(32.0);
+        let (_, divider) = ui.allocate_space(vec2(ui.available_width(), 0.5));
+        let line = if ui.visuals().dark_mode {
+            egui::Color32::from_rgb(31, 31, 35)
+        } else {
+            egui::Color32::from_rgb(244, 244, 245)
+        };
+        ui.painter().hline(
+            divider.x_range(),
+            divider.center().y,
+            egui::Stroke::new(0.5, line),
+        );
+        ui.add_space(16.0);
         let docs = if view.locale == "zh-CN" {
             "https://openless.top/zh/docs/"
         } else {
             "https://openless.top/en/docs/"
         };
-        for (key, icon, link) in [
+        for (index, (key, icon, link)) in [
             ("modal.sections.helpCenter", "help", docs),
             (
                 "modal.sections.releaseNotes",
                 "doc",
                 "https://github.com/Open-Less/openless/releases",
             ),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index > 0 {
+                ui.add_space(4.0);
+            }
             if rail_row(ui, view.t(key), icon, false, true, 34.0).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(link));
             }
@@ -240,41 +262,56 @@ fn rail_row(
     link: bool,
     height: f32,
 ) -> Response {
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
-    design::hover(ui, &response, selected, 9);
-    let ink = if selected || response.hovered() {
-        ui.visuals().text_color()
-    } else {
-        design::dim(ui)
-    };
     let large = !link && icon != "chevLeft";
-    let center = rect.left_center() + vec2(if large { 20.0 } else { 16.0 }, 0.0);
-    icons::paint(ui, icon, center, if large { 16.0 } else { 14.0 }, ink);
-    let mut text = rect;
-    text.min.x = center.x + if large { 18.0 } else { 16.0 };
-    text.max.x -= if link { 28.0 } else { 6.0 };
+    let icon_size = if link { 14.0 } else { 16.0 };
+    let inset = if large { 12.0 } else { 10.0 };
+    let start = inset + icon_size + 10.0;
+    let end = if link { inset + 11.0 + 10.0 } else { inset };
+    let width = ui.available_width();
     let font = if selected {
         design::semibold(14.0)
     } else {
         design::medium(13.5)
     };
-    let clipped = design::line(ui, text, label, font, ink);
+    let galley = ui.painter().layout(
+        label.to_owned(),
+        font,
+        egui::Color32::PLACEHOLDER,
+        (width - start - end).max(1.0),
+    );
+    let height = height.max(galley.size().y + if large { 22.0 } else { 14.0 });
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+    });
+    design::hover(ui, &response, selected, 12);
+    let ink = if selected || response.hovered() {
+        ui.visuals().text_color()
+    } else {
+        design::dim(ui)
+    };
+    icons::paint(
+        ui,
+        icon,
+        rect.left_center() + vec2(inset + icon_size / 2.0, 0.0),
+        icon_size,
+        ink,
+    );
+    ui.painter().galley(
+        rect.left_center() + vec2(start, -galley.size().y / 2.0),
+        galley,
+        ink,
+    );
     if link {
         icons::paint(
             ui,
             "external",
-            rect.right_center() - vec2(15.0, 0.0),
+            rect.right_center() - vec2(inset + 5.5, 0.0),
             11.0,
             ink,
         );
     }
-    if clipped {
-        response.on_hover_text(label)
-    } else {
-        response
-    }
+    response
 }
 
 const MODEL_ENTRY: Entry = Entry {
@@ -485,7 +522,7 @@ impl Settings {
                         };
                         Frame::new()
                             .fill(ui.visuals().window_fill())
-                            .corner_radius(23)
+                            .corner_radius(28)
                             .inner_margin(4)
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 4.0;
@@ -658,7 +695,7 @@ fn heading(ui: &mut Ui, view: &View<'_>, title: &str, description: &str, back: b
     if !description.is_empty() {
         ui.label(egui::RichText::new(description).size(13.0).color(color));
     }
-    ui.add_space(18.0);
+    ui.add_space(20.0);
     clicked
 }
 
@@ -683,19 +720,23 @@ fn page_row(ui: &mut Ui, view: &View<'_>, entry: &Entry, selected: bool) -> Resp
         } else {
             subtitle.size().y + 6.0
         };
-    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), (height + 28.0).max(75.0)));
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), (height + 30.0).max(74.0)));
     let response = ui.interact(
         rect,
         ui.scope_id().with(("target", entry.section, entry.id)),
         Sense::click(),
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
-    design::hover(ui, &response, selected, 18);
+    design::hover(ui, &response, selected, 24);
     let center = rect.left_center() + vec2(33.0, 0.0);
     ui.painter().rect_filled(
         Rect::from_center_size(center, Vec2::splat(34.0)),
         8,
-        ui.visuals().faint_bg_color,
+        if ui.visuals().dark_mode {
+            egui::Color32::from_rgb(42, 42, 46)
+        } else {
+            egui::Color32::from_rgb(244, 244, 245)
+        },
     );
     icons::paint(ui, entry.icon, center, 18.0, design::secondary(ui));
     let top = rect.left_center() + vec2(62.0, -height / 2.0);

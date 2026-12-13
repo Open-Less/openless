@@ -16,6 +16,7 @@ for (const entry of entries.split(',').map((value) => value.trim()).filter(Boole
   if (!glyph) throw new Error(`Missing icon ${key}`);
   icons[key] = renderToStaticMarkup(createElement(glyph, { size: 24, strokeWidth: 1.75, color: '#fff' }));
 }
+icons.volume = renderToStaticMarkup(createElement(lucide.Volume2, { size: 24, strokeWidth: 1.75, color: '#fff' }));
 const lines = readFileSync(join(root, '../../src/ui/icons/KubaiLineIcon.tsx'), 'utf8');
 for (const [, key] of lines.matchAll(/from 'kubai-icons\/line\/icons\/([\w-]+)'/g)) {
   const { default: glyph } = await import(`kubai-icons/line/icons/${key}`);

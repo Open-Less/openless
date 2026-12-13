@@ -60,7 +60,7 @@ impl Usage {
         ui.horizontal_wrapped(|ui| {
             design::segments(ui, |ui| {
                 for (tab, key) in tabs {
-                    ui.selectable_value(&mut self.tab, tab, RichText::new(view.t(key)).size(12.0));
+                    design::segment_value(ui, &mut self.tab, tab, view.t(key));
                 }
             });
             let show_clear = self.tab == UsageTab::Purpose && records.is_some();
@@ -87,11 +87,7 @@ impl Usage {
             ui.add_space((ui.available_rect_before_wrap().width() - right_width).max(0.0));
             design::segments(ui, |ui| {
                 for (days, key) in periods {
-                    ui.selectable_value(
-                        &mut self.days,
-                        days,
-                        RichText::new(view.t(key)).size(12.0),
-                    );
+                    design::segment_value(ui, &mut self.days, days, view.t(key));
                 }
             });
             if show_clear {

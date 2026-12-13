@@ -314,24 +314,24 @@ impl Vocabulary {
             }
             let mut next = None;
             let mut choices = |ui: &mut Ui| {
+                let mut choose = |selected, label: &str| {
+                    if compact {
+                        ui.selectable_label(selected, label)
+                    } else {
+                        design::segment(ui, selected, label)
+                    }
+                };
                 for group in list {
                     let Some(id) = group["id"].as_str() else {
                         continue;
                     };
-                    if ui
-                        .selectable_label(
-                            Some(id) == selected,
-                            group["name"].as_str().unwrap_or(id),
-                        )
-                        .clicked()
+                    if choose(Some(id) == selected, group["name"].as_str().unwrap_or(id)).clicked()
                         && Some(id) != selected
                     {
                         next = Some(json!(id));
                     }
                 }
-                if ui
-                    .selectable_label(active.is_none(), view.t("vocabGroups.default"))
-                    .clicked()
+                if choose(active.is_none(), view.t("vocabGroups.default")).clicked()
                     && selected.is_some()
                 {
                     next = Some(Value::Null);
@@ -408,7 +408,7 @@ impl Vocabulary {
                         |ui| {
                             design::segments(ui, |ui| {
                                 for (index, key) in filters.iter().enumerate() {
-                                    ui.selectable_value(&mut self.filter, index, view.t(key));
+                                    design::segment_value(ui, &mut self.filter, index, view.t(key));
                                 }
                             });
                         },

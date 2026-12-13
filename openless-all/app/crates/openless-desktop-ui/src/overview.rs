@@ -4,6 +4,18 @@ use serde_json::Value;
 
 mod ranking;
 
+// --ol-ink-4 is shared by both themes on the overview dashboard.
+const MUTED: egui::Color32 = egui::Color32::from_rgb(113, 113, 122);
+const YEAR_COLUMNS: usize = 53;
+const CELL: f32 = 11.0;
+const CELL_GAP: f32 = 3.0;
+const STRIDE: f32 = CELL + CELL_GAP;
+const GRID_WIDTH: f32 = YEAR_COLUMNS as f32 * STRIDE - CELL_GAP;
+
+fn grid_scale(width: f32) -> f32 {
+    ((width - 1.0) / GRID_WIDTH).clamp(0.44, 1.0)
+}
+
 pub(crate) struct Overview {
     period_days: usize,
     metric: usize,
@@ -176,9 +188,10 @@ impl Overview {
         let padding = if compact { 8 } else { 16 };
         design::panel(ui)
             .inner_margin(padding)
+            .corner_radius(28)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = if compact { 3.0 } else { 6.0 };
+                ui.spacing_mut().item_spacing.y = if compact { 4.0 } else { 12.0 };
                 let content_top = ui.next_widget_position().y;
                 let content_height = panel_height - padding as f32 * 2.0;
                 ui.set_min_height(content_height);
@@ -191,7 +204,9 @@ impl Overview {
                     (1, "overview.metricName.chars"),
                     (2, "overview.metricName.duration"),
                 ];
-                let width = |keys: &[(usize, &'static str)]| {
+                // Each segment has 8 points of horizontal padding on both sides.
+                // Four-point gaps and the frame insets add one more gap than options.
+                let group_width = |keys: &[(usize, &'static str)]| {
                     keys.iter()
                         .map(|(_, key)| {
                             ui.painter()
@@ -202,34 +217,34 @@ impl Overview {
                                 )
                                 .size()
                                 .x
-                                + 19.0
+                                + 16.0
                         })
                         .sum::<f32>()
-                        + 10.0
+                        + 4.0 * (keys.len() + 1) as f32
                 };
-                let needed = width(&period) + width(&metric);
-                let gap = ui.available_width() - needed;
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap.max(6.0);
-                    for (current, choices) in [
-                        (&mut self.period_days, period.as_slice()),
-                        (&mut self.metric, metric.as_slice()),
-                    ] {
+                let gap = ui.available_width() - group_width(&period) - group_width(&metric);
+                let group =
+                    |ui: &mut egui::Ui, current: &mut usize, choices: &[(usize, &'static str)]| {
                         design::segments(ui, |ui| {
                             for &(value, key) in choices {
-                                if ui
-                                    .selectable_label(
-                                        *current == value,
-                                        RichText::new(view.t(key)).size(12.0),
-                                    )
-                                    .clicked()
-                                {
+                                if design::segment(ui, *current == value, view.t(key)).clicked() {
                                     *current = value;
                                 }
                             }
                         });
-                    }
-                });
+                    };
+                let minimum_gap = if compact { 4.0 } else { 8.0 };
+                if gap >= minimum_gap {
+                    ui.horizontal_top(|ui| {
+                        // Leave room for the shared buttons to snap to physical pixels.
+                        ui.spacing_mut().item_spacing.x = (gap - 1.0).max(minimum_gap);
+                        group(ui, &mut self.period_days, &period);
+                        group(ui, &mut self.metric, &metric);
+                    });
+                } else {
+                    group(ui, &mut self.period_days, &period);
+                    group(ui, &mut self.metric, &metric);
+                }
 
                 if self.activity_cache.is_none() {
                     let message = if view.loading("get_activity_stats") {
@@ -268,29 +283,61 @@ impl Overview {
                     .max(1);
                 let average = total as f64 / self.period_days as f64;
                 let average_label = Self::period_value(view, average.round() as u64, self.metric);
-                let sum = RichText::new(Self::period_value(view, total, self.metric))
-                    .font(design::semibold(if compact { 22.0 } else { 26.0 }));
-                let average = RichText::new(Self::translated(
+                let sum = Self::period_value(view, total, self.metric);
+                let average = Self::translated(
                     view,
                     "overview.period.dailyAverage",
                     "{{value}}",
                     &average_label,
-                ))
-                .size(12.0)
-                .weak();
-                if compact {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(sum);
-                        ui.label(average);
-                    });
-                } else {
-                    ui.label(sum);
-                    ui.label(average);
-                }
+                );
+                let size = if compact { 22.0 } else { 26.0 };
+                let sum_font = design::semibold(size);
+                let average_font = egui::FontId::proportional(12.0);
+                let ink = ui.visuals().text_color();
+                let sum_width = ui
+                    .painter()
+                    .layout_no_wrap(sum.clone(), sum_font.clone(), ink)
+                    .size()
+                    .x;
+                let average_width = ui
+                    .painter()
+                    .layout_no_wrap(average.clone(), average_font.clone(), MUTED)
+                    .size()
+                    .x;
                 let desired_width = ui.available_width().max(1.0);
-                let column_width = desired_width / bars.len().max(1) as f32;
-                let bar_width =
-                    (column_width - if self.period_days == 7 { 4.0 } else { 2.0 }).max(1.0);
+                let inline = compact && sum_width + 10.0 + average_width <= desired_width;
+                let line_height = size * 1.1;
+                let summary_height = if inline {
+                    line_height
+                } else {
+                    line_height + 5.0 + 18.0
+                };
+                let (_, summary) = ui.allocate_space(egui::vec2(desired_width, summary_height));
+                let sum_rect =
+                    egui::Rect::from_min_size(summary.min, egui::vec2(desired_width, line_height));
+                let average_rect = if inline {
+                    egui::Rect::from_min_size(
+                        summary.min + egui::vec2(sum_width + 10.0, line_height - 18.0),
+                        egui::vec2(desired_width - sum_width - 10.0, 18.0),
+                    )
+                } else {
+                    egui::Rect::from_min_size(
+                        summary.left_bottom() - egui::vec2(0.0, 18.0),
+                        egui::vec2(desired_width, 18.0),
+                    )
+                };
+                let clipped = design::line(ui, sum_rect, &sum, sum_font, ink);
+                if design::line(ui, average_rect, &average, average_font, MUTED) || clipped {
+                    ui.interact(
+                        summary,
+                        ui.scope_id().with("period-summary"),
+                        egui::Sense::hover(),
+                    )
+                    .on_hover_text(format!("{sum} · {average}"));
+                }
+                let dense = self.period_days > 7;
+                let gap = if dense { 2.0 } else { 4.0 };
+                let bar_width = ((desired_width + gap) / bars.len().max(1) as f32 - gap).max(1.0);
                 let chart_height =
                     (content_height - (ui.next_widget_position().y - content_top)).max(80.0);
                 let (rect, _) = ui.allocate_exact_size(
@@ -298,9 +345,8 @@ impl Overview {
                     egui::Sense::hover(),
                 );
                 let painter = ui.painter_at(rect);
-                let baseline = rect.bottom() - if compact { 18.0 } else { 24.0 };
-                let chart_top = rect.top() + if compact { 18.0 } else { 24.0 };
-                let gap = (rect.width() - bar_width * bars.len() as f32) / bars.len().max(1) as f32;
+                let baseline = rect.bottom() - if compact { 18.5 } else { 22.5 };
+                let chart_top = rect.top() + if dense { 0.0 } else { 18.0 };
                 if total == 0 {
                     painter.text(
                         egui::pos2(rect.center().x, (chart_top + baseline) * 0.5),
@@ -311,30 +357,50 @@ impl Overview {
                     );
                 }
                 for (index, (date, value)) in bars.iter().enumerate() {
-                    let height = (baseline - chart_top) * (*value as f32 / tallest as f32);
-                    let left = rect.left() + index as f32 * (bar_width + gap) + gap / 2.0;
+                    let height =
+                        ((baseline - chart_top) * (*value as f32 / tallest as f32)).max(2.0);
+                    let left = rect.left() + index as f32 * (bar_width + gap);
                     let bar = egui::Rect::from_min_max(
                         egui::pos2(left, baseline - height),
                         egui::pos2(left + bar_width, baseline),
                     );
-                    let color = if index + 1 == bars.len() {
+                    let today = index + 1 == bars.len();
+                    let color = if today {
                         ui.visuals().hyperlink_color
                     } else {
-                        ui.visuals().weak_text_color().gamma_multiply(0.52)
+                        MUTED
                     };
-                    painter.rect_filled(bar, 3.0, color);
-                    if self.period_days == 7 && total > 0 {
-                        painter.text(
-                            egui::pos2(left + bar_width / 2.0, chart_top - 4.0),
-                            egui::Align2::CENTER_BOTTOM,
-                            Self::period_value(view, *value, self.metric),
-                            egui::FontId::proportional(10.0),
-                            color,
-                        );
+                    let opacity = if *value == 0 {
+                        0.15
+                    } else if today {
+                        1.0
+                    } else {
+                        0.85
+                    };
+                    painter.rect_filled(
+                        bar,
+                        if dense { 2.0 } else { 4.0 },
+                        color.gamma_multiply(opacity),
+                    );
+                    if !dense {
+                        let label = Self::period_value(view, *value, self.metric);
+                        let font = if today {
+                            design::semibold(9.5)
+                        } else {
+                            egui::FontId::proportional(9.5)
+                        };
+                        let mut layout =
+                            egui::text::LayoutJob::simple_singleline(label, font, color);
+                        layout.wrap.max_width = bar_width;
+                        layout.wrap.max_rows = 1;
+                        layout.wrap.break_anywhere = true;
+                        let galley = painter.layout_job(layout);
+                        let center = egui::pos2(bar.center().x, rect.top() + 7.0);
+                        painter.galley(center - galley.size() / 2.0, galley, color);
                     }
                     let hover_rect = egui::Rect::from_min_max(
-                        egui::pos2(left - gap / 2.0, chart_top),
-                        egui::pos2(left + bar_width + gap / 2.0, baseline),
+                        egui::pos2(left.max(rect.left()), rect.top()),
+                        egui::pos2(bar.right().min(rect.right()), baseline),
                     );
                     ui.interact(
                         hover_rect,
@@ -349,7 +415,7 @@ impl Overview {
                     if self.period_days == 7
                         || index == 0
                         || index + 1 == bars.len()
-                        || index == bars.len() / 2
+                        || index == bars.len().saturating_sub(1) / 2
                     {
                         let label = if self.period_days == 7 {
                             let names = [
@@ -369,12 +435,21 @@ impl Overview {
                         } else {
                             local_date(date, view.locale, false)
                         };
+                        let (x, align) = if !dense {
+                            (bar.center().x, egui::Align2::CENTER_CENTER)
+                        } else if index == 0 {
+                            (rect.left(), egui::Align2::LEFT_CENTER)
+                        } else if today {
+                            (rect.right(), egui::Align2::RIGHT_CENTER)
+                        } else {
+                            (rect.center().x, egui::Align2::CENTER_CENTER)
+                        };
                         painter.text(
-                            egui::pos2(left + bar_width / 2.0, rect.bottom() - 7.0),
-                            egui::Align2::CENTER_CENTER,
+                            egui::pos2(x, rect.bottom() - 7.0),
+                            align,
                             label,
-                            egui::FontId::proportional(12.0),
-                            ui.visuals().weak_text_color(),
+                            egui::FontId::proportional(10.0),
+                            MUTED,
                         );
                     }
                 }
@@ -405,46 +480,74 @@ impl Overview {
             return;
         };
         let width = ui.available_width();
-        let padding = if vertical { 16.0 } else { 12.0 };
+        let stacked = width <= 480.0;
         self.ranking.refresh(ui, view, year);
         let extra = self.ranking.extra_height();
         let (_, area) = ui.allocate_space(egui::vec2(width, height + extra));
         ui.painter()
-            .rect_filled(area, 23, ui.visuals().window_fill());
-        let inner = area.shrink(padding);
-        let mut grid = inner;
-        let mut summary = inner;
-        if vertical {
-            grid.max.x -= 184.0;
-            summary.min.x = grid.max.x + 16.0;
-            summary.max.y = inner.top() + height - padding * 2.0;
-        } else if width < 500.0 {
-            summary.min.y = inner.bottom() - extra - 52.0;
-            summary.max.y = inner.bottom() - extra;
-            grid.max.y -= 60.0;
-        } else {
-            summary.min.x = inner.right()
-                - (width * 0.48).min(if view.locale.starts_with("zh") {
-                    207.0
-                } else {
-                    300.0
-                });
-            summary.max.y = inner.top() + 44.0;
-        }
-        let mut ranking = grid;
-        ranking.min.y = grid.bottom() - if vertical { 52.0 } else { 44.0 } - extra;
-        grid.max.y = ranking.top() - 4.0;
-        let heading_width = if !vertical && width >= 500.0 {
-            summary.left() - grid.left() - 10.0
-        } else {
-            grid.width()
-        };
-        Self::year_grid(
-            &mut design::child(ui, grid, "year-grid"),
-            view,
-            activity,
-            heading_width,
+            .rect_filled(area, 28, ui.visuals().window_fill());
+        ui.painter().rect_stroke(
+            area,
+            28,
+            ui.visuals().window_stroke,
+            egui::StrokeKind::Inside,
         );
+        let mut grid = area.shrink(16.0);
+        if !vertical {
+            grid.min.y = area.top() + 12.0;
+        }
+        let mut heading = grid;
+        let mut summary = grid;
+        let mut ranking = area.shrink(12.0);
+        ranking.min.y = ranking.bottom() - extra - if vertical { 52.0 } else { 44.0 };
+        if vertical {
+            grid.max.x = area.right() - 200.0;
+            ranking.max.x = grid.right() + 4.0;
+            summary.min.x = grid.right() + 16.0;
+            summary.max.y -= extra;
+            heading.max.x = grid.right();
+            heading.set_height(21.0);
+            grid.min.y = heading.bottom() + 16.0;
+        } else if stacked {
+            heading.set_height(18.0);
+            summary.min.y = heading.bottom() + 12.0;
+            summary.set_height(70.0);
+            grid.min.y = summary.bottom() + 8.0;
+        } else {
+            heading.set_height(38.0);
+            let summary_width = if view.locale.starts_with("zh") {
+                201.0
+            } else {
+                300.0
+            };
+            summary.min.x = grid.right() - (grid.width() * 0.6).min(summary_width);
+            summary.set_height(38.0);
+            heading.max.x = summary.left() - 12.0;
+            grid.min.y = heading.bottom() + 8.0;
+        }
+        grid.max.y = ranking.top() - if vertical { 30.0 } else { 8.0 };
+        let total = Self::translated(
+            view,
+            "overview.activityCount",
+            "{{count}}",
+            &activity.year_total.to_string(),
+        );
+        let text = format!("{total} · {}", activity.year);
+        if design::line(
+            ui,
+            heading,
+            &text,
+            design::medium(if vertical { 16.0 } else { 14.0 }),
+            ui.visuals().text_color(),
+        ) {
+            ui.interact(
+                heading,
+                ui.scope_id().with("year-heading"),
+                egui::Sense::hover(),
+            )
+            .on_hover_text(text);
+        }
+        Self::year_grid(&mut design::child(ui, grid, "year-grid"), view, activity);
         self.ranking.show(
             &mut design::child(ui, ranking, "app-ranking"),
             view,
@@ -455,55 +558,45 @@ impl Overview {
             view,
             activity,
             !vertical,
+            stacked,
         );
     }
 
-    fn year_grid(ui: &mut egui::Ui, view: &View<'_>, activity: &ActivityCache, heading_width: f32) {
-        let heading = Self::translated(
-            view,
-            "overview.activityCount",
-            "{{count}}",
-            &activity.year_total.to_string(),
-        );
-        let shared_header = heading_width < ui.available_width() - 1.0;
-        let (_, heading_rect) = ui.allocate_space(egui::vec2(
-            heading_width,
-            if shared_header { 33.0 } else { 25.0 },
-        ));
-        design::line(
-            ui,
-            heading_rect,
-            &format!("{heading} · {}", activity.year),
-            design::medium(if shared_header { 14.0 } else { 16.0 }),
-            ui.visuals().text_color(),
-        );
-        let available = ui.available_height();
-        let month_height = if shared_header { 16.0 } else { 22.0 };
-        let max_stride = ((available - month_height) / 7.0).clamp(6.0, 14.0);
+    fn year_grid(ui: &mut egui::Ui, view: &View<'_>, activity: &ActivityCache) {
+        let start_weekday = weekday(activity.year, 1, 1) as usize;
+        let weeks = (start_weekday + activity.year_dates.len()).div_ceil(7);
+        // GitHubActivity keeps at most 53 weeks, aligned on Sundays. The
+        // final partial week has no trailing horizontal or vertical gap.
+        let columns = weeks.min(YEAR_COLUMNS);
+        let skipped = weeks - columns;
+        let fit = grid_scale(ui.available_width());
+        let stride = STRIDE * fit;
+        let side = CELL * fit;
+        let month_height = 12.0 + CELL_GAP * fit;
+        let grid_width = GRID_WIDTH * fit;
+        let width = ui.available_width().max(grid_width);
         egui::ScrollArea::horizontal()
             .id_salt("overview_year_grid")
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                let start_weekday = weekday(activity.year, 1, 1) as usize;
-                let columns = (start_weekday + days_in_year(activity.year)).div_ceil(7);
-                let stride = (ui.available_width() / columns as f32).clamp(6.0, max_stride);
-                let side = stride * 11.0 / 14.0;
-                let width = ui.available_width().max(stride * columns as f32);
                 let (bounds, response) = ui.allocate_exact_size(
-                    Vec2::new(width, stride * 7.0 + month_height),
+                    Vec2::new(width, 12.0 + 7.0 * stride),
                     egui::Sense::hover(),
                 );
                 if !ui.is_rect_visible(bounds) {
                     return;
                 }
-                let offset = ((width - stride * columns as f32 + stride - side) / 2.0).max(0.0);
+                let offset = (width - grid_width) / 2.0;
                 let origin = bounds.min + egui::vec2(offset, month_height);
-                let accent = egui::Color32::from_rgb(59, 130, 246);
-                let neutral = if ui.visuals().dark_mode {
-                    egui::Color32::from_rgb(51, 51, 54)
+                let accent = if ui.visuals().dark_mode {
+                    egui::Color32::from_rgb(59, 130, 246)
                 } else {
-                    egui::Color32::from_rgb(235, 235, 238)
+                    ui.visuals().hyperlink_color
                 };
+                let neutral = ui
+                    .visuals()
+                    .window_fill()
+                    .lerp_to_gamma(ui.visuals().text_color(), 0.08);
                 let palette = [
                     neutral,
                     neutral.lerp_to_gamma(accent, 0.30),
@@ -511,22 +604,31 @@ impl Overview {
                     neutral.lerp_to_gamma(accent, 0.76),
                     accent,
                 ];
-                let mut ordinal = 0;
+                let mut ordinal = start_weekday;
                 for month in 1..=12 {
-                    let column = (start_weekday + ordinal) / 7;
-                    ui.painter().text(
-                        bounds.min + egui::vec2(offset + column as f32 * stride, 8.0),
-                        egui::Align2::LEFT_CENTER,
-                        view.localized(&format!("months.{month}")).unwrap_or(""),
-                        egui::FontId::proportional(10.0),
-                        ui.visuals().weak_text_color(),
-                    );
+                    let first = ordinal.div_ceil(7).saturating_sub(skipped);
                     ordinal += days_in_month(activity.year, month) as usize;
+                    let next = ordinal.div_ceil(7).saturating_sub(skipped).min(columns);
+                    if next.saturating_sub(first) < 3 {
+                        continue;
+                    }
+                    let label = egui::Rect::from_min_size(
+                        bounds.min + egui::vec2(offset + first as f32 * stride, 0.0),
+                        egui::vec2((next - first) as f32 * stride - 2.0, 12.0),
+                    );
+                    let month_name = view.localized(&format!("months.{month}")).unwrap_or("");
+                    design::line(
+                        ui,
+                        label,
+                        month_name,
+                        egui::FontId::proportional(10.0),
+                        MUTED,
+                    );
                 }
                 let pointer = response.hover_pos();
                 let mut hovered = None;
                 for index in 0..columns * 7 {
-                    let day = index.checked_sub(start_weekday);
+                    let day = (index + skipped * 7).checked_sub(start_weekday);
                     let count = day
                         .and_then(|day| activity.year_counts.get(day).copied())
                         .unwrap_or(0);
@@ -536,7 +638,7 @@ impl Overview {
                     let level = (count.saturating_mul(4))
                         .div_ceil(activity.year_peak.max(1))
                         .min(4) as usize;
-                    ui.painter().rect_filled(cell, 2.0, palette[level]);
+                    ui.painter().rect_filled(cell, 3.0, palette[level]);
                     if pointer.is_some_and(|point| cell.contains(point)) {
                         hovered = day
                             .filter(|day| *day < activity.year_dates.len())
@@ -558,7 +660,13 @@ impl Overview {
             });
     }
 
-    fn year_summary(ui: &mut egui::Ui, view: &View<'_>, activity: &ActivityCache, compact: bool) {
+    fn year_summary(
+        ui: &mut egui::Ui,
+        view: &View<'_>,
+        activity: &ActivityCache,
+        compact: bool,
+        stacked: bool,
+    ) {
         let mut bounds = ui.max_rect();
         let statistics = [
             (
@@ -578,48 +686,66 @@ impl Overview {
             ),
         ];
         let ink = ui.visuals().text_color();
-        if !compact || bounds.width() >= 200.0 {
+        let year = view.t("overview.activityYearTitle");
+        let gap = if stacked { 8.0 } else { 14.0 };
+        if stacked {
+            ui.painter()
+                .hline(bounds.x_range(), bounds.top(), ui.visuals().window_stroke);
+            bounds.min.y += 8.0;
+            let title = egui::Rect::from_min_size(bounds.min, egui::vec2(bounds.width(), 16.0));
+            design::line(ui, title, year, design::medium(12.0), ink);
+            bounds.min.y = title.bottom() + 8.0;
+        } else {
             ui.painter()
                 .vline(bounds.left(), bounds.y_range(), ui.visuals().window_stroke);
             bounds.min.x += if compact { 12.0 } else { 18.0 };
-        }
-        if compact && bounds.width() >= 188.0 {
-            let year = egui::Rect::from_min_size(
-                bounds.min,
-                egui::vec2(
-                    if view.locale.starts_with("zh") {
-                        36.0
-                    } else {
-                        55.0
-                    },
-                    38.0,
-                ),
-            );
-            design::line(
-                ui,
-                year,
-                view.t("overview.activityYearTitle"),
-                design::medium(11.0),
-                ink,
-            );
-            bounds.min.x = year.right();
-        } else if !compact {
-            let title = egui::Rect::from_min_size(bounds.min, egui::vec2(bounds.width(), 22.0));
-            design::line(
-                ui,
-                title,
-                view.t("overview.activityYearTitle"),
-                design::medium(16.0),
-                ink,
-            );
-        }
-        for (index, (key, value)) in statistics.into_iter().enumerate() {
-            let width = if compact {
-                bounds.width() / 3.0
+            let font = design::medium(if compact { 12.0 } else { 16.0 });
+            let title_width = if compact {
+                ui.painter()
+                    .layout_no_wrap(year.to_owned(), font.clone(), ink)
+                    .size()
+                    .x
+                    .min(bounds.width() * 0.25)
             } else {
                 bounds.width()
             };
-            let left = if compact { index as f32 * width } else { 0.0 };
+            let title = egui::Rect::from_min_size(
+                bounds.min,
+                egui::vec2(title_width, if compact { 38.0 } else { 22.0 }),
+            );
+            if design::line(ui, title, year, font, ink) {
+                ui.interact(
+                    title,
+                    ui.scope_id().with("year-label"),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(year);
+            }
+            if compact {
+                bounds.min.x = title.right() + 12.0;
+            }
+        }
+        let column = if compact {
+            (bounds.width() - 2.0 * gap) / 3.0
+        } else {
+            bounds.width()
+        };
+        let first_width = if compact && !stacked && view.locale.starts_with("zh") {
+            44.0_f32.min((bounds.width() - 2.0 * gap - 36.0) / 2.0)
+        } else {
+            column
+        };
+        for (index, (key, value)) in statistics.into_iter().enumerate() {
+            let left = if compact {
+                index as f32 * (first_width + gap)
+            } else {
+                0.0
+            };
+            let width = if index == 2 {
+                bounds.width() - left
+            } else {
+                first_width
+            };
             let top = if compact {
                 0.0
             } else {
@@ -627,11 +753,11 @@ impl Overview {
             };
             let title = egui::Rect::from_min_size(
                 bounds.min + egui::vec2(left, top),
-                egui::vec2(width - 4.0, if compact { 22.0 } else { 27.0 }),
+                egui::vec2(width, if compact { 22.0 } else { 27.0 }),
             );
             let label = egui::Rect::from_min_size(
-                title.left_bottom(),
-                egui::vec2(width - 4.0, if compact { 16.0 } else { 20.0 }),
+                title.left_bottom() + egui::vec2(0.0, 2.0),
+                egui::vec2(width, if compact { 14.0 } else { 18.0 }),
             );
             design::line(
                 ui,
@@ -758,23 +884,58 @@ impl Overview {
             .unwrap_or_default();
         let (_, area) = ui.allocate_space(Vec2::new(ui.available_width(), panel_height));
         ui.painter()
-            .rect_filled(area, 23, ui.visuals().window_fill());
-        let mut panel = design::child(ui, area.shrink2(egui::vec2(16.0, 10.0)), "recent");
+            .rect_filled(area, 28, ui.visuals().window_fill());
+        let mut panel = design::child(ui, area, "recent");
         let ui = &mut panel;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(view.t("overview.recentTitle")).font(design::medium(13.0)));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new(view.t("overview.recentAll")).size(12.0))
-                            .frame(false),
-                    )
-                    .clicked()
-                {
-                    view.navigate(Page::History);
-                }
-            });
-        });
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let (_, header) = ui.allocate_space(egui::vec2(ui.available_width(), 50.5));
+        let header = header.shrink2(egui::vec2(16.0, 12.0));
+        let all = view.t("overview.recentAll");
+        let ink = design::secondary(ui);
+        let button_width = (ui
+            .painter()
+            .layout_no_wrap(all.to_owned(), design::medium(12.5), ink)
+            .size()
+            .x
+            + 24.0)
+            .min(header.width() * 0.56);
+        let action = egui::Rect::from_min_size(
+            header.right_top() - egui::vec2(button_width, 0.0),
+            egui::vec2(button_width, header.height()),
+        );
+        let mut title = header;
+        title.max.x = action.left() - 4.0;
+        let label = view.t("overview.recentTitle");
+        if design::line(ui, title, label, design::semibold(13.0), ink) {
+            ui.interact(
+                title,
+                ui.scope_id().with("recent-title"),
+                egui::Sense::hover(),
+            )
+            .on_hover_text(label);
+        }
+        let response = ui.interact(
+            action,
+            ui.scope_id().with("recent-all"),
+            egui::Sense::click(),
+        );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, all));
+        design::hover(ui, &response, false, 12);
+        design::line(
+            ui,
+            action.shrink2(egui::vec2(12.0, 0.0)),
+            all,
+            design::medium(12.5),
+            ink,
+        );
+        if response.on_hover_text(all).clicked() {
+            view.navigate(Page::History);
+        }
+        ui.painter().hline(
+            area.x_range(),
+            header.bottom() + 12.0,
+            ui.visuals().window_stroke,
+        );
         if items.is_empty() {
             ui.vertical_centered(|ui| {
                 ui.add_space((ui.available_height() / 2.0 - 36.0).max(0.0));
@@ -793,8 +954,7 @@ impl Overview {
             });
             return;
         }
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let row_height = (ui.available_height() / 2.0).clamp(64.0, 74.0);
+        let row_height = 74.0;
         egui::ScrollArea::vertical()
             .id_salt("overview-recent")
             .auto_shrink([false, false])
@@ -805,83 +965,98 @@ impl Overview {
                 for index in rows {
                     let item = &items[index];
                     let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), row_height));
-                    let muted = ui.visuals().weak_text_color();
-                    let ink = design::secondary(ui);
-                    let stamp = crate::history::presentation::time_of_day(item, view);
-                    let origin = row.min + egui::vec2(0.0, (row_height - 44.0) / 2.0);
-                    ui.painter()
-                        .hline(area.x_range(), row.top(), ui.visuals().window_stroke);
-                    ui.painter().text(
-                        origin,
-                        egui::Align2::LEFT_TOP,
-                        stamp,
-                        egui::FontId::monospace(12.0),
-                        muted,
-                    );
-                    let mode = super::history::presentation::mode_label(
+                    if index > 0 {
+                        ui.painter()
+                            .hline(row.x_range(), row.top(), ui.visuals().window_stroke);
+                    }
+                    let row = row.shrink2(egui::vec2(16.0, 12.0));
+                    let stamp = crate::history::presentation::clock(item, view);
+                    let mode = crate::history::presentation::mode_label(
                         item["mode"].as_str().unwrap_or_default(),
                         view,
                     );
-                    let meta_width = 72.0;
-                    let badge_width = (ui
+                    let mono = egui::FontId::monospace(12.5);
+                    let muted = ui.visuals().weak_text_color();
+                    let time_width = ui
                         .painter()
-                        .layout_no_wrap(mode.clone(), design::medium(10.0), ink)
+                        .layout_no_wrap(stamp.clone(), mono.clone(), muted)
+                        .size()
+                        .x;
+                    let badge_font = design::medium(10.0);
+                    let badge_width = ui
+                        .painter()
+                        .layout_no_wrap(mode.clone(), badge_font.clone(), ink)
                         .size()
                         .x
-                        + 16.0)
-                        .min(meta_width - 9.0);
+                        + 16.0;
+                    let meta_width = time_width
+                        .max(badge_width)
+                        .max(60.0)
+                        .min(row.width() * 0.36);
+                    let time = egui::Rect::from_min_size(row.min, egui::vec2(meta_width, 18.5));
                     let badge = egui::Rect::from_min_size(
-                        origin + egui::vec2(0.0, 21.0),
-                        egui::vec2(badge_width, 23.0),
+                        time.left_bottom() + egui::vec2(0.0, 4.0),
+                        egui::vec2(badge_width.min(meta_width), 23.0),
                     );
                     ui.painter()
-                        .rect_filled(badge, 11, ui.visuals().widgets.inactive.weak_bg_fill);
-                    design::line(
+                        .rect_filled(badge, 12, ui.visuals().widgets.inactive.weak_bg_fill);
+                    let clipped = design::line(ui, time, &stamp, mono, muted);
+                    if design::line(
                         ui,
-                        badge.shrink2(egui::vec2(6.0, 0.0)),
+                        badge.shrink2(egui::vec2(8.0, 0.0)),
                         &mode,
-                        design::medium(10.0),
+                        badge_font,
                         ink,
-                    );
+                    ) || clipped
+                    {
+                        ui.interact(
+                            time.union(badge),
+                            ui.scope_id().with(("meta", index)),
+                            egui::Sense::hover(),
+                        )
+                        .on_hover_text(format!("{stamp} · {mode}"));
+                    }
                     let value =
                         Self::duration(view, item["durationMs"].as_u64().unwrap_or_default());
                     let duration = ui.painter().text(
-                        egui::pos2(row.right(), origin.y),
-                        egui::Align2::RIGHT_TOP,
+                        row.right_top() + egui::vec2(0.0, 9.0),
+                        egui::Align2::RIGHT_CENTER,
                         value,
                         egui::FontId::monospace(12.0),
-                        design::dim(ui),
+                        MUTED,
                     );
-                    let text = item["finalText"]
-                        .as_str()
-                        .filter(|text| !text.trim().is_empty())
-                        .or_else(|| item["rawTranscript"].as_str())
-                        .unwrap_or_default();
-                    let max_width =
-                        (row.width() - meta_width - duration.width().max(50.0) - 8.0).max(12.0);
-                    let mut preview = egui::text::LayoutJob::simple(
-                        text.to_owned(),
-                        egui::FontId::proportional(13.5),
-                        ink,
-                        max_width,
-                    );
-                    preview.wrap.max_rows = 2;
-                    for section in &mut preview.sections {
-                        section.format.line_height = Some(22.0);
+                    let output = item["finalText"].as_str().unwrap_or_default();
+                    let text = if output.trim().is_empty() {
+                        item["rawTranscript"].as_str().unwrap_or_default()
+                    } else {
+                        output
+                    };
+                    // RecentRow previews only the first line. Copy still uses the full text.
+                    let first_line = output.lines().next().unwrap_or_default();
+                    let start = row.min + egui::vec2(meta_width + 12.0, 0.0);
+                    let end = row.right() - duration.width().max(26.0) - 12.0;
+                    if end > start.x {
+                        let mut preview = egui::text::LayoutJob::simple(
+                            first_line.to_owned(),
+                            egui::FontId::proportional(14.0),
+                            ink,
+                            end - start.x,
+                        );
+                        preview.wrap.max_rows = 2;
+                        for section in &mut preview.sections {
+                            section.format.line_height = Some(14.0 * 1.55);
+                        }
+                        let galley = ui.painter().layout_job(preview);
+                        let clip = egui::Rect::from_min_max(start, egui::pos2(end, row.bottom()));
+                        ui.painter_at(clip).galley(start, galley, ink);
                     }
-                    let galley = ui.painter().layout_job(preview);
-                    let start = egui::pos2(
-                        row.left() + meta_width,
-                        row.center().y - galley.size().y / 2.0,
-                    );
-                    ui.painter_at(row).galley(start, galley, ink);
                     let id = item["id"].as_str().unwrap_or_default();
                     let copied = self
                         .copied_record
                         .as_ref()
                         .is_some_and(|(session, end)| session == id && ui.ctx().time() < *end);
                     let button = egui::Rect::from_min_size(
-                        egui::pos2(row.right() - 27.0, origin.y + 18.0),
+                        egui::pos2(row.right() - 26.0, row.top() + 24.0),
                         Vec2::splat(26.0),
                     );
                     let mut child = design::child(ui, button, id);
@@ -928,16 +1103,23 @@ impl Overview {
             self.activity_cache = None;
         }
         let heatmap = view.prefs()["showOverviewActivityHeatmap"] != false;
-        let compact = ui.available_height() < 650.0
+        let compact = ui.available_height() < 600.0
             || (ui.available_width() < 956.0 && ui.available_height() <= 740.0);
         let metric_height = if compact { 78.0 } else { 110.0 };
         let vertical_year = ui.available_height() >= 600.0 && ui.available_width() >= 956.0;
+        // The seven cell rows and the gap under the month labels scale together.
+        // Keep the heading, month text and ranking controls at their normal size.
+        let grid_width = ui.available_width() - if vertical_year { 216.0 } else { 32.0 };
+        let grid_height = 12.0 + 7.0 * STRIDE * grid_scale(grid_width);
         let year_height = if vertical_year {
-            246.0
-        } else if ui.available_width() < 500.0 {
-            252.0
+            16.0 + 21.0 + 16.0 + grid_height + 30.0 + 52.0 + 12.0
         } else {
-            214.0
+            let heading = if ui.available_width() <= 480.0 {
+                18.0 + 12.0 + 70.0
+            } else {
+                38.0
+            };
+            12.0 + heading + 8.0 + grid_height + 8.0 + 44.0 + 12.0
         };
         let bottom = ui.next_widget_position().y + ui.available_height();
         egui::ScrollArea::vertical()
@@ -951,6 +1133,7 @@ impl Overview {
                         Self::service_status(ui, view)
                     });
                 });
+                ui.add_space(4.0);
                 let history = view.data("history");
                 let history_items = history.get("items").and_then(Value::as_array);
                 let reaches_today = history_items
@@ -1070,14 +1253,11 @@ impl Overview {
                             row.min + egui::vec2(column as f32 * (width + gap), 0.0),
                             egui::vec2(width, metric_height),
                         );
-                        ui.painter().rect_filled(
-                            area,
-                            if compact { 18 } else { 23 },
-                            ui.visuals().window_fill(),
-                        );
-                        let inset = if compact { 11.0 } else { 16.0 };
+                        ui.painter()
+                            .rect_filled(area, 28, ui.visuals().window_fill());
+                        let inset = if compact { 12.0 } else { 16.0 };
                         let inner = area.shrink2(egui::vec2(inset, 0.0));
-                        let top = if compact { 17.0 } else { 25.0 };
+                        let top = if compact { 16.0 } else { 25.0 };
                         let icon = ["hash", "mic", "clock", "bolt"][row_index * columns + column];
                         let muted = ui.visuals().weak_text_color();
                         crate::icons::paint(
@@ -1095,11 +1275,11 @@ impl Overview {
                             ui,
                             name,
                             view.t(label),
-                            egui::FontId::proportional(if compact { 12.0 } else { 13.0 }),
+                            egui::FontId::proportional(13.0),
                             muted,
                         );
                         name = egui::Rect::from_center_size(
-                            inner.center(),
+                            inner.center() + egui::vec2(0.0, 1.0),
                             egui::vec2(inner.width(), 30.0),
                         );
                         let clipped_value = design::line(
@@ -1118,7 +1298,7 @@ impl Overview {
                             bottom,
                             hint,
                             egui::FontId::proportional(if compact { 11.0 } else { 12.0 }),
-                            design::dim(ui),
+                            MUTED,
                         );
                         if clipped || clipped_value || clipped_hint {
                             ui.interact(area, ui.scope_id().with(label), egui::Sense::hover())
@@ -1131,7 +1311,7 @@ impl Overview {
                 } else {
                     0.0
                 };
-                let panel_height = (bottom - ui.next_widget_position().y - reserved - 1.0)
+                let panel_height = (bottom - ui.next_widget_position().y - reserved - 2.0)
                     .max(if compact { 178.0 } else { 230.0 });
                 let content_width = ui.available_width();
                 let wide_layout = content_width >= 600.0;

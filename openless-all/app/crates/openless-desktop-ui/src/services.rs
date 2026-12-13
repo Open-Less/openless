@@ -1,6 +1,7 @@
 use egui::{self, RichText};
 use serde_json::{json, Value};
 
+mod channel_list;
 mod credentials;
 mod models;
 mod navigation;
@@ -285,35 +286,11 @@ impl Services {
             }
             return;
         }
-        ui.add_space(12.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(view.t(if kind == "asr" {
-                    "settings.channels.asrTitle"
-                } else {
-                    "settings.channels.llmTitle"
-                }))
-                .font(crate::ui::semibold(18.0)),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let add = egui::Button::new(
-                    RichText::new(format!("＋  {}", view.t("settings.channels.add")))
-                        .color(egui::Color32::WHITE),
-                )
-                .fill(egui::Color32::from_rgb(55, 126, 244))
-                .corner_radius(21)
-                .min_size(egui::vec2(124.0, 42.0))
-                .wrap();
-                let response = ui.add_enabled(!view.busy("create_channel"), add);
-                #[cfg(feature = "desktop-qa")]
-                crate::qa::button(ui.ctx(), view.t("settings.channels.add"), &response);
-                if response.clicked() {
-                    self.add_open = !self.add_open;
-                }
-            });
-        });
-        ui.weak(view.t("settings.channels.orderHint"));
-        ui.add_space(18.0);
+        let can_add =
+            !view.busy("create_channel") && items(view.data(DESCRIPTORS)).iter().any(available);
+        if channel_list::heading(ui, view, kind, can_add) {
+            self.add_open = !self.add_open;
+        }
         if self.add_open {
             ui.add_enabled_ui(!view.busy("create_channel"), |ui| self.add(ui, view));
         }
@@ -321,38 +298,8 @@ impl Services {
         if channels.is_empty() && !self.add_open {
             if view.loading(key) {
                 ui.spinner();
-            } else {
-                crate::ui::panel(ui).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        if crate::ui::round_button(
-                            ui,
-                            if kind == "asr" { "mic" } else { "sparkle" },
-                            view.t("settings.channels.add"),
-                            false,
-                        )
-                        .clicked()
-                        {
-                            self.add_open = true;
-                        }
-                        ui.strong(view.t("emptyStates.firstUse.channelsTitle"));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(format!(
-                                        "＋  {}",
-                                        view.t("emptyStates.firstUse.channelsAdd")
-                                    ))
-                                    .frame(false)
-                                    .wrap(),
-                                )
-                                .clicked()
-                            {
-                                self.add_open = true;
-                            }
-                        });
-                    });
-                });
+            } else if channel_list::empty(ui, view, kind, can_add) {
+                self.add_open = true;
             }
         }
         let active = view.prefs()[if self.kind == 0 {
@@ -363,8 +310,9 @@ impl Services {
         .as_str()
         .unwrap_or_default();
         for (index, channel) in channels.iter().enumerate() {
-            ui.push_id(string(channel, "id"), |ui| {
-                panel(ui, |ui| {
+            let id = string(channel, "id");
+            ui.push_id(id, |ui| {
+                channel_list::channel(ui, id == active, |ui| {
                     let descriptor =
                         descriptor(view.data(DESCRIPTORS), string(channel, "providerType"));
                     let label = provider_label(descriptor, string(channel, "providerType"), view);
@@ -461,8 +409,13 @@ impl Services {
                 });
             });
         }
-        ui.add_space(24.0);
-        ui.weak(view.t("settings.providers.credentialStorageNotice"));
+        ui.add_space(38.0);
+        ui.label(
+            RichText::new(view.t("settings.providers.credentialStorageNotice"))
+                .size(12.0)
+                .line_height(Some(19.2))
+                .weak(),
+        );
     }
 
     fn retry_editor(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, key: &'static str) {

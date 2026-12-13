@@ -187,11 +187,26 @@ impl Settings {
         }
     }
 
-    pub(crate) fn interface(&mut self, ui: &mut Ui, view: &mut View<'_>) {
-        self.interface_controls(ui, view, false);
+    pub(crate) fn guide_language(ui: &mut Ui, view: &mut View<'_>) {
+        let snapshot = view.data(crate::INTERFACE);
+        let enabled = snapshot.is_object()
+            && !view.busy(crate::SAVE_INTERFACE)
+            && !view.loading(crate::INTERFACE);
+        let languages = LANGUAGES.map(|(tag, key)| (tag, view.t(key)));
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.set_width(160.0);
+            let locale = select(ui, "guide-language", view.locale, &languages[1..]);
+            if locale != view.locale {
+                view.run(
+                    crate::SAVE_INTERFACE,
+                    json!({"locale":locale,"fontScale":snapshot["preferences"]["fontScale"].as_str().unwrap_or("large"),"expectedRevision":snapshot["revision"]}),
+                    &[crate::INTERFACE],
+                );
+            }
+        });
     }
 
-    fn interface_controls(&mut self, ui: &mut Ui, view: &mut View<'_>, full: bool) {
+    fn interface_controls(&mut self, ui: &mut Ui, view: &mut View<'_>) {
         let snapshot = view.data(crate::INTERFACE);
         let prefs = &snapshot["preferences"];
         let current = prefs["locale"].as_str().unwrap_or("system");
@@ -213,22 +228,20 @@ impl Settings {
         ];
         let writable = !view.busy(SAVE) && !view.loading(ABOUT);
         group(ui, view.t("uiRefinement.typography"), false, |ui| {
-            if full {
-                ui.add_enabled_ui(writable, |ui| {
-                    let family = device["fonts"]["ui"].as_str().unwrap_or("system");
-                    let next = row(
-                        ui,
-                        view.t("uiRefinement.family"),
-                        Some(view.t("uiRefinement.fontHint")),
-                        |ui| select(ui, "font-family", family, &fonts),
-                    );
-                    if next != family {
-                        for role in ["ui", "body", "title", "numbers"] {
-                            device["fonts"][role] = json!(next);
-                        }
+            ui.add_enabled_ui(writable, |ui| {
+                let family = device["fonts"]["ui"].as_str().unwrap_or("system");
+                let next = row(
+                    ui,
+                    view.t("uiRefinement.family"),
+                    Some(view.t("uiRefinement.fontHint")),
+                    |ui| select(ui, "font-family", family, &fonts),
+                );
+                if next != family {
+                    for role in ["ui", "body", "title", "numbers"] {
+                        device["fonts"][role] = json!(next);
                     }
-                });
-            }
+                }
+            });
             ui.add_enabled_ui(enabled, |ui| {
                 size = row(ui, view.t("uiRefinement.fontSize"), None, |ui| {
                     select(
@@ -239,26 +252,24 @@ impl Settings {
                     )
                 });
             });
-            if full {
-                ui.add_enabled_ui(writable, |ui| {
-                    let width = device["width"].as_str().unwrap_or("comfortable");
-                    let next = row(ui, view.t("uiRefinement.width"), None, |ui| {
-                        select(
-                            ui,
-                            "reading-width",
-                            width,
-                            &[
-                                ("narrow", view.t("uiRefinement.narrow")),
-                                ("comfortable", view.t("uiRefinement.comfortable")),
-                                ("wide", view.t("uiRefinement.wide")),
-                            ],
-                        )
-                    });
-                    device["width"] = Value::from(next);
+            ui.add_enabled_ui(writable, |ui| {
+                let width = device["width"].as_str().unwrap_or("comfortable");
+                let next = row(ui, view.t("uiRefinement.width"), None, |ui| {
+                    select(
+                        ui,
+                        "reading-width",
+                        width,
+                        &[
+                            ("narrow", view.t("uiRefinement.narrow")),
+                            ("comfortable", view.t("uiRefinement.comfortable")),
+                            ("wide", view.t("uiRefinement.wide")),
+                        ],
+                    )
                 });
-            }
+                device["width"] = Value::from(next);
+            });
         });
-        if full && device != typography(ui.ctx()) {
+        if device != typography(ui.ctx()) {
             if view.data(ABOUT).get("typography").is_some() {
                 view.run(SAVE, json!({"typography":device}), &[ABOUT]);
             } else {
@@ -301,6 +312,6 @@ impl Settings {
                 None,
             );
         });
-        self.interface_controls(ui, view, true);
+        self.interface_controls(ui, view);
     }
 }

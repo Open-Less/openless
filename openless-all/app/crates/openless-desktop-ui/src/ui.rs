@@ -251,19 +251,76 @@ pub(crate) fn icon_button(
 }
 
 pub(crate) fn segments(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
-    Frame::new()
+    let edge = if ui.visuals().dark_mode {
+        Color32::from_rgb(63, 63, 70)
+    } else {
+        Color32::from_rgb(212, 212, 216)
+    };
+    let track = Frame::new()
         .fill(ui.visuals().panel_fill)
-        .stroke(Stroke::new(0.8, ui.visuals().widgets.hovered.weak_bg_fill))
-        .corner_radius(13)
-        .inner_margin(3)
+        .corner_radius(24)
+        .inner_margin(4)
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             ui.spacing_mut().interact_size.y = 26.0;
             ui.spacing_mut().button_padding = vec2(8.0, 3.0);
-            ui.visuals_mut().selection.bg_fill = ui.visuals().faint_bg_color;
-            ui.visuals_mut().selection.stroke.color = ui.visuals().text_color();
-            ui.horizontal_wrapped(contents);
+            ui.horizontal_wrapped(|ui| {
+                // Reserve the background before any labels so it can slide in either direction.
+                let indicator = ui.painter().add(egui::Shape::Noop);
+                contents(ui);
+                let key = ui.unique_id().with("segment-target");
+                let Some((id, rect)) = ui
+                    .ctx()
+                    .data_mut(|data| data.remove_temp::<Option<(egui::Id, Rect)>>(key).flatten())
+                else {
+                    return;
+                };
+                let rect = crate::motion::selection_rect(ui, id, rect);
+                let fill = if ui.visuals().dark_mode {
+                    ui.visuals().faint_bg_color
+                } else {
+                    ui.visuals().extreme_bg_color
+                };
+                ui.painter()
+                    .set(indicator, egui::Shape::rect_filled(rect, 20, fill));
+            });
         });
+    ui.painter().rect_stroke(
+        track.response.rect,
+        24,
+        Stroke::new(0.5, edge),
+        egui::StrokeKind::Inside,
+    );
+}
+
+pub(crate) fn segment(ui: &mut Ui, selected: bool, label: &str) -> Response {
+    let mut text = egui::RichText::new(label).font(medium(12.0));
+    if selected {
+        text = text.color(ui.visuals().text_color());
+    }
+    let idle = if ui.visuals().dark_mode {
+        dim(ui)
+    } else {
+        Color32::from_rgb(133, 133, 142)
+    };
+    ui.visuals_mut().widgets.inactive.fg_stroke.color = idle;
+    let mut button = egui::Button::selectable(selected, text).corner_radius(20);
+    if selected {
+        button = button.fill(Color32::TRANSPARENT).stroke(Stroke::NONE);
+    }
+    let response = ui.add(button);
+    if selected {
+        let key = ui.unique_id().with("segment-target");
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(key, Some((response.id, response.rect))));
+    }
+    response
+}
+
+pub(crate) fn segment_value<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, label: &str) {
+    if segment(ui, *current == value, label).clicked() {
+        *current = value;
+    }
 }
 
 pub(crate) fn child(ui: &mut Ui, rect: Rect, salt: impl std::hash::Hash + std::fmt::Debug) -> Ui {

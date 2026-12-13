@@ -58,7 +58,18 @@ impl Ranking {
         let header_height = if vertical { 52.0 } else { 44.0 };
         let height = header_height + self.extra_height();
         let (_, area) = ui.allocate_space(vec2(ui.available_width(), height));
-        ui.painter().rect_filled(area, 15, ui.visuals().panel_fill);
+        let surface = if ui.visuals().dark_mode {
+            egui::Color32::from_rgb(31, 31, 34)
+        } else {
+            ui.visuals().panel_fill
+        };
+        ui.painter().rect_filled(area, 18, surface);
+        ui.painter().rect_stroke(
+            area,
+            18,
+            ui.visuals().window_stroke,
+            egui::StrokeKind::Inside,
+        );
         let mut header = area;
         header.set_height(header_height);
         if self.rows.is_empty() {
@@ -71,10 +82,10 @@ impl Ranking {
             };
             design::line(
                 ui,
-                header.shrink2(vec2(15.0, 0.0)),
+                header.shrink2(vec2(16.0, 0.0)),
                 view.t(key),
-                design::medium(13.0),
-                design::secondary(ui),
+                FontId::proportional(14.0),
+                ui.visuals().text_color(),
             );
             return;
         }
@@ -99,7 +110,7 @@ impl Ranking {
         let angle =
             ui.ctx().animate_bool(button.id.with("turn"), self.expanded) * std::f32::consts::PI;
         icons::rotated(ui, "chevDown", center, 15.0, muted, angle);
-        let mut title = header.shrink2(vec2(15.0, 0.0));
+        let mut title = header.shrink2(vec2(16.0, 0.0));
         title.max.x = center.x - 22.0;
         if !self.expanded {
             for (_, _, texture) in self.rows.iter().take(3).rev() {
@@ -117,8 +128,8 @@ impl Ranking {
             ui,
             title,
             view.t("overview.activityAppsLabel"),
-            design::medium(13.0),
-            ink,
+            FontId::proportional(14.0),
+            ui.visuals().text_color(),
         );
         if self.expanded {
             for (index, (name, count, icon)) in self.rows.iter().enumerate() {

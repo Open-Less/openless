@@ -1,5 +1,5 @@
 use crate::Page;
-use egui::{emath::TSTransform, vec2, Ui};
+use egui::{emath::TSTransform, vec2, Id, Rect, Ui};
 
 /// CSS cubic-bezier defines time on the x axis, not the curve parameter.
 pub(super) fn bezier(progress: f32, [x1, y1, x2, y2]: [f32; 4]) -> f32 {
@@ -20,6 +20,62 @@ pub(super) fn bezier(progress: f32, [x1, y1, x2, y2]: [f32; 4]) -> f32 {
         }
     }
     evaluate((low + high) * 0.5, y1, y2)
+}
+
+#[derive(Clone, Copy)]
+struct SelectionMotion {
+    selected: Id,
+    from: Rect,
+    painted: Rect,
+    started: f64,
+    frame: u64,
+}
+
+/// Keep the selection in track coordinates so scrolling never moves it off the control.
+pub(super) fn selection_rect(ui: &Ui, selected: Id, rect: Rect) -> Rect {
+    let origin = ui.min_rect().min.to_vec2();
+    let target = rect.translate(-origin);
+    let now = ui.ctx().time();
+    let frame = ui.ctx().cumulative_frame_nr();
+    let keyboard =
+        ui.memory(|memory| memory.has_focus(selected)) && !ui.rect_contains_pointer(rect);
+    let animate = !keyboard && ui.style().animation_time > 0.0;
+    let key = ui.unique_id().with("segment-motion");
+    let (painted, moving) = ui.ctx().data_mut(|data| {
+        let slide = data.get_temp_mut_or(
+            key,
+            SelectionMotion {
+                selected,
+                from: target,
+                painted: target,
+                started: now - 1.0,
+                frame,
+            },
+        );
+        if !animate || frame > slide.frame + 1 {
+            slide.started = now - 1.0;
+        } else if selected != slide.selected {
+            slide.from = slide.painted;
+            slide.started = now;
+        }
+        slide.frame = frame;
+        slide.selected = selected;
+        let elapsed = ((now - slide.started) / 0.18) as f32;
+        slide.painted = if elapsed < 1.0 {
+            let t = bezier(elapsed, [0.22, 1.0, 0.36, 1.0]);
+            Rect::from_min_max(
+                slide.from.min.lerp(target.min, t),
+                slide.from.max.lerp(target.max, t),
+            )
+        } else {
+            target
+        };
+        (slide.painted, elapsed < 1.0)
+    });
+    if moving {
+        ui.ctx().request_repaint();
+    }
+    painted.translate(origin)
 }
 
 #[derive(Default)]
