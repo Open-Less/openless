@@ -2826,8 +2826,6 @@ export const ja: typeof zhCN = {
     sherpaModelZipformer: 'Zipformer ストリーミング（中英）',
     sherpaModelZipformerDesc:
       '話しながら文字が出るストリーミング型の中英モデル。遅延が最も小さく、リアルタイム文字起こしに適します。',
-    sherpaModelXAsr: 'X-ASR 160ms ストリーミング INT8（中国語・英語）',
-    sherpaModelXAsrDesc: '句読点付きのオフライン音声入力用の追加モデルです。インストール後は約169.2 MBです。',
     sherpaModelZipformerZh14m: 'Zipformer 14M ストリーミング（中国語）',
     sherpaModelZipformerZh14mDesc: '中国語のオフライン音声入力向け軽量モデル。',
     sherpaModelQwen3: 'Qwen3-ASR 0.6B INT8',

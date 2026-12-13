@@ -184,15 +184,13 @@ const FOUNDRY_MODEL_ALIASES: &[&str] = &[
 
 pub(crate) const SHERPA_ZIPFORMER_ZH_14M_ID: &str = "zipformer-zh-14m-streaming";
 
-pub(crate) const SHERPA_X_ASR_ID: &str = "x-asr-160ms-zh-en-streaming";
-
 fn sherpa_family(model_id: &str) -> Option<SherpaModelFamily> {
     match model_id {
         "sense-voice-small-zh" => Some(SherpaModelFamily::SenseVoice),
         "paraformer-zh" => Some(SherpaModelFamily::Paraformer),
         "whisper-small-multi" | "whisper-large-v3-multi" => Some(SherpaModelFamily::Whisper),
         "qwen3-asr-0.6b-int8" => Some(SherpaModelFamily::Qwen3Asr),
-        "zipformer-bilingual-zh-en-streaming" | SHERPA_ZIPFORMER_ZH_14M_ID | SHERPA_X_ASR_ID => {
+        "zipformer-bilingual-zh-en-streaming" | SHERPA_ZIPFORMER_ZH_14M_ID => {
             Some(SherpaModelFamily::Zipformer)
         }
         _ => None,
@@ -242,21 +240,6 @@ impl LocalAsrTarget {
             return None;
         }
         sherpa_family(&self.model_id)
-    }
-
-    /// Model-specific encoder, decoder and joiner filenames for streaming Transducers.
-    pub fn sherpa_transducer_paths(&self) -> Option<[&'static str; 3]> {
-        (self.sherpa_family() == Some(SherpaModelFamily::Zipformer)).then(|| {
-            if self.model_id == SHERPA_X_ASR_ID {
-                ["encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx"]
-            } else {
-                [
-                    "encoder-epoch-99-avg-1.int8.onnx",
-                    "decoder-epoch-99-avg-1.onnx",
-                    "joiner-epoch-99-avg-1.int8.onnx",
-                ]
-            }
-        })
     }
 
     pub fn sherpa_execution_mode(&self) -> Option<LocalAsrExecutionMode> {

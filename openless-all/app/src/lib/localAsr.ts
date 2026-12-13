@@ -473,7 +473,6 @@ export type SherpaOnnxModelAlias =
   | 'whisper-large-v3-multi'
   | 'zipformer-bilingual-zh-en-streaming'
   | 'zipformer-zh-14m-streaming'
-  | 'x-asr-160ms-zh-en-streaming'
   | 'qwen3-asr-0.6b-int8';
 
 export type SherpaOnnxMirror = 'huggingface' | 'hf-mirror' | 'github-release';
@@ -531,11 +530,6 @@ export const SHERPA_ONNX_ASR_MODELS: SherpaOnnxModelOption[] = [
     alias: 'zipformer-zh-14m-streaming',
     labelKey: 'localAsr.sherpaModelZipformerZh14m',
     descKey: 'localAsr.sherpaModelZipformerZh14mDesc',
-  },
-  {
-    alias: 'x-asr-160ms-zh-en-streaming',
-    labelKey: 'localAsr.sherpaModelXAsr',
-    descKey: 'localAsr.sherpaModelXAsrDesc',
   },
   {
     alias: 'qwen3-asr-0.6b-int8',
@@ -598,13 +592,6 @@ export function getSherpaOnnxAsrCatalog(): Promise<SherpaOnnxCatalogModel[]> {
       cached: false,
       downloadedBytes: 0,
       fileSizeMb: 29,
-    },
-    {
-      alias: 'x-asr-160ms-zh-en-streaming' as const,
-      displayName: 'X-ASR 160ms Streaming INT8 (zh/en)',
-      cached: false,
-      downloadedBytes: 0,
-      fileSizeMb: 127,
     },
     {
       alias: 'qwen3-asr-0.6b-int8' as const,

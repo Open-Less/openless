@@ -1,4 +1,4 @@
-# PR #1544: bounded local recall and optional bilingual ASR
+# PR #1544: bounded local recall
 
 ## Scope and provenance
 
@@ -63,13 +63,6 @@ These are millisecond-scale host observations, **not sub-millisecond long-senten
 - Complete replay with opt-level 1: passed, 4,595 records (`/tmp/pr1544-replay-release.log`). Baseline reproduction is in `/tmp/pr1544-baseline.log`.
 - No AOCI, no `git push`, and no override of the inherited `CARGO_TARGET_DIR`.
 
-## Optional X-ASR
+## Default lightweight offline ASR
 
-`x-asr-160ms-zh-en-streaming` is registered in unified `ModelCatalog`/`ModelStore` as an online Sherpa Zipformer with Chinese/English languages. It is not selected or downloaded on startup. The existing 30,975,688-byte Chinese 14M model remains the bundled default.
-
-- License: Apache-2.0, upstream model card `https://huggingface.co/GilgameshWind/X-ASR-zh-en`.
-- Archive: `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05.tar.bz2`.
-- Archive bytes: 133,898,007; SHA-256 `8a6fca056e1a342546edd78be4d50274e2c01898e7b8ae8fc336f6410319c399`, independently rechecked against the local verified archive.
-- Recognition files: approximately 169.2 MB; full archive extraction including sample audio: approximately 170.3 MB.
-
-Downloads use the existing verified archive staging/install flow, with required encoder, decoder, joiner, tokens and BPE paths. Desktop and Android online runtimes now resolve filenames through the catalog target rather than hardcoding the older model's epoch filenames. UI options and all eight translations identify the optional package. Harmony receives catalog/storage support, not an unimplemented inference backend. Actual device first-character latency, endpoint behavior, noise robustness and memory remain follow-up acceptance work; the earlier ASR report is not replaced by this catalog integration.
+`zipformer-zh-14m-streaming` remains the bundled default in unified `ModelCatalog`/`ModelStore`. The Chinese 14M model occupies 30,975,688 bytes (approximately 31 MB); other existing models are unchanged.

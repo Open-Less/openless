@@ -2705,8 +2705,6 @@ export const zhCN = {
       '开源多语通用里效果最好的 Whisper 档，质量高、体积大，适合高质量转写。',
     sherpaModelZipformer: 'Zipformer 流式（中英）',
     sherpaModelZipformerDesc: '边说边出的流式中英模型，延迟最低，适合实时听写。',
-    sherpaModelXAsr: 'X-ASR 160ms 流式 INT8（中英双语）',
-    sherpaModelXAsrDesc: '按需下载的中英双语离线听写包，内建标点，安装后约占用 169.2 MB。',
     sherpaModelZipformerZh14m: 'Zipformer 14M 流式（中文）',
     sherpaModelZipformerZh14mDesc: '轻量的纯中文模型，支持离线流式听写。',
     sherpaModelQwen3: 'Qwen3-ASR 0.6B INT8',

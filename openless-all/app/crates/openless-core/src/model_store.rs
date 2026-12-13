@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::domains::{LocalAsrModel, LocalAsrModelCard, LocalAsrRemoteFile, LocalAsrRemoteInfo};
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::local_asr_catalog::{
-    LocalAsrMirror, LocalAsrRuntime, LocalAsrTarget, SHERPA_X_ASR_ID, SHERPA_ZIPFORMER_ZH_14M_ID,
+    LocalAsrMirror, LocalAsrRuntime, LocalAsrTarget, SHERPA_ZIPFORMER_ZH_14M_ID,
 };
 
 pub const MODEL_READY_SENTINEL: &str = ".openless-model-ready";
@@ -485,29 +485,6 @@ impl ModelCatalog {
             &["zh"],
             ModelFileSelector::Pinned(files),
         );
-        // Apache-2.0 weights: https://huggingface.co/GilgameshWind/X-ASR-zh-en
-        let x_asr = LocalAsrTarget::parse(LocalAsrRuntime::SherpaOnnx, SHERPA_X_ASR_ID)
-            .expect("built-in X-ASR target");
-        let root =
-            "sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05";
-        add(
-            LocalAsrRuntime::SherpaOnnx,
-            SHERPA_X_ASR_ID,
-            "GilgameshWind/X-ASR-zh-en",
-            None,
-            "X-ASR 160ms Streaming INT8 (zh/en)",
-            "zipformer",
-            "online",
-            &["zh", "en"],
-            ModelFileSelector::Archive {
-                url: format!("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{root}.tar.bz2"),
-                root_dir: root.into(),
-                size_bytes: 133_898_007,
-                sha256: "8a6fca056e1a342546edd78be4d50274e2c01898e7b8ae8fc336f6410319c399".into(),
-                required_paths: x_asr.sherpa_transducer_paths().unwrap().into_iter()
-                    .chain(["tokens.txt", "bpe.model"]).map(str::to_owned).collect(),
-            },
-        );
         entries.extend(crate::experimental_asr::catalog_entries());
         Self { entries }
     }
@@ -870,7 +847,6 @@ impl ModelStore {
                             .saturating_add(self.partial_downloaded_bytes(&entry.target, None)?)
                     },
                     size_bytes: match &entry.selector {
-                        ModelFileSelector::Archive { size_bytes, .. } => Some(*size_bytes),
                         ModelFileSelector::Pinned(files) => {
                             Some(files.iter().map(|file| file.size_bytes).sum())
                         }
@@ -3798,24 +3774,6 @@ mod tests {
                 assert_eq!(hex::decode(file.sha256.unwrap()).unwrap().len(), 32);
             }
         }
-        let x_asr = models
-            .iter()
-            .find(|m| m.target.model_id() == SHERPA_X_ASR_ID)
-            .unwrap();
-        assert_eq!(x_asr.mode.as_deref(), Some("online"));
-        assert_eq!(x_asr.languages, ["zh", "en"]);
-        assert_eq!(x_asr.size_bytes, Some(133_898_007));
-        assert!(!x_asr.installed);
-        assert_ne!(x_asr.target, target);
-        let info = store
-            .remote_info(x_asr.target.clone(), LocalAsrMirror::Huggingface)
-            .await
-            .unwrap();
-        assert_eq!(info.files.len(), 1);
-        assert_eq!(
-            info.files[0].sha256.as_deref(),
-            Some("8a6fca056e1a342546edd78be4d50274e2c01898e7b8ae8fc336f6410319c399")
-        );
         assert_eq!(calls.load(Ordering::Relaxed), 0);
     }
 
