@@ -1,5 +1,6 @@
 package com.openless.app.mainui.compose.secondary.settings
 
+import com.openless.app.mainui.compose.designsystem.OpenLessMochiAdapter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

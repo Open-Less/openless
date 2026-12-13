@@ -39,7 +39,7 @@ import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
 import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
 import com.openless.app.mainui.compose.designsystem.OpenLessSearchField
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
-import com.openless.app.mainui.compose.foundation.OpenLessTheme
+import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 
 @Composable
 fun SettingsSecondaryScreen(
