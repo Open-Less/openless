@@ -19,6 +19,17 @@ fn allowed(command: &str) -> bool {
         command,
         "get_desktop_onboarding_state"
             | "save_desktop_guide_progress"
+            | "desktop_tutorial_video"
+            | "desktop_about"
+            | "desktop_check_update"
+            | "desktop_update_status"
+            | "desktop_update_action"
+            | "desktop_deepseek_status"
+            | "desktop_deepseek_save"
+            | "desktop_model_catalog"
+            | "desktop_model_action"
+            | "desktop_model_download"
+            | "desktop_model_cancel"
             | "set_desktop_onboarding_finished"
             | "history"
             | "usage_history"
@@ -569,6 +580,9 @@ async fn serve(
                     .ok_or_else(|| "Shortcut listener busy".to_owned())
                     .and_then(|mut session| session.set(&request.args)),
                 "recording_playback" => player.execute(&core, &request.args),
+                "desktop_deepseek_status" | "desktop_deepseek_save" => Handle::current().block_on(
+                    openless_core::deepseek_suite::dispatch_desktop(&core, &request.command, &request.args),
+                ),
                 "save_correction_rule" => save_rule(&core, &request.args),
                 "pick_vocab_file" | "pick_style_pack_icon" => {
                     handler(&request.command, &Value::Null).and_then(|selection| {

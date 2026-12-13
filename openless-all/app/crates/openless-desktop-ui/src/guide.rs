@@ -86,6 +86,10 @@ pub(crate) fn configured(status: &Value) -> bool {
 }
 
 impl Guide {
+    pub(crate) fn finished(&self) -> bool {
+        self.step == Step::Done
+    }
+
     pub(crate) fn reopen(&mut self) {
         *self = Self {
             step: Step::Welcome,

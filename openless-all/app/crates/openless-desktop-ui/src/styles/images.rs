@@ -102,7 +102,14 @@ impl Images {
             if let Some(Some(icon)) = self.packs.get(id) {
                 egui::Image::from_texture(icon).paint_at(ui, rect.shrink(3.0));
             } else {
-                crate::icons::paint(ui, "feather", rect.center(), 19.0, crate::ui::secondary(ui));
+                let icon = match text(pack, "baseMode") {
+                    "structured" => "layout",
+                    "formal" => "doc",
+                    _ => "feather",
+                };
+                ui.painter()
+                    .circle_filled(rect.center(), 16.0, ui.visuals().faint_bg_color);
+                crate::icons::paint(ui, icon, rect.center(), 18.0, crate::ui::secondary(ui));
             }
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &hint));
             if response.on_hover_text(&hint).clicked() {

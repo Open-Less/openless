@@ -206,12 +206,20 @@ fn rail_row(
 }
 
 const MODEL_ENTRY: Entry = Entry {
-    id: "models", section:"services", title:"modal.serviceViews.models", description:"localAsr.desc", icon:"mic", keywords:"local models asr sherpa foundry 本地模型 下载",
+    id: "models",
+    section: "services",
+    title: "modal.serviceViews.models",
+    description: "localAsr.desc",
+    icon: "mic",
+    keywords: "local models asr sherpa foundry 本地模型 下载",
 };
 
 fn available(entry: &Entry, view: &View<'_>) -> bool {
     match entry.id {
         "models" => crate::services::models_available(view),
+        "llm" | "asr" => crate::services::pipeline(view.prefs()) == "traditional",
+        "omni" => crate::services::pipeline(view.prefs()) == "multimodal",
+        "connections" => crate::services::pipeline(view.prefs()) != "deepseek",
         "shortcuts" => view.data("get_platform_capabilities")["supportsDesktopHotkey"] != false,
         "dictationReferences" => {
             cfg!(any(target_os = "macos", target_os = "windows"))
@@ -425,8 +433,11 @@ impl Settings {
             };
             self.navigation.page = (!entry.section.is_empty()).then_some(entry.id);
             if let Some(kind) = match entry.id {
-                "asr" => Some(0), "llm" => Some(1), "omni" => Some(2),
-                "models" => Some(crate::services::MODELS), "connections" => Some(crate::services::CONNECTIONS),
+                "asr" => Some(0),
+                "llm" => Some(1),
+                "omni" => Some(2),
+                "models" => Some(crate::services::MODELS),
+                "connections" => Some(crate::services::CONNECTIONS),
                 _ => None,
             } {
                 self.services.select(kind);
@@ -447,21 +458,12 @@ impl Settings {
             "shortcuts" => self.shortcuts(ui, view),
             "services" => {
                 self.services.show(ui, view);
-                if self.services.connections() {self.network(ui, view); }
+                if self.services.connections() {
+                    self.network(ui, view);
+                }
             }
             "connections" => self.network(ui, view),
-            "startupDiagnostics" => {
-                crate::ui::panel(ui).show(ui, |ui| {
-                    let mut timings: Vec<_> = self.startup.iter().collect();
-                    timings.sort_by_key(|(_, elapsed)| **elapsed);
-                    for (name, elapsed) in timings {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(*name);
-                            ui.monospace(format!("{elapsed} ms"));
-                        });
-                    }
-                });
-            }
+            "startupDiagnostics" => self.startup_diagnostics(ui, view),
             "webSearch" => self.search_settings.show(ui, view),
             "cloudServices" => self.cloud.show(ui, view),
             "customSyncServer" => self.cloud.server(ui, view),

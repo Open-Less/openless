@@ -1,3 +1,4 @@
+mod about;
 mod advanced;
 mod controls;
 mod preferences;
@@ -13,6 +14,7 @@ use serde_json::{json, Value};
 pub(crate) struct Settings {
     pub(crate) services: crate::services::Services,
     cloud: crate::cloud::Cloud,
+    app_icon: Option<egui::TextureHandle>,
     navigation: workspace::Navigation,
     search_settings: advanced::Search,
     pub(crate) startup: BTreeMap<&'static str, u128>,

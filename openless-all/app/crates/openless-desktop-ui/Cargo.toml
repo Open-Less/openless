@@ -14,5 +14,7 @@ egui = "=0.37.0"
 eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts"] }
 openless-desktop-bridge = { path = "../openless-desktop-bridge" }
 openless-capsule = { path = "../openless-capsule", features = ["ui"] }
+mp4 = "=0.14.0"
+openh264 = "=0.9.3"
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }

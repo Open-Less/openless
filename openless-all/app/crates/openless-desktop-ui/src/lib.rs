@@ -13,6 +13,7 @@ mod shortcut;
 mod state;
 mod styles;
 mod ui;
+mod updates;
 mod usage;
 mod vocabulary;
 
@@ -217,6 +218,7 @@ struct Workspace {
     corrections: vocabulary::Vocabulary,
     styles: styles::Styles,
     login: styles::Login,
+    updates: updates::Updates,
     settings: settings::Settings,
     usage: usage::Usage,
     settings_open: bool,
@@ -260,6 +262,8 @@ impl eframe::App for Desktop {
         if self.confirm.is_none()
             && self.store.error.is_none()
             && !self.workspace.settings.capturing()
+            && !self.workspace.updates.visible()
+            && self.workspace.guide.finished()
         {
             if context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Comma)) {
                 self.workspace.open_settings(None);
@@ -333,6 +337,10 @@ impl eframe::App for Desktop {
                 .or_insert_with(|| self.started.elapsed().as_millis());
         }
         self.workspace.login.show(ui.ctx(), &mut view);
+        if self.workspace.guide.finished() {
+            let blocked = self.confirm.is_some() || self.workspace.settings.capturing();
+            self.workspace.updates.show(ui, &mut view, blocked);
+        }
         if let Some(page) = actions.navigate.take() {
             match page {
                 Page::Settings => self.workspace.open_settings(actions.service),

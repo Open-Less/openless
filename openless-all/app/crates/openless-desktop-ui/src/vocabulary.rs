@@ -164,12 +164,47 @@ impl Vocabulary {
         let filter = if active.is_some() { 3 } else { self.filter };
         self.update_filter(view.revision(key), filter, items);
         self.batch_controls(ui, view, items, active, key);
+        if items.is_empty() {
+            let space = ((ui.available_height() - 160.0) * 0.34).clamp(0.0, 90.0);
+            ui.add_space(space);
+            ui.vertical_centered(|ui| {
+                if ui.available_height() > 160.0 {
+                    icons::icon(ui, "vocab", 44.0, design::dim(ui));
+                    ui.add_space(8.0);
+                }
+                ui.strong(view.t("emptyStates.firstUse.vocabTitle"));
+                ui.weak(view.t("emptyStates.firstUse.vocabDesc"));
+                ui.add_space(6.0);
+                let add = view.t("emptyStates.firstUse.vocabAdd");
+                let import = view.t("vocabGroups.import");
+                let width = text_width(ui, add)
+                    + text_width(ui, import)
+                    + 4.0 * ui.spacing().button_padding.x
+                    + ui.spacing().item_spacing.x
+                    + 4.0;
+                ui.allocate_ui_with_layout(
+                    vec2(width.min(ui.available_width()), 32.0),
+                    egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                    |ui| {
+                        let primary =
+                            egui::Button::new(RichText::new(add).color(egui::Color32::WHITE))
+                                .fill(egui::Color32::from_rgb(59, 130, 246))
+                                .corner_radius(15);
+                        if ui.add(primary).clicked() {
+                            self.editor = Some(Editor::new(None, ""));
+                            ui.ctx().request_repaint();
+                        }
+                        if ui.add(egui::Button::new(import).frame(false)).clicked() {
+                            self.import = Some(batch::Import::default());
+                            ui.ctx().request_repaint();
+                        }
+                    },
+                );
+            });
+            return;
+        }
         if self.visible.is_empty() {
-            ui.weak(view.t(if items.is_empty() {
-                "vocab.empty"
-            } else {
-                "vocab.searchEmpty"
-            }));
+            ui.weak(view.t("vocab.searchEmpty"));
         }
         let columns = ((ui.available_width() + 10.0) / 196.0)
             .floor()
@@ -212,11 +247,44 @@ impl Vocabulary {
         let keyboard = ui.memory(|memory| memory.allows_interaction(ui.layer_id()))
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
         self.search_open |= keyboard;
+        let width = ui.available_width();
+        let space = ui.spacing().item_spacing.x;
+        let search_width = (width - 36.0 - space).clamp(90.0, 208.0);
+        let left = if self.search_open { search_width } else { 36.0 } + space + 36.0;
+        let filters = [
+            "vocab.filter.all",
+            "vocab.filter.auto",
+            "vocab.filter.manual",
+        ];
+        let measure = |label: &str| text_width(ui, label) + 20.0;
+        let controls = if active.is_some() {
+            text_width(ui, view.t("vocabGroups.edit"))
+                + text_width(ui, view.t("vocabGroups.delete"))
+                + 4.0 * ui.spacing().button_padding.x
+                + space
+                + 4.0
+        } else {
+            filters.iter().map(|key| measure(view.t(key))).sum::<f32>() + 10.0
+        };
+        let group_width = list
+            .iter()
+            .filter_map(|group| group["name"].as_str())
+            .map(measure)
+            .sum::<f32>()
+            + measure(view.t("vocabGroups.default"))
+            + 39.0;
+        let compact = !list.is_empty() && left + group_width + controls + 2.0 * space > width;
+        let group_width = if compact {
+            (width * 0.28).clamp(130.0, 190.0)
+        } else {
+            group_width
+        };
+        let gap = width - left - group_width - controls - 2.0 * space - 3.0;
         ui.horizontal_wrapped(|ui| {
             if self.search_open {
                 let response = ui
                     .allocate_ui_with_layout(
-                        vec2(208.0, 36.0),
+                        vec2(search_width, 36.0),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             design::search(
@@ -241,38 +309,9 @@ impl Vocabulary {
             if design::round_button(ui, "line-plus", view.t("vocab.newWord"), true).clicked() {
                 self.editor = Some(Editor::new(None, ""));
             }
-            let measure = |text: &str| {
-                ui.painter()
-                    .layout_no_wrap(
-                        text.to_owned(),
-                        design::medium(14.0),
-                        ui.visuals().text_color(),
-                    )
-                    .size()
-                    .x
-                    + 18.0
-            };
-            let groups = list
-                .iter()
-                .filter_map(|entry| entry["name"].as_str())
-                .map(measure)
-                .sum::<f32>();
-            let labels: &[&str] = if active.is_some() {
-                &["vocabGroups.edit", "vocabGroups.delete"]
-            } else {
-                &[
-                    "vocab.filter.all",
-                    "vocab.filter.auto",
-                    "vocab.filter.manual",
-                ]
-            };
-            let controls = labels.iter().map(|key| measure(view.t(key))).sum::<f32>();
-            let groups_width = groups + measure(view.t("vocabGroups.default")) + 40.0;
-            let gap = ui.available_width() - groups_width - controls - 16.0;
             if gap > 0.0 {
                 ui.add_space(gap);
             }
-            let compact = groups_width > ui.available_width() && !list.is_empty();
             let mut next = None;
             let mut choices = |ui: &mut Ui| {
                 for group in list {
@@ -298,29 +337,39 @@ impl Vocabulary {
                     next = Some(Value::Null);
                 }
             };
-            design::segments(ui, |ui| {
-                if design::icon_button(ui, "plus", view.t("vocabGroups.create"), 25.0, true)
-                    .clicked()
-                {
-                    self.group = Some(Group {
-                        expected: Value::Null,
-                        id: format!("user-{}", uuid::Uuid::new_v4()),
-                        name: String::new(),
-                        phrases: String::new(),
-                        submitted: None,
+            // Allocate each segmented control as a unit. The wrapped parent may
+            // move it to the next line, but individual choices stay together.
+            ui.allocate_ui_with_layout(
+                vec2(group_width, 36.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    design::segments(ui, |ui| {
+                        if design::icon_button(ui, "plus", view.t("vocabGroups.create"), 25.0, true)
+                            .clicked()
+                        {
+                            self.group = Some(Group {
+                                expected: Value::Null,
+                                id: format!("user-{}", uuid::Uuid::new_v4()),
+                                name: String::new(),
+                                phrases: String::new(),
+                                submitted: None,
+                            });
+                        }
+                        if compact {
+                            let label = active
+                                .and_then(|entry| entry["name"].as_str())
+                                .unwrap_or(view.t("vocabGroups.default"));
+                            egui::ComboBox::from_id_salt("vocab-group-list")
+                                .width(group_width - 40.0)
+                                .truncate()
+                                .selected_text(label)
+                                .show_ui(ui, choices);
+                        } else {
+                            choices(ui);
+                        }
                     });
-                }
-                if compact {
-                    let label = active
-                        .and_then(|entry| entry["name"].as_str())
-                        .unwrap_or(view.t("vocabGroups.default"));
-                    egui::ComboBox::from_id_salt("vocab-group-list")
-                        .selected_text(label)
-                        .show_ui(ui, choices);
-                } else {
-                    choices(ui);
-                }
-            });
+                },
+            );
             if let Some(id) = next {
                 view.run("set_active_vocab_group", json!({"id":id}), WORDS);
                 self.change_group();
@@ -352,18 +401,29 @@ impl Vocabulary {
                     );
                 }
             } else {
-                design::segments(ui, |ui| {
-                    for (index, key) in [
-                        "vocab.filter.all",
-                        "vocab.filter.auto",
-                        "vocab.filter.manual",
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        ui.selectable_value(&mut self.filter, index, view.t(key));
-                    }
-                });
+                if controls <= width {
+                    ui.allocate_ui_with_layout(
+                        vec2(controls, 36.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            design::segments(ui, |ui| {
+                                for (index, key) in filters.iter().enumerate() {
+                                    ui.selectable_value(&mut self.filter, index, view.t(key));
+                                }
+                            });
+                        },
+                    );
+                } else {
+                    egui::ComboBox::from_id_salt("vocab-filter")
+                        .width(width.min(220.0))
+                        .truncate()
+                        .selected_text(view.t(filters[self.filter]))
+                        .show_ui(ui, |ui| {
+                            for (index, key) in filters.iter().enumerate() {
+                                ui.selectable_value(&mut self.filter, index, view.t(key));
+                            }
+                        });
+                }
             }
         });
         ui.add_space(6.0);
@@ -570,6 +630,18 @@ impl Vocabulary {
         }
         self.filtered = Some((revision, self.search.clone(), filter));
     }
+}
+
+fn text_width(ui: &Ui, text: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            text.to_owned(),
+            design::medium(14.0),
+            ui.visuals().text_color(),
+        )
+        .size()
+        .x
+        .ceil()
 }
 
 fn remove_word(view: &mut View<'_>, group: Option<&Value>, entry: &Value, index: usize) {

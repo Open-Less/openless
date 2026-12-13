@@ -10,6 +10,8 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 
 pub mod panels;
+mod models;
+mod updates;
 
 type PlatformCommand = fn(&AppHandle, &str, &Value) -> Result<Value, String>;
 
@@ -71,6 +73,9 @@ pub fn install(
         locale,
         backend,
         move |command, args| {
+            if updates::handles(command) {
+                return runtime.block_on(updates::dispatch(&handle, command, args, platform));
+            }
             if command.starts_with("ask_") {
                 return platform(&handle, command, args);
             }
@@ -136,6 +141,8 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
     let core: CoreState<'_> = app.state();
     let coord: CoordinatorOpsState<'_> = app.state();
     match command {
+        "desktop_about" | "desktop_model_catalog" | "desktop_model_action"
+        | "desktop_model_download" | "desktop_model_cancel" => models::dispatch(app, command, args).await,
         "voice_edit_window_open" => reply(coord.show_voice_edit()),
         "get_voice_edit_state" => reply(Ok(coord.voice_edit_session_snapshot())),
         "start_voice_edit_session" => reply(coord.start_voice_edit_session().await),

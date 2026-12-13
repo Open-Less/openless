@@ -406,7 +406,7 @@ impl Settings {
                                 !self.capturing(),
                                 egui::TextEdit::singleline(&mut self.shortcuts.query)
                                     .hint_text(view.t("uiRefinement.shortcutsSearch"))
-                                    .frame(false)
+                                    .frame(egui::Frame::NONE)
                                     .desired_width(f32::INFINITY),
                             );
                         });
@@ -745,8 +745,8 @@ fn filter(
     view: &View<'_>,
     wide: bool,
     selection: &mut usize,
-    title: &str,
-    labels: &[&str],
+    title: &'static str,
+    labels: &[&'static str],
 ) {
     ui.small(view.t(title));
     let layout = if wide {

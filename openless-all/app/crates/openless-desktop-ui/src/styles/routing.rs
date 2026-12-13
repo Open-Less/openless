@@ -72,8 +72,10 @@ impl Styles {
             json!({"revision":view.revision(ROUTING)}),
         );
         let categories = array(&routing["catalog"]["categories"]);
-        let wide = ui.available_width() >= 780.0;
-        if wide {
+        // Each column needs room for a category, its picker and the panel margins.
+        let gap = 18.0;
+        if ui.available_width() >= 2.0 * 260.0 + gap {
+            ui.spacing_mut().item_spacing.x = gap;
             ui.columns(2, |columns| {
                 self.categories(&mut columns[0], view, routing, packs, categories);
                 self.apps(&mut columns[1], view, routing, packs, categories);
@@ -93,31 +95,118 @@ impl Styles {
         categories: &[Value],
     ) {
         card(ui, |ui| {
-            ui.strong(view.t("appStyles.byCategory"));
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.label(RichText::new(view.t("appStyles.byCategory")).font(crate::ui::semibold(15.0)));
+            ui.add_space(6.0);
             for category in categories {
-                let category_id = text(category, "id");
-                ui.push_id(("category", category_id), |ui| {
-                    ui.separator();
+                let id = text(category, "id");
+                ui.push_id(("category", id), |ui| {
                     let label = category_name(category, view);
-                    ui.label(RichText::new(&label).strong());
-                    let current = routing["categories"][category_id].as_str().unwrap_or_default();
-                    if let Some(selected) = pack_picker(ui, view, packs, current, view.t("appStyles.useCurrent")) {
-                        view.run("set_app_style_assignment", json!({"assignment":{"target":"category","category":category_id,"stylePackId":selected}}), &[ROUTING]);
-                    }
-                    egui::CollapsingHeader::new(view.t("appStyles.chooseApps")).show(ui, |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.member_search).hint_text(view.t("appStyles.searchApps")).desired_width(f32::INFINITY));
-                        let search = self.member_search.trim().to_lowercase();
-                        for client in array(&routing["catalog"]["clients"]) {
-                            if !text(client, "canonicalClientId").is_empty() || !identifiable(client) { continue; }
-                            let member_id = format!("catalog:{}", text(client, "id"));
-                            if array(&routing["apps"]).iter().any(|entry| text(entry, "memberId") == member_id) { continue; }
-                            let membership = routing["memberships"].get(&member_id).unwrap_or(&client["category"]);
-                            member(ui, view, routing, categories, packs, &member_id, text(client, "name"), membership.as_str().unwrap_or_default(), category_id, &search);
+                    let current = routing["categories"][id].as_str().unwrap_or_default();
+                    let expanded = self.member_category.as_deref() == Some(id);
+                    let width = ui.available_width();
+                    let inline = width >= 215.0;
+                    let title_width = if inline {
+                        ((width - 10.0) * 0.375).floor()
+                    } else {
+                        width
+                    };
+                    let picker_width = if inline {
+                        width - title_width - 10.0
+                    } else {
+                        width
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().button_padding.x = 3.0;
+                        let arrow = if expanded { "⌄" } else { "›" };
+                        let button = egui::Button::new(format!("{label}  {arrow}"))
+                            .frame(false)
+                            .truncate();
+                        if ui
+                            .add_sized([title_width, 36.0], button)
+                            .on_hover_text(format!("{label} · {}", view.t("appStyles.chooseApps")))
+                            .clicked()
+                        {
+                            self.member_category = (!expanded).then(|| id.to_owned());
+                            self.member_search.clear();
                         }
-                        for entry in array(&routing["apps"]) {
-                            member(ui, view, routing, categories, packs, text(entry, "memberId"), text(&entry["app"], "name"), text(entry, "category"), category_id, &search);
+                        let selected = ui
+                            .allocate_ui_with_layout(
+                                egui::vec2(picker_width, 36.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    pack_picker(
+                                        ui,
+                                        view,
+                                        packs,
+                                        current,
+                                        view.t("appStyles.useCurrent"),
+                                    )
+                                },
+                            )
+                            .inner;
+                        if let Some(selected) = selected {
+                            let assignment =
+                                json!({"target":"category", "category":id, "stylePackId":selected});
+                            view.run(
+                                "set_app_style_assignment",
+                                json!({"assignment":assignment}),
+                                &[ROUTING],
+                            );
                         }
                     });
+                    if self.member_category.as_deref() == Some(id) {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.member_search)
+                                .hint_text(view.t("appStyles.searchApps"))
+                                .desired_width(f32::INFINITY),
+                        );
+                        let search = self.member_search.trim().to_lowercase();
+                        for client in array(&routing["catalog"]["clients"]) {
+                            if !text(client, "canonicalClientId").is_empty()
+                                || !identifiable(client)
+                            {
+                                continue;
+                            }
+                            let member_id = format!("catalog:{}", text(client, "id"));
+                            if array(&routing["apps"])
+                                .iter()
+                                .any(|entry| text(entry, "memberId") == member_id)
+                            {
+                                continue;
+                            }
+                            let membership = routing["memberships"]
+                                .get(&member_id)
+                                .unwrap_or(&client["category"]);
+                            member(
+                                ui,
+                                view,
+                                routing,
+                                categories,
+                                packs,
+                                &member_id,
+                                text(client, "name"),
+                                membership.as_str().unwrap_or_default(),
+                                id,
+                                &search,
+                            );
+                        }
+                        for entry in array(&routing["apps"]) {
+                            member(
+                                ui,
+                                view,
+                                routing,
+                                categories,
+                                packs,
+                                text(entry, "memberId"),
+                                text(&entry["app"], "name"),
+                                text(entry, "category"),
+                                id,
+                                &search,
+                            );
+                        }
+                    }
+                    ui.separator();
                 });
             }
             if categories.is_empty() {
@@ -135,7 +224,9 @@ impl Styles {
         categories: &[Value],
     ) {
         card(ui, |ui| {
-            ui.strong(view.t("appStyles.byApp"));
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.label(RichText::new(view.t("appStyles.byApp")).font(crate::ui::semibold(15.0)));
+            ui.add_space(6.0);
             ui.add(
                 egui::TextEdit::singleline(&mut self.app_search)
                     .hint_text(view.t("appStyles.searchApps"))
@@ -217,9 +308,17 @@ fn pack_picker(
     ui.add_enabled_ui(!view.busy("set_app_style_assignment"), |ui| {
         egui::ComboBox::from_id_salt("pack")
             .width(ui.available_width().max(1.0))
-            .selected_text(label)
+            .truncate()
+            .selected_text(label.as_str())
             .show_ui(ui, |ui| {
-                if ui.selectable_label(current.is_empty(), inherit).clicked() && !current.is_empty()
+                if ui
+                    .add(
+                        egui::Button::new(inherit)
+                            .selected(current.is_empty())
+                            .wrap(),
+                    )
+                    .clicked()
+                    && !current.is_empty()
                 {
                     selected = Some(Value::Null);
                 }
@@ -237,7 +336,9 @@ fn pack_picker(
                         selected = Some(pack["id"].clone());
                     }
                 }
-            });
+            })
+            .response
+            .on_hover_text(label);
     });
     selected
 }

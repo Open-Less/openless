@@ -7,6 +7,7 @@ use openless_desktop_bridge::panels::Panels;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod panels;
+mod models;
 
 pub(super) struct Desktop {
     main: NativeWindow,
@@ -99,6 +100,16 @@ pub(super) fn initialize(host: &Arc<crate::Host>) -> bool {
         backend.clone(),
         move |command, args| {
             let host = weak_host.upgrade().ok_or("Desktop host stopped")?;
+            if command == "desktop_about" {
+                return Ok(serde_json::json!({
+                    "version": openless_linux_host::update_check::app_version(),
+                    "os": std::env::consts::OS,
+                    "arch": std::env::consts::ARCH,
+                }));
+            }
+            if command.starts_with("desktop_model_") {
+                return models::dispatch(&host, command, args);
+            }
             crate::dispatch_control(&host, command, args).map_err(|error| error.to_string())
         },
         move || {

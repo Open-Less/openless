@@ -133,7 +133,11 @@ impl Settings {
                         Some("settings.recording.voiceActivationDesc"),
                     );
                     ui.add_enabled_ui(view.prefs()["voiceActivationEnabled"] == true, |ui| {
-                        if crate::services::models_available(view) && ui.button(view.t("settings.providers.localAsrManage")).clicked() {
+                        if crate::services::models_available(view)
+                            && ui
+                                .button(view.t("settings.providers.localAsrManage"))
+                                .clicked()
+                        {
                             self.open(Some(crate::services::MODELS));
                             ui.ctx().request_repaint();
                         }
@@ -1215,25 +1219,7 @@ impl Settings {
     }
 
     pub(super) fn about(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
-        card(ui, "OpenLess", |ui| {
-            ui.label(view.t("settings.about.tagline"));
-            ui.small(view.t("settings.about.privacyDesc"));
-            ui.horizontal_wrapped(|ui| {
-                let language = if view.locale == "zh-CN" { "zh" } else { "en" };
-                let home = format!("https://openless.top/{language}/");
-                ui.hyperlink_to(view.t("aboutResources.website"), home.as_str());
-                ui.hyperlink_to(view.t("aboutResources.docs"), format!("{home}docs/"));
-                ui.hyperlink_to(
-                    view.t("settings.about.source"),
-                    "https://github.com/Open-Less/openless",
-                );
-                ui.hyperlink_to(
-                    view.t("modal.about.feedback"),
-                    "https://github.com/Open-Less/openless/issues",
-                );
-                ui.hyperlink_to(view.t("modal.about.qq"), format!("{home}#qq-support"));
-            });
-        });
+        self.about_resources(ui, view);
         view.read("get_platform_capabilities");
         if view.data("get_platform_capabilities")["supportsAutoUpdate"] == true {
             card(ui, view.t("settings.about.autoUpdateSectionTitle"), |ui| {

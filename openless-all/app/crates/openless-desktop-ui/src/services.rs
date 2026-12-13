@@ -2,9 +2,10 @@ use egui::{self, RichText};
 use serde_json::{json, Value};
 
 mod credentials;
-mod tools;
 mod models;
 mod navigation;
+mod tools;
+pub(crate) use navigation::models_available;
 
 pub(crate) const MODELS: usize = 4;
 pub(crate) const CONNECTIONS: usize = 5;
@@ -32,6 +33,7 @@ pub(crate) struct Services {
     editor: Option<credentials::Editor>,
     tools: tools::Tools,
     mode_save: Option<u64>,
+    preparing_suite: Option<u64>,
     siwc_refresh_at: f64,
     siwc_generation: u64,
     initialized: bool,
@@ -54,9 +56,11 @@ pub(crate) fn activate(view: &mut crate::View<'_>, mode: &str) {
 
 impl Services {
     pub(crate) fn pending(&self) -> bool {
-        self.editor
-            .as_ref()
-            .is_some_and(credentials::Editor::pending)
+        self.preparing_suite.is_some()
+            || self
+                .editor
+                .as_ref()
+                .is_some_and(credentials::Editor::pending)
     }
 
     pub(crate) fn select(&mut self, kind: usize) {
@@ -105,10 +109,12 @@ impl Services {
         }
         view.read(STATUS);
         if !setup {
-            self.navigation(ui,view);
-            if self.kind == CONNECTIONS {return;}
+            self.navigation(ui, view);
+            if self.kind == CONNECTIONS {
+                return;
+            }
             if self.kind == MODELS {
-                self.models.show(ui,view);
+                self.models.show(ui, view);
                 return;
             }
         }
@@ -129,6 +135,15 @@ impl Services {
             }
         }
         if self.kind == 3 {
+            view.read("desktop_deepseek_status");
+            if view.loading("desktop_deepseek_status") {
+                ui.spinner();
+                return;
+            }
+            if !view.data("desktop_deepseek_status").is_object() {
+                self.retry_editor(ui, view, "desktop_deepseek_status");
+                return;
+            }
             if self.editor.is_none() {
                 self.editor = Some(credentials::Editor::suite());
             }
@@ -224,9 +239,20 @@ impl Services {
                         });
                 });
                 ui.add_enabled_ui(!changing, |ui| editor.show(ui, view, descriptor));
-                if !setup && kind == "asr" && models::supported(view) && matches!(editor.provider_type.as_str(), "sherpa-onnx-local" | "foundry-local-whisper") {
+                if !setup
+                    && kind == "asr"
+                    && models::supported(view)
+                    && matches!(
+                        editor.provider_type.as_str(),
+                        "sherpa-onnx-local" | "foundry-local-whisper"
+                    )
+                {
                     let foundry = editor.provider_type == "foundry-local-whisper";
-                    let manage = ui.add_enabled_ui(!changing && !editor.pending(), |ui| self.models.picker(ui,view,foundry)).inner;
+                    let manage = ui
+                        .add_enabled_ui(!changing && !editor.pending(), |ui| {
+                            self.models.picker(ui, view, foundry)
+                        })
+                        .inner;
                     if manage {
                         self.select(MODELS);
                         ui.ctx().request_repaint();
@@ -261,14 +287,29 @@ impl Services {
         }
         ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(view.t(if kind=="asr" {"settings.channels.asrTitle"} else {"settings.channels.llmTitle"})).font(crate::ui::semibold(18.0)));
+            ui.label(
+                RichText::new(view.t(if kind == "asr" {
+                    "settings.channels.asrTitle"
+                } else {
+                    "settings.channels.llmTitle"
+                }))
+                .font(crate::ui::semibold(18.0)),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let add = egui::Button::new(RichText::new(format!("＋  {}",view.t("settings.channels.add"))).color(egui::Color32::WHITE))
-                    .fill(egui::Color32::from_rgb(55,126,244)).corner_radius(21).min_size(egui::vec2(124.0,42.0)).wrap();
-                let response=ui.add_enabled(!view.busy("create_channel"),add);
-                #[cfg(feature="desktop-qa")]
-                crate::qa::button(ui.ctx(),view.t("settings.channels.add"),&response);
-                if response.clicked() {self.add_open = !self.add_open;}
+                let add = egui::Button::new(
+                    RichText::new(format!("＋  {}", view.t("settings.channels.add")))
+                        .color(egui::Color32::WHITE),
+                )
+                .fill(egui::Color32::from_rgb(55, 126, 244))
+                .corner_radius(21)
+                .min_size(egui::vec2(124.0, 42.0))
+                .wrap();
+                let response = ui.add_enabled(!view.busy("create_channel"), add);
+                #[cfg(feature = "desktop-qa")]
+                crate::qa::button(ui.ctx(), view.t("settings.channels.add"), &response);
+                if response.clicked() {
+                    self.add_open = !self.add_open;
+                }
             });
         });
         ui.weak(view.t("settings.channels.orderHint"));
@@ -278,14 +319,37 @@ impl Services {
         }
         let channels = items(view.data(key));
         if channels.is_empty() && !self.add_open {
-            if view.loading(key) {ui.spinner();} else {
-                crate::ui::panel(ui).show(ui,|ui| {
+            if view.loading(key) {
+                ui.spinner();
+            } else {
+                crate::ui::panel(ui).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        if crate::ui::round_button(ui,if kind=="asr" {"mic"} else {"sparkle"},view.t("settings.channels.add"),false).clicked() {self.add_open=true;}
+                        if crate::ui::round_button(
+                            ui,
+                            if kind == "asr" { "mic" } else { "sparkle" },
+                            view.t("settings.channels.add"),
+                            false,
+                        )
+                        .clicked()
+                        {
+                            self.add_open = true;
+                        }
                         ui.strong(view.t("emptyStates.firstUse.channelsTitle"));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui| {
-                            if ui.add(egui::Button::new(format!("＋  {}",view.t("emptyStates.firstUse.channelsAdd"))).frame(false).wrap()).clicked() {self.add_open=true;}
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(format!(
+                                        "＋  {}",
+                                        view.t("emptyStates.firstUse.channelsAdd")
+                                    ))
+                                    .frame(false)
+                                    .wrap(),
+                                )
+                                .clicked()
+                            {
+                                self.add_open = true;
+                            }
                         });
                     });
                 });

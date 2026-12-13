@@ -25,90 +25,96 @@ fn summary(rule: &Value) -> String {
 impl Draft {
     fn form(&mut self, ui: &mut Ui, view: &mut View<'_>, rules: &[Value]) {
         let editing = self.original.is_some();
-        let mut enter = false;
+        let label = view.t(if editing {
+            "vocab.editSave"
+        } else {
+            "common.add"
+        });
+        let width = ui.available_width();
+        let spacing = ui.spacing().item_spacing.x;
+        let button = |text: &str| text_width(ui, text) + 2.0 * ui.spacing().button_padding.x + 3.0;
+        let mut actions = button(label);
+        if editing {
+            actions += spacing + button(view.t("common.cancel"));
+        }
+        let field_width =
+            ((width - actions - 3.0 * spacing - text_width(ui, "→") - 8.0) * 0.5).floor();
+        let inline = field_width >= 130.0;
+        let field = vec2(if inline { field_width } else { width }, 36.0);
+        let mut cancel = false;
+        let mut warning = None;
         ui.horizontal_wrapped(|ui| {
-            let width = ((ui.available_width() - 165.0) * 0.5).max(128.0);
-            let first = ui.add(
+            let first = ui.add_sized(
+                field,
                 TextEdit::singleline(&mut self.pattern)
-                    .desired_width(width)
+                    .desired_width(field.x)
                     .hint_text(view.t("vocab.corrections.patternPlaceholder")),
             );
             if std::mem::take(&mut self.focus) {
                 first.request_focus();
             }
-            ui.label("→");
-            let last = ui.add(
+            if inline {
+                ui.weak("→");
+            }
+            let last = ui.add_sized(
+                field,
                 TextEdit::singleline(&mut self.replacement)
-                    .desired_width(width)
+                    .desired_width(field.x)
                     .hint_text(view.t("vocab.corrections.replacementPlaceholder")),
             );
-            if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-                if first.lost_focus() {
-                    last.request_focus();
-                } else {
-                    enter = last.lost_focus();
-                }
+            let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if enter && first.lost_focus() {
+                last.request_focus();
             }
-        });
-        let pattern = self.pattern.trim();
-        let replacement = self.replacement.trim();
-        let id = self.original.as_ref().and_then(|rule| rule["id"].as_str());
-        let valid = match pattern.matches("{num}").count() {
-            0 => !replacement.contains("{num}"),
-            1 => pattern != "{num}",
-            _ => false,
-        };
-        let duplicate = rules
-            .iter()
-            .find(|rule| rule["id"].as_str() != id && word(rule).trim() == pattern);
-        let stale = self
-            .original
-            .as_ref()
-            .is_some_and(|original| !rules.contains(original));
-        if stale {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                view.t("common.operationFailed"),
-            );
-        } else if !valid {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                view.t("vocab.corrections.invalid"),
-            );
-        } else if let Some(rule) = duplicate {
-            let label = match view.locale {
-                "zh-CN" => "原词已存在",
-                "zh-TW" => "原詞已存在",
-                _ => "Pattern already exists",
+            let pattern = self.pattern.trim();
+            let replacement = self.replacement.trim();
+            let id = self.original.as_ref().and_then(|rule| rule["id"].as_str());
+            let valid = match pattern.matches("{num}").count() {
+                0 => !replacement.contains("{num}"),
+                1 => pattern != "{num}",
+                _ => false,
             };
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                format!("{label} · {}", summary(rule)),
-            );
+            let duplicate = rules
+                .iter()
+                .find(|rule| rule["id"].as_str() != id && word(rule).trim() == pattern);
+            let stale = self
+                .original
+                .as_ref()
+                .is_some_and(|original| !rules.contains(original));
+            if stale {
+                warning = Some(view.t("common.operationFailed").to_owned());
+            } else if !valid {
+                warning = Some(view.t("vocab.corrections.invalid").to_owned());
+            } else if let Some(rule) = duplicate {
+                let conflict = match view.locale {
+                    "zh-CN" => "原词已存在",
+                    "zh-TW" => "原詞已存在",
+                    _ => "Pattern already exists",
+                };
+                warning = Some(format!("{conflict} · {}", summary(rule)));
+            }
+            let changed = self
+                .original
+                .as_ref()
+                .is_none_or(|rule| word(rule) != pattern || rule["replacement"] != replacement);
+            let ready = valid && changed && !pattern.is_empty() && !stale && duplicate.is_none();
+            let add = egui::Button::new(RichText::new(label).color(egui::Color32::WHITE))
+                .fill(egui::Color32::from_rgb(59, 130, 246))
+                .corner_radius(15);
+            if (ui.add_enabled(ready, add).clicked() || (enter && last.lost_focus()))
+                && ready
+                && ui.is_enabled()
+            {
+                self.submitted = Some(view.success(SAVE));
+                let args =
+                    json!({"id":id,"pattern":pattern,"replacement":replacement,"enabled":null});
+                view.run(SAVE, args, RULES);
+            }
+            cancel = editing && ui.button(view.t("common.cancel")).clicked();
+        });
+        if let Some(message) = warning {
+            ui.colored_label(ui.visuals().error_fg_color, message);
         }
-        let changed = self
-            .original
-            .as_ref()
-            .is_none_or(|rule| word(rule) != pattern || rule["replacement"] != replacement);
-        let ready = valid && changed && !pattern.is_empty() && !stale && duplicate.is_none();
-        let cancel = ui
-            .horizontal_wrapped(|ui| {
-                let label = view.t(if editing {
-                    "vocab.editSave"
-                } else {
-                    "common.add"
-                });
-                if (ui.add_enabled(ready, egui::Button::new(label)).clicked() || enter) && ready {
-                    self.submitted = Some(view.success(SAVE));
-                    view.run(
-                        SAVE,
-                        json!({"id":id,"pattern":pattern,"replacement":replacement,"enabled":null}),
-                        RULES,
-                    );
-                }
-                editing && ui.button(view.t("common.cancel")).clicked()
-            })
-            .inner;
         if cancel {
             *self = Self::default();
         }
@@ -143,7 +149,52 @@ impl Vocabulary {
         let available = !view.loading(LIST)
             && ![SAVE, TOGGLE, REMOVE].iter().any(|cmd| view.busy(cmd))
             && self.removal.is_none();
-        ui.add_enabled_ui(available, |ui| self.rule.form(ui, view, rules));
+        ui.add_space(16.0);
+        design::panel(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add_enabled_ui(available, |ui| self.rule.form(ui, view, rules));
+            if rules.is_empty() {
+                ui.add_space(4.0);
+                egui::Frame::new()
+                    .fill(ui.visuals().faint_bg_color)
+                    .corner_radius(15)
+                    .inner_margin(12)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            icons::icon(ui, "chevLR", 18.0, ui.visuals().hyperlink_color);
+                            let title = view.t("emptyStates.firstUse.correctionsTitle");
+                            let add = view.t("emptyStates.firstUse.correctionsAdd");
+                            ui.label(title);
+                            let gap = ui.available_size_before_wrap().x
+                                - text_width(ui, add)
+                                - 2.0 * ui.spacing().button_padding.x
+                                - 44.0;
+                            if gap > 0.0 {
+                                ui.add_space(gap);
+                            }
+                            if ui.add(egui::Button::new(add).frame(false)).clicked() {
+                                self.rule.focus = true;
+                                ui.ctx().request_repaint();
+                            }
+                            if design::icon_button(
+                                ui,
+                                "refresh",
+                                view.t("common.refresh"),
+                                28.0,
+                                available,
+                            )
+                            .clicked()
+                            {
+                                view.actions.invalidate.push(LIST);
+                            }
+                        });
+                    });
+            }
+        });
+        if rules.is_empty() {
+            return;
+        }
         let learned = rules.iter().filter(|rule| rule["source"] == "learned");
         let count = learned.clone().count();
         ui.horizontal_wrapped(|ui| {
@@ -181,11 +232,7 @@ impl Vocabulary {
         });
         self.update_filter(view.revision(LIST), self.filter, rules);
         if self.visible.is_empty() {
-            ui.weak(view.t(if rules.is_empty() {
-                "vocab.corrections.empty"
-            } else {
-                "vocab.searchEmpty"
-            }));
+            ui.weak(view.t("vocab.searchEmpty"));
         }
         ui.add_enabled_ui(available && self.rule.original.is_none(), |ui| {
             ScrollArea::vertical().show_rows(ui, 38.0, self.visible.len(), |ui, range| {

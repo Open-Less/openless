@@ -21,74 +21,76 @@ impl Vocabulary {
         group: Option<&Value>,
         source: &'static str,
     ) {
-        ui.horizontal_wrapped(|ui| {
-            let selecting = self.selection.is_some();
-            if ui
-                .selectable_label(
-                    selecting,
-                    view.t(if selecting {
-                        "vocab.doneSelecting"
-                    } else {
-                        "vocab.selecting"
-                    }),
-                )
-                .clicked()
-            {
-                self.selection = (!selecting).then(BTreeSet::new);
-                self.anchor = None;
-            }
-            if let Some(selected) = &mut self.selection {
-                if ui.button(view.t("vocab.selectAllVisible")).clicked() {
-                    selected.extend(self.visible.iter().map(|&i| key(&items[i]).to_owned()));
-                }
-                ui.weak(count(view, "vocab.selectedCount", selected.len()));
-                let label = count(view, "vocab.deleteSelected", selected.len());
+        if !items.is_empty() || self.selection.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                let selecting = self.selection.is_some();
                 if ui
-                    .add_enabled(!selected.is_empty(), egui::Button::new(&label))
+                    .selectable_label(
+                        selecting,
+                        view.t(if selecting {
+                            "vocab.doneSelecting"
+                        } else {
+                            "vocab.selecting"
+                        }),
+                    )
                     .clicked()
                 {
-                    if let Some(group) = group {
-                        let mut draft = group.clone();
-                        if let Some(phrases) = draft["phrases"].as_array_mut() {
-                            phrases.retain(|item| !selected.contains(key(item)));
-                            view.confirm(
+                    self.selection = (!selecting).then(BTreeSet::new);
+                    self.anchor = None;
+                }
+                if let Some(selected) = &mut self.selection {
+                    if ui.button(view.t("vocab.selectAllVisible")).clicked() {
+                        selected.extend(self.visible.iter().map(|&i| key(&items[i]).to_owned()));
+                    }
+                    ui.weak(count(view, "vocab.selectedCount", selected.len()));
+                    let label = count(view, "vocab.deleteSelected", selected.len());
+                    if ui
+                        .add_enabled(!selected.is_empty(), egui::Button::new(&label))
+                        .clicked()
+                    {
+                        if let Some(group) = group {
+                            let mut draft = group.clone();
+                            if let Some(phrases) = draft["phrases"].as_array_mut() {
+                                phrases.retain(|item| !selected.contains(key(item)));
+                                view.confirm(
+                                    label,
+                                    "write_vocab_group",
+                                    json!({"expected":group,"draft":draft}),
+                                    WORDS,
+                                );
+                            }
+                        } else {
+                            self.removal = Some(Removal::new(
                                 label,
-                                "write_vocab_group",
-                                json!({"expected":group,"draft":draft}),
-                                WORDS,
-                            );
+                                selected.iter().cloned().collect(),
+                                false,
+                            ));
                         }
-                    } else {
-                        self.removal = Some(Removal::new(
-                            label,
-                            selected.iter().cloned().collect(),
-                            false,
-                        ));
+                    }
+                } else {
+                    if ui.button(view.t("vocabGroups.import")).clicked() {
+                        self.import = Some(Import::default());
+                    }
+                    if self.filter == 1
+                        && group.is_none()
+                        && ui.button(view.t("vocab.removeAllLearned")).clicked()
+                    {
+                        let ids: Vec<_> = items
+                            .iter()
+                            .filter(|item| item["note"] == "从手改中自动收集")
+                            .map(|entry| key(entry).to_owned())
+                            .collect();
+                        if !ids.is_empty() {
+                            self.removal = Some(Removal::new(
+                                count(view, "vocab.deleteLearned", ids.len()),
+                                ids,
+                                false,
+                            ));
+                        }
                     }
                 }
-            } else {
-                if ui.button(view.t("vocabGroups.import")).clicked() {
-                    self.import = Some(Import::default());
-                }
-                if self.filter == 1
-                    && group.is_none()
-                    && ui.button(view.t("vocab.removeAllLearned")).clicked()
-                {
-                    let ids: Vec<_> = items
-                        .iter()
-                        .filter(|item| item["note"] == "从手改中自动收集")
-                        .map(|entry| key(entry).to_owned())
-                        .collect();
-                    if !ids.is_empty() {
-                        self.removal = Some(Removal::new(
-                            count(view, "vocab.deleteLearned", ids.len()),
-                            ids,
-                            false,
-                        ));
-                    }
-                }
-            }
-        });
+            });
+        }
         if let Some(import) = &mut self.import {
             let name = group
                 .and_then(|g| g["name"].as_str())

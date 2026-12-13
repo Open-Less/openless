@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 
 use super::{controls::card, Settings};
 
-fn native_name(value: &str, catalog: &[Value]) -> String {
+fn native_name<'a>(value: &'a str, catalog: &'a [Value]) -> &'a str {
     let value = value.trim();
     catalog
         .iter()
@@ -21,7 +21,6 @@ fn native_name(value: &str, catalog: &[Value]) -> String {
         })
         .and_then(|language| language["nativeName"].as_str())
         .unwrap_or(value)
-        .to_owned()
 }
 
 // Keep native names as preference values, even on systems missing a script.
@@ -98,31 +97,24 @@ impl Settings {
                     .to_owned();
                 let translation_shortcut = shortcut(&view.prefs()["translationHotkey"]);
                 let recording_shortcut = shortcut(&view.prefs()["dictationHotkey"]);
-                let mut languages: Vec<_> = catalog
-                    .iter()
-                    .filter_map(|language| {
-                        let name = language["nativeName"].as_str()?;
-                        Some((name, Some(language)))
-                    })
-                    .collect();
-                for existing in working.iter().chain(std::iter::once(&target)) {
-                    let name = existing.trim();
-                    if !name.is_empty()
-                        && name == native_name(name, catalog)
-                        && !languages.iter().any(|(known, _)| *known == name)
-                    {
-                        languages.push((name, None));
-                    }
-                }
                 let selected_name = native_name(&target, catalog);
                 let working_names: Vec<_> = working
                     .iter()
                     .map(|value| native_name(value, catalog))
                     .collect();
-                let languages: Vec<_> = languages.into_iter().map(|(name, definition)| {
-                    let code = definition.and_then(|entry| entry["code"].as_str()).unwrap_or(name);
-                    (name, definition, language_label(ui, name, code, view.locale))
-                }).collect();
+                let mut languages: Vec<_> = catalog
+                    .iter()
+                    .filter_map(|language| {
+                        let name = language["nativeName"].as_str()?;
+                        let code = language["code"].as_str().unwrap_or(name);
+                        Some((name, Some(language), language_label(ui, name, code, view.locale)))
+                    })
+                    .collect();
+                for name in working_names.iter().copied().chain(std::iter::once(selected_name)) {
+                    if !name.is_empty() && !languages.iter().any(|(known, _, _)| *known == name) {
+                        languages.push((name, None, egui::RichText::new(name)));
+                    }
+                }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.language_query)
                         .desired_width(ui.available_width().min(360.0))
@@ -150,7 +142,7 @@ impl Settings {
                                     continue;
                                 }
                                 matches += 1;
-                                let checked = working_names.iter().any(|name| name == language);
+                                let checked = working_names.contains(&language);
                                 if ui.selectable_label(checked, label.clone()).clicked() {
                                     let mut next = working.clone();
                                     if checked {
@@ -193,7 +185,11 @@ impl Settings {
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(&mut selected, String::new(), &disabled);
                                 for &(language, _, ref label) in &languages {
-                                    ui.selectable_value(&mut selected, language.to_owned(), label.clone());
+                                    ui.selectable_value(
+                                        &mut selected,
+                                        language.to_owned(),
+                                        label.clone(),
+                                    );
                                 }
                             });
                     });

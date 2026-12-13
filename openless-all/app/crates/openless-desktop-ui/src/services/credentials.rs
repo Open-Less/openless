@@ -21,6 +21,8 @@ pub(super) struct Editor {
     saved: bool,
     save_before: Option<u64>,
     suite_voice: bool,
+    saved_voice: bool,
+    suite_revision: u64,
     rename_before: Option<u64>,
     submitted_name: String,
 }
@@ -64,6 +66,8 @@ impl Editor {
             saved: false,
             save_before: None,
             suite_voice: false,
+            saved_voice: false,
+            suite_revision: 0,
             rename_before: None,
             submitted_name: String::new(),
         }
@@ -75,6 +79,7 @@ impl Editor {
 
     pub(super) fn pending(&self) -> bool {
         self.has_input()
+            || self.saved_voice != self.suite_voice
             || self.name != self.original_name
             || self.save_before.is_some()
             || self.rename_before.is_some()
@@ -94,6 +99,19 @@ impl Editor {
         view: &mut crate::View<'_>,
         descriptor: &Value,
     ) {
+        let native_suite = self.kind == "deepseek";
+        let save_command = if native_suite {
+            "desktop_deepseek_save"
+        } else {
+            "set_credential"
+        };
+        if native_suite && self.suite_revision != view.revision("desktop_deepseek_status") {
+            self.suite_revision = view.revision("desktop_deepseek_status");
+            if self.saved_voice == self.suite_voice || self.save_before.is_some() {
+                self.suite_voice = view.data("desktop_deepseek_status")["voice"] == "tide";
+            }
+            self.saved_voice = view.data("desktop_deepseek_status")["voice"] == "tide";
+        }
         if let Some(previous) = self.rename_before {
             if !view.busy("rename_channel") {
                 if view.success("rename_channel") > previous {
@@ -104,9 +122,10 @@ impl Editor {
             }
         }
         if let Some(previous) = self.save_before {
-            if !view.busy("set_credential") {
-                self.saved = view.success("set_credential") > previous;
+            if !view.busy(save_command) {
+                self.saved = view.success(save_command) > previous;
                 if self.saved {
+                    self.saved_voice = self.suite_voice;
                     wipe(&mut self.input);
                 }
                 self.save_before = None;
@@ -123,13 +142,90 @@ impl Editor {
                     .clicked()
                 {
                     self.clear_sensitive();
+                    self.suite_voice = self.saved_voice;
                     self.name.clone_from(&self.original_name);
                     self.saved = false;
                 }
             });
         }
-        let enabled = self.rename_before.is_none() && self.save_before.is_none();
+        let enabled =
+            self.rename_before.is_none() && self.save_before.is_none() && !view.busy(save_command);
+        if native_suite {
+            ui.add_enabled_ui(enabled, |ui| self.suite_form(ui, view));
+            return;
+        }
         ui.add_enabled_ui(enabled, |ui| self.form(ui, view, descriptor));
+    }
+
+    fn suite_form(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
+        const SAVE: &str = "desktop_deepseek_save";
+        const REFRESH: &[&str] = &["desktop_deepseek_status", STATUS, "get_settings_snapshot"];
+        let configured = view.data("desktop_deepseek_status")["configured"] == true;
+        ui.add_space(18.0);
+        panel(ui, |ui| {
+            ui.strong("DeepSeek API Key");
+            let mut output = egui::TextEdit::singleline(&mut self.input)
+                .password(true)
+                .hint_text(if configured {
+                    "••••••••"
+                } else {
+                    "sk-…"
+                })
+                .desired_width(ui.available_width().min(400.0))
+                .char_limit(16384)
+                .show(ui);
+            output.state.clear_undoer();
+            output.state.store(ui.ctx(), output.response.id);
+            let chinese = view.locale.starts_with("zh");
+            let previous = self.suite_voice;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(if chinese { "朗读音色" } else { "Voice" });
+                ui.selectable_value(
+                    &mut self.suite_voice,
+                    false,
+                    if chinese {
+                        "海星 · 女声"
+                    } else {
+                        "Stella"
+                    },
+                );
+                ui.selectable_value(
+                    &mut self.suite_voice,
+                    true,
+                    if chinese { "暗潮 · 男声" } else { "Tide" },
+                );
+            });
+            if output.response.changed() || previous != self.suite_voice {
+                self.saved = false;
+            }
+            ui.horizontal_wrapped(|ui| {
+                let key = self.input.trim();
+                let valid = !key.is_empty()
+                    || (configured
+                        && self.input.is_empty()
+                        && self.suite_voice != self.saved_voice);
+                if button(ui, view, SAVE, "style.pack.save", valid) {
+                    self.save_before = Some(view.success(SAVE));
+                    let mut args = json!({"voice":if self.suite_voice {"tide"} else {"stella"}});
+                    if !key.is_empty() {
+                        args["apiKey"] = json!(key);
+                    }
+                    view.run(SAVE, args, REFRESH);
+                }
+                if configured && button(ui, view, SAVE, "common.clear", !self.pending()) {
+                    self.saved = false;
+                    view.confirm(
+                        format!("{} · DeepSeek API Key", view.t("common.clear")),
+                        SAVE,
+                        json!({"clear":true}),
+                        REFRESH,
+                    );
+                }
+                if self.saved {
+                    ui.weak(view.t("common.saved"));
+                }
+            });
+        });
     }
 
     fn form(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, descriptor: &Value) {
@@ -224,12 +320,6 @@ impl Editor {
                 self.input = picked;
                 self.saved = false;
             }
-            if self.kind == "deepseek" {
-                ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut self.suite_voice, false, "Stella");
-                    ui.selectable_value(&mut self.suite_voice, true, "Tide");
-                });
-            }
             let value = self.input.trim();
             let valid = match field.account {
                 "ark.temperature" | "omni.temperature" => value
@@ -286,17 +376,7 @@ impl Editor {
             });
             if save {
                 self.save_before = Some(view.success("set_credential"));
-                let value = if self.kind == "deepseek" {
-                    let mut config = json!({"apiKey":"","voice":if self.suite_voice { "tide" } else { "stella" }});
-                    config["apiKey"] = Value::String(self.input.trim().to_owned());
-                    let serialized = config.to_string();
-                    if let Value::String(secret) = &mut config["apiKey"] {
-                        wipe(secret);
-                    }
-                    serialized
-                } else {
-                    self.input.trim().to_owned()
-                };
+                let value = self.input.trim().to_owned();
                 let mut args = json!({"account":field.account,"provider":if self.provider.is_empty() {None} else {Some(&self.provider)}});
                 args["value"] = Value::String(value);
                 view.run("set_credential", args, INVALIDATE);
@@ -338,13 +418,6 @@ fn fields(kind: &str, descriptor: &Value) -> Vec<Field> {
         });
     };
     if kind == "deepseek" {
-        add(
-            "deepseek_suite.config",
-            "settings.providers.apiKeyLabel",
-            true,
-            "",
-            Vec::new(),
-        );
         return fields;
     }
     if auth == "volcengine" {
