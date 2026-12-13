@@ -330,8 +330,10 @@ fn available(entry: &Entry, view: &View<'_>) -> bool {
         "omni" => crate::services::pipeline(view.prefs()) == "multimodal",
         "connections" => crate::services::pipeline(view.prefs()) != "deepseek",
         // Linux can store bindings before an input plugin or portal is available.
-        "shortcuts" => cfg!(target_os = "linux")
-            || view.data("get_platform_capabilities")["supportsDesktopHotkey"] != false,
+        "shortcuts" => {
+            cfg!(target_os = "linux")
+                || view.data("get_platform_capabilities")["supportsDesktopHotkey"] != false
+        }
         "dictationReferences" => {
             cfg!(any(target_os = "macos", target_os = "windows"))
                 && view.prefs()["dictationReferencesEnabled"].is_boolean()
@@ -424,6 +426,10 @@ impl Settings {
         #[cfg(target_os = "linux")]
         if section != "privacy" || searching {
             self.linux_permissions.leave();
+        }
+        #[cfg(target_os = "linux")]
+        if page != Some("textInput") || searching {
+            self.linux_voice_edit.leave();
         }
         if (section != "shortcuts" && page != Some("recording")) || searching {
             self.capture = None;

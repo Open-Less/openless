@@ -3,6 +3,41 @@ use openless_capsule::{
     pill::DefaultCapsule, renderer::CapsuleAction, CapsuleLabels, CapsulePopupState,
 };
 
+fn capsule_phase(data: &Value) -> &str {
+    match data["state"].as_str().unwrap_or("idle") {
+        "error" => "failed",
+        "done" => "completed",
+        state => state,
+    }
+}
+
+fn capsule_message(data: &Value, labels: &Labels) -> String {
+    let message = data["message"].as_str().unwrap_or_default().trim();
+    match capsule_phase(data) {
+        "failed" if data["selectionPolish"] != true => match message {
+            "empty_transcript" | "emptyTranscript" | "未识别到语音，录音已保留，可在历史中重新转录" => labels.t("capsule.emptyTranscript"),
+            "input_target_changed" => labels.t("voiceEdit.errors.voiceEditFieldChanged"),
+            "PermissionDenied" => labels.t("overview.androidMicBanner.title"),
+            "Busy" => labels.t("history.retranscribeErrors.Busy"),
+            "Provider" | "Network" | "Timeout" => labels.t("history.failedStatus.transcribeFailed"),
+            "Platform" => labels.t("history.failedStatus.recordingFailed"),
+            "InvalidArgument" | "InvalidState" | "Unsupported" => labels.t("history.retranscribeErrors.Configuration"),
+            "Persistence" => labels.t("history.retranscribeErrors.Storage"),
+            "OutcomeUnknown" => labels.text("请检查目标应用，确认是否已输入", "Check the target app before pasting"),
+            "Cancelled" => labels.t("capsule.cancelled"),
+            "Internal" | "" => labels.t("capsule.error"),
+            other => other,
+        }.to_owned(),
+        "completed" if data["insertStatus"].is_string() => match data["insertStatus"].as_str() {
+            Some("inserted") => labels.t("capsule.inserted").replace("{{count}}", &data["insertedChars"].to_string()),
+            Some("pasteSent") => labels.t("history.pasteSent").to_owned(),
+            Some("copiedFallback") => labels.t("common.copied").to_owned(),
+            _ => labels.t("history.notRequested").to_owned(),
+        },
+        _ => message.to_owned(),
+    }
+}
+
 // Tauri has already selected the display, converted its physical origin to
 // logical points and applied the platform's work-area policy. Preserve negative
 // coordinates when the measured height changes after the first paint.
@@ -89,11 +124,15 @@ impl Card {
             }
         }
         if different {
-            if payload["sessionId"]
-                .as_str()
-                .is_some_and(|id| self.retired.contains(id))
-            {
-                return false;
+            if let Some(id) = payload["sessionId"].as_str() {
+                if self.retired.contains(id) {
+                    // A submitted turn may become foreground again after a newer
+                    // capture ends. Only the host's current queue can promote it.
+                    if payload["projected"] != true || incoming <= self.sequence {
+                        return false;
+                    }
+                    self.retired.remove(id);
+                }
             }
             if let Some(id) = self.data["sessionId"].as_str() {
                 self.retired.insert(id.to_owned());
@@ -117,6 +156,12 @@ impl Card {
                 "dictation:jobs" => self.jobs = payload,
                 "prefs:changed" => {
                     self.transcript_enabled = payload["capsuleTranscriptEnabled"] != false;
+                    if self.transcript_enabled {
+                        connection.refresh = true;
+                    } else {
+                        self.transcript.clear();
+                        connection.pending.retain(|_, (name, _)| *name != "get_capsule_snapshot");
+                    }
                     self.font_size = payload["capsuleTranscriptFontSize"]
                         .as_f64()
                         .unwrap_or(15.0) as f32;
@@ -177,10 +222,7 @@ impl Card {
         if let Some(text) = payload["transcript"].as_str() {
             self.transcript = text.to_owned();
         }
-        if matches!(
-            payload["state"].as_str(),
-            Some("idle" | "cancelled" | "error" | "done")
-        ) {
+        if !self.transcript_enabled || matches!(capsule_phase(&payload), "idle" | "cancelled" | "failed" | "completed") {
             self.transcript.clear();
         }
         if payload["processing"].is_array() {
@@ -218,22 +260,14 @@ impl Card {
                 // A read is tied to the session that requested it. A reply may
                 // arrive after the event stream has advanced, even after idle.
                 let bootstrap = self.data.is_null();
-                if !bootstrap && self.data["sessionId"] != data["sessionId"] {
-                    return;
-                }
-                if !self.accept_frame(&data) {
-                    return;
-                }
-                if bootstrap
-                    || (data["sequence"].is_number()
-                        && self.data["sequence"].is_number()
-                        && data["sequence"].as_u64() > self.data["sequence"].as_u64())
-                {
+                if bootstrap && self.accept_frame(&data) {
                     self.update_capsule(data);
-                } else if !matches!(
-                    self.data["state"].as_str(),
-                    Some("idle" | "cancelled" | "error" | "done")
-                ) {
+                } else if self.transcript_enabled
+                    && self.data["sessionId"] == data["sessionId"]
+                    && matches!(capsule_phase(&self.data), "recording" | "transcribing" | "polishing")
+                {
+                    // The replay cursor can be ahead of pending state events. It
+                    // must never advance the frame watermark or replace a phase.
                     if let Some(text) = data["transcript"].as_str() {
                         self.transcript = text.to_owned();
                     }
@@ -461,19 +495,16 @@ impl Card {
         connection: &mut Connection,
         dismiss: bool,
     ) {
-        if connection.refresh
+        let data = &self.data;
+        let session_id = data["sessionId"].as_str().unwrap_or_default();
+        let phase = capsule_phase(data);
+        let active = matches!(phase, "recording" | "transcribing" | "polishing" | "inserting");
+        if connection.refresh && (data.is_null() || (active && self.transcript_enabled))
             && self.retry_at <= Instant::now()
             && !connection.busy("get_capsule_snapshot")
         {
-            connection.refresh = !connection.send("get_capsule_snapshot", Value::Null);
+            connection.refresh = !connection.send("get_capsule_snapshot", json!({"sessionId":session_id}));
         }
-        let data = &self.data;
-        let session_id = data["sessionId"].as_str().unwrap_or_default();
-        let phase = data["state"].as_str().unwrap_or("idle");
-        let active = matches!(
-            phase,
-            "recording" | "transcribing" | "polishing" | "inserting"
-        );
         let visible = active && self.transcript_enabled && !self.transcript.trim().is_empty();
         if self.visible != Some(visible)
             && self.retry_at <= Instant::now()
@@ -491,7 +522,7 @@ impl Card {
         let warming = phase == "recording" && data["warming"] == true;
         let state = CapsulePopupState {
             phase: phase.into(),
-            text: data["message"].as_str().unwrap_or_default().into(),
+            text: capsule_message(data, labels),
             audio_level: data["level"]
                 .as_f64()
                 .filter(|_| !warming)
@@ -516,7 +547,7 @@ impl Card {
             session_id: session_id.into(),
             sequence: data["sequence"].as_u64().unwrap_or(0),
             state,
-            transcript: self.transcript.clone(),
+            transcript: if visible { self.transcript.clone() } else { String::new() },
             show_transcript: visible,
             transcript_font_size: self.font_size.clamp(11.0, 24.0),
             processing_count: jobs.count(),
@@ -535,13 +566,13 @@ impl Card {
                 let bounds = egui::Rect::from_min_size(egui::pos2(12.0, 4.0), vec2(436.0, 40.0));
                 ui.painter()
                     .rect_filled(bounds, 12, egui::Color32::from_black_alpha(205));
-                design::line(
-                    ui,
-                    bounds.shrink(8.0),
-                    &frame.transcript,
-                    egui::FontId::proportional(frame.transcript_font_size),
-                    egui::Color32::WHITE,
-                );
+                let tail = openless_capsule::pill::transcript_tail(&frame.transcript);
+                let painter = ui.painter().with_clip_rect(bounds.shrink(6.0));
+                let galley = painter.layout_no_wrap(tail.into_owned(),
+                    egui::FontId::proportional(frame.transcript_font_size), egui::Color32::WHITE);
+                let mut origin = bounds.center() - galley.size() * 0.5;
+                origin.x = origin.x.min(bounds.right() - 8.0 - galley.size().x);
+                painter.galley(origin, galley, egui::Color32::WHITE);
             }
             openless_capsule::renderer::dictation_capsule(ui, &frame.state, &frame.labels)
         } else {
@@ -568,5 +599,34 @@ impl Card {
             _ => return,
         };
         connection.send(command, json!({"sessionId":target}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_only_updates_text_and_cannot_revive_a_retired_session() {
+        let mut card = Card::new(Panel::Capsule, json!({"state":"recording","sessionId":"a","sequence":1}));
+        let next = json!({"state":"recording","sessionId":"b","sequence":2});
+        assert!(card.accept_frame(&next));
+        card.update_capsule(next);
+        card.reply("get_capsule_snapshot", Value::Null, json!({"sessionId":"a","sequence":100,"transcript":"old"}));
+        assert!(card.transcript.is_empty());
+        card.reply("get_capsule_snapshot", Value::Null, json!({"sessionId":"b","sequence":101,"state":"done","transcript":"new"}));
+        assert_eq!(card.transcript, "new");
+        assert_eq!(capsule_phase(&card.data), "recording");
+        assert!(!card.accept_frame(&json!({"sessionId":"a","sequence":3})));
+        assert!(card.accept_frame(&json!({"sessionId":"a","sequence":3,"projected":true})));
+    }
+
+    #[test]
+    fn linux_terminal_states_match_the_capsule_renderer() {
+        let labels = Labels {locale:"en", values:json!({"capsule.emptyTranscript":"No speech"})};
+        let error = json!({"state":"error","message":"empty_transcript"});
+        assert_eq!(capsule_phase(&error), "failed");
+        assert_eq!(capsule_message(&error, &labels), "No speech");
+        assert_eq!(capsule_phase(&json!({"state":"done"})), "completed");
     }
 }

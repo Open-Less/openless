@@ -5,16 +5,17 @@ use std::sync::{Arc, Weak};
 use super::{emit_capsule, schedule_capsule_idle, Coordinator, Inner, CAPSULE_AUTO_HIDE_DELAY_MS};
 use crate::coordinator_state::SessionId;
 use crate::selection::SelectionInsertionTarget;
-use crate::types::{CapsuleState, InsertStatus};
+use crate::types::{CapsulePayload, CapsuleState, InsertStatus};
 use openless_core::{
-    BackendError, BackendErrorCode, SelectionCapture, SelectionVoiceApplyOutcome,
-    SelectionVoiceDisposition, SelectionVoiceHotkeyAction, SelectionVoiceHotkeyEdge,
+    BackendError, BackendErrorCode, RecordingControlAction, RecordingControlSink, SelectionCapture,
+    SelectionVoiceApplyOutcome, SelectionVoiceDisposition, SelectionVoiceHotkeyAction, SelectionVoiceHotkeyEdge,
     SelectionVoicePhase, SelectionVoiceRoute, SessionId as CoreSessionId,
 };
 
 /// Platform half of automatic recording control. Core owns the silence/fault
 /// decision; this object only reaches the capture handle kept by the Tauri
 /// coordinator and performs the requested stop/cancel effect.
+#[derive(Debug)]
 struct SelectionVoiceRecordingControl {
     inner: Weak<Inner>,
     pending: parking_lot::Mutex<Vec<(CoreSessionId, openless_core::RecordingControlAction)>>,
@@ -107,7 +108,7 @@ impl openless_core::RecordingControlSink for SelectionVoiceRecordingControl {
         if ready {
             drop(pending);
             Self::apply(&inner, session_id, action);
-        } else {
+        } else if !pending.contains(&(session_id, action)) {
             // cpal may report a device fault immediately after starting its
             // stream, before the returned capture reaches the Host slot.
             // Preserve that Core decision and replay it after installation.
@@ -198,6 +199,8 @@ pub(super) struct SelectionVoiceHostState {
     /// Opaque native target only. Selection text, instruction, intent and
     /// preview remain exclusively owned by `openless-core`.
     target_session_id: Option<CoreSessionId>,
+    // The same sink queues both automatic and mouse stops until the microphone attaches.
+    recording_control: Option<Arc<SelectionVoiceRecordingControl>>,
     insertion_target: SelectionInsertionTarget,
     /// Claim the shared capsule before clipboard capture finishes so a late
     /// dictation Done/Idle cannot paint 「录音已完成」over the new session.
@@ -211,7 +214,8 @@ pub(super) struct SelectionVoiceHostState {
 fn claim_selection_voice_capsule(inner: &Arc<Inner>) {
     let mut host = inner.selection_voice_host.lock();
     host.owns_capsule = true;
-    host.accepts_level = true;
+    host.accepts_level = false;
+    host.recording_control = None;
 }
 
 fn release_selection_voice_capsule_claim(inner: &Arc<Inner>) {
@@ -226,6 +230,38 @@ fn stop_selection_voice_level_meter(inner: &Arc<Inner>) {
 
 pub(super) fn selection_voice_owns_capsule(inner: &Arc<Inner>) -> bool {
     inner.selection_voice_host.lock().owns_capsule
+}
+
+// The generic host emitter takes its session ID from ordinary dictation.
+// Selection voice owns a different Core session, including after the meter stops.
+fn emit_selection_voice_phase(inner: &Arc<Inner>, session: Option<CoreSessionId>, state: CapsuleState) {
+    let revision = inner.host.capsule_revision();
+    if let Some(id) = session {
+        let host = inner.selection_voice_host.lock();
+        if !host.owns_capsule || host.target_session_id != Some(id) {
+            return;
+        }
+    }
+    let payload = CapsulePayload {
+        session_id: session.map(|id| id.to_string()),
+        state,
+        level: 0.0,
+        elapsed_ms: 0,
+        message: None,
+        inserted_chars: None,
+        translation: false,
+        skip_auto_style: false,
+        style_pack_id: None,
+        style_pack_name: None,
+        operating: false,
+        warming: session.is_none(),
+        selection_polish: false,
+        qa: false,
+        capsule_style: inner.host.cached_capsule_style(),
+        reference_count: 0,
+        reference_notice: None,
+    };
+    super::emit_core_capsule(inner, payload, None, revision);
 }
 
 /// Accept live meter frames only while Recording for this claimed session.
@@ -298,6 +334,9 @@ pub(super) fn bind_selection_voice_target_state(
         return Err("selectionVoiceTargetUnavailable".to_string());
     }
     let mut host = host_slot.lock();
+    if host.target_session_id != Some(session_id) {
+        host.recording_control = None;
+    }
     host.target_session_id = Some(session_id);
     host.insertion_target = insertion_target;
     Ok(())
@@ -353,7 +392,7 @@ async fn begin_selection_voice_session(inner: &Arc<Inner>) -> Result<(), String>
     // Claim + show Recording before Ctrl+C capture (~0.5–1s). Otherwise the
     // previous dictation Done / streaming text stays visible as 「录音已完成」.
     claim_selection_voice_capsule(inner);
-    emit_capsule(inner, CapsuleState::Recording, 0.0, 0, None, None);
+    emit_selection_voice_phase(inner, None, CapsuleState::Recording);
 
     let (selection_opt, insertion_target, capture_diag) =
         crate::selection::resolve_selection_workspace_capture_with_diag();
@@ -411,9 +450,11 @@ async fn begin_selection_voice_session(inner: &Arc<Inner>) -> Result<(), String>
             return Err(core_error(error));
         }
     };
+    let recording_control = Arc::new(SelectionVoiceRecordingControl::new(inner));
     {
         let mut host = inner.selection_voice_host.lock();
         host.target_session_id = Some(session_id);
+        host.recording_control = Some(Arc::clone(&recording_control));
         host.insertion_target = insertion_target;
         host.owns_capsule = true;
         host.accepts_level = true;
@@ -421,8 +462,7 @@ async fn begin_selection_voice_session(inner: &Arc<Inner>) -> Result<(), String>
 
     // Re-assert Recording after core begin so a racing dictation event cannot
     // leave the capsule on Done while the mic is open.
-    emit_capsule(inner, CapsuleState::Recording, 0.0, 0, None, None);
-    let recording_control = Arc::new(SelectionVoiceRecordingControl::new(inner));
+    emit_selection_voice_phase(inner, Some(session_id), CapsuleState::Recording);
     match inner
         .backend
         .start_selection_voice_capture(
@@ -513,9 +553,15 @@ async fn end_selection_voice_session(
         .map_err(core_error)?;
     // Stop meter before Transcribing so late levels cannot clobber processing
     // or bump capsule_event_epoch past the hide/Done gate.
-    stop_selection_voice_level_meter(inner);
+    {
+        let mut host = inner.selection_voice_host.lock();
+        if host.target_session_id != Some(session_id) || !host.owns_capsule {
+            return Ok(());
+        }
+        host.accepts_level = false;
+    }
     // Keep processing visible until recognition and insertion finish.
-    let _ = emit_capsule(inner, CapsuleState::Transcribing, 0.0, 0, None, None);
+    emit_selection_voice_phase(inner, Some(session_id), CapsuleState::Transcribing);
     let workflow: Result<EndWorkflowOutcome, String> = async {
         let capture = inner
             .selection_voice_capture
@@ -560,7 +606,7 @@ async fn end_selection_voice_session(
         }
 
         // Intent classify + compose/edit LLM — match dictation Polishing orb.
-        emit_capsule(inner, CapsuleState::Polishing, 0.0, 0, None, None);
+        emit_selection_voice_phase(inner, Some(session_id), CapsuleState::Polishing);
         let disposition = inner
             .backend
             .services()
@@ -568,7 +614,7 @@ async fn end_selection_voice_session(
             .process_transcript(session_id, transcript)
             .await
             .map_err(core_error)?;
-        continue_selection_voice_disposition(inner, disposition).await
+        continue_selection_voice_disposition(inner, session_id, disposition).await
     }
     .await;
 
@@ -613,6 +659,7 @@ enum EndWorkflowOutcome {
 
 async fn continue_selection_voice_disposition(
     inner: &Arc<Inner>,
+    expected_session: CoreSessionId,
     disposition: SelectionVoiceDisposition,
 ) -> Result<EndWorkflowOutcome, String> {
     if matches!(&disposition, SelectionVoiceDisposition::Question { .. }) {
@@ -650,11 +697,14 @@ async fn continue_selection_voice_disposition(
             Ok(EndWorkflowOutcome::Finished)
         }
         SelectionVoiceRoute::ReadyToApply { preview } => {
+            if preview.session_id != expected_session {
+                return Err("selectionVoicePreviewUnavailable".into());
+            }
             let coordinator = Coordinator {
                 inner: Arc::clone(inner),
             };
             coordinator
-                .confirm_selection_voice_preview(preview.text, None)
+                .confirm_selection_voice_preview(expected_session, preview.text, None)
                 .await?;
             Ok(EndWorkflowOutcome::Finished)
         }
@@ -662,6 +712,61 @@ async fn continue_selection_voice_disposition(
 }
 
 impl Coordinator {
+    pub(crate) fn selection_voice_capsule_interactive(
+        &self,
+        session_id: &str,
+        state: CapsuleState,
+    ) -> bool {
+        let host = self.inner.selection_voice_host.lock();
+        host.owns_capsule
+            && host.recording_control.is_some()
+            && host.target_session_id.is_some_and(|id| id.to_string() == session_id)
+            && match state {
+                CapsuleState::Recording => host.accepts_level,
+                CapsuleState::Transcribing | CapsuleState::Polishing => !host.accepts_level,
+                _ => false,
+            }
+    }
+
+    /// Return false only for another owner (e.g. a background dictation).
+    pub(crate) async fn control_selection_voice_capsule(
+        &self,
+        session_id: CoreSessionId,
+        action: RecordingControlAction,
+    ) -> Result<bool, BackendError> {
+        let control = {
+            let host = self.inner.selection_voice_host.lock();
+            if host.target_session_id != Some(session_id) {
+                return Ok(false);
+            }
+            if !host.owns_capsule {
+                return Ok(true);
+            }
+            host.recording_control.clone()
+        };
+        let Some(control) = control else { return Ok(true) };
+        let service = &self.inner.backend.services().selection_voice;
+        let snapshot = service.snapshot().await?;
+        if snapshot.session_id != Some(session_id) {
+            return Ok(true);
+        }
+        match (action, snapshot.phase) {
+            (RecordingControlAction::Stop, SelectionVoicePhase::Recording) => {
+                control.request(session_id, RecordingControlAction::Stop)?;
+            }
+            (RecordingControlAction::Cancel, SelectionVoicePhase::Recording | SelectionVoicePhase::Processing) => {
+                // Core revokes the recording token before calling the bound
+                // control. During startup the control may not be bound yet.
+                service.cancel(Some(session_id)).await?;
+                if self.inner.selection_voice_host.lock().target_session_id == Some(session_id) {
+                    self.finish_cancelled_selection_voice_host(session_id);
+                }
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+
     pub(crate) async fn continue_confirmed_selection_voice_intent(
         &self,
         session_id: CoreSessionId,
@@ -677,8 +782,8 @@ impl Coordinator {
                 host.accepts_level = false;
             }
         }
-        emit_capsule(&self.inner, CapsuleState::Polishing, 0.0, 0, None, None);
-        let result = continue_selection_voice_disposition(&self.inner, disposition)
+        emit_selection_voice_phase(&self.inner, Some(session_id), CapsuleState::Polishing);
+        let result = continue_selection_voice_disposition(&self.inner, session_id, disposition)
             .await
             .map(|_| ());
         if let Err(error) = &result {
@@ -738,6 +843,7 @@ impl Coordinator {
 
     pub(crate) async fn confirm_selection_voice_preview(
         &self,
+        expected_session: CoreSessionId,
         text: String,
         qa_session_id: Option<SessionId>,
     ) -> Result<SelectionVoiceApplyOutcome, String> {
@@ -752,14 +858,23 @@ impl Coordinator {
             }
         }
         let owner = qa_session_id.map(owner_session_id);
-        let ticket = self
-            .inner
-            .backend
-            .services()
-            .selection_voice
-            .begin_preview_apply(owner, text.clone())
-            .map_err(core_error)?;
-        let outcome = match self.apply_selection_voice_preview_ticket(&ticket) {
+        let ticket = {
+            // A non-QA preview has no QA owner ID. Keep the native target
+            // bound to this session while reserving the Core apply ticket.
+            let host = self.inner.selection_voice_host.lock();
+            if host.target_session_id != Some(expected_session) || !host.owns_capsule {
+                return Err("selectionVoicePreviewUnavailable".into());
+            }
+            self.inner.backend.services().selection_voice
+                .begin_preview_apply(owner, text)
+                .map_err(core_error)?
+        };
+        let applied = if ticket.session_id == expected_session {
+            self.apply_selection_voice_preview_ticket(&ticket)
+        } else {
+            Err("selectionVoicePreviewUnavailable".into())
+        };
+        let outcome = match applied {
             Ok(outcome) => {
                 self.inner
                     .backend
@@ -806,10 +921,27 @@ impl Coordinator {
                 return Err(code.to_string());
             }
         }
-        let status = self.inner.inserter.insert(
+        // QA has its own preview confirmation and delivery contract.
+        if ticket.owner_session_id.is_some() {
+            return selection_voice_apply_outcome(self.inner.inserter.insert(
+                &ticket.replacement_text,
+                prefs.restore_clipboard_after_paste,
+                prefs.paste_shortcut,
+            ));
+        }
+        let status = self.inner.inserter.insert_guarded(
             &ticket.replacement_text,
             prefs.restore_clipboard_after_paste,
             prefs.paste_shortcut,
+            ticket.original_clipboard_revision,
+            || {
+                if !crate::selection::selection_write_identity_is_current(&insertion_target) {
+                    return false;
+                }
+                let host = self.inner.selection_voice_host.lock();
+                host.target_session_id == Some(ticket.session_id)
+                    && Arc::ptr_eq(&host.insertion_target.cancelled, &insertion_target.cancelled)
+            },
         );
         selection_voice_apply_outcome(status)
     }

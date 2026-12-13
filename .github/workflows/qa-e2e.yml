@@ -108,7 +108,7 @@ jobs:
             export LIBGL_ALWAYS_SOFTWARE=1
             export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop-xdg"
             mkdir -m 700 "$XDG_RUNTIME_DIR"
-            launcher=(dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24 +extension GLX -noreset')
+            launcher=(dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24 +extension GLX -noreset' /usr/bin/python3 -B scripts/qa/desktop-text-target.py)
           fi
           "${launcher[@]}" node scripts/qa/run.mjs \
             --platform linux \

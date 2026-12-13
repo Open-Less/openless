@@ -110,6 +110,25 @@ impl NativeCapsule {
                     }
                     let coordinator = app.state::<Arc<crate::coordinator::Coordinator>>();
                     let backend = coordinator.backend();
+                    let Ok(uuid) = uuid::Uuid::parse_str(&session_id) else {
+                        return;
+                    };
+                    let id = SessionId::from_uuid(uuid);
+                    if coordinator.selection_voice_owns_capsule() {
+                        let control = match action {
+                            Action::Confirm => openless_core::RecordingControlAction::Stop,
+                            Action::Cancel => openless_core::RecordingControlAction::Cancel,
+                            _ => return,
+                        };
+                        match coordinator.control_selection_voice_capsule(id, control).await {
+                            Ok(true) => return,
+                            Ok(false) => {}
+                            Err(error) => {
+                                log::warn!("[native-capsule] selection voice action failed: {error}");
+                                return;
+                            }
+                        }
+                    }
                     // Recheck Core ownership after the process/async hop. A delayed
                     // action can never operate on a newly started dictation.
                     if let Ok(qa) = backend.services().qa.snapshot().await {
@@ -132,10 +151,6 @@ impl NativeCapsule {
                             return;
                         }
                     }
-                    let Ok(uuid) = uuid::Uuid::parse_str(&session_id) else {
-                        return;
-                    };
-                    let id = openless_core::SessionId::from_uuid(uuid);
                     let snapshot = backend.snapshot();
                     let current = snapshot.dictation.session_id == Some(id);
                     match action {
@@ -508,11 +523,17 @@ impl NativeCapsule {
             CapsuleState::Error => "failed",
         };
         let snapshot = coordinator.backend().snapshot();
-        let interactive = matches!(
-            payload.state,
-            CapsuleState::Recording | CapsuleState::Transcribing | CapsuleState::Polishing
-        ) && projected_dictation_session(snapshot.dictation.session_id, &snapshot.processing_dictations)
-            .is_some_and(|id| Some(id.to_string()) == payload.session_id);
+        let interactive = if coordinator.selection_voice_owns_capsule() {
+            payload.session_id.as_deref().is_some_and(|id| {
+                coordinator.selection_voice_capsule_interactive(id, payload.state)
+            })
+        } else {
+            matches!(
+                payload.state,
+                CapsuleState::Recording | CapsuleState::Transcribing | CapsuleState::Polishing
+            ) && projected_dictation_session(snapshot.dictation.session_id, &snapshot.processing_dictations)
+                .is_some_and(|id| Some(id.to_string()) == payload.session_id)
+        };
         let style = match preferences.capsule_style {
             CapsuleStyle::Siri => "siri",
             CapsuleStyle::Classic => "classic",

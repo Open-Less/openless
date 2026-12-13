@@ -25,6 +25,20 @@ const RAIL_MIN_WIDTH: f32 = 72.0;
 const RAIL_MAX_WIDTH: f32 = 444.0;
 const RAIL_TAIL_CHARS: usize = 160;
 
+/// Both capsule styles display a single line, anchored to the latest words.
+/// Walk backwards so a long recording does not require laying out its history.
+pub fn transcript_tail(text: &str) -> std::borrow::Cow<'_, str> {
+    let text = text.trim();
+    let start = text.char_indices().rev().nth(RAIL_TAIL_CHARS - 1)
+        .map_or(0, |(offset, _)| offset);
+    let tail = &text[start..];
+    if tail.contains(['\r', '\n']) {
+        std::borrow::Cow::Owned(tail.replace(['\r', '\n'], " "))
+    } else {
+        std::borrow::Cow::Borrowed(tail)
+    }
+}
+
 const BLUE: Color32 = Color32::from_rgb(0x25, 0x63, 0xeb);
 const BORDER: Color32 = Color32::from_rgb(0xd4, 0xd4, 0xd8);
 
@@ -261,19 +275,9 @@ impl Rail {
         }
     }
 
-    fn tail(&self) -> (&str, &[f64]) {
-        let count = self.births.len();
-        let skip = count.saturating_sub(RAIL_TAIL_CHARS);
-        let start = self
-            .text
-            .char_indices()
-            .nth(skip)
-            .map_or(self.text.len(), |(index, _)| index);
-        (&self.text[start..], &self.births[skip..])
-    }
-
     fn job(&self, now: f64, size: f32, weight: f32, ink: Color32) -> LayoutJob {
-        let (tail, births) = self.tail();
+        let tail = transcript_tail(&self.text);
+        let births = &self.births[self.births.len().saturating_sub(RAIL_TAIL_CHARS)..];
         let mut job = LayoutJob::default();
         let mut format = format(size, weight, size * 1.2, ink);
         format.extra_letter_spacing = 1.4;
@@ -514,15 +518,18 @@ impl Default for DefaultCapsule {
     }
 }
 
+fn live_status(frame: &Frame) -> bool {
+    frame.show_transcript && !frame.leaving && frame.state.phase == "transcribing"
+        && !frame.state.translation_active && !frame.transcript.trim().is_empty()
+}
+
 fn status_label(frame: &Frame) -> String {
     let state = &frame.state;
     let labels = &frame.labels;
-    let live = frame.transcript.trim();
-    let message = if state.phase == "transcribing" && !live.is_empty() {
-        live
-    } else {
-        state.text.trim()
-    };
+    if live_status(frame) {
+        return transcript_tail(&frame.transcript).into_owned();
+    }
+    let message = state.text.trim();
     let message = if matches!(message, "empty_transcript" | "未识别到语音，录音已保留，可在历史中重新转录") { &labels.empty_transcript } else { message };
     let fallback = |text: &str| {
         if message.is_empty() {
@@ -633,7 +640,9 @@ impl DefaultCapsule {
             .layout_job(LayoutJob::single_section(label.clone(), label_format.clone()))
             .size()
             .x;
-        let status_width = if phase != "failed" { RECORDING_WIDTH } else { (label_width.ceil() + 2.0 * STATUS_PADDING + if processing { 28.0 } else { 0.0 }).clamp(RECORDING_WIDTH, if label == frame.labels.empty_transcript { 444.0 } else { 300.0 }) };
+        let status_width = if matches!(phase, "failed" | "completed") {
+            (label_width.ceil() + 2.0 * STATUS_PADDING).clamp(RECORDING_WIDTH, RAIL_MAX_WIDTH)
+        } else { RECORDING_WIDTH };
         let time = |seconds: f64| if reduced { 0.0 } else { seconds };
 
         if !self.started {
@@ -980,14 +989,18 @@ impl DefaultCapsule {
 
         let status = self.status.value(now) * opacity;
         if status > 0.0 {
-            let galley = line(
-                &painter,
-                &label,
-                label_format,
-                width - 2.0 * STATUS_PADDING - if processing { 28.0 } else { 0.0 },
-            );
-            let pos = shell.center() + vec2(if processing { 14.0 } else { 0.0 }, 0.0) - galley.size() * 0.5;
-            painter.add(text(pos, galley, status));
+            let available = width - 2.0 * STATUS_PADDING - if processing { 28.0 } else { 0.0 };
+            let center = shell.center() + vec2(if processing { 14.0 } else { 0.0 }, 0.0);
+            if live_status(frame) && available > 0.0 {
+                let bounds = Rect::from_center_size(center, vec2(available, shell.height()));
+                let galley = painter.layout_job(LayoutJob::single_section(label, label_format));
+                let mut pos = center - galley.size() * 0.5;
+                pos.x = pos.x.min(bounds.right() - galley.size().x);
+                painter.with_clip_rect(bounds).add(text(pos, galley, status));
+            } else {
+                let galley = line(&painter, &label, label_format, available);
+                painter.add(text(center - galley.size() * 0.5, galley, status));
+            }
         }
 
         let animating = [
@@ -1385,7 +1398,15 @@ mod tests {
         let mut transcribing = frame("transcribing");
         transcribing.state.text = "server".into();
         transcribing.transcript = "  你好  ".into();
+        assert_eq!(status_label(&transcribing), "server");
+        transcribing.show_transcript = true;
         assert_eq!(status_label(&transcribing), "你好");
+        transcribing.transcript = format!("{}\r\n最新一句", "旧".repeat(200));
+        let tail = status_label(&transcribing);
+        assert_eq!(tail.chars().count(), RAIL_TAIL_CHARS);
+        assert!(tail.ends_with("  最新一句"));
+        transcribing.show_transcript = false;
+        assert_eq!(status_label(&transcribing), "server");
 
         let mut cancelled = frame("cancelled");
         cancelled.state.text = "ignored".into();

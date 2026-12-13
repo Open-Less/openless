@@ -4,10 +4,10 @@ OpenLess 采用 **界面层（UI）→ 平台宿主层（Host）→ 共享核心
 
 ```mermaid
 flowchart LR
-  Main["共享 egui 主窗<br/>openless-desktop-ui"] --> Bridge["私有管道<br/>openless-desktop-bridge"]
+  Main["共享 egui 主窗与辅助窗口<br/>openless-desktop-ui"] --> Bridge["私有管道<br/>openless-desktop-bridge"]
   Bridge --> DesktopHost
   Bridge --> LinuxHost
-  UI["辅助窗口和回退界面<br/>React / ArkWeb"] --> API["分域 API / 宿主传输"]
+  UI["桌面回退界面与移动端页面<br/>React / ArkWeb"] --> API["分域 API / 宿主传输"]
   API --> DesktopHost["macOS / Windows Tauri 宿主\n(macos/src-tauri · windows/src-tauri)"]
   API --> MobileHost["Android（原生 JNI/Kotlin） / HarmonyOS 宿主\n(android · harmony)"]
   API --> LinuxHost["Linux Qt6 WebEngine / GTK / CLI 宿主\n(linux/host · linux/qt · linux/web)"]
@@ -34,11 +34,11 @@ flowchart LR
 
 ## 分层与核心模块职责
 
-三个桌面宿主共用 `openless-all/app/crates/openless-desktop-ui` 的页面、控件、翻译与视图状态。macOS 和 Windows 通过 `openless-native-capsule --desktop` 启动主窗，Linux Qt 通过 Rust 后端启动同目录的 `openless-egui`。主窗和录音胶囊使用独立进程与不同协议。
+三个桌面宿主共用 `openless-all/app/crates/openless-desktop-ui` 的页面、控件、翻译与视图状态。macOS 和 Windows 通过 `openless-native-capsule --desktop` 启动主窗，Linux 的 Qt 和 GTK 入口通过 Rust 后端启动同目录的 `openless-egui`。宿主负责托盘、权限、全局输入和进程生命周期。主窗和辅助窗口按需启动，按窗口类型限制可调用的命令。
 
 宿主管理单实例、托盘、全局快捷键、系统权限和持久化。`openless-desktop-bridge` 在私有标准输入输出管道上使用带长度前缀的消息，核对协议版本和允许的命令。页面订阅宿主的数据变更通知，按需读取快照。主窗关闭后，宿主仍可响应托盘和快捷键。
 
-`OPENLESS_DESKTOP_UI=web` 保留原版对照路径。辅助进程不可用、启动握手失败或异常退出时，宿主可恢复 WebView 主窗。独立问答、语音编辑、选区意图、错误卡片等辅助视图仍依赖前端资源。GTK、无界面模式及移动端沿用已有入口。
+原生模式按平台能力提供录音胶囊、语音编辑、选区意图、问答和写回失败卡片。`OPENLESS_DESKTOP_UI=web` 可用于对照原版。辅助进程不可用、启动握手失败或异常退出时，宿主可恢复 WebView 主窗。Linux 无界面模式独立运行。
 
 | 模块 | 源码入口与职责 |
 | --- | --- |

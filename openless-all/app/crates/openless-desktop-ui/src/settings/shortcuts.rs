@@ -42,6 +42,8 @@ pub(super) struct Shortcuts {
     pack: String,
     held: Vec<&'static str>,
     released: bool,
+    #[cfg(target_os = "linux")]
+    pending_binding: Option<Value>,
     right: [bool; 4],
     invalid: Option<egui::Id>,
 }
@@ -237,6 +239,10 @@ impl Settings {
                 self.capture_visible = true;
                 self.shortcuts.held.clear();
                 self.shortcuts.released = false;
+                #[cfg(target_os = "linux")]
+                {
+                    self.shortcuts.pending_binding = None;
+                }
                 self.shortcuts.right = [false; 4];
                 self.shortcuts.invalid = None;
                 listener.fn_pressed();
@@ -348,6 +354,20 @@ impl Settings {
                     result = Some(json!({"primary":primary,"modifiers":tags(modifiers)}));
                 }
                 _ => {}
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // Keep the native capture lease through key-up. Reinstalling a grab
+            // on key-down can deliver the release to the newly bound action.
+            if let Some(binding) = result.take() {
+                self.shortcuts.pending_binding = Some(binding);
+            }
+            if self.shortcuts.pending_binding.is_some() {
+                if ui.input(|input| !input.keys_down.is_empty() || input.modifiers.any()) {
+                    return None;
+                }
+                result = self.shortcuts.pending_binding.take();
             }
         }
         if result.is_none() {
@@ -519,14 +539,16 @@ impl Settings {
                         3,
                     ),
                 ] {
-                    if field == "skipAutoStyleHotkey" && !cfg!(any(windows, target_os = "macos")) {
+                    if field == "skipAutoStyleHotkey"
+                        && !cfg!(any(windows, target_os = "macos", target_os = "linux"))
+                    {
                         continue;
                     }
                     total += 1;
                     let binding = &view.prefs()[field];
                     let title = view.t(label);
                     let mut searchable = format!("{} {}", title, keycap(binding, view));
-                    if field == "skipAutoStyleHotkey" {
+                    if field == "skipAutoStyleHotkey" && !cfg!(target_os = "linux") {
                         searchable.push_str(view.t("settings.shortcuts.skipAutoStylePicker"));
                     }
                     if binding["primary"].as_str().unwrap_or_default().is_empty() {
@@ -588,7 +610,7 @@ impl Settings {
                                 }
                             });
                         });
-                        if field == "skipAutoStyleHotkey" {
+                        if field == "skipAutoStyleHotkey" && !cfg!(target_os = "linux") {
                             self.toggle(
                                 ui,
                                 view,

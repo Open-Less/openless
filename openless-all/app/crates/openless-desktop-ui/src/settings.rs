@@ -3,6 +3,8 @@ mod advanced;
 mod controls;
 #[cfg(target_os = "linux")]
 mod linux_permissions;
+#[cfg(target_os = "linux")]
+mod linux_voice_edit;
 mod preferences;
 mod shortcuts;
 pub(crate) use shortcuts::keycap;
@@ -28,6 +30,8 @@ pub(crate) struct Settings {
     shortcuts: shortcuts::Shortcuts,
     #[cfg(target_os = "linux")]
     linux_permissions: linux_permissions::Permissions,
+    #[cfg(target_os = "linux")]
+    linux_voice_edit: linux_voice_edit::VoiceEdit,
     capture_visible: bool,
 }
 
@@ -56,7 +60,10 @@ impl Settings {
 
     pub(crate) fn close(&mut self) {
         #[cfg(target_os = "linux")]
-        self.linux_permissions.leave();
+        {
+            self.linux_permissions.leave();
+            self.linux_voice_edit.leave();
+        }
         self.capture = None;
         self.shortcuts = shortcuts::Shortcuts::default();
         self.search_settings = advanced::Search::default();

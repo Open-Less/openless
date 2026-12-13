@@ -10,12 +10,19 @@ mod history;
 mod panels;
 mod models;
 
+#[derive(Default)]
+struct VoiceEditFeedback {
+    revision: u64,
+    error: Option<String>,
+}
+
 pub(super) struct Desktop {
     main: NativeWindow,
     panels: Panels,
     stopped: AtomicBool,
     stop_events: tokio::sync::Notify,
     intent: std::sync::Mutex<Option<openless_core::SessionId>>,
+    voice_edit_feedback: std::sync::Mutex<VoiceEditFeedback>,
 }
 
 impl Desktop {
@@ -28,8 +35,15 @@ impl Desktop {
         !self.stopped.load(Ordering::Acquire)
     }
 
+    fn voice_edit_finished_waiting(&self, error: Option<String>) {
+        let mut feedback = self.voice_edit_feedback.lock().unwrap();
+        feedback.revision += 1;
+        feedback.error = error;
+    }
+
     pub(super) fn suspend(&self) {
         self.panels.stop();
+        self.voice_edit_finished_waiting(None);
         *self.intent.lock().unwrap() = None;
     }
 
@@ -123,7 +137,16 @@ pub(super) fn initialize(host: &Arc<crate::Host>) -> bool {
             if command.starts_with("desktop_model_") {
                 return models::dispatch(&host, command, args);
             }
-            crate::dispatch_control(&host, command, args).map_err(|error| error.to_string())
+            let mut result = crate::dispatch_control(&host, command, args)
+                .map_err(|error| error.to_string())?;
+            if command == "get_linux_text_access_status" {
+                if let Some(desktop) = host.desktop.get() {
+                    let feedback = desktop.voice_edit_feedback.lock().unwrap();
+                    result["voiceEditRevision"] = serde_json::json!(feedback.revision);
+                    result["voiceEditError"] = serde_json::json!(feedback.error);
+                }
+            }
+            Ok(result)
         },
         move || {
             if let Some(host) = fallback_host.upgrade() {
@@ -137,6 +160,7 @@ pub(super) fn initialize(host: &Arc<crate::Host>) -> bool {
         stopped: AtomicBool::new(false),
         stop_events: Default::default(),
         intent: Default::default(),
+        voice_edit_feedback: Default::default(),
     };
     if host.desktop.set(desktop).is_err() {
         return false;

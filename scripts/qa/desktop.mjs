@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const click = (target) => ({ target, click: true });
@@ -78,14 +77,14 @@ const firstLaunch = [
   ] : []),
   capture('desktopGuide.modeTitle', '02-mode'),
   click('desktopGuide.next'),
-  capture('desktopGuide.notConfigured', '02-recognition'),
-  click('desktopGuide.checkConfig'),
-  capture('desktopGuide.configRequired', '02-service-missing'),
+  capture('desktopGuide.recognitionTitle', '02-recognition'),
   click('desktopGuide.configure'),
   capture('settings.channels.autoSaveHint', '02-service-setup'),
   click('settings.channels.done'),
-  click('desktopGuide.later'),
+  click(process.platform === 'win32' ? 'desktopGuide.checkConfig' : 'desktopGuide.later'),
   capture('desktopGuide.polishTitle', '02-polish'),
+  click('desktopGuide.checkConfig'),
+  capture('desktopGuide.configRequired', '02-service-missing'),
   click('desktopGuide.back'),
   click('desktopGuide.back'),
   ...(process.platform === 'darwin' ? [click('desktopGuide.back')] : []),
@@ -146,8 +145,8 @@ const firstLaunch = [
   { waitForVoiceEdit: true },
   { key: 'Escape' },
   { target: 'settings.generalPages.phoneTitle' },
-  { ...click('modal.sections.shortcuts'), optional: process.platform === 'linux' },
-  { ...capture('uiRefinement.shortcutsSearch', '13-shortcuts'), optional: process.platform === 'linux' },
+  click('modal.sections.shortcuts'),
+  capture('uiRefinement.shortcutsSearch', '13-shortcuts'),
   ...(process.platform === 'darwin' ? [
     click('Fn'),
     capture('dictation-key-ready', '13-capture-fn'),
@@ -320,16 +319,7 @@ async function runJourney(app, name, steps) {
 export async function runDesktop(app, runNativeCapsuleProbe, dictation) {
   const journeys = [];
   const summary = { platform: app.opts.platform, suite: 'egui', journeys, passed: false };
-  const edits = [];
-  let editor;
   try {
-    if (app.opts.platform === 'linux') {
-      editor = spawn('/usr/bin/python3', ['-B', 'scripts/qa/desktop-text-target.py'], {
-        env: { ...process.env, NO_AT_BRIDGE: '0', GTK_MODULES: 'gail:atk-bridge' },
-        stdio: ['ignore', 'pipe', 'inherit'],
-      });
-      createInterface({ input: editor.stdout }).on('line', text => edits.push(text));
-    }
     seedWorkspace(app.dataDir);
     journeys.push(await runJourney(app, 'first-launch', firstLaunch));
     journeys.push(await runJourney(app, 'restart', restart));
@@ -339,8 +329,8 @@ export async function runDesktop(app, runNativeCapsuleProbe, dictation) {
     }
     await compareWebView(app, dictation);
     journeys.push(await exerciseDictation(app, dictation));
-    if (editor) {
-      journeys.push(await exerciseTextField(app, dictation.mock, editor, edits));
+    if (app.opts.platform === 'linux') {
+      journeys.push(await exerciseTextField(app, dictation.mock));
     }
     writeFileSync(join(app.dataDir, 'desktop-guide-progress.json'), JSON.stringify({
       version: 1, step: 'tutorialShortcut', finished: false, name: '', answers: { shortcut: 'done' },
@@ -366,7 +356,6 @@ export async function runDesktop(app, runNativeCapsuleProbe, dictation) {
     summary.failure = error.message;
     throw error;
   } finally {
-    editor?.kill();
     await app.stop();
     writeFileSync(join(app.dirs.root, 'summary.json'), JSON.stringify(summary, null, 2));
     app.cleanup();
@@ -388,21 +377,24 @@ async function enableTextAccess(app) {
   }
 }
 
-async function exerciseTextField(app, mock, editor, edits) {
+async function exerciseTextField(app, mock) {
+  const edits = () => readFileSync(process.env.OPENLESS_QA_FIELD, 'utf8').split('\n').slice(0, -1);
   const root = join(app.dataDir, 'native-qa-VoiceEdit');
   const report = join(root, 'result.json');
   const speech = 'OpenLess external editor';
   const before = 'Before: ';
   mkdirSync(root);
   try {
-    assert.equal(editor.exitCode, null);
-    assert.deepEqual(edits, [before]);
+    assert.deepEqual(edits(), [before]);
     await app.start();
+    const main = execFileSync('xdotool', ['search', '--sync', '--onlyvisible', '--name', '^OpenLess$'], { encoding: 'utf8', timeout: 12000 }).trim().split('\n')[0];
+    execFileSync('xdotool', ['windowfocus', '--sync', main], { timeout: 4000 });
     await app.invoke('disable_linux_text_access');
     await assert.rejects(app.invoke('capture_voice_edit_field'), /AT-SPI|target|accessibility/i);
     await enableTextAccess(app);
-    const win = execFileSync('xdotool', ['search', '--onlyvisible', '--all', '--pid', String(editor.pid), '--name', '^OpenLess QA editor$'], { encoding: 'utf8', timeout: 4000 }).trim().split('\n')[0];
-    execFileSync('xdotool', ['windowfocus', '--sync', win], { timeout: 4000 });
+    const win = execFileSync('xdotool', ['search', '--onlyvisible', '--all', '--pid', String(process.ppid), '--name', '^OpenLess QA editor$'], { encoding: 'utf8', timeout: 4000 }).trim().split('\n')[0];
+    await delay(300);
+    execFileSync('xdotool', ['windowfocus', '--sync', win, 'mousemove', '--window', win, '32', '16', 'click', '1', 'key', 'End'], { timeout: 4000 });
     const deadline = Date.now() + 6000;
     while (!(await app.invoke('get_linux_text_access_status')).targetAvailable) {
       assert.ok(Date.now() < deadline, 'GTK entry did not become an editable AT-SPI target');
@@ -427,12 +419,12 @@ async function exerciseTextField(app, mock, editor, edits) {
     const result = JSON.parse(readFileSync(report, 'utf8'));
     assert.equal(result.failure, null, JSON.stringify(result.failure));
     assert.equal(result.completed.length, 8);
-    assert.ok(edits.includes(`${before}Polished: ${speech}`), JSON.stringify(edits));
-    assert.equal(edits.at(-1), before, 'Undo did not restore the external field');
+    assert.ok(edits().includes(`${before}Polished: ${speech}`), JSON.stringify(edits()));
+    assert.equal(edits().at(-1), before, 'Undo did not restore the external field');
     return { name: 'linux-at-spi-voice-edit', steps: result.completed.length, restored: true };
   } finally {
     await app.stop();
-    writeFileSync(join(app.dirs.dumps, 'field-changes.json'), JSON.stringify(edits));
+    writeFileSync(join(app.dirs.dumps, 'field-changes.json'), JSON.stringify(edits()));
     for (const file of readdirSync(root)) {
       if (file.endsWith('.png')) copyFileSync(join(root, file), join(app.dirs.screenshots, `editor-${file}`));
       if (file === 'result.json' || file === 'progress.json') copyFileSync(join(root, file), join(app.dirs.dumps, `editor-${file}`));
@@ -447,6 +439,24 @@ function measure(pid, renderer) {
   return JSON.parse(execFileSync('python3', args, { encoding: 'utf8', timeout: 35000 }));
 }
 
+function clickCapsule(platform, confirm) {
+  // Classic recording pill: the two button centres are 42 points from the middle,
+  // 16 points above the lower inset. Use the OS window, including its DPI.
+  const offset = confirm ? 42 : -42;
+  if (platform === 'windows') {
+    execFileSync('python', ['-B', 'scripts/qa/windows-capsule-click.py', String(offset)], { timeout: 6000 });
+    return;
+  }
+  const options = { encoding: 'utf8', timeout: 6000 };
+  const id = execFileSync('xdotool', ['search', '--sync', '--onlyvisible', '--name', '^OpenLess · Capsule$'], options).trim().split('\n').at(-1);
+  const bounds = execFileSync('xdotool', ['getwindowgeometry', '--shell', id], options);
+  const width = Number(bounds.match(/^WIDTH=(\d+)$/m)?.[1]);
+  const height = Number(bounds.match(/^HEIGHT=(\d+)$/m)?.[1]);
+  assert.ok(width >= 116 && height >= 32, bounds);
+  execFileSync('xdotool', ['mousemove', '--window', id, String(Math.round(width / 2) + offset), String(height - 32),
+    'sleep', '0.12', 'mousedown', '1', 'sleep', '0.1', 'mouseup', '1'], options);
+}
+
 async function exerciseDictation(app, { mock, waitForDictationIdle }) {
   const turns = ['OpenLess first voice turn', 'OpenLess second voice turn', 'OpenLess third voice turn'];
   const results = [];
@@ -454,9 +464,11 @@ async function exerciseDictation(app, { mock, waitForDictationIdle }) {
   try {
     await app.start();
     const linux = app.opts.platform === 'linux';
+    const pointer = linux || app.opts.platform === 'windows';
     const initial = await app.qaGet('/qa/state');
     assert.equal(initial.preferences.hotkey.mode, 'hold');
-    for (const [index, text] of turns.entries()) {
+    const attempts = pointer ? [-1, 0, 1, 2] : [0, 1, 2];
+    for (const index of attempts) {
       const pressId = 101 + index;
       await app.qaPost('/qa/inject/audio', { label: `native-${pressId}`, durationMs: 1400 });
       const started = Date.now();
@@ -470,7 +482,7 @@ async function exerciseDictation(app, { mock, waitForDictationIdle }) {
       } while (Date.now() - started < 6000);
       assert.equal(recording.snapshot.dictation.phase.toLowerCase(), 'recording');
       const startMs = Date.now() - started;
-      await delay(index ? 160 : 620);
+      await delay(index <= 0 ? 750 : 160);
       if (!index) {
         if (linux) {
           execFileSync('import', ['-window', 'root', join(app.dirs.screenshots, 'native-recording-desktop.png')], { timeout: 5000 });
@@ -480,10 +492,17 @@ async function exerciseDictation(app, { mock, waitForDictationIdle }) {
         }
       }
       const released = Date.now();
-      if (linux) await app.invoke('stop_dictation');
+      if (pointer && index <= 0) clickCapsule(app.opts.platform, index === 0);
+      else if (linux) await app.invoke('stop_dictation');
       else await app.qaPost('/qa/inject/hotkey', { pressId, pressed: false });
       const state = await waitForDictationIdle(app);
+      if (pointer && !linux && index <= 0) await app.qaPost('/qa/inject/hotkey', { pressId, pressed: false });
       assert.equal(state.historyCount, initial.historyCount + index + 1);
+      if (index === -1) {
+        assert.equal(state.insertions.length, 0, 'cancelled recording wrote to the target');
+        continue;
+      }
+      const text = turns[index];
       assert.equal(state.historyLatest.rawTranscript, text);
       const expected = `Polished: ${text}`;
       assert.equal(state.historyLatest.finalText, expected);
@@ -500,7 +519,7 @@ async function exerciseDictation(app, { mock, waitForDictationIdle }) {
     assert.equal(recovered.historyCount, initial.historyCount + turns.length);
     assert.equal(recovered.historyLatest.id, results.at(-1).history.id);
     assert.equal(recovered.historyLatest.finalText, `Polished: ${turns.at(-1)}`);
-    return { name: 'native-continuous-dictation', turns: results.length, recovered: recovered.historyCount };
+    return { name: 'native-continuous-dictation', turns: results.length, recovered: recovered.historyCount, pointerCancelAndConfirm: pointer };
   } finally {
     writeFileSync(join(app.dirs.dumps, 'native-dictation.json'), JSON.stringify(results, null, 2));
     await app.stop();

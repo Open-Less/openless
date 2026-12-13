@@ -475,19 +475,30 @@ impl Settings {
                                 if switch(ui, view.t("voiceEdit.title"), &mut enabled) {
                                     view.edit("/voiceEditEnabled", json!(enabled));
                                 }
-                                let can_open = view.prefs()["voiceEditEnabled"] == true
-                                    && enabled
-                                    && !view.busy("voice_edit_window_open");
-                                let open = ui.add_enabled(
-                                    can_open,
-                                    egui::Button::new(view.t("voiceEdit.openPanel")).wrap(),
-                                );
-                                #[cfg(feature = "desktop-qa")]
-                                crate::qa::button(ui.ctx(), view.t("voiceEdit.openPanel"), &open);
-                                if open.clicked() {
-                                    view.run("voice_edit_window_open", json!({}), &[]);
+                                #[cfg(target_os = "linux")]
+                                self.linux_voice_edit.action(ui, view, enabled);
+                                #[cfg(not(target_os = "linux"))]
+                                {
+                                    let can_open = view.prefs()["voiceEditEnabled"] == true
+                                        && enabled
+                                        && !view.busy("voice_edit_window_open");
+                                    let open = ui.add_enabled(
+                                        can_open,
+                                        egui::Button::new(view.t("voiceEdit.openPanel")).wrap(),
+                                    );
+                                    #[cfg(feature = "desktop-qa")]
+                                    crate::qa::button(
+                                        ui.ctx(),
+                                        view.t("voiceEdit.openPanel"),
+                                        &open,
+                                    );
+                                    if open.clicked() {
+                                        view.run("voice_edit_window_open", json!({}), &[]);
+                                    }
                                 }
                             });
+                            #[cfg(target_os = "linux")]
+                            self.linux_voice_edit.notice(ui, view);
                         },
                     );
                     self.toggle(
@@ -837,7 +848,8 @@ impl Settings {
 
     pub(super) fn privacy(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         #[cfg(target_os = "linux")]
-        self.linux_permissions.show(ui, view, &mut self.reopen_guide);
+        self.linux_permissions
+            .show(ui, view, &mut self.reopen_guide);
         #[cfg(not(target_os = "linux"))]
         card(ui, view.t("settings.permissions.title"), |ui| {
             if ui

@@ -1,12 +1,12 @@
 # Shared desktop window
 
-The standard Qt package installs `/usr/lib/openless/openless-egui`. Qt selects
-that main window when it owns the backend. `OPENLESS_DESKTOP_UI=web openless`
-uses the Qt WebView main window for comparison or recovery. GTK, CLI and
-explicit headless startup keep their existing behavior.
+The standard desktop package installs `/usr/lib/openless/openless-egui`.
+Both Qt and GTK can request the shared main window from the Rust backend.
+`OPENLESS_DESKTOP_UI=web openless` selects the WebView for comparison or
+recovery. The CLI and explicit headless startup run independently.
 
-Qt keeps the single-instance endpoint, tray-event handling and existing auxiliary
-windows. Main-window requests use one Qt function and a private QProcess stdin
+Qt keeps the single-instance endpoint and tray-event handling. The Rust backend
+manages native panels. Main-window requests use one Qt function and a private QProcess stdin
 pipe to the Rust backend. The backend consumes each complete request once and
 delegates process ownership, focus and paginated history to `NativeWindow`.
 `--minimized` does not start the helper. A missing/non-executable helper or a
