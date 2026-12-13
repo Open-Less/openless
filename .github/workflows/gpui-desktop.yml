@@ -48,6 +48,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then root=$(cygpath -m "$root"); fi
           echo "RUN_ROOT=$root" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_DIR=$root/target" >> "$GITHUB_ENV"
+          if [[ "$RUNNER_OS" != Linux ]]; then echo "APP=$APP/apple-windows" >> "$GITHUB_ENV"; fi
           mkdir "$root/report"
           git rev-parse HEAD > "$root/report/commit.txt"
       - uses: ./.github/actions/setup-linux-deps
@@ -78,6 +79,9 @@ jobs:
           cp Cargo.lock "$RUN_ROOT/report/"
           cargo +stable tree --locked --edges normal --prefix none > "$RUN_ROOT/report/runtime.txt"
           if grep -E '^(tauri|wry|webkit2gtk|webview2-com) v' "$RUN_ROOT/report/runtime.txt"; then exit 1; fi
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
       - name: Build native desktop
         if: hashFiles('openless-all/app/crates/openless-gpui/src/main.rs') != ''
         run: |

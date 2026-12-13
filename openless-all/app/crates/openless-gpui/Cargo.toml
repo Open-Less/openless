@@ -30,11 +30,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 [target.'cfg(target_os = "linux")'.dependencies]
 openless-linux-host = { path = "../../../linux/host" }
 
-[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
-openless-tauri-shared = { path = "../openless-tauri-shared" }
-global-hotkey = "0.6"
-tray-icon = "0.21"
-
 [profile.release]
 strip = "symbols"
 debug = 0
