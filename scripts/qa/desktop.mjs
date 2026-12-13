@@ -13,6 +13,24 @@ const navigation = Array.from({ length: 5 }, () => [
   { ...click('nav.overview'), measure: 'overview.metricTotal' },
   { target: 'overview.metricTotal' },
 ]).flat();
+const comparisonPages = [
+  ['vocabulary', '词典', 'nav.vocab', 'vocab.newWord', '.ol-vocab-toolbar'],
+  ['styles', '润色模式', 'nav.polishMode', 'style.pack.listDesc', '[data-ol-style-pack]', '风格'],
+  ['routing', '自动风格', 'appStyles.title', 'appStyles.byCategory', '.ol-app-style-panels'],
+  ['corrections', '纠正规则', 'nav.corrections', 'vocab.corrections.patternPlaceholder', '.ol-correction-add', '工具'],
+  ['translation', '翻译', 'nav.translation', 'translation.desc', '.ol-translation-grid'],
+  ['notes', '速记', 'nav.quickNote', 'quickNote.desc', '.ol-history-list-scroll, .ol-history-detail-card'],
+  ['usage', '用量', 'shell.footer.usage', 'desktopUsage.description', '.ol-usage-controls'],
+];
+const comparisonSettings = [
+  ['shortcuts', '快捷键'],
+  ['appearance', '外观与语言'],
+  ['services', 'AI 与模型'],
+  ['cloudServices', '云服务'],
+  ['privacy', '权限与数据'],
+  ['advanced', '高级功能'],
+  ['about', '关于与更新'],
+];
 
 function seedWorkspace(directory) {
   const now = Date.now();
@@ -139,6 +157,22 @@ const restart = [
   click('vocab.removeAria'),
   click('common.confirmAction'),
   capture('vocab.empty', '20-deleted'),
+  ...(process.platform === 'darwin' ? [
+    { width: 931, height: 616 },
+    ...comparisonPages.flatMap(([name, , key, content, , group]) => [
+      ...(group ? [click(group === '风格' ? 'nav.group.style' : 'nav.group.tools')] : []),
+      click(key),
+      capture(content, `native-${name}`),
+    ]),
+    click('shell.footer.settings'),
+    click('settings.generalPages.recordingTitle'),
+    capture('settings.recording.microphoneLabel', 'native-recording'),
+    { key: 'Escape' },
+    ...comparisonSettings.flatMap(([name]) => [
+      click(`modal.sections.${name}`),
+      capture(`modal.descriptions.${name}`, `native-${name}`),
+    ]),
+  ] : []),
 ];
 
 async function runJourney(app, name, steps) {
@@ -314,17 +348,29 @@ async function compareWebView(app) {
     `);
     writeFileSync(join(app.dirs.dumps, 'web-navigation.json'), JSON.stringify(timings, null, 2));
     assert.equal(timings.length, 10, JSON.stringify(timings));
-    for (const [name, pattern, selector] of [
+    const failures = [];
+    for (const [name, pattern, selector, group, trigger = '.ol-sidebar-nav-btn'] of [
       ['history', '历史|History', '.ol-history-detail-card .ol-history-content-scroll'],
+      ...comparisonPages.map(([name, label, , , selector, group]) => [name, label, selector, group]),
       ['settings', '设置|Settings', '[data-ol-general-entry="recording"]'],
+      ['recording', '', '.ol-settings-page-title', null, '[data-ol-general-entry="recording"]'],
+      ...comparisonSettings.map(([name, label]) => [name, label, `.ol-settings-sections[data-section="${name}"]`, null, '.ol-settings-rail-btn']),
     ]) {
       const result = await app.webviewEval(`
-        const button = Array.from(document.querySelectorAll('.ol-sidebar-nav-btn')).find(node => /^(${pattern})$/i.test(node.innerText.trim()));
-        if (!button) return { error: 'Sidebar action unavailable' };
+        const group = ${JSON.stringify(group ?? '')};
+        if (group) {
+          const header = Array.from(document.querySelectorAll('.ol-sidebar-nav-btn[aria-expanded]')).find(node => node.innerText.trim() === group);
+          if (header?.getAttribute('aria-expanded') === 'false') header.click();
+          await new Promise(resolve => setTimeout(resolve, 400));
+        }
+        const buttons = Array.from(document.querySelectorAll(${JSON.stringify(trigger)}));
+        const button = buttons.find(node => !${JSON.stringify(pattern)} || /^(${pattern})$/i.test(node.innerText.trim()));
+        if (!button) return { error: 'Action unavailable', labels:buttons.map(node => node.innerText.trim()) };
         button.click();
+        await new Promise(resolve => setTimeout(resolve, 520));
         const deadline = performance.now() + 10000;
         while (performance.now() < deadline) {
-          const node = document.querySelector(${JSON.stringify(selector)});
+          const node = Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find(item => !item.closest('[inert]') && item.getBoundingClientRect().width);
           if (node && node.innerText.trim() && node.getBoundingClientRect().height > 0 && !node.closest('[inert]')) {
             let visible = true;
             for (let parent = node; parent; parent = parent.parentElement) {
@@ -335,7 +381,7 @@ async function compareWebView(app) {
               await new Promise(requestAnimationFrame);
               await new Promise(requestAnimationFrame);
               const rect = node.getBoundingClientRect();
-              return { width: rect.width, height: rect.height, text: node.innerText.trim().slice(0, 120) };
+              return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, text: node.innerText.trim().slice(0, 120) };
             }
           }
           await new Promise(resolve => setTimeout(resolve, 100));
@@ -343,10 +389,11 @@ async function compareWebView(app) {
         return { error: 'View did not settle' };
       `);
       writeFileSync(join(app.dirs.dumps, `web-${name}.json`), JSON.stringify(result, null, 2));
-      assert.ok(result.width > 0 && result.height > 0, `Missing ${name} content ${JSON.stringify(result)}`);
-      if (name === 'history') assert.ok(result.text.includes('把本周的设计评审移到周四'));
+      if (!(result.width > 0 && result.height > 0)) failures.push(`Missing ${name} content ${JSON.stringify(result)}`);
+      if (name === 'history' && !result.text?.includes('把本周的设计评审移到周四')) failures.push('Unexpected selection');
       await app.screenshot(`web-${name}`);
     }
+    assert.deepEqual(failures, []);
   } finally {
     await app.stop();
     app.opts.suite = 'egui';
