@@ -85,19 +85,19 @@ class ImeLegacyEditingRegressionTest {
         prepareEnglish(service,"hel");chooseEnglish(service)
         assertEquals("hello ",editor.document.toString())
     }
-    @Test fun swipePreviewsIncreasingSelectionAndOnlyDeletesOnReleaseWithoutActor() = fixture("one two three") {service,editor ->
+    @Test fun swipeEditsImmediatelyAndRestoresOnlyTheReversedSteps() = fixture("one two three") {service,editor ->
         assertEquals(true,delete(service,1,false))
-        assertEquals("one two three",editor.document.toString())
-        assertEquals("three",editor.getSelectedText(0).toString())
-        delete(service,2,false);assertEquals("two three",editor.getSelectedText(0).toString())
-        delete(service,2,true);assertEquals("one ",editor.document.toString())
+        assertEquals("one two thre",editor.document.toString())
+        delete(service,4,false);assertEquals("one two t",editor.document.toString())
+        delete(service,2,false);assertEquals("one two thr",editor.document.toString())
+        delete(service,2,true);assertEquals("one two thr",editor.document.toString())
     }
     @Test fun cancellingSwipeRestoresCursorWithoutDeletingOrRetainingAnOldAnchor() = fixture("one two three") {service,editor ->
         delete(service,2,false);delete(service,0,true,true)
         assertEquals("one two three",editor.document.toString())
         assertEquals(13,Selection.getSelectionStart(editor.document));assertEquals(13,Selection.getSelectionEnd(editor.document))
         editor.setSelection(3,3);delete(service,1,true)
-        assertEquals(" two three",editor.document.toString())
+        assertEquals("on two three",editor.document.toString())
     }
     @Test fun serviceToolAdmissionNeverMutatesPersistentNormalEngineConfiguration() = fixture("host") {service,_ ->
         val prefs=service.getSharedPreferences("openless_ime_ui",0)
@@ -262,7 +262,8 @@ class ImeLegacyEditingRegressionTest {
         }
     }
     @Test fun wordSwipeNeverSplitsASupplementaryUnicodeCharacter() = fixture("one 😀") {service,editor ->
-        delete(service,1,false);assertEquals("😀",editor.getSelectedText(0).toString())
+        delete(service,1,false);assertEquals("one ",editor.document.toString())
+        delete(service,0,false);assertEquals("one 😀",editor.document.toString())
         delete(service,1,true);assertEquals("one ",editor.document.toString())
     }
     @Test fun lateSwipeReleaseNeverDeletesOrCollapsesSelectionInANewEditor() = fixture("one two three") {service,original ->
@@ -272,12 +273,12 @@ class ImeLegacyEditingRegressionTest {
         delete(service,2,false);delete(service,2,true)
         assertEquals("keep this",replacement.document.toString())
         assertEquals(1,Selection.getSelectionStart(replacement.document));assertEquals(4,Selection.getSelectionEnd(replacement.document))
-        assertEquals("one two three",original.document.toString())
+        assertEquals("one two thr",original.document.toString())
     }
     @Test fun externalDocumentChangeRevokesTheEntireHeldSwipeNotJustItsNextMove() = fixture("one two three") {service,editor ->
         delete(service,1,false);editor.document.append(" changed")
         delete(service,2,false);delete(service,2,true)
-        assertEquals("one two three changed",editor.document.toString())
+        assertEquals("one two thre changed",editor.document.toString())
     }
     @Suppress("UNCHECKED_CAST")
     private fun clearLease(service: OpenLessImeService): () -> Unit =

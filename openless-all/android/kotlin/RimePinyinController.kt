@@ -350,9 +350,15 @@ internal class RimePinyinController(
     }
     fun backspace(update: (List<String>) -> Unit, deleteFromEditor: () -> Unit,
         valid: () -> Boolean = { true }, completed: () -> Unit = {}) {
-        if (encoding.isEmpty() && predictionRows.isNotEmpty()) {
-            requestId++; predictionRows = emptyList(); displayedRows = emptyList()
-            update(emptyList()); completed(); return
+        if (encoding.isEmpty() && predictionRows.isNotEmpty() && requestId == publishedRequestId) {
+            publishedRequestId = ++requestId
+            predictionRows = emptyList(); displayedRows = emptyList()
+            resetAssociationContext()
+            try {
+                update(emptyList())
+                if (valid()) deleteFromEditor()
+            } finally { completed() }
+            return
         }
         submit("backspace", "", update, deleteFromEditor, valid = valid, completed = completed)
     }

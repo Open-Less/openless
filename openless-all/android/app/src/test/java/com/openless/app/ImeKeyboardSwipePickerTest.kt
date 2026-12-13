@@ -73,6 +73,20 @@ class ImeKeyboardSwipePickerTest {
             assertNull(panel.findViewWithTag<View>("ime-keyboard-swipe-picker"))
         }
     }
+    @Test fun earlyUpwardDriftDoesNotLoseTheHeldPointer() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            for (t9 in listOf(false, true)) {
+                val f = Fixture(owner.get(), t9)
+                val (x, y) = f.center(f.key)
+                f.event(MotionEvent.ACTION_DOWN)
+                f.event(MotionEvent.ACTION_MOVE, x to y - 24 * f.panel.resources.displayMetrics.density)
+                assertNotNull(f.panel.findViewWithTag<View>("ime-keyboard-swipe-picker"))
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1100))
+                assertNotNull(f.panel.findViewWithTag<View>("ime-keyboard-swipe-picker"))
+                f.select("double")
+            }
+        }
+    }
     @Test fun shortLanguageTapStillTogglesWithoutPicker() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val f = Fixture(owner.get()); f.event(MotionEvent.ACTION_DOWN); f.event(MotionEvent.ACTION_UP)

@@ -35,9 +35,11 @@ internal class ImeKeyboardSwipePicker(
         if (tracking && key != null && key.isAttachedToWindow && key.isShown && allowed()) {
             held = true
             val width = minOf(dp(152), host.width - dp(16)).coerceAtLeast(1)
-            val height = minOf(dp(264), host.height - dp(8)).coerceAtLeast(6)
+            // Fit the column above the key, even on short landscape keyboards.
             val keyLocation = IntArray(2); val hostLocation = IntArray(2)
             key.getLocationOnScreen(keyLocation); host.getLocationOnScreen(hostLocation)
+            val bottom = (keyLocation[1] - hostLocation[1] - dp(2)).coerceAtLeast(options.size)
+            val height = minOf(dp(264), bottom) / options.size * options.size
             bubble = GridLayout(host.context).apply {
                 tag = "ime-keyboard-swipe-picker"; columnCount = 1; rowCount = options.size
                 elevation = dp(12).toFloat(); background = android.graphics.drawable.GradientDrawable().apply { setColor(palette.surface); cornerRadius=dp(20).toFloat() }; clipToOutline=true
@@ -53,7 +55,7 @@ internal class ImeKeyboardSwipePicker(
                 host.addView(this, FrameLayout.LayoutParams(width, height))
                 x = (keyLocation[0] - hostLocation[0] + key.width / 2f - width / 2f)
                     .coerceIn(dp(8).toFloat(), (host.width - width - dp(8)).coerceAtLeast(dp(8)).toFloat())
-                y = (keyLocation[1] - hostLocation[1] - height - dp(8)).coerceAtLeast(0).toFloat()
+                y = (bottom - height).toFloat()
                 bringToFront()
             }
             feedback()
@@ -82,15 +84,26 @@ internal class ImeKeyboardSwipePicker(
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> cancel()
             MotionEvent.ACTION_MOVE -> if (tracking) {
                 if (!allowed() || event.findPointerIndex(pointer) < 0) cancel()
-                else if (held) highlight(event.rawX, event.rawY)
-                else if (kotlin.math.abs(event.rawX - downX) > ViewConfiguration.get(host.context).scaledTouchSlop ||
-                    kotlin.math.abs(event.rawY - downY) > ViewConfiguration.get(host.context).scaledTouchSlop) cancel()
+                else {
+                    val up = downY - event.rawY
+                    val lateral = kotlin.math.abs(event.rawX - downX)
+                    val slop = ViewConfiguration.get(host.context).scaledTouchSlop
+                    // Upward motion commonly begins before Android's hold timer fires.
+                    if (!held && up >= dp(18) && up > lateral) {
+                        handler.removeCallbacks(hold)
+                        hold.run()
+                    }
+                    if (held) highlight(event.rawX, event.rawY)
+                    else if (up < -slop || lateral > maxOf(slop.toFloat(), up)) cancel()
+                }
             }
             MotionEvent.ACTION_UP -> if (tracking) {
                 val valid = allowed() && event.getPointerId(event.actionIndex) == pointer
                 if (held) highlight(event.rawX, event.rawY)
                 val choice = options.getOrNull(highlighted)?.id.takeIf { held && valid }
-                val tap = !held && valid
+                val slop = ViewConfiguration.get(host.context).scaledTouchSlop
+                val tap = !held && valid && kotlin.math.abs(event.rawY - downY) <= slop &&
+                    kotlin.math.abs(event.rawX - downX) <= slop
                 cancel()
                 if (choice != null) onChoice(choice) else if (tap) onTap()
             }

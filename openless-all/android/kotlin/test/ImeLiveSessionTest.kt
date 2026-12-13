@@ -90,8 +90,8 @@ class ImeLiveSessionTest {
                 val committed = h.settledView { it.first.isEmpty() }
                 h.views.clear();h.model.backspace()
                 if (committed.second.any { it.id == "prediction" }) {
-                    h.await { it.first.isEmpty() && it.second.isEmpty() }
-                    assertEquals("你",h.editor.text);assertEquals(1,h.editor.writes);assertEquals(0,h.editor.deletes)
+                    h.await { h.editor.deletes == 1 && it.second.isEmpty() }
+                    assertEquals(1,h.editor.writes)
                 } else {
                     h.await { it.first == "wqiy" && h.editor.writes == 2 && h.editor.text.isEmpty() }
                 }
@@ -229,7 +229,7 @@ class ImeLiveSessionTest {
     }
     @Test fun proDualSchemesConsumeOriginalCodeAndUndoRestoresCode(){
         for((scheme,raw)in listOf("flypy" to "nihc","natural" to "nihk","microsoft" to "nihk","sogou" to "nihk","abc" to "nihk","pyjj" to "nihd","ziguang" to "nihd")){
-            val h=Harness(pro="{\"scheme\":\"$scheme\"}");try{
+            val h=Harness(pro="{\"scheme\":\"$scheme\"}", predictions=false);try{
                 h.model.input(raw);val row=h.settledView{it.first==raw&&it.second.any{r->r.text=="你好"}}.second.first{it.text=="你好"}
                 h.model.choose(row);h.await{h.editor.writes==1};assertEquals("你好",h.editor.text)
                 h.model.backspace();h.await{it.first==raw&&it.second.any{r->r.text=="你好"}};assertEquals("",h.editor.text)
@@ -274,7 +274,7 @@ class ImeLiveSessionTest {
         }finally{h.model.close()}
     }
     @Test fun fourteenT9SelectsPrefixAndCommitsOriginalDigitRange(){
-        // Exercise smart undo, not the separate prediction-dismiss first backspace.
+        // Exercise smart undo without an active prediction strip.
         val h=Harness(pro="{\"t9\":true}", predictions=false);try{
             h.model.input("64426");val rows=h.settledView{it.second.any{r->r.id=="t9:ni"}}.second
             h.model.selectT9(rows.first{it.id=="t9:ni"});val row=h.settledView{it.second.any{r->r.text=="你好"}&&it.second.any{r->r.id=="t9:ni"}}.second.first{it.text=="你好"}
@@ -915,7 +915,36 @@ class ImeLiveSessionTest {
             h.model.chooseSuggestion(row);h.model.input("x");h.await{it.first=="x"};assertEquals(1,h.editor.writes)
         }finally{h.model.close()}
     }
-    @Test fun predictionDismissalDoesNotUndoOrDeleteAndNextBackspaceUsesEditor(){
+    @Test fun liveSwipeDeletesCharactersAndReversesBeforeRelease() {
+        val h = Harness(FakeEditor().apply { text = "abc甲!"; caret = 4 })
+        try {
+            for ((steps, expected) in listOf(1 to "abc!", 3 to "a!", 2 to "ab!", 0 to "abc甲!", 1 to "abc!")) {
+                h.model.previewDeleteGesture(steps, false, false)
+                h.await { h.editor.text == expected }
+            }
+            h.model.previewDeleteGesture(1, true, false)
+            h.model.input("z"); h.await { it.first == "z" }
+            assertEquals("abc!", h.editor.text)
+        } finally { h.model.close() }
+    }
+    @Test fun liveSwipeCancelRestoresGraphemesAndExternalEditsRevokeTheAnchor() {
+        val h = Harness(FakeEditor().apply { text = "ab👩‍💻"; caret = 5 })
+        try {
+            h.model.previewDeleteGesture(1, false, false)
+            h.await { h.editor.text == "ab" }
+            h.model.previewDeleteGesture(0, true, true)
+            h.await { h.editor.text == "ab👩‍💻" }
+            h.model.previewDeleteGesture(2, false, false)
+            h.await { h.editor.text == "a" }
+            h.editor.text = "a!"; h.editor.version++
+            h.model.previewDeleteGesture(1, false, false)
+            h.model.previewDeleteGesture(3, true, false)
+            h.model.input("z"); h.await { it.first == "z" }
+            assertEquals("a!", h.editor.text)
+            assertEquals(3, h.editor.writes)
+        } finally { h.model.close() }
+    }
+    @Test fun firstPredictionBackspaceDeletesFromEditorWithoutUndo(){
         val h=Harness(FakeEditor().apply { applyLegacyDelete = true });try {
             h.model.input("n");h.model.input("i");h.model.input("h");h.model.input("a");h.model.input("o")
             val rows=h.await {it.first=="nihao"&&it.second.any {r->r.text=="你好"}}
@@ -923,10 +952,7 @@ class ImeLiveSessionTest {
             h.await {it.second.any {r->r.id=="prediction"&&r.text=="世界"}}
             assertEquals("你好",h.editor.text);assertEquals(1,h.editor.writes)
             h.views.clear()
-            h.model.backspace();h.await { it.first.isEmpty() && it.second.isEmpty() }
-            assertEquals("你好",h.editor.text);assertEquals(1,h.editor.writes);assertEquals(0,h.editor.deletes)
-            h.model.backspace()
-            h.settledView { it.first.isEmpty() && it.second.isEmpty() }
+            h.model.backspace();h.await { h.editor.text == "你" && it.first.isEmpty() && it.second.isEmpty() }
             assertEquals(1,h.editor.deletes);assertEquals(1,h.editor.writes);assertEquals("你",h.editor.text)
         }finally{h.model.close()}
     }

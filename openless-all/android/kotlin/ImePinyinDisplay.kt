@@ -2,7 +2,9 @@ package com.openless.app
 
 /** Rime renders selected segments as Han, but get_input and our editor use the
  * original spelling. Only accept a preedit whose remaining letters match it. */
-internal class ImePinyinDisplay private constructor(val text: String, private val offsets: IntArray) {
+internal class ImePinyinDisplay private constructor(spelling: String, private val offsets: IntArray) {
+    // One UTF-16 unit per boundary preserves both synthetic and typed caret offsets.
+    val text = spelling.replace(' ', '\'').replace('’', '\'')
     fun caret(rawCursor: Int): Int = offsets.indexOfFirst { it >= rawCursor }.let { index ->
         when {
             index < 0 -> text.length

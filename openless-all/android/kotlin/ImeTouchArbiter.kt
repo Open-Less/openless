@@ -63,7 +63,7 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
                     s.behavior.kind == Kind.DELETE && -dy > p.clearEnter && -dy > abs(dx) * 1.3f -> {
                         s.state = State.DELETE_CLEAR; effect(s, Action.CLEAR_PREVIEW); feedback(s, "clear")
                     }
-                    s.behavior.kind == Kind.DELETE && -dx > p.deleteEnter && -dx > abs(dy) * 1.3f -> {
+                    s.behavior.kind == Kind.DELETE && -dx >= p.deleteEnter && -dx > abs(dy) * 1.3f -> {
                         s.state = State.DELETE_PREVIEW; feedback(s, "delete")
                     }
                     s.behavior.cursor && abs(dx) > p.cursorEnter && abs(dx) > abs(dy) * 1.2f -> {
@@ -88,7 +88,8 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
         }
         if (s.state == State.DELETE_PREVIEW) {
             val recalled = dy > p.clearEnter
-            val steps = if(recalled) 0 else ((-dx - p.deleteEnter * .6f) / p.step).toInt().coerceIn(0, 128)
+            val steps = if (recalled || -dx < p.deleteEnter) 0 else
+                (1 + ((-dx - p.deleteEnter) / p.step.coerceAtLeast(1f)).toInt()).coerceAtMost(128)
             if(recalled && !s.deleteRecalled) effect(s, Action.DELETE_CANCEL)
             else if(steps != s.steps) effect(s, Action.DELETE_PREVIEW, steps)
             s.steps = steps; s.deleteRecalled = recalled

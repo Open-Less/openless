@@ -110,7 +110,7 @@ class ImeCandidateRaceTest {
         } finally { model.shutdown(); drain() }
     }
 
-    @Test fun confirmedWordPredictsAndBackspaceDismissesWithoutDeletingDocument() {
+    @Test fun confirmedWordPredictsAndFirstBackspaceDeletesExactlyOnce() {
         val engine = Engine()
         val controller = RimePinyinController(context, request = { op, session, argument ->
             if (op == "predict") JSONObject().put("candidates", JSONArray(listOf("世界", "朋友")))
@@ -125,7 +125,9 @@ class ImeCandidateRaceTest {
             assertEquals("rime-prediction", controller.candidateIdentity("世界").source)
             var deletes = 0
             controller.backspace({ rows = it }, { deletes++ }); drain()
-            assertTrue(rows.isEmpty()); assertEquals(0, deletes)
+            assertTrue(rows.isEmpty()); assertEquals(1, deletes)
+            assertEquals("", controller.associationContext())
+            assertFalse(controller.hasCompositionWork())
             controller.appendLetter('h') { rows = it }; drain()
             assertEquals(listOf("词:h"), rows)
         } finally { controller.shutdown(); drain() }
@@ -347,11 +349,13 @@ class ImeCandidateRaceTest {
 
     @Test fun segmentedDisplayMapsRawOffsetsAndExpandedWhitespaceMovesToEnd() {
         val raw = "woxiangqubeijing"
-        assertEquals("wo xiang qu bei jing", ImePinyinDisplay.from(raw, raw).text)
-        assertEquals("我想qu bei jing", ImePinyinDisplay.from(raw, "我想qubeijing").text)
-        assertEquals("我想去bei jing", ImePinyinDisplay.from("我想去beijing", "我想去bei jing").text)
+        assertEquals("wo'xiang'qu'bei'jing", ImePinyinDisplay.from(raw, raw).text)
+        assertEquals("我想qu'bei'jing", ImePinyinDisplay.from(raw, "我想qubeijing").text)
+        assertEquals("我想去bei'jing", ImePinyinDisplay.from("我想去beijing", "我想去bei jing").text)
         val spelling = ImePinyinDisplay.from(raw, "我想qu bei jing")
-        assertEquals("我想qu│ bei jing", spelling.render(9))
+        assertEquals("我想qu│'bei'jing", spelling.render(9))
+        assertEquals("ni'hao", ImePinyinDisplay.from("ni'hao", "ni hao").text)
+        assertEquals("ni'hao", ImePinyinDisplay.from("nihao", "ni’hao").text)
         assertEquals(7, spelling.hit(9, 2))
         assertEquals(9, spelling.hit(9, 6))
         assertEquals(raw, ImePinyinDisplay.from(raw, "我想other").text)
@@ -368,9 +372,17 @@ class ImeCandidateRaceTest {
         panel.submitCandidates(emptyList(), raw, displayFrame = true, formatted = spelling.text)
         measure()
         val label = panel.findViewWithTag<TextView>("ime-cand-preedit")
-        assertEquals("我想qu│ bei jing", label.text.toString())
-        label.performClick(); measure()
+        assertEquals("我想qu│'bei'jing", label.text.toString())
+        assertFalse(label.includeFontPadding)
+        assertEquals(0, label.paddingTop + label.paddingBottom)
+        assertEquals(1f, label.lineSpacingMultiplier, 0f)
+        assertEquals(0f, label.lineSpacingExtra, 0f)
         val pill = panel.findViewWithTag<View>("ime-preedit-pill")
+        val metrics = label.paint.fontMetricsInt
+        assertEquals(0, pill.minimumHeight + pill.paddingTop + pill.paddingBottom)
+        assertEquals(maxOf(metrics.descent - metrics.ascent, label.textSize.toInt()), pill.height)
+        assertEquals(panel.preeditHeadroom.height, pill.bottom)
+        label.performClick(); measure()
         assertTrue(label.width >= pill.width - 2)
         for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
             MotionEvent.obtain(0, 10, action, pill.width - 8f, pill.height / 2f, 0).let {

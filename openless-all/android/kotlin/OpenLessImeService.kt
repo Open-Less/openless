@@ -1939,7 +1939,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private var deleteGestureConnection: android.view.inputmethod.InputConnection? = null
     private var deleteGestureText: String? = null
-    private var deleteGestureEnd = 0
+    // Each boundary points into the immutable pre-gesture text, including the removed suffix.
+    private val deleteBoundaries = mutableListOf<Int>()
     private var deleteGestureOriginalStart = 0
     private var deleteGestureOriginalEnd = 0
     private var deleteGestureExpectedStart = 0
@@ -1978,24 +1979,46 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 deleteGestureOriginalEnd=extracted.selectionEnd
                 deleteGestureExpectedStart=extracted.selectionStart
                 deleteGestureExpectedEnd=extracted.selectionEnd
-                deleteGestureEnd = maxOf(extracted.selectionStart, extracted.selectionEnd).coerceIn(0, text.length)
+                val end = maxOf(extracted.selectionStart, extracted.selectionEnd)
+                if (end !in 0..text.length || !ImeSelectionPolicy.isBoundary(text, end)) {
+                    deleteGestureInvalid = true; return true
+                }
+                deleteBoundaries.add(end)
             }
-            // Keep the old snapshot until release, so a changed document cannot
-            // accidentally become a fresh deletion on the next MOVE/UP event.
-            if (deleteGestureText != text || extracted.selectionStart != deleteGestureExpectedStart || extracted.selectionEnd != deleteGestureExpectedEnd) {
-                deleteGestureInvalid=true;return true
+            val original = checkNotNull(deleteGestureText)
+            val end = deleteBoundaries.first()
+            val from = deleteBoundaries.last()
+            if (original.removeRange(from, end) != text || extracted.selectionStart != deleteGestureExpectedStart || extracted.selectionEnd != deleteGestureExpectedEnd) {
+                deleteGestureInvalid = true; return true
             }
-            if(recall || (finished && steps <= 0)) { connection.setSelection(deleteGestureOriginalStart,deleteGestureOriginalEnd); return true }
-            var start = deleteGestureEnd
-            if (!recall) repeat(steps.coerceIn(0, 128)) { start -= computeWordDeleteLength(text.take(start)) }
-            start = ImeSelectionPolicy.floor(text, start)
-            if (!ImeSelectionPolicy.isBoundary(text, deleteGestureEnd)) { deleteGestureInvalid=true; return true }
-            if (!connection.setSelection(start, deleteGestureEnd)) { deleteGestureInvalid=true;return true }
-            deleteGestureExpectedStart=start;deleteGestureExpectedEnd=deleteGestureEnd
-            if (finished && !recall && start < deleteGestureEnd) connection.commitText("", 1)
+            val target = if (recall) 0 else steps.coerceIn(0, 128)
+            while (deleteBoundaries.lastIndex > target) deleteBoundaries.removeAt(deleteBoundaries.lastIndex)
+            while (deleteBoundaries.lastIndex < target && deleteBoundaries.last() > 0) {
+                deleteBoundaries.add(ImeSelectionPolicy.move(original, deleteBoundaries.last(), -1))
+            }
+            val to = deleteBoundaries.last()
+            if (from == to) return true
+            deleteGestureInvalid = true
+            connection.beginBatchEdit()
+            try {
+                if (extracted.selectionStart != from || extracted.selectionEnd != from) {
+                    if (!connection.setSelection(from, from)) return true
+                }
+                val applied = if (to < from) connection.deleteSurroundingText(from - to, 0)
+                    else connection.commitText(original.substring(from, to), 1)
+                if (!applied) return true
+                deleteGestureExpectedStart = to
+                deleteGestureExpectedEnd = to
+                if (to == end && deleteGestureOriginalStart != deleteGestureOriginalEnd) {
+                    if (!connection.setSelection(deleteGestureOriginalStart, deleteGestureOriginalEnd)) return true
+                    deleteGestureExpectedStart = deleteGestureOriginalStart
+                    deleteGestureExpectedEnd = deleteGestureOriginalEnd
+                }
+                deleteGestureInvalid = false
+            } finally { connection.endBatchEdit() }
             return true
         } finally {
-            if (finished) { deleteGestureConnection = null; deleteGestureText = null;deleteGestureDraftRevision=null;deleteGestureInvalid=false }
+            if (finished || recall) { deleteBoundaries.clear(); deleteGestureConnection = null; deleteGestureText = null;deleteGestureDraftRevision=null;deleteGestureInvalid=false }
         }
     }
     /** Acquired at physical DOWN, never renewed at CLEAR/UP. Unverifiable editors fail closed. */

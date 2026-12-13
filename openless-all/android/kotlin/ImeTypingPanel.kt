@@ -139,9 +139,9 @@ internal class ImeTypingPanel(
         val maxWidth = if (preeditExpanded) availableWidth else (availableWidth * .72f).toInt()
         pillParams.width = if (preeditExpanded) maxWidth else minOf(pillContentWidth, maxWidth)
         // Keep the overhang within its fixed 52dp host even at large font scales.
-        val fontHeight = preeditLabel.lineHeight + dp(2)
-        pillParams.height = if (preeditExpanded) fontHeight.coerceIn(dp(36), dp(48))
-            else fontHeight.coerceIn(dp(28), dp(34))
+        val metrics = preeditLabel.paint.fontMetricsInt
+        val glyphHeight = maxOf(metrics.descent - metrics.ascent, preeditLabel.textSize.toInt())
+        pillParams.height = (glyphHeight + if (preeditExpanded) dp(2) else 0).coerceAtMost(dp(48))
     }
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         // Header logo ends at 158/1080. Keep overlaid rows outside its hit area.
@@ -595,7 +595,7 @@ internal class ImeTypingPanel(
                     clearLease=acquireClearField()
                     timerOffset=android.os.SystemClock.uptimeMillis()-event.eventTime
                     arbiter.down(activePointerId,ImeTouchArbiter.Behavior(ImeTouchArbiter.Kind.DELETE),
-                        ImeTouchArbiter.Policy(ViewConfiguration.get(context).scaledTouchSlop.toFloat(),dpf(26f),dpf(18f),dpf(38f),dpf(48f),dpf(20f),
+                        ImeTouchArbiter.Policy(ViewConfiguration.get(context).scaledTouchSlop.toFloat(),dpf(26f),dpf(18f),dpf(20f),dpf(48f),dpf(20f),
                             uxPrefs.getInt("ime_hold_delay",500).coerceIn(200,1000).toLong(),policy.repeatIntervalMs),event.x,event.y,event.eventTime)
                     handler.postDelayed(pulse,16);view.parent?.requestDisallowInterceptTouchEvent(true)
                 }
@@ -792,6 +792,8 @@ internal class ImeTypingPanel(
             setTextColor(palette.accent)
             setTypeface(Typeface.DEFAULT, Typeface.BOLD)
             includeFontPadding = false
+            minimumHeight = 0
+            setLineSpacing(0f, 1f)
             setPadding(dp(3), 0, dp(3), 0)
             tag = "ime-cand-preedit"
             isClickable = true
@@ -882,6 +884,8 @@ internal class ImeTypingPanel(
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             tag = "ime-preedit-pill"
+            minimumHeight = 0
+            setPadding(0, 0, 0, 0)
             background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(palette.key) }
             elevation = dp(2).toFloat()
             isClickable = true
@@ -892,7 +896,7 @@ internal class ImeTypingPanel(
         // Independent upper-left extension: never shares candidate-strip width.
         preeditBar.setOnClickListener { if (!listening && !processing) expandPreedit() }
         preeditHeadroom.addView(preeditBar, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(28), Gravity.BOTTOM or Gravity.START).apply {
-            marginStart = dp(2); bottomMargin = dp(2)
+            marginStart = dp(2); bottomMargin = 0
         })
         addView(preeditHeadroom, LayoutParams(LayoutParams.MATCH_PARENT, preeditHeadroomPx))
         // Insets exclude everything through the transparent headroom. Keep the
@@ -2188,7 +2192,7 @@ internal class ImeTypingPanel(
                 kind == ImeTouchArbiter.Kind.SPACE || (kind == ImeTouchArbiter.Kind.TEXT && normal && uxPrefs.getBoolean("ime_letter_cursor",true) && (spec.action as ImeKeyAction.Text).value.singleOrNull()?.isLetter() == true),
                 kind == ImeTouchArbiter.Kind.SPACE, cancelOnKeyExit = spec.id.startsWith("number_"))
             val policy = ImeTouchArbiter.Policy(touchSlop,maxOf(dpf(uxPrefs.getInt("ime_swipe_distance",26).coerceIn(16,64).toFloat()),touchSlop*1.8f),
-                maxOf(touchSlop*1.4f,dpf(18f)),dpf(38f),dpf(48f),dpf(14f),holdDelay(),this@ImeTypingPanel.policy.repeatIntervalMs,
+                maxOf(touchSlop*1.4f,dpf(18f)),dpf(20f),dpf(48f),if (kind == ImeTouchArbiter.Kind.DELETE) dpf(20f) else dpf(14f),holdDelay(),this@ImeTypingPanel.policy.repeatIntervalMs,
                 uxPrefs.getInt("ime_swipe_delay",0).coerceIn(0,300).toLong())
             arbiter.down(pointerId,behavior,policy,x,y,time,physicalMulti=physicalPointerCount>1)
             parent?.requestDisallowInterceptTouchEvent(true)

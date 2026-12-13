@@ -11,6 +11,17 @@ class ImeTouchArbiterTest {
         ImeTouchArbiter.Behavior(kind,kind==ImeTouchArbiter.Kind.TEXT,kind==ImeTouchArbiter.Kind.TEXT,
             kind==ImeTouchArbiter.Kind.TEXT || kind==ImeTouchArbiter.Kind.SPACE),policy,100f,100f,0)
     private fun actions(action:ImeTouchArbiter.Action) = effects.filter { it.action==action }
+    @Test fun exactTwentyDpStepsRoundTripAndReleaseOnlyOnce() {
+        arbiter.down(7, ImeTouchArbiter.Behavior(ImeTouchArbiter.Kind.DELETE),
+            policy.copy(deleteEnter = 20f, step = 20f), 100f, 100f, 0)
+        listOf(19,20,39,40,60,59,21,19,20).forEachIndexed { i, distance ->
+            arbiter.move(7,100f-distance,100f,i+1L)
+        }
+        arbiter.up(7)
+        assertEquals(listOf(1,2,3,2,1,0,1), actions(ImeTouchArbiter.Action.DELETE_PREVIEW).map { it.value })
+        assertEquals(1, actions(ImeTouchArbiter.Action.DELETE_FINISH).single().value)
+        assertTrue(actions(ImeTouchArbiter.Action.TAP).isEmpty())
+    }
     @Test fun lastMultiTouchReleaseMayStartANewSinglePointerStreamReentrantly() {
         lateinit var owner: ImeTouchArbiter
         fun press(id: Int) = owner.down(id, ImeTouchArbiter.Behavior(ImeTouchArbiter.Kind.TEXT), policy, 0f, 0f, 0)

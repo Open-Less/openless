@@ -385,34 +385,49 @@ class ImeLiveSession(
     private var deleteGestureEnded = false
     private data class TouchDeleteLease(val focus: Long, val state: String, val before: String, val after: String)
     private var touchDeleteLease: TouchDeleteLease? = null
-    /** Frontend v1 contract: MOVE is read-only. The older restore-as-you-drag
-     * command remains available for explicit undo but is never used as preview. */
+    private var touchSteps = 0
+    private var touchInvalid = false
+    private fun ImeLiveSnapshot.lease(owner: Long) = TouchDeleteLease(owner, state.toString(), before, after)
+
+    /** Absolute character count from DOWN. Only an acknowledged write can advance the lease. */
     fun previewDeleteGesture(steps: Int, finished: Boolean, cancel: Boolean) {
         if (toolEditor) return
         val owner = focus.get()
+        invalidate() // Revoke decoder predictions for the pre-swipe document.
         enqueue {
-            if(cancel) { touchDeleteLease=null;return@enqueue }
-            if(blocked || raw.isNotEmpty() || owner != focus.get()) { touchDeleteLease=null;return@enqueue }
-            val snapshot=capture()
-            val current=TouchDeleteLease(owner,snapshot.state.toString(),snapshot.before,snapshot.after)
-            val lease=touchDeleteLease ?: current.also { touchDeleteLease=it }
-            if(lease != current) {
-                // Retain an invalid tombstone until UP; never rebase a held gesture.
-                if(finished) touchDeleteLease=null
-                render(raw,lastRows,"选删已取消：编辑状态变化")
-                return@enqueue
+            try {
+                if (touchInvalid) return@enqueue
+                touchInvalid = true // fail closed until UP on a stale anchor or rejected write
+                if (blocked || raw.isNotEmpty() || owner != focus.get()) return@enqueue
+                val target = if (cancel) 0 else steps.coerceIn(0, 128)
+                if (target == touchSteps) { touchInvalid = false; return@enqueue }
+                val snapshot = capture()
+                if (touchDeleteLease == null) {
+                    refresh(snapshot, paint = false)
+                    touchDeleteLease = snapshot.lease(owner)
+                    deleteGestureActive = true
+                } else {
+                    if (!deleteGestureActive || touchDeleteLease != snapshot.lease(owner)) return@enqueue
+                    call("state", snapshot.state.toString())
+                }
+                val result = command(JSONObject().put("command", "delete_gesture").put("steps", target)
+                    .put("words", false), tolerate = true, paint = false)
+                if (events(result).any { it.optString("event") == "rejected" }) return@enqueue
+                deleteGestureWriting = true
+                try { drain(owner) } finally { deleteGestureWriting = false }
+                if (blocked || !deleteGestureActive) return@enqueue
+                touchSteps = target
+                touchInvalid = false
+                lastRows = emptyList()
+                render(raw, lastRows, "")
+            } finally {
+                if (finished || cancel) {
+                    touchDeleteLease = null
+                    touchSteps = 0
+                    touchInvalid = false
+                    deleteGestureActive = false
+                }
             }
-            if(!finished) { render(raw,lastRows,"松手选删 ${steps.coerceIn(0,128)} 词 · 回拉至零取消");return@enqueue }
-            touchDeleteLease=null
-            if(steps <= 0) return@enqueue
-            // Commit on this same serial queue; focus and the backend's document
-            // revision still gate the write. No preview command has edited the host.
-            refresh(snapshot)
-            val result=command(JSONObject().put("command","delete_gesture").put("steps",steps.coerceIn(0,128)).put("words",true),tolerate=true,paint=false)
-            if(events(result).any { it.optString("event")=="rejected" }) return@enqueue
-            deleteGestureWriting=true
-            try { drain(owner) } finally { deleteGestureWriting=false }
-            deleteGestureActive=true;deleteGestureEnded=true
         }
     }
 
@@ -509,14 +524,11 @@ class ImeLiveSession(
             try {
             if(!valid()) return@enqueue
             lastSpaceAt=0
-            // Predictions are already-committed text's auxiliary UI, not a
-            // composition. Dismissing them must not undo the commit or emit DEL.
-            // invalidate() above also revokes in-flight prediction callbacks.
+            // Predictions own neither the draft nor smart undo. Fall through to editor DEL.
             if (raw.isEmpty() && lastRows.any { it.id == "prediction" }) {
                 lastRows = emptyList()
                 undoArmed = false
-                render(raw, lastRows, "联想已收起")
-                return@enqueue
+                render(raw, lastRows, "")
             }
             if (raw.isNotEmpty()) {
                 ink=emptyList()
@@ -1144,6 +1156,7 @@ class ImeLiveSession(
             return
         }
         if (deleteGestureWriting) {
+            if (touchDeleteLease != null) touchDeleteLease = snapshot.lease(event)
             val armed=command(JSONObject().put("command","arm_delete_gesture"),tolerate=true,paint=false)
             if(events(armed).any { it.optString("event")=="rejected" }) { deleteGestureActive=false;render(raw,emptyList(),"恢复凭据校验失败") }
             return
