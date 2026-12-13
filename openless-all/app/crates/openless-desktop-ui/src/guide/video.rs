@@ -28,6 +28,17 @@ pub(super) struct Player {
     displayed: u32,
     timestamps: Arc<[f32]>,
     player_id: Option<String>,
+    #[cfg(feature = "desktop-qa")]
+    probe: Option<ProgressProbe>,
+}
+
+#[cfg(feature = "desktop-qa")]
+struct ProgressProbe {
+    started: Option<Instant>,
+    since: Instant,
+    frame: u32,
+    time: f32,
+    advanced: bool,
 }
 
 pub(super) fn preload(view: &mut View<'_>, id: &'static str) {
@@ -35,6 +46,64 @@ pub(super) fn preload(view: &mut View<'_>, id: &'static str) {
 }
 
 impl Player {
+    #[cfg(feature = "desktop-qa")]
+    fn mark_progress(
+        &mut self,
+        ui: &Ui,
+        id: &str,
+        response: &egui::Response,
+        time: f32,
+        target: u32,
+    ) {
+        // Keep the original ready target. Only expose a state target after
+        // observing the actual picture and playhead, including after a seek.
+        let mut hit = response.clone();
+        hit.rect = response.interact_rect.intersect(ui.clip_rect());
+        hit.rect.max.y = hit.rect.max.y.min(response.rect.bottom() - 41.0);
+        if !hit.rect.is_positive() {
+            return;
+        }
+        crate::qa::button(ui.ctx(), id, &hit);
+        let playing = self.playing.is_some();
+        let probe = self.probe.get_or_insert(ProgressProbe {
+            started: self.playing,
+            since: Instant::now(),
+            frame: self.displayed,
+            time,
+            advanced: false,
+        });
+        if probe.started != self.playing {
+            probe.started = self.playing;
+            probe.since = Instant::now();
+            probe.frame = self.displayed;
+            probe.time = time;
+            probe.advanced = false;
+        }
+        if playing {
+            probe.advanced |= self.displayed != probe.frame && time != probe.time;
+            if probe.advanced {
+                crate::qa::button(ui.ctx(), &format!("{id}:playing"), &hit);
+            }
+        } else {
+            if self.displayed != target || self.worker.as_ref().is_some_and(|w| w.pending.is_some())
+            {
+                probe.since = Instant::now();
+                return;
+            }
+            if probe.frame != self.displayed || probe.time != time {
+                probe.since = Instant::now();
+                probe.frame = self.displayed;
+                probe.time = time;
+            }
+            let wait = Duration::from_millis(250).saturating_sub(probe.since.elapsed());
+            if wait.is_zero() {
+                crate::qa::button(ui.ctx(), &format!("{id}:paused"), &hit);
+            } else {
+                ui.ctx().request_repaint_after(wait);
+            }
+        }
+    }
+
     pub(super) fn show(&mut self, ui: &mut Ui, view: &mut View<'_>, id: &'static str) {
         let player = self
             .player_id
@@ -71,7 +140,12 @@ impl Player {
             }
         }
         let width = ui.available_width().max(1.0);
-        let (rect, response) = ui.allocate_exact_size(vec2(width, width / ASPECT), Sense::click());
+        let (_, rect) = ui.allocate_space(vec2(width, width / ASPECT));
+        let response = ui.interact(
+            rect,
+            ui.make_persistent_id(("guide-video", id)),
+            Sense::click(),
+        );
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 16, Color32::BLACK);
         if let Some(poster) = &self.poster {
@@ -135,13 +209,11 @@ impl Player {
             return;
         }
         let mut seeking = false;
-        let mut time = self.position;
-        if let Some(started) = self.playing {
-            time = (time + started.elapsed().as_secs_f32()) % self.duration.max(0.001);
-        }
+        let now = Instant::now();
+        let mut time = self.playing.map_or(self.position, |started| {
+            (self.position + now.duration_since(started).as_secs_f32()) % self.duration
+        });
         if let Some(texture) = &self.texture {
-            #[cfg(feature = "desktop-qa")]
-            crate::qa::button(ui.ctx(), id, &response);
             painter.image(
                 texture.id(),
                 rect,
@@ -152,9 +224,27 @@ impl Player {
             track.min.y = track.max.y - 22.0;
             track.min.x += 26.0;
             let seek = ui.interact(track, response.id.with("seek"), Sense::click_and_drag());
+            // A click can be released after hover has moved away. Handle it
+            // independently of overlay visibility, before painting the icon.
+            if seek.dragged() || seek.clicked() {
+                if let Some(point) = seek.interact_pointer_pos() {
+                    time = ((point.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0)
+                        * self.duration;
+                    seeking = true;
+                    self.position = time;
+                    self.playing = self.playing.map(|_| now);
+                    ui.ctx().request_repaint();
+                }
+            } else if response.clicked() {
+                self.position = time;
+                self.playing = self.playing.is_none().then_some(now);
+                response.request_focus();
+                ui.ctx().request_repaint();
+            }
             if response.hovered()
+                || response.clicked()
                 || seek.hovered()
-                || seek.dragged()
+                || seeking
                 || self.playing.is_none()
                 || response.has_focus()
             {
@@ -173,18 +263,6 @@ impl Player {
                 } else {
                     icons::paint(ui, "play", center, 16.0, Color32::WHITE);
                 }
-                if seek.dragged() || seek.clicked() {
-                    if let Some(point) = seek.interact_pointer_pos() {
-                        time = ((point.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0)
-                            * self.duration;
-                        seeking = true;
-                        self.position = time;
-                        self.playing = self.playing.map(|_| Instant::now());
-                    }
-                } else if response.clicked() {
-                    self.position = time;
-                    self.playing = self.playing.is_none().then(Instant::now);
-                }
                 let end = track.left() + track.width() * (time / self.duration).clamp(0.0, 1.0);
                 painter.hline(track.x_range(), track.center().y, (3.0, Color32::GRAY));
                 painter.hline(track.left()..=end, track.center().y, (3.0, Color32::WHITE));
@@ -196,14 +274,18 @@ impl Player {
                 egui::Spinner::new(),
             );
         }
+        let target = self
+            .timestamps
+            .partition_point(|stamp| *stamp <= time)
+            .max(1) as u32;
+        #[cfg(feature = "desktop-qa")]
+        if self.texture.is_some() {
+            self.mark_progress(ui, id, &response, time, target);
+        }
         if let Some(worker) = &mut self.worker {
             let pixels = ((width * ui.ctx().pixels_per_point()).round() as usize).clamp(2, 1600);
             // Textures are already scaled by the painter. A resize alone does not
             // require decoding the same sample again, even while paused.
-            let target = self
-                .timestamps
-                .partition_point(|stamp| *stamp <= time)
-                .max(1) as u32;
             if let Some(pending) = worker.pending {
                 if (seeking || self.playing.is_none()) && pending != target {
                     worker.cancel.store(true, Ordering::Release);

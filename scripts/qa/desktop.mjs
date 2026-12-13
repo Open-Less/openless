@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const click = (target) => ({ target, click: true });
@@ -223,6 +224,7 @@ async function runJourney(app, name, steps) {
   if (name === 'first-launch') {
     mkdirSync(panelRoot);
     writeFileSync(join(panelRoot, 'steps.json'), JSON.stringify([
+      ...(process.platform === 'linux' ? [{ target: 'emptyStates.firstUse.voiceEditStart' }] : []),
       capture('emptyStates.firstUse.voiceEditTitle', 'voice-edit'),
       { key: 'Escape' },
     ]));
@@ -232,6 +234,9 @@ async function runJourney(app, name, steps) {
   const started = Date.now();
   try {
     await app.start();
+    if (app.opts.platform === 'linux' && name === 'first-launch') {
+      await enableTextAccess(app);
+    }
     let advanced = started;
     let progress = '';
     const progressFile = join(root, 'progress.json');
@@ -315,7 +320,16 @@ async function runJourney(app, name, steps) {
 export async function runDesktop(app, runNativeCapsuleProbe, dictation) {
   const journeys = [];
   const summary = { platform: app.opts.platform, suite: 'egui', journeys, passed: false };
+  const edits = [];
+  let editor;
   try {
+    if (app.opts.platform === 'linux') {
+      editor = spawn('/usr/bin/python3', ['-B', 'scripts/qa/desktop-text-target.py'], {
+        env: { ...process.env, NO_AT_BRIDGE: '0', GTK_MODULES: 'gail:atk-bridge' },
+        stdio: ['ignore', 'pipe', 'inherit'],
+      });
+      createInterface({ input: editor.stdout }).on('line', text => edits.push(text));
+    }
     seedWorkspace(app.dataDir);
     journeys.push(await runJourney(app, 'first-launch', firstLaunch));
     journeys.push(await runJourney(app, 'restart', restart));
@@ -325,14 +339,19 @@ export async function runDesktop(app, runNativeCapsuleProbe, dictation) {
     }
     await compareWebView(app, dictation);
     journeys.push(await exerciseDictation(app, dictation));
+    if (editor) {
+      journeys.push(await exerciseTextField(app, dictation.mock, editor, edits));
+    }
     writeFileSync(join(app.dataDir, 'desktop-guide-progress.json'), JSON.stringify({
       version: 1, step: 'tutorialShortcut', finished: false, name: '', answers: { shortcut: 'done' },
     }));
     journeys.push(await runJourney(app, 'tutorial', [
       capture('tutorialShortcut', 'guide-shortcut'),
-      click('tutorialShortcut'),
-      capture('tutorialShortcut', 'guide-paused'),
-      click('tutorialShortcut'),
+      { ...click('tutorialShortcut:paused'), optional: true },
+      click('tutorialShortcut:playing'),
+      capture('tutorialShortcut:paused', 'guide-paused'),
+      click('tutorialShortcut:paused'),
+      capture('tutorialShortcut:playing', 'guide-resumed'),
       click('desktopGuide.next'),
       capture('tutorialAdvanced', 'guide-advanced'),
       click('desktopGuide.next'),
@@ -347,9 +366,78 @@ export async function runDesktop(app, runNativeCapsuleProbe, dictation) {
     summary.failure = error.message;
     throw error;
   } finally {
+    editor?.kill();
     await app.stop();
     writeFileSync(join(app.dirs.root, 'summary.json'), JSON.stringify(summary, null, 2));
     app.cleanup();
+  }
+}
+
+async function enableTextAccess(app) {
+  // GTK registers on the private accessibility bus asynchronously during startup.
+  const deadline = Date.now() + 8000;
+  for (;;) {
+    try {
+      const status = await app.invoke('enable_linux_text_access');
+      assert.equal(status.enabled, true);
+      return;
+    } catch (error) {
+      if (Date.now() >= deadline) throw error;
+      await delay(150);
+    }
+  }
+}
+
+async function exerciseTextField(app, mock, editor, edits) {
+  const root = join(app.dataDir, 'native-qa-VoiceEdit');
+  const report = join(root, 'result.json');
+  const speech = 'OpenLess external editor';
+  const before = 'Before: ';
+  mkdirSync(root);
+  try {
+    assert.equal(editor.exitCode, null);
+    assert.deepEqual(edits, [before]);
+    await app.start();
+    await app.invoke('disable_linux_text_access');
+    await assert.rejects(app.invoke('capture_voice_edit_field'), /AT-SPI|target|accessibility/i);
+    await enableTextAccess(app);
+    const win = execFileSync('xdotool', ['search', '--onlyvisible', '--all', '--pid', String(editor.pid), '--name', '^OpenLess QA editor$'], { encoding: 'utf8', timeout: 4000 }).trim().split('\n')[0];
+    execFileSync('xdotool', ['windowfocus', '--sync', win], { timeout: 4000 });
+    const deadline = Date.now() + 6000;
+    while (!(await app.invoke('get_linux_text_access_status')).targetAvailable) {
+      assert.ok(Date.now() < deadline, 'GTK entry did not become an editable AT-SPI target');
+      await delay(60);
+    }
+    mock.setControl({ asrQueue: [speech] });
+    await app.qaPost('/qa/inject/audio', { label: 'external-editor', durationMs: 1400 });
+    writeFileSync(join(root, 'steps.json'), JSON.stringify([
+      click('emptyStates.firstUse.voiceEditStart'),
+      capture('voiceEdit.finishDraft', 'field-recording'),
+      click('voiceEdit.finishDraft'),
+      capture('voiceEdit.commit', 'field-preview'),
+      click('voiceEdit.commit'),
+      capture('voiceEdit.phase.completed', 'field-written'),
+      click('撤销字段替换'),
+      { target: 'emptyStates.firstUse.voiceEditTitle' },
+    ]));
+    await app.invoke('voice_edit_window_open');
+    const finished = Date.now() + 30000;
+    while (!existsSync(report) && Date.now() < finished) await delay(120);
+    assert.ok(existsSync(report), 'Voice Edit panel timed out');
+    const result = JSON.parse(readFileSync(report, 'utf8'));
+    assert.equal(result.failure, null, JSON.stringify(result.failure));
+    assert.equal(result.completed.length, 8);
+    assert.ok(edits.includes(`${before}Polished: ${speech}`), JSON.stringify(edits));
+    assert.equal(edits.at(-1), before, 'Undo did not restore the external field');
+    return { name: 'linux-at-spi-voice-edit', steps: result.completed.length, restored: true };
+  } finally {
+    await app.stop();
+    writeFileSync(join(app.dirs.dumps, 'field-changes.json'), JSON.stringify(edits));
+    for (const file of readdirSync(root)) {
+      if (file.endsWith('.png')) copyFileSync(join(root, file), join(app.dirs.screenshots, `editor-${file}`));
+      if (file === 'result.json' || file === 'progress.json') copyFileSync(join(root, file), join(app.dirs.dumps, `editor-${file}`));
+    }
+    rmSync(root, { recursive: true });
   }
 }
 

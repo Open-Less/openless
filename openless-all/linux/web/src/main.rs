@@ -1808,9 +1808,7 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             let prefs = backend.get_preferences();
             if openless_linux_host::session_lifecycle::capture_blocked() { return Err("Login session is suspended".into()); }
             if !prefs.voice_edit_enabled { return Err("Enable voice editing first".into()); }
-            // The isolated desktop can display the real empty editor without an
-            // AT-SPI target. Capture actions still require a real text lease.
-            if host.text_access.status()["enabled"] == true || desktop::isolated_qa() {
+            if host.text_access.status()["enabled"] == true {
                 let _ = host.host_events.send(("voice-edit:show".into(), "{}".into()));
                 return Ok(Value::Null);
             }

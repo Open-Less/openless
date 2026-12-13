@@ -385,7 +385,9 @@ impl Settings {
     }
 
     pub(crate) fn dictation_shortcut(&mut self, ui: &mut Ui, view: &mut View<'_>) {
-        if view.data("get_platform_capabilities")["supportsDesktopHotkey"] == false {
+        if !cfg!(target_os = "linux")
+            && view.data("get_platform_capabilities")["supportsDesktopHotkey"] == false
+        {
             return;
         }
         let current = &view.prefs()["dictationHotkey"];
@@ -478,6 +480,8 @@ impl Settings {
                         DICTATION,
                         1,
                     ),
+                    #[cfg(target_os = "linux")]
+                    ("qaHotkey", "nav.selectionAsk", "set_qa_hotkey", 1),
                     (
                         "translationHotkey",
                         "translation.title",

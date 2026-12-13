@@ -9,7 +9,8 @@ use super::{
 
 impl Settings {
     pub(super) fn recording(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
-        let desktop = view.data("get_platform_capabilities")["supportsDesktopHotkey"] == true;
+        let desktop = cfg!(target_os = "linux")
+            || view.data("get_platform_capabilities")["supportsDesktopHotkey"] == true;
         group(
             ui,
             view.t("settings.recording.captureGroupTitle"),
@@ -835,6 +836,9 @@ impl Settings {
     }
 
     pub(super) fn privacy(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
+        #[cfg(target_os = "linux")]
+        self.linux_permissions.show(ui, view, &mut self.reopen_guide);
+        #[cfg(not(target_os = "linux"))]
         card(ui, view.t("settings.permissions.title"), |ui| {
             if ui
                 .button(view.t("desktopGuide.reopen"))

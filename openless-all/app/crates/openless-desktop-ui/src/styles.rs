@@ -212,8 +212,8 @@ impl Styles {
         packs: &[&Value],
         selection_id: &str,
     ) {
-        const INSET: i8 = 15;
-        const MIN_CONTENT_HEIGHT: f32 = 174.0;
+        const INSET: i8 = 16;
+        const MIN_CONTENT_HEIGHT: f32 = 204.0 - 2.0 * INSET as f32;
         // Leave the frames open while laying out the row. Each band starts below
         // the tallest sibling, including when translations or actions wrap.
         let mut cards = Vec::with_capacity(panels.len());
@@ -261,7 +261,10 @@ impl Styles {
             height = height.max(ui.min_size().y);
         }
         for (column, (_, _, mut frame)) in panels.iter_mut().zip(cards) {
-            frame.content_ui.set_min_height(height);
+            // egui 0.37 measures set_min_height from the next widget, after the actions.
+            // Equalize the row from the content origin instead.
+            let bottom = frame.content_ui.min_rect().top() + height;
+            frame.content_ui.expand_to_include_y(bottom);
             frame.end(column);
         }
         if let Some(column) = panels.get_mut(packs.len()) {

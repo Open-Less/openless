@@ -47,6 +47,27 @@ pub fn owns_process(pid: u32) -> bool {
 }
 
 fn allowed(command: &str) -> bool {
+    #[cfg(all(target_os = "linux", feature = "linux-host"))]
+    if matches!(
+        command,
+        "get_linux_input_plugin_status"
+            | "get_linux_global_shortcuts_status"
+            | "enable_linux_global_shortcuts"
+            | "disable_linux_global_shortcuts"
+            | "get_linux_text_access_status"
+            | "enable_linux_text_access"
+            | "disable_linux_text_access"
+            | "get_linux_ibus_status"
+            | "enable_linux_ibus"
+            | "disable_linux_ibus"
+            | "get_linux_remote_desktop_status"
+            | "enable_linux_remote_desktop"
+            | "disable_linux_remote_desktop"
+            | "check_network"
+            | "set_qa_hotkey"
+    ) {
+        return true;
+    }
     matches!(
         command,
         "get_desktop_onboarding_state"

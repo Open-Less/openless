@@ -213,10 +213,16 @@ impl Journey {
                 )));
             }
         }
-        self.completed.push(json!({
+        let mut sample = json!({
             "step":step, "skipped":missing, "elapsedMs":self.started.elapsed().as_millis(),
             "width":context.content_rect().width(), "height":context.content_rect().height()
-        }));
+        });
+        // The first render can precede AppKit showing the window. Sample the
+        // first visible QA step before dispatching any queued synthetic input.
+        if cfg!(target_os = "macos") && self.completed.is_empty() && self.root.ends_with("native-qa") {
+            sample["focused"] = json!(context.input(|input| input.viewport().focused));
+        }
+        self.completed.push(sample);
         let progress = json!({"pid":std::process::id(), "count":self.completed.len(), "step":step});
         std::fs::write(self.root.join("progress.json"), progress.to_string()).expect("QA progress");
         self.steps.pop_front();

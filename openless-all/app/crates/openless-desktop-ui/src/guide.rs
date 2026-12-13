@@ -707,24 +707,55 @@ impl Guide {
             } else {
                 0
             };
-            let close = design::dialog(ui, "guide-setup", &heading, 800.0, |ui| {
-                ui.weak(view.t("settings.channels.autoSaveHint"));
-                settings.services.setup(ui, view, kind);
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.weak(view.t("modal.autoSaveHint"));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_enabled(
-                            !blocked(view, settings),
-                            egui::Button::new(view.t("settings.channels.done")),
-                        )
-                        .clicked()
-                    })
-                    .inner
-                })
-                .inner
-            });
-            if close && !blocked(view, settings) {
+            let modal = egui::Modal::new(egui::Id::unique("guide-setup"))
+                .frame(design::panel(ui).inner_margin(24))
+                .show(ui.ctx(), |ui| {
+                    let screen = ui.ctx().content_rect();
+                    ui.set_width((screen.width() - 96.0).clamp(200.0, 800.0));
+                    let close = ui
+                        .horizontal(|ui| {
+                            ui.label(RichText::new(&heading).font(design::semibold(20.0)));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                design::icon_button(
+                                    ui,
+                                    "x",
+                                    view.t("common.close"),
+                                    28.0,
+                                    !blocked(view, settings),
+                                )
+                                .clicked()
+                            })
+                            .inner
+                        })
+                        .inner;
+                    ui.weak(view.t("settings.channels.autoSaveHint"));
+                    ui.separator();
+                    // The channel list can grow after an async refresh. Keep the actions outside its scroll area.
+                    let height = (screen.height() - 248.0).clamp(90.0, 460.0);
+                    ScrollArea::vertical()
+                        .id_salt("setup-channels")
+                        .max_height(height)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            settings.services.setup(ui, view, kind);
+                        });
+                    ui.separator();
+                    let done = ui
+                        .horizontal(|ui| {
+                            ui.weak(view.t("modal.autoSaveHint"));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add_enabled(
+                                    !blocked(view, settings),
+                                    egui::Button::new(view.t("settings.channels.done")),
+                                )
+                                .clicked()
+                            })
+                            .inner
+                        })
+                        .inner;
+                    close || done
+                });
+            if (modal.inner || modal.should_close()) && !blocked(view, settings) {
                 settings.services.select(kind);
                 self.editing = false;
                 view.actions.invalidate.push("get_credentials");

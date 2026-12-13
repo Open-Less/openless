@@ -3,6 +3,7 @@ use super::{same, Slot};
 use eframe::egui;
 use objc2::{
     msg_send,
+    rc::autoreleasepool,
     runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Imp, Sel},
     sel, ClassType,
 };
@@ -10,6 +11,38 @@ use objc2_app_kit::{NSApplication, NSPanel, NSView, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::OnceLock;
+
+pub fn desktop_viewport() -> egui::ViewportBuilder {
+    let viewport = egui::ViewportBuilder::default();
+    let Some(_main_thread) = MainThreadMarker::new() else {
+        return viewport;
+    };
+    // AppKit returns logical points, excluding the menu bar and Dock. Size
+    // the full-content window before Glow allocates its first drawable.
+    let work_area = autoreleasepool(|_| unsafe {
+        let class = AnyClass::get("NSScreen")?;
+        let mut screen: *mut AnyObject = msg_send![class, mainScreen];
+        if screen.is_null() {
+            let screens: *mut AnyObject = msg_send![class, screens];
+            if screens.is_null() {
+                return None;
+            }
+            screen = msg_send![screens, firstObject];
+        }
+        if screen.is_null() {
+            return None;
+        }
+        let frame: NSRect = msg_send![screen, visibleFrame];
+        let width = frame.size.width.floor() as f32;
+        let height = frame.size.height.floor() as f32;
+        (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0)
+            .then_some(egui::vec2(width, height))
+    });
+    match work_area {
+        Some(size) => viewport.with_inner_size(size.min(egui::vec2(1400.0, 900.0))),
+        None => viewport,
+    }
+}
 
 type InitWindow =
     unsafe extern "C" fn(*mut AnyObject, Sel, NSRect, usize, usize, Bool) -> *mut AnyObject;

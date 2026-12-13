@@ -353,7 +353,6 @@ fn baseline(bytes: &[u8], face: u32) -> Option<f32> {
 fn main() -> eframe::Result<()> {
     let mode = std::env::args_os().nth(1);
     if mode.as_deref() == Some(std::ffi::OsStr::new("--desktop")) {
-        #[cfg(windows)]
         return openless_desktop_ui::run_window(
             install_desktop_fonts,
             platform::reduce_motion(),
@@ -363,8 +362,6 @@ fn main() -> eframe::Result<()> {
             },
             |_| Ok(()),
         );
-        #[cfg(not(windows))]
-        return openless_desktop_ui::run(install_desktop_fonts, platform::reduce_motion());
     }
     platform::configure_early().map_err(eframe::Error::AppCreation)?;
     if mode.as_deref() == Some(std::ffi::OsStr::new("--overlay")) {

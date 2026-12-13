@@ -1,6 +1,8 @@
 mod about;
 mod advanced;
 mod controls;
+#[cfg(target_os = "linux")]
+mod linux_permissions;
 mod preferences;
 mod shortcuts;
 pub(crate) use shortcuts::keycap;
@@ -24,6 +26,8 @@ pub(crate) struct Settings {
     capture: Option<egui::Id>,
     reopen_guide: bool,
     shortcuts: shortcuts::Shortcuts,
+    #[cfg(target_os = "linux")]
+    linux_permissions: linux_permissions::Permissions,
     capture_visible: bool,
 }
 
@@ -51,6 +55,8 @@ impl Settings {
     }
 
     pub(crate) fn close(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.linux_permissions.leave();
         self.capture = None;
         self.shortcuts = shortcuts::Shortcuts::default();
         self.search_settings = advanced::Search::default();

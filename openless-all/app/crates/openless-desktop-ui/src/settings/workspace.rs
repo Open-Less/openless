@@ -329,7 +329,9 @@ fn available(entry: &Entry, view: &View<'_>) -> bool {
         "llm" | "asr" => crate::services::pipeline(view.prefs()) == "traditional",
         "omni" => crate::services::pipeline(view.prefs()) == "multimodal",
         "connections" => crate::services::pipeline(view.prefs()) != "deepseek",
-        "shortcuts" => view.data("get_platform_capabilities")["supportsDesktopHotkey"] != false,
+        // Linux can store bindings before an input plugin or portal is available.
+        "shortcuts" => cfg!(target_os = "linux")
+            || view.data("get_platform_capabilities")["supportsDesktopHotkey"] != false,
         "dictationReferences" => {
             cfg!(any(target_os = "macos", target_os = "windows"))
                 && view.prefs()["dictationReferencesEnabled"].is_boolean()
@@ -419,6 +421,10 @@ impl Settings {
         let requested = (self.navigation.section, self.navigation.page);
         let ((section, page), offset) = self.navigation.transition.frame(ui, requested, searching);
         let leaving = (section, page) != requested;
+        #[cfg(target_os = "linux")]
+        if section != "privacy" || searching {
+            self.linux_permissions.leave();
+        }
         if (section != "shortcuts" && page != Some("recording")) || searching {
             self.capture = None;
         }

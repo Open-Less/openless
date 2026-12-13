@@ -78,13 +78,16 @@ pub fn run_window(
         .viewport
         .inner_size
         .unwrap_or(egui::vec2(1400.0, 900.0));
+    let minimum = egui::vec2(540.0, 420.0);
+    #[cfg(target_os = "macos")]
+    let minimum = minimum.min(size);
     let viewport = options
         .viewport
         .with_title("OpenLess")
         .with_app_id("com.openless.app")
         .with_inner_size(size)
         .with_clamp_size_to_monitor_size(true)
-        .with_min_inner_size([540.0, 420.0]);
+        .with_min_inner_size(minimum);
     #[cfg(target_os = "macos")]
     let viewport = viewport
         .with_fullsize_content_view(true)
