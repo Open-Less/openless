@@ -27,9 +27,14 @@ import com.openless.app.mainui.compose.host.ComposeActivityRestoration
 import com.openless.app.mainui.compose.host.ComposeMainHost
 import com.openless.app.mainui.compose.host.ComposeMochiShell
 import com.openless.app.mainui.compose.host.ComposeHostHistoryEffect
+import com.openless.app.mainui.compose.host.truncateHistoryQuery
 import com.openless.app.mainui.compose.history.HistoryEffect
+import com.openless.app.mainui.compose.history.HistoryRestoration
 import com.openless.app.mainui.compose.host.HostMode
 import com.openless.app.mainui.compose.host.HostModeResolver
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEntry
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryRestoration
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute
 import com.openless.app.mainui.core.NativeCommandQueue
 import com.openless.app.mainui.core.NativeCoreEvents
 import com.openless.app.mainui.core.NativeUiGateway
@@ -81,6 +86,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private var voiceEditNotice = false
     private var hostMode = HostMode.VIEWS
     private var composeHost: ComposeMainHost? = null
+    private var composeHistoryRestoration = HistoryRestoration("history", 0L, null)
+    private var composeHistorySecondaryRestoration: HistorySecondaryRestoration? = null
     private var noticeDialog: android.app.AlertDialog? = null
     private val scrollPositions = mutableMapOf<String, Int>()
     private val backStack = ArrayDeque<String>()
@@ -106,6 +113,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         }
         savedInstanceState?.getStringArrayList("main.stack")?.forEach { backStack.addLast(it) }
         uncertainMutation = savedInstanceState?.getBoolean("main.uncertainMutation", false) ?: false
+        restoreComposeHistoryState(savedInstanceState)
         if (savedInstanceState == null) readEntryIntent(intent)
         hostMode = HostModeResolver.resolve(intent, BuildConfig.DEBUG)
         if (hostMode == HostMode.COMPOSE) {
@@ -254,7 +262,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
     override fun onSaveInstanceState(outState: Bundle) {
         if (hostMode == HostMode.COMPOSE) {
-            composeHost?.saveRestoration()?.let { restoration ->
+            composeHost?.saveHostRestoration()?.let { hostRestoration ->
+                val restoration = hostRestoration.bridge
                 val mapped = ComposeActivityRestoration.from(restoration)
                 outState.putBoolean("main.uncertainMutation", mapped.uncertainMutation)
                 outState.putString("main.destination", mapped.route)
@@ -263,6 +272,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                 val positions = Bundle()
                 mapped.scrollPositions.forEach { (key, value) -> positions.putInt(key, value) }
                 outState.putBundle("main.scrolls", positions)
+                outState.putString("compose.history.routeKey", hostRestoration.history.routeKey)
+                outState.putLong("compose.history.routeInstance", hostRestoration.history.routeInstance)
+                outState.putString("compose.history.selectedDetailId", hostRestoration.history.selectedDetailId)
+                writeComposeHistorySecondary(outState, hostRestoration.historySecondary)
             }
             super.onSaveInstanceState(outState)
             return
@@ -289,6 +302,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             context = applicationContext,
             gateway = gateway,
             initialRestoration = ComposeActivityRestoration.toCompose(restoration),
+            initialHistoryRestoration = composeHistoryRestoration,
+            initialHistorySecondaryRestoration = composeHistorySecondaryRestoration,
             initialMigrationNotice = if (voiceEditNotice) {
                 voiceEditNotice = false
                 "Voice edit is being migrated. No external text will be read, replaced, or written."
@@ -389,6 +404,46 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         backStack.clear()
         mapped.backStack.forEach(backStack::addLast)
         uncertainMutation = uncertainMutation || mapped.uncertainMutation
+    }
+
+    private fun restoreComposeHistoryState(saved: Bundle?) {
+        if (saved == null) return
+        composeHistoryRestoration = HistoryRestoration(
+            routeKey = saved.getString("compose.history.routeKey", "history"),
+            routeInstance = saved.getLong("compose.history.routeInstance", 0L),
+            selectedDetailId = saved.getString("compose.history.selectedDetailId"),
+        )
+        if (!saved.getBoolean("compose.history.secondary.present", false)) return
+        val entry = saved.getString("compose.history.secondary.entry")
+            ?.let { value -> HistorySecondaryEntry.values().firstOrNull { it.name == value } }
+            ?: return
+        val detailId = saved.getString("compose.history.secondary.detailId")?.takeIf(String::isNotBlank)
+        val route = if (detailId == null) HistorySecondaryRoute.List(entry)
+        else HistorySecondaryRoute.Detail(entry, detailId)
+        composeHistorySecondaryRestoration = HistorySecondaryRestoration(
+            route = route,
+            query = saved.getString("compose.history.secondary.query", ""),
+            selectedIds = saved.getStringArrayList("compose.history.secondary.selectedIds")
+                ?.filter(String::isNotBlank)?.toSet().orEmpty(),
+        )
+    }
+
+    private fun writeComposeHistorySecondary(
+        outState: Bundle,
+        restoration: HistorySecondaryRestoration?,
+    ) {
+        outState.putBoolean("compose.history.secondary.present", restoration != null)
+        if (restoration == null) return
+        outState.putString("compose.history.secondary.entry", restoration.route.entry.name)
+        outState.putString(
+            "compose.history.secondary.detailId",
+            (restoration.route as? HistorySecondaryRoute.Detail)?.recordId,
+        )
+        outState.putString("compose.history.secondary.query", restoration.query)
+        outState.putStringArrayList(
+            "compose.history.secondary.selectedIds",
+            ArrayList(restoration.selectedIds),
+        )
     }
 
     private fun composeRoute(value: MainDestination): String = when (value) {

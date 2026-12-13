@@ -62,6 +62,19 @@ class HistorySecondaryContractTest {
     }
 
     @Test
+    fun queryChangeClearsSelectionsOutsideTheNewVisibleSlice() {
+        val state = HistorySecondaryUiState(
+            query = "needle",
+            selection = HistorySelectionState(setOf("visible", "hidden"), isSelecting = true),
+        )
+        val visible = com.openless.app.mainui.compose.host.constrainHistorySecondaryToVisibleRecords(
+            state,
+            listOf(fakeRecord("visible", "needle"), fakeRecord("hidden", "other")),
+        )
+        assertEquals(setOf("visible"), visible.selection.selectedIds)
+    }
+
+    @Test
     fun peelLongPressProducesTypedEffectAndClearsLiftedSurface() {
         val lifted = reduceHistorySecondary(
             HistorySecondaryUiState(),

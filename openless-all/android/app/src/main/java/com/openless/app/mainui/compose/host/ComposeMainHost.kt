@@ -12,7 +12,9 @@ import com.openless.app.mainui.compose.history.GatewayHistoryPort
 import com.openless.app.mainui.compose.history.HistoryEffect
 import com.openless.app.mainui.compose.history.HistoryIntent
 import com.openless.app.mainui.compose.history.HistoryRecordUi
+import com.openless.app.mainui.compose.history.HistoryRestoration
 import com.openless.app.mainui.compose.history.HistoryStateHolder
+import com.openless.app.mainui.compose.history.HistoryUiState
 import com.openless.app.mainui.compose.secondary.history.QUERY_CODE_POINT_LIMIT
 import com.openless.app.mainui.compose.navigation.FabRoute
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
@@ -24,6 +26,10 @@ import com.openless.app.mainui.compose.secondary.history.HistoryPeelOperation
 import com.openless.app.mainui.compose.secondary.history.HistorySelectionOperation
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryRouteContract
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryUiState
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryRestoration
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute
+import com.openless.app.mainui.compose.secondary.history.HistorySelectionState
+import com.openless.app.mainui.compose.secondary.history.historyVisibleRecords
 import com.openless.app.mainui.core.NativeUiGateway
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -100,26 +106,27 @@ class ComposeMainHost(
     context: Context,
     gateway: NativeUiGateway,
     private val initialRestoration: Issue14Restoration,
+    private val initialHistoryRestoration: HistoryRestoration = HistoryRestoration("history", 0L, null),
+    private val initialHistorySecondaryRestoration: HistorySecondaryRestoration? = null,
     initialMigrationNotice: String? = null,
     private val onReturnToViews: (String) -> Unit,
     private val onHistoryEffect: (ComposeHostHistoryEffect) -> Unit = {},
 ) : AutoCloseable {
     private val normalizedInitialRestoration = ComposeActivityRestoration.toCompose(initialRestoration)
     private val stateHolder: MutableState<ComposeHostState> = mutableStateOf(
-        composeHostStateForInitialFrame(normalizedInitialRestoration, initialMigrationNotice),
+        composeHostStateForInitialFrame(
+            normalizedInitialRestoration,
+            initialMigrationNotice,
+            initialHistorySecondaryRestoration,
+        ),
     )
     private val adapter = Issue14LifecycleAdapter(
         context = context.applicationContext,
         port = GatewayIssue14NativePort(gateway),
         stateSink = { next ->
-            val route = primaryNavigationRouteForBridge(next)
             stateHolder.value = stateHolder.value.copy(
                 bridge = next,
-                primaryNavigation = stateHolder.value.primaryNavigation.copy(
-                    route = route,
-                    activeFabRoute = route.toFabRouteOrNull(),
-                    fabMenuOpen = false,
-                ),
+                primaryNavigation = primaryNavigationStateForBridge(next, stateHolder.value.primaryNavigation),
             )
         },
     )
@@ -128,10 +135,14 @@ class ComposeMainHost(
         stateSink = { next -> stateHolder.value = stateHolder.value.copy(history = next) },
         effectSink = { effect -> onHistoryEffect(ComposeHostHistoryEffect.History(effect)) },
     )
-    private val restorationLedger = ComposeHostRestorationLedger(normalizedInitialRestoration)
+    private val restorationLedger = ComposeHostRestorationLedger(
+        initial = normalizedInitialRestoration,
+        initialHistory = initialHistoryRestoration,
+        initialHistorySecondary = initialHistorySecondaryRestoration,
+    )
     private var started = false
     private var closed = false
-    private var historyRouteInstance = 0L
+    private var historyRouteInstance = initialHistoryRestoration.routeInstance
 
     val state: ComposeHostState get() = stateHolder.value
 
@@ -140,8 +151,20 @@ class ComposeMainHost(
         started = true
         try {
             adapter.onStart()
+            val restored = restorationLedger.hostCurrent()
+            if (restored.historySecondary != null) {
+                historyHolder.dispatch(HistoryIntent.Restore(restored.history))
+            }
             historyHolder.dispatch(HistoryIntent.Start)
-            adapter.dispatch(Issue14UiIntent.Restore(restorationLedger.forStart()))
+            restored.historySecondary?.let { restoredSecondary ->
+                stateHolder.value = stateHolder.value.copy(
+                    historySecondary = constrainHistorySecondaryToVisibleRecords(
+                        restoredSecondary.toHistorySecondaryUiState(),
+                        state.history.items,
+                    ),
+                )
+            }
+            adapter.dispatch(Issue14UiIntent.Restore(restored.bridge))
             stateHolder.value = stateHolder.value.afterSuccessfulStart()
         } catch (error: Throwable) {
             val stopFailure = runCatching { adapter.onStop() }.exceptionOrNull()
@@ -162,9 +185,17 @@ class ComposeMainHost(
         val restorationFailure = captureTrustedActiveRestoration()
         started = false
         try {
+            val savedHistory = historyHolder.saveRestoration()
+            val savedSecondary = state.historySecondary?.toHistorySecondaryRestoration()
             historyHolder.dispatch(HistoryIntent.Stop)
             adapter.onStop()
-            restorationLedger.capture(snapshot())
+            restorationLedger.captureHost(
+                ComposeHostRestoration(
+                    bridge = snapshot(),
+                    history = savedHistory,
+                    historySecondary = savedSecondary,
+                ),
+            )
         } catch (error: Throwable) {
             val closeFailure = closeAdapterWithFallback()
             restorationLedger.capture(restorationLedger.current.copy(uncertainMutation = true))
@@ -216,9 +247,16 @@ class ComposeMainHost(
                 historyIntentForOverviewIntent(intent.value)?.let(historyHolder::dispatch)
                     ?: bridgeIntentForOverviewIntent(intent.value, state.bridge.section)?.let(adapter::dispatch)
             }
-            is ComposeHostIntent.HistoryQueryChanged -> stateHolder.value = stateHolder.value.copy(
-                historySecondary = state.historySecondary?.copy(query = truncateHistoryQuery(intent.value)),
-            )
+            is ComposeHostIntent.HistoryQueryChanged -> state.historySecondary?.let { current ->
+                val next = constrainHistorySecondaryToVisibleRecords(
+                    current.copy(query = truncateHistoryQuery(intent.value)),
+                    state.history.items,
+                )
+                stateHolder.value = stateHolder.value.copy(historySecondary = next)
+                if (current.route is HistorySecondaryRoute.Detail && next.route is HistorySecondaryRoute.List) {
+                    historyHolder.dispatch(HistoryIntent.CloseDetail)
+                }
+            }
             is ComposeHostIntent.History -> {
                 historyHolder.dispatch(intent.value)
                 if (intent.value == HistoryIntent.CloseDetail || intent.value == HistoryIntent.Back) {
@@ -229,6 +267,7 @@ class ComposeMainHost(
             }
             is ComposeHostIntent.HistoryRecordOpened -> {
                 val current = state.historySecondary ?: return
+                if (historyVisibleRecords(current, state.history.items).none { it.id == intent.recordId }) return
                 stateHolder.value = stateHolder.value.copy(
                     historySecondary = current.copy(
                         route = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRouteContract.detail(
@@ -241,7 +280,9 @@ class ComposeMainHost(
                 historyHolder.dispatch(HistoryIntent.SelectRecord(intent.recordId))
             }
             is ComposeHostIntent.HistorySecondary -> {
-                val current = state.historySecondary ?: return
+                val current = state.historySecondary?.let {
+                    constrainHistorySecondaryToVisibleRecords(it, state.history.items)
+                } ?: return
                 val reduced = com.openless.app.mainui.compose.secondary.history.reduceHistorySecondary(
                     current,
                     intent.value,
@@ -324,9 +365,11 @@ class ComposeMainHost(
         return false
     }
 
-    fun saveRestoration(): Issue14Restoration {
-        if (started) restorationLedger.capture(snapshot())
-        return restorationLedger.current
+    fun saveRestoration(): Issue14Restoration = saveHostRestoration().bridge
+
+    fun saveHostRestoration(): ComposeHostRestoration {
+        if (started) restorationLedger.captureHost(hostSnapshot())
+        return restorationLedger.hostCurrent()
     }
 
     override fun close() {
@@ -408,6 +451,12 @@ class ComposeMainHost(
         }
     }
 
+    private fun hostSnapshot(): ComposeHostRestoration = ComposeHostRestoration(
+        bridge = snapshot(),
+        history = historyHolder.saveRestoration(),
+        historySecondary = state.historySecondary?.toHistorySecondaryRestoration(),
+    )
+
     private fun openHistorySecondary(entry: HistorySecondaryEntry) {
         val route = when (entry) {
             HistorySecondaryEntry.GLOBAL_FAB -> HistorySecondaryRouteContract.fromFab()
@@ -468,6 +517,7 @@ internal fun ComposeHostState.afterSuccessfulStart(): ComposeHostState = copy(ho
 internal fun composeHostStateForInitialFrame(
     restoration: Issue14Restoration,
     migrationNotice: String?,
+    historySecondaryRestoration: HistorySecondaryRestoration? = null,
 ): ComposeHostState {
     val normalized = ComposeActivityRestoration.toCompose(restoration)
     return ComposeHostState(
@@ -480,21 +530,70 @@ internal fun composeHostStateForInitialFrame(
             scrollPositions = normalized.scrollPositions.toMap(),
             backStack = normalized.backStack.toList(),
         ),
-        primaryNavigation = com.openless.app.mainui.compose.navigation.PrimaryNavigationState(
-            route = primaryNavigationRouteForBridge(Issue14UiState(route = normalized.route, section = normalized.section)),
+        primaryNavigation = primaryNavigationStateForBridge(
+            Issue14UiState(
+                route = normalized.route,
+                section = normalized.section,
+                backStack = normalized.backStack,
+            ),
+            com.openless.app.mainui.compose.navigation.PrimaryNavigationState.initial(),
         ),
+        historySecondary = historySecondaryRestoration?.toHistorySecondaryUiState(),
         migrationNotice = migrationNotice,
     )
 }
 
+internal fun constrainHistorySecondaryToVisibleRecords(
+    state: HistorySecondaryUiState,
+    records: List<HistoryRecordUi>,
+): HistorySecondaryUiState {
+    val visibleIds = historyVisibleRecords(state, records).mapTo(linkedSetOf()) { it.id }
+    return state.copy(
+        selection = state.selection.copy(selectedIds = state.selection.selectedIds intersect visibleIds),
+        liftedRecordId = state.liftedRecordId?.takeIf { it in visibleIds },
+    )
+}
+
+internal fun HistorySecondaryRestoration.toHistorySecondaryUiState(): HistorySecondaryUiState =
+    HistorySecondaryUiState(
+        route = route,
+        query = truncateHistoryQuery(query),
+        selection = HistorySelectionState(
+            selectedIds = selectedIds,
+            isSelecting = selectedIds.isNotEmpty(),
+        ),
+        detailOpen = route is HistorySecondaryRoute.Detail,
+    )
+
+private fun HistorySecondaryUiState.toHistorySecondaryRestoration(): HistorySecondaryRestoration =
+    HistorySecondaryRestoration(
+        route = route,
+        query = query,
+        selectedIds = selection.selectedIds,
+    )
+
 /** Latest presentation snapshot across Activity stop/start; not a backend or UI state owner. */
-internal class ComposeHostRestorationLedger(initial: Issue14Restoration) {
+internal class ComposeHostRestorationLedger(
+    initial: Issue14Restoration,
+    initialHistory: HistoryRestoration = HistoryRestoration("history", 0L, null),
+    initialHistorySecondary: HistorySecondaryRestoration? = null,
+) {
     var current: Issue14Restoration = initial
         private set
+    private var history: HistoryRestoration = initialHistory
+    private var historySecondary: HistorySecondaryRestoration? = initialHistorySecondary
 
     fun capture(value: Issue14Restoration) {
         current = value
     }
 
+    fun captureHost(value: ComposeHostRestoration) {
+        current = value.bridge
+        history = value.history
+        historySecondary = value.historySecondary
+    }
+
     fun forStart(): Issue14Restoration = current
+
+    fun hostCurrent(): ComposeHostRestoration = ComposeHostRestoration(current, history, historySecondary)
 }

@@ -196,6 +196,24 @@ class HostModeTest {
         assertEquals(current, ledger.current)
     }
 
+    @Test fun bridgeProjectionKeepsTypedBackStackInSync() {
+        val projected = primaryNavigationStateForBridge(
+            Issue14UiState(
+                route = "settings",
+                backStack = listOf("overview:my-styles", "history:marketplace"),
+            ),
+            com.openless.app.mainui.compose.navigation.PrimaryNavigationState.initial(),
+        )
+        assertEquals(PrimaryNavigationRoute.Settings, projected.route)
+        assertEquals(
+            listOf(
+                PrimaryNavigationRoute.Home,
+                PrimaryNavigationRoute.History(com.openless.app.mainui.components.StyleSection.MARKETPLACE),
+            ),
+            projected.backStack,
+        )
+    }
+
     @Test fun restoredPresentationIsReadyForTheFirstComposeFrame() {
         val firstFrame = composeHostStateForInitialFrame(
             Issue14Restoration(

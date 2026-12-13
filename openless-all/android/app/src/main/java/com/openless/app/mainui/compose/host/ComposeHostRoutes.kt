@@ -9,6 +9,7 @@ import com.openless.app.mainui.compose.history.HistoryListPhase
 import com.openless.app.mainui.compose.history.HistoryUiState
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute
 import com.openless.app.mainui.compose.navigation.PrimaryRouteId
+import com.openless.app.mainui.compose.navigation.toFabRouteOrNull
 import com.openless.app.mainui.compose.overview.OverviewBackendState
 import com.openless.app.mainui.compose.overview.OverviewCapabilityState
 import com.openless.app.mainui.compose.overview.OverviewDistributionState
@@ -106,6 +107,31 @@ internal fun primaryNavigationRouteForBridge(state: Issue14UiState): PrimaryNavi
         section = styleSectionForBridge(state.section),
     )
     else -> PrimaryNavigationRoute.Home
+}
+
+internal fun primaryNavigationStateForBridge(
+    bridge: Issue14UiState,
+    current: com.openless.app.mainui.compose.navigation.PrimaryNavigationState,
+): com.openless.app.mainui.compose.navigation.PrimaryNavigationState {
+    val route = primaryNavigationRouteForBridge(bridge)
+    return current.copy(
+        route = route,
+        activeFabRoute = route.toFabRouteOrNull(),
+        fabMenuOpen = false,
+        backStack = bridge.backStack.mapNotNull(::primaryNavigationRouteForBridgeKey),
+    )
+}
+
+private fun primaryNavigationRouteForBridgeKey(key: String): PrimaryNavigationRoute? {
+    val parts = key.split(':', limit = 2)
+    val route = parts.firstOrNull()?.trim()?.lowercase(Locale.ROOT) ?: return null
+    if (route !in setOf("overview", "history", "vocabulary", "settings", "style")) return null
+    return primaryNavigationRouteForBridge(
+        Issue14UiState(
+            route = route,
+            section = parts.getOrNull(1)?.trim()?.lowercase(Locale.ROOT) ?: "my-styles",
+        ),
+    )
 }
 
 internal fun bridgeIntentForPrimaryRoute(route: PrimaryNavigationRoute): Issue14UiIntent? = when (route) {
