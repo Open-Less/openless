@@ -502,7 +502,11 @@ async function exerciseDictation(app, { mock, waitForDictationIdle }) {
       if (pointer && !linux && index <= 0) await app.qaPost('/qa/inject/hotkey', { pressId, pressed: false });
       assert.equal(state.historyCount, initial.historyCount + index + 1);
       if (index === -1) {
-        assert.equal(state.insertions.length, 0, 'cancelled recording wrote to the target');
+        const cancelled = state.insertions.slice(initial.insertions.length);
+        assert.deepEqual(cancelled.map(({ event, text, outcome }) => ({ event, text, outcome })), [
+          { event: 'cancel', text: '', outcome: 'cancelled' },
+        ]);
+        writeFileSync(join(app.dirs.dumps, 'capsule-cancel.json'), JSON.stringify(cancelled));
         continue;
       }
       const text = turns[index];
