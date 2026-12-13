@@ -89,6 +89,7 @@ pub(super) async fn wait_and_shutdown(host: Arc<crate::Host>, signals: Option<Si
         if let Some(backend) = host.backend.as_ref() {
             // Core owns microphone, processing jobs, remote input and sync
             // cancellation; use its shutdown lifecycle rather than finalize.
+            host.voice_edit.revoke(backend).await;
             backend.shutdown().await.map_err(|_| ())?;
         }
         let cleanup_host = host.clone();
@@ -141,11 +142,16 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
                 let blocked = state.apply(event);
                 login::fence_capture(blocked);
                 if blocked {
+                    if let Some(desktop) = host.desktop.get() { desktop.suspend(); }
                     restore_access |= host.text_access.status()["enabled"] == true;
                     host.text_access.disable();
                     openless_linux_host::remote_desktop::suspend();
                     let wallet=openless_linux_host::sandbox_secret::begin_lock();
-                    let ask=host.ask.clone();if let Some(ask)=&ask{ask.revoke_fast();}
+                    let ask = host.ask.clone();
+                    if let Some(ask) = &ask {
+                        ask.desktop.hide();
+                        ask.revoke_fast();
+                    }
                     // Never join a possibly stuck driver or wait on a wallet
                     // commit from the login1 callback. Native close is tracked
                     // independently by CaptureGuard and the inhibitor deadline.
@@ -154,6 +160,22 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
                     if let Some(runtime)=&host.runtime{
                         if let Some(backend)=host.backend.clone(){
                             runtime.block_on(host.voice_edit.revoke(&backend));
+                            if host.desktop.get().is_some_and(|desktop| desktop.active()) {
+                                let core = backend.clone();
+                                let login_sequence = sequence.clone();
+                                runtime.spawn(async move {
+                                    if let Ok(snapshot) = core.services().selection_voice.snapshot().await {
+                                        if let Some(id) = snapshot.session_id {
+                                            if login_sequence.load(Ordering::Acquire) == generation {
+                                                let _ = core.services().selection_voice.cancel(Some(id)).await;
+                                            }
+                                        }
+                                    }
+                                    if login_sequence.load(Ordering::Acquire) == generation {
+                                        let _ = core.services().qa.dismiss().await;
+                                    }
+                                });
+                            }
                             let recording=backend.snapshot().dictation.session_id;let current=sequence.clone();
                             runtime.spawn(async move{
                                 if let Some(id)=recording{let _=backend.cancel_dictation(Some(id)).await;}

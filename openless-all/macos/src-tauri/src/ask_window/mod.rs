@@ -33,8 +33,8 @@ use openless_core::{CapsulePayload, DictationHotkeyEdge, OpenLessBackend};
 use parking_lot::Mutex;
 
 use tauri::{
-    webview::PageLoadEvent, AppHandle, Manager, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    webview::PageLoadEvent, AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
 };
 
 use capture::{Invocation, Trigger};
@@ -300,6 +300,7 @@ impl Desktop {
 
     pub(crate) fn shutdown(&self) {
         hotkey::set_suspended(true);
+        native::stop(&self.app);
         self.invocation_epoch.fetch_add(1, Ordering::AcqRel);
         self.pending_open.store(0, Ordering::Release);
         self.external_target_epoch.store(0, Ordering::Release);
@@ -315,7 +316,9 @@ impl Desktop {
             && self.focused.load(Ordering::Acquire)
             && foreground.is_some_and(|foreground| {
                 if native::active() {
-                    if !native::is_panel(foreground.pid) { return false; }
+                    if !native::is_panel(foreground.pid) {
+                        return false;
+                    }
                 } else if foreground.pid != std::process::id() {
                     return false;
                 }
@@ -429,7 +432,9 @@ impl Desktop {
     }
 
     fn on_window_event(self: &Arc<Self>, event: &WindowEvent) {
-        if native::active() { return; }
+        if native::active() {
+            return;
+        }
         match event {
             WindowEvent::Focused(true) => {
                 self.focused.store(true, Ordering::Release);
@@ -488,7 +493,11 @@ impl Desktop {
                 return;
             }
             if native::active() {
-                native::emit(&desktop.app, "ask:window", serde_json::json!({"type":"activated"}));
+                native::emit(
+                    &desktop.app,
+                    "ask:window",
+                    serde_json::json!({"type":"activated"}),
+                );
                 return;
             }
             if let Some(window) = desktop
@@ -508,12 +517,26 @@ impl Desktop {
         });
     }
 
-    fn valid_open(&self, generation: u64, original: Option<u32>, placement: Option<&Placement>) -> bool {
-        if self.invocation_epoch.load(Ordering::Acquire) != generation { return false; }
-        if placement.is_some_and(|place| !place.0.is_current()) || original.is_some_and(|pid| {
-            capture::foreground().map(|foreground| foreground.pid) != Some(pid)
-        }) {
-            let _ = self.external_target_epoch.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
+    fn valid_open(
+        &self,
+        generation: u64,
+        original: Option<u32>,
+        placement: Option<&Placement>,
+    ) -> bool {
+        if self.invocation_epoch.load(Ordering::Acquire) != generation {
+            return false;
+        }
+        if placement.is_some_and(|place| !place.0.is_current())
+            || original.is_some_and(|pid| {
+                capture::foreground().map(|foreground| foreground.pid) != Some(pid)
+            })
+        {
+            let _ = self.external_target_epoch.compare_exchange(
+                generation,
+                0,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
             return false;
         }
         true
@@ -583,7 +606,10 @@ impl Desktop {
             return Ok(());
         }
         let chord = chord.map(|start| start && self.ports.auto_voice_on_open());
-        if self.present_panel(placement.clone(), original_foreground, generation, chord).await? {
+        if self
+            .present_panel(placement.clone(), original_foreground, generation, chord)
+            .await?
+        {
             return Ok(());
         }
         let window = ensure_window(&self.app, self)?;

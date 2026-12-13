@@ -403,9 +403,13 @@ impl Ask {
     }
 
     fn apply_layout(&mut self, context: &Context, layout: &Value) {
-        let Some(generation) = layout["generation"].as_u64() else { return };
+        let Some(generation) = layout["generation"].as_u64() else {
+            return;
+        };
         let expanded = layout["expanded"] == true;
-        if self.presentation.is_some_and(|old| old > generation || (old == generation && (!expanded || self.expanded))) {
+        if self.presentation.is_some_and(|old| {
+            old > generation || (old == generation && (!expanded || self.expanded))
+        }) {
             return;
         }
         self.presentation = Some(generation);
@@ -416,12 +420,19 @@ impl Ask {
                 (x.as_f64(), y.as_f64(), width.as_f64(), height.as_f64())
             {
                 self.expanded = expanded;
-                context.send_viewport_cmd(ViewportCommand::InnerSize(vec2(width as f32, height as f32)));
-                context.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(x as f32, y as f32)));
+                context.send_viewport_cmd(ViewportCommand::InnerSize(vec2(
+                    width as f32,
+                    height as f32,
+                )));
+                context.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(
+                    x as f32, y as f32,
+                )));
                 return;
             }
         }
-        if expanded { self.expand(context); }
+        if expanded {
+            self.expand(context);
+        }
     }
 
     fn expand(&mut self, context: &Context) {

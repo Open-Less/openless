@@ -321,7 +321,7 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
             if !arguments.is_object() {
                 return json!({"ok": false, "error": "arguments must be an object"});
             }
-            match crate::dispatch_control(host, command, &arguments) {
+            match crate::dispatch_client(host, command, &arguments) {
                 Ok(value) => json!({"ok": true, "result": value}),
                 Err(error) => crate::control_error(error),
             }

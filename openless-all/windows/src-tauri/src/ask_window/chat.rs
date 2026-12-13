@@ -168,8 +168,13 @@ impl AskHost {
                     let Some(host) = ui.try_state::<Arc<Self>>() else {
                         return;
                     };
-                    let next = host.backend.get_preferences().qa_save_history;
-                    if host.keep_history.swap(next, Ordering::AcqRel) && !next {
+                    let prefs = host.backend.get_preferences();
+                    if super::native::active() {
+                        super::native::emit(&ui, "ask:window", json!({
+                            "type": "themeChanged", "themeMode": prefs.theme_mode,
+                        }));
+                    }
+                    if host.keep_history.swap(prefs.qa_save_history, Ordering::AcqRel) && !prefs.qa_save_history {
                         if let Some(desktop) = ui.try_state::<Arc<super::Desktop>>() {
                             let _ = desktop.hide_current();
                         } else {
@@ -673,7 +678,7 @@ pub async fn ask_submit(
     request: ask::AskSubmit,
 ) -> IpcResult {
     authorize(&window)?;
-    submit(window.app_handle(), host, request).await
+    submit(window.app_handle(), host, request, None).await
 }
 
 #[tauri::command]

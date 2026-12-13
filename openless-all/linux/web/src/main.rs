@@ -978,6 +978,14 @@ fn control_error(error: openless_core::BackendError) -> Value {
     json!({"ok":false,"error":error.message,"errorCode":error.code,"retryable":error.retryable})
 }
 
+// The desktop bridge consumes these paths locally. Never pass them to HTTP or ctl clients.
+fn dispatch_client(host: &Host, command: &str, args: &Value) -> Result<Value, openless_core::BackendError> {
+    if matches!(command, "pick_quick_note_directory" | "pick_vocab_file" | "pick_style_pack_icon") {
+        return Err(openless_core::BackendError::new(openless_core::BackendErrorCode::PermissionDenied, "Desktop picker required"));
+    }
+    dispatch_control(host, command, args)
+}
+
 /// Commands with native write effects retain Core's error classification across
 /// both transports. In particular, an unknown outcome is never a retry hint.
 fn dispatch_control(host: &Host, command: &str, args: &Value) -> Result<Value, openless_core::BackendError> {
@@ -2381,7 +2389,7 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
                 .and_then(|value| value.as_str())
                 .ok_or_else(|| invalid("缺少 command".into()))?;
             let args = message.get("args").cloned().unwrap_or_else(|| json!({}));
-            dispatch_control(host, command, &args)
+            dispatch_client(host, command, &args)
         })();
         // 全量命令日志：前端只显示友好文案，排障必须能看到到底调了什么。
         if !matches!(message_command(&body).as_str(), "ask_native_focus" | "ask_sync_editor") {

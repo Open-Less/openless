@@ -6,11 +6,11 @@ fn current(app: &AppHandle, host: AskState<'_>) -> IpcResult {
         "themeMode": host.backend.get_preferences().theme_mode,
         "platform": std::env::consts::OS,
     });
-        if let Some(desktop) = app.try_state::<Arc<super::Desktop>>() {
-            let (epoch, request) = desktop.composer_focus();
-            status["focusEpoch"] = json!(epoch);
-            status["focusRequest"] = json!(request);
-        }
+    if let Some(desktop) = app.try_state::<Arc<super::Desktop>>() {
+        let (epoch, request) = desktop.composer_focus();
+        status["focusEpoch"] = json!(epoch);
+        status["focusRequest"] = json!(request);
+    }
     Ok(status)
 }
 
@@ -52,9 +52,12 @@ fn snapshot(app: &AppHandle, host: AskState<'_>, conversation_id: Uuid) -> IpcRe
     Ok(snapshot)
 }
 
-fn set_turn_reference(app: &AppHandle, host: AskState<'_>,
+fn set_turn_reference(
+    app: &AppHandle,
+    host: AskState<'_>,
     conversation_id: Uuid,
-    text: String,) -> IpcResult {
+    text: String,
+) -> IpcResult {
     if text.trim().is_empty() {
         return Err(wire::error(BackendError::new(
             BackendErrorCode::InvalidArgument,
@@ -81,8 +84,7 @@ fn set_turn_reference(app: &AppHandle, host: AskState<'_>,
     )
 }
 
-fn revoke_turn_reference(app: &AppHandle, host: AskState<'_>,
-    conversation_id: Uuid,) -> IpcResult {
+fn revoke_turn_reference(app: &AppHandle, host: AskState<'_>, conversation_id: Uuid) -> IpcResult {
     let _guard = host.attachment_gate.lock();
     if host.current() == Some(conversation_id) && host.service.current_is_transient() {
         host.clear_session();
@@ -93,8 +95,12 @@ fn revoke_turn_reference(app: &AppHandle, host: AskState<'_>,
     Ok(Value::Null)
 }
 
-async fn submit(app: &AppHandle, host: AskState<'_>,
-    request: ask::AskSubmit,) -> IpcResult {
+async fn submit(
+    app: &AppHandle,
+    host: AskState<'_>,
+    request: ask::AskSubmit,
+    panel_pid: Option<u32>,
+) -> IpcResult {
     let desktop = app.try_state::<Arc<super::Desktop>>();
     let conversation_id = request.conversation_id;
     let active_desktop = desktop.as_ref().map(|desktop| Arc::clone(&**desktop));
@@ -109,7 +115,9 @@ async fn submit(app: &AppHandle, host: AskState<'_>,
                 "askReferenceNewConversationRequired",
             )));
         }
-        if !host.accepts_submission(conversation_id, active_desktop.as_deref()) {
+        if panel_pid.is_some_and(|pid| !super::native::is_panel(pid))
+            || !host.accepts_submission(conversation_id, active_desktop.as_deref())
+        {
             return Err(wire::error(BackendError::new(
                 BackendErrorCode::Cancelled,
                 "askSessionChanged",
@@ -119,7 +127,9 @@ async fn submit(app: &AppHandle, host: AskState<'_>,
         let backend = host.backend.clone();
         let reference_guard = host.context.submission_guard(conversation_id);
         let cancellation = host.fence.issue().requiring(move || {
-            (transient || backend.get_preferences().qa_save_history) && reference_guard()
+            panel_pid.is_none_or(super::native::is_panel)
+                && (transient || backend.get_preferences().qa_save_history)
+                && reference_guard()
         });
         let generation = desktop
             .as_ref()
@@ -141,9 +151,7 @@ async fn submit(app: &AppHandle, host: AskState<'_>,
     Ok(json!({"turnId":turn_id}))
 }
 
-fn cancel(host: AskState<'_>,
-    conversation_id: Uuid,
-    turn_id: Uuid,) -> IpcResult {
+fn cancel(host: AskState<'_>, conversation_id: Uuid, turn_id: Uuid) -> IpcResult {
     host.require_current(conversation_id).map_err(wire::error)?;
     host.service
         .cancel(AskTurnKey {
@@ -154,8 +162,12 @@ fn cancel(host: AskState<'_>,
     Ok(Value::Null)
 }
 
-async fn add_attachment(app: &AppHandle, parent: Option<&WebviewWindow>, host: AskState<'_>,
-    conversation_id: Uuid,) -> IpcResult {
+async fn add_attachment(
+    app: &AppHandle,
+    parent: Option<&WebviewWindow>,
+    host: AskState<'_>,
+    conversation_id: Uuid,
+) -> IpcResult {
     host.require_current(conversation_id).map_err(wire::error)?;
     let Some(file) = pick_attachment_file(app, parent)
         .await
@@ -170,10 +182,12 @@ async fn add_attachment(app: &AppHandle, parent: Option<&WebviewWindow>, host: A
         .map_err(wire::error)?))
 }
 
-async fn add_dropped_image(host: AskState<'_>,
+async fn add_dropped_image(
+    host: AskState<'_>,
     conversation_id: Uuid,
     display_name: String,
-    data_base64: String,) -> IpcResult {
+    data_base64: String,
+) -> IpcResult {
     host.require_current(conversation_id).map_err(wire::error)?;
     let file = decode_dropped_image(&display_name, &data_base64)
         .map_err(attachment_error)
@@ -184,9 +198,7 @@ async fn add_dropped_image(host: AskState<'_>,
         .map_err(wire::error)?))
 }
 
-fn remove_attachment(host: AskState<'_>,
-    conversation_id: Uuid,
-    attachment_id: Uuid,) -> IpcResult {
+fn remove_attachment(host: AskState<'_>, conversation_id: Uuid, attachment_id: Uuid) -> IpcResult {
     let _guard = host.attachment_gate.lock();
     let scope = host.scope(conversation_id).map_err(wire::error)?;
     if scope.remove(&attachment_id.to_string()) {
@@ -197,9 +209,11 @@ fn remove_attachment(host: AskState<'_>,
     Ok(Value::Null)
 }
 
-fn get_attachment_preview(host: AskState<'_>,
+fn get_attachment_preview(
+    host: AskState<'_>,
     conversation_id: Uuid,
-    attachment_id: Uuid,) -> IpcResult {
+    attachment_id: Uuid,
+) -> IpcResult {
     let scope = host.scope(conversation_id).map_err(wire::error)?;
     Ok(json!(scope
         .preview(&attachment_id.to_string())
@@ -207,10 +221,13 @@ fn get_attachment_preview(host: AskState<'_>,
         .map_err(wire::error)?))
 }
 
-fn open_source(app: &AppHandle, host: AskState<'_>,
+fn open_source(
+    app: &AppHandle,
+    host: AskState<'_>,
     conversation_id: Uuid,
     turn_id: Uuid,
-    source_id: String,) -> IpcResult {
+    source_id: String,
+) -> IpcResult {
     host.require_current(conversation_id).map_err(wire::error)?;
     let url = host
         .service
@@ -223,8 +240,7 @@ fn open_source(app: &AppHandle, host: AskState<'_>,
         )
         .map_err(wire::error)?;
     #[allow(deprecated)]
-    app
-        .shell()
+    app.shell()
         .open(url, None)
         .map_err(|_| json!({"code":"platform", "message":"Could not open this source."}))?;
     Ok(Value::Null)
@@ -250,10 +266,12 @@ fn check_expansion(host: AskState<'_>, conversation_id: Uuid, turn_id: Uuid) -> 
     Ok(Value::Null)
 }
 
-fn sync_editor(desktop: State<'_, Arc<super::Desktop>>,
+fn sync_editor(
+    desktop: State<'_, Arc<super::Desktop>>,
     focus_epoch: u64,
     focus_request: u64,
-    editor: super::voice::Editor,) -> IpcResult {
+    editor: super::voice::Editor,
+) -> IpcResult {
     if editor.mount_id.len() > 128 || editor.editor_id.len() > 128 {
         return Err(json!({"code":"invalid_argument","message":"Invalid Ask editor state."}));
     }
@@ -264,13 +282,17 @@ fn sync_editor(desktop: State<'_, Arc<super::Desktop>>,
     )))
 }
 
-fn ack_voice(desktop: State<'_, Arc<super::Desktop>>,
-    recording_id: openless_core::SessionId,) -> IpcResult {
+fn ack_voice(
+    desktop: State<'_, Arc<super::Desktop>>,
+    recording_id: openless_core::SessionId,
+) -> IpcResult {
     Ok(json!(desktop.acknowledge_voice_delivery(recording_id)))
 }
 
 fn ask_argument<T: serde::de::DeserializeOwned>(args: &Value, name: &str) -> Result<T, String> {
-    let value = args.get(name).ok_or_else(|| format!("Missing Ask argument {name}"))?;
+    let value = args
+        .get(name)
+        .ok_or_else(|| format!("Missing Ask argument {name}"))?;
     T::deserialize(value).map_err(|_| format!("Invalid Ask argument {name}"))
 }
 
@@ -280,9 +302,14 @@ fn native_ask(app: &AppHandle, command: &str, args: &Value) -> Result<Value, Str
     if !crate::build_identity::ask_anything_available() {
         return Err(super::UNAVAILABLE.into());
     }
-    let desktop = app.try_state::<Arc<super::Desktop>>().ok_or(super::UNAVAILABLE)?;
+    let desktop = app
+        .try_state::<Arc<super::Desktop>>()
+        .ok_or(super::UNAVAILABLE)?;
     if command == "ask_panel_disconnected" {
-        let pid = args.as_u64().and_then(|pid| u32::try_from(pid).ok()).ok_or("Invalid Ask PID")?;
+        let pid = args
+            .as_u64()
+            .and_then(|pid| u32::try_from(pid).ok())
+            .ok_or("Invalid Ask PID")?;
         desktop.panel_disconnected(pid);
         return Ok(Value::Null);
     }
@@ -292,7 +319,13 @@ fn native_ask(app: &AppHandle, command: &str, args: &Value) -> Result<Value, Str
     let turn = || ask_argument::<Uuid>(args, "turnId");
     let attachment = || ask_argument::<Uuid>(args, "attachmentId");
     let result = match command {
-        "ask_focused" => return desktop.panel_focus(pid, ask_argument(args, "sequence")?, ask_argument(args, "focused")?),
+        "ask_focused" => {
+            return desktop.panel_focus(
+                pid,
+                ask_argument(args, "sequence")?,
+                ask_argument(args, "focused")?,
+            )
+        }
         "ask_window_hide" => return desktop.hide_panel(pid).map(|()| Value::Null),
         "ask_current" => current(app, host).map(|mut status| {
             status["layout"] = desktop.panel_layout();
@@ -300,15 +333,37 @@ fn native_ask(app: &AppHandle, command: &str, args: &Value) -> Result<Value, Str
         }),
         "ask_new_conversation" => new_conversation(app, host),
         "ask_snapshot" => snapshot(app, host, conversation()?),
-        "ask_set_turn_reference" => set_turn_reference(app, host, conversation()?, ask_argument(args, "text")?),
+        "ask_set_turn_reference" => {
+            set_turn_reference(app, host, conversation()?, ask_argument(args, "text")?)
+        }
         "ask_revoke_turn_reference" => revoke_turn_reference(app, host, conversation()?),
-        "ask_submit" => tauri::async_runtime::block_on(submit(app, host, ask_argument(args, "request")?)),
+        "ask_submit" => tauri::async_runtime::block_on(submit(
+            app,
+            host,
+            ask_argument(args, "request")?,
+            Some(pid),
+        )),
         "ask_cancel" => cancel(host, conversation()?, turn()?),
-        "ask_add_attachment" => tauri::async_runtime::block_on(add_attachment(app, None, host, conversation()?)),
-        "ask_add_dropped_image" => tauri::async_runtime::block_on(add_dropped_image(host, conversation()?, ask_argument(args, "displayName")?, ask_argument(args, "dataBase64")?)),
+        "ask_add_attachment" => {
+            tauri::async_runtime::block_on(add_attachment(app, None, host, conversation()?))
+        }
+        "ask_add_dropped_image" => tauri::async_runtime::block_on(add_dropped_image(
+            host,
+            conversation()?,
+            ask_argument(args, "displayName")?,
+            ask_argument(args, "dataBase64")?,
+        )),
         "ask_remove_attachment" => remove_attachment(host, conversation()?, attachment()?),
-        "ask_get_attachment_preview" => get_attachment_preview(host, conversation()?, attachment()?),
-        "ask_open_source" => open_source(app, host, conversation()?, turn()?, ask_argument(args, "sourceId")?),
+        "ask_get_attachment_preview" => {
+            get_attachment_preview(host, conversation()?, attachment()?)
+        }
+        "ask_open_source" => open_source(
+            app,
+            host,
+            conversation()?,
+            turn()?,
+            ask_argument(args, "sourceId")?,
+        ),
         "ask_expand_chat" => {
             let id = conversation()?;
             check_expansion(host, id, turn()?).map_err(native_settings_error)?;
@@ -316,16 +371,28 @@ fn native_ask(app: &AppHandle, command: &str, args: &Value) -> Result<Value, Str
         }
         "ask_sync_editor" => {
             let editor: super::voice::Editor = ask_argument(args, "editor")?;
-            if editor.mount_id.is_empty() || editor.editor_id.is_empty() || editor.selection_start > editor.selection_end {
+            if editor.mount_id.is_empty()
+                || editor.editor_id.is_empty()
+                || editor.selection_start > editor.selection_end
+            {
                 return Err("Invalid Ask editor state".into());
             }
-            sync_editor(desktop, ask_argument(args, "focusEpoch")?, ask_argument(args, "focusRequest")?, editor)
+            sync_editor(
+                desktop,
+                ask_argument(args, "focusEpoch")?,
+                ask_argument(args, "focusRequest")?,
+                editor,
+            )
         }
         "ask_ack_voice" => ack_voice(desktop, ask_argument(args, "recordingId")?),
         _ => return Err("Unsupported native Ask command".into()),
     };
     result.map_err(|error| match error["reason"].as_str() {
-        Some(reason @ ("askReferenceUnavailable" | "askReferenceNewConversationRequired" | "askSessionChanged")) => reason.to_owned(),
+        Some(
+            reason @ ("askReferenceUnavailable"
+            | "askReferenceNewConversationRequired"
+            | "askSessionChanged"),
+        ) => reason.to_owned(),
         _ => native_settings_error(error),
     })
 }

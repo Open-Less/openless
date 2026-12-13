@@ -177,6 +177,9 @@ impl Desktop {
         drop(state);
         self.dispose(old);
     }
+    pub fn visible(&self) -> bool {
+        self.state.lock().unwrap().visible
+    }
     pub fn is_focused(&self) -> bool {
         self.state.lock().unwrap().focused()
     }

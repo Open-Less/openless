@@ -290,6 +290,7 @@ impl Desktop {
 
     pub(crate) fn shutdown(&self) {
         hotkey::set_suspended(true);
+        native::stop(&self.app);
         self.invocation_epoch.fetch_add(1, Ordering::AcqRel);
         self.pending_open.store(0, Ordering::Release);
         self.external_target_epoch.store(0, Ordering::Release);

@@ -17,14 +17,25 @@ pub(super) struct Desktop {
 }
 
 impl Desktop {
-    pub(super) fn stop(&self) {
-        self.stopped.store(true, Ordering::Release);
-        self.stop_events.notify_one();
+    pub(super) fn active(&self) -> bool {
+        !self.stopped.load(Ordering::Acquire)
+    }
+
+    pub(super) fn suspend(&self) {
         self.panels.stop();
+        *self.intent.lock().unwrap() = None;
+    }
+
+    pub(super) fn stop(&self) -> bool {
+        if self.stopped.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        self.stop_events.notify_one();
+        self.suspend();
         self.main.stop();
+        true
     }
 }
-
 
 pub(super) fn initialize(host: &Arc<crate::Host>) -> bool {
     if !requested(
@@ -55,10 +66,15 @@ pub(super) fn initialize(host: &Arc<crate::Host>) -> bool {
         .tag()
         .to_owned();
     let panel_host = Arc::downgrade(host);
-    let panels = Panels::new(runtime.handle().clone(), executable.clone(), locale.clone(), move |panel, command, args| {
-        let host = panel_host.upgrade().ok_or("Desktop host stopped")?;
-        panels::dispatch(&host, panel, command, args)
-    });
+    let panels = Panels::new(
+        runtime.handle().clone(),
+        executable.clone(),
+        locale.clone(),
+        move |panel, command, args| {
+            let host = panel_host.upgrade().ok_or("Desktop host stopped")?;
+            panels::dispatch(&host, panel, command, args)
+        },
+    );
     let fallback_host = Arc::downgrade(host);
     let window = NativeWindow::new(
         runtime.handle().clone(),
@@ -70,7 +86,9 @@ pub(super) fn initialize(host: &Arc<crate::Host>) -> bool {
             crate::dispatch_control(&host, command, args).map_err(|error| error.to_string())
         },
         move || {
-            if let Some(host) = fallback_host.upgrade() { fallback(&host); }
+            if let Some(host) = fallback_host.upgrade() {
+                fallback(&host);
+            }
         },
     );
     let desktop = Desktop {
@@ -101,12 +119,14 @@ pub(super) fn initialize(host: &Arc<crate::Host>) -> bool {
                             break;
                         }
                         let shown = host.desktop.get().is_some_and(|window| {
-                            window.main
-                                .show()
-                                .map_err(|error| {
-                                    log::warn!("[linux-desktop] helper spawn failed: {error}");
-                                })
-                                .is_ok()
+                            window.active()
+                                && window
+                                    .main
+                                    .show()
+                                    .map_err(|error| {
+                                        log::warn!("[linux-desktop] helper spawn failed: {error}");
+                                    })
+                                    .is_ok()
                         });
                         if !shown {
                             fallback(&host);
@@ -134,8 +154,12 @@ pub(super) fn initialize(host: &Arc<crate::Host>) -> bool {
 
 fn fallback(host: &crate::Host) {
     if let Some(desktop) = host.desktop.get() {
-        if desktop.stopped.load(Ordering::Acquire) { return; }
-        desktop.stop();
+        if !desktop.stop() {
+            return;
+        }
+        if let Some(ask) = &host.ask {
+            ask.desktop.hide();
+        }
     }
     println!("OPENLESS_DESKTOP_FALLBACK");
     let _ = std::io::stdout().flush();

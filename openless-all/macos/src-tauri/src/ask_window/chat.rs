@@ -141,7 +141,9 @@ impl AskHost {
         if self.service.current_is_transient() {
             let id = self.current();
             self.clear_session();
-            super::native::emit(app, "ask-reference-invalidated",
+            super::native::emit(
+                app,
+                "ask-reference-invalidated",
                 json!({"conversationId":id,"reason":"askReferenceUnavailable"}),
             );
         }
@@ -175,8 +177,21 @@ impl AskHost {
                     let Some(host) = ui.try_state::<Arc<Self>>() else {
                         return;
                     };
-                    let next = host.backend.get_preferences().qa_save_history;
-                    if host.keep_history.swap(next, Ordering::AcqRel) && !next {
+                    let prefs = host.backend.get_preferences();
+                    if super::native::active() {
+                        super::native::emit(
+                            &ui,
+                            "ask:window",
+                            json!({
+                                "type": "themeChanged", "themeMode": prefs.theme_mode,
+                            }),
+                        );
+                    }
+                    if host
+                        .keep_history
+                        .swap(prefs.qa_save_history, Ordering::AcqRel)
+                        && !prefs.qa_save_history
+                    {
                         if let Some(desktop) = ui.try_state::<Arc<super::Desktop>>() {
                             let _ = desktop.hide_current();
                         } else {
@@ -677,7 +692,7 @@ pub async fn ask_submit(
     request: ask::AskSubmit,
 ) -> IpcResult {
     authorize(&window)?;
-    submit(window.app_handle(), host, request).await
+    submit(window.app_handle(), host, request, None).await
 }
 
 #[tauri::command]
@@ -744,7 +759,13 @@ pub fn ask_open_source(
     source_id: String,
 ) -> IpcResult {
     authorize(&window)?;
-    open_source(window.app_handle(), host, conversation_id, turn_id, source_id)
+    open_source(
+        window.app_handle(),
+        host,
+        conversation_id,
+        turn_id,
+        source_id,
+    )
 }
 
 pub(crate) struct DesktopPorts {
@@ -1071,15 +1092,18 @@ pub async fn ask_set_entry_settings(
 ) -> IpcResult {
     ensure_main_settings_window(&window)?;
     let store = host.entry_settings.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || write_entry_settings(&store, settings))
-        .await
-        .unwrap_or_else(|error| Err(error.to_string()));
+    let result =
+        tauri::async_runtime::spawn_blocking(move || write_entry_settings(&store, settings))
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()));
     settings_reply(result)
 }
 
 fn set_entry_settings_native(host: &AskHost, args: &Value) -> IpcResult {
     let settings: super::entry_settings::AskEntrySettingsPatch = serde_json::from_value(
-        args.get("settings").cloned().ok_or_else(|| json!({"code":"invalid_argument","message":"settings required"}))?,
+        args.get("settings")
+            .cloned()
+            .ok_or_else(|| json!({"code":"invalid_argument","message":"settings required"}))?,
     )
     .map_err(|_| json!({"code":"invalid_argument","message":"Invalid Ask entry settings."}))?;
     settings_reply(write_entry_settings(&host.entry_settings, settings))
@@ -1097,7 +1121,8 @@ pub(crate) fn native_settings(
     command: &str,
     args: &Value,
 ) -> Result<Value, String> {
-    if command == "ask_panel_disconnected" || command == "ask_focused"
+    if command == "ask_panel_disconnected"
+        || command == "ask_focused"
         || openless_tauri_shared::ask_window::allowlist::restricted_command_allowed(command)
     {
         return native_ask(app, command, args);
@@ -1114,7 +1139,10 @@ pub(crate) fn native_settings(
                 .get("permissions")
                 .cloned()
                 .ok_or_else(|| "permissions required".to_owned())
-                .and_then(|value| serde_json::from_value(value).map_err(|_| "Invalid Ask read permissions.".to_owned()))?;
+                .and_then(|value| {
+                    serde_json::from_value(value)
+                        .map_err(|_| "Invalid Ask read permissions.".to_owned())
+                })?;
             set_read_permissions(app, host.inner().as_ref(), permissions)
         }
         "ask_get_context_permission" => get_context_permission(host.inner().as_ref()),
