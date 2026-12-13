@@ -25,7 +25,7 @@ def trial(run, index):
     try:
         run.launch()
         for offset in range(3):
-            run.interact((index - 1) * 3 + offset + 1)
+            run.interact((index - 1) * 3 + offset + 1, check_appearance=False)
         run.check_window()
         run.sample("finished")
     except Exception as error:

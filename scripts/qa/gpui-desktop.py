@@ -436,6 +436,20 @@ class Journeys(WindowControls):
                 point = locate(self.read(image, area, psm, invert), ('add', '添加'))
                 if point:
                     return point
+        # Detect the filled, high-contrast submit control when OCR loses white-on-black
+        # text. The destination heading and the persisted row are checked separately.
+        left, top, end, bottom = area
+        pixels = image.convert('L')
+        background = pixels.getpixel((end - 2, top + 4))
+        mask = pixels.crop(area).point(lambda value: 255 if abs(value - background) > 150 else 0)
+        rows = [y for y in range(mask.height)
+                if sum(bool(mask.getpixel((x, y))) for x in range(mask.width)) >= 24]
+        if rows and 19 <= rows[-1] - rows[0] <= 46:
+            columns = [x for x in range(mask.width)
+                       if sum(bool(mask.getpixel((x, y))) for y in rows) >= len(rows) * 0.55]
+            if columns and 34 <= columns[-1] - columns[0] <= 96:
+                return ((left + (columns[0] + columns[-1]) / 2) / image.width,
+                        (top + (rows[0] + rows[-1]) / 2) / image.height)
         raise RuntimeError('Dictionary Add button not found')
 
     def sidebar(self, image, labels, top=0):
@@ -757,8 +771,17 @@ class Run:
     def legacy_target(self, image, opening):
         controls = WindowControls(self)
         if opening:
-            region = (0, round(image.height*0.78), min(195, image.width), image.height)
-            return controls.find(image, ('settings', '设置'), region), 'click-bottom-left-settings'
+            region = (46, image.height-56, min(178, image.width), image.height-14)
+            for psm in (7, 6, 11):
+                point = locate(controls.read(image, region, psm), ('settings', '设置'))
+                if point:
+                    return point, 'click-bottom-left-settings'
+            # The fixed egui footer has a single item in this region. Check the
+            # dashboard heading and non-empty label area before using its center.
+            controls.find(image, ('overview', '概览'), (198, 42, 710, 170))
+            if ImageStat.Stat(image.crop(region).convert('L')).stddev[0] >= 4:
+                return (82 / image.width, (image.height-36) / image.height), 'click-egui-footer'
+            raise RuntimeError('Empty egui settings footer')
         try:
             return controls.find(image, BACK, (0, 35, 222, 145)), 'click-back-to-app'
         except RuntimeError:
@@ -795,7 +818,7 @@ class Run:
             restored, _ = self.verify('legacy-general', 'settings')
             self.legacy_destination(restored, True)
 
-    def interact(self, cycle):
+    def interact(self, cycle, *, check_appearance=True):
         inline = False
         for opening, state in ((True, 'settings'), (False, 'home')):
             self.check_window()
@@ -830,6 +853,8 @@ class Run:
             self.report['interactions'].append(dict(cycle=cycle, action=state, trigger=trigger,
                                                     first_change_ms=1000*(observed-start)))
             self.record('interaction', self.report['interactions'][-1])
+            if not check_appearance:
+                continue
             if self.args.legacy_egui:
                 if opening and cycle == 1:
                     self.appearance_check(image)

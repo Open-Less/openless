@@ -69,6 +69,8 @@ pub struct Desktop {
     period: usize,
     metric: usize,
     show_apps: bool,
+    downloads: std::collections::BTreeMap<String, openless_core::LocalAsrDownloadProgress>,
+    tested_model: Option<Box<openless_core::LocalAsrTestResult>>,
     capsule: Option<gpui::WindowHandle<Capsule>>,
     transcript: TranscriptAccumulator,
     session: Option<openless_core::SessionId>,
@@ -157,6 +159,8 @@ impl Desktop {
             period: 7,
             metric: 0,
             show_apps: false,
+            downloads: Default::default(),
+            tested_model: None,
             capsule: None,
             transcript: TranscriptAccumulator::default(),
             session: None,
@@ -366,6 +370,7 @@ impl Desktop {
                 }
             }
             Message::Loaded(..) | Message::Finished(..) => return,
+            Message::ModelTest(result) => self.tested_model = Some(result),
             Message::Failure(error) => self.notice = Some(error),
             Message::PlaybackEnded(generation, result) => self.playback_ended(generation, result),
             Message::HistoryPreview(id, text) => {
@@ -406,6 +411,26 @@ impl Desktop {
                     self.data.credentials = Some(status)
                 }
                 BackendEventKind::QaState(_) if self.page == Page::Ask => self.reload(cx),
+                BackendEventKind::LocalAsrDownloadProgress(progress) => {
+                    use openless_core::LocalAsrDownloadPhase::*;
+                    match progress.phase {
+                        Started | Progress => {
+                            self.downloads.insert(progress.model_id.clone(), progress);
+                            if self.page != Page::Models {
+                                return;
+                            }
+                        }
+                        Cancelled | Finished | Failed => {
+                            self.downloads.remove(&progress.model_id);
+                            if let Some(error) = progress.error {
+                                self.notice = Some(error);
+                            }
+                            if self.page == Page::Models {
+                                self.reload(cx);
+                            }
+                        }
+                    }
+                }
                 BackendEventKind::PreferencesChanged(_) => self.reload(cx),
                 BackendEventKind::CloudSyncStateChanged(_)
                 | BackendEventKind::CloudSyncRestoreCompleted(_)

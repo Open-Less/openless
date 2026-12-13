@@ -80,7 +80,6 @@ jobs:
           set -euo pipefail
           rustup update stable --no-self-update
           cd "$APP"
-          if [[ ! -f Cargo.lock ]]; then cargo +stable generate-lockfile; fi
           cp Cargo.lock "$RUN_ROOT/report/"
           cargo +stable tree --locked --edges normal --prefix none > "$RUN_ROOT/report/runtime.txt"
           if grep -E '^(tauri|wry|webkit2gtk|webview2-com) v' "$RUN_ROOT/report/runtime.txt"; then exit 1; fi

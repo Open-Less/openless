@@ -31,6 +31,7 @@ enum Message {
     Finished(u64, Result<()>),
     PlaybackEnded(Arc<std::sync::atomic::AtomicBool>, Result<()>),
     HistoryPreview(String, String),
+    ModelTest(Box<openless_core::LocalAsrTestResult>),
     Sync(u64, Box<desktop::SyncEvent>),
     Failure(String),
     Host(HostAction),
