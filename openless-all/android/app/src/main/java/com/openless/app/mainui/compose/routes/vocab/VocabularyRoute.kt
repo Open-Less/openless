@@ -46,10 +46,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.geometry.Offset
 import kotlin.math.roundToInt
-
-internal fun accumulateRestoredScrollPosition(currentPosition: Int, consumed: Int): Int =
-    (currentPosition + consumed).coerceAtLeast(0)
 import kotlinx.coroutines.flow.first
+
 import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.bridge.Issue14UiError
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
@@ -61,6 +59,9 @@ import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import com.openless.app.mainui.compose.designsystem.OpenLessTokens
 import com.openless.app.mainui.compose.navigation.ScrollPositionPx
 import com.openless.app.mainui.screens.NativeVocabulary
+
+internal fun accumulateRestoredScrollPosition(currentPosition: Int, consumed: Int): Int =
+    (currentPosition + consumed).coerceAtLeast(0)
 
 @Immutable
 enum class VocabularyFilter(val label: String) {
