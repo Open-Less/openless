@@ -52,6 +52,7 @@ class ComposeMainHost(
     context: Context,
     gateway: NativeUiGateway,
     private val initialRestoration: Issue14Restoration,
+    private val initialStyleRestoration: ComposeActivityRestoration? = null,
     initialMigrationNotice: String? = null,
     private val onReturnToViews: (String) -> Unit,
     private val onOverviewIntent: (OverviewIntent) -> Unit = {},
@@ -61,9 +62,10 @@ class ComposeMainHost(
     private val onStyleEffect: (StyleRouteEffect) -> Unit = {},
     private val onSettingsEffect: (SettingsRouteEffect) -> Unit = {},
 ) : AutoCloseable {
-    private val normalizedInitialRestoration = ComposeActivityRestoration.toCompose(initialRestoration)
+    private val normalizedInitialRestoration = initialStyleRestoration
+        ?: ComposeActivityRestoration.from(initialRestoration)
     private val stateHolder: MutableState<ComposeHostState> = mutableStateOf(
-        composeHostStateForInitialFrame(normalizedInitialRestoration, initialMigrationNotice),
+        composeHostStateForInitialFrame(initialRestoration, initialMigrationNotice, normalizedInitialRestoration),
     )
     private val adapter = Issue14LifecycleAdapter(
         context = context.applicationContext,
@@ -173,13 +175,14 @@ class ComposeMainHost(
                 onVocabularyIntent(intent.value)
                 bridgeIntentForVocabularyIntent(intent.value)?.let(adapter::dispatch)
             is ComposeHostIntent.PrimaryNavigation -> {
+                val previous = state.primaryNavigation
                 val reduction = com.openless.app.mainui.compose.navigation.reducePrimaryNavigation(
-                    state.primaryNavigation,
+                    previous,
                     intent.value,
                 )
                 stateHolder.value = stateHolder.value.copy(primaryNavigation = reduction.state)
                 if (reduction.consumed &&
-                    (reduction.state.route != state.primaryNavigation.route ||
+                    (reduction.state.route != previous.route ||
                         intent.value is PrimaryNavigationIntent.Back)
                 ) {
                     dispatchPrimaryRoute(reduction.state)
@@ -397,8 +400,25 @@ internal fun ComposeHostState.afterSuccessfulStart(): ComposeHostState = copy(ho
 internal fun composeHostStateForInitialFrame(
     restoration: Issue14Restoration,
     migrationNotice: String?,
+    restored: ComposeActivityRestoration? = null,
 ): ComposeHostState {
-    val normalized = ComposeActivityRestoration.toCompose(restoration)
+    val normalized = restored ?: ComposeActivityRestoration.from(restoration)
+    val styleRestored = reduceStyleRoute(
+        StyleRouteState.initial(),
+        StyleRouteIntent.Restore(normalized.styleQuery, normalized.styleEditMode, normalized.activeStyleId),
+    ).state
+    val settingsRestored = reduceSettingsRoute(
+        SettingsRouteState.initial(),
+        SettingsRouteIntent.Restore(normalized.settingsQuery, normalized.settingsDraft),
+    ).state.let { restored ->
+        normalized.settingsPendingSave?.let { pending ->
+            restored.copy(
+                saveGeneration = pending.generation,
+                pendingSave = pending,
+                feedback = com.openless.app.mainui.compose.routes.settings.SettingsRouteFeedback.Saving,
+            )
+        } ?: restored
+    }
     return ComposeHostState(
         bridge = Issue14UiState(
             lifecycle = LifecycleState.STOPPED,
@@ -423,6 +443,8 @@ internal fun composeHostStateForInitialFrame(
                 )
             },
         ),
+        style = styleRestored,
+        settings = settingsRestored,
         migrationNotice = migrationNotice,
     )
 }

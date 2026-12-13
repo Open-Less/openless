@@ -99,6 +99,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        val composeRestoration = savedInstanceState?.let(ComposeActivityRestoration::fromBundle)
         destination = savedInstanceState?.getString("main.destination")?.let { name ->
             MainDestination.values().firstOrNull { it.name == name }
                 ?: MainDestination.values().firstOrNull { it.name.equals(name, ignoreCase = true) }
@@ -115,7 +116,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         if (savedInstanceState == null) readEntryIntent(intent)
         hostMode = HostModeResolver.resolve(intent, BuildConfig.DEBUG)
         if (hostMode == HostMode.COMPOSE) {
-            installComposeHost()
+            installComposeHost(composeRestoration)
             installComposeBackHandler()
             return
         }
@@ -261,14 +262,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     override fun onSaveInstanceState(outState: Bundle) {
         if (hostMode == HostMode.COMPOSE) {
             composeHost?.saveRestoration()?.let { restoration ->
-                val mapped = ComposeActivityRestoration.from(restoration)
-                outState.putBoolean("main.uncertainMutation", mapped.uncertainMutation)
-                outState.putString("main.destination", mapped.route)
-                outState.putString("main.section", mapped.section)
-                outState.putStringArrayList("main.stack", ArrayList(mapped.backStack))
-                val positions = Bundle()
-                mapped.scrollPositions.forEach { (key, value) -> positions.putInt(key, value) }
-                outState.putBundle("main.scrolls", positions)
+                ComposeActivityRestoration.writeTo(ComposeActivityRestoration.from(restoration), outState)
             }
             super.onSaveInstanceState(outState)
             return
@@ -283,7 +277,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         outState.putBundle("main.scrolls", positions)
         super.onSaveInstanceState(outState)
     }
-    private fun installComposeHost() {
+    private fun installComposeHost(savedComposeRestoration: ComposeActivityRestoration? = null) {
         val restoration = Issue14Restoration(
             route = composeRoute(destination),
             section = composeSection(section),
@@ -291,10 +285,12 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             backStack = backStack.toList(),
             uncertainMutation = uncertainMutation,
         )
+        val restored = savedComposeRestoration ?: ComposeActivityRestoration.from(restoration)
         composeHost = ComposeMainHost(
             context = applicationContext,
             gateway = gateway,
             initialRestoration = ComposeActivityRestoration.toCompose(restoration),
+            initialStyleRestoration = restored,
             initialMigrationNotice = if (voiceEditNotice) {
                 voiceEditNotice = false
                 "Voice edit is being migrated. No external text will be read, replaced, or written."
@@ -332,7 +328,14 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                 )
                 composeHost?.dispatch(ComposeHostIntent.Style(intent))
             }
-            is StyleRouteEffect.RequestRemoval -> Unit
+            is StyleRouteEffect.RequestRemoval -> composeHost?.dispatch(
+                ComposeHostIntent.Style(
+                    StyleRouteIntent.LoadFailed(
+                        composeHost?.state?.style?.requestGeneration ?: 0L,
+                        "Removing styles is unavailable in this native slice.",
+                    ),
+                ),
+            )
         }
     }
 
@@ -369,7 +372,21 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                                 effect.generation, SettingsRouteSaveFailure.Error("Invalid settings response"),
                             ) else SettingsRouteIntent.SaveSucceeded(effect.generation, typed)
                         },
-                        onFailure = { SettingsRouteIntent.SaveFailed(effect.generation, SettingsRouteSaveFailure.Error(it.message.orEmpty())) },
+                        onFailure = {
+                            val message = it.message.orEmpty()
+                            val expected = effect.request.expectedRevision
+                            val actual = Regex("actual(?:Preferences)?Revision\\D+(\\d+)", RegexOption.IGNORE_CASE)
+                                .find(message)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                            val failure = when {
+                                message.contains("settings changed since", ignoreCase = true) ||
+                                    message.contains("revision", ignoreCase = true) && message.contains("expected", ignoreCase = true) ->
+                                    SettingsRouteSaveFailure.Conflict(expected, actual)
+                                else -> SettingsRouteSaveFailure.Uncertain(
+                                    message.ifBlank { "Settings save outcome is unknown." },
+                                )
+                            }
+                            SettingsRouteIntent.SaveFailed(effect.generation, failure)
+                        },
                     )
                     composeHost?.dispatch(ComposeHostIntent.Settings(intent))
                 }
