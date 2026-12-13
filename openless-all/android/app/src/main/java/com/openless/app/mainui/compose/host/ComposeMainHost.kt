@@ -8,6 +8,17 @@ import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
 import com.openless.app.mainui.compose.bridge.LifecycleState
 import com.openless.app.mainui.compose.bridge.MutationState
+import com.openless.app.mainui.compose.history.GatewayHistoryPort
+import com.openless.app.mainui.compose.history.HistoryEffect
+import com.openless.app.mainui.compose.history.HistoryIntent
+import com.openless.app.mainui.compose.history.HistoryStateHolder
+import com.openless.app.mainui.compose.navigation.FabRoute
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
+import com.openless.app.mainui.compose.navigation.toFabRouteOrNull
+import com.openless.app.mainui.compose.overview.OverviewIntent
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEntry
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryRouteContract
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryUiState
 import com.openless.app.mainui.core.NativeUiGateway
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -16,11 +27,21 @@ sealed interface ComposeHostIntent {
     data object Retry : ComposeHostIntent
     data object ReturnToViews : ComposeHostIntent
     data object DismissMigrationNotice : ComposeHostIntent
+    data class PrimaryNavigation(val value: com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent) : ComposeHostIntent
+    data class Overview(val value: OverviewIntent) : ComposeHostIntent
+    data class HistorySecondary(val value: com.openless.app.mainui.compose.secondary.history.HistorySecondaryIntent) : ComposeHostIntent
+    data class HistoryQueryChanged(val value: String) : ComposeHostIntent
+    data class HistoryRecordOpened(val recordId: String) : ComposeHostIntent
     data class Bridge(val value: Issue14UiIntent) : ComposeHostIntent
 }
 
 data class ComposeHostState(
     val bridge: Issue14UiState = Issue14UiState(),
+    val primaryNavigation: com.openless.app.mainui.compose.navigation.PrimaryNavigationState =
+        com.openless.app.mainui.compose.navigation.PrimaryNavigationState.initial(),
+    val historySecondary: HistorySecondaryUiState? = null,
+    val history: com.openless.app.mainui.compose.history.HistoryUiState =
+        com.openless.app.mainui.compose.history.HistoryUiState(),
     val hostError: String? = null,
     val migrationNotice: String? = null,
     val nativeControlsUnavailableNotice: String =
@@ -34,6 +55,7 @@ class ComposeMainHost(
     private val initialRestoration: Issue14Restoration,
     initialMigrationNotice: String? = null,
     private val onReturnToViews: (String) -> Unit,
+    private val onHistoryEffect: (HistoryEffect) -> Unit = {},
 ) : AutoCloseable {
     private val normalizedInitialRestoration = ComposeActivityRestoration.toCompose(initialRestoration)
     private val stateHolder: MutableState<ComposeHostState> = mutableStateOf(
@@ -42,11 +64,27 @@ class ComposeMainHost(
     private val adapter = Issue14LifecycleAdapter(
         context = context.applicationContext,
         port = GatewayIssue14NativePort(gateway),
-        stateSink = { next -> stateHolder.value = stateHolder.value.copy(bridge = next) },
+        stateSink = { next ->
+            val route = primaryNavigationRouteForBridge(next)
+            stateHolder.value = stateHolder.value.copy(
+                bridge = next,
+                primaryNavigation = stateHolder.value.primaryNavigation.copy(
+                    route = route,
+                    activeFabRoute = route.toFabRouteOrNull(),
+                    fabMenuOpen = false,
+                ),
+            )
+        },
+    )
+    private val historyHolder = HistoryStateHolder(
+        port = GatewayHistoryPort(gateway),
+        stateSink = { next -> stateHolder.value = stateHolder.value.copy(history = next) },
+        effectSink = onHistoryEffect,
     )
     private val restorationLedger = ComposeHostRestorationLedger(normalizedInitialRestoration)
     private var started = false
     private var closed = false
+    private var historyRouteInstance = 0L
 
     val state: ComposeHostState get() = stateHolder.value
 
@@ -55,6 +93,7 @@ class ComposeMainHost(
         started = true
         try {
             adapter.onStart()
+            historyHolder.dispatch(HistoryIntent.Start)
             adapter.dispatch(Issue14UiIntent.Restore(restorationLedger.forStart()))
             stateHolder.value = stateHolder.value.afterSuccessfulStart()
         } catch (error: Throwable) {
@@ -76,6 +115,7 @@ class ComposeMainHost(
         val restorationFailure = captureTrustedActiveRestoration()
         started = false
         try {
+            historyHolder.dispatch(HistoryIntent.Stop)
             adapter.onStop()
             restorationLedger.capture(snapshot())
         } catch (error: Throwable) {
@@ -106,6 +146,62 @@ class ComposeMainHost(
             }
             ComposeHostIntent.ReturnToViews -> onReturnToViews(state.hostError ?: "Explicit candidate rollback")
             ComposeHostIntent.DismissMigrationNotice -> stateHolder.value = stateHolder.value.copy(migrationNotice = null)
+            is ComposeHostIntent.PrimaryNavigation -> {
+                if (intent.value is PrimaryNavigationIntent.OpenFabRoute &&
+                    intent.value.route == FabRoute.HISTORY
+                ) {
+                    stateHolder.value = stateHolder.value.copy(
+                        primaryNavigation = state.primaryNavigation.copy(fabMenuOpen = false),
+                    )
+                    openHistorySecondary(HistorySecondaryEntry.GLOBAL_FAB)
+                } else {
+                    val reduction = com.openless.app.mainui.compose.navigation.reducePrimaryNavigation(
+                        state.primaryNavigation,
+                        intent.value,
+                    )
+                    stateHolder.value = stateHolder.value.copy(primaryNavigation = reduction.state)
+                    bridgeIntentForPrimaryRoute(reduction.state.route)?.let(adapter::dispatch)
+                }
+            }
+            is ComposeHostIntent.Overview -> if (intent.value == OverviewIntent.OpenHistory) {
+                openHistorySecondary(HistorySecondaryEntry.STATISTIC_CARD)
+            } else bridgeIntentForOverviewIntent(
+                intent.value,
+                state.bridge.section,
+            )?.let(adapter::dispatch)
+            is ComposeHostIntent.HistoryQueryChanged -> stateHolder.value = stateHolder.value.copy(
+                historySecondary = state.historySecondary?.copy(query = intent.value),
+            )
+            is ComposeHostIntent.HistoryRecordOpened -> {
+                val current = state.historySecondary ?: return
+                stateHolder.value = stateHolder.value.copy(
+                    historySecondary = current.copy(
+                        route = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRouteContract.detail(
+                            current.route.entry,
+                            intent.recordId,
+                        ),
+                        detailOpen = true,
+                    ),
+                )
+                historyHolder.dispatch(HistoryIntent.SelectRecord(intent.recordId))
+            }
+            is ComposeHostIntent.HistorySecondary -> {
+                val current = state.historySecondary ?: return
+                val reduced = com.openless.app.mainui.compose.secondary.history.reduceHistorySecondary(
+                    current,
+                    intent.value,
+                    state.history.items,
+                )
+                stateHolder.value = stateHolder.value.copy(historySecondary = reduced.state)
+                when (val effect = reduced.effect) {
+                    is com.openless.app.mainui.compose.secondary.history.HistorySecondaryEffect.OpenDetail ->
+                        dispatch(ComposeHostIntent.HistoryRecordOpened(effect.route.recordId))
+                    com.openless.app.mainui.compose.secondary.history.HistorySecondaryEffect.NavigateBack -> handleBack()
+                    is com.openless.app.mainui.compose.secondary.history.HistorySecondaryEffect.PerformSelection,
+                    is com.openless.app.mainui.compose.secondary.history.HistorySecondaryEffect.PerformPeel,
+                    null -> Unit
+                }
+            }
             is ComposeHostIntent.Bridge -> adapter.dispatch(intent.value)
         }
     }
@@ -135,6 +231,19 @@ class ComposeMainHost(
     }
 
     fun handleBack(): Boolean {
+        val secondary = state.historySecondary
+        if (secondary != null) {
+            if (secondary.detailOpen) {
+                stateHolder.value = stateHolder.value.copy(historySecondary = secondary.copy(
+                    route = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute.List(secondary.route.entry),
+                    detailOpen = false,
+                ))
+                historyHolder.dispatch(HistoryIntent.CloseDetail)
+                return true
+            }
+            stateHolder.value = stateHolder.value.copy(historySecondary = null)
+            return true
+        }
         val current = state.bridge
         if (current.mutation == MutationState.IN_FLIGHT) return true
         val previous = current.backStack.lastOrNull()
@@ -166,6 +275,7 @@ class ComposeMainHost(
         val wasStarted = started
         started = false
         val closeFailure = closeAdapterWithFallback()
+        historyHolder.close()
         val outcome = closeOutcome(wasStarted, closeFailure == null)
         closed = outcome.closed
         val snapshotFailure = if (outcome.captureSnapshot) {
@@ -238,6 +348,16 @@ class ComposeMainHost(
             saved
         }
     }
+
+    private fun openHistorySecondary(entry: HistorySecondaryEntry) {
+        val route = when (entry) {
+            HistorySecondaryEntry.GLOBAL_FAB -> HistorySecondaryRouteContract.fromFab()
+            HistorySecondaryEntry.STATISTIC_CARD -> HistorySecondaryRouteContract.fromStatisticCard()
+        }
+        historyRouteInstance++
+        stateHolder.value = stateHolder.value.copy(historySecondary = HistorySecondaryUiState(route = route))
+        historyHolder.dispatch(HistoryIntent.RouteActivated(route.stableId, historyRouteInstance))
+    }
 }
 
 internal fun canRetryAfterStartFailure(stopFailure: Throwable?): Boolean = stopFailure == null
@@ -294,6 +414,9 @@ internal fun composeHostStateForInitialFrame(
             section = normalized.section,
             scrollPositions = normalized.scrollPositions.toMap(),
             backStack = normalized.backStack.toList(),
+        ),
+        primaryNavigation = com.openless.app.mainui.compose.navigation.PrimaryNavigationState(
+            route = primaryNavigationRouteForBridge(Issue14UiState(route = normalized.route, section = normalized.section)),
         ),
         migrationNotice = migrationNotice,
     )

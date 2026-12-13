@@ -2,13 +2,16 @@ package com.openless.app.mainui.compose.host
 
 import android.content.Intent
 import com.openless.app.mainui.compose.bridge.Issue14Restoration
-import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
-import com.openless.app.mainui.components.MainDestination
-import com.openless.app.mainui.components.MainDockModel
+import com.openless.app.mainui.compose.navigation.FabRoute
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEntry
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryRouteContract
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Locale
 
 class HostModeTest {
     @Test fun defaultsToViewsWithoutAnExplicitCandidate() {
@@ -24,34 +27,32 @@ class HostModeTest {
         assertEquals(true, ComposeHostState().nativeControlsUnavailableNotice.contains("Return to Views"))
     }
 
-    @Test fun composeDockOrderMatchesSharedCollapsedDockContract() {
-        val sharedOrder = MainDockModel.plan(MainDestination.OVERVIEW)
-            .let { it.primary + it.styles }
-            .map { entry -> requireNotNull(entry.destination).name.lowercase(Locale.ROOT) }
+    @Test fun hostRegistersOnlyTheM13HomeEntryNeededForTheStatisticCard() {
         assertEquals(
-            listOf("overview", "history", "vocabulary", "settings", "style"),
-            sharedOrder,
+            listOf("route.home"),
+            ComposeHostRouteRegistry.registrations.map { it.id.stableId },
         )
-        assertEquals(
-            sharedOrder,
-            ComposeHostDockContract.items.map { it.route },
-        )
-        assertEquals(
-            listOf("Overview", "History", "Vocabulary", "Settings", "Styles"),
-            ComposeHostDockContract.labels,
-        )
-        assertEquals(1, ComposeHostDockContract.selectedIndex("history"))
-        assertEquals("history", ComposeHostDockContract.routeAt(1))
+        assertEquals("route.home", ComposeHostRouteRegistry.registrationFor(" OVERVIEW ")?.id?.stableId)
+        assertEquals(null, ComposeHostRouteRegistry.registrationFor("vocabulary"))
     }
 
-    @Test fun composeDockNavigationPreservesActiveStyleSection() {
-        listOf("translation", "marketplace").forEach { section ->
-            val current = Issue14UiState(route = "style", section = section)
-            assertEquals(
-                Issue14UiIntent.Navigate(route = "history", section = section),
-                ComposeHostDockContract.navigationIntent(ComposeHostState(bridge = current), index = 1),
-            )
-        }
+    @Test fun historyEntryPointsResolveToTypedDocklessSecondaryRoutes() {
+        assertEquals(
+            HistorySecondaryEntry.GLOBAL_FAB,
+            HistorySecondaryRouteContract.fromFab().entry,
+        )
+        assertEquals(
+            HistorySecondaryEntry.STATISTIC_CARD,
+            HistorySecondaryRouteContract.fromStatisticCard().entry,
+        )
+        assertFalse(HistorySecondaryRouteContract.DOCK_IS_VISIBLE)
+    }
+
+    @Test fun globalFabHistoryIsOwnedByTheHostInsteadOfPrimaryRouteReduction() {
+        val intent = PrimaryNavigationIntent.OpenFabRoute(FabRoute.HISTORY)
+        assertEquals(FabRoute.HISTORY, intent.route)
+        assertEquals(PrimaryNavigationRoute.Home, ComposeHostState().primaryNavigation.route)
+        assertTrue(HistorySecondaryRouteContract.fromFab().stableId.isNotBlank())
     }
 
     @Test fun successfulStartClearsStaleHostError() {

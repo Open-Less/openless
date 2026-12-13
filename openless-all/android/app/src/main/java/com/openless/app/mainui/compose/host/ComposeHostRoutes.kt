@@ -1,0 +1,131 @@
+package com.openless.app.mainui.compose.host
+
+import com.openless.app.mainui.compose.bridge.ConnectionState
+import com.openless.app.mainui.compose.bridge.Issue14UiError
+import com.openless.app.mainui.compose.bridge.Issue14UiIntent
+import com.openless.app.mainui.compose.bridge.Issue14UiState
+import com.openless.app.mainui.compose.history.HistoryListPhase
+import com.openless.app.mainui.compose.history.HistoryUiState
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute
+import com.openless.app.mainui.compose.navigation.PrimaryRouteId
+import com.openless.app.mainui.compose.overview.OverviewBackendState
+import com.openless.app.mainui.compose.overview.OverviewCapabilityState
+import com.openless.app.mainui.compose.overview.OverviewDistributionState
+import com.openless.app.mainui.compose.overview.OverviewIntent
+import com.openless.app.mainui.compose.overview.OverviewUiState
+import com.openless.app.mainui.components.StyleSection
+import java.util.Locale
+
+/** Root routes that are rendered by the production Compose host. */
+data class ComposeHostRouteRegistration(
+    val id: PrimaryRouteId,
+    val bridgeRoute: String,
+)
+
+object ComposeHostRouteRegistry {
+    val registrations: List<ComposeHostRouteRegistration> = listOf(
+        ComposeHostRouteRegistration(PrimaryRouteId.HOME, "overview"),
+    )
+
+    fun registrationFor(route: String): ComposeHostRouteRegistration? =
+        registrations.firstOrNull { it.bridgeRoute == route.trim().lowercase(Locale.ROOT) }
+}
+
+internal fun bridgeIntentForOverviewIntent(
+    intent: OverviewIntent,
+    section: String = "my-styles",
+): Issue14UiIntent? = when (intent) {
+    OverviewIntent.RetryStartup -> Issue14UiIntent.RetryStartup
+    OverviewIntent.OpenSettings -> Issue14UiIntent.Navigate(route = "settings", section = section)
+    OverviewIntent.RetryHistory,
+    OverviewIntent.RetryActivity,
+    OverviewIntent.RequestMicrophonePermission,
+    OverviewIntent.StartRecording,
+    OverviewIntent.StopRecording,
+    OverviewIntent.CancelRecording,
+    is OverviewIntent.CopyResult,
+    OverviewIntent.OpenHistory -> null
+}
+
+
+internal fun overviewUiStateForBridge(state: Issue14UiState): OverviewUiState {
+    val backend = when (state.connection) {
+        ConnectionState.READY -> state.capabilities?.let { OverviewBackendState.Ready(it) }
+            ?: OverviewBackendState.Error("Native capabilities are unavailable.")
+        ConnectionState.FAILED -> OverviewBackendState.Error(issue14ErrorMessage(state.error))
+        ConnectionState.IDLE,
+        ConnectionState.CONNECTING -> OverviewBackendState.Connecting
+    }
+    val capability = (backend as? OverviewBackendState.Ready)?.let {
+        if (it.capabilities.voice) OverviewCapabilityState.Available
+        else OverviewCapabilityState.Unavailable("In-app dictation is unavailable.")
+    } ?: OverviewCapabilityState.Unknown
+    val distribution = (backend as? OverviewBackendState.Ready)?.let {
+        if (it.capabilities.readyForDistribution) OverviewDistributionState.Ready
+        else OverviewDistributionState.Warning("The native host is not ready for distribution.")
+    } ?: OverviewDistributionState.Unknown
+    return OverviewUiState(
+        backend = backend,
+        capability = capability,
+        distribution = distribution,
+    )
+}
+
+internal fun overviewUiStateForHost(
+    bridge: Issue14UiState,
+    history: HistoryUiState,
+): OverviewUiState = overviewUiStateForBridge(bridge).copy(
+    history = when (val phase = history.listPhase) {
+        HistoryListPhase.InitialLoading,
+        is HistoryListPhase.PageLoading,
+        is HistoryListPhase.Retrying -> com.openless.app.mainui.compose.overview.OverviewHistoryState.Loading
+        HistoryListPhase.Empty,
+        HistoryListPhase.Ready -> com.openless.app.mainui.compose.overview.OverviewHistoryState.Loaded(history.total.toLong())
+        is HistoryListPhase.Error -> com.openless.app.mainui.compose.overview.OverviewHistoryState.Error(
+            message = phase.message,
+            canRetry = phase.retryable,
+        )
+    },
+)
+
+internal fun primaryNavigationRouteForBridge(state: Issue14UiState): PrimaryNavigationRoute = when {
+    state.route.equals("overview", ignoreCase = true) -> PrimaryNavigationRoute.Home
+    state.route.equals("history", ignoreCase = true) -> PrimaryNavigationRoute.History(
+        section = styleSectionForBridge(state.section),
+    )
+    state.route.equals("vocabulary", ignoreCase = true) -> PrimaryNavigationRoute.Vocabulary
+    state.route.equals("settings", ignoreCase = true) -> PrimaryNavigationRoute.Settings
+    state.route.equals("style", ignoreCase = true) -> PrimaryNavigationRoute.Styles(
+        section = styleSectionForBridge(state.section),
+    )
+    else -> PrimaryNavigationRoute.Home
+}
+
+internal fun bridgeIntentForPrimaryRoute(route: PrimaryNavigationRoute): Issue14UiIntent? = when (route) {
+    PrimaryNavigationRoute.Home -> Issue14UiIntent.Navigate("overview")
+    is PrimaryNavigationRoute.History -> Issue14UiIntent.Navigate("history", route.section.bridgeValue())
+    PrimaryNavigationRoute.Vocabulary -> Issue14UiIntent.Navigate("vocabulary")
+    PrimaryNavigationRoute.Settings -> Issue14UiIntent.Navigate("settings")
+    is PrimaryNavigationRoute.Styles -> Issue14UiIntent.Navigate("style", route.section.bridgeValue())
+}
+
+private fun styleSectionForBridge(value: String): StyleSection = when (value.lowercase(Locale.ROOT)) {
+    "marketplace" -> StyleSection.MARKETPLACE
+    "translation" -> StyleSection.TRANSLATION
+    else -> StyleSection.MY_STYLES
+}
+
+private fun StyleSection.bridgeValue(): String = when (this) {
+    StyleSection.MY_STYLES -> "my-styles"
+    StyleSection.MARKETPLACE -> "marketplace"
+    StyleSection.TRANSLATION -> "translation"
+}
+
+private fun issue14ErrorMessage(error: Issue14UiError?): String = when (error) {
+    Issue14UiError.NativeUnavailable -> "Native data service unavailable."
+    is Issue14UiError.ContractViolation -> error.detail
+    is Issue14UiError.ExecutorRejected -> error.detail
+    is Issue14UiError.OperationFailed -> error.detail
+    Issue14UiError.MutationUncertain -> "Refresh before retrying an uncertain mutation."
+    null -> "Native data service unavailable."
+}

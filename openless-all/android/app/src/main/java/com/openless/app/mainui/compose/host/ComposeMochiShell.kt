@@ -21,58 +21,16 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.compose.bridge.ConnectionState
-import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
-import com.openless.app.mainui.compose.designsystem.OpenLessDock
 import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
 import com.openless.app.mainui.compose.designsystem.OpenLessMochiAdapter
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
+import com.openless.app.mainui.compose.components.dock.GlobalDockAndFab
+import com.openless.app.mainui.compose.navigation.GlobalNavigationAccessibilityLabels
+import com.openless.app.mainui.compose.routes.home.HomeRoute
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryScreen
 import com.openless.app.mainui.components.DockLabels
-import com.openless.app.mainui.components.MainDestination
-import com.openless.app.mainui.components.MainDockModel
-import java.util.Locale
-
-internal data class ComposeHostDockItem(
-    val route: String,
-    val label: String,
-)
-
-internal object ComposeHostDockContract {
-    private val collapsedPlan = MainDockModel.plan(MainDestination.OVERVIEW)
-    private val dockLabels = DockLabels(
-        overview = "Overview",
-        history = "History",
-        vocabulary = "Vocabulary",
-        settings = "Settings",
-        style = "Styles",
-        myStyles = "My styles",
-        marketplace = "Market",
-        translation = "Translate",
-    )
-
-    val items = (collapsedPlan.primary + collapsedPlan.styles).map { entry ->
-        val destination = requireNotNull(entry.destination) {
-            "Compose host dock entries must target a destination"
-        }
-        ComposeHostDockItem(
-            route = destination.name.lowercase(Locale.ROOT),
-            label = MainDockModel.label(entry, dockLabels),
-        )
-    }
-
-    val labels = items.map { it.label }
-
-    fun selectedIndex(route: String): Int =
-        items.indexOfFirst { it.route == route }.takeIf { it >= 0 } ?: 0
-
-    fun routeAt(index: Int): String = items[index].route
-
-    fun navigationIntent(state: ComposeHostState, index: Int): Issue14UiIntent.Navigate {
-        val route = routeAt(index)
-        return Issue14UiIntent.Navigate(route = route, section = state.bridge.section)
-    }
-}
 
 /**
  * The explicit Compose candidate shell. It owns presentation only; feature
@@ -119,8 +77,6 @@ private fun ComposeMochiShellContent(
     modifier: Modifier,
 ) {
     val tokens = OpenLessTheme.tokens
-    val selectedIndex = ComposeHostDockContract.selectedIndex(state.bridge.route)
-    val routeLabels = ComposeHostDockContract.labels
     val connectionCopy = when (state.bridge.connection) {
         ConnectionState.IDLE -> "Compose host is idle."
         ConnectionState.CONNECTING -> "Connecting native presentation bridge…"
@@ -129,17 +85,33 @@ private fun ComposeMochiShellContent(
     }
 
     Box(modifier = modifier) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(
-                    start = tokens.spacing.page,
-                    top = tokens.spacing.section,
-                    end = tokens.spacing.page,
-                    bottom = tokens.spacing.dockClearance,
-                ),
-            verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
-        ) {
+        if (state.historySecondary != null) {
+            HistorySecondaryScreen(
+                state = state.historySecondary,
+                records = state.history.items,
+                onQueryChange = { value -> onIntent(ComposeHostIntent.HistoryQueryChanged(value)) },
+                onIntent = { value -> onIntent(ComposeHostIntent.HistorySecondary(value)) },
+                onOpenRecord = { value -> onIntent(ComposeHostIntent.HistoryRecordOpened(value)) },
+            )
+            return@Box
+        }
+        when (state.primaryNavigation.route) {
+            com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Home -> HomeRoute(
+                state = overviewUiStateForHost(state.bridge, state.history),
+                onIntent = { onIntent(ComposeHostIntent.Overview(it)) },
+                modifier = Modifier.fillMaxSize(),
+            )
+            else -> Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        start = tokens.spacing.page,
+                        top = tokens.spacing.section,
+                        end = tokens.spacing.page,
+                        bottom = tokens.spacing.dockClearance,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+            ) {
         BasicText(
             text = "OpenLess",
             modifier = Modifier.semantics { heading() },
@@ -213,16 +185,14 @@ private fun ComposeMochiShellContent(
         }
 
             Spacer(modifier = Modifier.weight(1f))
+            }
         }
 
-        OpenLessDock(
-            labels = routeLabels,
-            selectedIndex = selectedIndex,
-            onSelected = { index ->
-                onIntent(ComposeHostIntent.Bridge(
-                    ComposeHostDockContract.navigationIntent(state, index),
-                ))
-            },
+        GlobalDockAndFab(
+            state = state.primaryNavigation,
+            labels = ComposeHostGlobalNavigationContract.labels,
+            accessibilityLabels = ComposeHostGlobalNavigationContract.accessibilityLabels,
+            onIntent = { onIntent(ComposeHostIntent.PrimaryNavigation(it)) },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(
@@ -232,4 +202,23 @@ private fun ComposeMochiShellContent(
                 ),
         )
     }
+}
+
+internal object ComposeHostGlobalNavigationContract {
+    val labels = DockLabels(
+        overview = "Overview",
+        history = "History",
+        vocabulary = "Vocabulary",
+        settings = "Settings",
+        style = "Styles",
+        myStyles = "My styles",
+        marketplace = "Market",
+        translation = "Translate",
+    )
+    val accessibilityLabels = GlobalNavigationAccessibilityLabels(
+        dock = "Primary navigation",
+        openFab = "Open navigation actions",
+        closeFab = "Close navigation actions",
+        fabMenu = "Navigation actions",
+    )
 }
