@@ -19,6 +19,29 @@ pub(super) struct Pending {
     lease: Option<u64>,
     reservation: tx::CandidateRequest,
 }
+// Keep lexicon hits in their original prefix (used by case-insensitive dedup below),
+// but reserve eight exact-decoder slots before composition can consume the pool.
+fn reserve_exact_and_composed(
+    texts: &mut Vec<(String, u16)>,
+    exact: &[String],
+    composed: &[String],
+    input: &str,
+) {
+    for text in exact
+        .iter()
+        .filter(|text| text.as_str() != input)
+        .take(8)
+        .chain(composed)
+    {
+        if texts.len() >= 28 {
+            break;
+        }
+        if !texts.iter().any(|(s, _)| s == text) {
+            texts.push((text.clone(), 0));
+        }
+    }
+}
+
 fn error(e: features::Error) -> Error {
     match e {
         features::Error::Privacy => Error::PrivacyDenied,
@@ -371,14 +394,13 @@ impl Controller {
         } else {
             Vec::new()
         };
-        for text in &composed {
-            if texts.len() >= 28 {
-                break;
-            }
-            if !texts.iter().any(|(s, _)| s == text) {
-                texts.push((text.clone(), 0));
-            }
-        }
+        let exact = p
+            .queries
+            .iter()
+            .zip(&results)
+            .find(|(query, _)| query.cost == 0 && query.text == p.input)
+            .map_or(&[][..], |(_, rows)| rows.as_slice());
+        reserve_exact_and_composed(&mut texts, exact, &composed, &p.input);
         // Fair round-robin: an ambiguous T9 path must not consume the entire merge budget
         // before later paths (e.g. ni'hao) contribute even their first candidate.
         for row in 0..16 {
@@ -737,5 +759,19 @@ impl Controller {
         }
         self.emit_lexicon_matches(display_hits, events);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod merge_budget_tests {
+    use super::reserve_exact_and_composed;
+
+    #[test]
+    fn exact_native_survives_full_lexicon_and_composition() {
+        let mut texts: Vec<_> = (0..8).map(|i| (format!("hit{i}"), 0)).collect();
+        let composed: Vec<_> = (0..20).map(|i| format!("composed{i}")).collect();
+        reserve_exact_and_composed(&mut texts, &["原生正确候选".into()], &composed, "input");
+        assert_eq!(texts.len(), 28);
+        assert_eq!(texts[8].0, "原生正确候选");
     }
 }

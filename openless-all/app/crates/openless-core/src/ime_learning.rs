@@ -262,14 +262,16 @@ impl LearningStore {
     pub fn frequency(&self, key: &EntryKey) -> usize {
         self.events.values().filter(|e| &e.key == key).count()
     }
-    /// Exponential per-event decay with a 30-day half-life. Future clock skew is
-    /// clamped to age zero; old snapshots without timestamps do not stay dominant.
+    /// Exponential per-event decay with a 30-day half-life. Clock skew up to
+    /// 24 hours is clamped to age zero; larger future timestamps and legacy
+    /// untimed events receive no recency weight. Stored events remain unchanged
+    /// so replicas retain identical event IDs and payloads.
     pub fn decayed_frequency(&self, key: &EntryKey, now: u64) -> f64 {
         self.events
             .values()
             .filter(|e| &e.key == key)
             .map(|e| {
-                if e.used_at == 0 {
+                if e.used_at == 0 || e.used_at > now.saturating_add(86400) {
                     return 0.0;
                 }
                 let age = now.saturating_sub(e.used_at) as f64;
@@ -720,6 +722,31 @@ mod tests {
         );
         peer.delete_all().unwrap();
         assert_eq!(peer.decayed_frequency(&key, start), 0.0);
+    }
+
+    #[test]
+    fn years_in_future_receive_no_recency_and_sync_preserves_identity() {
+        let mut ime = editor();
+        let mut store = LearningStore::new(1, 10).unwrap();
+        learn(&mut store, &mut ime, Semantics::FrequentWord);
+        let now = 1_700_000_000;
+        let future = now + 5 * 365 * 86400;
+        let mut value = serde_json::to_value(store.export()).unwrap();
+        value["events"][0]["used_at"] = serde_json::json!(future);
+        let snapshot = Snapshot::decode(&value.to_string()).unwrap();
+        let mut peer = LearningStore::new(1, 20).unwrap();
+        peer.merge(snapshot.clone()).unwrap();
+        peer.merge(snapshot.clone()).unwrap();
+        assert_eq!(peer.frequency(&word()), 1);
+        assert_eq!(peer.last_used(&word()), Some(future));
+        assert_eq!(peer.decayed_frequency(&word(), now), 0.0);
+        assert_eq!(peer.decayed_frequency(&word(), future - 86401), 0.0);
+        assert_eq!(peer.decayed_frequency(&word(), future - 86400), 1.0);
+        assert_eq!(peer.decayed_frequency(&word(), future), 1.0);
+        assert_eq!(
+            serde_json::to_value(peer.export()).unwrap()["events"],
+            serde_json::to_value(snapshot).unwrap()["events"]
+        );
     }
 
     #[test]
