@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - runner: ubuntu-26.04
             tag: v2.0.4-tauri
             package: OpenLess-Linux-egui-2.0.4-152-x86_64.deb
             sha: d489859f53761d49ff6a087e5d07ee4d78d27410ca82169f6baee80a75af9910
