@@ -163,8 +163,7 @@ fn main() -> Result<()> {
                 )),
                 titlebar: Some(TitlebarOptions {
                     title: Some("OpenLess".into()),
-                    appears_transparent: cfg!(target_os = "macos"),
-                    traffic_light_position: cfg!(target_os = "macos").then(|| gpui::point(px(16.), px(16.))),
+                    ..Default::default()
                 }),
                 app_id: Some("com.openless.app".into()),
                 ..Default::default()
