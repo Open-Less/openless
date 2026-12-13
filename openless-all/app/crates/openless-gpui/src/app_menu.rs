@@ -17,6 +17,10 @@ pub fn install(catalog: &Catalog, sender: Sender<Message>, cx: &mut App) {
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("cmd-,", ShowSettings, None),
     ]);
+    update(catalog, cx);
+}
+
+pub fn update(catalog: &Catalog, cx: &mut App) {
     let label = |key: &str| catalog.text(&format!("appMenu.{key}"));
     cx.set_menus(vec![
         Menu {

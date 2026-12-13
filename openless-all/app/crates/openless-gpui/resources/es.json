@@ -1142,7 +1142,7 @@
     "placeholder": "Escribe una palabra y pulsa Intro o Añadir…",
     "tip": "Admite chino e inglés combinados · los prefijos numéricos se comparan literalmente · las coincidencias se cuentan automáticamente",
     "loadFailed": "No se pudo cargar: {{err}}",
-    "empty": "Todavía no hay entradas. Añade arriba un término o expresión especializada para que el modelo les dé prioridad.",
+    "empty": "Añade una palabra o importa una lista de palabras.",
     "tipDisabled": "Pulsa para desactivar esta entrada",
     "tipEnabled": "Pulsa para activar esta entrada",
     "removeAria": "Eliminar",

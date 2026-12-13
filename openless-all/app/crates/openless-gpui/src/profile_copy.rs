@@ -8,12 +8,17 @@ const ASSETS: &[&str] = &[
     "recordings",
     "quick-notes",
     "style-pack-assets",
+    "activity-app-icons",
+    "history-materials",
     "dictation-references",
 ];
 const DOCUMENTS: &[&str] = &[
     "preferences.json",
     "desktop-onboarding.json",
     "vocab-presets.json",
+    "active-vocab-group.json",
+    "expression-profile.json",
+    "input-app-catalog-cache.json",
     "app-style-routing.json",
     "history.json",
     "dictionary.json",

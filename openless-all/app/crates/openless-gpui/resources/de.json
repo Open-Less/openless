@@ -1142,7 +1142,7 @@
     "placeholder": "Wort eingeben, Enter drücken oder auf „Hinzufügen“ klicken…",
     "tip": "Chinesisch und Englisch mischbar · Zahlenpräfixe werden wörtlich abgeglichen · Treffer werden automatisch gezählt",
     "loadFailed": "Laden fehlgeschlagen: {{err}}",
-    "empty": "Noch keine Einträge. Füge oben einen Begriff oder ein Fachwort hinzu, damit das Modell es bevorzugt erkennt.",
+    "empty": "Füge ein Wort hinzu oder importiere eine Wortliste.",
     "tipDisabled": "Klicken, um diesen Eintrag zu deaktivieren",
     "tipEnabled": "Klicken, um diesen Eintrag zu aktivieren",
     "removeAria": "Entfernen",

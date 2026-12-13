@@ -311,8 +311,12 @@ impl Desktop {
                     taps = taps.child(
                         self.button(
                             ("taps", n as usize),
-                            self.t("shiftTranslation.times")
-                                .replace("{{count}}", &n.to_string()),
+                            self.t(if n == 1 {
+                                "shiftTranslation.times_one"
+                            } else {
+                                "shiftTranslation.times_other"
+                            })
+                            .replace("{{count}}", &n.to_string()),
                             cx,
                             move |view, _, cx| {
                                 view.update_setting(cx, move |p| {
@@ -481,12 +485,14 @@ impl Desktop {
                 cx,
                 |p, v| p.stable_transcription_enabled = v,
             ))
-            .when(!cfg!(target_os = "macos"), |card| card.child(self.switch(
-                "settings.recording.lowLatencyDictationLabel",
-                p.low_latency_dictation_enabled,
-                cx,
-                |p, v| p.low_latency_dictation_enabled = v,
-            )))
+            .when(!cfg!(target_os = "macos"), |card| {
+                card.child(self.switch(
+                    "settings.recording.lowLatencyDictationLabel",
+                    p.low_latency_dictation_enabled,
+                    cx,
+                    |p, v| p.low_latency_dictation_enabled = v,
+                ))
+            })
             .child(self.switch(
                 "settings.recording.startupAtBoot",
                 p.launch_at_login,
@@ -756,7 +762,10 @@ impl Desktop {
             .gap_3()
             .child(self.card().child(self.permission_controls(cx)))
             .child(data)
-            .when(crate::profile_copy::available(self.backend.data_dir()),|body|body.child(self.card().child(self.import_button(cx))))
+            .when(
+                crate::profile_copy::available(self.backend.data_dir()),
+                |body| body.child(self.card().child(self.import_button(cx))),
+            )
     }
 
     pub(super) fn about_settings(&self, p: &UserPreferences, cx: &Context<Self>) -> Div {

@@ -161,6 +161,8 @@ impl Desktop {
         }
         if candidate.locale != self.settings.locale {
             self.catalog = crate::locale::Catalog::new(&candidate.locale);
+            #[cfg(target_os = "macos")]
+            crate::app_menu::update(&self.catalog, cx);
         }
         self.settings = candidate;
         self.apply_theme(window, cx);

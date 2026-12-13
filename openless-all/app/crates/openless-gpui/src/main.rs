@@ -130,20 +130,6 @@ fn main() -> Result<()> {
         #[cfg(target_os = "macos")]
         app_menu::install(&locale::Catalog::new(&settings.locale), notify.clone(), cx);
         #[cfg(not(target_os = "linux"))]
-        match openless_gpui_native::start_hotkeys(app_backend.clone()) {
-            Ok(hotkeys) => {
-                let mut hotkeys = Some(hotkeys);
-                cx.on_app_quit(move |_| {
-                    hotkeys.take();
-                    async {}
-                })
-                .detach();
-            }
-            Err(error) => {
-                let _ = notify.try_send(Message::Failure(error.to_string()));
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
         let has_tray = match native::tray(
             &app_backend,
             &locale::Catalog::new(&settings.locale),

@@ -5402,6 +5402,7 @@ dependencies = [
  "chrono",
  "cosmic-text",
  "cpal",
+ "encoding_rs",
  "gpui",
  "gpui-component",
  "gpui-component-assets",
@@ -5410,6 +5411,7 @@ dependencies = [
  "openless-core",
  "openless-linux-host",
  "openless-linux-web",
+ "roxmltree 0.21.3",
  "rusqlite",
  "rusty-leveldb",
  "serde",
@@ -5423,6 +5425,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols-wlr",
  "x11rb 0.13.2",
+ "zip",
  "zstd 0.13.6",
 ]
 

@@ -1,4 +1,6 @@
 mod overlay;
+mod shortcut;
+pub use shortcut::ShortcutCapture;
 
 use std::{path::PathBuf, sync::Arc, thread, time::Duration};
 
@@ -125,8 +127,11 @@ impl Host {
         sender: Sender<Message>,
         executor: tokio::runtime::Handle,
     ) -> thread::JoinHandle<()> {
+        let capture = self.control.shortcut_control();
+        shortcut::bind(capture.clone());
         let overlay = overlay::start(self.backend.clone(), sender.clone(), executor.clone());
         thread::spawn(move || {
+            let capture_requests = capture.attach();
             let _ownership = self._instance;
             let thread = thread::current();
             self.runtime.set_hotkey_waker(thread.clone());
@@ -152,7 +157,7 @@ impl Host {
                     }
                 }
             });
-            let x11 = X11HotkeyListener::start_if_applicable(
+            let mut x11 = X11HotkeyListener::start_if_applicable(
                 &self.backend.get_preferences(),
                 self.runtime.hotkeys_available(),
             );
@@ -179,13 +184,78 @@ impl Host {
                     }
                 });
             }
+            let mut lease = openless_linux_control::native_control::ShortcutLease::default();
+            let mut input_lease = None;
+            let mut resume_x11 = false;
+            let mut pressed = None;
             let note = Arc::new(tokio::sync::Mutex::new(()));
             while !sender.is_closed() {
                 if self.control.is_stopping() {
                     let _ = sender.send_blocking(Message::Quit);
                     break;
                 }
-                if dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                let mut transition = false;
+                let mut release = None;
+                while let Ok(request) = capture_requests.try_recv() {
+                    if !request.active && lease.release(request.owner) {
+                        release = Some(request.reply);
+                        break;
+                    }
+                    let result = if !request.active {
+                        Ok(())
+                    } else if lease.owner().is_some() {
+                        lease.renew(request.owner)
+                    } else if pressed.is_some() || self.backend.dictation_cancel_target().is_some()
+                    {
+                        Err("Release the dictation key and stop recording first".to_string())
+                    } else {
+                        openless_linux_host::shortcut_capture_lease()
+                            .map_err(|e| e.to_string())
+                            .and_then(|guard| {
+                                shortcuts.suspend_for_capture().map_err(|e| e.to_string())?;
+                                input_lease = guard;
+                                resume_x11 = x11.is_some();
+                                drop(x11.take());
+                                self.control.set_x11_active(false);
+                                lease.renew(request.owner)
+                            })
+                    };
+                    let _ = request.reply.send(result);
+                }
+                let expired = lease.expired();
+                if expired && let Some(id) = lease.owner() {
+                    lease.release(id);
+                }
+                if release.is_some() || expired {
+                    transition = true;
+                    shortcuts.drain();
+                    drop(input_lease.take());
+                    let prefs = self.backend.get_preferences();
+                    if std::mem::take(&mut resume_x11) {
+                        x11 = X11HotkeyListener::start_if_applicable(&prefs, false);
+                        if let Some(listener) = &x11 {
+                            listener.set_waker(thread::current());
+                            self.control.set_x11_active(listener.is_active());
+                        }
+                    }
+                    if shortcuts.finish_capture() {
+                        let portal = shortcuts.clone();
+                        let notify = sender.clone();
+                        thread::spawn(move || {
+                            if let Err(error) = portal.enable(&prefs) {
+                                let _ = notify.try_send(Message::Failure(error.to_string()));
+                            }
+                            if notify.is_closed() {
+                                portal.disable();
+                            }
+                        });
+                    }
+                    if let Some(reply) = release {
+                        let _ = reply.send(Ok(()));
+                    }
+                }
+                let capturing = lease.owner().is_some();
+                if !capturing && dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
                     let prefs = self.backend.get_preferences();
                     shortcuts.check_preferences(&prefs);
                     if let Some(listener) = &x11 {
@@ -235,7 +305,22 @@ impl Host {
                 }
                 keys.retain(|key| !shortcuts.owns(key));
                 keys.extend(shortcuts.drain());
+                // Never replay events buffered by Fcitx, XGrabKey or the portal across a lease.
+                if capturing || transition {
+                    keys.clear();
+                }
                 for event in keys {
+                    match &event {
+                        LinuxHotkeyEvent::DictationPressed { press_id, .. } => {
+                            pressed = Some(*press_id)
+                        }
+                        LinuxHotkeyEvent::DictationReleased { press_id, .. }
+                            if pressed == Some(*press_id) =>
+                        {
+                            pressed = None
+                        }
+                        _ => {}
+                    }
                     match event {
                         LinuxHotkeyEvent::QuickNotePressed => {
                             let Ok(guard) = note.clone().try_lock_owned() else {

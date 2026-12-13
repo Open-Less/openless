@@ -1142,7 +1142,7 @@
     "placeholder": "Type a word, press Enter or click Add…",
     "tip": "Mixed Chinese/English supported · numeric prefixes are matched literally · hits counted automatically",
     "loadFailed": "Load failed: {{err}}",
-    "empty": "No entries yet. Add a new term or piece of jargon above so the model can prioritize it.",
+    "empty": "Choose New Word to add a term or import a word list.",
     "tipDisabled": "Click to disable this entry",
     "tipEnabled": "Click to enable this entry",
     "removeAria": "Remove",

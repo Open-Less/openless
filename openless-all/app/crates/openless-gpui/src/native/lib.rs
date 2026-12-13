@@ -14,7 +14,7 @@ mod pdf_limits;
 pub use pdf_limits::install_pdf_worker_limits;
 mod ask_window;
 mod hotkeys;
-pub use hotkeys::{start_hotkeys, Hotkeys};
+pub use hotkeys::{pause_shortcuts, start_hotkeys, Hotkeys, ShortcutCapture};
 mod credentials;
 mod host;
 pub mod login;
@@ -70,6 +70,11 @@ impl openless_core::TaskSpawner for DesktopTaskSpawner {
 
 pub const INSTALL_ID: &str = env!("OPENLESS_BUILD_BUNDLE_ID");
 pub const INSTALL_DIRECTORY: &str = env!("OPENLESS_BUILD_DIRECTORY");
+
+#[cfg(target_os = "macos")]
+pub fn accessibility_granted() -> bool {
+    permissions::check_accessibility() == openless_core::PermissionState::Granted
+}
 
 pub fn data_dir() -> anyhow::Result<PathBuf> {
     static INIT: std::sync::Once = std::sync::Once::new();

@@ -23,7 +23,10 @@ use parking_lot::Mutex;
 use std::{
     cell::RefCell,
     rc::Rc,
-    sync::{mpsc, Arc, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Weak,
+    },
     time::Instant,
 };
 
@@ -35,6 +38,54 @@ thread_local! {
     static LISTENER: RefCell<Option<Listener>> = const { RefCell::new(None) };
 }
 static STATUS: Mutex<Option<HotkeyStatus>> = Mutex::new(None);
+static CAPTURING: AtomicBool = AtomicBool::new(false);
+
+/// Registration and unregistration must stay on the application thread.
+pub struct ShortcutCapture(std::marker::PhantomData<Rc<()>>);
+
+pub fn pause_shortcuts() -> Result<ShortcutCapture> {
+    LISTENER.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        anyhow::ensure!(
+            !CAPTURING.load(Ordering::Acquire),
+            "Shortcut editor already active"
+        );
+        if let Some(listener) = slot.as_mut() {
+            let mut physical = listener.press.lock();
+            anyhow::ensure!(physical.held.is_none(), "Release the dictation key first");
+            CAPTURING.store(true, Ordering::Release);
+            physical.valid_from = Instant::now();
+            drop(physical);
+            listener.monitor.set_recording_active(true);
+            hotkey::set_esc_exclusive(false);
+            // Release RegisterHotKey/Carbon and the dedicated mouse and sided hooks.
+            // Dropping action lifetimes also invalidates events queued by old registrations.
+            listener.actions.clear();
+            listener.route = Route::Modifier;
+            listener.binding = None;
+        } else {
+            CAPTURING.store(true, Ordering::Release);
+        }
+        Ok(ShortcutCapture(std::marker::PhantomData))
+    })
+}
+
+impl Drop for ShortcutCapture {
+    fn drop(&mut self) {
+        LISTENER.with(|slot| {
+            if let Some(listener) = slot.borrow_mut().as_mut() {
+                if let Err(error) = listener.rebind() {
+                    failed(&error);
+                    log::warn!("restore shortcuts after recording: {error}");
+                }
+                listener.press.lock().valid_from = Instant::now();
+                listener.monitor.set_recording_active(false);
+                hotkey::set_esc_exclusive(listener.backend.dictation_cancel_target().is_some());
+            }
+        });
+        CAPTURING.store(false, Ordering::Release);
+    }
+}
 
 pub(crate) fn status() -> HotkeyStatus {
     STATUS
@@ -59,6 +110,9 @@ struct PhysicalPress {
 
 impl PhysicalPress {
     fn accept(&mut self, event: HotkeyEvent) -> bool {
+        if CAPTURING.load(Ordering::Acquire) {
+            return false;
+        }
         match event {
             HotkeyEvent::Pressed { at, press_id } => {
                 if at < self.valid_from || self.held.is_some() {
@@ -136,7 +190,9 @@ pub fn start_hotkeys(backend: Arc<OpenLessBackend>) -> Result<Hotkeys> {
             if !*active {
                 break;
             }
-            hotkey::set_esc_exclusive(backend.dictation_cancel_target().is_some());
+            hotkey::set_esc_exclusive(
+                !CAPTURING.load(Ordering::Acquire) && backend.dictation_cancel_target().is_some(),
+            );
             if rebind {
                 notify();
             }
@@ -174,6 +230,9 @@ fn failed(error: &anyhow::Error) {
 }
 
 fn refresh() {
+    if CAPTURING.load(Ordering::Acquire) {
+        return;
+    }
     LISTENER.with(|slot| {
         let Ok(mut slot) = slot.try_borrow_mut() else {
             return;
@@ -201,7 +260,9 @@ fn bridge<T: Send + 'static>(
                 if alive.upgrade().is_none() {
                     break;
                 }
-                handle(event);
+                if !CAPTURING.load(Ordering::Acquire) {
+                    handle(event);
+                }
             }
         })?;
     Ok(tx)
@@ -542,6 +603,9 @@ fn polish_selection(core: &Arc<OpenLessBackend>) {
 }
 
 fn dispatch(core: &Arc<OpenLessBackend>, edge: Edge) {
+    if CAPTURING.load(Ordering::Acquire) {
+        return;
+    }
     if let Some(changed) = core.accept_voice_activation_hotkey_edge(edge) {
         if changed {
             let core = core.clone();

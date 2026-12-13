@@ -71,11 +71,14 @@ pub struct Data {
     pub packs: Vec<StylePack>,
     pub routing: Option<AppStyleRouting>,
     pub marketplace: Vec<MarketplaceListItem>,
+    pub market_auth: bool,
+    pub liked: std::collections::HashSet<String>,
     pub languages: Vec<String>,
     pub selected_language: String,
     pub credentials: Option<CredentialsStatus>,
     pub channels: Vec<(ChannelKind, ChannelSummary)>,
     pub models: Vec<LocalAsrModel>,
+    pub experimental_models: Vec<openless_core::experimental_asr::ExperimentalAsrStatus>,
     pub microphones: Vec<String>,
     pub hotkey_status: Option<openless_core::HotkeyStatus>,
     pub settings_latency: Vec<(&'static str, u128)>,
@@ -89,7 +92,7 @@ impl Data {
         backend: &OpenLessBackend,
         page: Page,
         query: String,
-        newest: bool,
+        sort: &'static str,
     ) -> Result<Self> {
         let mut data = Self::default();
         match page {
@@ -104,7 +107,7 @@ impl Data {
                     let Ok(date) = DateTime::parse_from_rfc3339(&session.created_at) else {
                         continue;
                     };
-                    if date.with_timezone(&Local).date_naive() >= today {
+                    if date.with_timezone(&Local).date_naive() == today {
                         data.today.0 += 1;
                         data.today.1 += session.final_text.chars().count();
                         data.today.2 += session.duration_ms.unwrap_or_default();
@@ -199,15 +202,46 @@ impl Data {
                 }
             }
             Page::Marketplace => {
-                data.marketplace = backend
-                    .services()
-                    .marketplace
-                    .list(MarketplaceQuery {
-                        query: (!query.is_empty()).then_some(query),
-                        sort: Some(if newest { "new" } else { "popular" }.into()),
-                        limit: Some(50),
-                    })
-                    .await?;
+                let market = &backend.services().marketplace;
+                data.market_auth = market
+                    .auth_status()
+                    .await
+                    .is_ok_and(|status| status.signed_in);
+                data.packs =
+                    backend.list_style_packs(&backend.get_preferences().active_style_pack_id)?;
+                if data.market_auth {
+                    data.liked = market
+                        .my_likes()
+                        .await
+                        .unwrap_or_default()
+                        .into_iter()
+                        .collect();
+                }
+                if sort == "mine" {
+                    let search = query.to_lowercase();
+                    data.marketplace = market
+                        .my_packs()
+                        .await?
+                        .into_iter()
+                        .map(|item| item.summary)
+                        .filter(|s| {
+                            s.name.to_lowercase().contains(&search)
+                                || s.tags.iter().any(|t| t.to_lowercase().contains(&search))
+                        })
+                        .collect();
+                } else {
+                    data.marketplace = market
+                        .list(MarketplaceQuery {
+                            query: (!query.is_empty()).then_some(query),
+                            sort: Some(if sort == "new" { "new" } else { "popular" }.into()),
+                            limit: Some(50),
+                        })
+                        .await?;
+                    if sort == "liked" {
+                        data.marketplace
+                            .retain(|item| data.liked.contains(&item.id));
+                    }
+                }
             }
             Page::Ask => {}
             Page::Translation => {
@@ -221,6 +255,11 @@ impl Data {
                     let channels = backend.list_channels(kind).await?;
                     data.channels
                         .extend(channels.into_iter().map(|channel| (kind, channel)));
+                }
+            }
+            Page::Models if cfg!(target_os = "macos") => {
+                if let Some(models) = &backend.services().experimental_asr {
+                    data.experimental_models = models.status()?;
                 }
             }
             Page::Models => {
@@ -246,24 +285,53 @@ impl Data {
             }
             Page::Settings => {
                 let started = std::time::Instant::now();
-                data.packs = backend.list_style_packs(&backend.get_preferences().active_style_pack_id).unwrap_or_default();
-                data.expression_directions = backend.expression_profile_directions().ok().map(|directions|
-                    directions.into_iter().filter_map(|direction| {
-                        let feature = serde_json::to_value(direction.feature).ok()?;
-                        let suffix = if direction.direction > 0 { "More" } else { "Less" };
-                        Some(format!("settings.expressionLearning.{}{suffix}", feature.as_str()?))
-                    }).collect());
-                data.intent = load_entry_settings(backend.data_dir()).ok()
-                    .and_then(|value| value.get("intentMode").and_then(|v| v.as_str()).map(str::to_owned));
-                data.settings_latency.push(("modal.sections.general", started.elapsed().as_millis()));
+                data.packs = backend
+                    .list_style_packs(&backend.get_preferences().active_style_pack_id)
+                    .unwrap_or_default();
+                data.expression_directions =
+                    backend
+                        .expression_profile_directions()
+                        .ok()
+                        .map(|directions| {
+                            directions
+                                .into_iter()
+                                .filter_map(|direction| {
+                                    let feature = serde_json::to_value(direction.feature).ok()?;
+                                    let suffix = if direction.direction > 0 {
+                                        "More"
+                                    } else {
+                                        "Less"
+                                    };
+                                    Some(format!(
+                                        "settings.expressionLearning.{}{suffix}",
+                                        feature.as_str()?
+                                    ))
+                                })
+                                .collect()
+                        });
+                data.intent = load_entry_settings(backend.data_dir())
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .get("intentMode")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned)
+                    });
+                data.settings_latency
+                    .push(("modal.sections.general", started.elapsed().as_millis()));
                 let started = std::time::Instant::now();
                 data.hotkey_status = backend.services().platform.hotkey_status().await.ok();
-                data.settings_latency.push(("modal.sections.shortcuts", started.elapsed().as_millis()));
+                data.settings_latency
+                    .push(("modal.sections.shortcuts", started.elapsed().as_millis()));
                 let started = std::time::Instant::now();
                 if let Ok(config) = search_config(backend).await {
-                    data.search_provider = Some((config.provider, config.endpoint, !config.api_key.is_empty()));
+                    data.search_provider =
+                        Some((config.provider, config.endpoint, !config.api_key.is_empty()));
                 }
-                data.settings_latency.push(("settings.advancedPages.webSearchTitle", started.elapsed().as_millis()));
+                data.settings_latency.push((
+                    "settings.advancedPages.webSearchTitle",
+                    started.elapsed().as_millis(),
+                ));
                 let started = std::time::Instant::now();
                 data.microphones = backend
                     .services()
@@ -274,7 +342,10 @@ impl Data {
                     .into_iter()
                     .map(|device| device.name)
                     .collect();
-                data.settings_latency.push(("settings.recording.microphoneLabel", started.elapsed().as_millis()));
+                data.settings_latency.push((
+                    "settings.recording.microphoneLabel",
+                    started.elapsed().as_millis(),
+                ));
             }
         }
         if matches!(page, Page::Guide | Page::Settings) {
@@ -317,11 +388,16 @@ fn cached_icon(root: &std::path::Path, name: &str) -> Option<std::path::PathBuf>
 }
 
 pub(crate) fn search_key() -> Result<openless_core::CredentialKey> {
-    Ok(openless_core::CredentialKey::new(openless_core::CredentialNamespace::Application,
-        None, openless_core::web_search::CONFIG_ACCOUNT)?)
+    Ok(openless_core::CredentialKey::new(
+        openless_core::CredentialNamespace::Application,
+        None,
+        openless_core::web_search::CONFIG_ACCOUNT,
+    )?)
 }
 
-pub(crate) async fn search_config(backend: &OpenLessBackend) -> Result<openless_core::web_search::WebSearchConfig> {
+pub(crate) async fn search_config(
+    backend: &OpenLessBackend,
+) -> Result<openless_core::web_search::WebSearchConfig> {
     match backend.read_credential(search_key()?).await? {
         None => Ok(Default::default()),
         Some(value) => Ok(serde_json::from_str(value.expose_secret())?),
@@ -334,8 +410,14 @@ pub(crate) fn load_entry_settings(root: &std::path::Path) -> Result<serde_json::
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
         Err(err) => return Err(err.into()),
     };
-    let object = value.as_object_mut().ok_or_else(|| anyhow::anyhow!("Invalid Ask settings"))?;
-    object.entry("intentMode").or_insert(serde_json::json!("semanticHybrid"));
-    object.entry("autoVoiceOnOpen").or_insert(serde_json::json!(true));
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("Invalid Ask settings"))?;
+    object
+        .entry("intentMode")
+        .or_insert(serde_json::json!("semanticHybrid"));
+    object
+        .entry("autoVoiceOnOpen")
+        .or_insert(serde_json::json!(true));
     Ok(value)
 }

@@ -327,7 +327,129 @@ impl Desktop {
         body.child(self.label(self.t("settings.channels.orderHint")))
     }
 
+    fn experiment_models(&self, cx: &Context<Self>) -> Div {
+        use openless_core::experimental_asr::ExperimentalAsrPhase as Phase;
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(self.label(self.t("experimentalAsr.description")));
+        let Some(service) = &self.backend.services().experimental_asr else {
+            return panel.child(self.label(self.t("experimentalAsr.desktopRuntimeRequired")));
+        };
+        for (i, item) in self.data.experimental_models.iter().enumerate() {
+            let model = item.model;
+            let enabled = item.enabled;
+            let loading = matches!(
+                item.phase,
+                Phase::Downloading | Phase::Preparing | Phase::Removing
+            );
+            let phase = serde_json::to_value(item.phase).unwrap_or_default();
+            let mut row = self
+                .row()
+                .child(div().flex_1().min_w_0().child(model.name()))
+                .child(self.label(self.t(&format!(
+                    "experimentalAsr.phases.{}",
+                    phase.as_str().unwrap_or("disabled")
+                ))));
+            if item.available || enabled {
+                let task = service.clone();
+                let retry = item.phase == Phase::Failed;
+                row = row.child(
+                    self.button(
+                        ("experiment-enable", i),
+                        self.t(if retry {
+                            "experimentalAsr.retry"
+                        } else if enabled {
+                            "settings.advanced.disable"
+                        } else {
+                            "settings.advanced.enable"
+                        }),
+                        cx,
+                        move |view, _, cx| {
+                            let task = task.clone();
+                            view.perform(cx, async move {
+                                task.set_enabled(model, retry || !enabled)?;
+                                Ok(())
+                            });
+                        },
+                    )
+                    .bg(self.colors.active),
+                );
+            }
+            if !enabled && item.downloaded_bytes > 0 && !loading {
+                let task = service.clone();
+                row = row.child(self.icon_button(
+                    ("experiment-delete", i),
+                    "trash",
+                    self.t("experimentalAsr.deleteSupportLibrary"),
+                    cx,
+                    move |view, window, cx| {
+                        let reply = window.prompt(
+                            PromptLevel::Warning,
+                            &view.t("experimentalAsr.deleteSupportLibraryConfirm"),
+                            Some(model.name()),
+                            &[
+                                PromptButton::ok(view.t("common.delete")),
+                                PromptButton::cancel(view.t("common.cancel")),
+                            ],
+                            cx,
+                        );
+                        let task = task.clone();
+                        view.perform(cx, async move {
+                            if reply.await? == 0 {
+                                task.delete_model(model).await?;
+                            }
+                            Ok(())
+                        });
+                    },
+                ));
+            }
+            let mut card = self.card().child(row);
+            if let Some(reason) = &item.unavailable_reason {
+                card = card.child(self.label(self.t(&format!("experimentalAsr.{reason}"))));
+            }
+            if let Some(error) = &item.error {
+                card = card.child(self.label(error.clone()));
+            }
+            if loading && item.total_bytes > 0 {
+                let progress = item.downloaded_bytes as f32 / item.total_bytes as f32;
+                card = card.child(
+                    div().w_full().rounded_full().bg(self.colors.muted).child(
+                        div()
+                            .w(gpui::relative(progress.clamp(0., 1.)))
+                            .h(px(5.))
+                            .bg(self.colors.accent)
+                            .rounded_full(),
+                    ),
+                );
+            }
+            if item.needs_guidance && item.phase == Phase::Ready {
+                let task = service.clone();
+                card = card.child(self.button(
+                    ("open-channels", i),
+                    self.t("experimentalAsr.openChannels"),
+                    cx,
+                    move |view, window, cx| {
+                        if let Err(error) = task.acknowledge(model) {
+                            view.notice = Some(error.to_string());
+                            cx.notify();
+                            return;
+                        }
+                        view.navigate(Page::Services, window, cx);
+                        view.detail = Some("asr");
+                    },
+                ));
+            }
+            panel = panel.child(card);
+        }
+        panel.child(self.label(self.t("experimentalAsr.memoryHint")))
+    }
+
     pub(super) fn models(&self, cx: &Context<Self>) -> Div {
+        if cfg!(target_os = "macos") {
+            return self.experiment_models(cx);
+        }
         let mut list = self.card();
         for (i, model) in self.data.models.iter().enumerate() {
             let target = model.target.clone();

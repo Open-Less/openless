@@ -1,3 +1,5 @@
+mod import;
+
 use super::{Desktop, Dialog, Page};
 use gpui::{
     Context, Div, Entity, MouseButton, Pixels, Point, ScrollStrategy, UniformListScrollHandle,
@@ -57,7 +59,12 @@ pub(super) struct Workspace {
     scroll: UniformListScrollHandle,
     extra: Option<Entity<InputState>>,
     templates: HashSet<String>,
-    csv: Vec<Vec<String>>,
+    sheets: Vec<import::Sheet>,
+    sheet: usize,
+    file_request: u64,
+    reading_file: bool,
+    file_error: bool,
+    file_name: Option<String>,
     column: usize,
     skip_header: bool,
     json: bool,
@@ -94,10 +101,27 @@ impl Workspace {
         }
     }
 
+    fn cancel_file(&mut self) {
+        self.file_request = self.file_request.wrapping_add(1);
+        self.reading_file = false;
+        self.file_error = false;
+        self.file_name = None;
+        self.sheets.clear();
+        self.sheet = 0;
+    }
+
+    fn select_sheet(&mut self, index: usize) {
+        self.sheet = index;
+        self.column = self
+            .sheets
+            .get(index)
+            .map_or(0, import::Sheet::first_column);
+    }
+
     pub fn finish_editor(&mut self) {
         self.extra = None;
         self.templates.clear();
-        self.csv.clear();
+        self.cancel_file();
         self.json = false;
         self.column = 0;
         self.skip_header = false;
@@ -980,9 +1004,13 @@ impl Desktop {
             )),
             Editor::Word(..) => panel.child(Input::new(input)),
             Editor::Add(_) => {
-                panel = panel
-                    .child(self.label(self.t("vocab.newWordDesc")))
-                    .child(Input::new(input));
+                panel = panel.child(self.label(self.t("vocab.newWordDesc"))).child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_x_hidden()
+                        .child(Input::new(input).max_w_full()),
+                );
                 let mut items = self.row().flex_wrap();
                 for (index, template) in self.data.templates.iter().enumerate() {
                     let key = template.id.clone();
@@ -1023,13 +1051,20 @@ impl Desktop {
                             if mode == 2 {
                                 view.open_word_file(cx);
                             } else {
-                                view.vocab.csv.clear();
+                                if view.pending {
+                                    return;
+                                }
+                                view.vocab.cancel_file();
+                                view.notice = None;
                                 view.vocab.json = mode == 1;
                                 cx.notify();
                             }
                         })
                         .when(
-                            mode == if self.vocab.csv.is_empty() {
+                            mode == if self.vocab.file_name.is_none()
+                                && !self.vocab.reading_file
+                                && !self.vocab.file_error
+                            {
                                 usize::from(self.vocab.json)
                             } else {
                                 2
@@ -1039,43 +1074,88 @@ impl Desktop {
                     );
                 }
                 panel = panel.child(tabs);
-                if self.vocab.csv.is_empty() {
-                    panel = panel.child(Input::new(input).h(px(165. * s)));
-                } else {
-                    let mut columns = self.row().id("columns").overflow_x_scroll();
-                    for i in 0..self
-                        .vocab
-                        .csv
-                        .iter()
-                        .map(Vec::len)
-                        .max()
-                        .unwrap_or_default()
-                    {
-                        let title = self
-                            .t("vocabGroups.columnNumber")
-                            .replace("{{number}}", &(i + 1).to_string());
-                        columns = columns.child(
-                            self.button(("column", i), title, cx, move |view, _, cx| {
-                                view.vocab.column = i;
-                                cx.notify();
-                            })
-                            .when(i == self.vocab.column, |b| b.bg(self.colors.active)),
-                        );
+                if self.vocab.reading_file {
+                    return panel.child(self.label(self.t("common.loading")));
+                }
+                if self.vocab.file_error {
+                    return panel.child(self.label(self.t("vocabGroups.invalidFile")));
+                }
+                if let Some(sheet) = self.vocab.sheets.get(self.vocab.sheet) {
+                    panel = panel.when_some(self.vocab.file_name.clone(), |panel, name| {
+                        panel.child(self.label(name).truncate())
+                    });
+                    if self.vocab.sheets.len() > 1 {
+                        let mut sheets = self.row().id("import-sheets").overflow_x_scroll();
+                        for (index, item) in self.vocab.sheets.iter().enumerate() {
+                            sheets = sheets.child(
+                                self.button(
+                                    ("sheet", index),
+                                    item.name.clone(),
+                                    cx,
+                                    move |view, _, cx| {
+                                        if view.pending {
+                                            return;
+                                        }
+                                        view.vocab.select_sheet(index);
+                                        view.notice = None;
+                                        cx.notify();
+                                    },
+                                )
+                                .when(index == self.vocab.sheet, |b| b.bg(self.colors.active)),
+                            );
+                        }
+                        panel = panel
+                            .child(self.label(self.t("vocabGroups.sheet")))
+                            .child(sheets);
                     }
-                    panel = panel.child(columns).child(
-                        self.button(
-                            "skip-header",
-                            self.t("vocabGroups.skipHeader"),
-                            cx,
-                            |view, _, cx| {
-                                view.vocab.skip_header ^= true;
-                                cx.notify();
-                            },
-                        )
-                        .when(self.vocab.skip_header, |b| {
-                            b.child(crate::assets::icon("check"))
-                        }),
-                    );
+                    if !sheet.columns.is_empty() {
+                        let mut columns = self.row().id("columns").overflow_x_scroll();
+                        for (&i, cells) in &sheet.columns {
+                            let mut title = self
+                                .t("vocabGroups.columnNumber")
+                                .replace("{{number}}", &(i + 1).to_string());
+                            if let Some((0, header)) = cells.first() {
+                                let label = header.trim().chars().take(32).collect::<String>();
+                                if !label.is_empty() {
+                                    title.push_str(&format!(" · {label}"));
+                                }
+                            }
+                            columns = columns.child(
+                                self.button(("column", i), title, cx, move |view, _, cx| {
+                                    if view.pending {
+                                        return;
+                                    }
+                                    view.vocab.column = i;
+                                    view.notice = None;
+                                    cx.notify();
+                                })
+                                .when(i == self.vocab.column, |b| b.bg(self.colors.active)),
+                            );
+                        }
+                        panel = panel
+                            .child(self.label(self.t("vocabGroups.column")))
+                            .child(columns)
+                            .child(
+                                self.button(
+                                    "skip-header",
+                                    self.t("vocabGroups.skipHeader"),
+                                    cx,
+                                    |view, _, cx| {
+                                        if view.pending {
+                                            return;
+                                        }
+                                        view.vocab.skip_header ^= true;
+                                        view.notice = None;
+                                        cx.notify();
+                                    },
+                                )
+                                .when(self.vocab.skip_header, |b| {
+                                    b.child(crate::assets::icon("check"))
+                                }),
+                            );
+                    }
+                } else {
+                    panel = panel.child(Input::new(input).h(px(165. * s)));
                 }
                 match self.import_words(&input.read(cx).value()) {
                     Ok((words, skipped)) => panel
@@ -1104,88 +1184,109 @@ impl Desktop {
     }
 
     fn import_words(&self, source: &str) -> Result<(Vec<String>, usize), &'static str> {
-        let rows = if !self.vocab.csv.is_empty() {
-            self.vocab
-                .csv
-                .iter()
-                .skip(usize::from(self.vocab.skip_header))
-                .map(|row| row.get(self.vocab.column).cloned().unwrap_or_default())
-                .collect::<Vec<_>>()
-        } else if self.vocab.json {
-            serde_json::from_str::<Vec<String>>(source).map_err(|_| "vocabGroups.invalidJson")?
-        } else {
-            if source.contains('\t') {
-                return Err("vocabGroups.invalidPaste");
-            }
-            source.lines().map(str::to_owned).collect()
-        };
+        if self.vocab.reading_file {
+            return Err("common.loading");
+        }
+        if self.vocab.file_error {
+            return Err("vocabGroups.invalidFile");
+        }
         let mut existing = self
             .data
             .words
             .iter()
-            .map(|w| w.phrase.trim().to_lowercase())
+            .map(|word| word.phrase.trim().to_lowercase())
             .collect::<HashSet<_>>();
-        let count = rows.len();
-        let words = rows
-            .iter()
-            .map(|line| line.trim())
-            .filter(|w| {
-                !w.is_empty() && !w.contains(['\r', '\n']) && existing.insert(w.to_lowercase())
-            })
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        let skipped = count - words.len();
+        let mut words = Vec::new();
+        let mut add = |line: &str| {
+            let phrase = line.trim();
+            if !phrase.is_empty()
+                && !phrase.contains(['\r', '\n'])
+                && existing.insert(phrase.to_lowercase())
+            {
+                words.push(phrase.to_owned());
+            }
+        };
+        let count = if let Some(sheet) = self.vocab.sheets.get(self.vocab.sheet) {
+            for text in sheet.values(self.vocab.column, self.vocab.skip_header) {
+                add(text);
+            }
+            sheet
+                .row_count
+                .saturating_sub(usize::from(self.vocab.skip_header))
+        } else if self.vocab.json {
+            if source.trim().is_empty() {
+                return Ok((Vec::new(), 0));
+            }
+            let values = serde_json::from_str::<Vec<String>>(source)
+                .map_err(|_| "vocabGroups.invalidJson")?;
+            for value in &values {
+                add(value);
+            }
+            values.len()
+        } else {
+            if source.contains('\t') {
+                return Err("vocabGroups.invalidPaste");
+            }
+            let mut count = 0;
+            for line in source.lines() {
+                add(line);
+                count += 1;
+            }
+            count
+        };
+        let skipped = count.saturating_sub(words.len());
         Ok((words, skipped))
     }
 
     fn open_word_file(&mut self, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
         let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some(self.t("vocabGroups.file").into()),
         });
+        self.vocab.file_request = self.vocab.file_request.wrapping_add(1);
+        let request = self.vocab.file_request;
         let field = self.dialog_field.clone();
+        self.vocab.reading_file = true;
+        self.notice = None;
+        cx.notify();
         let read = tokio::spawn(async move {
             let Some(path) = prompt.await??.and_then(|mut files| files.pop()) else {
                 return Ok::<_, anyhow::Error>(None);
             };
-            anyhow::ensure!(path.metadata()?.len() <= 10 * 1024 * 1024);
-            let text = std::fs::read_to_string(&path)?;
-            let source = text.trim_start_matches('\u{feff}');
-            let rows = match path
-                .extension()
-                .and_then(|v| v.to_str())
+            let name = path
+                .file_name()
                 .unwrap_or_default()
-                .to_lowercase()
-                .as_str()
-            {
-                "json" => serde_json::from_str::<Vec<String>>(source)?
-                    .into_iter()
-                    .map(|word| vec![word])
-                    .collect(),
-                "csv" => csv_rows(source)?,
-                "txt" => source.lines().map(|line| vec![line.to_owned()]).collect(),
-                _ => anyhow::bail!("Unsupported format"),
-            };
-            anyhow::ensure!(!rows.is_empty());
-            Ok(Some(rows))
+                .to_string_lossy()
+                .into_owned();
+            let sheets = tokio::task::spawn_blocking(move || import::read_file(&path)).await??;
+            Ok(Some((name, sheets)))
         });
         cx.spawn(async move |view, cx| {
             let result = read.await;
             let _ = view.update(cx, |view, cx| {
-                if field != view.dialog_field {
+                if field != view.dialog_field || request != view.vocab.file_request {
                     return;
                 }
+                view.vocab.reading_file = false;
                 match result {
-                    Ok(Ok(Some(rows))) => {
-                        view.vocab.csv = rows;
-                        view.vocab.column = 0;
+                    Ok(Ok(Some((name, sheets)))) => {
+                        view.vocab.file_error = false;
+                        view.vocab.file_name = Some(name);
+                        view.vocab.sheets = sheets;
+                        view.vocab.select_sheet(0);
                         view.vocab.skip_header = false;
                         view.notice = None;
                     }
-                    Ok(Ok(None)) => return,
-                    _ => view.notice = Some(view.t("vocabGroups.invalidFile")),
+                    Ok(Ok(None)) => {}
+                    _ => {
+                        view.vocab.cancel_file();
+                        view.vocab.file_error = true;
+                    }
                 }
                 cx.notify();
             });
@@ -1256,7 +1357,15 @@ impl Desktop {
             .map(|field| field.read(cx).value().to_string())
             .unwrap_or_default();
         let backend = self.backend.clone();
-        let value = value.trim().to_owned();
+        if matches!(editor, Editor::Import(_)) && (self.vocab.reading_file || self.vocab.file_error)
+        {
+            return;
+        }
+        let value = if matches!(editor, Editor::Import(_)) {
+            value
+        } else {
+            value.trim().to_owned()
+        };
         let mut phrases = Vec::new();
         match &editor {
             Editor::Add(_) => {
@@ -1356,37 +1465,4 @@ impl Desktop {
             Ok(())
         });
     }
-}
-
-// Preserve quoted separators, embedded newlines and doubled quotes until column selection.
-fn csv_rows(source: &str) -> anyhow::Result<Vec<Vec<String>>> {
-    let mut rows = Vec::new();
-    let mut row = Vec::new();
-    let mut field = String::new();
-    let mut quoted = false;
-    let mut chars = source.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '"' if quoted && chars.peek() == Some(&'"') => {
-                field.push('"');
-                chars.next();
-            }
-            '"' if quoted || field.is_empty() => quoted = !quoted,
-            ',' if !quoted => row.push(std::mem::take(&mut field)),
-            '\n' | '\r' if !quoted => {
-                if ch == '\r' && chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
-                row.push(std::mem::take(&mut field));
-                rows.push(std::mem::take(&mut row));
-            }
-            _ => field.push(ch),
-        }
-    }
-    anyhow::ensure!(!quoted);
-    if !field.is_empty() || !row.is_empty() {
-        row.push(field);
-        rows.push(row);
-    }
-    Ok(rows)
 }

@@ -23,6 +23,7 @@ pub(super) struct Editor {
     picking: bool,
     new: bool,
     api_key_mode: bool,
+    loading: bool,
     original: std::collections::BTreeMap<String, String>,
 }
 
@@ -101,6 +102,7 @@ impl Editor {
             picking: id.is_empty(),
             new: id.is_empty(),
             api_key_mode: false,
+            loading: !id.is_empty(),
             original: Default::default(),
         };
         editor.configure(window, cx);
@@ -138,6 +140,7 @@ impl Editor {
                         return;
                     };
                     if let Ok(Ok(values)) = values {
+                        editor.loading = false;
                         for (account, value) in values {
                             if account == "volcengine.auth_mode" {
                                 editor.api_key_mode = value == "api_key";
@@ -303,6 +306,9 @@ impl Editor {
     }
 
     pub fn render(&self, panel: Div, view: &Desktop, cx: &Context<Desktop>) -> Div {
+        if self.loading {
+            return panel.child(view.label(view.t("common.loading")));
+        }
         let current = view.t(&format!(
             "settings.providers.presets.{}",
             self.provider.label_key
@@ -420,6 +426,9 @@ impl Desktop {
         let Some(editor) = self.channel.as_ref() else {
             return;
         };
+        if editor.loading {
+            return;
+        }
         if editor.picking {
             self.notice = Some(self.t("settings.channels.providerLabel"));
             cx.notify();
@@ -443,19 +452,26 @@ impl Desktop {
             .filter(|field| editor.visible(field))
             .filter_map(|field| {
                 let value = field.input.read(cx).value().trim().to_owned();
-                (!value.is_empty() && editor.original.get(field.account) != Some(&value))
-                    .then_some((field.account, value))
+                let previous = editor.original.get(field.account);
+                if previous == Some(&value)
+                    || (value.is_empty() && (field.secret || previous.is_none()))
+                {
+                    return None;
+                }
+                Some((field.account, (!value.is_empty()).then_some(value)))
             })
             .collect();
         if editor.provider.auth_requirement == AuthRequirement::Volcengine {
             values.push((
                 "volcengine.auth_mode",
-                if editor.api_key_mode {
-                    "api_key"
-                } else {
-                    "app_id_token"
-                }
-                .into(),
+                Some(
+                    if editor.api_key_mode {
+                        "api_key"
+                    } else {
+                        "app_id_token"
+                    }
+                    .into(),
+                ),
             ));
         }
         let backend = self.backend.clone();
@@ -469,12 +485,15 @@ impl Desktop {
             let result = async {
                 let mut edits = Vec::new();
                 for (account, value) in values {
-                    if account.ends_with(".extra_headers") {
-                        openless_core::provider_rules::parse_extra_headers(&value)?;
+                    if let Some(headers) = value
+                        .as_deref()
+                        .filter(|_| account.ends_with(".extra_headers"))
+                    {
+                        openless_core::provider_rules::parse_extra_headers(headers)?;
                     }
                     edits.push((
                         credential_key(account, Some(id.clone()))?,
-                        SecretValue::new(value),
+                        value.map(SecretValue::new),
                     ));
                 }
                 if !omni && !edits.is_empty() {
@@ -530,7 +549,7 @@ async fn update(
     kind: ChannelKind,
     id: &str,
     name: &str,
-    edits: Vec<(CredentialKey, SecretValue)>,
+    edits: Vec<(CredentialKey, Option<SecretValue>)>,
 ) -> anyhow::Result<()> {
     let mut original = Vec::new();
     for (key, _) in &edits {
@@ -539,8 +558,12 @@ async fn update(
     let mut applied = 0;
     let result: anyhow::Result<()> = async {
         for (key, value) in edits {
-            backend.set_credential(key, value).await?;
             applied += 1;
+            if let Some(value) = value {
+                backend.set_credential(key, value).await?;
+            } else {
+                backend.remove_credential(key).await?;
+            }
         }
         if !name.is_empty() {
             backend

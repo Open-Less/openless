@@ -6,6 +6,7 @@ use std::{path::Path, sync::Arc};
 use tokio::runtime::Runtime;
 
 pub use crate::voice_edit::VoiceEdit;
+pub use crate::shortcut_capture::{Control as ShortcutControl, Lease as ShortcutLease};
 pub use host::{claim_single_instance, InstanceGuard};
 
 pub fn terminal_entry(args: &[String], version: &str) -> Option<i32> {
@@ -68,6 +69,10 @@ impl NativeControl {
 
     pub fn is_stopping(&self) -> bool {
         self.host.shutdown.is_requested()
+    }
+
+    pub fn shortcut_control(&self) -> Arc<ShortcutControl> {
+        self.host.shortcut_recording_active.clone()
     }
 
     pub fn global_shortcuts(&self) -> Arc<openless_linux_host::GlobalShortcuts> {

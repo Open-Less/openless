@@ -1142,7 +1142,7 @@
     "placeholder": "Saisissez un mot, puis appuyez sur Entrée ou cliquez sur Ajouter…",
     "tip": "Chinois et anglais combinés acceptés · les préfixes numériques sont comparés littéralement · les correspondances sont comptées automatiquement",
     "loadFailed": "Échec du chargement : {{err}}",
-    "empty": "Aucune entrée pour le moment. Ajoutez un terme ou une expression spécialisée ci-dessus pour que le modèle les privilégie.",
+    "empty": "Ajoutez un mot ou importez une liste de mots.",
     "tipDisabled": "Cliquez pour désactiver cette entrée",
     "tipEnabled": "Cliquez pour activer cette entrée",
     "removeAria": "Supprimer",

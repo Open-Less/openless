@@ -56,7 +56,160 @@ fn assign(p: &mut UserPreferences, id: &str, value: Option<ShortcutBinding>) {
 }
 
 impl Desktop {
+    fn begin_capture(&mut self, target: String, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        if self.backend.dictation_cancel_target().is_some() {
+            self.notice = Some(self.t("history.retranscribeErrors.Active"));
+            cx.notify();
+            return;
+        }
+        if self.binding_shortcut {
+            // Changing rows retains the same native lease.
+            if let Some(capture) = self.shortcut_capture.as_mut() {
+                capture.candidate = None;
+                capture.released = false;
+            }
+            self.shortcut_target = Some(target);
+            self.settings_ui.modifier = None;
+            window.focus(&self.settings_ui.capture_focus);
+            cx.notify();
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let guard = match openless_gpui_native::pause_shortcuts() {
+            Ok(guard) => guard,
+            Err(error) => {
+                self.notice = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        #[cfg(target_os = "linux")]
+        let owner = uuid::Uuid::new_v4();
+        #[cfg(target_os = "linux")]
+        let (guard, replies) = crate::linux::ShortcutCapture::start(owner);
+        let blur = cx.on_blur(&self.settings_ui.capture_focus, window, |view, _, cx| {
+            if view.binding_shortcut {
+                view.cancel_capture(cx);
+            }
+        });
+        self.shortcut_capture = Some(crate::desktop::ShortcutCapture {
+            #[cfg(target_os = "linux")]
+            owner,
+            _guard: guard,
+            _blur: blur,
+            ready: !cfg!(target_os = "linux"),
+            candidate: None,
+            released: false,
+            saving: None,
+        });
+        self.shortcut_target = Some(target);
+        self.binding_shortcut = true;
+        self.settings_ui.modifier = None;
+        window.focus(&self.settings_ui.capture_focus);
+        #[cfg(target_os = "linux")]
+        cx.spawn(async move |view, cx| {
+            while let Ok(result) = replies.recv().await {
+                if view
+                    .update(cx, |view, cx| {
+                        let Some(capture) =
+                            view.shortcut_capture.as_mut().filter(|c| c.owner == owner)
+                        else {
+                            return;
+                        };
+                        match result {
+                            Ok(()) => {
+                                capture.ready = true;
+                                cx.notify();
+                            }
+                            Err(error) => {
+                                view.notice = Some(error);
+                                view.cancel_capture(cx);
+                            }
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(in crate::desktop) fn shortcut_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.binding_shortcut {
+            return;
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+        if event.keystroke.key == "escape" {
+            self.notice = None;
+            self.cancel_capture(cx);
+            return;
+        }
+        if let Some(capture) = self.shortcut_capture.as_mut()
+            && capture.ready
+            && !event.is_held
+            && capture.candidate.is_none()
+        {
+            self.settings_ui.modifier = None;
+            capture.candidate = Some(event.keystroke.clone());
+            capture.released = false;
+        }
+    }
+
+    pub(in crate::desktop) fn shortcut_key_up(
+        &mut self,
+        event: &gpui::KeyUpEvent,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.binding_shortcut {
+            return;
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+        if let Some(capture) = self.shortcut_capture.as_mut()
+            && capture
+                .candidate
+                .as_ref()
+                .is_some_and(|key| key.key.eq_ignore_ascii_case(&event.keystroke.key))
+        {
+            capture.released = true;
+            self.finish_released_shortcut(event.keystroke.modifiers, cx);
+        }
+    }
+
+    fn finish_released_shortcut(&mut self, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
+        if modifiers.function || !key_modifiers(modifiers).is_empty() {
+            return;
+        }
+        if let Some(capture) = self.shortcut_capture.as_mut()
+            && capture.released
+            && let Some(key) = capture.candidate.take()
+        {
+            capture.released = false;
+            self.capture_binding(&key, cx);
+        }
+    }
+
     pub(in crate::desktop) fn cancel_capture(&mut self, cx: &mut Context<Self>) {
+        if self
+            .shortcut_capture
+            .as_ref()
+            .is_some_and(|c| c.saving.is_none())
+        {
+            self.shortcut_capture = None;
+        }
         self.shortcut_target = None;
         self.binding_shortcut = false;
         self.settings_ui.modifier = None;
@@ -69,7 +222,7 @@ impl Desktop {
         next: Option<ShortcutBinding>,
         cx: &mut Context<Self>,
     ) {
-        if self.pending {
+        if self.pending || self.shortcut_capture.as_ref().is_some_and(|c| !c.ready) {
             return;
         }
         let profile = self.backend.platform_profile();
@@ -104,9 +257,12 @@ impl Desktop {
             cx.notify();
             return;
         }
-        self.cancel_capture(cx);
         self.settings_ui.picking_pack = false;
         self.update_setting(cx, move |p| assign(p, &target, next));
+        if let Some(capture) = self.shortcut_capture.as_mut() {
+            capture.saving = Some(self.operation);
+        }
+        self.cancel_capture(cx);
     }
 
     pub(in crate::desktop) fn capture_binding(
@@ -119,11 +275,6 @@ impl Desktop {
             return;
         };
         self.settings_ui.modifier = None;
-        if key.key == "escape" {
-            self.notice = None;
-            self.cancel_capture(cx);
-            return;
-        }
         let modifiers = key_modifiers(key.modifiers);
         if modifiers.is_empty() && key.key.chars().count() == 1 {
             self.notice = Some(self.t("settings.recording.comboNeedKey"));
@@ -174,11 +325,7 @@ impl Desktop {
                         view.cancel_capture(cx);
                         return;
                     }
-                    view.shortcut_target = Some(target.clone());
-                    view.binding_shortcut = true;
-                    view.settings_ui.modifier = None;
-                    window.focus(&view.settings_ui.capture_focus);
-                    cx.notify();
+                    view.begin_capture(target.clone(), window, cx);
                 })
                 .bg(self.colors.surface)
                 .border_1()
@@ -275,6 +422,14 @@ impl Desktop {
                             return;
                         };
                         let m = event.modifiers;
+                        let Some(capture) = view.shortcut_capture.as_ref().filter(|c| c.ready)
+                        else {
+                            return;
+                        };
+                        if capture.candidate.is_some() {
+                            view.finish_released_shortcut(m, cx);
+                            return;
+                        }
                         let next = if m.function && target == "dictation" {
                             Some("Fn")
                         } else if m.shift && target == "translation" {
@@ -304,9 +459,9 @@ impl Desktop {
                 (gpui::NavigationDirection::Forward, "Mouse5"),
             ] {
                 let target = id.to_owned();
-                column = column.on_mouse_down(
+                column = column.on_mouse_up(
                     gpui::MouseButton::Navigate(direction),
-                    cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.listener(move |view, event: &gpui::MouseUpEvent, _, cx| {
                         view.store_binding(
                             target.clone(),
                             Some(ShortcutBinding {

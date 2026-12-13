@@ -125,8 +125,8 @@ impl Desktop {
             .cursor_pointer()
             .text_size(px(13. * self.scale()))
             .font_weight(FontWeight::MEDIUM)
-            .hover(move |style| style.bg(colors.active))
-            .active(move |style| style.bg(colors.line))
+            .hover(move |style| style.bg(colors.active).text_color(colors.ink))
+            .active(move |style| style.bg(colors.line).text_color(colors.ink))
             .focus(move |style| style.bg(colors.active).text_color(colors.accent))
             .child(text.into())
             .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
@@ -582,8 +582,9 @@ impl Desktop {
         });
         let mut panel = self
             .card()
-            .w(px(480. * self.scale()))
-            .max_w(gpui::relative(0.92))
+            .w_full()
+            .min_w_0()
+            .overflow_x_hidden()
             .p_6()
             .shadow_lg()
             .gap_4()
@@ -672,6 +673,7 @@ impl Desktop {
             .child(
                 div()
                     .id("modal-scroll")
+                    .w(px(480. * self.scale()))
                     .max_h(gpui::relative(0.9))
                     .max_w(gpui::relative(0.96))
                     .overflow_y_scroll()

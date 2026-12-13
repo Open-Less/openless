@@ -9,7 +9,8 @@ use openless_core::{
 pub(super) struct StyleEditor {
     original: StylePack,
     fields: Vec<(&'static str, Entity<InputState>)>,
-    examples: Vec<(Entity<InputState>, Entity<InputState>)>,
+    examples: Vec<(Option<String>, Entity<InputState>, Entity<InputState>)>,
+    preview: Option<String>,
 }
 
 impl StyleEditor {
@@ -55,10 +56,17 @@ impl StyleEditor {
         let examples = pack
             .examples
             .iter()
-            .map(|example| (editor(&example.input, 2), editor(&example.output, 2)))
+            .map(|example| {
+                (
+                    example.title.clone(),
+                    editor(&example.input, 2),
+                    editor(&example.output, 2),
+                )
+            })
             .collect();
         Self {
             original: pack,
+            preview: None,
             fields,
             examples,
         }
@@ -89,14 +97,9 @@ impl StyleEditor {
         draft.examples = self
             .examples
             .iter()
-            .enumerate()
             .map(
-                |(i, (input, output))| openless_core::style_packs::StylePackExample {
-                    title: self
-                        .original
-                        .examples
-                        .get(i)
-                        .and_then(|ex| ex.title.clone()),
+                |(title, input, output)| openless_core::style_packs::StylePackExample {
+                    title: title.clone(),
                     input: input.read(cx).value().to_string(),
                     output: output.read(cx).value().to_string(),
                 },
@@ -204,6 +207,73 @@ impl Desktop {
                     },
                 )),
         );
+        let mut tools = self.row().child(self.button(
+            "preview-prompt",
+            self.t("style.pack.runtimeTitle"),
+            cx,
+            |view, _, cx| {
+                if let Some(editor) = view.style_editor.as_mut() {
+                    editor.preview = if editor.preview.is_some() {
+                        None
+                    } else {
+                        Some(
+                            view.backend
+                                .preview_style_pack_runtime(&editor.draft(cx))
+                                .multi_turn_prompt,
+                        )
+                    };
+                    cx.notify();
+                }
+            },
+        ));
+        if !editor.original.id.is_empty() {
+            let id = editor.original.id.clone();
+            let reset = id.clone();
+            let hint = self
+                .t("style.pack.uploadIcon")
+                .replace("{{name}}", &editor.original.name);
+            tools = tools
+                .child(
+                    self.icon_button("pack-icon", "image", hint, cx, move |view, _, cx| {
+                        let files = cx.prompt_for_paths(gpui::PathPromptOptions {
+                            files: true,
+                            directories: false,
+                            multiple: false,
+                            prompt: Some("PNG".into()),
+                        });
+                        let backend = view.backend.clone();
+                        let id = id.clone();
+                        view.perform(cx, async move {
+                            if let Some(path) = files.await??.and_then(|p| p.into_iter().next()) {
+                                anyhow::ensure!(
+                                    path.metadata()?.len() <= 4 * 1024 * 1024,
+                                    "PNG exceeds 4 MiB"
+                                );
+                                backend.set_style_pack_icon(&id, Some(&std::fs::read(path)?))?;
+                            }
+                            Ok(())
+                        });
+                    }),
+                )
+                .child(self.icon_button(
+                    "reset-icon",
+                    "refresh",
+                    self.t("style.pack.resetIcon"),
+                    cx,
+                    move |view, _, cx| {
+                        let backend = view.backend.clone();
+                        let id = reset.clone();
+                        view.perform(cx, async move {
+                            backend.set_style_pack_icon(&id, None)?;
+                            Ok(())
+                        });
+                    },
+                ));
+        }
+        panel = panel.child(tools);
+        if let Some(preview) = &editor.preview {
+            panel = panel.child(self.label(preview.clone()));
+        }
         for (key, field) in &editor.fields {
             panel = panel
                 .child(self.label(self.t(&format!("style.pack.{key}"))))
@@ -220,6 +290,7 @@ impl Desktop {
                     |view, window, cx| {
                         if let Some(editor) = view.style_editor.as_mut() {
                             editor.examples.push((
+                                None,
                                 cx.new(|cx| InputState::new(window, cx).auto_grow(2, 8)),
                                 cx.new(|cx| InputState::new(window, cx).auto_grow(2, 8)),
                             ));
@@ -228,7 +299,7 @@ impl Desktop {
                     },
                 )),
         );
-        for (i, (input, output)) in editor.examples.iter().enumerate() {
+        for (i, (_, input, output)) in editor.examples.iter().enumerate() {
             panel = panel.child(
                 self.row()
                     .child(
@@ -255,9 +326,6 @@ impl Desktop {
                                 view.style_editor.as_mut().filter(|e| i < e.examples.len())
                             {
                                 editor.examples.remove(i);
-                                if i < editor.original.examples.len() {
-                                    editor.original.examples.remove(i);
-                                }
                                 cx.notify();
                             }
                         },
@@ -292,7 +360,7 @@ impl Desktop {
         });
     }
 
-    fn export_pack(&mut self, id: String, market: bool, cx: &mut Context<Self>) {
+    pub(super) fn export_pack(&mut self, id: String, market: bool, cx: &mut Context<Self>) {
         let name = format!("{}.zip", id.replace(['/', '\\', ':'], "-"));
         let config = self.backend.config();
         let directory = config.home_dir.as_deref().unwrap_or(&config.data_dir);
@@ -626,109 +694,6 @@ impl Desktop {
         }
         if rows.is_empty() {
             panel = panel.child(self.label(self.t("appStyles.empty")));
-        }
-        panel
-    }
-
-    fn marketplace(&self, cx: &Context<Self>) -> Div {
-        let mut toolbar = self.row().child(
-            div().flex_1().child(
-                Input::new(&self.input)
-                    .prefix(crate::assets::icon("search"))
-                    .cleanable(true),
-            ),
-        );
-        for (key, newest) in [
-            ("marketplace.sortPopular", false),
-            ("marketplace.sortNew", true),
-        ] {
-            toolbar = toolbar.child(
-                self.button(key, self.t(key), cx, move |view, _, cx| {
-                    view.market_newest = newest;
-                    view.reload(cx);
-                })
-                .when(self.market_newest == newest, |b| b.bg(self.colors.active)),
-            );
-        }
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(toolbar.child(self.icon_button(
-                "refresh-market",
-                "refresh",
-                self.t("marketplace.refreshBtn"),
-                cx,
-                |view, _, cx| view.reload(cx),
-            )));
-        if self.data.marketplace.is_empty() && !self.loading && self.notice.is_none() {
-            panel = panel.child(
-                self.card()
-                    .child(self.t("marketplace.empty"))
-                    .child(self.label(self.t("marketplace.emptyHint"))),
-            );
-        }
-        for (index, item) in self.data.marketplace.iter().enumerate() {
-            let like = item.id.clone();
-            let download = like.clone();
-            let install = like.clone();
-            panel = panel.child(
-                self.card()
-                    .child(
-                        self.row()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(item.name.clone()),
-                            )
-                            .child(
-                                self.label(format!("@{}  ·  v{}", item.author_login, item.version)),
-                            ),
-                    )
-                    .child(self.label(item.description.clone()))
-                    .child(
-                        self.row()
-                            .child(self.button(
-                                ("like", index),
-                                format!("{}  {}", self.t("marketplace.likeBtn"), item.like_count),
-                                cx,
-                                move |view, _, cx| {
-                                    let id = like.clone();
-                                    let backend = view.backend.clone();
-                                    view.perform(cx, async move {
-                                        backend.services().marketplace.toggle_like(id).await?;
-                                        Ok(())
-                                    });
-                                },
-                            ))
-                            .child(self.label(format!("↓ {}", item.download_count)))
-                            .child(div().flex_1())
-                            .child(self.button(
-                                ("download", index),
-                                self.t("marketplace.downloadZipBtn"),
-                                cx,
-                                move |view, _, cx| view.export_pack(download.clone(), true, cx),
-                            ))
-                            .child(
-                                self.button(
-                                    ("install", index),
-                                    self.t("marketplace.installBtn"),
-                                    cx,
-                                    move |view, _, cx| {
-                                        let id = install.clone();
-                                        let backend = view.backend.clone();
-                                        view.perform(cx, async move {
-                                            backend.services().marketplace.install(id).await?;
-                                            Ok(())
-                                        });
-                                    },
-                                )
-                                .bg(self.colors.ink)
-                                .text_color(self.colors.surface),
-                            ),
-                    ),
-            );
         }
         panel
     }

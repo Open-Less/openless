@@ -24,16 +24,19 @@ anyhow = "1"
 async-channel = "2"
 chrono = "0.4"
 cpal = { path = "../../vendor/cpal-linux", default-features = false, features = ["pipewire", "pulseaudio"] }
+encoding_rs = "=0.8.44"
 hound = "3.5"
 gpui = "=0.2.2"
 gpui-component = "=0.5.1"
 gpui-component-assets = "=0.5.1"
 openless-core = { path = "../openless-core", features = ["ask-attachments"] }
+roxmltree = "=0.21.3"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sys-locale = "0.3"
 uuid = { version = "1", features = ["v4"] }
+zip = "=9.9.0"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "process", "io-util"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

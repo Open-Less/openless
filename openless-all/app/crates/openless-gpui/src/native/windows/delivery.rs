@@ -567,9 +567,13 @@ impl DesktopTextInsertionSession {
             let chunk = text.clone();
             let newline_mode = self.frozen_params.windows_sendinput_newline_mode;
             let finished = Arc::clone(&self.finished);
+            let target = self.insertion_target.clone();
+            let current_cursor = self.frozen_params.insert_at_current_cursor;
             let written = executor()
                 .spawn_blocking(move || {
-                    if finished.load(Ordering::Acquire) {
+                    if finished.load(Ordering::Acquire)
+                        || !windows_paste_target_allows(current_cursor, &target)
+                    {
                         return 0;
                     }
                     let result = crate::unicode_keystroke::type_unicode_chunk_with_options(
@@ -1086,6 +1090,11 @@ fn windows_unicode_fallback(
         });
     }
 
+    // A TSF probe and the blocking queue can both outlive the original foreground.
+    // Recheck at dispatch, including the explicit SendInput path.
+    if !windows_paste_target_allows(params.insert_at_current_cursor, target) {
+        return crate::types::InsertStatus::Failed;
+    }
     let inserter = crate::insertion::TextInserter::new();
     let status = inserter.insert_via_unicode_keystrokes(
         text,

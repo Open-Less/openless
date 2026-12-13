@@ -12,6 +12,7 @@ mod vocabulary;
 pub(crate) use sync::SyncEvent;
 mod import;
 mod languages;
+mod marketplace;
 mod pages;
 mod providers;
 mod report;
@@ -42,7 +43,23 @@ use openless_core::{
 };
 use std::{future::Future, sync::Arc};
 
+struct ShortcutCapture {
+    #[cfg(target_os = "linux")]
+    owner: uuid::Uuid,
+    #[cfg(target_os = "linux")]
+    _guard: crate::linux::ShortcutCapture,
+    #[cfg(not(target_os = "linux"))]
+    _guard: openless_gpui_native::ShortcutCapture,
+    _blur: gpui::Subscription,
+    ready: bool,
+    candidate: Option<gpui::Keystroke>,
+    released: bool,
+    saving: Option<u64>,
+}
+
 pub struct Desktop {
+    #[cfg(not(target_os = "linux"))]
+    hotkeys: Option<openless_gpui_native::Hotkeys>,
     backend: Arc<OpenLessBackend>,
     sender: Sender<Message>,
     settings: UiPreferences,
@@ -53,6 +70,7 @@ pub struct Desktop {
     section: &'static str,
     detail: Option<&'static str>,
     binding_shortcut: bool,
+    shortcut_capture: Option<ShortcutCapture>,
     return_page: Page,
     data: Data,
     request: u64,
@@ -82,7 +100,7 @@ pub struct Desktop {
     usage_days: i64,
     usage_tab: usize,
     style_selection: bool,
-    market_newest: bool,
+    market: marketplace::Workspace,
     style_editor: Option<secondary::StyleEditor>,
     records: history::Records,
     vocab: vocabulary::Workspace,
@@ -98,6 +116,7 @@ pub struct Desktop {
     capsules: Vec<gpui::WindowHandle<Capsule>>,
     #[cfg(not(target_os = "linux"))]
     transcript: openless_core::TranscriptAccumulator,
+    selection_request: u64,
     session: Option<openless_core::SessionId>,
 }
 
@@ -139,6 +158,8 @@ impl Desktop {
                 }
                 return;
             }
+            #[cfg(not(target_os = "linux"))]
+            view.ensure_shortcuts();
             if view.page == Page::Guide
                 || (view.page == Page::Settings && view.section == "privacy")
             {
@@ -167,6 +188,9 @@ impl Desktop {
                 }
                 InputEvent::PressEnter { secondary: false } => view.submit(window, cx),
                 InputEvent::Change => {
+                    if view.page == Page::Marketplace {
+                        view.market_query_changed(cx);
+                    }
                     if matches!(view.page, Page::History | Page::QuickNote) {
                         view.records.reset_search();
                         view.selected = None;
@@ -192,6 +216,8 @@ impl Desktop {
         })
         .detach();
         let mut view = Self {
+            #[cfg(not(target_os = "linux"))]
+            hotkeys: None,
             backend,
             sender,
             settings,
@@ -205,6 +231,7 @@ impl Desktop {
             section: "general",
             detail: None,
             binding_shortcut: false,
+            shortcut_capture: None,
             return_page: Page::Overview,
             data: Data::default(),
             request: 0,
@@ -231,7 +258,7 @@ impl Desktop {
             usage_days: 30,
             usage_tab: 0,
             style_selection: false,
-            market_newest: false,
+            market: marketplace::Workspace::default(),
             style_editor: None,
             records: history::Records::default(),
             vocab: vocabulary::Workspace::default(),
@@ -247,15 +274,33 @@ impl Desktop {
             capsules: Vec::new(),
             #[cfg(not(target_os = "linux"))]
             transcript: Default::default(),
+            selection_request: 0,
             session: None,
         };
         view.apply_theme(window, cx);
+        #[cfg(not(target_os = "linux"))]
+        view.ensure_shortcuts();
         if !view.settings.onboarding_completed {
             view.page = Page::Guide;
             view.setup_name(window, cx);
         }
         view.reload(cx);
         view
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn ensure_shortcuts(&mut self) {
+        if self.detached || self.hotkeys.is_some() || self.binding_shortcut {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if !openless_gpui_native::accessibility_granted() {
+            return;
+        }
+        match openless_gpui_native::start_hotkeys(self.backend.clone()) {
+            Ok(handle) => self.hotkeys = Some(handle),
+            Err(error) => eprintln!("OpenLess hotkey registration: {error}"),
+        }
     }
 
     fn t(&self, key: &str) -> String {
@@ -298,6 +343,9 @@ impl Desktop {
                     ask.cancel_voice(&self.backend);
                 }
             }
+            if self.page == Page::Marketplace {
+                self.exit_market();
+            }
             if self.page == Page::Sync {
                 self.leave_sync(window, cx);
             }
@@ -310,10 +358,9 @@ impl Desktop {
             self.records = history::Records::default();
             self.vocab = vocabulary::Workspace::default();
             self.copied_row = None;
-            self.shortcut_target = None;
+            self.cancel_capture(cx);
             self.settings_ui.reset();
             self.page = page;
-            self.binding_shortcut = false;
             self.detail = None;
             self.section = match page {
                 Page::Sync => "cloudServices",
@@ -384,9 +431,9 @@ impl Desktop {
         let query = self.input.read(cx).value().trim().to_owned();
         let backend = self.backend.clone();
         let sender = self.sender.clone();
-        let newest = self.market_newest;
+        let sort = self.market.sort;
         tokio::spawn(async move {
-            let data = Data::load(&backend, page, query, newest).await;
+            let data = Data::load(&backend, page, query, sort).await;
             let _ = sender.send(Message::Loaded(request, data)).await;
         });
         cx.notify();
@@ -447,6 +494,10 @@ impl Desktop {
                 self.loading = false;
                 match result {
                     Ok(data) => {
+                        #[cfg(not(target_os = "linux"))]
+                        if data.accessibility == Some(openless_core::PermissionState::Granted) {
+                            self.ensure_shortcuts();
+                        }
                         if data.active_group != self.data.active_group {
                             if matches!(self.dialog, Some(Dialog::Dictionary(_))) && !self.pending {
                                 self.dismiss(window, cx);
@@ -461,6 +512,24 @@ impl Desktop {
                                 self.player = None;
                             }
                         }
+                        if self.page == Page::Models
+                            && data.experimental_models.iter().any(|m| {
+                                matches!(m.phase,
+                            openless_core::experimental_asr::ExperimentalAsrPhase::Preparing |
+                            openless_core::experimental_asr::ExperimentalAsrPhase::Downloading |
+                            openless_core::experimental_asr::ExperimentalAsrPhase::Removing)
+                            })
+                        {
+                            cx.spawn(async move |view, cx| {
+                                gpui::Timer::after(std::time::Duration::from_millis(400)).await;
+                                let _ = view.update(cx, |view, cx| {
+                                    if view.page == Page::Models && view.request == request {
+                                        view.reload(cx);
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
                         self.vocab.reconcile(&data.words);
                         self.data = data;
                     }
@@ -469,6 +538,13 @@ impl Desktop {
             }
             Message::Finished(token, result) if token == self.operation => {
                 self.pending = false;
+                if self
+                    .shortcut_capture
+                    .as_ref()
+                    .is_some_and(|capture| capture.saving == Some(token))
+                {
+                    self.shortcut_capture = None;
+                }
                 self.settings_edit_finished(token, result.is_ok());
                 self.finish_voice_setting(token, result.is_ok());
                 match result {
@@ -572,15 +648,13 @@ impl Desktop {
                     }
                 }
                 BackendEventKind::SelectionStateChanged(selection) => {
-                    if selection.phase == openless_core::SelectionPhase::Preview {
-                        if let (Some(id), Some(text)) =
-                            (selection.session_id, selection.preview_text)
-                        {
-                            self.present(Dialog::Selection(id, text), window, cx);
-                            window.activate_window();
+                    // Direct replacement passes through Preview too. Only the host request below
+                    // is allowed to take focus for a user-confirmed replacement.
+                    if selection.phase != openless_core::SelectionPhase::Preview {
+                        self.selection_request = self.selection_request.wrapping_add(1);
+                        if matches!(self.dialog, Some(Dialog::Selection(..))) && !self.pending {
+                            self.resolve_dialog(false, window, cx);
                         }
-                    } else if matches!(self.dialog, Some(Dialog::Selection(..))) && !self.pending {
-                        self.resolve_dialog(false, window, cx);
                     }
                 }
                 BackendEventKind::PreferencesChanged(_) => {
@@ -597,6 +671,27 @@ impl Desktop {
                 }
                 _ => return,
             },
+            Message::Host(HostAction::ShowSelectionPreview) => {
+                self.selection_request = self.selection_request.wrapping_add(1);
+                let request = self.selection_request;
+                let service = self.backend.services().selection.clone();
+                cx.spawn_in(window, async move |view, cx| {
+                    let Ok(snapshot) = service.snapshot().await else {return};
+                    if snapshot.phase != openless_core::SelectionPhase::Preview {return;}
+                    let (Some(id), Some(text)) = (snapshot.session_id, snapshot.preview_text) else {return};
+                    let _ = view.update_in(cx, |view, window, cx| {
+                        if request != view.selection_request || matches!(view.dialog,Some(Dialog::Selection(current,_)) if current==id) {return;}
+                        view.present(Dialog::Selection(id,text),window,cx);
+                        if matches!(view.dialog,Some(Dialog::Selection(current,_)) if current==id) {window.activate_window();}
+                    });
+                }).detach();
+            }
+            Message::Host(HostAction::HideSelectionPreview) => {
+                self.selection_request = self.selection_request.wrapping_add(1);
+                if matches!(self.dialog, Some(Dialog::Selection(..))) && !self.pending {
+                    self.resolve_dialog(false, window, cx);
+                }
+            }
             Message::Host(HostAction::ShowMain | HostAction::FocusMain) => {
                 cx.activate(true);
                 window.activate_window();
@@ -607,7 +702,7 @@ impl Desktop {
                 window.activate_window();
                 self.navigate(Page::Settings, window, cx);
             }
-            Message::Host(HostAction::ShowQa) => return,
+            Message::Host(HostAction::ShowQa) if ask::AVAILABLE => self.open_ask_panel(cx),
             Message::Host(HostAction::HideQa) => {
                 if let Some(panel) = self.ask_panel.take() {
                     let _ = panel.update(cx, |_, window, _| window.remove_window());
@@ -689,11 +784,6 @@ impl Desktop {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if self.binding_shortcut {
-            self.capture_binding(key, cx);
-            cx.stop_propagation();
-            return;
-        }
         let command = if cfg!(target_os = "macos") {
             key.modifiers.platform
         } else {
@@ -791,6 +881,8 @@ impl Render for Desktop {
             .flex()
             .overflow_hidden()
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::shortcut_key_down))
+            .capture_key_up(cx.listener(Self::shortcut_key_up))
             .on_key_down(cx.listener(Self::key))
             .text_size(px(14. * scale))
             .when_some(self.font_family("ui"), |root, family| {

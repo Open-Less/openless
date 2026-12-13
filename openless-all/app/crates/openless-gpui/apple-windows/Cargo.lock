@@ -5872,6 +5872,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "cpal",
+ "encoding_rs",
  "fs2",
  "gpui",
  "gpui-component",
@@ -5881,6 +5882,7 @@ dependencies = [
  "openless-core",
  "openless-gpui-native",
  "raw-window-handle",
+ "roxmltree 0.21.3",
  "rusqlite",
  "rusty-leveldb",
  "serde",
@@ -5891,6 +5893,7 @@ dependencies = [
  "tokio",
  "tray-icon",
  "uuid",
+ "zip 9.9.0",
  "zstd 0.13.6",
 ]
 

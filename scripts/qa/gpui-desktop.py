@@ -469,30 +469,13 @@ class Journeys(WindowControls):
         self.press(point)
         time.sleep(0.45)
 
-    def add_button(self, image, region):
-        # The submit button uses light text on a solid dark fill in light mode.
-        right = image.width
-        area = (right-132, region[1], right-16, region[1]+70)
+    def filled_button(self, image, labels, region):
         for psm in (11, 6):
             for invert in (False, True):
-                point = locate(self.read(image, area, psm, invert), ('add', '添加'))
+                point = locate(self.read(image, region, psm, invert), labels)
                 if point:
                     return point
-        # Detect the filled, high-contrast submit control when OCR loses white-on-black
-        # text. The destination heading and the persisted row are checked separately.
-        left, top, end, bottom = area
-        pixels = image.convert('L')
-        background = pixels.getpixel((end - 2, top + 4))
-        mask = pixels.crop(area).point(lambda value: 255 if abs(value - background) > 150 else 0)
-        rows = [y for y in range(mask.height)
-                if sum(bool(mask.getpixel((x, y))) for x in range(mask.width)) >= 24]
-        if rows and 19 <= rows[-1] - rows[0] <= 46:
-            columns = [x for x in range(mask.width)
-                       if sum(bool(mask.getpixel((x, y))) for y in rows) >= len(rows) * 0.55]
-            if columns and 34 <= columns[-1] - columns[0] <= 96:
-                return ((left + (columns[0] + columns[-1]) / 2) / image.width,
-                        (top + (rows[0] + rows[-1]) / 2) / image.height)
-        raise RuntimeError('Dictionary Add button not found')
+        raise RuntimeError(f'Button not found: {labels[0]}')
 
     def sidebar(self, image, labels, top=0):
         return self.find(image, labels, (0, top, self.divider, image.height))
@@ -524,11 +507,7 @@ class Journeys(WindowControls):
 
     def settings_link(self, image, labels, divider):
         if labels == MODELS and self.layout == 'sections':
-            # The same phrase occurs in the subtitle above the centered action.
-            top = self.header_bottom + 34
-            center = (image.width + divider) // 2
-            point = self.find(image, labels, (center-140, top, center+140, top+65))
-            self.click(point)
+            self.click(self.find(image, labels, (divider, self.header_bottom, image.width, min(370, image.height))))
             return
         right = min(image.width, divider+153) if labels == SECTIONS['services'] else image.width
         bottom = self.header_bottom+74 if labels == SECTIONS['services'] else min(image.height, 370)
@@ -609,56 +588,27 @@ class Journeys(WindowControls):
 
     def add_word(self):
         image = self.page(('dictionary', '词典'))
-        region = (self.divider, self.header_bottom, image.width, min(image.height, 220))
-        add = self.add_button(image, region)
-        self.click((0.5, add[1]))
+        w, h = image.size
+        toolbar = (self.divider, 50, w, min(240, h))
+        self.click(self.filled_button(image, ('newword', '新词'), toolbar))
+        dialog = (w//2-290, h//2-240, w//2+290, h//2+240)
+        self.find(self.snapshot('-dialog'), ('addnewwords', '添加新词'), dialog)
         self.run.check_window()
         self.desktop.type_word(self.word)
         time.sleep(0.35)
         typed = self.snapshot('-typed')
-        self.title(typed, ('dictionary', '词典'))
-        self.find(typed, (self.word,), region)
-        button = self.add_button(typed, region)
-        if math.dist(button, add) > 0.025:
-            raise RuntimeError('Dictionary Add button moved during input')
-        self.click(button)
+        self.find(typed, (self.word,), dialog)
+        self.click(self.filled_button(typed, ('save', '保存'), dialog))
         self.snapshot('-submitted')
-        # Reopen to distinguish a saved row from text still in the editor.
         self.page(('history', '历史'))
         saved = self.page(('dictionary', '词典'))
-        self.find(saved, (self.word,), (self.divider, int(add[1]*image.height)+18,
-                                       image.width, image.height))
+        self.find(saved, (self.word,), (self.divider, 125, w, h))
 
-    def ask_panel(self):
-        image = self.snapshot('-main')
-        button = self.find(image, ('openpanel', '打开面板'),
-                           (self.divider, self.header_bottom, image.width, image.height))
-        self.click(button)
-        deadline = now() + 5
-        while now() < deadline:
-            pid, bounds = self.desktop.foreground()
-            if (pid == self.run.owner and bounds and bounds != self.run.box
-                    and 360 <= bounds[2] < self.run.box[2] and bounds[3] >= 280):
-                time.sleep(0.35)
-                if self.desktop.foreground() != (pid, bounds):
-                    continue
-                panel = self.desktop.capture(bounds)
-                path = self.out / f'journey-{self.name}-panel.png'
-                panel.save(path)
-                self.files.append(path.name)
-                panel_text = normalized(''.join(word for word, _, _ in ocr(panel, self.run.lang)))
-                if not re.search('ask|随便问|有什么可以帮你|canhelpyou|howcanihelp', panel_text):
-                    raise RuntimeError('Unexpected secondary window')
-                self.desktop.key(False)
-                break
-            time.sleep(0.09)
-        else:
-            raise RuntimeError('No focused Ask panel')
-        deadline = now() + 5
-        while now() < deadline and self.desktop.foreground() != (self.run.owner, self.run.box):
-            time.sleep(0.09)
+    def ask_status(self):
+        image = self.snapshot('-availability')
+        self.find(image, ('comingsoon', '即将支持'),
+                  (self.divider, 40, image.width, image.height))
         self.run.check_window()
-        self.title(self.snapshot('-restored'), ('ask', '随便问'))
 
     def step(self, name, action, *args):
         self.name = f'{len(self.results)+1:02}-{name}'
@@ -697,7 +647,7 @@ class Journeys(WindowControls):
         self.step('marketplace', self.style_page, ('marketplace', '风格市场'), ('stylepackmarketplace', '风格包市场'))
         self.step('tools-group', self.group, ('tools', '工具'), ('translation', '翻译'))
         self.step('ask', self.page, ('ask', '随便问'))
-        self.step('ask-panel', self.ask_panel)
+        self.step('ask-availability', self.ask_status)
         self.step('corrections', self.page, ('corrections', '纠正规则'))
         self.step('translation', self.page, ('translation', '翻译'))
         self.step('quick-notes', self.page, ('quicknotes', '速记'))
