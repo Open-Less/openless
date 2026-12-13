@@ -87,7 +87,7 @@ class ComposeMainHost(
                             ),
                         )
                     },
-                    fabMenuOpen = false,
+                    fabMenuOpen = if (routeChanged) false else stateHolder.value.primaryNavigation.fabMenuOpen,
                 ),
 
             )
