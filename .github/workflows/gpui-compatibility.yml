@@ -1,0 +1,133 @@
+name: GPUI published desktop comparison
+
+on:
+  push:
+    branches: [Baiqing/desktop-gpui-migration]
+    paths:
+      - .github/workflows/gpui-compatibility.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  published:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            tag: v2.0.4-tauri
+            package: OpenLess-Linux-egui-2.0.4-152-x86_64.deb
+            sha: d489859f53761d49ff6a087e5d07ee4d78d27410ca82169f6baee80a75af9910
+          - runner: windows-latest
+            tag: v2.0.5-Beta.1-tauri
+            package: OpenLess_2.0.5-Beta.1_x64-setup.exe
+            sha: 5e07adbfb861a0452b5d4b7f04ae5268cbe591c892b54ba58b1c25d03c6d0746
+          - runner: macos-latest
+            tag: v2.0.5-Beta.1-tauri
+            package: OpenLess_2.0.5-Beta.1_aarch64.dmg
+            sha: 27bdd1d08937aae02b2319a4288315285e19fcb1eb0d819b11f5a9c61148c9e0
+          - runner: macos-15-intel
+            tag: v2.0.5-Beta.1-tauri
+            package: OpenLess_2.0.5-Beta.1_x64.dmg
+            sha: ec6b40aa58ed1b9e4675f84280623bf6acd3b8fa126738b6c53f9e5ec066132b
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ matrix.tag }}
+      PACKAGE: ${{ matrix.package }}
+      EXPECTED: ${{ matrix.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          submodules: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify the published installer
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/openless-comparison.XXXXXXXX")
+          if [[ "$RUNNER_OS" == Windows ]]; then dir=$(cygpath -m "$dir"); fi
+          echo "WORK=$dir" >> "$GITHUB_ENV"
+          cd "$dir"
+          mkdir report
+          curl --retry 3 --fail --location --output "$PACKAGE" \
+            "https://github.com/Open-Less/openless/releases/download/$TAG/$PACKAGE"
+          python - <<'PY'
+          import hashlib, os
+          package = os.environ['PACKAGE']
+          with open(package,'rb') as file:
+              digest = hashlib.file_digest(file,'sha256').hexdigest()
+          if digest != os.environ['EXPECTED']:
+              raise SystemExit("Package hash mismatch")
+          with open('report/installer.txt','w') as file:
+              print(os.environ['TAG'],package,digest,file=file)
+          PY
+      - name: Install and exercise the published version
+        run: |
+          set -euo pipefail
+          python -m venv "$WORK/venv"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            source "$WORK/venv/Scripts/activate"
+          else
+            source "$WORK/venv/bin/activate"
+          fi
+          python -m pip install pillow psutil
+          case "$RUNNER_OS" in
+            Linux)
+              sudo apt-get update -q
+              sudo apt-get install -y --no-install-recommends \
+                xauth xvfb openbox dbus-x11 xdotool scrot fonts-noto-cjk mesa-vulkan-drivers \
+                tesseract-ocr tesseract-ocr-chi-sim "$WORK/$PACKAGE"
+              exe=$(command -v openless)
+              ;;
+            Windows)
+              choco install tesseract -y --no-progress
+              export PATH="/c/Program Files/Tesseract-OCR:$PATH"
+              pwsh -NoProfile -Command '
+                $installer = Join-Path $env:WORK $env:PACKAGE
+                $result = Start-Process $installer -ArgumentList "/S" -PassThru -Wait
+                if ($result.ExitCode -ne 0) { throw "Installer exited $($result.ExitCode)" }
+              '
+              exe='C:/Program Files/OpenLess/openless.exe'
+              ;;
+            macOS)
+              command -v tesseract || brew install tesseract
+              python -m pip install pyobjc-framework-Quartz
+              hdiutil attach "$WORK/$PACKAGE" -readonly -nobrowse -mountpoint "$WORK/mount"
+              ditto "$WORK/mount/OpenLess.app" "$WORK/OpenLess.app"
+              hdiutil detach "$WORK/mount"
+              bin=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$WORK/OpenLess.app/Contents/Info.plist")
+              exe="$WORK/OpenLess.app/Contents/MacOS/$bin"
+              ;;
+          esac
+          run=(python scripts/qa/gpui-desktop.py --bin "$exe" --out "$WORK/report/published" --suite full)
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -c 'openbox & exec "$@"' _ "${run[@]}"
+          else
+            "${run[@]}"
+          fi
+      - uses: actions/upload-artifact@v6
+        if: always() && env.WORK != ''
+        with:
+          name: published-${{ matrix.runner }}
+          path: ${{ env.WORK }}/report
+          retention-days: 7
+      - name: Remove the isolated installation and test output
+        if: always() && env.WORK != ''
+        run: |
+          if [[ "$RUNNER_OS" == macOS && -d "$WORK/mount" ]]; then
+            hdiutil detach "$WORK/mount"
+          fi
+          python - <<'PY'
+          import os, pathlib, shutil
+          folder = pathlib.Path(os.environ['WORK']).resolve()
+          if folder.parent == pathlib.Path(os.environ["RUNNER_TEMP"]).resolve() and folder.name.startswith('openless-comparison.'):
+              shutil.rmtree(folder)
+          PY
