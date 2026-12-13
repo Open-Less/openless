@@ -385,6 +385,8 @@ impl Editor {
             content = content.child(view.label(view.t(
                 if self.provider.auth_requirement == AuthRequirement::None {
                     "settings.providers.localEngineNoCredentials"
+                } else if self.provider.auth_requirement == AuthRequirement::Siwc {
+                    "siwc.description"
                 } else {
                     "settings.providers.codexOAuthNotice"
                 },

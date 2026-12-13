@@ -3300,5 +3300,11 @@
     "paste": "붙여넣기",
     "all": "모두 선택",
     "hide": "OpenLess 가리기"
+  },
+  "deepseek": {
+    "voice": "음성",
+    "notice": "녹음이 인식을 위해 DeepSeek으로 전송됩니다. 웹 검색 및 음성 서비스에는 DeepSeek 요금이 적용됩니다.",
+    "stella": "Stella",
+    "tide": "Tide"
   }
 }

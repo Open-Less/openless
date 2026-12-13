@@ -6,7 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not $IsWindows) { throw 'Packaging requires a Windows x64 runner.' }
+if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Packaging requires a Windows x64 runner.' }
 if (![IO.Path]::IsPathFullyQualified($Binary) -or ![IO.Path]::IsPathFullyQualified($OutputDirectory)) {
     throw 'Binary and OutputDirectory must be absolute paths.'
 }
@@ -21,7 +21,7 @@ if (Test-Path -LiteralPath $output) {
 $windowsRoot = Split-Path $PSScriptRoot -Parent
 $manifest = Get-Content -Raw -LiteralPath (Join-Path $windowsRoot '../app/crates/openless-gpui/Cargo.toml')
 $version = [regex]::Match($manifest, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
-if ($version -notmatch '^(\d+\.\d+\.\d+)(?:[-+].+)?$') { throw 'Invalid desktop version.' }
+if ($version -notmatch '^(\d+\.\d+\.\d+)(?:[-+][A-Za-z0-9.+_-]+)?$') { throw 'Invalid desktop version.' }
 $wixVersion = $Matches[1]
 $sevenZip = (Get-Command 7z.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 
@@ -87,8 +87,19 @@ if ($imports -match 'WebView2Loader|msedgewebview2|Microsoft\.Web\.WebView2') {
 }
 $work = Join-Path ([IO.Path]::GetTempPath()) "openless-gpui-$([guid]::NewGuid().ToString('N'))"
 $payload = Join-Path $work 'payload'
-$wix = Join-Path $env:WIX 'bin'
+$wixRoots = @($env:WIX) + @(Get-ChildItem -LiteralPath ${env:ProgramFiles(x86)} -Directory -Filter 'WiX Toolset v3*' |
+    Sort-Object Name -Descending | ForEach-Object FullName)
+$wix = $wixRoots | Where-Object { $_ } | ForEach-Object {
+    (Join-Path $_ 'bin')
+    $_
+} | Where-Object {
+    (Test-Path -LiteralPath (Join-Path $_ 'candle.exe') -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $_ 'heat.exe') -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $_ 'light.exe') -PathType Leaf)
+} | Select-Object -First 1
+if (!$wix) { throw 'WiX Toolset v3 with heat, candle and light is required.' }
 $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+if (!(Test-Path -LiteralPath $nsis -PathType Leaf)) { throw 'NSIS 3 is required.' }
 $msiPath = Join-Path $work "OpenLess-GPUI-Dev-$version-x64.msi"
 $exePath = Join-Path $work "OpenLess-GPUI-Dev-$version-x64-setup.exe"
 try {
@@ -99,6 +110,8 @@ try {
     Copy-Item -Path (Join-Path $windowsRoot '../app/crates/micyou-dsp/LICENSE*') -Destination $licenses
     Copy-Item -LiteralPath (Join-Path $windowsRoot '../app/crates/micyou-dsp/UPSTREAM.md') -Destination $licenses
     Copy-Item -LiteralPath (Join-Path $windowsRoot '../app/crates/openless-gpui/resources/icons-LICENSE') -Destination $licenses
+    $dlls = @{}
+    $hashes = @{}
     foreach ($arch in 'x64','x86') {
         $platform = if ($arch -eq 'x64') { 'x64' } else { 'Win32' }
         $bin = Join-Path $work "ime/$arch"
@@ -107,18 +120,39 @@ try {
         $dll = Join-Path $bin 'OpenLessIme.dll'
         $machine = if ($arch -eq 'x64') { 0x8664 } else { 0x14c }
         Assert-PeMachine $dll $machine
+        $exports = & $dumpbin /nologo /exports $dll
+        if ($LASTEXITCODE -ne 0 -or !($exports -match '\bDllRegisterServer\b') -or
+            !($exports -match '\bDllUnregisterServer\b')) {
+            throw "Missing registration exports in $dll"
+        }
+        $dlls[$arch] = $dll
+        $hashes[$arch] = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
+    }
+    $tag = $hashes.x64.Substring(0, 12) + $hashes.x86.Substring(0, 12)
+    $imeFile = "OpenLessIme-$version-$tag.dll"
+    foreach ($arch in 'x64','x86') {
         $destination = Join-Path $payload "windows-ime/$arch"
         [IO.Directory]::CreateDirectory($destination) | Out-Null
-        Copy-Item -LiteralPath $dll -Destination (Join-Path $destination "OpenLessIme-$version.dll")
+        Copy-Item -LiteralPath $dlls[$arch] -Destination (Join-Path $destination $imeFile)
     }
+    $helper = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'gpui-dev.ime.ps1') -Raw
+    $helper = $helper.Replace('@DLL_NAME@', $imeFile).Replace('@HASH_X64@', $hashes.x64).Replace('@HASH_X86@', $hashes.x86)
+    $helperPath = Join-Path $payload 'gpui-dev.ime.ps1'
+    Set-Content -LiteralPath $helperPath -Value $helper -Encoding utf8BOM
+    $licenseDelete = Join-Path $work 'delete-licenses.nsh'
+    $deletes = foreach ($license in Get-ChildItem -LiteralPath $licenses -File) {
+        if ($license.Name -notmatch '^[a-z0-9_.+-]+$') { throw "Unexpected license filename: $($license.Name)" }
+        'Delete "$INSTDIR\licenses\{0}"' -f $license.Name
+    }
+    Set-Content -LiteralPath $licenseDelete -Value $deletes -Encoding ascii
     $expected = @{}
     foreach ($file in Get-ChildItem -LiteralPath $payload -Recurse -File) {
         $expected[[IO.Path]::GetRelativePath($payload, $file.FullName)] = (Get-FileHash -LiteralPath $file.FullName).Hash
     }
-    & $nsis '/V2' "/DPAYLOAD=$payload" "/DOUTPUT=$exePath" (Join-Path $PSScriptRoot 'gpui-dev.nsi')
+    & $nsis '/V2' "/DPAYLOAD=$payload" "/DOUTPUT=$exePath" "/DIME_FILE=$imeFile" "/DLICENSE_DELETE=$licenseDelete" (Join-Path $PSScriptRoot 'gpui-dev.nsi')
     if ($LASTEXITCODE -ne 0) { throw 'NSIS packaging failed.' }
     $tree = Join-Path $work 'files.wxs'
-    & (Join-Path $wix 'heat.exe') dir $payload -nologo -sfrag -srd -sreg -scom -ag -cg Payload -dr INSTALLDIR -var var.Payload -out $tree
+    & (Join-Path $wix 'heat.exe') dir $payload -nologo -sfrag -srd -sreg -scom -ag -cg Payload -dr GpuiInstallDir -var var.Payload -out $tree
     if ($LASTEXITCODE -ne 0) { throw 'WiX directory harvesting failed.' }
     & (Join-Path $wix 'candle.exe') -nologo -arch x64 "-dPayload=$payload" "-dVersion=$wixVersion" -out "$work\" $tree (Join-Path $PSScriptRoot 'gpui-dev.wxs')
     if ($LASTEXITCODE -ne 0) { throw 'WiX compiler failed.' }

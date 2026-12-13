@@ -3300,5 +3300,11 @@
     "paste": "Coller",
     "all": "Tout sélectionner",
     "hide": "Masquer OpenLess"
+  },
+  "deepseek": {
+    "voice": "Voix",
+    "notice": "Les enregistrements sont envoyés à DeepSeek. DeepSeek facture la recherche et la synthèse vocale.",
+    "stella": "Stella",
+    "tide": "Tide"
   }
 }

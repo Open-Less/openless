@@ -1,3 +1,4 @@
+mod accounts;
 mod actions;
 mod ask;
 #[cfg(not(target_os = "linux"))]
@@ -85,6 +86,7 @@ pub struct Desktop {
     dialog: Option<Dialog>,
     dialog_field: Option<Entity<InputState>>,
     dialog_events: Option<Subscription>,
+    accounts: accounts::Accounts,
     channel: Option<channel::Editor>,
     sync: sync::SyncUi,
     ask: Option<ask::Conversation>,
@@ -243,6 +245,7 @@ impl Desktop {
             dialog: None,
             dialog_field: None,
             dialog_events: None,
+            accounts: accounts::Accounts::new(window, cx),
             channel: None,
             sync: sync::SyncUi::new(window, cx),
             ask: None,
@@ -342,6 +345,9 @@ impl Desktop {
                 if let Some(ask) = self.ask.as_mut() {
                     ask.cancel_voice(&self.backend);
                 }
+            }
+            if self.page == Page::Services {
+                self.accounts = accounts::Accounts::new(window, cx);
             }
             if self.page == Page::Marketplace {
                 self.exit_market();
@@ -460,6 +466,7 @@ impl Desktop {
     fn receive(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
         match message {
             Message::RestartWithCopy => cx.restart(),
+            Message::SuiteSaved(id) => self.suite_saved(id, window, cx),
             Message::StyleSaved(id) => {
                 if self
                     .style_editor
@@ -531,6 +538,22 @@ impl Desktop {
                             .detach();
                         }
                         self.vocab.reconcile(&data.words);
+                        if self.page == Page::Services
+                            && data
+                                .account_status
+                                .values()
+                                .any(|status| status.state == "authorizing")
+                        {
+                            cx.spawn(async move |view, cx| {
+                                gpui::Timer::after(std::time::Duration::from_secs(2)).await;
+                                let _ = view.update(cx, |view, cx| {
+                                    if view.page == Page::Services && view.request == request {
+                                        view.reload(cx);
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
                         self.data = data;
                     }
                     Err(error) => self.notice = Some(error.to_string()),
@@ -662,8 +685,28 @@ impl Desktop {
                     self.sync_capsule(self.backend.snapshot().dictation, window, cx);
                     self.reload(cx);
                 }
+                BackendEventKind::CloudSyncRestoreCompleted(restored) => {
+                    let status = self.backend.cloud_sync_e2ee_status();
+                    if status.is_ok_and(|current| {
+                        current.service_origin == restored.service_origin
+                            && current.vault_id.as_ref() == Some(&restored.vault_id)
+                            && current
+                                .account
+                                .as_ref()
+                                .is_some_and(|a| a.github_id == restored.account_id)
+                    }) {
+                        self.preference(window, cx, |prefs| {
+                            if let Some(locale) = restored.ui_preferences.get("locale") {
+                                prefs.locale = locale.clone();
+                            }
+                            if let Some(scale) = restored.ui_preferences.get("fontScale") {
+                                prefs.font_scale = scale.clone();
+                            }
+                        });
+                    }
+                    self.reload(cx);
+                }
                 BackendEventKind::CloudSyncStateChanged(_)
-                | BackendEventKind::CloudSyncRestoreCompleted(_)
                 | BackendEventKind::CloudSyncConflictDetected(_)
                     if self.page == Page::Sync =>
                 {
@@ -902,7 +945,7 @@ impl Render for Desktop {
                     if mac { 38. } else { 8. },
                     24.,
                     if overview { 24. } else { 32. },
-                    if overview { 2. } else { 16. },
+                    if overview { 10. } else { 16. },
                 )
             };
             let header = if self.detached {

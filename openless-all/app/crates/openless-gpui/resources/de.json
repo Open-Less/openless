@@ -3300,5 +3300,11 @@
     "paste": "Einsetzen",
     "all": "Alles auswählen",
     "hide": "OpenLess ausblenden"
+  },
+  "deepseek": {
+    "voice": "Stimme",
+    "notice": "Aufnahmen werden zur Erkennung an DeepSeek gesendet. DeepSeek berechnet Websuche und Sprachausgabe.",
+    "stella": "Stella",
+    "tide": "Tide"
   }
 }

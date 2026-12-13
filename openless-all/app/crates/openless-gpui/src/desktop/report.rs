@@ -1,32 +1,81 @@
 use super::Desktop;
-use chrono::{Days, Local};
-use gpui::{Context, Div, FontWeight, PromptButton, PromptLevel, div, prelude::*, px};
-use openless_core::usage_ledger::{
-    CacheInputAccounting, ServiceKind, ServiceOutcome, UsageLedger, UsageRecord,
+use chrono::{Days, Local, NaiveDate};
+use gpui::{
+    Context, Div, FontWeight, PromptButton, PromptLevel, Window, div, prelude::*, px, relative,
+};
+use gpui_component::tooltip::Tooltip;
+use openless_core::{
+    HistorySource,
+    usage_ledger::{CacheInputAccounting, ServiceKind, ServicePurpose, UsageLedger, UsageRecord},
 };
 use std::collections::BTreeMap;
+
+const PURPOSES: [&str; 6] = [
+    "dictationPostprocess",
+    "quickNote",
+    "translation",
+    "selection",
+    "question",
+    "other",
+];
+const TOKEN_LABELS: [&str; 5] = ["input", "output", "cachedInput", "cacheWrite", "rate"];
+const MAX_SAFE: u64 = 9_007_199_254_740_991;
+
+#[derive(Default)]
+struct Metric {
+    sum: u64,
+    count: usize,
+}
+
+impl Metric {
+    fn add(&mut self, value: Option<u64>) {
+        if let Some(value) = value.filter(|n| *n <= MAX_SAFE) {
+            self.sum = self.sum.saturating_add(value);
+            self.count += 1;
+        }
+    }
+    fn display(&self) -> String {
+        if self.count == 0 || self.sum > MAX_SAFE {
+            "—".into()
+        } else {
+            compact(self.sum)
+        }
+    }
+}
+
+fn compact(value: u64) -> String {
+    if value < 1000 {
+        return value.to_string();
+    }
+    for (scale, suffix) in [(1_000_000_000., "B"), (1_000_000., "M"), (1000., "K")] {
+        let scaled = value as f64 / scale;
+        if scaled >= 0.99995 {
+            let rounded = (scaled * 10.).round() / 10.;
+            return format!("{rounded}{suffix}");
+        }
+    }
+    value.to_string()
+}
 
 #[derive(Default)]
 struct Totals {
     calls: usize,
-    succeeded: usize,
-    failed: usize,
-    input: Option<u64>,
-    output: Option<u64>,
+    tokens: [Metric; 4],
     cached: u64,
     comparable: u64,
+    coverage: usize,
 }
 
 impl Totals {
     fn append(&mut self, record: &UsageRecord) {
         self.calls += 1;
-        self.succeeded += usize::from(record.outcome == ServiceOutcome::Succeeded);
-        self.failed += usize::from(record.outcome == ServiceOutcome::Failed);
-        if let Some(value) = record.input_tokens {
-            *self.input.get_or_insert(0) += value;
-        }
-        if let Some(value) = record.output_tokens {
-            *self.output.get_or_insert(0) += value;
+        for (metric, value) in self.tokens.iter_mut().zip([
+            record.input_tokens,
+            record.output_tokens,
+            record.cached_input_tokens,
+            record.cache_write_input_tokens,
+        ]) {
+            metric.add(value);
         }
         if !matches!(record.kind, ServiceKind::Llm | ServiceKind::Multimodal) {
             return;
@@ -41,94 +90,186 @@ impl Totals {
             }
             _ => return,
         };
-        if read <= total {
+        if total > 0 && total <= MAX_SAFE && read <= total {
             self.cached = self.cached.saturating_add(read);
             self.comparable = self.comparable.saturating_add(total);
+            self.coverage += 1;
         }
     }
 
+    fn ratio(&self) -> Option<f64> {
+        (self.comparable > 0 && self.comparable <= MAX_SAFE)
+            .then(|| self.cached as f64 / self.comparable as f64)
+    }
+
     fn rate(&self) -> String {
-        if self.comparable == 0 {
-            return "—".into();
+        self.ratio()
+            .map(|ratio| format!("{:.1}%", ratio * 100.))
+            .unwrap_or_else(|| "—".into())
+    }
+}
+
+#[derive(PartialOrd, Ord, PartialEq, Eq)]
+struct Model<'a> {
+    service: Option<&'a str>,
+    channel: Option<&'a str>,
+    model: Option<&'a str>,
+    protocol: Option<&'a str>,
+}
+
+struct Report<'a> {
+    first: NaiveDate,
+    daily: Vec<usize>,
+    stages: [u64; 3],
+    duration: Option<u64>,
+    total: Totals,
+    purposes: [Totals; 6],
+    models: BTreeMap<Model<'a>, Totals>,
+    services: BTreeMap<(&'static str, &'a str, Option<&'a str>), u64>,
+}
+
+impl<'a> Report<'a> {
+    fn collect(view: &'a Desktop) -> Self {
+        let now = Local::now();
+        let days = if view.usage_days == 7 { 7 } else { 30 };
+        let cutoff = now.timestamp_millis() - days * 86_400_000;
+        let first = now.date_naive() - Days::new((days - 1) as u64);
+        let mut report = Self {
+            first,
+            daily: vec![0; days as usize],
+            stages: [0; 3],
+            duration: Some(0),
+            total: Totals::default(),
+            purposes: Default::default(),
+            models: BTreeMap::new(),
+            services: BTreeMap::new(),
+        };
+        for entry in &view.data.history {
+            if entry.source != HistorySource::Voice {
+                continue;
+            }
+            let Ok(time) = chrono::DateTime::parse_from_rfc3339(&entry.created_at) else {
+                continue;
+            };
+            if time.timestamp_millis() < cutoff {
+                continue;
+            }
+            let index = (time.with_timezone(&Local).date_naive() - first).num_days();
+            if let Some(bucket) = report.daily.get_mut(index as usize) {
+                *bucket += 1;
+            }
+            report.duration = report
+                .duration
+                .zip(entry.duration_ms)
+                .map(|(a, b)| a.saturating_add(b));
+            let mut stage =
+                |i: usize, key: &'static str, provider: Option<&'a str>, model: Option<&'a str>| {
+                    if let Some(provider) = provider.filter(|v| !v.is_empty()) {
+                        report.stages[i] += 1;
+                        *report
+                            .services
+                            .entry((key, provider, model.filter(|v| !v.is_empty())))
+                            .or_default() += 1;
+                    }
+                };
+            if entry.pipeline_mode.as_deref() == Some("multimodal") {
+                stage(
+                    2,
+                    "desktopUsage.kinds.multimodal",
+                    entry.llm_provider.as_deref(),
+                    entry.llm_model.as_deref(),
+                );
+            } else {
+                stage(
+                    0,
+                    "desktopUsage.kinds.asr",
+                    entry.asr_provider.as_deref(),
+                    entry.asr_model.as_deref(),
+                );
+                let key = if entry.translation_active {
+                    "desktopUsage.purposes.translation"
+                } else {
+                    "desktopUsage.purposes.dictationPostprocess"
+                };
+                stage(
+                    1,
+                    key,
+                    entry.llm_provider.as_deref(),
+                    entry.llm_model.as_deref(),
+                );
+            }
         }
-        format!("{:.1}%", self.cached as f64 * 100. / self.comparable as f64)
+        for record in &view.data.usage {
+            if !(cutoff..=now.timestamp_millis()).contains(&record.occurred_at_ms) {
+                continue;
+            }
+            report.total.append(record);
+            let model = Model {
+                service: record.service.as_deref(),
+                channel: record.channel.as_deref(),
+                model: record.model.as_deref(),
+                protocol: record.protocol.as_deref(),
+            };
+            report.models.entry(model).or_default().append(record);
+            if matches!(record.kind, ServiceKind::Llm | ServiceKind::Multimodal) {
+                let index = match record.purpose {
+                    ServicePurpose::Dictation if record.kind == ServiceKind::Multimodal => 0,
+                    ServicePurpose::DictationPostprocess => 0,
+                    ServicePurpose::QuickNote => 1,
+                    ServicePurpose::Translation => 2,
+                    ServicePurpose::Selection => 3,
+                    ServicePurpose::Question => 4,
+                    _ => 5,
+                };
+                report.purposes[index].append(record);
+            }
+        }
+        report
     }
 }
 
 impl Desktop {
-    pub(super) fn usage(&self, cx: &Context<Self>) -> Div {
-        let today = Local::now().date_naive();
-        let first = today - Days::new((self.usage_days - 1) as u64);
-        let mut days = vec![0_usize; self.usage_days as usize];
-        let mut counts = [0usize; 3];
-        let now = Local::now();
-        let cutoff = now - chrono::Duration::days(self.usage_days);
-        let mut recorded = Some(0_u64);
-        for item in &self.data.history {
-            let Ok(timestamp) = chrono::DateTime::parse_from_rfc3339(&item.created_at) else {
-                continue;
-            };
-            let at = timestamp.with_timezone(&Local);
-            if at < cutoff || at > now {
-                continue;
-            }
-            let date = at.date_naive();
-            if date >= first {
-                days[(date - first).num_days() as usize] += 1;
-            }
-            let multi = item.pipeline_mode.as_deref() == Some("multimodal");
-            if !multi && item.asr_provider.as_ref().is_some_and(|s| !s.is_empty()) {
-                counts[0] += 1;
-            }
-            if item.llm_provider.as_ref().is_some_and(|s| !s.is_empty()) {
-                counts[if multi { 2 } else { 1 }] += 1;
-            }
-            recorded = recorded
-                .zip(item.duration_ms)
-                .map(|(a, b)| a.saturating_add(b));
+    fn clear_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
         }
-        let mut groups = BTreeMap::<String, Totals>::new();
-        let mut totals = Totals::default();
-        for item in &self.data.usage {
-            let Some(at) = chrono::DateTime::from_timestamp_millis(item.occurred_at_ms) else {
-                continue;
-            };
-            if at < cutoff || at > now {
-                continue;
-            }
-            totals.append(item);
-            let service = item
-                .service
-                .as_ref()
-                .or(item.provider.as_ref())
-                .or(item.channel.as_ref())
-                .cloned()
-                .unwrap_or_else(|| self.t("desktopUsage.service.unknown"));
-            let name = match self.usage_tab {
-                1 => {
-                    let key = serde_json::to_value(item.purpose).unwrap_or_default();
-                    self.t(&format!(
-                        "desktopUsage.purposes.{}",
-                        key.as_str().unwrap_or("other")
-                    ))
+        let confirmation = window.prompt(
+            PromptLevel::Warning,
+            &self.t("usage.clear"),
+            Some(&self.t("usage.clearScope")),
+            &[
+                PromptButton::ok(self.t("common.delete")),
+                PromptButton::cancel(self.t("common.cancel")),
+            ],
+            cx,
+        );
+        let backend = self.backend.clone();
+        self.perform(cx, async move {
+            if confirmation.await? == 0 {
+                if let Some(recorder) = &backend.services().usage_recorder {
+                    recorder.clear()?;
+                } else {
+                    UsageLedger::at_data_dir(&backend.config().data_dir)?.clear()?;
                 }
-                2 => [Some(service), item.channel.clone(), item.protocol.clone()]
-                    .into_iter()
-                    .flatten()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · "),
-                _ => item
-                    .model
-                    .clone()
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or(service),
-            };
-            groups.entry(name).or_default().append(item);
-        }
-        let mut toolbar = self.row();
+            }
+            Ok(())
+        });
+    }
+
+    pub(super) fn usage(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let s = self.scale();
+        let width = self.content_width(window);
+        let totals = Report::collect(self);
+        let segmented = || {
+            self.row()
+                .gap(px(3. * s))
+                .p(px(3. * s))
+                .rounded(px(13. * s))
+                .bg(self.colors.card)
+        };
+        let mut tabs = segmented();
         for (i, key) in ["overview", "purpose", "services"].into_iter().enumerate() {
-            toolbar = toolbar.child(
+            tabs = tabs.child(
                 self.button(
                     ("usage-tab", i),
                     self.t(&format!("desktopUsage.tabs.{key}")),
@@ -138,12 +279,16 @@ impl Desktop {
                         cx.notify();
                     },
                 )
-                .when(self.usage_tab == i, |button| button.bg(self.colors.active)),
+                .text_size(px(12. * s))
+                .text_color(self.colors.subtle)
+                .when(self.usage_tab == i, |b| {
+                    b.bg(self.colors.active).text_color(self.colors.ink)
+                }),
             );
         }
-        toolbar = toolbar.child(div().flex_1());
+        let mut periods = segmented();
         for days in [7, 30] {
-            toolbar = toolbar.child(
+            periods = periods.child(
                 self.button(
                     ("usage-period", days as usize),
                     self.t(&format!("desktopUsage.periods.last{days}Days")),
@@ -153,180 +298,432 @@ impl Desktop {
                         cx.notify();
                     },
                 )
-                .when(self.usage_days == days, |button| {
-                    button.bg(self.colors.active)
+                .text_size(px(12. * s))
+                .text_color(self.colors.subtle)
+                .when(self.usage_days == days, |b| {
+                    b.bg(self.colors.active).text_color(self.colors.ink)
                 }),
             );
         }
-        if self.usage_tab == 1 {
-            toolbar = toolbar.child(self.icon_button(
-                "clear-usage",
-                "trash",
-                self.t("usage.clear"),
-                cx,
-                |view, window, cx| {
-                    let confirmation = window.prompt(
-                        PromptLevel::Warning,
-                        &view.t("usage.clear"),
-                        Some(&view.t("usage.clearScope")),
-                        &[
-                            PromptButton::ok(view.t("common.delete")),
-                            PromptButton::cancel(view.t("common.cancel")),
-                        ],
-                        cx,
-                    );
-                    let backend = view.backend.clone();
-                    view.perform(cx, async move {
-                        if confirmation.await? == 0 {
-                            if let Some(recorder) = &backend.services().usage_recorder {
-                                recorder.clear()?;
-                            } else {
-                                UsageLedger::at_data_dir(&backend.config().data_dir)?.clear()?;
-                            }
-                        }
-                        Ok(())
-                    });
-                },
-            ));
-        }
-        let number = |n: Option<u64>| n.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
-        let mut cards = self.row().gap_3();
-        for (key, value) in [
-            (
-                "duration",
-                recorded
-                    .map(|v| self.duration(v as f64))
-                    .unwrap_or_else(|| "—".to_string()),
-            ),
-            ("reportedInput", number(totals.input)),
-            ("reportedOutput", number(totals.output)),
-            ("rate", totals.rate()),
-        ] {
-            cards = cards.child(
-                self.card()
-                    .flex_1()
-                    .child(self.label(self.t(&format!("desktopUsage.{key}"))))
-                    .child(
-                        div()
-                            .text_size(px(22. * self.scale()))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(value),
-                    ),
-            );
-        }
+        let controls = self.row().justify_between().flex_wrap().child(tabs).child(
+            self.row()
+                .flex_wrap()
+                .child(periods)
+                .when(self.usage_tab == 1, |row| {
+                    row.child(
+                        self.button("clear-usage", self.t("usage.clear"), cx, Self::clear_usage)
+                            .child(crate::assets::icon("trash").size(px(14. * s)))
+                            .bg(self.colors.card),
+                    )
+                }),
+        );
         let mut body = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(16. * s))
             .child(self.label(self.t("desktopUsage.description")))
-            .child(toolbar);
-        if self.usage_tab == 0 {
-            let mut categories = self.row().gap_3();
-            for (i, (label, icon)) in [
-                ("asrRecords", "mic"),
-                ("processing", "sparkle"),
-                ("omniRecords", "layout"),
-                ("ttsUsage", "play"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                categories = categories.child(
-                    self.card()
-                        .flex_1()
-                        .child(
-                            self.row()
-                                .child(crate::assets::icon(icon))
-                                .child(self.label(self.t(&format!("desktopUsage.{label}")))),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(22. * self.scale()))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(
-                                    counts
-                                        .get(i)
-                                        .map(|c| c.to_string())
-                                        .unwrap_or_else(|| "—".to_string()),
-                                ),
-                        ),
-                );
-            }
-            body = body.child(categories);
+            .child(controls);
+        if self.loading && self.data.history.is_empty() && self.data.usage.is_empty() {
+            return body;
         }
-        body = body.child(cards);
-        if self.usage_tab == 0 {
-            let peak = days.iter().max().copied().unwrap_or_default().max(1);
-            let mut graph = div().flex().gap_2().items_end();
-            for (i, count) in days.iter().enumerate() {
-                let day = first + Days::new(i as u64);
-                graph = graph.child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_1()
-                        .when(*count > 0, |col| col.child(self.label(count.to_string())))
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px((120. * *count as f32 / peak as f32).max(2.)))
-                                .rounded(px(4.))
-                                .bg(if day == today {
-                                    self.colors.accent
-                                } else {
-                                    self.colors.bar
-                                }),
-                        )
-                        .child(
-                            self.label(
-                                day.format(if self.usage_days == 7 { "%m/%d" } else { "%d" })
-                                    .to_string(),
+        match self.usage_tab {
+            1 => body = body.child(self.purpose_cards(&totals, width)),
+            2 => body = body.child(self.service_columns(&totals, width, window)),
+            _ => {
+                body = body
+                    .child(self.usage_metrics(&totals, width))
+                    .child(self.daily_usage(&totals))
+            }
+        }
+        body
+    }
+
+    fn usage_badge(&self, text: String) -> Div {
+        self.label(text)
+            .text_size(px(10.5 * self.scale()))
+            .rounded_full()
+            .px_2()
+            .py_1()
+            .bg(self.colors.surface)
+    }
+
+    fn usage_metrics(&self, report: &Report, width: f32) -> Div {
+        let s = self.scale();
+        let duration = report
+            .duration
+            .map(|ms| {
+                if ms > 0 && ms < 60000 {
+                    self.t("common.durationSeconds")
+                        .replace("{{value}}", &((ms + 500) / 1000).to_string())
+                } else {
+                    self.t("overview.period.minutes")
+                        .replace("{{value}}", &(ms.saturating_add(30000) / 60000).to_string())
+                }
+            })
+            .unwrap_or_else(|| "—".into());
+        let total = &report.total;
+        let items = [
+            (
+                "asrRecords",
+                "mic",
+                compact(report.stages[0]),
+                Some(report.stages[0]),
+            ),
+            (
+                "processing",
+                "sparkle",
+                compact(report.stages[1]),
+                Some(report.stages[1]),
+            ),
+            (
+                "omniRecords",
+                "layout",
+                compact(report.stages[2]),
+                Some(report.stages[2]),
+            ),
+            ("ttsUsage", "play", "—".to_owned(), None),
+            (
+                "reportedInput",
+                "download",
+                total.tokens[0].display(),
+                Some(total.tokens[0].sum),
+            ),
+            (
+                "reportedOutput",
+                "upload",
+                total.tokens[1].display(),
+                Some(total.tokens[1].sum),
+            ),
+            ("rate", "bolt", total.rate(), None),
+            ("duration", "clock", duration, None),
+        ];
+        let mut grid = div().flex().flex_col().gap(px(14. * s));
+        for chunk in items.chunks(if width < 600. { 2 } else { 4 }) {
+            let mut line = div().flex().gap(px(14. * s));
+            for (key, icon, value, exact) in chunk {
+                let label = self.t(&format!("desktopUsage.{key}"));
+                let hint = if *key == "rate" {
+                    self.t("desktopUsage.coverage")
+                } else if value == "—" {
+                    label.clone()
+                } else {
+                    format!(
+                        "{} · {}",
+                        label,
+                        exact
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| value.clone())
+                    )
+                };
+                line =
+                    line.child(
+                        self.card()
+                            .id(*key)
+                            .flex_1()
+                            .rounded(px(17. * s))
+                            .p(px(14. * s))
+                            .gap_2()
+                            .tooltip(move |win, cx| Tooltip::new(hint.clone()).build(win, cx))
+                            .child(
+                                self.row()
+                                    .gap_1()
+                                    .text_color(self.colors.subtle)
+                                    .child(crate::assets::icon(icon).size(px(14. * s)))
+                                    .child(self.label(label).flex_1().min_w_0().line_clamp(2))
+                                    .when(*key == "rate", |row| {
+                                        row.child(self.usage_badge(format!(
+                                            "{}/{}",
+                                            total.coverage, total.calls
+                                        )))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(23. * s))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .when(value == "—", |v| v.text_color(self.colors.faint))
+                                    .child(value.clone()),
                             ),
-                        ),
+                    );
+            }
+            grid = grid.child(line);
+        }
+        grid
+    }
+
+    fn daily_usage(&self, report: &Report) -> Div {
+        let s = self.scale();
+        let sum: usize = report.daily.iter().sum();
+        let peak = report.daily.iter().copied().max().unwrap_or(0);
+        let count = report.daily.len();
+        let mean = sum as f64 / count as f64;
+        let average = if mean >= 10. {
+            mean.round()
+        } else {
+            (mean * 10.).round() / 10.
+        };
+        let dense = count > 7;
+        let mut bars = div()
+            .flex()
+            .h(px(172. * s))
+            .gap(px(if dense { 4. } else { 10. } * s));
+        let mut labels = self.row().justify_between();
+        for (i, &value) in report.daily.iter().enumerate() {
+            let day = report.first + Days::new(i as u64);
+            let tooltip = format!("{} · {value}", self.day_label(day));
+            let height = if value == 0 {
+                3.
+            } else {
+                (value as f32 / peak.max(1) as f32 * 138.).max(8.)
+            };
+            bars = bars.child(
+                div()
+                    .id(("usage-day", i))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .hover(|node| node.opacity(0.72))
+                    .tooltip(move |win, cx| Tooltip::new(tooltip.clone()).build(win, cx))
+                    .when(!dense || value > 0, |col| {
+                        col.child(
+                            self.label(value.to_string())
+                                .text_size(px(10. * s))
+                                .text_center()
+                                .truncate()
+                                .mb_1(),
+                        )
+                    })
+                    .child(div().rounded(px(4. * s)).w_full().h(px(height * s)).bg(
+                        if value == 0 {
+                            self.colors.bar.opacity(0.35)
+                        } else {
+                            self.colors.accent
+                        },
+                    )),
+            );
+            if !dense || [0, (count - 1) / 2, count - 1].contains(&i) {
+                labels = labels.child(
+                    self.label(day.format("%-m/%-d").to_string())
+                        .text_size(px(11. * s)),
                 );
             }
-            body = body.child(self.card().child(self.t("desktopUsage.daily")).child(graph));
         }
-        let mut table = self.card();
-        let mut header = self
-            .row()
-            .child(div().flex_1().child(self.t(if self.usage_tab == 0 {
-                "desktopUsage.models"
-            } else {
-                "desktopUsage.calls"
-            })));
-        for key in ["succeeded", "failed", "input", "output", "rate"] {
-            header = header.child(
-                self.label(self.t(&format!("desktopUsage.{key}")))
-                    .w(px(94.)),
+        self.card()
+            .rounded(px(18. * s))
+            .child(
+                self.row()
+                    .flex_wrap()
+                    .child(self.t("desktopUsage.daily"))
+                    .child(
+                        self.label(
+                            self.t("desktopUsage.summary")
+                                .replace("{{count}}", &sum.to_string())
+                                .replace("{{average}}", &average.to_string()),
+                        ),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        self.usage_badge(
+                            self.t("desktopUsage.dailyPeak")
+                                .replace("{{count}}", &peak.to_string()),
+                        ),
+                    ),
+            )
+            .child(bars)
+            .child(labels)
+    }
+
+    fn purpose_cards(&self, report: &Report, width: f32) -> Div {
+        let s = self.scale();
+        let count = if width >= 720. {
+            3
+        } else if width >= 460. {
+            2
+        } else {
+            1
+        };
+        let mut grid = div().flex().flex_col().gap(px(14. * s));
+        for (i, group) in report.purposes.chunks(count).enumerate() {
+            let mut row = div().flex().gap(px(14. * s));
+            for (j, stats) in group.iter().enumerate() {
+                let mut panel = self.card().flex_1().gap_2().rounded(px(18. * s)).child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .mb_1()
+                        .child(self.t(&format!(
+                            "desktopUsage.purposes.{}",
+                            PURPOSES[i * count + j]
+                        ))),
+                );
+                for (index, label) in TOKEN_LABELS.iter().enumerate() {
+                    let (value, coverage) = stats
+                        .tokens
+                        .get(index)
+                        .map(|m| (m.display(), m.count))
+                        .unwrap_or_else(|| (stats.rate(), stats.coverage));
+                    panel = panel.child(
+                        self.row()
+                            .child(
+                                self.label(self.t(&format!("desktopUsage.{label}")))
+                                    .flex_1(),
+                            )
+                            .when(coverage > 0 && coverage < stats.calls, |r| {
+                                r.child(self.usage_badge(format!("{coverage}/{}", stats.calls)))
+                            })
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .when(value == "—", |v| v.text_color(self.colors.faint))
+                                    .child(value),
+                            ),
+                    );
+                }
+                row = row.child(panel);
+            }
+            grid = grid.child(row);
+        }
+        grid
+    }
+
+    fn service_columns(&self, report: &Report, width: f32, window: &Window) -> Div {
+        let s = self.scale();
+        let narrow = width < 630.;
+        let panel_height = (f32::from(window.viewport_size().height) / s - 260.).max(250.);
+        let panel = |key: &str, items: usize, body: gpui::Stateful<Div>| {
+            self.card()
+                .rounded(px(18. * s))
+                .when(!narrow, |node| node.flex_1())
+                .h(px(panel_height * s))
+                .child(
+                    self.row()
+                        .justify_between()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(self.t(key)))
+                        .child(self.usage_badge(items.to_string())),
+                )
+                .child(
+                    body.flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .rounded(px(12. * s))
+                        .bg(self.colors.surface)
+                        .px(px(12. * s)),
+                )
+        };
+        let meter = |ratio: f32| {
+            div()
+                .rounded_full()
+                .w_full()
+                .h(px(5. * s))
+                .bg(self.colors.active)
+                .child(
+                    div()
+                        .rounded_full()
+                        .h_full()
+                        .w(relative(ratio.clamp(0., 1.)))
+                        .bg(self.colors.accent),
+                )
+        };
+        let translated = |group: &str, name: &str| {
+            let key = format!("desktopUsage.{group}.{name}");
+            let value = self.t(&key);
+            if value == key { name.to_owned() } else { value }
+        };
+        let mut models = div().id("usage-cache");
+        let mut reports = report.models.iter().collect::<Vec<_>>();
+        reports.sort_by_key(|(_, stats)| std::cmp::Reverse((stats.coverage, stats.calls)));
+        for (model, stats) in reports {
+            let title = model
+                .model
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.t("desktopUsage.service.unknown"));
+            let mut labels = Vec::new();
+            if let Some(name) = model.service {
+                labels.push(translated("services", name));
+            }
+            if let Some(channel) = model.channel {
+                labels.push(channel.to_owned());
+            }
+            if let Some(protocol) = model.protocol {
+                labels.push(translated("protocols", protocol));
+            }
+            labels.dedup();
+            labels.retain(|label| label != &title && !label.is_empty());
+            models = models.child(
+                self.row()
+                    .py_3()
+                    .border_b_1()
+                    .border_color(self.colors.line)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                            .child(self.label(labels.join(" · "))),
+                    )
+                    .child(
+                        div()
+                            .w(relative(0.32))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .text_right()
+                            .child(stats.rate())
+                            .child(meter(stats.ratio().unwrap_or_default() as f32))
+                            .child(self.label(format!("{}/{}", stats.coverage, stats.calls))),
+                    ),
             );
         }
-        table = table.child(header);
-        let mut rows: Vec<_> = groups.into_iter().collect();
-        rows.sort_by_key(|(_, total)| std::cmp::Reverse(total.calls));
-        for (name, total) in rows {
-            let mut row = self
-                .row()
-                .border_t_1()
-                .border_color(self.colors.line)
-                .pt_3()
-                .child(div().flex_1().truncate().child(name));
-            for value in [
-                total.succeeded.to_string(),
-                total.failed.to_string(),
-                number(total.input),
-                number(total.output),
-                total.rate(),
-            ] {
-                row = row.child(div().w(px(94.)).truncate().child(value));
-            }
-            table = table.child(row);
+        if report.models.is_empty() {
+            models = models.child(
+                self.label(self.t("emptyStates.firstUse.usageCacheTitle"))
+                    .py_4(),
+            );
         }
-        if totals.calls == 0 {
-            table = table.child(self.label(self.t("overview.metricNoData")));
+        let mut services = div().id("usage-services");
+        let total: u64 = report.services.values().sum();
+        let mut groups = report.services.iter().collect::<Vec<_>>();
+        groups.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
+        for ((key, provider, model), calls) in groups {
+            let share = *calls as f32 / total.max(1) as f32;
+            let name = match model {
+                Some(model) if model != provider => format!("{provider} · {model}"),
+                _ => provider.to_string(),
+            };
+            services = services.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .py_3()
+                    .border_b_1()
+                    .border_color(self.colors.line)
+                    .child(
+                        self.row()
+                            .flex_wrap()
+                            .child(self.usage_badge(self.t(key)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(75. * s))
+                                    .text_size(px(12. * s))
+                                    .child(name),
+                            )
+                            .child(calls.to_string())
+                            .child(self.label(format!("{:.1}%", share * 100.))),
+                    )
+                    .child(meter(share)),
+            );
         }
-        body.child(table)
+        if report.services.is_empty() {
+            services = services.child(self.label(self.t("overview.metricNoData")).py_4());
+        }
+        div()
+            .flex()
+            .gap(px(16. * s))
+            .when(narrow, |node| node.flex_col())
+            .child(panel("desktopUsage.models", report.models.len(), models))
+            .child(panel("desktopUsage.calls", report.services.len(), services))
     }
 }

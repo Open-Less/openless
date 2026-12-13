@@ -3300,5 +3300,11 @@
     "paste": "ペースト",
     "all": "すべてを選択",
     "hide": "OpenLess を隠す"
+  },
+  "deepseek": {
+    "voice": "読み上げ音声",
+    "notice": "音声は認識のため DeepSeek に送信されます。検索と読み上げは DeepSeek が課金します。",
+    "stella": "Stella",
+    "tide": "Tide"
   }
 }

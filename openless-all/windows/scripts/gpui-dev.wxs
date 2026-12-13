@@ -2,22 +2,48 @@
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="OpenLess GPUI Dev" Language="1033" Version="$(var.Version)" Manufacturer="OpenLess" UpgradeCode="539F7258-6A22-4C18-9107-2E1F9715A5E7">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" />
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer OpenLess GPUI Dev is already installed." />
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer OpenLess GPUI Dev is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <Property Id="DEV_NSIS">
+      <RegistrySearch Id="FindDeveloperNsis" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenLessGpuiDev" Name="UninstallString" Type="raw" Win64="yes" />
+    </Property>
+    <Condition Message="Remove the NSIS installation of OpenLess GPUI Dev before switching installer formats.">Installed OR NOT DEV_NSIS</Condition>
     <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="System64Folder" />
       <Directory Id="ProgramFiles64Folder">
-        <Directory Id="INSTALLDIR" Name="OpenLess GPUI Dev" />
+        <Directory Id="GpuiInstallDir" Name="OpenLess GPUI Dev">
+          <Component Id="DeveloperMsiOwner" Guid="8D68B4F6-C204-48A1-B7D2-F439F0E1B147" Win64="yes">
+            <RegistryValue Root="HKLM" Key="Software\OpenLessGpuiDev" Name="MsiRoot" Type="string" Value="[GpuiInstallDir]" KeyPath="yes" />
+          </Component>
+        </Directory>
       </Directory>
       <Directory Id="ProgramMenuFolder">
         <Component Id="OpenLessDevShortcut" Guid="9CB3B302-F308-4B0A-8323-BBF146E07F6D">
-          <Shortcut Id="OpenLessDevMenu" Name="OpenLess GPUI Dev" Target="[INSTALLDIR]openless.exe" WorkingDirectory="INSTALLDIR" />
+          <Shortcut Id="OpenLessDevMenu" Name="OpenLess GPUI Dev" Target="[GpuiInstallDir]openless.exe" WorkingDirectory="GpuiInstallDir" />
           <RegistryValue Root="HKCU" Key="Software\OpenLess\GPUIDev" Name="Shortcut" Type="integer" Value="1" KeyPath="yes" />
         </Component>
       </Directory>
     </Directory>
     <Feature Id="Desktop" Title="OpenLess GPUI Dev" Level="1">
       <ComponentGroupRef Id="Payload" />
+      <ComponentRef Id="DeveloperMsiOwner" />
       <ComponentRef Id="OpenLessDevShortcut" />
     </Feature>
+
+    <!-- During a major upgrade retain the active pair until commit. On ordinary
+         removal, rollback runs only after Windows Installer restores the source files. -->
+    <?define Helper = "[System64Folder]WindowsPowerShell\v1.0\powershell.exe" ?>
+    <?define Options = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned" ?>
+    <CustomAction Id="RegisterDevInput" Directory="System64Folder" Execute="commit" Impersonate="no" Return="ignore"
+      ExeCommand='&quot;$(var.Helper)&quot; $(var.Options) -File &quot;[GpuiInstallDir]gpui-dev.ime.ps1&quot; -Operation Install' />
+    <CustomAction Id="RestoreDevInput" Directory="System64Folder" Execute="rollback" Impersonate="no" Return="ignore"
+      ExeCommand='&quot;$(var.Helper)&quot; $(var.Options) -File &quot;[GpuiInstallDir]gpui-dev.ime.ps1&quot; -Operation Rollback' />
+    <CustomAction Id="RemoveDevInput" Directory="System64Folder" Execute="deferred" Impersonate="no" Return="ignore"
+      ExeCommand='&quot;$(var.Helper)&quot; $(var.Options) -File &quot;[GpuiInstallDir]gpui-dev.ime.ps1&quot; -Operation Remove' />
+    <InstallExecuteSequence>
+      <Custom Action="RestoreDevInput" Before="RemoveDevInput">Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND NOT (ACTION="ADMIN")</Custom>
+      <Custom Action="RemoveDevInput" Before="RemoveFiles">Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND NOT (ACTION="ADMIN")</Custom>
+      <Custom Action="RegisterDevInput" After="InstallFiles">NOT (REMOVE~="ALL") AND NOT (ACTION="ADMIN")</Custom>
+    </InstallExecuteSequence>
   </Product>
 </Wix>

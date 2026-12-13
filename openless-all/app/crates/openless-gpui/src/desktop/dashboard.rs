@@ -165,7 +165,12 @@ impl Desktop {
                 chart.w(px(((content + 16.) * columns / 12. - 16.) * s))
             })
             .when(narrow, |chart| chart.flex_1());
-        lower = lower.child(chart).child(self.recent(cx));
+        let recent_width = if narrow {
+            content
+        } else {
+            (content + 16.) * (12. - columns) / 12. - 16.
+        };
+        lower = lower.child(chart).child(self.recent(recent_width * s, cx));
         div().size_full().min_h_0().child(
             div()
                 .id("overview-scroll")
@@ -375,8 +380,17 @@ impl Desktop {
                 .with_animation(
                     ("bar", i + self.period * 10 + self.metric * 1000),
                     transition,
-                    move |bar, t| bar.h(relative(ratio * t)),
+                    move |bar, t| bar.h(relative(t)),
                 );
+            let mut spacer = div().flex_1().min_h_0();
+            spacer.style().flex_grow = Some(1. - ratio);
+            let mut track = div()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .flex_1()
+                .min_h(px(2. * s));
+            track.style().flex_grow = Some(ratio);
             plot = plot.child(
                 div()
                     .id(("bucket", i))
@@ -386,6 +400,7 @@ impl Desktop {
                     .flex_1()
                     .hover(|style| style.opacity(0.78))
                     .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+                    .child(spacer)
                     .when(!dense, |col| {
                         col.child(
                             div()
@@ -402,18 +417,16 @@ impl Desktop {
                                 .child(label),
                         )
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .justify_end()
-                            .flex_1()
-                            .min_h_0()
-                            .child(bar),
-                    ),
+                    .child(track.child(bar)),
             );
             if !dense {
-                dates = dates.child(weekdays[day.weekday().num_days_from_sunday() as usize]);
+                dates = dates.child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_center()
+                        .child(weekdays[day.weekday().num_days_from_sunday() as usize]),
+                );
             } else if [0, (self.period - 1) / 2, self.period - 1].contains(&i) {
                 dates = dates.child(day.format("%-m/%-d").to_string());
             }
@@ -461,7 +474,7 @@ impl Desktop {
             )
     }
 
-    fn recent(&self, cx: &Context<Self>) -> Div {
+    fn recent(&self, width: f32, cx: &Context<Self>) -> Div {
         let s = self.scale();
         let header = self
             .row()
@@ -526,6 +539,8 @@ impl Desktop {
                                     view.duration(entry.duration_ms.unwrap_or_default() as f64);
                                 div()
                                     .id(("recent-row", i))
+                                    .w(px(width))
+                                    .overflow_hidden()
                                     .flex()
                                     .gap(px(12. * s))
                                     .h(px(74.5 * s))
@@ -539,6 +554,7 @@ impl Desktop {
                                             .flex_col()
                                             .items_start()
                                             .min_w(px(60. * s))
+                                            .flex_shrink_0()
                                             .gap(px(4. * s))
                                             .child(
                                                 view.label(time)
@@ -579,7 +595,8 @@ impl Desktop {
                                             .flex()
                                             .flex_col()
                                             .items_end()
-                                            .gap(px(4. * s))
+                                            .flex_shrink_0()
+                                            .gap(px(6. * s))
                                             .child(
                                                 view.label(duration)
                                                     .text_color(view.colors.faint)

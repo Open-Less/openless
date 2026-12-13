@@ -3300,5 +3300,11 @@
     "paste": "Pegar",
     "all": "Seleccionar todo",
     "hide": "Ocultar OpenLess"
+  },
+  "deepseek": {
+    "voice": "Voz",
+    "notice": "Las grabaciones se envían a DeepSeek. DeepSeek cobra por la búsqueda web y la lectura en voz alta.",
+    "stella": "Stella",
+    "tide": "Tide"
   }
 }

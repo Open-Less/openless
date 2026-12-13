@@ -199,7 +199,7 @@ impl Desktop {
             .gap(px(10. * scale))
             .text_size(px(15. * scale))
             .text_color(colors.inactive)
-            .rounded(px(6. * scale))
+            .rounded(px(8. * scale))
             .when(compact, |row| row.justify_center())
             .when(active, |row| {
                 row.bg(colors.active)
@@ -285,7 +285,7 @@ impl Desktop {
                     .gap(px(10. * scale))
                     .text_color(colors.inactive)
                     .text_size(px(15. * scale))
-                    .rounded(px(6. * scale))
+                    .rounded(px(8. * scale))
                     .cursor_pointer()
                     .hover(move |row| row.bg(colors.active).text_color(colors.ink))
                     .child(crate::assets::icon(icon).size(px(16. * scale)))
@@ -346,7 +346,7 @@ impl Desktop {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(25. * scale))
+                .text_size(px(26. * scale))
                 .line_height(px(32.5 * scale))
                 .font_weight(FontWeight::SEMIBOLD)
                 .when_some(self.font_family("title"), |title, family| {

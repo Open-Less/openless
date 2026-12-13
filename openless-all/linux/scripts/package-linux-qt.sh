@@ -129,7 +129,16 @@ require_file "$PLUGIN_ROOT/libopenless.so"
 require_file "$PLUGIN_ROOT/openless.conf"
 fi # UI-only build inputs; CLI packaging never invokes Qt/GTK/Fcitx5 tools.
 
-rm -rf "$OUTPUT"
+if [[ -n "$GPUI_BIN" ]]; then
+  ADDON_SCRIPT="$APP_ROOT/../linux/scripts/gpui-dev-fcitx5.sh"
+  require_file "$ADDON_SCRIPT"
+  if [[ -e "$OUTPUT" && ( ! -d "$OUTPUT" || -n "$(find "$OUTPUT" -mindepth 1 -maxdepth 1 -print -quit)" ) ]]; then
+    echo "Use a new or empty GPUI output directory: $OUTPUT" >&2
+    exit 1
+  fi
+else
+  rm -rf "$OUTPUT"
+fi
 mkdir -p "$OUTPUT"
 
 # Package transactions never manage users' desktop or IME sessions.
@@ -143,6 +152,37 @@ cat > "$POST_INSTALL" << 'EOF'
 exit 0
 EOF
 chmod 0755 "$POST_INSTALL"
+
+# Embed the hook so cleanup also works after the payload has been removed.
+gpui_deb_hooks() {
+  local control=$1
+  {
+    echo '#!/bin/sh'
+    echo 'format=deb'
+    echo 'case "$1" in configure|triggered|abort-upgrade) action=reconcile ;; *) exit 0 ;; esac'
+    tail -n +2 "$ADDON_SCRIPT"
+  } > "$control/postinst"
+  {
+    echo '#!/bin/sh'
+    echo 'format=deb'
+    echo 'case "$1" in remove|purge|abort-install) action=remove ;; *) exit 0 ;; esac'
+    tail -n +2 "$ADDON_SCRIPT"
+  } > "$control/postrm"
+  chmod 0755 "$control/postinst" "$control/postrm"
+  cat > "$control/triggers" <<'EOF'
+interest-noawait /usr/bin/openless
+interest-noawait /usr/share/fcitx5/addon/openless.conf
+interest-noawait /usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so
+EOF
+}
+
+gpui_rpm_hook() {
+  echo "$1"
+  echo 'format=rpm'
+  echo "$2"
+  # rpmbuild expands macro escapes inside scriptlets too.
+  tail -n +2 "$ADDON_SCRIPT" | sed 's/%/%%/g'
+}
 
 stage_common() {
   local root=$1
@@ -268,7 +308,9 @@ $DEB_RECOMMENDS
 ${CONFLICTS:+Conflicts: $CONFLICTS}
 Homepage: https://github.com/Open-Less/openless
 EOF
-if [ "$edition" = ui ]; then
+if [[ -n "$GPUI_BIN" ]]; then
+  gpui_deb_hooks "$DEB_ROOT/DEBIAN"
+elif [ "$edition" = ui ]; then
   install -m755 "$POST_INSTALL" "$DEB_ROOT/DEBIAN/postinst"
   cp "$POST_INSTALL" "$DEB_ROOT/DEBIAN/postrm"
 fi
@@ -314,7 +356,7 @@ OpenLess Linux $edition edition: voice dictation and writing assistant.
 %install
 rm -rf %{buildroot}
 mkdir -p %{buildroot}
-cp -a $RPM_ROOT/. %{buildroot}/
+cp -a "$RPM_ROOT/." "%{buildroot}/"
 %files
 EOF
   if [[ -n "$GPUI_BIN" ]]; then
@@ -326,6 +368,12 @@ EOF
 /usr/share/icons/hicolor/*/apps/$PKG_NAME.png
 /usr/share/doc/$PKG_NAME
 EOF
+    {
+      gpui_rpm_hook '%post' 'action=reconcile'
+      gpui_rpm_hook '%preun' '[ "$1" -eq 0 ] || exit 0; action=remove'
+      gpui_rpm_hook '%triggerin -- openless' 'action=reconcile'
+      gpui_rpm_hook '%triggerpostun -- openless' '[ "$1" -gt 0 ] || exit 0; action=reconcile'
+    } >> "$WORK/$edition/openless.spec"
   else
     cat >> "$WORK/$edition/openless.spec" << EOF
 /usr/bin/openless

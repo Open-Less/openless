@@ -3300,5 +3300,11 @@
     "paste": "貼上",
     "all": "全選",
     "hide": "隱藏 OpenLess"
+  },
+  "deepseek": {
+    "voice": "朗讀音色",
+    "notice": "錄音將傳送至 DeepSeek 辨識。網路搜尋與朗讀由 DeepSeek 計費。",
+    "stella": "Stella",
+    "tide": "Tide"
   }
 }

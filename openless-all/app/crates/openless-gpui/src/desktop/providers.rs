@@ -47,7 +47,7 @@ impl Desktop {
             PipelineMode::Multimodal => "omni",
         });
         let mut toolbar = self.row().flex_wrap();
-        for key in ["asr", "llm", "omni", "models"] {
+        for key in ["deepseek", "asr", "llm", "omni", "models"] {
             toolbar = toolbar.child(
                 self.button(
                     key,
@@ -62,10 +62,7 @@ impl Desktop {
                         }
                     },
                 )
-                .when(
-                    section == key || (section == "deepseek" && key == "llm"),
-                    |b| b.bg(self.colors.active),
-                ),
+                .when(section == key, |b| b.bg(self.colors.active)),
             );
         }
         let mut body = div()
@@ -78,6 +75,9 @@ impl Desktop {
                     .child(self.label(self.t("settings.providers.pipelineModeHint"))),
             )
             .child(toolbar);
+        if section == "deepseek" {
+            return body.child(self.deepseek_settings(cx));
+        }
         if section == "omni" {
             let mut list = self
                 .card()
@@ -322,6 +322,9 @@ impl Desktop {
                     });
                 },
             )));
+            if let Some(status) = self.data.account_status.get(&channel.id) {
+                list = list.child(self.account_panel(&channel.id, status, cx));
+            }
         }
         body = body.child(list);
         body.child(self.label(self.t("settings.channels.orderHint")))

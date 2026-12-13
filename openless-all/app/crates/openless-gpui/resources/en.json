@@ -3300,5 +3300,11 @@
     "paste": "Paste",
     "all": "Select All",
     "hide": "Hide OpenLess"
+  },
+  "deepseek": {
+    "voice": "Voice",
+    "notice": "Recordings are sent to DeepSeek for recognition. DeepSeek bills for web search and speech.",
+    "stella": "Stella",
+    "tide": "Tide"
   }
 }

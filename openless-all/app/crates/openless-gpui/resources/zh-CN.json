@@ -3300,5 +3300,11 @@
     "paste": "粘贴",
     "all": "全选",
     "hide": "隐藏 OpenLess"
+  },
+  "deepseek": {
+    "voice": "朗读音色",
+    "notice": "录音将发送给 DeepSeek 进行识别。联网搜索和朗读由 DeepSeek 计费。",
+    "stella": "海星 · 女声",
+    "tide": "暗潮 · 男声"
   }
 }

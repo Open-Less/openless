@@ -71,6 +71,8 @@ pub struct Data {
     pub packs: Vec<StylePack>,
     pub routing: Option<AppStyleRouting>,
     pub marketplace: Vec<MarketplaceListItem>,
+    pub account_status: BTreeMap<String, openless_core::siwc::SiwcStatus>,
+    pub suite_voice: Option<String>,
     pub market_auth: bool,
     pub liked: std::collections::HashSet<String>,
     pub languages: Vec<String>,
@@ -251,8 +253,30 @@ impl Data {
             }
             Page::Services => {
                 data.credentials = Some(backend.get_credentials_status().await?);
+                let suite_key = openless_core::credential_accounts::credential_key(
+                    openless_core::deepseek_suite::CONFIG_ACCOUNT,
+                    None,
+                )?;
+                if let Some(value) = backend.read_credential(suite_key).await? {
+                    data.suite_voice = Some(
+                        openless_core::deepseek_suite::DeepSeekSuiteConfig::parse(
+                            value.expose_secret(),
+                        )?
+                        .voice,
+                    );
+                }
                 for kind in [ChannelKind::Asr, ChannelKind::Llm] {
                     let channels = backend.list_channels(kind).await?;
+                    for channel in channels
+                        .iter()
+                        .filter(|c| c.provider_type == openless_core::siwc::PROVIDER_ID)
+                    {
+                        if let Ok(service) = backend.siwc_service() {
+                            if let Ok(status) = service.status(&channel.id).await {
+                                data.account_status.insert(channel.id.clone(), status);
+                            }
+                        }
+                    }
                     data.channels
                         .extend(channels.into_iter().map(|channel| (kind, channel)));
                 }

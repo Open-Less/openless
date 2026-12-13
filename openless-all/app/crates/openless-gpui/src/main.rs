@@ -31,6 +31,7 @@ use std::sync::Arc;
 
 enum Message {
     RestartWithCopy,
+    SuiteSaved(gpui::EntityId),
     StyleSaved(gpui::EntityId),
     AskChanged,
     AskVoice(openless_core::SessionId, String),

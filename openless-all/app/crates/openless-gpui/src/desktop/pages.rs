@@ -12,12 +12,14 @@ impl Desktop {
             Page::Guide => unreachable!(),
             Page::Sync => self.sync_page(cx),
             Page::Overview => return self.dashboard(window, cx).into_any_element(),
-            Page::Usage => self.usage(cx),
+            Page::Usage => self.usage(window, cx),
             Page::Vocabulary | Page::Corrections => {
                 return self.dictionary(window, cx).into_any_element();
             }
-            Page::Translation => self.languages(cx),
-            Page::Styles | Page::AppStyles | Page::Marketplace => self.styles(cx),
+            Page::Translation => self.languages(window, cx),
+            Page::Styles => return self.styles(window, cx).into_any_element(),
+            Page::AppStyles => return self.app_styles(window, cx).into_any_element(),
+            Page::Marketplace => self.marketplace(cx),
             Page::Ask => self.ask_page(window, cx),
             Page::Settings => self.settings_page(cx),
             Page::Services => self.services(cx),
