@@ -3056,7 +3056,7 @@ impl Controller {
                 self.rank32_stats.forget_word(key.word());
             }
             Command::DeleteAllLearning => {
-                self.learning.delete_all();
+                self.learning.delete_all().map_err(|_| Error::Learning)?;
                 self.rank32_stats.clear();
                 self.rank32_learning_ids.clear();
                 self.rejection.clear_all();

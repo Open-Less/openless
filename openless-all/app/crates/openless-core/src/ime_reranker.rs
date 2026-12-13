@@ -2,6 +2,7 @@
 //! No network, runtime, model loading, document writes or content logging. Personal signals are
 //! never read for Password/Unknown fields or when the user has not allowed personalization.
 
+pub mod fusion;
 pub mod personal;
 pub mod rank32;
 
@@ -134,7 +135,8 @@ impl<'a> Signals<'a> {
     pub fn restricted(policy: PrivacyPolicy) -> Self {
         Self::new(policy, None, None, None)
     }
-    pub(crate) fn with_context_lexicon(
+    /// Supply bounded, local lexicon hits from the current candidate request.
+    pub fn with_context_lexicon(
         mut self,
         hits: &'a [crate::ime_context_lexicon::LexiconHit],
     ) -> Self {
@@ -169,6 +171,11 @@ pub enum Feature {
     Rank32Rejection,
     MixedLiteral,
     ContextLexicon,
+    FusionNative,
+    TapProximity,
+    AppScene,
+    CursorBefore,
+    CursorAfter,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeatureContribution {

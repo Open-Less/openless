@@ -184,12 +184,25 @@ impl CandidateSnapshot {
     }
 }
 
+pub(crate) enum FusionFeedback {
+    None,
+    SuppressLearning,
+    Pair(crate::ime_reranker::fusion::Vector),
+}
+
 /// Opaque, one-shot press-to-release handle. A later snapshot cannot change its mapping.
 pub struct PressLock {
     scope: Scope,
     candidate_revision: u64,
     candidate: Candidate,
     undo_snapshot: Option<CandidateSnapshot>,
+    fusion_feedback: FusionFeedback,
+}
+
+impl PressLock {
+    pub(crate) fn set_fusion_feedback(&mut self, feedback: FusionFeedback) {
+        self.fusion_feedback = feedback;
+    }
 }
 
 /// Bounded context never exposes text for restricted fields.
@@ -294,6 +307,7 @@ pub struct LearningSample {
     scope: Scope,
     candidate_id: CandidateId,
     text: String,
+    pub(crate) fusion_difference: Option<crate::ime_reranker::fusion::Vector>,
 }
 impl LearningSample {
     pub fn scope(&self) -> Scope {
@@ -316,6 +330,7 @@ struct Transaction {
     attempt: u64,
     kind: WriteKind,
     prior_snapshot: Option<CandidateSnapshot>,
+    fusion_feedback: FusionFeedback,
     undo_snapshot: Option<UndoSnapshot>,
     auxiliary_expected: Option<String>,
     selection_after: Option<Range<usize>>,
@@ -671,6 +686,7 @@ impl ImeTransaction {
             candidate_revision: revision,
             candidate: c.ok_or(Error::InvalidCandidate)?.clone(),
             undo_snapshot: self.bounded_undo_snapshot(),
+            fusion_feedback: FusionFeedback::None,
         })
     }
 
@@ -714,6 +730,7 @@ impl ImeTransaction {
             attempt: 0,
             kind: WriteKind::Commit,
             prior_snapshot,
+            fusion_feedback: lock.fusion_feedback,
             undo_snapshot: None,
             auxiliary_expected: None,
             selection_after: None,
@@ -819,11 +836,16 @@ impl ImeTransaction {
                     && self.policy.permits(DataUse::Learning)
                     && tx.candidate.id != CandidateId(0)
                     && !tx.candidate.external_context
+                    && !matches!(tx.fusion_feedback, FusionFeedback::SuppressLearning)
                 {
                     self.learning = Some(LearningSample {
                         scope: tx.scope,
                         candidate_id: tx.candidate.id,
                         text: tx.candidate.text.clone(),
+                        fusion_difference: match tx.fusion_feedback {
+                            FusionFeedback::Pair(difference) => Some(difference),
+                            _ => None,
+                        },
                     });
                 }
                 self.transaction = None;

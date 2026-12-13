@@ -1,6 +1,7 @@
 //! Revocable personal IME learning, Android/HarmonyOS shared Core only.
-//! No storage, network, runtime handles or document writes. Hosts persist snapshots atomically
-//! and use a unique replica ID (never fork an old counter under the same replica ID).
+//! Hosts persist event snapshots atomically and use a unique replica ID. Optional fusion
+//! weights have a separate device-private file and are never included in snapshots.
+use crate::ime_reranker::fusion;
 use crate::ime_transaction::{DataUse, ImeTransaction, LearningSample, Phase};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -192,6 +193,7 @@ pub enum Error {
     Deleted,
     Erased,
     NotFound,
+    FusionStorage,
 }
 
 /// In-memory bounded event set: frequency = number of live +1 events, undo removes exactly
@@ -206,6 +208,8 @@ pub struct LearningStore {
     deletions: BTreeMap<KeyHash, EventId>,
     erased: bool,
     paused: [bool; 3],
+    fusion: Option<fusion::Model>,
+    fusion_paused: bool,
 }
 impl LearningStore {
     pub const MAX_RECORDS: usize = 4096;
@@ -222,7 +226,29 @@ impl LearningStore {
             deletions: BTreeMap::new(),
             erased: false,
             paused: [false; 3],
+            fusion: None,
+            fusion_paused: false,
         })
+    }
+    /// Attach one device-private weights file (parent directory must already exist).
+    /// Configure once, outside sensitive editor flows; never place it under a sync root.
+    pub fn enable_fusion(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        if self.fusion.is_some() || self.erased {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        self.fusion = Some(fusion::Model::open(path)?);
+        Ok(())
+    }
+    pub fn pause_fusion(&mut self, paused: bool) {
+        self.fusion_paused = paused;
+    }
+    pub fn fusion_weights(&self) -> fusion::Vector {
+        self.fusion
+            .as_ref()
+            .map_or(fusion::DEFAULT_WEIGHTS, fusion::Model::weights)
+    }
+    pub(crate) fn fusion_active(&self) -> bool {
+        !self.fusion_paused && self.fusion.is_some()
     }
     pub fn is_erased(&self) -> bool {
         self.erased
@@ -359,6 +385,13 @@ impl LearningStore {
             return Err(Error::Limit);
         }
         let id = self.next_id()?;
+        if !self.fusion_paused {
+            if let (Some(model), Some(difference)) = (&mut self.fusion, sample.fusion_difference) {
+                model
+                    .learn(id, difference)
+                    .map_err(|_| Error::FusionStorage)?;
+            }
+        }
         self.events.insert(id, LearningEvent { id, key, used_at });
         Ok(id)
     }
@@ -366,9 +399,13 @@ impl LearningStore {
         if self.undone.contains(&id) {
             return Ok(false);
         }
-        if self.events.remove(&id).is_none() {
+        if !self.events.contains_key(&id) {
             return Err(Error::NotFound);
         }
+        if let Some(model) = &mut self.fusion {
+            model.undo(id).map_err(|_| Error::FusionStorage)?;
+        }
+        self.events.remove(&id);
         self.undone.insert(id);
         Ok(true)
     }
@@ -387,17 +424,37 @@ impl LearningStore {
             return Err(Error::Limit);
         }
         let id = self.next_id()?;
+        let events = &self.events;
+        if let Some(model) = &mut self.fusion {
+            model
+                .retain(|event| {
+                    events
+                        .get(&event)
+                        .is_some_and(|e| e.key.fingerprint() != hash)
+                })
+                .map_err(|_| Error::FusionStorage)?;
+        }
         self.events.retain(|_, e| e.key.fingerprint() != hash);
         self.deletions.insert(hash, id);
         Ok(id)
     }
     /// Irreversible dataset-wide delete-wins tombstone. To relearn after an explicit account
     /// reset, create a NEW dataset ID and coordinate it with every sync peer; do not clear this.
-    pub fn delete_all(&mut self) {
+    pub fn delete_all(&mut self) -> Result<(), Error> {
+        if let Some(model) = &mut self.fusion {
+            model.reset().map_err(|_| Error::FusionStorage)?;
+        }
         self.events.clear();
         self.undone.clear();
         self.deletions.clear();
         self.erased = true;
+        Ok(())
+    }
+    fn retain_fusion(&mut self, keep: impl Fn(EventId) -> bool) -> Result<(), Error> {
+        if let Some(model) = &mut self.fusion {
+            model.retain(keep).map_err(|_| Error::FusionStorage)?;
+        }
+        Ok(())
     }
     pub fn export(&self) -> Snapshot {
         Snapshot {
@@ -489,7 +546,9 @@ impl LearningStore {
         let mut next = self.staged_copy();
         next.clock = next.clock.max(snapshot.clock);
         if next.erased || snapshot.erased {
-            next.delete_all();
+            self.delete_all()?;
+            next.delete_all()?;
+            next.fusion = self.fusion.take();
             *self = next;
             return Ok(());
         }
@@ -517,6 +576,8 @@ impl LearningStore {
         if next.record_count() > Self::MAX_RECORDS {
             return Err(Error::Limit);
         }
+        self.retain_fusion(|id| next.events.contains_key(&id))?;
+        next.fusion = self.fusion.take();
         *self = next;
         Ok(())
     }
@@ -531,6 +592,8 @@ impl LearningStore {
             deletions: self.deletions.clone(),
             erased: self.erased,
             paused: self.paused,
+            fusion: None,
+            fusion_paused: self.fusion_paused,
         }
     }
     fn next_id(&mut self) -> Result<EventId, Error> {
@@ -655,7 +718,7 @@ mod tests {
             ),
             Err(Error::Deleted)
         );
-        peer.delete_all();
+        peer.delete_all().unwrap();
         assert_eq!(peer.decayed_frequency(&key, start), 0.0);
     }
 
@@ -823,7 +886,7 @@ mod tests {
         let mut a = LearningStore::new(1, 10).unwrap();
         learn(&mut a, &mut ime, Semantics::FrequentWord);
         let old = a.export();
-        a.delete_all();
+        a.delete_all().unwrap();
         a.merge(old.clone()).unwrap();
         assert!(a.export().erased());
         assert_eq!(a.record_count(), 0);
