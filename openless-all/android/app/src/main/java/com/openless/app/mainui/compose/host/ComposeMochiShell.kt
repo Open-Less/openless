@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -144,25 +145,29 @@ private fun ComposeMochiShellContent(
             verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
         ) {
         when (ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id) {
-            PrimaryRouteId.HOME -> HomeRoute(
-                state = state.overview,
-                onIntent = { value -> onIntent(ComposeHostIntent.Overview(value)) },
-                initialScrollPosition = scrollPositionForRoute(state.bridge),
-                onScrollPositionChanged = { position ->
-                    onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))
-                },
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
-            PrimaryRouteId.VOCABULARY -> VocabularyRoute(
-                state = state.bridge,
-                onIntent = { value -> onIntent(ComposeHostIntent.Vocabulary(value)) },
-                onBridgeIntent = { value -> onIntent(ComposeHostIntent.Bridge(value)) },
-                initialScrollPosition = scrollPositionForRoute(state.bridge),
-                onScrollPositionChanged = { position ->
-                    onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))
-                },
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
+            PrimaryRouteId.HOME -> key(state.bridge.route, state.bridge.section) {
+                HomeRoute(
+                    state = state.overview,
+                    onIntent = { value -> onIntent(ComposeHostIntent.Overview(value)) },
+                    initialScrollPosition = scrollPositionForRoute(state.bridge),
+                    onScrollPositionChanged = { position ->
+                        onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            }
+            PrimaryRouteId.VOCABULARY -> key(state.bridge.route, state.bridge.section) {
+                VocabularyRoute(
+                    state = state.bridge,
+                    onIntent = { value -> onIntent(ComposeHostIntent.Vocabulary(value)) },
+                    onBridgeIntent = { value -> onIntent(ComposeHostIntent.Bridge(value)) },
+                    initialScrollPosition = scrollPositionForRoute(state.bridge),
+                    onScrollPositionChanged = { position ->
+                        onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            }
             else -> {
                 BasicText(
                     text = "OpenLess",

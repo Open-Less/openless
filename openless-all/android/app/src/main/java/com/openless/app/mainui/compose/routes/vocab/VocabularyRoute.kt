@@ -124,6 +124,9 @@ fun VocabularyRoute(
     val scrollPosition = remember {
         mutableIntStateOf(initialScrollPosition.value)
     }
+    var restorationApplied by remember {
+        mutableStateOf(initialScrollPosition.value == 0)
+    }
     val scrollCallback = rememberUpdatedState(onScrollPositionChanged)
     val scrollConnection = remember {
         object : NestedScrollConnection {
@@ -141,12 +144,16 @@ fun VocabularyRoute(
             }
         }
     }
-    LaunchedEffect(listState) {
-        if (initialScrollPosition.value > 0) {
-            val consumed = listState.scrollBy(initialScrollPosition.value.toFloat())
+    LaunchedEffect(listState, visibleRows) {
+        // Keep the saved pixel offset pending while the async vocabulary page
+        // is still empty. Applying it to an empty/short list would consume it
+        // through clamping, and a LazyColumn index is not a pixel offset.
+        if (!restorationApplied && visibleRows.isNotEmpty()) {
+            val consumed = listState.scrollBy(scrollPosition.intValue.toFloat())
             scrollPosition.intValue = consumed.roundToInt().coerceAtLeast(0)
+            restorationApplied = true
+            scrollCallback.value(ScrollPositionPx(scrollPosition.intValue))
         }
-        scrollCallback.value(ScrollPositionPx(scrollPosition.intValue))
     }
     val compactTitle by remember {
         derivedStateOf {
