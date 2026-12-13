@@ -39,28 +39,36 @@ internal class ImeKeyboardHeader(
     private val brandIcon = requireNotNull(context.getDrawable(R.drawable.ime_openless_logo)).mutate()
     private var toolsPopup: android.widget.PopupWindow? = null
     private var expanded = false
+    private var allowExpandedChip = false
     private var logo: TextView? = null
     private val shortcuts = ImeToolbarSlots(context)
     private val hideButton by lazy {
         roundButton("⌄", "关闭键盘") { onHide() }.apply { tag = "ime-toolbar-hide" }
     }
     var onToolbarAction: ((String) -> Unit)? = null
-    private var clipboardCapsule: TextView? = null
-    fun setClipboardCapsule(text: String?, paste: () -> Unit) {
+    private var clipboardCapsule: View? = null
+    var equationVisible = false
+        private set
+    fun setClipboardCapsule(text: String?, equation: String? = null, paste: () -> Unit) {
+        equationVisible = !text.isNullOrBlank() && equation != null
         clipboardCapsule?.let { removeView(it) }
         clipboardCapsule = null
         if (!text.isNullOrBlank()) {
-            clipboardCapsule = TextView(context).apply {
-                tag = "ime-toolbar-clipboard-capsule"
-                this.text = text.replace('\n', ' ')
+            fun chip(label: String, id: String) = TextView(context).apply {
+                tag = id
+                this.text = label.replace('\n', ' ')
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), 0, dp(12), 0)
+                gravity = Gravity.CENTER
+                setPadding(dp(8), 0, dp(8), 0)
                 textSize = 14f
                 setTextColor(palette.text)
                 background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(palette.key) }
                 setOnClickListener { paste() }
+            }
+            clipboardCapsule = if (equation == null) chip(text, "ime-toolbar-clipboard-capsule") else LinearLayout(context).apply {
+                addView(chip(text, "ime-math-result"), LayoutParams(0, -1, 2f))
+                addView(chip(equation, "ime-math-equation"), LayoutParams(0, -1, 3f).apply { marginStart = dp(4) })
             }
             addView(clipboardCapsule, indexOfChild(hideButton), LayoutParams(0, dp(32), 1f).apply { setMargins(dp(8), 0, dp(8), 0) })
         }
@@ -74,16 +82,17 @@ internal class ImeKeyboardHeader(
     private fun updateControls() {
         val candidates = candidatesActive && clipboardCapsule == null
         logo?.visibility = if (candidates && !expanded) GONE else VISIBLE
-        clipboardCapsule?.visibility = if (expanded) GONE else VISIBLE
+        clipboardCapsule?.visibility = if (expanded && !(allowExpandedChip && equationVisible)) GONE else VISIBLE
         shortcuts.visibility = when {
+            clipboardCapsule?.visibility == VISIBLE -> GONE
             expanded || candidates -> INVISIBLE
-            clipboardCapsule != null -> GONE
             else -> VISIBLE
         }
         hideButton.visibility = if (expanded || candidates) GONE else VISIBLE
     }
-    fun setPanelExpanded(value: Boolean) {
+    fun setPanelExpanded(value: Boolean, allowChip: Boolean = false) {
         expanded = value
+        allowExpandedChip = allowChip
         updateControls()
         logo?.contentDescription = if (value) "收起面板" else "OpenLess 工具"
         logo?.invalidate()

@@ -59,6 +59,14 @@ internal class ImeToolEditor(
     }
     private var cancelMode = false
     private var awaitingPolish = false
+    private val polishStatus = TextView(context).apply {
+        tag = "ime-tool-polish-status"
+        textSize = 12f
+        setTextColor(palette.secondaryText)
+        gravity = Gravity.CENTER
+        maxLines = 2
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
     private fun button(title: String, id: String, action: () -> Unit) = Button(context).apply {
         text = title; tag = id; textSize = 12f; setPadding(0, 0, 0, 0)
         background = null; stateListAnimator = null
@@ -82,7 +90,8 @@ internal class ImeToolEditor(
         } else {
             header.addView(button("目标语言", "ime-tool-target-language") { language(false) }, LayoutParams(0, -1, 1f))
         }
-        header.addView(View(context), LayoutParams(0, 1, 1f))
+        if (polish) header.addView(polishStatus, LayoutParams(0, -1, 1f))
+        else header.addView(View(context), LayoutParams(0, 1, 1f))
         header.addView(button("×", "ime-tool-close", close).apply {
             contentDescription = "关闭扩展区"; setTextColor(palette.text)
             setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE); textSize = 22f
@@ -109,8 +118,7 @@ internal class ImeToolEditor(
         }
         if (polish && awaitingPolish && state.raw.isEmpty() && !state.aiBusy) { cancelMode=true; awaitingPolish=false }
         if (polish && cancelMode && state.raw.isNotEmpty()) cancelMode=false
-        val result = if (polish) state.aiPreview else state.preview.orEmpty()
-        val status = if (polish) state.aiStatus else "${state.source} → ${state.target}  ${state.status}"
+        if (polish) polishStatus.text = if (state.aiBusy) "正在润色…" else state.aiStatus
         if (!polish) findViewWithTag<Button>("ime-tool-target-language").text = state.target
         sendButton.text = if (polish && cancelMode && !state.aiBusy) "×" else "➤"
         sendButton.contentDescription = if (polish && cancelMode && !state.aiBusy) "取消" else "发送"

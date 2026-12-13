@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Looper
 import com.openless.app.*
+import com.openless.app.mainui.core.NativeCommandQueue
 import com.openless.app.mainui.core.NativeCoreEvents
 import com.openless.app.mainui.core.NativeUiGateway
 import org.json.JSONObject
@@ -22,7 +23,10 @@ class NativeImeProducerBridge(
     private data class Pending(val owner:CaptureProducerOwner,val id:Long,val args:JSONObject,val request:CapturePromotionRequest,
         var lease:CaptureServiceLease?=null,var sid:String?=null,var cancelled:Boolean=false,var terminal:Boolean=false,
         var abortReason:String?=null,var releaseConfirmed:Boolean=false,var stopRequested:Boolean=false,var cloudBusy:Boolean=false,var desiredCloud:Boolean?=null,var finishQueued:Boolean=false,var pendingStop:JSONObject?=null,
-        var promotion:AutoCloseable?=null,var observer:AutoCloseable?=null)
+        var promotion:AutoCloseable?=null,var observer:AutoCloseable?=null,
+        var explicitPolish:Boolean=false, var polishing:Boolean=false,
+        var polishCall:NativeCommandQueue.Call?=null, var polishTimeout:Runnable?=null)
+    private val handler = android.os.Handler(Looper.getMainLooper())
     private val scope=ui.openScope()
     private val events=NativeCoreEvents.observe(this)
     private var owner:Owner?=null
@@ -164,6 +168,13 @@ class NativeImeProducerBridge(
             if(args.has(key)) {check(args.opt(key) is Boolean);flags.put(key,args.getBoolean(key));p.args.put(key,args.getBoolean(key))}
         }
         if(p.args.optBoolean("cloud"))flags.remove("quickNote")
+        // raw=false preserves Core's automatic style (including Raw and the short-text
+        // skip threshold). An explicit IME swipe instead requests exactly one separate
+        // style pass over the transcript, never both automatic and explicit polish.
+        p.explicitPolish = source == CaptureProducerSource.IME && args.optBoolean("polish") &&
+            !p.args.optBoolean("cloud") && !p.args.optBoolean("quickNote") &&
+            !p.args.optBoolean("translation") && !p.args.optBoolean("raw")
+        if (p.explicitPolish) flags.put("raw", true)
         ui.invoke(scope,"capture_finish",flags,{it as? JSONObject?:error("Missing dictation result")}){result->
             if(p.terminal||p.cancelled)return@invoke
             result.fold({completed(p,it)},{
@@ -196,21 +207,56 @@ class NativeImeProducerBridge(
     private fun cancel(p:Pending){
         if(p.terminal)return
         p.abortReason?.let{abort(p,it);return}
-        capture.cancelAdmission(p.request)
+        // Once the transcript is complete there is no recorder admission to cancel.
+        if (!p.polishing) capture.cancelAdmission(p.request)
         p.cancelled=true
         error(p,"Cancelled")
     }
     private fun completed(p:Pending,result:JSONObject){
-        if(p.terminal||p.cancelled||result.optString("sessionId")!=p.sid)return
+        if(p.terminal||p.cancelled||p.polishing||result.optString("sessionId")!=p.sid)return
         // The microphone notification can finish this exact overlay session.
         // IME still needs its explicit commit to avoid injecting into an editor.
         if(!p.stopRequested && source!=CaptureProducerSource.OVERLAY){error(p,"ExternalStop");return}
-        val text=result.optString("polishedText")
+        if (source != CaptureProducerSource.IME) {
+            deliver(p, result, result.optString("polishedText"), false)
+            return
+        }
+        val polished = (result.opt("polishedText") as? String)?.takeIf { it.isNotBlank() }
+        val text = polished ?: if (!p.args.optBoolean("translation"))
+            (result.opt("rawText") as? String).orEmpty() else ""
+        if (p.explicitPolish && text.isNotBlank()) {
+            if (!liveTarget(p)) { error(p, "Cancelled"); return }
+            p.polishing = true // Core completion can race the capture_finish reply.
+            frame("polishing", "正在润色…", 0f, p.sid)
+            // The existing IME text-only style endpoint takes a string. It does not
+            // read or write Android's clipboard, or expose provider credentials.
+            p.polishTimeout = Runnable {
+                if (p.terminal || p.cancelled) return@Runnable
+                if (liveTarget(p)) deliver(p, result, text, true) else error(p, "Cancelled")
+            }.also { handler.postDelayed(it, 30_000L) }
+            p.polishCall = ui.invoke(scope, "ime_clipboard_polish", JSONObject().put("text", text),
+                { value -> (value as? String)?.takeIf { it.isNotBlank() } ?: error("Empty polish result") }) { reply ->
+                if (p.terminal || p.cancelled) return@invoke
+                if (!liveTarget(p)) { error(p, "Cancelled"); return@invoke }
+                deliver(p, result, reply.getOrNull() ?: text, reply.isFailure)
+            }
+        } else deliver(p, result, text, false)
+    }
+    private fun liveTarget(p: Pending): Boolean = owner?.let {
+        it.identity == p.owner && it.active && it.attached && !it.sensitive
+    } == true
+
+    private fun deliver(p: Pending, result: JSONObject, text: String, polishFailed: Boolean) {
         val output=result.optString("inserted").takeIf { it in setOf("inserted","pasteSent","copiedFallback","notRequested") } ?: "unknown"
         android.util.Log.i("OpenLessCapture", "source=$source stage=completed output=$output requestId=${p.id}")
         p.terminal=true;close(p)
         emit(p,JSONObject().put("kind","completed").put("requestId",p.id).put("sessionId",p.sid)
-            .put("text",text).put("inserted",result.optString("inserted")).put("cloud",p.args.optBoolean("cloud"))
+            .put("text",text).apply {
+                if (source == CaptureProducerSource.IME) {
+                    put("polishFailed", polishFailed)
+                    result.optJSONArray("wordAlternatives")?.let { put("wordAlternatives", it) }
+                }
+            }.put("inserted",result.optString("inserted")).put("cloud",p.args.optBoolean("cloud"))
             .put("quickNote",p.pendingStop?.optBoolean("quickNote")?:p.args.optBoolean("quickNote")))
     }
     private fun error(p:Pending,reason:String){
@@ -218,13 +264,25 @@ class NativeImeProducerBridge(
         android.util.Log.w("OpenLessCapture", "source=$source stage=terminal reason=$reason requestId=${p.id}")
         emit(p,JSONObject().put("kind",if(reason=="Cancelled" && source==CaptureProducerSource.OVERLAY)"cancelled" else "error").put("requestId",p.id).put("sessionId",p.sid).put("error",reason))
     }
-    private fun close(p:Pending){p.promotion?.close();p.promotion=null;p.observer?.close();p.observer=null}
+    private fun close(p:Pending){
+        p.polishTimeout?.let(handler::removeCallbacks); p.polishTimeout = null
+        p.polishCall?.cancel(); p.polishCall = null
+        p.promotion?.close();p.promotion=null;p.observer?.close();p.observer=null
+    }
     override fun onCoreEvent(kind:String,payloadJson:String){
         main();if(kind!="backend:event")return
         val event=runCatching{JSONObject(payloadJson)}.getOrNull()?:return
         val sid=event.optString("sessionId");val p=requests.values.firstOrNull{it.sid==sid&&!it.terminal&&!it.cancelled}?:return
         val kindValue=event.optJSONObject("kind")?:return;val data=kindValue.optJSONObject("payload")?:return
         when(kindValue.optString("type")){
+            "transcript_delta" -> {
+                if (source != CaptureProducerSource.IME || p.stopRequested || !liveTarget(p)) return
+                val text = data.opt("text") as? String ?: return
+                val offset = data.optLong("offset", -1L)
+                if (offset !in 0L..32768L || text.length > 32768) return
+                emit(p, JSONObject().put("kind", "partial").put("requestId", p.id).put("sessionId", sid)
+                    .put("offset", offset).put("text", text))
+            }
             "dictation_completed"->completed(p,data)
             "dictation_state_changed"->{
                 if(data.optString("sessionId")!=sid)return

@@ -29,7 +29,10 @@ internal class ImeVoiceOverlay(context: Context, private val palette: ImePalette
         typeface = Typeface.DEFAULT_BOLD
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
-    private val message = label("ime-voice-message", 15f)
+    private val message = label("ime-voice-message", 15f).apply {
+        setSingleLine()
+        ellipsize = android.text.TextUtils.TruncateAt.START
+    }
     init {
         tag = "ime-voice-sheet"
         orientation = VERTICAL; gravity = Gravity.CENTER
@@ -43,7 +46,7 @@ internal class ImeVoiceOverlay(context: Context, private val palette: ImePalette
     fun render(caption: String, recording: Boolean, busy: Boolean, level: Float?, english: Boolean, held: ImeVoiceSlide.Target?) {
         visibility = if (held != null || recording || busy) VISIBLE else GONE
         if (message.text != caption) message.text = caption
-        message.visibility = if (held != null && recording) GONE else VISIBLE
+        message.visibility = if (caption.isBlank()) GONE else VISIBLE
         val prompt = when (held) {
             ImeVoiceSlide.Target.CANCEL -> if (english) "Release to cancel" else "松手取消"
             ImeVoiceSlide.Target.TRANSLATE -> if (english) "Release to translate" else "松手翻译"

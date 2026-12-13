@@ -115,7 +115,7 @@ internal class ImeTypingPanel(
     override fun onDraw(canvas:Canvas){super.onDraw(canvas);if(isFloatingForm){val r=floatingBounds();canvas.drawRoundRect(RectF(r),dpf(12f),dpf(12f),Paint().apply{color=palette.surface})}}
     fun setLiveSuggestionChips(chips:List<Candidate>) {
         liveSuggestionStrip.removeAllViews()
-        liveSuggestionStrip.visibility=if(chips.isEmpty())GONE else VISIBLE
+        liveSuggestionStrip.visibility=if(chips.isEmpty() || quickChipVisible)GONE else VISIBLE
         if(chips.isEmpty())return
         val row=LinearLayout(context).apply{orientation=HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
         chips.forEachIndexed { index,item ->
@@ -150,7 +150,7 @@ internal class ImeTypingPanel(
         // Header logo ends at 158/1080. Keep overlaid rows outside its hit area.
         val backInset = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0) / 6
         (symbolQuickRow.layoutParams as FrameLayout.LayoutParams).leftMargin = backInset
-        (candidateStrip.layoutParams as FrameLayout.LayoutParams).leftMargin = if (hasSubPanel()) backInset else 0
+        (candidateStrip.layoutParams as FrameLayout.LayoutParams).leftMargin = if (hasSubPanel() || currentLayer != ImeKeyboardLayer.LETTERS) backInset else 0
         (liveSuggestionStrip.layoutParams as FrameLayout.LayoutParams).marginStart = backInset
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         (localPanel as? ImeDockedPositionEditor)?.measure(
@@ -202,8 +202,7 @@ internal class ImeTypingPanel(
         aiPanelFrame.visibility=GONE; onExtensionHeightChanged(0); studioInkFrame.visibility=if (localMode == "handwriting") VISIBLE else GONE; studioControls.visibility=GONE
         experimentHistory.visibility=GONE; experimentActions.visibility=GONE; toolsExpanded=false
         topSlot.visibility=VISIBLE
-        candidateStrip.visibility=if(candidates.isNotEmpty() || !candidatePreedit.isNullOrEmpty())VISIBLE else GONE
-        compactHeader?.setCandidatesActive(candidateStrip.visibility==VISIBLE)
+        syncCandidateVisibility()
         updateGridAccessibility()
     }
     private var featureOpen = false
@@ -514,7 +513,7 @@ internal class ImeTypingPanel(
     private fun paintPageSymbols(){
         if(!symbolsVisible){symbolQuickRow.visibility=GONE;return}
         if(grid.pointerIsActive()||symbolHeld)return
-        symbolQuickRow.removeAllViews();symbolQuickRow.visibility=if(hasSubPanel())GONE else VISIBLE
+        symbolQuickRow.removeAllViews();symbolQuickRow.visibility=if(hasSubPanel() || compactHeader?.equationVisible == true || mathRows())GONE else VISIBLE
         val values = if (studioOwner == null) listOf("?", "'", "×", ":", ".", "-", "/") else pageSymbols
         values.take(8).forEach { symbol ->
             symbolQuickRow.addView(label(symbol,19f).apply {
@@ -1015,7 +1014,7 @@ internal class ImeTypingPanel(
         val panel = ImeKaomojiPanel(context, palette, { value -> if (!listening && !processing) onLiteral(value) else false }, close = {
             body.findViewWithTag<View>("ime-kaomoji-panel")?.let { body.removeView(it) }
             topSlot.visibility = VISIBLE
-            candidateStrip.visibility = if(candidates.isNotEmpty() || !candidatePreedit.isNullOrEmpty()) VISIBLE else GONE
+            syncCandidateVisibility()
             updateGridAccessibility()
         }).apply { tag = "ime-kaomoji-panel" }
         candidateStrip.visibility = GONE
@@ -1150,8 +1149,8 @@ internal class ImeTypingPanel(
             composition = composition,
             displayFrame = true,
         )
-        candidateStrip.visibility = if (!coversCandidates() && (quickChipVisible || items.isNotEmpty() || hasPreedit)) VISIBLE else GONE
-        compactHeader?.setCandidatesActive(items.isNotEmpty() || hasPreedit)
+        if (hasPreedit && quickChipVisible) setClipboardSuggestion(null, {}, {})
+        syncCandidateVisibility()
         renderKeyboard(currentLayer, currentLanguage, currentLetterCase, lastEnterLabel, english)
         candidateStrip.setBlocked(listening || processing)
     }
@@ -1167,15 +1166,30 @@ internal class ImeTypingPanel(
     private fun hideClearPreview() { if (clearPreviewActive) { clearPreviewActive=false;inputStatus.visibility=GONE } }
 
     private var quickChipVisible=false
-    fun setClipboardSuggestion(label: String?, onPaste: () -> Unit, onDismiss: () -> Unit) {
-        quickChipVisible=!label.isNullOrBlank()
-        if (compactHeader != null) {
-            candidateStrip.setQuickChip(null, {}, {})
-        } else candidateStrip.setQuickChip(label, onPaste, onDismiss)
-        if (!coversCandidates()) candidateStrip.visibility = if(candidates.isNotEmpty() || !candidatePreedit.isNullOrEmpty() || (compactHeader == null && quickChipVisible)) VISIBLE else GONE
-        compactHeader?.setCandidatesActive(!quickChipVisible && candidateStrip.visibility==VISIBLE)
-        compactHeader?.setClipboardCapsule(label) { onPaste(); setClipboardSuggestion(null, {}, {}) }
-        if (!quickChipVisible) compactHeader?.setCandidatesActive(candidateStrip.visibility == VISIBLE)
+    private var chipRevision = 0L
+    // The full-width strip sits above the header. A header chip must own the row
+    // even if a late prediction or audio frame causes a repaint.
+    private fun mathRows() = candidates.firstOrNull()?.identity?.source == "actor:math"
+    private fun syncCandidateVisibility() {
+        val math = mathRows()
+        val strip = if (quickChipVisible) compactHeader == null else candidates.isNotEmpty() || !candidatePreedit.isNullOrEmpty()
+        val showMath = math && !hasSubPanel() && currentLayer != ImeKeyboardLayer.LETTERS
+        symbolQuickRow.visibility = if (symbolsVisible && !hasSubPanel() && compactHeader?.equationVisible != true && !math) VISIBLE else GONE
+        liveSuggestionStrip.visibility = if (liveSuggestionStrip.childCount > 0 && !quickChipVisible && !math) VISIBLE else GONE
+        candidateStrip.visibility = if ((!coversCandidates() || showMath) && strip) VISIBLE else GONE
+        compactHeader?.setCandidatesActive(candidateStrip.visibility == VISIBLE)
+    }
+    fun setClipboardSuggestion(label: String?, onPaste: () -> Unit, onDismiss: () -> Unit, equation: String? = null) {
+        val revision = ++chipRevision
+        val visible = label?.takeIf { it.isNotBlank() && candidatePreedit.isNullOrEmpty() }
+        quickChipVisible = visible != null
+        if (compactHeader != null) compactHeader?.setClipboardCapsule(visible, equation) {
+            if (revision != chipRevision) return@setClipboardCapsule
+            setClipboardSuggestion(null, {}, {})
+            onPaste()
+        }
+        else candidateStrip.setQuickChip(visible, onPaste, onDismiss)
+        syncCandidateVisibility()
     }
 
     private data class VoiceRenderState(val message: String, val recording: Boolean, val busy: Boolean,
@@ -1234,13 +1248,12 @@ internal class ImeTypingPanel(
 
     private fun updateGridAccessibility() {
         // A nested panel replaces the symbol shortcuts, but keeps the shared back arrow.
-        symbolQuickRow.visibility = if (symbolsVisible && !hasSubPanel()) VISIBLE else GONE
-        compactHeader?.setPanelExpanded(hasSubPanel() || candidateExpanded || currentLayer != ImeKeyboardLayer.LETTERS)
+        val nested = hasSubPanel() || candidateExpanded
+        compactHeader?.setPanelExpanded(nested || currentLayer != ImeKeyboardLayer.LETTERS, allowChip = !nested)
         updatePreeditVisibility()
         compactHeader?.visibility = if (preeditExpanded && preeditBar.visibility == VISIBLE) INVISIBLE else VISIBLE
         if (!isFloatingForm) background = keyboardBackground()
-        candidateStrip.visibility=if(!coversCandidates() && (quickChipVisible || candidates.isNotEmpty() || !candidatePreedit.isNullOrEmpty()))VISIBLE else GONE
-        compactHeader?.setCandidatesActive(candidateStrip.visibility==VISIBLE)
+        syncCandidateVisibility()
         val coversKeys = toolsPanel.visibility==VISIBLE || (localPanel!=null && localPanel !is ImeDockedPositionEditor) || body.findViewWithTag<View>("ime-kaomoji-panel")!=null || studioInkFrame.visibility==VISIBLE || experimentHistory.visibility==VISIBLE
         // Never leave key pixels behind a scrollable replacement page. INVISIBLE
         // preserves geometry, unlike GONE, and the body supplies an opaque fallback.
@@ -2221,7 +2234,10 @@ internal class ImeTypingPanel(
             }
             val action = if (secondary && spec.secondary != null) ImeKeyAction.Text(spec.secondary) else spec.action
             val text = action as? ImeKeyAction.Text
-            if (text != null && (spec.id.startsWith("top_number_") || spec.id.startsWith("number_"))) {
+            // Digits and arithmetic operators must use the same literal path. Mixing
+            // host digits with an actor draft for '+' leaves the expression split.
+            if (text != null && (spec.id.startsWith("top_number_") || spec.id.startsWith("number_") ||
+                (spec.id.startsWith("numeric_symbol_") && text.value.singleOrNull() in listOf('+', '-', '*', '/', '.')))) {
                 onDirectKey(text.value)
                 return
             }

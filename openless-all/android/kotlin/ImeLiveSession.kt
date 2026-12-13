@@ -163,7 +163,7 @@ class ImeLiveSession(
         draftCursor = if(pos == count) -1 else pos-remove+text.codePointCount(0,text.length)
         command(JSONObject().put("command","edit_composition").put("position",pos).put("delete_before",remove).put("text",text), candidateEvent = event)
     }
-    private fun formulaDraft(value: String) = value.any { it in '0'..'9' } && value.all { it in "0123456789.+-*/()=" }
+    private fun formulaDraft(value: String) = value.any { it in '0'..'9' } && value.all { it == '=' || it in ImeCalculation.SYMBOLS }
     // Optional wire extensions must be advertised before use. PR #1544's v1
     // command enum denies unknown fields; probing via dispatch would revoke the actor.
     private var androidFullProtocol = false
@@ -187,10 +187,10 @@ class ImeLiveSession(
     private var aiBusy=false
     private var aiExpiry:java.util.concurrent.ScheduledFuture<*>?=null
     private fun resetAi(){aiExpiry?.cancel(false);aiExpiry=null;aiGeneration.incrementAndGet();aiTicket="";aiSource="";aiPreview="";aiStatus="";aiSelection=false;aiBusy=false}
-    fun cancelAi(){enqueue{sendPolishWhenReady=false;resetAi();command(JSONObject().put("command","cancel_ai"),paint=false,tolerate=true);paintStudio()}}
-    @Volatile private var sendPolishWhenReady = false
-    fun sendToolPolish() { sendPolishWhenReady=true; generateAi("polish") }
-    fun generateAi(operation:String){if(blocked||!aiEnabled||operation !in listOf("ask","polish","expand","outline"))return;enqueue{
+    fun cancelAi(){enqueue{resetAi();command(JSONObject().put("command","cancel_ai"),paint=false,tolerate=true);paintStudio()}}
+    fun sendToolPolish() = requestAi("polish", send = true)
+    fun generateAi(operation:String) = requestAi(operation, send = false)
+    private fun requestAi(operation:String, send:Boolean){if(blocked||!aiEnabled||operation !in listOf("ask","polish","expand","outline"))return;enqueue{
         if(aiBusy)return@enqueue
         // Retire pre-AI decoder publications before reserving the provider claim's
         // request number. A late publish_pro must not overtake that async claim.
@@ -202,12 +202,15 @@ class ImeLiveSession(
         if(queued==null){aiStatus="请选择文字或先输入草稿（最多1024字）";paintStudio();return@enqueue}
         val ticket=queued.getString("ticket");aiExpiry=translationTimer.schedule({enqueue{if(generation==aiGeneration.get()){resetAi();aiStatus="预览已过期；原文保留";command(JSONObject().put("command","cancel_ai"),paint=false,tolerate=true);paintStudio()}}},60,TimeUnit.SECONDS);aiSource=queued.getString("source");aiSelection=queued.getBoolean("selection");aiBusy=true;aiStatus="生成中；不会自动写入";paintStudio()
         val frame=JSONObject().put("version",1).put("request",(++request).toString()).put("command",JSONObject().put("command","claim_ai").put("ticket",ticket)).toString()
-        CompletableFuture.supplyAsync{val reply=JSONObject(cloudAi?.invoke(handle,frame)?:error("provider_unavailable"));if(reply.optBoolean("ok"))reply.optString("value").takeIf{it.isNotEmpty()}else null}.whenComplete{value,error->enqueue{
+        CompletableFuture.supplyAsync {
+            val reply = JSONObject(cloudAi?.invoke(handle, frame) ?: error("provider_unavailable"))
+            (reply.opt("value") as? String)?.takeIf { reply.optBoolean("ok") && it.isNotBlank() }
+        }.whenComplete{value,error->enqueue{
             if(generation!=aiGeneration.get()||focused!=focus.get())return@enqueue
             aiBusy=false;call("state",capture().state.toString())
             val response=command(JSONObject().put("command","publish_ai").put("ticket",ticket).put("text",if(error==null&&value!=null)value else JSONObject.NULL),paint=false,tolerate=true)
             if(events(response).any{it.optString("event")=="ai_preview"}&&value!=null&&error==null){aiTicket=ticket;aiPreview=value;aiStatus="仅预览（含生成60秒有效）；插入保留选区原文，替换覆盖选区"}else{aiExpiry?.cancel(false);aiExpiry=null;aiTicket="";aiPreview="";aiStatus="生成失败或已过期；原文保留"};paintStudio()
-            if (sendPolishWhenReady) { sendPolishWhenReady=false; if(aiPreview.isNotEmpty()) applyAi(false) }
+            if (send && aiTicket == ticket && aiPreview.isNotEmpty()) applyAi(false)
         }}
     }}
     fun applyAi(replace:Boolean){if(blocked||!aiEnabled)return;enqueue{
@@ -253,7 +256,7 @@ class ImeLiveSession(
         if (blocked || text.codePointCount(0, text.length) > 1024) return
         val event = invalidate()
         enqueue {
-            sendPolishWhenReady=false; sendTranslationWhenReady=false; resetAi()
+            sendTranslationWhenReady=false; resetAi()
             raw = text; literalDraft = true; draftCursor = -1; samples.clear()
             refresh(capture()); query(event); paintStudio()
         }
@@ -649,6 +652,20 @@ class ImeLiveSession(
                 if (raw.isNotEmpty()) query(selectionEpoch)
                 return@enqueue
             }
+            if (row.id.startsWith("math:")) {
+                if (selectionEpoch != epoch.get() || row !in lastRows || translationEnabled) return@enqueue
+                val math = ImeCalculation.from(raw)?.takeIf { it.expression == raw } ?: return@enqueue
+                // Nothing has been sent to the host yet. A short result replaces the
+                // draft; the equation candidate sends both operands and result once.
+                raw = if (row.id == "math:result") math.result else math.equation
+                literalDraft = true; draftCursor = -1; samples.clear(); lastRows = emptyList()
+                refresh(current, paint = false)
+                val response = command(JSONObject().put("command", "lock_and_commit").put("revision", revision)
+                    .put("candidate", "0").put("learning", JSONObject.NULL), tolerate = true)
+                if (events(response).none { it.optString("event") == "rejected" }) drain(event)
+                else render(raw, lastRows, "候选已更新，请重新选择")
+                return@enqueue
+            }
             if (adoptSegment(row, current, selectionEpoch, event)) return@enqueue
             call("state", current.state.toString())
             val evidence = if (row.id == "0" && learning && calibration && ink.isEmpty() &&
@@ -697,7 +714,9 @@ class ImeLiveSession(
                 val result=command(JSONObject().put("command","double_space").put("language",if(english)"english" else "chinese"),tolerate=true)
                 if(events(result).none{it.optString("event")=="rejected"}) { drain(focus.get());return@enqueue }
             }
-            val displayed = lastRows.firstOrNull()
+            val displayed = lastRows.firstOrNull()?.let {
+                if (it.id.startsWith("math:")) ImeLiveRow("0", raw, revision) else it
+            }
             val row = if (english) { val snapshot=capture();if(knownDocumentRevision!=snapshot.state.getString("document_revision")){raw="";samples.clear()};raw += " "; refresh(snapshot); lastRows.firstOrNull { it.id == "0" } }
                 else if (raw.isEmpty()) { raw = " "; refresh(capture()); lastRows.firstOrNull() }
                 else displayed ?: if (fullPinyinStrip(raw)) ImeLiveRow("0", raw, revision) else null
@@ -857,7 +876,9 @@ class ImeLiveSession(
     fun symbolInput(channel:String,symbol:String,done:(List<String>)->Unit={}){if(toolEditor){input(symbol);return};if(blocked)return;invalidate();enqueue{punctuationNow(symbol,channel);if(!blocked)symbolLayout(channel,done)}}
     private fun finishPendingWord(focused: Long): Boolean {
         if (raw.isEmpty()) return true
-        val row = lastRows.firstOrNull() ?: return false
+        val row = lastRows.firstOrNull()?.let {
+            if (it.id.startsWith("math:")) ImeLiveRow("0", raw, revision) else it
+        } ?: return false
         call("state", capture().state.toString())
         val result = command(JSONObject().put("command", "lock_and_commit").put("revision", row.revision)
             .put("candidate", row.id).put("learning", JSONObject.NULL), tolerate = true)
@@ -944,7 +965,7 @@ class ImeLiveSession(
             drain(event)
         }
     }
-    fun confirm() { lastRows.firstOrNull()?.let { choose(it) } }
+    fun confirm() { lastRows.firstOrNull()?.let { if (it.id.startsWith("math:")) commitRaw() else choose(it) } }
     fun hasDraft(): Boolean = raw.isNotEmpty()
     fun commitRaw() {
         if (toolEditor) { input("\n"); return }
@@ -1030,8 +1051,10 @@ class ImeLiveSession(
         if(raw.isEmpty()){draftCursor=-1;predict();return}
         if(formulaDraft(raw) && (!t9Enabled || raw.any{it !in '0'..'9'})) {
             if (translate) queueTranslation()
-            lastRows = emptyList()
-            render(raw, lastRows, "")
+            val math = if (!toolEditor && !translationEnabled) ImeCalculation.from(raw)?.takeIf { it.expression == raw } else null
+            lastRows = if (math == null) emptyList() else listOf(
+                ImeLiveRow("math:result", math.suffix, revision), ImeLiveRow("math:equation", math.equation, revision))
+            render(raw, lastRows, "", event)
             if(raw.endsWith("=")) command(JSONObject().put("command","calculate"),tolerate=true)
             if (toolEditor) paintStudio()
             return

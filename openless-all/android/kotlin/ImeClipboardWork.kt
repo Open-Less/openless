@@ -40,9 +40,9 @@ internal class ImeClipboardExpiry(
     expire: () -> Unit,
 ) {
     private val expiry = Runnable(expire)
-    fun refresh() {
+    fun refresh(remainingMs: Long = ImeClipOffer.TTL) {
         clear()
-        postDelayed(expiry, 120_000L)
+        postDelayed(expiry, remainingMs)
     }
     fun clear() = remove(expiry)
 }

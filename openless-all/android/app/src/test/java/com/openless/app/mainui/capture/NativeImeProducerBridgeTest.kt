@@ -37,6 +37,7 @@ class NativeImeProducerBridgeTest {
         var beforeStartReply: (() -> Unit)? = null
         var cloudFailure = false
         var finishFailure: String? = null
+        var polishReply = "润色完成。"
         var beforeFinishReply: (() -> Unit)? = null
         private val queue = NativeCommandQueue(worker, delivery) { command, raw ->
             calls += command to JSONObject(raw)
@@ -45,6 +46,7 @@ class NativeImeProducerBridgeTest {
                 "capture_finish" -> { beforeFinishReply?.invoke(); finishFailure?.let { error(it) }; finishReply.toString() }
                 "capture_cloud" -> { check(!cloudFailure) { "marker persistence failure" }; "null" }
                 "capture_previous_style" -> "null"
+                "ime_clipboard_polish" -> JSONObject.quote(polishReply)
                 else -> error("Unexpected IME business command: $command")
             }
         }
@@ -118,9 +120,9 @@ class NativeImeProducerBridgeTest {
             bridge.updateOwner(candidate, active, attached, sensitive)
         }
         fun command(action: String, id: Long = 11, candidate: CaptureProducerOwner = owner,
-            session: String? = null, raw: Boolean = false, quick: Boolean = false, cloud: Boolean = false, translation: Boolean = false): JSONObject {
+            session: String? = null, raw: Boolean = false, quick: Boolean = false, cloud: Boolean = false, translation: Boolean = false, polish: Boolean = false): JSONObject {
             val a = JSONObject().put("action", action).put("requestId", id)
-                .put("raw", raw).put("quickNote", quick).put("cloud", cloud).put("translation", translation)
+                .put("polish", polish).put("raw", raw).put("quickNote", quick).put("cloud", cloud).put("translation", translation)
             if (session != null) a.put("sessionId", session)
             return JSONObject(bridge.command(candidate, a.toString()))
         }
@@ -137,6 +139,44 @@ class NativeImeProducerBridgeTest {
                 .put("kind", JSONObject().put("type", type).put("payload", payload)).toString())
         }
         fun close() { bridge.revokeOwner(owner); capture.close() }
+    }
+
+    @Test fun transcriptDeltasAreOwnedAndStopAtRelease() {
+        val f = Fixture(); f.attach(); f.command("start"); f.promote(); f.ui.pump(); f.bound()
+        val delta = JSONObject().put("text", "你好").put("offset", 0)
+        f.core("transcript_delta", delta, otherSid)
+        f.core("transcript_delta", JSONObject().put("text", "缺少偏移"))
+        f.core("transcript_delta", delta)
+        val partial = f.events.last()
+        assertEquals("partial", partial.getString("kind"))
+        assertEquals(sid, partial.getString("sessionId")); assertEquals(11, partial.getInt("requestId"))
+        assertEquals(0, partial.getInt("offset")); assertEquals("你好", partial.getString("text"))
+        f.command("stop", raw = true); f.core("transcript_delta", delta); f.ui.pump()
+        assertEquals(listOf("started", "partial", "completed"), f.events.map { it.getString("kind") })
+        assertEquals(0, f.ui.count("ime_clipboard_polish")); f.close()
+    }
+
+    @Test fun explicitSwipePolishesEvenShortSpeechOnceAndFallsBackOnEmptyReply() {
+        for (failed in listOf(false, true)) {
+            val f = Fixture(); f.attach(); f.command("start"); f.command("stop", polish = true)
+            f.promote(); f.ui.pump(); f.bound()
+            if (failed) f.ui.polishReply = " "
+            f.ui.finishReply = JSONObject().put("sessionId", sid).put("polishedText", JSONObject.NULL).put("rawText", "你好")
+            f.ui.beforeFinishReply = { f.core("dictation_completed", f.ui.finishReply) }
+            f.ui.pump()
+            assertTrue(f.ui.calls.single { it.first == "capture_finish" }.second.getBoolean("raw"))
+            assertEquals("你好", f.ui.calls.single { it.first == "ime_clipboard_polish" }.second.getString("text"))
+            val final = f.events.single { it.getString("kind") == "completed" }
+            assertEquals(failed, final.getBoolean("polishFailed"))
+            assertEquals(if (failed) "你好" else "润色完成。", final.getString("text")); f.close()
+        }
+    }
+
+    @Test fun cancelledExplicitPolishCannotDeliverLateText() {
+        val f = Fixture(); f.attach(); f.command("start"); f.promote(); f.ui.pump(); f.bound()
+        f.command("stop", polish = true); f.core("dictation_completed", f.ui.finishReply)
+        f.command("cancel"); f.ui.pump()
+        assertFalse(f.events.any { it.getString("kind") == "completed" }); f.close()
     }
 
     @Test fun exactLiveAttachedNonSensitiveOwnerAndMicrophoneAreRequired() {

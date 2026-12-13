@@ -12,6 +12,7 @@ internal class ImePanelVoiceHost(
     private fun dp(n: Int) = (resources.displayMetrics.density * n).toInt()
     private val slide = ImeVoiceSlide()
     private var pointer = -1
+    private var caption = ""
     private var targets: ImeVoiceTargetRow? = null
     private val sheet by lazy {
         ImeVoiceOverlay(context, palette).also { overlay ->
@@ -27,6 +28,7 @@ internal class ImePanelVoiceHost(
         render("", true, false, null)
     }
     fun render(message: String, recording: Boolean, busy: Boolean, level: Float?) {
+        caption = if (recording) message else ""
         if (!recording && !busy && slide.active) reset(true)
         if (recording || busy || childCount > 1) sheet.render(message, recording, busy, level, english, slide.target.takeIf { slide.active })
     }
@@ -46,7 +48,7 @@ internal class ImePanelVoiceHost(
             val before = slide.target
             val target = slide.moveInVisibleTargets(event.rawX + event.getX(index) - event.x,
                 event.rawY + event.getY(index) - event.y, row.visibleTargetRects())
-            if (before != target) { row.select(target); render("", true, false, null) }
+            if (before != target) { row.select(target); render(caption, true, false, null) }
         }
         val handled = super.dispatchTouchEvent(event)
         if (terminal) { pointer = -1; reset(cancelled)?.let(finish) }
