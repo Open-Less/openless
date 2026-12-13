@@ -2,11 +2,13 @@ use super::*;
 
 pub(super) struct Editor {
     draft: Value,
+    session: uuid::Uuid,
     original: Value,
     tags: String,
     fresh: bool,
     dirty: bool,
     discard: bool,
+    reload: bool,
     saved_before: Option<u64>,
     reset_before: Option<u64>,
     sample: String,
@@ -20,6 +22,7 @@ impl Editor {
     pub(super) fn existing(pack: &Value) -> Self {
         Self {
             draft: pack.clone(),
+            session: uuid::Uuid::new_v4(),
             original: pack.clone(),
             tags: array(&pack["tags"])
                 .iter()
@@ -29,6 +32,7 @@ impl Editor {
             fresh: false,
             dirty: false,
             discard: false,
+            reload: false,
             saved_before: None,
             reset_before: None,
             sample: String::new(),
@@ -83,6 +87,16 @@ impl Editor {
         view: &mut crate::View<'_>,
         selection: &mut bool,
     ) -> bool {
+        ui.push_id(self.session, |ui| self.contents(ui, view, selection))
+            .inner
+    }
+
+    fn contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &mut crate::View<'_>,
+        selection: &mut bool,
+    ) -> bool {
         let command = if self.fresh {
             "create_style_pack_from_template"
         } else {
@@ -105,10 +119,13 @@ impl Editor {
                 return false;
             }
             if let Some(pack) = current {
+                let session = self.session;
                 let sample = std::mem::take(&mut self.sample);
                 *self = Self::existing(pack);
+                self.session = session;
                 self.sample = sample;
                 self.saved = true;
+                ui.ctx().request_repaint();
             } else {
                 ui.weak(view.t("common.operationFailed"));
                 if ui.button(view.t("common.retry")).clicked() {
@@ -155,8 +172,13 @@ impl Editor {
             }
             if let Some(pack) = current {
                 if ui.button(view.t("common.refresh")).clicked() {
-                    *self = Self::existing(pack);
-                    return false;
+                    if self.dirty {
+                        self.reload = true;
+                        self.discard = true;
+                    } else {
+                        *self = Self::existing(pack);
+                        return false;
+                    }
                 }
             }
         }
@@ -192,9 +214,14 @@ impl Editor {
                 ui.label(view.t("style.pack.discardCloseConfirm"));
                 ui.horizontal_wrapped(|ui| {
                     if ui.button(view.t("common.confirmAction")).clicked() {
-                        close = true;
+                        if let Some(pack) = current.filter(|_| self.reload) {
+                            *self = Self::existing(pack);
+                        } else {
+                            close = true;
+                        }
                     }
                     if ui.button(view.t("common.cancel")).clicked() {
+                        self.reload = false;
                         self.discard = false;
                     }
                 });
@@ -339,6 +366,7 @@ impl Editor {
                 )
                 .clicked()
             {
+                self.session = uuid::Uuid::new_v4();
                 self.draft = self.original.clone();
                 self.tags = array(&self.draft["tags"])
                     .iter()
@@ -423,19 +451,43 @@ impl Editor {
     fn try_style(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         const RESULT: &str = "styles.editor.result";
         egui::CollapsingHeader::new(view.t("history.repolish.title")).show(ui, |ui| {
-            if ui.add(egui::TextEdit::multiline(&mut self.sample).hint_text(view.t("style.pack.exampleInput")).desired_width(f32::INFINITY)).changed() {
+            let input = egui::TextEdit::multiline(&mut self.sample)
+                .hint_text(view.t("style.pack.exampleInput"))
+                .desired_width(f32::INFINITY);
+            if ui.add(input).changed() {
                 self.result_before = None;
             }
-            if ui.add_enabled(!self.sample.trim().is_empty() && !view.loading(RESULT), egui::Button::new(view.t("history.repolish.title"))).clicked() {
+            let pending = self.result_before.is_some() && view.loading(RESULT);
+            if ui
+                .add_enabled(
+                    !self.sample.trim().is_empty() && !pending,
+                    egui::Button::new(view.t("history.repolish.title")),
+                )
+                .clicked()
+            {
                 self.result_before = Some(view.revision(RESULT));
-                view.query(RESULT, "repolish", json!({"rawText":self.sample, "stylePackId":self.draft["id"],"mode":self.draft["baseMode"],"request":uuid::Uuid::new_v4().to_string()}));
+                let args = json!({
+                    "rawText":self.sample,
+                    "stylePackId":self.draft["id"],
+                    "mode":self.draft["baseMode"],
+                    "request":uuid::Uuid::new_v4().to_string()
+                });
+                view.query(RESULT, "repolish", args);
             }
-            if view.loading(RESULT) { ui.spinner(); }
-            else if self.result_before.is_some_and(|before| view.revision(RESULT) > before) {
+            let Some(before) = self.result_before else {
+                return;
+            };
+            if view.loading(RESULT) {
+                ui.spinner();
+            } else if view.revision(RESULT) > before && view.settled(RESULT) {
                 if let Some(result) = view.data(RESULT).as_str() {
                     ui.label(result);
-                    if ui.button(view.t("common.copy")).clicked() { ui.ctx().copy_text(result.to_owned()); }
-                } else { ui.weak(view.t("common.operationFailed")); }
+                    if ui.button(view.t("common.copy")).clicked() {
+                        ui.ctx().copy_text(result.to_owned());
+                    }
+                } else {
+                    ui.weak(view.t("common.operationFailed"));
+                }
             }
         });
     }
@@ -461,6 +513,13 @@ impl Editor {
         });
         if text(&self.draft, "kind") != "builtin" {
             view.read(AUTH);
+            if view.loading(AUTH)
+                || view.busy("marketplace_logout")
+                || view.busy("update_setting_fields")
+            {
+                ui.spinner();
+                return;
+            }
             if !flag(view.data(AUTH), "signedIn")
                 && ui.button(view.t("marketplace.oauth.title")).clicked()
             {

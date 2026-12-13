@@ -33,7 +33,8 @@ pub(super) fn install(app: &AppHandle, path: PathBuf, locale: String, platform: 
                     coord.dismiss_insert_fallback_card();
                 }
                 Panel::Vocabulary => coord.refresh_vocab_suggestion_presentation(false),
-                Panel::SelectionIntent | Panel::Ask => return platform(&handle, command, args),
+                Panel::SelectionIntent => return platform(&handle, "selection_voice_disconnected", args),
+                Panel::Ask => return platform(&handle, "ask_panel_disconnected", args),
                 _ => {}
             }
             return Ok(Value::Null);
@@ -100,6 +101,15 @@ pub fn hide<R: Runtime>(app: &AppHandle<R>, panel: Panel) -> bool {
         host.fallback.lock().take();
     }
     host.windows.hide(panel)
+}
+
+pub fn event<R: Runtime>(app: &AppHandle<R>, panel: Panel, name: &str, payload: Value) -> bool {
+    app.try_state::<PanelHost>()
+        .is_some_and(|host| host.windows.event(panel, name, payload))
+}
+
+pub fn pid<R: Runtime>(app: &AppHandle<R>, panel: Panel) -> Option<u32> {
+    app.try_state::<PanelHost>()?.windows.pid(panel)
 }
 
 pub(super) fn stop(app: &AppHandle) {

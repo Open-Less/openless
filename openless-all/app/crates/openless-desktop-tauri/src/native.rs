@@ -201,6 +201,18 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
                 .map_err(|error| error.to_string()),
         ),
         "get_settings_snapshot" => reply(commands::get_settings_snapshot(core)),
+        "pick_vocab_file" | "pick_style_pack_icon" => {
+            let dialog = app.dialog().file();
+            let dialog = if command == "pick_vocab_file" {
+                dialog.add_filter("CSV / Excel", &["csv", "xlsx"])
+            } else {
+                dialog.add_filter("SVG", &["svg"])
+            };
+            let selected = dialog.blocking_pick_file()
+                .map(|path| path.into_path().map_err(|error| error.to_string()))
+                .transpose()?;
+            reply(Ok(selected))
+        }
         "pick_quick_note_directory" => {
             let folder = app.dialog().file().blocking_pick_folder()
                 .map(|path| path.into_path().map_err(|error| error.to_string()))
@@ -210,7 +222,7 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
         "pick_style_pack_zip" | "pick_style_pack_zip_target" => {
             let file = app.dialog().file().add_filter("Style Pack ZIP", &["zip"]);
             let selected = if command == "pick_style_pack_zip_target" {
-                file.set_file_name("style-pack.zip").blocking_save_file()
+                file.set_file_name(args["fileName"].as_str().unwrap_or("style-pack.zip")).blocking_save_file()
             } else {
                 file.blocking_pick_file()
             };

@@ -13,6 +13,7 @@ pub(super) struct Images {
     revision: u64,
     reading: Option<(String, u64)>,
     picking: Option<(String, u64)>,
+    invalid: Option<String>,
     apps: HashMap<String, egui::TextureHandle>,
     apps_revision: u64,
 }
@@ -42,12 +43,19 @@ fn texture(ui: &egui::Ui, data: &Value) -> Option<egui::TextureHandle> {
 
 impl Images {
     pub(super) fn sync(&mut self, ui: &egui::Ui, view: &mut crate::View<'_>) {
-        if let Some((id, before)) = &self.picking {
-            if !view.loading(PICK) {
-                if view.revision(PICK) > *before && view.data(PICK).is_array() {
-                    view.run(SET, json!({"id":id, "png":view.data(PICK)}), &[PACKS]);
+        if !view.loading(PICK) {
+            if let Some((id, before)) = self.picking.take() {
+                let source = view.data(PICK);
+                if view.settled(PICK) && view.revision(PICK) > before && !source.is_null() {
+                    if let Some(png) = source
+                        .as_str()
+                        .and_then(openless_capsule::icons::style_icon_png)
+                    {
+                        view.run(SET, json!({"id":id, "png":png}), &[PACKS]);
+                    } else {
+                        self.invalid = Some(id);
+                    }
                 }
-                self.picking = None;
             }
         }
         if view.loading(PACKS) {
@@ -98,6 +106,7 @@ impl Images {
             }
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &hint));
             if response.on_hover_text(&hint).clicked() {
+                self.invalid = None;
                 self.picking = Some((id.to_owned(), view.revision(PICK)));
                 view.query(
                     PICK,
@@ -108,9 +117,16 @@ impl Images {
             if !text(pack, "iconPath").is_empty()
                 && ui.small_button(view.t("style.pack.resetIcon")).clicked()
             {
+                self.invalid = None;
                 view.run(SET, json!({"id":id,"png":null}), &[PACKS]);
             }
         });
+        if self.invalid.as_deref() == Some(id) {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                view.t("style.pack.iconInvalid"),
+            );
+        }
     }
 
     pub(super) fn app(&mut self, ui: &mut egui::Ui, view: &crate::View<'_>, id: &str) {

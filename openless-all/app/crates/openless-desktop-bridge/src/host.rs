@@ -76,6 +76,8 @@ fn allowed(command: &str) -> bool {
             | "ask_get_read_permissions"
             | "ask_set_read_permissions"
             | "list_vocab"
+            | "pick_vocab_file"
+            | "pick_style_pack_icon"
             | "update_vocab"
             | "remove_vocab"
             | "set_vocab_enabled"
@@ -90,6 +92,7 @@ fn allowed(command: &str) -> bool {
             | "reject_pending_correction"
             | "list_correction_rules"
             | "add_correction_rule"
+            | "save_correction_rule"
             | "remove_correction_rule"
             | "set_correction_rule_enabled"
             | "list_style_packs"
@@ -551,6 +554,23 @@ async fn serve(
                     .ok_or_else(|| "Shortcut listener busy".to_owned())
                     .and_then(|mut session| session.set(&request.args)),
                 "recording_playback" => player.execute(&core, &request.args),
+                "save_correction_rule" => save_rule(&core, &request.args),
+                "pick_vocab_file" | "pick_style_pack_icon" => {
+                    handler(&request.command, &Value::Null).and_then(|selection| {
+                        let Some(path) = selection.as_str() else { return Ok(Value::Null) };
+                        crate::imports::read(std::path::Path::new(path), &request.command)
+                    })
+                }
+                "marketplace_download" => {
+                    let name = request.args["fileName"].as_str().unwrap_or("style-pack.zip");
+                    let name = name.replace(['/', '\\', '\r', '\n', ':'], "_");
+                    handler("pick_style_pack_zip_target", &serde_json::json!({"fileName": name})).and_then(|selection| {
+                        let Some(path) = selection.as_str().filter(|path| !path.is_empty()) else {
+                            return Ok(Value::Null);
+                        };
+                        handler("marketplace_download", &serde_json::json!({"packId":request.args["packId"], "targetPath":path}))
+                    })
+                }
                 "usage_history" => usage_history(&core),
                 "begin_history_learning" | "submit_history_learning"
                 | "accept_history_learning" | "cancel_history_learning" => {
@@ -652,6 +672,15 @@ fn usage_history(core: &OpenLessBackend) -> Result<Value, String> {
         }));
     }
     Ok(Value::Array(rows))
+}
+
+fn save_rule(core: &OpenLessBackend, args: &Value) -> Result<Value, String> {
+    let id = args["id"].as_str();
+    let pattern = args["pattern"].as_str().ok_or("missing pattern")?;
+    let replacement = args["replacement"].as_str().ok_or("missing replacement")?;
+    let rule = core.save_correction_rule(id, pattern.to_owned(), replacement.to_owned(), args["enabled"].as_bool())
+        .map_err(|error| error.to_string())?;
+    serde_json::to_value(rule).map_err(|error| error.to_string())
 }
 
 fn guide_progress(core: &OpenLessBackend, handler: &Arc<Dispatch>, command: &str, args: &Value) -> Result<Value, String> {

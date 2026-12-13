@@ -16,6 +16,47 @@ pub struct SelectionVoicePreviewPayload {
     pub summary: Option<String>,
 }
 
+pub(crate) async fn native_selection_intent(
+    app: &tauri::AppHandle,
+    command: &str,
+    args: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use openless_desktop_tauri::native::panels::{self, Panel};
+    use tauri::Manager;
+
+    let core: CoreState<'_> = app.state();
+    let service = &core.services().selection_voice;
+    let snapshot = service.snapshot().await.map_err(selection_voice_error)?;
+    if command == "get_selection_voice_intent_prompt" {
+        return serde_json::to_value(snapshot.intent_prompt).map_err(|error| error.to_string());
+    }
+    let Some(prompt) = snapshot.intent_prompt else {
+        panels::hide(app, Panel::SelectionIntent);
+        return Ok(serde_json::Value::Null);
+    };
+    let id = prompt.session_id;
+    if command != "selection_voice_disconnected" && args["sessionId"] != serde_json::json!(id) {
+        return Err("selectionVoiceIntentPromptUnavailable".into());
+    }
+    match command {
+        "confirm_selection_voice_intent_prompt" => {
+            let intent = args["intent"].as_str().filter(|intent| matches!(*intent, "edit" | "compose"))
+                .ok_or("selectionVoiceInvalidIntent")?;
+            let disposition = service.confirm_intent(id, intent.to_owned()).await.map_err(selection_voice_error)?;
+            let coord: CoordinatorState<'_> = app.state();
+            coord.continue_confirmed_selection_voice_intent(id, disposition).await?;
+        }
+        "cancel_selection_voice_intent_prompt" | "selection_voice_disconnected" => {
+            service.cancel(Some(id)).await.map_err(selection_voice_error)?;
+        }
+        _ => return Err("selectionVoiceInvalidIntent".into()),
+    }
+    if service.snapshot().await.map_err(selection_voice_error)?.intent_prompt.is_none() {
+        panels::hide(app, Panel::SelectionIntent);
+    }
+    Ok(serde_json::Value::Null)
+}
+
 fn selection_voice_error(error: openless_core::BackendError) -> String {
     use openless_core::BackendErrorCode;
 

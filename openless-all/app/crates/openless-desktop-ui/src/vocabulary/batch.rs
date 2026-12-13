@@ -172,6 +172,10 @@ impl Removal {
         }
     }
 
+    pub(super) fn complete(&self) -> bool {
+        self.ids.is_empty()
+    }
+
     pub(super) fn show(&mut self, ui: &mut Ui, view: &mut View<'_>) -> bool {
         let (command, refresh, error) = if self.rules {
             (
@@ -245,6 +249,7 @@ pub(super) struct Import {
     file: Option<u64>,
     sheet: usize,
     column: usize,
+    columns: usize,
     skip_header: bool,
     stamp: Option<(usize, usize, usize, bool, u64, u64)>,
     phrases: Vec<String>,
@@ -327,13 +332,13 @@ impl Import {
                         .is_none_or(|stamp| stamp.5 != view.revision(FILE))
                     {
                         self.column = 0;
+                        self.columns = rows
+                            .iter()
+                            .filter_map(Value::as_array)
+                            .map(Vec::len)
+                            .max()
+                            .unwrap_or(0);
                     }
-                    let columns = rows
-                        .iter()
-                        .filter_map(Value::as_array)
-                        .map(Vec::len)
-                        .max()
-                        .unwrap_or(0);
                     let label = |index: usize| {
                         view.t("vocabGroups.columnNumber")
                             .replace("{{number}}", &(index + 1).to_string())
@@ -341,12 +346,12 @@ impl Import {
                     egui::ComboBox::from_label(view.t("vocabGroups.column"))
                         .selected_text(label(self.column))
                         .show_ui(ui, |ui| {
-                            for index in 0..columns {
+                            for index in 0..self.columns {
                                 ui.selectable_value(&mut self.column, index, label(index));
                             }
                         });
                     ui.checkbox(&mut self.skip_header, view.t("vocabGroups.skipHeader"));
-                } else if view.store.error.is_some() {
+                } else if !view.data(FILE).is_null() {
                     ui.weak(view.t("vocabGroups.invalidFile"));
                 }
             }

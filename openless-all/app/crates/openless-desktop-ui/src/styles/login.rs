@@ -17,6 +17,7 @@ const ACCOUNT_DATA: &[&str] = &[
 pub(crate) struct Login {
     open: bool,
     starting: Option<u64>,
+    cancelled_start: Option<u64>,
     device: Option<Device>,
     error: Option<String>,
     success: Option<(String, f64)>,
@@ -40,6 +41,18 @@ impl Login {
             view.edit("marketplaceDevLogin", json!(""));
         }
         self.open |= view.actions.sign_in;
+        // A cancelled start may still return a new device flow. Cancel that exact id
+        // before allowing another login to take ownership of the request slot.
+        if let Some(before) = self.cancelled_start {
+            if !view.loading(FLOW) {
+                self.cancelled_start = None;
+                if view.revision(FLOW) > before {
+                    if let Some(id) = view.data(FLOW)["flowId"].as_str() {
+                        view.run(CANCEL, json!({"flowId":id}), &[FLOW, POLL, AUTH]);
+                    }
+                }
+            }
+        }
         if !self.open {
             return;
         }
@@ -63,7 +76,7 @@ impl Login {
                 );
                 return ui.button(view.t("common.close")).clicked();
             }
-            if !view.busy(CANCEL) && self.error.is_none() {
+            if !view.busy(CANCEL) && self.error.is_none() && self.cancelled_start.is_none() {
                 if self.device.is_none() {
                     self.start(ui, view, now);
                 }
@@ -102,7 +115,9 @@ impl Login {
     }
 
     fn close(&mut self, view: &mut crate::View<'_>) {
-        if self.device.is_some() || self.starting.is_some() {
+        if self.starting.is_some() && view.loading(FLOW) {
+            self.cancelled_start = self.starting;
+        } else if self.device.is_some() || self.starting.is_some() {
             let id = self.device.as_ref().map(|device| &device.id);
             view.run(CANCEL, json!({"flowId":id}), &[FLOW, POLL, AUTH]);
         }

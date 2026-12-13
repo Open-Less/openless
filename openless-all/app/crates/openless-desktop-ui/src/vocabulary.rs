@@ -8,7 +8,11 @@ mod corrections;
 
 const WORDS: &[&str] = &["list_vocab", "list_vocab_groups"];
 const RULES: &[&str] = &["list_correction_rules"];
-const SUGGESTIONS: &[&str] = &["list_vocab", "list_pending_corrections"];
+const SUGGESTIONS: &[&str] = &[
+    "list_vocab",
+    "list_pending_corrections",
+    "list_correction_rules",
+];
 
 #[derive(Default)]
 pub(crate) struct Vocabulary {
@@ -22,6 +26,7 @@ pub(crate) struct Vocabulary {
     active_group: Option<String>,
     selection: Option<BTreeSet<String>>,
     anchor: Option<String>,
+    press: Option<(String, egui::Pos2, f64)>,
     import: Option<batch::Import>,
     removal: Option<batch::Removal>,
     rule: corrections::Draft,
@@ -68,13 +73,27 @@ impl Vocabulary {
             if view.loading("list_vocab_groups") {
                 ui.spinner();
             } else if ui.button(view.t("vocabGroups.reload")).clicked() {
-                view.run("list_vocab_groups", Value::Null, &["list_vocab_groups"]);
+                view.actions.invalidate.push("list_vocab_groups");
             }
             return;
+        }
+        if ui.input(|input| {
+            !input.focused || !input.pointer.primary_down() || input.pointer.primary_pressed()
+        }) {
+            self.press = None;
         }
         if self.active_group.as_deref() != selected {
             self.change_group();
             self.active_group = selected.map(str::to_owned);
+        }
+        if let Some(removal) = &mut self.removal {
+            if removal.show(ui, view) {
+                if removal.complete() {
+                    self.selection = None;
+                    self.anchor = None;
+                }
+                self.removal = None;
+            }
         }
         self.toolbar(ui, view, selected, list, active);
         if let Some(group) = &mut self.group {
@@ -83,7 +102,9 @@ impl Vocabulary {
             } else {
                 "vocabGroups.edit"
             });
-            if design::dialog(ui, "vocab-group", title, 440.0, |ui| group.show(ui, view)) {
+            if design::dialog(ui, "vocab-group", title, 440.0, |ui| group.show(ui, view))
+                && !view.busy("write_vocab_group")
+            {
                 self.group = None;
             }
         }
@@ -95,7 +116,8 @@ impl Vocabulary {
             });
             if design::dialog(ui, "vocab-entry", title, 480.0, |ui| {
                 editor.show(ui, view, selected)
-            }) {
+            }) && !editor.submitted.is_some_and(|(cmd, _)| view.busy(cmd))
+            {
                 self.editor = None;
             }
         }
@@ -105,6 +127,12 @@ impl Vocabulary {
                 for suggestion in suggestions {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(view.t("vocabCard.title"));
+                        if let Some(pattern) = suggestion["pattern"]
+                            .as_str()
+                            .filter(|value| !value.is_empty())
+                        {
+                            ui.weak(format!("{pattern} →"));
+                        }
                         ui.strong(suggestion["replacement"].as_str().unwrap_or_default());
                         for (command, label) in [
                             ("accept_pending_correction", "vocabCard.accept"),
@@ -128,19 +156,14 @@ impl Vocabulary {
         let Some(items) = items.as_array() else {
             if view.loading(key) {
                 ui.spinner();
+            } else if ui.button(view.t("common.retry")).clicked() {
+                view.actions.invalidate.push(key);
             }
             return;
         };
         let filter = if active.is_some() { 3 } else { self.filter };
         self.update_filter(view.revision(key), filter, items);
         self.batch_controls(ui, view, items, active, key);
-        if let Some(removal) = &mut self.removal {
-            if removal.show(ui, view) {
-                self.removal = None;
-                self.selection = None;
-                self.anchor = None;
-            }
-        }
         if self.visible.is_empty() {
             ui.weak(view.t(if items.is_empty() {
                 "vocab.empty"
@@ -244,27 +267,14 @@ impl Vocabulary {
                 ]
             };
             let controls = labels.iter().map(|key| measure(view.t(key))).sum::<f32>();
-            let gap = ui.available_width()
-                - groups
-                - controls
-                - measure(view.t("vocabGroups.default"))
-                - 56.0;
+            let groups_width = groups + measure(view.t("vocabGroups.default")) + 40.0;
+            let gap = ui.available_width() - groups_width - controls - 16.0;
             if gap > 0.0 {
                 ui.add_space(gap);
             }
+            let compact = groups_width > ui.available_width() && !list.is_empty();
             let mut next = None;
-            design::segments(ui, |ui| {
-                if design::icon_button(ui, "plus", view.t("vocabGroups.create"), 25.0, true)
-                    .clicked()
-                {
-                    self.group = Some(Group {
-                        expected: Value::Null,
-                        id: format!("user-{}", uuid::Uuid::new_v4()),
-                        name: String::new(),
-                        phrases: String::new(),
-                        submitted: None,
-                    });
-                }
+            let mut choices = |ui: &mut Ui| {
                 for group in list {
                     let Some(id) = group["id"].as_str() else {
                         continue;
@@ -286,6 +296,29 @@ impl Vocabulary {
                     && selected.is_some()
                 {
                     next = Some(Value::Null);
+                }
+            };
+            design::segments(ui, |ui| {
+                if design::icon_button(ui, "plus", view.t("vocabGroups.create"), 25.0, true)
+                    .clicked()
+                {
+                    self.group = Some(Group {
+                        expected: Value::Null,
+                        id: format!("user-{}", uuid::Uuid::new_v4()),
+                        name: String::new(),
+                        phrases: String::new(),
+                        submitted: None,
+                    });
+                }
+                if compact {
+                    let label = active
+                        .and_then(|entry| entry["name"].as_str())
+                        .unwrap_or(view.t("vocabGroups.default"));
+                    egui::ComboBox::from_id_salt("vocab-group-list")
+                        .selected_text(label)
+                        .show_ui(ui, choices);
+                } else {
+                    choices(ui);
                 }
             });
             if let Some(id) = next {
@@ -358,15 +391,7 @@ impl Vocabulary {
         }
         body.max.x = action.left();
         let editable = group.is_none();
-        let response = ui.interact(
-            body,
-            id.with("toggle"),
-            if editable {
-                Sense::click()
-            } else {
-                Sense::hover()
-            },
-        );
+        let response = ui.interact(body, id.with("toggle"), Sense::click());
         let toggle = view.t(if enabled {
             "vocab.tipDisabled"
         } else {
@@ -375,9 +400,51 @@ impl Vocabulary {
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::CheckBox, editable, enabled, phrase)
         });
-        if response.secondary_clicked() || response.long_touched() {
-            self.select_word(items, index, false);
-        } else if editable && response.clicked() {
+        if response.is_pointer_button_down_on() {
+            let (pressed, position, now) = ui.input(|input| {
+                (
+                    input.pointer.primary_pressed(),
+                    input.pointer.interact_pos(),
+                    input.time,
+                )
+            });
+            let entry_id = batch::key(entry);
+            if let Some(position) = position {
+                if pressed {
+                    self.press = Some((entry_id.to_owned(), position, now));
+                }
+                if let Some((key, origin, start)) = &self.press {
+                    if key != entry_id
+                        || origin.distance(position) > 8.0
+                        || !body.contains(position)
+                    {
+                        self.press = None;
+                    } else if now - *start >= 0.5 {
+                        self.press = None;
+                        self.select_word(items, index, false);
+                        ui.ctx().request_repaint();
+                    } else {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(500));
+                    }
+                }
+            }
+        }
+        response.context_menu(|ui| {
+            if ui.button(view.t("vocab.selecting")).clicked() {
+                self.select_word(items, index, false);
+                ui.close();
+            }
+            if editable && ui.button(view.t("vocab.edit")).clicked() {
+                self.editor = Some(Editor::new(entry["id"].as_str(), phrase));
+                ui.close();
+            }
+            if ui.button(view.t("vocab.removeAria")).clicked() {
+                remove_word(view, group, entry, index);
+                ui.close();
+            }
+        });
+        if editable && response.clicked() {
             view.run(
                 "set_vocab_enabled",
                 json!({"id":entry["id"],"enabled":!enabled}),
@@ -449,17 +516,8 @@ impl Vocabulary {
         #[cfg(feature = "desktop-qa")]
         crate::qa::button(ui.ctx(), label, &edit);
         if edit.on_hover_text(label).clicked() {
-            if let Some(group) = group {
-                let mut next = group.clone();
-                if let Some(phrases) = next["phrases"].as_array_mut() {
-                    phrases.remove(index);
-                    view.confirm(
-                        view.t("vocab.deleteWord").replace("{{phrase}}", phrase),
-                        "write_vocab_group",
-                        json!({"expected":group,"draft":next}),
-                        WORDS,
-                    );
-                }
+            if group.is_some() {
+                remove_word(view, group, entry, index);
             } else {
                 self.editor = Some(Editor::new(entry["id"].as_str(), phrase));
             }
@@ -514,6 +572,26 @@ impl Vocabulary {
     }
 }
 
+fn remove_word(view: &mut View<'_>, group: Option<&Value>, entry: &Value, index: usize) {
+    let title = view
+        .t("vocab.deleteWord")
+        .replace("{{phrase}}", word(entry));
+    if let Some(group) = group {
+        let mut next = group.clone();
+        if let Some(phrases) = next["phrases"].as_array_mut() {
+            phrases.remove(index);
+            view.confirm(
+                title,
+                "write_vocab_group",
+                json!({"expected":group,"draft":next}),
+                WORDS,
+            );
+        }
+    } else {
+        view.confirm(title, "remove_vocab", json!({"id":entry["id"]}), WORDS);
+    }
+}
+
 fn word(entry: &Value) -> &str {
     entry
         .as_str()
@@ -532,6 +610,10 @@ impl Group {
                 view.run("set_active_vocab_group", json!({"id":self.id}), WORDS);
             }
             return true;
+        }
+        if self.submitted.is_some() && view.busy("write_vocab_group") {
+            ui.spinner();
+            return false;
         }
         ui.add(TextEdit::singleline(&mut self.name).hint_text(view.t("vocabGroups.name")));
         ui.add(
@@ -568,6 +650,13 @@ impl Editor {
             .is_some_and(|(command, before)| view.success(command) > before)
         {
             return true;
+        }
+        if self
+            .submitted
+            .is_some_and(|(command, _)| view.busy(command))
+        {
+            ui.spinner();
+            return false;
         }
         let adding = self.target.is_none();
         if adding {
@@ -636,7 +725,32 @@ impl Editor {
         } else {
             "update_vocab"
         };
-        let ready = !phrases.is_empty() && !view.busy(command);
+        let existing = group
+            .and_then(|id| {
+                view.data("list_vocab_groups")[1]
+                    .as_array()?
+                    .iter()
+                    .find(|group| group["id"] == id)
+            })
+            .map(|group| &group["phrases"])
+            .unwrap_or_else(|| view.data("list_vocab"));
+        let mut known: BTreeSet<_> = existing
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|item| self.target.is_none() || item["id"].as_str() != self.target.as_deref())
+            .map(|item| word(item).trim().to_lowercase())
+            .collect();
+        let offered = phrases.len();
+        phrases.retain(|phrase| known.insert(phrase.trim().to_lowercase()));
+        if offered != phrases.len() {
+            ui.weak(
+                view.t("vocabGroups.importSummary")
+                    .replace("{{added}}", &phrases.len().to_string())
+                    .replace("{{skipped}}", &(offered - phrases.len()).to_string()),
+            );
+        }
+        let ready = !phrases.is_empty() && existing.is_array() && !view.busy(command);
         let mut dismiss = false;
         ui.horizontal_wrapped(|ui| {
             if let Some(id) = &self.target {

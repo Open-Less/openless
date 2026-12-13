@@ -33,6 +33,35 @@ impl Styles {
                 );
             }
         });
+        if cfg!(any(target_os = "macos", windows)) {
+            let binding = &view.prefs()["skipAutoStyleHotkey"];
+            let keys = array(&binding["modifiers"])
+                .iter()
+                .filter_map(Value::as_str)
+                .chain(binding["primary"].as_str())
+                .filter(|name| *name != "ModifierChord" && !name.is_empty())
+                .collect::<Vec<_>>()
+                .join(" + ");
+            if !keys.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(view.t("settings.shortcuts.skipAutoStyle"));
+                    ui.monospace(keys);
+                    let mut enabled = flag(view.prefs(), "skipAutoStylePickerEnabled");
+                    if ui
+                        .add_enabled(
+                            !view.busy("update_setting_fields"),
+                            egui::Checkbox::new(
+                                &mut enabled,
+                                view.t("settings.shortcuts.skipAutoStylePicker"),
+                            ),
+                        )
+                        .changed()
+                    {
+                        view.edit("skipAutoStylePickerEnabled", json!(enabled));
+                    }
+                });
+            }
+        }
         if routing.is_null() {
             pending(ui, view, ROUTING, "appStyles.catalogUnavailable");
             return;

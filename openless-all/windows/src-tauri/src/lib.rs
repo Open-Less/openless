@@ -801,6 +801,9 @@ fn run_desktop() {
             ask_window::chat::AskHost::bind_feed(app.handle().clone());
             if let Some(path) = native_main {
                 openless_desktop_tauri::native::install(app.handle(), core_backend.clone(), path, |handle, command, args| {
+                    if command.contains("selection_voice_") {
+                        return tauri::async_runtime::block_on(commands::native_selection_intent(handle, command, args));
+                    }
                     if command == "ask_window_open" {
                         let desktop = handle.state::<Arc<ask_window::Desktop>>();
                         tauri::async_runtime::block_on(desktop.open())?;

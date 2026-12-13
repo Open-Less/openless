@@ -21,10 +21,10 @@ pub(super) struct Marketplace {
     selected: Option<String>,
     owner: Option<String>,
     upload: Option<Upload>,
-    install: Option<(String, u64)>,
+    install: Option<(String, String, u64)>,
     download: Option<String>,
     notice: Option<String>,
-    withdrawn: u64,
+    withdrawal: Option<(String, u64)>,
 }
 
 #[derive(Default)]
@@ -86,22 +86,17 @@ impl Marketplace {
             self.mine = false;
             self.selected = None;
             self.upload = None;
+            self.withdrawal = None;
             self.notice = None;
             if self.sort == 2 {
                 self.sort = 0;
             }
         }
-        if signed_in {
-            let account =
-                json!({"login":login,"authRevision":view.revision(AUTH),"refresh":self.refresh});
-            view.query(LIKES, LIKES, account.clone());
-            if self.mine {
-                view.query(MINE, MINE, account);
-            }
-        }
-        if let Some((name, before)) = &self.install {
+        if let Some((id, name, before)) = &self.install {
             if !view.busy(INSTALL) {
-                if view.success(INSTALL) > *before {
+                if view.success(INSTALL) > *before
+                    && self.selected.as_ref().is_none_or(|selected| selected == id)
+                {
                     self.notice = Some(view.t("marketplace.installed").replace("{{name}}", name));
                 }
                 self.install = None;
@@ -110,10 +105,14 @@ impl Marketplace {
         if !view.busy(DOWNLOAD) {
             self.download = None;
         }
-        if view.success("marketplace_delete") > self.withdrawn {
-            self.withdrawn = view.success("marketplace_delete");
-            self.selected = None;
-            self.notice = Some(view.t("marketplace.detail.withdrawSuccess").into());
+        if let Some((id, before)) = &self.withdrawal {
+            if view.success("marketplace_delete") > *before {
+                if self.selected.as_ref().is_none_or(|selected| selected == id) {
+                    self.selected = None;
+                    self.notice = Some(view.t("marketplace.detail.withdrawSuccess").into());
+                }
+                self.withdrawal = None;
+            }
         }
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -171,6 +170,14 @@ impl Marketplace {
                 view.actions.sign_in = true;
             }
         });
+        if signed_in {
+            let account =
+                json!({"login":login,"authRevision":view.revision(AUTH),"refresh":self.refresh});
+            view.query(LIKES, LIKES, account.clone());
+            if self.mine {
+                view.query(MINE, MINE, account);
+            }
+        }
         if let Some(notice) = &self.notice {
             if ui.button(format!("{notice}  ×")).clicked() {
                 self.notice = None;
@@ -353,7 +360,7 @@ impl Marketplace {
                                         self.upload = Some(Upload::update(item, view));
                                         ui.ctx().request_repaint();
                                     }
-                                    withdraw(ui, view, item);
+                                    self.withdraw(ui, view, item);
                                 });
                             } else {
                                 self.actions(ui, view, item, signed_in);
@@ -381,7 +388,11 @@ impl Marketplace {
             let liked = signed_in && likes_ready && array(view.data(LIKES)).contains(&item["id"]);
             if ui
                 .add_enabled(
-                    !view.busy(LIKE) && !view.loading(AUTH),
+                    !view.busy(LIKE)
+                        && !view.loading(AUTH)
+                        && !view.busy(LOGOUT)
+                        && !view.busy("update_setting_fields")
+                        && (!signed_in || !view.loading(LIKES)),
                     egui::Button::new(view.t("marketplace.likeBtn")).selected(liked),
                 )
                 .clicked()
@@ -411,8 +422,26 @@ impl Marketplace {
                     &[MARKET, DETAIL, MINE],
                 );
             }
-            if action(ui, view, INSTALL, "marketplace.installBtn", true) {
-                self.install = Some((text(item, "name").to_owned(), view.success(INSTALL)));
+            let installing = self
+                .install
+                .as_ref()
+                .is_some_and(|(target, _, _)| target == id);
+            if action(
+                ui,
+                view,
+                INSTALL,
+                if installing {
+                    "marketplace.installingBtn"
+                } else {
+                    "marketplace.installBtn"
+                },
+                true,
+            ) {
+                self.install = Some((
+                    id.to_owned(),
+                    text(item, "name").to_owned(),
+                    view.success(INSTALL),
+                ));
                 view.run(
                     INSTALL,
                     json!({"packId":id}),
@@ -464,7 +493,7 @@ impl Marketplace {
                 self.actions(ui, view, item, signed_in);
             }
             if signed_in {
-                withdraw(ui, view, item);
+                self.withdraw(ui, view, item);
             }
             ui.separator();
             ui.horizontal_wrapped(|ui| {
@@ -589,29 +618,35 @@ fn stats(ui: &mut egui::Ui, item: &Value, view: &crate::View<'_>) {
     ));
 }
 
-fn withdraw(ui: &mut egui::Ui, view: &mut crate::View<'_>, item: &Value) {
-    let login = view.prefs()["marketplaceDevLogin"]
-        .as_str()
-        .unwrap_or_default();
-    if login.is_empty() || login != text(item, "authorLogin") {
-        return;
-    }
-    if action(
-        ui,
-        view,
-        "marketplace_delete",
-        "marketplace.detail.withdrawBtn",
-        true,
-    ) {
-        view.confirm(
-            interpolate(
-                view.t("marketplace.detail.withdrawScope"),
-                &[("name", text(item, "name"))],
-            ),
+impl Marketplace {
+    fn withdraw(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, item: &Value) {
+        let login = view.prefs()["marketplaceDevLogin"]
+            .as_str()
+            .unwrap_or_default();
+        if login.is_empty() || login != text(item, "authorLogin") {
+            return;
+        }
+        if action(
+            ui,
+            view,
             "marketplace_delete",
-            json!({"packId":item["id"]}),
-            MARKET_INVALIDATE,
-        );
+            "marketplace.detail.withdrawBtn",
+            true,
+        ) {
+            self.withdrawal = Some((
+                text(item, "id").to_owned(),
+                view.success("marketplace_delete"),
+            ));
+            view.confirm(
+                interpolate(
+                    view.t("marketplace.detail.withdrawScope"),
+                    &[("name", text(item, "name"))],
+                ),
+                "marketplace_delete",
+                json!({"packId":item["id"]}),
+                MARKET_INVALIDATE,
+            );
+        }
     }
 }
 

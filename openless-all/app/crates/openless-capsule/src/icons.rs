@@ -1,5 +1,35 @@
 use resvg::{tiny_skia, usvg};
 
+/// Match the existing style-pack icon format while keeping external images
+/// and file references out of the renderer.
+pub fn style_icon_png(source: &str) -> Option<Vec<u8>> {
+    const SIZE: u32 = 128;
+    if source.len() > 256 * 1024 {
+        return None;
+    }
+    let lower = source.to_ascii_lowercase();
+    if ["<!doctype", "<!entity", "@import"].iter().any(|tag| lower.contains(tag)) {
+        return None;
+    }
+    let options = usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_str(source, &options).ok()?;
+    let mut pixmap = tiny_skia::Pixmap::new(SIZE, SIZE)?;
+    let size = tree.size();
+    let scale = SIZE as f32 / size.width().max(size.height());
+    let dx = (SIZE as f32 - size.width() * scale) * 0.5;
+    let dy = (SIZE as f32 - size.height() * scale) * 0.5;
+    let transform = tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, dx, dy);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    let png = pixmap.encode_png().ok()?;
+    (png.len() <= 64 * 1024).then_some(png)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IconName {
     Close,
