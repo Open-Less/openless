@@ -451,10 +451,7 @@ impl Native {
                         if is_mac_fn(held.stroke.binding)
                             && !held.chord_taken
                             && !held.companion
-                            && quick_fn_tap(
-                                held.stroke.binding.mode,
-                                at.saturating_duration_since(held.stroke.at),
-                            )
+                            && held.stroke.can_commit_after_release(at)
                         {
                             self.released_fn_tap = Some(held.stroke.clone());
                         }
@@ -568,6 +565,17 @@ fn is_mac_fn(binding: Binding) -> bool {
 }
 
 impl Stroke {
+    fn can_commit_after_release(&self, at: Instant) -> bool {
+        let duration = at.saturating_duration_since(self.at);
+        // An ordinary press can be released between the grace timer firing
+        // and Core admitting it. Retain that same stroke for the existing
+        // freshness window, without turning a released Hold into a start.
+        quick_fn_tap(self.binding.mode, duration)
+            || (matches!(self.origin, Origin::Ordinary)
+                && self.binding.mode != HotkeyMode::Hold
+                && duration < FN_GRACE * 2)
+    }
+
     fn matches_foreground(&self, foreground: Option<&capture::Foreground>) -> bool {
         if self.space_epoch != super::active_space_epoch()
             || crate::unicode_keystroke::is_secure_input_enabled()
@@ -589,12 +597,16 @@ fn quick_fn_tap(mode: HotkeyMode, held: Duration) -> bool {
 pub(super) fn fn_stroke_is_current(id: u64, commit: FnCommit) -> bool {
     RUNTIME.get().is_some_and(|runtime| {
         let native = runtime.native.lock();
-        match commit {
-            FnCommit::Held => native.pending_fn(id),
-            FnCommit::ReleasedTap => native.released_fn_tap.as_ref().is_some_and(|stroke| {
-                stroke.id == id && stroke.at.elapsed() < FN_GRACE * 2 && stroke.context_is_current()
-            }),
+        if matches!(commit, FnCommit::Held) && native.pending_fn(id) {
+            return true;
         }
+        native.released_fn_tap.as_ref().is_some_and(|stroke| {
+            stroke.id == id
+                && (matches!(commit, FnCommit::ReleasedTap)
+                    || matches!(stroke.origin, Origin::Ordinary))
+                && stroke.at.elapsed() < FN_GRACE * 2
+                && stroke.context_is_current()
+        })
     })
 }
 

@@ -5,9 +5,11 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Listener, Manager, Runtime};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
+
+pub mod panels;
 
 type PlatformCommand = fn(&AppHandle, &str, &Value) -> Result<Value, String>;
 
@@ -60,6 +62,7 @@ pub fn install(
         .or_else(|| std::env::var("LANG").ok())
         .unwrap_or_else(|| "en".into());
     let runtime = tauri::async_runtime::handle().inner().clone();
+    panels::install(app, path.clone(), locale.clone(), platform);
     let handle = app.clone();
     let fallback = app.clone();
     let window = NativeWindow::new(
@@ -86,6 +89,13 @@ pub fn install(
         },
     );
     app.manage(MainWindow(parking_lot::Mutex::new(Some(window))));
+    let host = app.clone();
+    app.listen("fn-shortcut-pressed", move |_| {
+        let main = host.state::<MainWindow>();
+        if let Some(window) = main.inner().0.lock().as_ref() {
+            window.fn_pressed();
+        };
+    });
 }
 
 pub fn show<RuntimeType: Runtime>(app: &AppHandle<RuntimeType>) -> bool {
@@ -104,6 +114,7 @@ pub fn show<RuntimeType: Runtime>(app: &AppHandle<RuntimeType>) -> bool {
 }
 
 pub fn stop(app: &AppHandle) {
+    panels::stop(app);
     if let Some(window) = app
         .try_state::<MainWindow>()
         .and_then(|state| state.inner().0.lock().take())
@@ -125,24 +136,56 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
     let core: CoreState<'_> = app.state();
     let coord: CoordinatorOpsState<'_> = app.state();
     match command {
+        "voice_edit_window_open" => reply(coord.show_voice_edit()),
+        "get_voice_edit_state" => reply(Ok(coord.voice_edit_session_snapshot())),
+        "start_voice_edit_session" => reply(coord.start_voice_edit_session().await),
+        "finalize_voice_edit_dictation" => {
+            reply(coord.finish_voice_edit_dictation(argument(args, "sessionId")?).await)
+        }
+        "start_voice_edit_instruction" => {
+            reply(coord.start_voice_edit_instruction(argument(args, "sessionId")?).await)
+        }
+        "finalize_voice_edit_instruction" => {
+            reply(coord.finish_voice_edit_instruction(argument(args, "sessionId")?).await)
+        }
+        "commit_voice_edit_session" => {
+            reply(coord.commit_voice_edit_session(argument(args, "sessionId")?).await)
+        }
+        "cancel_voice_edit_session" => {
+            let session: Option<openless_core::SessionId> = argument(args, "sessionId")?;
+            if session.is_none() && coord.voice_edit_session_snapshot().is_some() {
+                return Err("Voice edit session changed".into());
+            }
+            reply(coord.cancel_voice_edit_session(session).await)
+        }
+        "voice_edit_window_close" => {
+            coord.voice_edit_session_can_close(argument(args, "sessionId")?)?;
+            coord.hide_voice_edit();
+            Ok(Value::Null)
+        }
         "set_shortcut_recording_active" => {
             commands::set_shortcut_recording_active(coord, argument(args, "active")?);
             Ok(Value::Null)
         }
         "get_desktop_onboarding_state" => reply(commands::get_desktop_onboarding_state()),
         "set_desktop_onboarding_finished" => {
-            let manifest: Value = serde_json::from_str(include_str!(
-                "../../../src/features/onboarding/tutorials/desktop-guide.json"
-            ))
-            .map_err(|error| error.to_string())?;
-            commands::mark_tutorial_seen(
-                argument(&manifest, "id")?,
-                argument(&manifest, "revision")?,
-                crate::hooks::hooks().app_version().to_owned(),
-                argument(args, "skipped")?,
-                chrono::Utc::now().to_rfc3339(),
-            )?;
-            reply(commands::set_desktop_onboarding_finished(true))
+            let finished = argument(args, "finished")?;
+            if args["markTutorial"].as_bool().unwrap_or(finished) {
+                let manifest: Value = serde_json::from_str(include_str!(
+                    "../../../src/features/onboarding/tutorials/desktop-guide.json"
+                ))
+                .map_err(|error| error.to_string())?;
+                if let Err(error) = commands::mark_tutorial_seen(
+                    argument(&manifest, "id")?,
+                    argument(&manifest, "revision")?,
+                    crate::hooks::hooks().app_version().to_owned(),
+                    !finished,
+                    chrono::Utc::now().to_rfc3339(),
+                ) {
+                    log::warn!("Unable to record tutorial completion: {error}");
+                }
+            }
+            reply(commands::set_desktop_onboarding_finished(finished))
         }
         "plugin:autostart|is_enabled" => reply(
             app.autolaunch()
@@ -158,6 +201,12 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
                 .map_err(|error| error.to_string()),
         ),
         "get_settings_snapshot" => reply(commands::get_settings_snapshot(core)),
+        "pick_quick_note_directory" => {
+            let folder = app.dialog().file().blocking_pick_folder()
+                .map(|path| path.into_path().map_err(|error| error.to_string()))
+                .transpose()?;
+            reply(Ok(folder))
+        }
         "pick_style_pack_zip" | "pick_style_pack_zip_target" => {
             let file = app.dialog().file().add_filter("Style Pack ZIP", &["zip"]);
             let selected = if command == "pick_style_pack_zip_target" {
@@ -241,6 +290,10 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
             coord,
             argument(args, "binding")?,
         )),
+        "set_style_pack_hotkeys" => reply(commands::set_style_pack_hotkeys(
+            coord,
+            argument(args, "hotkeys")?,
+        )),
         "get_service_usage" => reply(commands::dictionary::usage_snapshot(core).await),
         "accept_pending_correction" => reply(commands::accept_pending_correction(
             core,
@@ -277,6 +330,12 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
             reply(commands::delete_history_entry(core, argument(args, "id")?))
         }
         "clear_history" => reply(commands::clear_history(core)),
+        "read_history_reference_image" => reply(commands::read_history_reference_image(
+            core, argument(args, "sessionId")?, argument(args, "fileName")?,
+        ).await),
+        "delete_history_reference_image" => reply(commands::delete_history_reference_image(
+            core, argument(args, "sessionId")?, argument(args, "sequence")?,
+        )),
         "export_audio_recording" => reply(
             commands::export_audio_recording(app.clone(), core, argument(args, "sessionId")?).await,
         ),
@@ -290,6 +349,7 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
             args["stylePackId"].as_str().map(str::to_owned),
         )),
         "get_app_style_routing" => reply(commands::get_app_style_routing(core)),
+        "get_input_app_icons" => reply(commands::get_input_app_icons(app.clone(), core).await),
         "refresh_app_style_catalog" => reply(commands::refresh_app_style_catalog(core).await),
         "set_app_style_assignment" => reply(commands::set_app_style_assignment(
             core,

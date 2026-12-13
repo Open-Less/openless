@@ -17,7 +17,8 @@ pub(super) struct Editor {
     fields: Vec<Field>,
     selected: usize,
     input: String,
-    edited_at: f64,
+    drafts: std::collections::BTreeMap<usize, String>,
+    saved: bool,
     save_before: Option<u64>,
     suite_voice: bool,
     rename_before: Option<u64>,
@@ -59,7 +60,8 @@ impl Editor {
             fields: fields(kind, descriptor),
             selected: 0,
             input: String::new(),
-            edited_at: 0.0,
+            drafts: Default::default(),
+            saved: false,
             save_before: None,
             suite_voice: false,
             rename_before: None,
@@ -68,11 +70,22 @@ impl Editor {
     }
 
     pub(super) fn has_input(&self) -> bool {
-        !self.input.is_empty()
+        !self.input.is_empty() || !self.drafts.is_empty()
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.has_input()
+            || self.name != self.original_name
+            || self.save_before.is_some()
+            || self.rename_before.is_some()
     }
 
     pub(super) fn clear_sensitive(&mut self) {
         wipe(&mut self.input);
+        for value in self.drafts.values_mut() {
+            wipe(value);
+        }
+        self.drafts.clear();
     }
 
     pub(super) fn show(
@@ -81,17 +94,45 @@ impl Editor {
         view: &mut crate::View<'_>,
         descriptor: &Value,
     ) {
-        let now = ui.input(|input| input.time);
-        if self
-            .rename_before
-            .is_some_and(|previous| view.success("rename_channel") > previous)
-        {
-            self.original_name.clone_from(&self.submitted_name);
-            self.rename_before = None;
+        if let Some(previous) = self.rename_before {
+            if !view.busy("rename_channel") {
+                if view.success("rename_channel") > previous {
+                    self.original_name.clone_from(&self.submitted_name);
+                    self.name.clone_from(&self.submitted_name);
+                }
+                self.rename_before = None;
+            }
         }
-        if !self.input.is_empty() && now - self.edited_at >= 60.0 {
-            self.clear_sensitive();
+        if let Some(previous) = self.save_before {
+            if !view.busy("set_credential") {
+                self.saved = view.success("set_credential") > previous;
+                if self.saved {
+                    wipe(&mut self.input);
+                }
+                self.save_before = None;
+            }
         }
+        if self.pending() {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(view.t("style.pack.unsaved"));
+                if ui
+                    .add_enabled(
+                        self.save_before.is_none() && self.rename_before.is_none(),
+                        egui::Button::new(view.t("common.cancel")),
+                    )
+                    .clicked()
+                {
+                    self.clear_sensitive();
+                    self.name.clone_from(&self.original_name);
+                    self.saved = false;
+                }
+            });
+        }
+        let enabled = self.rename_before.is_none() && self.save_before.is_none();
+        ui.add_enabled_ui(enabled, |ui| self.form(ui, view, descriptor));
+    }
+
+    fn form(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, descriptor: &Value) {
         if self.kind == "asr" || self.kind == "llm" {
             panel(ui, |ui| {
                 ui.label(view.t("settings.channels.nameLabel"));
@@ -132,16 +173,27 @@ impl Editor {
                 .selected_text(view.t(self.fields[self.selected].label))
                 .show_ui(ui, |ui| {
                     for (index, field) in self.fields.iter().enumerate() {
-                        ui.selectable_value(&mut self.selected, index, view.t(field.label));
+                        let mut label = view.t(field.label).to_owned();
+                        if self.drafts.contains_key(&index)
+                            || (index == previous && !self.input.is_empty())
+                        {
+                            label.push_str(" •");
+                        }
+                        ui.selectable_value(&mut self.selected, index, label);
                     }
                 });
             if previous != self.selected {
-                self.clear_sensitive();
-                self.save_before = None;
+                if !self.input.is_empty() {
+                    self.drafts
+                        .insert(previous, std::mem::take(&mut self.input));
+                }
+                self.input = self.drafts.remove(&self.selected).unwrap_or_default();
+                self.saved = false;
             }
             let field = &self.fields[self.selected];
             ui.label(view.t(field.label));
-            let input_id = ui.make_persistent_id("services.credential.input");
+            let input_id =
+                ui.make_persistent_id(("services.credential.input", &self.provider, field.account));
             let mut output = egui::TextEdit::singleline(&mut self.input)
                 .id(input_id)
                 .password(field.secret)
@@ -152,7 +204,7 @@ impl Editor {
             output.state.clear_undoer();
             output.state.store(ui.ctx(), output.response.id);
             if output.response.changed() {
-                self.edited_at = now;
+                self.saved = false;
             }
             let mut picked = None;
             if !field.choices.is_empty() {
@@ -170,13 +222,46 @@ impl Editor {
             if let Some(picked) = picked {
                 wipe(&mut self.input);
                 self.input = picked;
-                self.edited_at = now;
+                self.saved = false;
             }
             if self.kind == "deepseek" {
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.suite_voice, false, "Stella");
                     ui.selectable_value(&mut self.suite_voice, true, "Tide");
                 });
+            }
+            let value = self.input.trim();
+            let valid = match field.account {
+                "ark.temperature" | "omni.temperature" => value
+                    .parse::<f64>()
+                    .is_ok_and(|value| (0.0..=2.0).contains(&value)),
+                "ark.max_tokens" => value.parse::<u32>().is_ok_and(|limit| limit > 0),
+                "ark.thinking_budget" => value.parse::<u32>().is_ok_and(|limit| limit >= 1024),
+                "ark.messages_thinking"
+                | "ark.service_tier"
+                | "volcengine.service"
+                | "volcengine.auth_mode" => field.choices.iter().any(|choice| choice == value),
+                "ark.request_format" => {
+                    matches!(value, "chat_completions" | "responses" | "messages")
+                }
+                "omni.realtime_options" => {
+                    serde_json::from_str::<Value>(value).is_ok_and(|options| options.is_object())
+                }
+                _ => true,
+            };
+            if !value.is_empty() && !valid {
+                let error = match field.account {
+                    "ark.thinking_budget" => "settings.providers.llmThinkingBudgetInvalid",
+                    "ark.max_tokens" => "settings.providers.llmTokenLimitInvalid",
+                    "ark.request_format" => "settings.providers.llmRequestFormatInvalid",
+                    "ark.messages_thinking" => "settings.providers.llmThinkingModeInvalid",
+                    "ark.service_tier" => "settings.providers.llmServiceTierInvalid",
+                    "ark.temperature" | "omni.temperature" => {
+                        "settings.providers.temperaturePlaceholder"
+                    }
+                    _ => "common.operationFailed",
+                };
+                ui.colored_label(ui.visuals().error_fg_color, view.t(error));
             }
             let mut save = false;
             let mut clear = false;
@@ -186,19 +271,16 @@ impl Editor {
                     view,
                     "set_credential",
                     "style.pack.save",
-                    !self.input.is_empty() && !view.loading("services.check"),
+                    valid && !self.input.trim().is_empty() && !view.loading("services.check"),
                 );
                 clear = button(
                     ui,
                     view,
                     "set_credential",
                     "common.clear",
-                    !view.loading("services.check"),
+                    !self.has_input() && !view.loading("services.check"),
                 );
-                if self
-                    .save_before
-                    .is_some_and(|previous| view.success("set_credential") > previous)
-                {
+                if self.saved {
                     ui.weak(view.t("common.saved"));
                 }
             });
@@ -206,14 +288,14 @@ impl Editor {
                 self.save_before = Some(view.success("set_credential"));
                 let value = if self.kind == "deepseek" {
                     let mut config = json!({"apiKey":"","voice":if self.suite_voice { "tide" } else { "stella" }});
-                    config["apiKey"] = Value::String(std::mem::take(&mut self.input));
+                    config["apiKey"] = Value::String(self.input.trim().to_owned());
                     let serialized = config.to_string();
                     if let Value::String(secret) = &mut config["apiKey"] {
                         wipe(secret);
                     }
                     serialized
                 } else {
-                    std::mem::take(&mut self.input)
+                    self.input.trim().to_owned()
                 };
                 let mut args = json!({"account":field.account,"provider":if self.provider.is_empty() {None} else {Some(&self.provider)}});
                 args["value"] = Value::String(value);
@@ -221,15 +303,10 @@ impl Editor {
                 ui.ctx()
                     .data_mut(|data| data.remove::<egui::text_edit::TextEditState>(input_id));
             } else if clear {
-                self.clear_sensitive();
-                let field = &self.fields[self.selected];
+                self.saved = false;
                 view.confirm(format!("{} · {}", view.t("common.clear"), view.t(field.label)), "set_credential", json!({"account":field.account,"provider":if self.provider.is_empty() {None} else {Some(&self.provider)},"value":""}), INVALIDATE);
             }
         });
-        if !self.input.is_empty() {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs(1));
-        }
     }
 }
 
@@ -393,6 +470,19 @@ fn fields(kind: &str, descriptor: &Value) -> Vec<Field> {
                 .map(str::to_owned)
                 .collect(),
         );
+        if matches!(string(descriptor, "providerType"), "ark" | "openai") {
+            add(
+                "ark.service_tier",
+                if string(descriptor, "providerType") == "openai" {
+                    "settings.providers.openaiServiceTierLabel"
+                } else {
+                    "settings.providers.serviceTierLabel"
+                },
+                false,
+                "fast",
+                vec!["fast".into()],
+            );
+        }
         add(
             "ark.extra_headers",
             "settings.providers.extraHeadersLabel",

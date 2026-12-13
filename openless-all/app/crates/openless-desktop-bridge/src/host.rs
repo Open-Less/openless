@@ -18,8 +18,17 @@ fn allowed(command: &str) -> bool {
     matches!(
         command,
         "get_desktop_onboarding_state"
+            | "save_desktop_guide_progress"
             | "set_desktop_onboarding_finished"
             | "history"
+            | "usage_history"
+            | "begin_history_learning"
+            | "submit_history_learning"
+            | "accept_history_learning"
+            | "cancel_history_learning"
+            | "read_history_reference_image"
+            | "delete_history_reference_image"
+            | "pick_quick_note_directory"
             | "get_activity_stats"
             | "get_activity_apps"
             | "get_activity_app_icons"
@@ -56,8 +65,10 @@ fn allowed(command: &str) -> bool {
             | "set_selection_polish_hotkey"
             | "set_skip_auto_style_hotkey"
             | "set_switch_style_hotkey"
+            | "set_style_pack_hotkeys"
             | "set_translation_hotkey"
             | "ask_window_open"
+            | "voice_edit_window_open"
             | "ask_get_entry_settings"
             | "ask_set_entry_settings"
             | "ask_get_context_permission"
@@ -84,6 +95,9 @@ fn allowed(command: &str) -> bool {
             | "list_style_packs"
             | "set_active_style_pack"
             | "set_style_pack_enabled"
+            | "read_style_pack_icon"
+            | "set_style_pack_icon"
+            | "get_input_app_icons"
             | "save_style_pack"
             | "create_style_pack_from_template"
             | "delete_style_pack"
@@ -96,6 +110,7 @@ fn allowed(command: &str) -> bool {
             | "refresh_app_style_catalog"
             | "clear_input_app_history"
             | "marketplace_auth_status"
+            | "marketplace_logout"
             | "marketplace_list"
             | "marketplace_detail"
             | "marketplace_install"
@@ -122,6 +137,7 @@ fn allowed(command: &str) -> bool {
             | "list_channels"
             | "create_channel"
             | "rename_channel"
+            | "set_channel_provider_type"
             | "reorder_channels"
             | "delete_channel"
             | "set_channel_enabled"
@@ -160,7 +176,7 @@ pub struct NativeWindow {
     locale: String,
     backend: Arc<OpenLessBackend>,
     dispatch: Arc<Dispatch>,
-    focus: Mutex<Option<mpsc::Sender<()>>>,
+    signals: Mutex<Option<mpsc::Sender<Message>>>,
     failed: Arc<AtomicBool>,
     fallback: Arc<dyn Fn() + Send + Sync>,
     shortcut_owner: Arc<Mutex<Option<String>>>,
@@ -181,7 +197,7 @@ impl NativeWindow {
             locale,
             backend,
             dispatch: Arc::new(dispatch),
-            focus: Mutex::default(),
+            signals: Mutex::default(),
             failed: Arc::default(),
             fallback: Arc::new(fallback),
             shortcut_owner: Arc::default(),
@@ -189,7 +205,7 @@ impl NativeWindow {
     }
 
     pub fn show(&self) -> io::Result<()> {
-        let mut current = self.focus.lock().unwrap_or_else(|error| error.into_inner());
+        let mut current = self.signals.lock().unwrap_or_else(|error| error.into_inner());
         if self.failed.load(Ordering::Acquire) {
             return Err(io::Error::other(
                 "desktop helper unavailable for this session",
@@ -197,7 +213,7 @@ impl NativeWindow {
         }
         if let Some(sender) = current.as_ref() {
             if !matches!(
-                sender.try_send(()),
+                sender.try_send(Message::Focus),
                 Err(mpsc::error::TrySendError::Closed(_))
             ) {
                 return Ok(());
@@ -216,7 +232,7 @@ impl NativeWindow {
             .kill_on_drop(true)
             .spawn()
             .inspect_err(|_| self.failed.store(true, Ordering::Release))?;
-        let (sender, receiver) = mpsc::channel(1);
+        let (sender, receiver) = mpsc::channel(8);
         *current = Some(sender);
         let backend = self.backend.clone();
         let dispatch = self.dispatch.clone();
@@ -236,8 +252,17 @@ impl NativeWindow {
         Ok(())
     }
 
+    pub fn fn_pressed(&self) {
+        let owner = self.shortcut_owner.lock().unwrap_or_else(|error| error.into_inner()).clone();
+        let Some(owner) = owner else { return };
+        let signals = self.signals.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(sender) = signals.as_ref() {
+            let _ = sender.try_send(Message::FnPressed { owner });
+        }
+    }
+
     pub fn stop(&self) {
-        self.focus
+        self.signals
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take();
@@ -311,6 +336,7 @@ fn invalidations(event: &BackendEventKind) -> &'static [&'static str] {
         BackendEventKind::PreferencesChanged(_) => &["get_settings_snapshot"],
         BackendEventKind::HistoryChanged(_) => &[
             "history",
+            "usage_history",
             "get_activity_stats",
             "get_activity_apps",
             "get_activity_app_icons",
@@ -359,13 +385,13 @@ fn deletion_matches(core: &OpenLessBackend, args: &Value) -> bool {
         && args["observedRevision"] == revision
 }
 
-async fn receive(input: &mut ChildStdout) -> io::Result<Request> {
+pub(super) async fn receive(input: &mut ChildStdout) -> io::Result<Request> {
     let mut body = vec![0; checked_size(input.read_u32().await? as usize)?];
     input.read_exact(&mut body).await?;
     Ok(serde_json::from_slice(&body)?)
 }
 
-async fn send(output: &mut ChildStdin, message: Message) -> io::Result<()> {
+pub(super) async fn send(output: &mut ChildStdin, message: Message) -> io::Result<()> {
     let mut body = serde_json::to_vec(&message)?;
     if body.len() > crate::MAX_FRAME {
         if let Message::Reply { id, .. } = message {
@@ -391,7 +417,7 @@ fn until_midnight() -> Duration {
 
 async fn serve(
     mut child: Child,
-    mut focus: mpsc::Receiver<()>,
+    mut signals: mpsc::Receiver<Message>,
     backend: Arc<OpenLessBackend>,
     dispatch: Arc<Dispatch>,
     locale: String,
@@ -458,7 +484,7 @@ async fn serve(
                 received = &mut request, if jobs.len() < 4 => match received {
                     Ok(request) => break request,
                     Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
-                        focus.close();
+                        signals.close();
                         drop(output);
                         let exited = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
                         return if ready && matches!(exited, Ok(Ok(status)) if status.success()) {
@@ -469,11 +495,9 @@ async fn serve(
                     }
                     Err(error) => return Err(error),
                 },
-                signal = focus.recv() => {
-                    if signal.is_none() {
-                        return Ok(());
-                    }
-                    send(&mut output, Message::Focus).await?;
+                signal = signals.recv() => {
+                    let Some(message) = signal else { return Ok(()) };
+                    send(&mut output, message).await?;
                 }
                 reply = jobs.join_next(), if !jobs.is_empty() => {
                     if let Some(result) = reply {
@@ -504,6 +528,18 @@ async fn serve(
         }
         let handler = dispatch.clone();
         let core = backend.clone();
+        // Record step transitions in input order, even when a user immediately
+        // goes back or leaves the guide while the preceding write is in flight.
+        if matches!(request.command.as_str(),
+            "get_desktop_onboarding_state" | "save_desktop_guide_progress" | "set_desktop_onboarding_finished")
+        {
+            let id = request.id;
+            let result = tokio::task::spawn_blocking(move || {
+                guide_progress(&core, &handler, &request.command, &request.args)
+            }).await.map_err(io::Error::other)?;
+            send(&mut output, Message::Reply { id, result }).await?;
+            continue;
+        }
         let player = playback.clone();
         let capture = (request.command == "set_shortcut_recording_active")
             .then(|| shortcut.clone().try_lock_owned().ok())
@@ -515,6 +551,11 @@ async fn serve(
                     .ok_or_else(|| "Shortcut listener busy".to_owned())
                     .and_then(|mut session| session.set(&request.args)),
                 "recording_playback" => player.execute(&core, &request.args),
+                "usage_history" => usage_history(&core),
+                "begin_history_learning" | "submit_history_learning"
+                | "accept_history_learning" | "cancel_history_learning" => {
+                    history_learning(&core, &request.command, &request.args)
+                }
                 "import_style_pack_from_zip" | "export_style_pack_to_zip" => {
                     let exporting = request.command == "export_style_pack_to_zip";
                     let picker = if exporting {
@@ -580,4 +621,85 @@ async fn serve(
             }
         });
     }
+}
+
+fn usage_history(core: &OpenLessBackend) -> Result<Value, String> {
+    // recent_history_within_minutes is a 32-turn context window for polish.
+    // Usage needs every retained voice record in the displayed period.
+    let history = core.list_history().map_err(|error| error.to_string())?;
+    let cutoff = chrono::Utc::now() - chrono::Duration::days(31);
+    let mut rows = Vec::new();
+    for entry in history {
+        if entry.source != openless_core::HistorySource::Voice {
+            continue;
+        }
+        let Ok(timestamp) = chrono::DateTime::parse_from_rfc3339(&entry.created_at) else {
+            continue;
+        };
+        if timestamp < cutoff {
+            continue;
+        }
+        rows.push(serde_json::json!({
+            "source": entry.source,
+            "createdAt": timestamp.with_timezone(&chrono::Local).to_rfc3339(),
+            "durationMs": entry.duration_ms,
+            "asrProvider": entry.asr_provider,
+            "asrModel": entry.asr_model,
+            "llmProvider": entry.llm_provider,
+            "llmModel": entry.llm_model,
+            "translationActive": entry.translation_active,
+            "pipelineMode": entry.pipeline_mode,
+        }));
+    }
+    Ok(Value::Array(rows))
+}
+
+fn guide_progress(core: &OpenLessBackend, handler: &Arc<Dispatch>, command: &str, args: &Value) -> Result<Value, String> {
+    let path = core.data_dir().join("desktop-guide-progress.json");
+    if command == "get_desktop_onboarding_state" {
+        let mut state = handler(command, args)?;
+        state["progress"] = match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Value::Null,
+            Err(error) => return Err(error.to_string()),
+        };
+        return Ok(state);
+    }
+    if let Some(progress) = args.get("progress") {
+        let bytes = serde_json::to_vec(progress).map_err(|error| error.to_string())?;
+        if progress["version"] != 1 || bytes.len() > 4096 {
+            return Err("Invalid guide progress".into());
+        }
+        openless_core::fs_ops::write_private_atomic(&path, &bytes).map_err(|error| error.to_string())?;
+    }
+    if command == "set_desktop_onboarding_finished" {
+        return handler(command, args);
+    }
+    Ok(Value::Null)
+}
+
+fn history_learning(core: &OpenLessBackend, command: &str, args: &Value) -> Result<Value, String> {
+    let text = |field: &str| args[field].as_str().ok_or_else(|| format!("missing {field}"));
+    match command {
+        "begin_history_learning" => serde_json::to_value(
+            core.begin_history_learning(text("historyId")?).map_err(|error| error.message)?
+        ),
+        "submit_history_learning" => serde_json::to_value(
+            core.submit_history_learning(
+                text("token")?,
+                text("correctedText")?.to_owned(),
+                args["requestVocabulary"].as_bool().ok_or("missing requestVocabulary")?,
+                args["requestExpression"].as_bool().ok_or("missing requestExpression")?,
+            ).map_err(|error| error.message)?
+        ),
+        "accept_history_learning" => serde_json::to_value(
+            core.accept_history_learning(text("token")?, text("candidateId")?)
+                .map_err(|error| error.message)?
+        ),
+        "cancel_history_learning" => {
+            core.cancel_history_learning(text("token")?);
+            return Ok(Value::Null);
+        }
+        _ => return Err("Unsupported learning command".into()),
+    }.map_err(|error| error.to_string())
 }

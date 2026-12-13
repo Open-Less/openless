@@ -47,7 +47,10 @@ for (const file of readdirSync(root, { recursive: true })) {
   if (!file.endsWith('.rs')) continue;
   const source = readFileSync(join(root, file), 'utf8');
   for (const match of source.matchAll(/"([a-zA-Z][\w-]*(?:\.[\w-]+)+)"/g)) literals.add(match[1]);
-  for (const match of source.matchAll(/\.t\(\s*"([^"]+)"/g)) direct.add(match[1]);
+  for (const match of source.matchAll(/\.t\(\s*"([^"]+)"/g)) {
+    direct.add(match[1]);
+    literals.add(match[1]);
+  }
 }
 
 const strings = {};

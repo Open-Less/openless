@@ -37,6 +37,11 @@ impl Styles {
             pending(ui, view, ROUTING, "appStyles.catalogUnavailable");
             return;
         }
+        view.query(
+            images::APPS,
+            images::APPS,
+            json!({"revision":view.revision(ROUTING)}),
+        );
         let categories = array(&routing["catalog"]["categories"]);
         let wide = ui.available_width() >= 780.0;
         if wide {
@@ -115,7 +120,9 @@ impl Styles {
                     .iter()
                     .enumerate()
                     .filter(|(_, entry)| {
-                        text(&entry["app"], "name").to_lowercase().contains(&search)
+                        ["name", "id"].iter().any(|field| {
+                            text(&entry["app"], field).to_lowercase().contains(&search)
+                        })
                     })
                     .map(|(index, _)| index)
                     .collect();
@@ -129,7 +136,10 @@ impl Styles {
                 };
                 ui.push_id(text(&entry["app"], "id"), |ui| {
                     ui.separator();
-                    ui.strong(text(&entry["app"], "name"));
+                    ui.horizontal_wrapped(|ui| {
+                        self.images.app(ui, view, text(&entry["app"], "id"));
+                        ui.strong(text(&entry["app"], "name")).on_hover_text(text(&entry["app"], "id"));
+                    });
                     let category = text(entry, "category");
                     if let Some(category) = categories.iter().find(|item| text(item, "id") == category) {
                         ui.weak(category_name(category, view));
@@ -234,14 +244,24 @@ fn member(
     target: &str,
     search: &str,
 ) {
-    if !name.to_lowercase().contains(search) {
+    if !name.to_lowercase().contains(search) && !member_id.to_lowercase().contains(search) {
         return;
     }
     let mut checked = current == target;
+    let label = if !checked && !current.is_empty() {
+        let name_of_category = categories
+            .iter()
+            .find(|item| text(item, "id") == current)
+            .map(|item| text(item, "name"))
+            .unwrap_or(current);
+        format!("{name} · {name_of_category}")
+    } else {
+        name.to_owned()
+    };
     if ui
         .add_enabled(
             !view.busy("set_app_style_assignment"),
-            egui::Checkbox::new(&mut checked, name),
+            egui::Checkbox::new(&mut checked, label),
         )
         .changed()
     {

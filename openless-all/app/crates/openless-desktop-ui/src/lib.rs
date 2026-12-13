@@ -4,6 +4,7 @@ mod history;
 mod icons;
 mod navigation;
 mod overview;
+mod panels;
 #[cfg(feature = "desktop-qa")]
 mod qa;
 mod services;
@@ -26,9 +27,21 @@ const INTERFACE: &str = "cloud_sync_e2ee_get_ui_preferences_snapshot";
 const SAVE_INTERFACE: &str = "cloud_sync_e2ee_set_ui_preferences_checked";
 
 pub fn run(install_fonts: fn(&Context), reduce_motion: bool) -> eframe::Result<()> {
+    run_window(install_fonts, reduce_motion, Default::default(), |_| Ok(()))
+}
+
+pub fn run_window(
+    install_fonts: fn(&Context),
+    reduce_motion: bool,
+    options: eframe::NativeOptions,
+    configure: fn(&eframe::CreationContext<'_>) -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
+) -> eframe::Result<()> {
     let started = std::time::Instant::now();
     let welcome = read_message(&mut std::io::stdin())
         .map_err(|error| eframe::Error::AppCreation(error.into()))?;
+    if let Message::OpenPanel { version: VERSION, panel, locale, theme, payload } = welcome {
+        return panels::run(panel, locale, theme, payload, install_fonts, reduce_motion, options, configure);
+    }
     let Message::Welcome {
         version: VERSION,
         locale,
@@ -305,10 +318,14 @@ impl eframe::App for Desktop {
         if let Some(page) = actions.navigate.take() {
             match page {
                 Page::Settings => self.workspace.open_settings(actions.service),
-                Page::Ask => self.store.write(&self.requests, Mutation::open_ask()),
                 _ => {
-                    self.workspace.navigation.page = page;
-                    self.workspace.entered_at = Some(ui.input(|input| input.time));
+                    if self.workspace.navigation.page != page {
+                        self.workspace.navigation.page = page;
+                        self.workspace.entered_at = Some(ui.input(|input| input.time));
+                        if page == Page::Ask {
+                            self.store.write(&self.requests, Mutation::open_ask());
+                        }
+                    }
                 }
             }
             ui.ctx().request_repaint();
@@ -486,10 +503,15 @@ impl Workspace {
         ui::title_bar(ui);
         let guiding = self.guide.active(view);
         if self.settings_open && !guiding {
-            if self.settings.show_workspace(ui, view) {
+            let close = self.settings.show_workspace(ui, view);
+            let reopen = self.settings.take_reopen_guide();
+            if close || reopen {
                 self.settings.close();
                 self.settings_open = false;
-                self.navigation.restore_focus = true;
+                self.navigation.restore_focus = !reopen;
+                if reopen {
+                    self.guide.reopen();
+                }
                 ui.ctx().request_repaint();
             }
             return;
@@ -546,7 +568,21 @@ impl Workspace {
                 }
                 Page::Translation => self.settings.translation(ui, view),
                 Page::Usage => self.usage.show(ui, view),
-                Page::Settings | Page::Ask => {}
+                Page::Ask => {
+                    let title = view.t("selectionAsk.title");
+                    ui.heading(title);
+                    ui.add_space(12.0);
+                    ui::panel(ui).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if ui.add_enabled(!view.busy("ask_window_open"), egui::Button::new(title)).clicked() {
+                            view.run("ask_window_open", Value::Null, &[]);
+                        }
+                        if let Some(error) = view.data("ask_window_open").as_str() {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
+                        }
+                    });
+                }
+                Page::Settings => {}
             });
         });
         if !guiding {

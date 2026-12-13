@@ -5,12 +5,32 @@ use std::io::{self, Read, Write};
 #[cfg(any(feature = "linux-host", feature = "tauri-host"))]
 pub mod host;
 #[cfg(any(feature = "linux-host", feature = "tauri-host"))]
+pub mod panels;
+#[cfg(any(feature = "linux-host", feature = "tauri-host"))]
 mod playback;
 #[cfg(any(feature = "linux-host", feature = "tauri-host"))]
 mod search;
 
 pub const VERSION: u32 = 1;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Panel {
+    Ask,
+    VoiceEdit,
+    SelectionIntent,
+    Vocabulary,
+    InsertFallback,
+    QuickAnswer,
+    Capsule,
+}
+
+impl Panel {
+    pub fn passive(self) -> bool {
+        matches!(self, Self::VoiceEdit | Self::Vocabulary | Self::InsertFallback | Self::Capsule)
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 pub struct Request {
@@ -21,12 +41,26 @@ pub struct Request {
 
 #[derive(Deserialize, Serialize)]
 pub enum Message {
+    OpenPanel {
+        version: u32,
+        panel: Panel,
+        locale: String,
+        theme: String,
+        payload: Value,
+    },
+    PanelEvent {
+        name: String,
+        payload: Value,
+    },
     Welcome {
         version: u32,
         locale: String,
         today: String,
     },
     Today(String),
+    FnPressed {
+        owner: String,
+    },
     Reply {
         id: u64,
         result: Result<Value, String>,

@@ -44,12 +44,16 @@ impl Overview {
         view.t(key).replace(name, value)
     }
 
-    fn number(value: u64) -> String {
+    fn number(view: &View<'_>, value: u64) -> String {
         let digits = value.to_string();
         let mut output = String::with_capacity(digits.len() + digits.len() / 3);
         for (index, character) in digits.chars().enumerate() {
             if index > 0 && (digits.len() - index) % 3 == 0 {
-                output.push(',');
+                output.push(match view.locale {
+                    "fr" => '\u{202f}',
+                    "es" | "de" => '.',
+                    _ => ',',
+                });
             }
             output.push(character);
         }
@@ -57,19 +61,15 @@ impl Overview {
     }
 
     fn duration(view: &View<'_>, milliseconds: u64) -> String {
-        if milliseconds == 0 {
-            return "—".to_owned();
-        }
-        let seconds = milliseconds / 1000;
-        if seconds < 60 {
+        if milliseconds < 60_000 {
             return crate::history::presentation::format_duration(view, milliseconds);
         }
-        format!("{}:{:02}", seconds / 60, seconds % 60)
+        format!("{}:{:02}", milliseconds / 60_000, milliseconds / 1000 % 60)
     }
 
     fn period_value(view: &View<'_>, value: u64, metric: usize) -> String {
         if metric != 2 {
-            return Self::number(value);
+            return Self::number(view, value);
         }
         if value == 0 {
             return "0".to_owned();
@@ -80,7 +80,7 @@ impl Overview {
                 view,
                 "common.durationSeconds",
                 "{{value}}",
-                &Self::number(seconds),
+                &Self::number(view, seconds),
             );
         }
         let minutes = seconds / 60;
@@ -89,14 +89,14 @@ impl Overview {
                 view,
                 "overview.period.minutes",
                 "{{value}}",
-                &Self::number(minutes),
+                &Self::number(view, minutes),
             );
         }
         let hours = minutes / 60;
         let remaining_minutes = minutes % 60;
         view.t("overview.period.hoursMinutes")
-            .replace("{{hours}}", &Self::number(hours))
-            .replace("{{minutes}}", &Self::number(remaining_minutes))
+            .replace("{{hours}}", &Self::number(view, hours))
+            .replace("{{minutes}}", &Self::number(view, remaining_minutes))
     }
 
     fn field<'a>(value: &'a Value, camel: &str, snake: &str) -> Option<&'a Value> {
@@ -238,6 +238,7 @@ impl Overview {
                         Self::text(view, "overview.activityLoadError")
                     };
                     ui.label(message);
+                    retry(ui, view, "get_activity_stats");
                     return;
                 }
                 let mut bars = Vec::with_capacity(self.period_days);
@@ -340,7 +341,8 @@ impl Overview {
                         egui::Sense::hover(),
                     )
                     .on_hover_text(format!(
-                        "{date} · {}",
+                        "{} · {}",
+                        local_date(date, view.locale, true),
                         Self::period_value(view, *value, self.metric)
                     ));
                     if self.period_days == 7
@@ -364,7 +366,7 @@ impl Overview {
                                 })
                                 .unwrap_or_else(|| date.clone())
                         } else {
-                            date.get(5..).unwrap_or(date).to_owned()
+                            local_date(date, view.locale, false)
                         };
                         painter.text(
                             egui::pos2(left + bar_width / 2.0, rect.bottom() - 7.0),
@@ -391,6 +393,7 @@ impl Overview {
             } else {
                 Self::text(view, "overview.activityLoadError")
             });
+            retry(ui, view, "get_activity_stats");
             return;
         };
         let width = ui.available_width();
@@ -455,7 +458,7 @@ impl Overview {
             view,
             "overview.activityCount",
             "{{count}}",
-            &Self::number(activity.year_total),
+            &Self::number(view, activity.year_total),
         );
         let shared_header = heading_width < ui.available_width() - 1.0;
         let (_, heading_rect) = ui.allocate_space(egui::vec2(
@@ -540,9 +543,12 @@ impl Overview {
                         view,
                         "overview.activityCount",
                         "{{count}}",
-                        &Self::number(count),
+                        &Self::number(view, count),
                     );
-                    response.on_hover_text(format!("{} · {label}", activity.year_dates[day]));
+                    response.on_hover_text(format!(
+                        "{} · {label}",
+                        local_date(&activity.year_dates[day], view.locale, true)
+                    ));
                 }
             });
     }
@@ -552,14 +558,17 @@ impl Overview {
         let statistics = [
             (
                 "overview.activityActiveDays",
-                Self::number(activity.year_active),
+                Self::number(view, activity.year_active),
             ),
-            ("overview.activityPeakDay", Self::number(activity.year_peak)),
+            (
+                "overview.activityPeakDay",
+                Self::number(view, activity.year_peak),
+            ),
             (
                 "overview.activityDailyAverage",
-                format!(
-                    "{:.1}",
-                    activity.year_total as f64 / days_in_year(activity.year) as f64
+                decimal(
+                    activity.year_total as f64 / days_in_year(activity.year) as f64,
+                    view.locale,
                 ),
             ),
         ];
@@ -744,7 +753,8 @@ impl Overview {
             });
         });
         if items.is_empty() {
-            ui.centered_and_justified(|ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() / 2.0 - 36.0).max(0.0));
                 ui.weak(view.t(if view.loading("history") {
                     "common.loading"
                 } else if history.is_object() {
@@ -752,6 +762,11 @@ impl Overview {
                 } else {
                     "overview.recentLoadFailed"
                 }));
+                if history.is_object() && !view.loading("history") {
+                    shortcut_hint(ui, view, false);
+                } else {
+                    retry(ui, view, "history");
+                }
             });
             return;
         }
@@ -768,10 +783,7 @@ impl Overview {
                     let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), 74.0));
                     let muted = ui.visuals().weak_text_color();
                     let ink = design::secondary(ui);
-                    let stamp = item["createdAt"]
-                        .as_str()
-                        .and_then(|stamp| stamp.get(11..16))
-                        .unwrap_or("—");
+                    let stamp = crate::history::presentation::time_of_day(item, view);
                     let origin = row.min + egui::vec2(0.0, 13.0);
                     ui.painter()
                         .hline(row.x_range(), row.top(), ui.visuals().window_stroke);
@@ -811,7 +823,7 @@ impl Overview {
                     );
                     let text = item["finalText"]
                         .as_str()
-                        .filter(|text| !text.is_empty())
+                        .filter(|text| !text.trim().is_empty())
                         .or_else(|| item["rawTranscript"].as_str())
                         .unwrap_or_default();
                     let max_width =
@@ -849,12 +861,12 @@ impl Overview {
                     } else {
                         "common.copy"
                     });
-                    if design::icon_button(&mut child, icon, label, 26.0, !text.is_empty())
+                    if design::icon_button(&mut child, icon, label, 26.0, !text.trim().is_empty())
                         .clicked()
                     {
                         ui.ctx().copy_text(text.to_owned());
-                        self.copied_record = Some((id.to_owned(), ui.ctx().time() + 1.8));
-                        ui.ctx().request_repaint_after_secs(1.8);
+                        self.copied_record = Some((id.to_owned(), ui.ctx().time() + 1.5));
+                        ui.ctx().request_repaint_after_secs(1.5);
                     }
                 }
             });
@@ -962,7 +974,7 @@ impl Overview {
                     (
                         "overview.metricChars",
                         if history_ready {
-                            Self::number(daily.1)
+                            Self::number(view, daily.1)
                         } else {
                             "—".to_owned()
                         },
@@ -1008,7 +1020,7 @@ impl Overview {
                     (
                         "overview.metricTotal",
                         if history_items.is_some() || history.get("totalCount").is_some() {
-                            Self::number(total_count)
+                            Self::number(view, total_count)
                         } else {
                             "—".to_owned()
                         },
@@ -1121,7 +1133,7 @@ impl Overview {
     }
 }
 
-fn parse_date(date: &str) -> Option<(i32, u32, u32)> {
+pub(crate) fn parse_date(date: &str) -> Option<(i32, u32, u32)> {
     let mut parts = date.split('-');
     Some((
         parts.next()?.parse().ok()?,
@@ -1130,7 +1142,7 @@ fn parse_date(date: &str) -> Option<(i32, u32, u32)> {
     ))
 }
 
-fn date_string((year, month, day): (i32, u32, u32)) -> String {
+pub(crate) fn date_string((year, month, day): (i32, u32, u32)) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
@@ -1146,7 +1158,7 @@ fn days_in_year(year: i32) -> usize {
     }
 }
 
-fn days_in_month(year: i32, month: u32) -> u32 {
+pub(crate) fn days_in_month(year: i32, month: u32) -> u32 {
     match month {
         2 if is_leap(year) => 29,
         2 => 28,
@@ -1155,7 +1167,12 @@ fn days_in_month(year: i32, month: u32) -> u32 {
     }
 }
 
-fn shift_date(mut year: i32, mut month: u32, mut day: u32, offset: i32) -> Option<(i32, u32, u32)> {
+pub(crate) fn shift_date(
+    mut year: i32,
+    mut month: u32,
+    mut day: u32,
+    offset: i32,
+) -> Option<(i32, u32, u32)> {
     for _ in 0..offset.unsigned_abs() {
         if offset < 0 {
             if day > 1 {
@@ -1202,4 +1219,76 @@ fn ordinal_date(year: i32, ordinal: usize) -> Option<(i32, u32, u32)> {
         remaining -= length;
     }
     None
+}
+
+fn retry(ui: &mut egui::Ui, view: &mut View<'_>, key: &'static str) {
+    if !view.loading(key) && ui.button(view.t("emptyStates.tryAgain")).clicked() {
+        view.actions.invalidate.push(key);
+        ui.ctx().request_repaint();
+    }
+}
+
+pub(crate) fn decimal(value: f64, locale: &str) -> String {
+    let value = format!("{value:.1}");
+    if matches!(locale, "es" | "fr" | "de") {
+        value.replace('.', ",")
+    } else {
+        value
+    }
+}
+
+pub(crate) fn local_date(date: &str, locale: &str, full: bool) -> String {
+    let Some((year, month, day)) = parse_date(date) else {
+        return date.to_owned();
+    };
+    let day_first = matches!(locale, "es" | "fr" | "de");
+    let separator = if matches!(locale, "de" | "ko") {
+        "."
+    } else {
+        "/"
+    };
+    let short = if day_first {
+        format!("{day:02}{separator}{month:02}")
+    } else {
+        format!("{month:02}{separator}{day:02}")
+    };
+    if !full {
+        short
+    } else if day_first || locale == "en" {
+        format!("{short}{separator}{year}")
+    } else {
+        format!("{year}{separator}{short}")
+    }
+}
+
+pub(crate) fn shortcut_hint(ui: &mut egui::Ui, view: &mut View<'_>, notes: bool) {
+    let binding = &view.prefs()[if notes {
+        "quickNoteHotkey"
+    } else {
+        "dictationHotkey"
+    }];
+    let keys = binding["modifiers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(binding["primary"].as_str())
+        .filter(|key| !key.is_empty() && *key != "ModifierChord")
+        .collect::<Vec<_>>()
+        .join(" + ");
+    if !keys.is_empty() {
+        let name = view.t(if notes {
+            "settings.shortcuts.quickNote"
+        } else {
+            "settings.shortcuts.startStop"
+        });
+        ui.label(format!("{name} · {keys}"));
+    }
+    if ui
+        .button(view.t("shell.footer.settings"))
+        .on_hover_text(view.t("modal.sections.shortcuts"))
+        .clicked()
+    {
+        view.navigate(Page::Settings);
+    }
 }

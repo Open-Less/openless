@@ -12,6 +12,7 @@ use tauri::{Emitter, Manager};
 
 #[derive(Default)]
 struct Presentation {
+    last_sequence: u64,
     frame: Option<Frame>,
     mode: CapsuleDisplayMode,
     bounds: Vec<Option<[i32; 4]>>,
@@ -20,6 +21,16 @@ struct Presentation {
 }
 
 impl Presentation {
+    // Rendering and idle events can arrive from different tasks. Keep the
+    // watermark even after teardown so late frames cannot reopen a session.
+    fn accept_sequence(&mut self, sequence: u64) -> bool {
+        if sequence < self.last_sequence {
+            return false;
+        }
+        self.last_sequence = sequence;
+        true
+    }
+
     fn update_theme(&mut self, theme: openless_capsule::ThemeMode) -> bool {
         let Some(frame) = self.frame.as_mut() else {
             return false;
@@ -102,24 +113,31 @@ impl NativeCapsule {
                             return;
                         }
                     }
-                    let snapshot = backend.snapshot().dictation;
-                    let id = uuid::Uuid::parse_str(&session_id).ok().map(openless_core::SessionId::from_uuid);
-                    if snapshot.session_id.map(|id| id.to_string()).as_deref()
-                        != Some(session_id.as_str())
-                        && !backend.snapshot().processing_dictations.iter().any(|task| task.session_id == id)
-                    {
+                    let Ok(uuid) = uuid::Uuid::parse_str(&session_id) else {
                         return;
-                    }
+                    };
+                    let id = openless_core::SessionId::from_uuid(uuid);
+                    let snapshot = backend.snapshot();
+                    let current = snapshot.dictation.session_id == Some(id);
                     match action {
                         Action::Cancel => {
-                            if let Some(id) = id { let _ = backend.cancel_dictation(Some(id)).await; }
+                            let processing = snapshot.processing_dictations.iter()
+                                .any(|task| task.session_id == Some(id));
+                            if current || processing {
+                                let _ = backend.cancel_dictation(Some(id)).await;
+                            }
                         }
-                        Action::Confirm
-                            if snapshot.phase == openless_core::DictationPhase::Recording =>
-                        {
-                            if let Some(id) = id { let _ = backend.submit_dictation_session(id, Default::default()).await; }
+                        Action::Confirm => {
+                            // Starting is already displayed as recording. Core can
+                            // stop that exact capture while its device is opening.
+                            if current && matches!(
+                                snapshot.dictation.phase,
+                                openless_core::DictationPhase::Starting
+                                    | openless_core::DictationPhase::Recording
+                            ) {
+                                let _ = backend.submit_dictation_session(id, Default::default()).await;
+                            }
                         }
-                        _ => {}
                     }
                 });
             });
@@ -210,7 +228,10 @@ impl NativeCapsule {
         self.stop_locked(&mut latest);
     }
     fn stop_locked(&self, latest: &mut Presentation) {
-        *latest = Presentation::default();
+        *latest = Presentation {
+            last_sequence: latest.last_sequence,
+            ..Default::default()
+        };
         self.exit_epoch.fetch_add(1, Ordering::SeqCst);
         self.layout_epoch.fetch_add(1, Ordering::Relaxed);
         for supervisor in self.supervisors.lock().iter() {
@@ -221,6 +242,9 @@ impl NativeCapsule {
     /// motion is over. The spectral style dismisses immediately.
     fn leave(self: &Arc<Self>, sequence: u64) {
         let mut latest = self.latest.lock();
+        if !latest.accept_sequence(sequence) {
+            return;
+        }
         let exiting = latest.frame.as_ref().is_some_and(|frame| frame.leaving);
         let animated = latest
             .frame
@@ -281,7 +305,10 @@ impl NativeCapsule {
         let coordinator = self.app.state::<Arc<crate::coordinator::Coordinator>>();
         let preferences = coordinator.backend().get_preferences();
         if !preferences.show_capsule && !payload.selection_polish {
-            self.stop();
+            let mut latest = self.latest.lock();
+            if latest.accept_sequence(sequence) {
+                self.stop_locked(&mut latest);
+            }
             return;
         }
         let phase = match payload.state {
@@ -366,12 +393,17 @@ impl NativeCapsule {
             preferences.capsule_display_mode,
         );
         let mut latest = self.latest.lock();
+        if !latest.accept_sequence(sequence) {
+            return;
+        }
         // Serialize with preference refreshes so an older pending frame cannot
         // restore the previous theme after a settings event.
         frame.theme = self.current_theme();
         // A new presentation reverses a running exit on the same helpers.
         self.exit_epoch.fetch_add(1, Ordering::SeqCst);
-        let was_idle = latest.frame.is_none();
+        let layout_epoch = latest.frame.is_none().then(|| {
+            self.layout_epoch.fetch_add(1, Ordering::Relaxed) + 1
+        });
         let needs_position = latest.mode != mode
             || latest.frame.as_ref().is_none_or(|previous| {
                 previous.session_id != frame.session_id
@@ -391,8 +423,7 @@ impl NativeCapsule {
         if needs_position {
             self.request_layout();
         }
-        if was_idle {
-            let epoch = self.layout_epoch.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some(epoch) = layout_epoch {
             let native = Arc::clone(self);
             // Continue following pointer/topology changes after microphone frames stop.
             tauri::async_runtime::spawn(async move {
@@ -413,8 +444,8 @@ impl NativeCapsule {
         }
         let native = Arc::clone(self);
         if let Err(error) = self.app.run_on_main_thread(move || {
-            native.refresh_layout();
             native.position_pending.store(false, Ordering::Relaxed);
+            native.refresh_layout();
         }) {
             self.position_pending.store(false, Ordering::Relaxed);
             log::warn!("[native-capsule] monitor placement failed: {error}");

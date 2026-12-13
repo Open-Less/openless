@@ -119,7 +119,7 @@ impl Ranking {
                 let counter = ui.painter().text(
                     egui::pos2(area.right() - 20.0, point.y),
                     Align2::RIGHT_CENTER,
-                    super::Overview::number(*count),
+                    super::Overview::number(view, *count),
                     design::medium(13.0),
                     muted,
                 );

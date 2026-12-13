@@ -5,6 +5,7 @@ use super::{controls::card, Settings};
 impl Settings {
     pub(super) fn recording(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         card(ui, view.t("settings.recording.captureGroupTitle"), |ui| {
+            self.dictation_shortcut(ui, view);
             self.choice(
                 ui,
                 view,
@@ -66,23 +67,25 @@ impl Settings {
                     &["list_microphone_devices"],
                 );
             }
-            self.toggle(
-                ui,
-                view,
-                "/silenceAutoStopEnabled",
-                "settings.recording.silenceAutoStopLabel",
-                Some("settings.recording.silenceAutoStopDesc"),
-            );
-            if view.prefs()["silenceAutoStopEnabled"] == true {
-                self.number(
+            if view.prefs()["hotkey"]["mode"] == "toggle" {
+                self.toggle(
                     ui,
                     view,
-                    "/silenceAutoStopSeconds",
-                    "settings.recording.silenceAutoStopSecondsLabel",
-                    0.5,
-                    10.0,
-                    false,
+                    "/silenceAutoStopEnabled",
+                    "settings.recording.silenceAutoStopLabel",
+                    Some("settings.recording.silenceAutoStopDesc"),
                 );
+                if view.prefs()["silenceAutoStopEnabled"] == true {
+                    self.number(
+                        ui,
+                        view,
+                        "/silenceAutoStopSeconds",
+                        "settings.recording.silenceAutoStopSecondsLabel",
+                        0.5,
+                        10.0,
+                        false,
+                    );
+                }
             }
             self.toggle(
                 ui,
@@ -117,6 +120,74 @@ impl Settings {
                 Some("settings.recording.audioCueDesc"),
             );
         });
+        if cfg!(target_os = "windows") {
+            card(
+                ui,
+                view.t("settings.recording.voiceActivationLabel"),
+                |ui| {
+                    self.toggle(
+                        ui,
+                        view,
+                        "/voiceActivationEnabled",
+                        "settings.recording.voiceActivationLabel",
+                        Some("settings.recording.voiceActivationDesc"),
+                    );
+                    ui.add_enabled_ui(view.prefs()["voiceActivationEnabled"] == true, |ui| {
+                        self.toggle(
+                            ui,
+                            view,
+                            "/voiceActivationHotkeyLinked",
+                            "settings.recording.voiceActivationHotkeyLinked",
+                            Some("settings.recording.voiceActivationHotkeyLinkedDesc"),
+                        );
+                        self.toggle(
+                            ui,
+                            view,
+                            "/voiceActivationWakeEnabled",
+                            "settings.recording.voiceActivationWakeEnabled",
+                            None,
+                        );
+                        self.text(
+                            ui,
+                            view,
+                            "/voiceActivationWakePhrase",
+                            "settings.recording.voiceActivationWakePhrase",
+                            false,
+                        );
+                        self.toggle(
+                            ui,
+                            view,
+                            "/voiceActivationFinishEnabled",
+                            "settings.recording.voiceActivationFinishEnabled",
+                            None,
+                        );
+                        self.text(
+                            ui,
+                            view,
+                            "/voiceActivationFinishPhrase",
+                            "settings.recording.voiceActivationFinishPhrase",
+                            false,
+                        );
+                        self.toggle(
+                            ui,
+                            view,
+                            "/voiceActivationTimeoutEnabled",
+                            "settings.recording.voiceActivationTimeoutEnabled",
+                            None,
+                        );
+                        self.number(
+                            ui,
+                            view,
+                            "/voiceActivationTimeoutSeconds",
+                            "settings.recording.voiceActivationTimeoutSeconds",
+                            5.0,
+                            300.0,
+                            true,
+                        );
+                    });
+                },
+            );
+        }
     }
 
     pub(super) fn capsule(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
@@ -217,6 +288,81 @@ impl Settings {
     }
 
     pub(super) fn text_input(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
+        if view.data("get_platform_capabilities")["supportsVoiceEdit"] == true {
+            card(ui, view.t("settings.selectionWorkspace.title"), |ui| {
+                self.toggle(
+                    ui,
+                    view,
+                    "/voiceEditEnabled",
+                    "voiceEdit.title",
+                    Some("voiceEdit.description"),
+                );
+                if ui
+                    .add_enabled(
+                        view.prefs()["voiceEditEnabled"] == true
+                            && !view.busy("voice_edit_window_open"),
+                        egui::Button::new(view.t("voiceEdit.openPanel")),
+                    )
+                    .clicked()
+                {
+                    view.run("voice_edit_window_open", json!({}), &[]);
+                }
+                self.toggle(
+                    ui,
+                    view,
+                    "/selectionVoiceEnabled",
+                    "settings.selectionWorkspace.voiceEnable",
+                    None,
+                );
+                if view.prefs()["selectionVoiceEnabled"] == true {
+                    egui::CollapsingHeader::new(
+                        view.t("settings.selectionWorkspace.extraControls"),
+                    )
+                    .show(ui, |ui| {
+                        let mut automatic = view.prefs()["selectionVoiceIntentMode"] == "auto";
+                        if ui
+                            .checkbox(
+                                &mut automatic,
+                                view.t("settings.selectionWorkspace.autoIntent"),
+                            )
+                            .on_hover_text(view.t("settings.selectionWorkspace.autoIntentDesc"))
+                            .changed()
+                        {
+                            view.edit(
+                                "/selectionVoiceIntentMode",
+                                json!(if automatic { "auto" } else { "heuristic" }),
+                            );
+                        }
+                        if !automatic {
+                            self.text(
+                                ui,
+                                view,
+                                "/selectionVoiceEditKeywords",
+                                "settings.selectionWorkspace.editKeywords",
+                                true,
+                            );
+                        }
+                        self.choice(
+                            ui,
+                            view,
+                            "/selectionVoiceEditPlanFormat",
+                            "settings.selectionWorkspace.editPlanFormat",
+                            &[
+                                ("xml", "settings.selectionWorkspace.editPlanFormatXml"),
+                                ("json", "settings.selectionWorkspace.editPlanFormatJson"),
+                            ],
+                        );
+                        self.text(
+                            ui,
+                            view,
+                            "/selectionVoiceEditSystemPrompt",
+                            "settings.selectionWorkspace.editSystemPrompt",
+                            true,
+                        );
+                    });
+                }
+            });
+        }
         card(ui, view.t("settings.recording.insertGroupTitle"), |ui| {
             self.insertion(ui, view)
         });
@@ -425,7 +571,33 @@ impl Settings {
                 ui.label(view.t("settings.remoteInput.urlLabel"));
                 if let Some(urls) = status["urls"].as_array() {
                     for url in urls.iter().filter_map(Value::as_str) {
-                        ui.label(url);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(url);
+                            if ui.small_button(view.t("common.copy")).clicked() {
+                                ui.ctx().copy_text(format!(
+                                    "{url}\n{}: {}",
+                                    view.t("settings.remoteInput.pinLabel"),
+                                    status["pin"].as_str().unwrap_or_default()
+                                ));
+                            }
+                            let verified =
+                                status["caFingerprintSha256"].as_str().is_some_and(|value| {
+                                    value.len() == 64
+                                        && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                                });
+                            if ui
+                                .add_enabled(
+                                    verified,
+                                    egui::Button::new(view.t("settings.remoteInput.certSetupLink")),
+                                )
+                                .clicked()
+                            {
+                                ui.ctx().copy_text(format!(
+                                    "{}/cert.mobileconfig",
+                                    url.trim_end_matches('/')
+                                ));
+                            }
+                        });
                     }
                 }
                 if status["urlsStale"] == true {
@@ -575,6 +747,31 @@ impl Settings {
 
     pub(super) fn privacy(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         card(ui, view.t("settings.permissions.title"), |ui| {
+            if ui
+                .button(view.t("desktopGuide.reopen"))
+                .on_hover_text(view.t("desktopGuide.reopenHint"))
+                .clicked()
+            {
+                self.reopen_guide = true;
+                ui.ctx().request_repaint();
+            }
+            if view.data("get_platform_capabilities")["supportsDesktopHotkey"] == true {
+                view.read("get_hotkey_status");
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(view.t("settings.permissions.hotkeyLabel"));
+                    ui.strong(
+                        view.t(match view.data("get_hotkey_status")["state"].as_str() {
+                            Some("installed") => "settings.permissions.hotkeyInstalled",
+                            Some("starting") => "settings.permissions.hotkeyStarting",
+                            Some("failed") => "settings.permissions.hotkeyFailed",
+                            _ => "settings.permissions.checking",
+                        }),
+                    );
+                    if ui.small_button(view.t("desktopGuide.recheck")).clicked() {
+                        view.actions.invalidate.push("get_hotkey_status");
+                    }
+                });
+            }
             Self::permission(
                 ui,
                 view,
@@ -658,7 +855,31 @@ impl Settings {
                     "settings.vocabularyLearning.enabled",
                     Some("settings.vocabularyLearning.description"),
                 );
+                if cfg!(windows) {
+                    self.choice(
+                        ui,
+                        view,
+                        "/vocabularyLearningSettings/suggestionPosition",
+                        "settings.vocabularyLearning.suggestionPosition",
+                        &[
+                            ("nearInput", "settings.vocabularyLearning.positionNearInput"),
+                            (
+                                "bottomRight",
+                                "settings.vocabularyLearning.positionBottomRight",
+                            ),
+                        ],
+                    );
+                }
                 if view.prefs()["vocabularyLearningEnabled"] == true {
+                    if ui
+                        .add_enabled(
+                            !view.busy("update_setting_fields"),
+                            egui::Button::new(view.t("settings.vocabularyLearning.reset")),
+                        )
+                        .clicked()
+                    {
+                        view.edit("/vocabularyLearningSettings",json!({"observationSeconds":60,"suggestionSeconds":10,"maxPhraseChars":12,"suggestionPosition":"nearInput"}));
+                    }
                     self.number(
                         ui,
                         view,
@@ -994,74 +1215,6 @@ impl Settings {
                 });
             }
         });
-        if cfg!(target_os = "windows") {
-            card(
-                ui,
-                view.t("settings.recording.voiceActivationLabel"),
-                |ui| {
-                    self.toggle(
-                        ui,
-                        view,
-                        "/voiceActivationEnabled",
-                        "settings.recording.voiceActivationLabel",
-                        Some("settings.recording.voiceActivationDesc"),
-                    );
-                    ui.add_enabled_ui(view.prefs()["voiceActivationEnabled"] == true, |ui| {
-                        self.toggle(
-                            ui,
-                            view,
-                            "/voiceActivationHotkeyLinked",
-                            "settings.recording.voiceActivationHotkeyLinked",
-                            Some("settings.recording.voiceActivationHotkeyLinkedDesc"),
-                        );
-                        self.toggle(
-                            ui,
-                            view,
-                            "/voiceActivationWakeEnabled",
-                            "settings.recording.voiceActivationWakeEnabled",
-                            None,
-                        );
-                        self.text(
-                            ui,
-                            view,
-                            "/voiceActivationWakePhrase",
-                            "settings.recording.voiceActivationWakePhrase",
-                            false,
-                        );
-                        self.toggle(
-                            ui,
-                            view,
-                            "/voiceActivationFinishEnabled",
-                            "settings.recording.voiceActivationFinishEnabled",
-                            None,
-                        );
-                        self.text(
-                            ui,
-                            view,
-                            "/voiceActivationFinishPhrase",
-                            "settings.recording.voiceActivationFinishPhrase",
-                            false,
-                        );
-                        self.toggle(
-                            ui,
-                            view,
-                            "/voiceActivationTimeoutEnabled",
-                            "settings.recording.voiceActivationTimeoutEnabled",
-                            None,
-                        );
-                        self.number(
-                            ui,
-                            view,
-                            "/voiceActivationTimeoutSeconds",
-                            "settings.recording.voiceActivationTimeoutSeconds",
-                            5.0,
-                            300.0,
-                            true,
-                        );
-                    });
-                },
-            );
-        }
     }
 
     pub(super) fn about(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
@@ -1069,10 +1222,19 @@ impl Settings {
             ui.label(view.t("settings.about.tagline"));
             ui.small(view.t("settings.about.privacyDesc"));
             ui.horizontal_wrapped(|ui| {
+                let language = if view.locale == "zh-CN" { "zh" } else { "en" };
+                let home = format!("https://openless.top/{language}/");
+                ui.hyperlink_to(view.t("aboutResources.website"), home.as_str());
+                ui.hyperlink_to(view.t("aboutResources.docs"), format!("{home}docs/"));
                 ui.hyperlink_to(
                     view.t("settings.about.source"),
                     "https://github.com/Open-Less/openless",
                 );
+                ui.hyperlink_to(
+                    view.t("modal.about.feedback"),
+                    "https://github.com/Open-Less/openless/issues",
+                );
+                ui.hyperlink_to(view.t("modal.about.qq"), format!("{home}#qq-support"));
             });
         });
         view.read("get_platform_capabilities");
@@ -1104,255 +1266,5 @@ impl Settings {
                 );
             });
         }
-    }
-
-    pub(crate) fn shortcuts(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
-        card(ui, view.t("settings.shortcuts.title"), |ui| {
-            for (field, label, command, optional) in [
-                (
-                    "dictationHotkey",
-                    "settings.shortcuts.startStop",
-                    "set_dictation_hotkey",
-                    false,
-                ),
-                (
-                    "translationHotkey",
-                    "translation.title",
-                    "set_translation_hotkey",
-                    false,
-                ),
-                (
-                    "selectionPolishHotkey",
-                    "settings.shortcuts.agentPolish",
-                    "set_selection_polish_hotkey",
-                    true,
-                ),
-                (
-                    "quickNoteHotkey",
-                    "settings.shortcuts.quickNote",
-                    "set_quick_note_hotkey",
-                    true,
-                ),
-                (
-                    "skipAutoStyleHotkey",
-                    "settings.shortcuts.skipAutoStyle",
-                    "set_skip_auto_style_hotkey",
-                    false,
-                ),
-                (
-                    "switchStyleHotkey",
-                    "settings.shortcuts.switchStyle",
-                    "set_switch_style_hotkey",
-                    true,
-                ),
-                (
-                    "openAppHotkey",
-                    "settings.shortcuts.openApp",
-                    "set_open_app_hotkey",
-                    true,
-                ),
-            ] {
-                let Some(binding) = view.prefs().get(field).cloned() else {
-                    continue;
-                };
-                if field == "skipAutoStyleHotkey" && cfg!(target_os = "linux") {
-                    continue;
-                }
-                let success = view.success(command);
-                if self
-                    .shortcut_success
-                    .insert(command, success)
-                    .is_some_and(|previous| previous != success)
-                {
-                    self.shortcut_drafts.remove(field);
-                }
-                ui.push_id(field, |ui| {
-                    ui.separator();
-                    ui.label(egui::RichText::new(view.t(label)).strong());
-                    let draft = self.shortcut_drafts.get(field).unwrap_or(&binding).clone();
-                    let modifiers = draft["modifiers"]
-                        .as_array()
-                        .map(|values| {
-                            values
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .map(|modifier| match modifier {
-                                    "cmd" => "⌘",
-                                    "ctrl" => "Ctrl",
-                                    "alt" => "Alt",
-                                    "shift" => "Shift",
-                                    "super" => "Super",
-                                    other => other,
-                                })
-                                .collect::<Vec<_>>()
-                                .join(" + ")
-                        })
-                        .unwrap_or_default();
-                    let primary = draft["primary"].as_str().unwrap_or_default();
-                    ui.label(if primary.is_empty() {
-                        view.t("settings.shortcuts.disable").to_owned()
-                    } else if modifiers.is_empty() {
-                        primary.to_owned()
-                    } else {
-                        format!("{modifiers} + {primary}")
-                    });
-                    let recording = self.capture == Some(field);
-                    self.capture_visible |= recording;
-                    let recorder = ui.add_enabled(
-                        !view.busy(command),
-                        egui::Button::new(view.t(if recording && view.store.shortcut.ready() {
-                            "settings.recording.comboRecordHint"
-                        } else {
-                            "settings.recording.comboRecordBtn"
-                        })),
-                    );
-                    if recorder.clicked() {
-                        self.capture = Some(field);
-                        self.capture_visible = true;
-                        recorder.request_focus();
-                    }
-                    if self.capture == Some(field) && !view.store.shortcut.ready() {
-                        ui.spinner();
-                    }
-                    if self.capture == Some(field) {
-                        ui.memory_mut(|memory| {
-                            memory.set_focus_lock_filter(
-                                recorder.id,
-                                egui::EventFilter {
-                                    tab: true,
-                                    horizontal_arrows: true,
-                                    vertical_arrows: true,
-                                    escape: true,
-                                },
-                            );
-                        });
-                    }
-                    if recording && (!recorder.has_focus() || !ui.input(|input| input.focused)) {
-                        self.capture = None;
-                    }
-                    if recording && self.capture == Some(field) {
-                        let events = ui.input(|input| input.events.clone());
-                        for event in events {
-                            if let egui::Event::Key {
-                                key,
-                                pressed: true,
-                                repeat: false,
-                                modifiers,
-                                ..
-                            } = event
-                            {
-                                if key == egui::Key::Escape {
-                                    self.capture = None;
-                                    ui.input_mut(|input| {
-                                        input.consume_key(modifiers, key);
-                                    });
-                                    break;
-                                }
-                                if !view.store.shortcut.ready() {
-                                    continue;
-                                }
-                                let mut tags = Vec::new();
-                                if modifiers.ctrl {
-                                    tags.push("ctrl");
-                                }
-                                if modifiers.alt {
-                                    tags.push("alt");
-                                }
-                                if modifiers.shift {
-                                    tags.push("shift");
-                                }
-                                if modifiers.mac_cmd {
-                                    tags.push("cmd");
-                                }
-                                let primary = match key {
-                                    egui::Key::ArrowUp => "ArrowUp",
-                                    egui::Key::ArrowDown => "ArrowDown",
-                                    egui::Key::ArrowLeft => "ArrowLeft",
-                                    egui::Key::ArrowRight => "ArrowRight",
-                                    egui::Key::Minus => "-",
-                                    egui::Key::Quote => "'",
-                                    egui::Key::Colon => ":",
-                                    egui::Key::Comma => ",",
-                                    egui::Key::Period => ".",
-                                    egui::Key::Plus => "+",
-                                    egui::Key::Equals => "=",
-                                    egui::Key::Semicolon => ";",
-                                    egui::Key::Backslash => "\\",
-                                    egui::Key::Slash => "/",
-                                    egui::Key::Pipe => "|",
-                                    egui::Key::Questionmark => "?",
-                                    egui::Key::OpenBracket => "[",
-                                    egui::Key::CloseBracket => "]",
-                                    egui::Key::OpenCurlyBracket => "{",
-                                    egui::Key::CloseCurlyBracket => "}",
-                                    egui::Key::Backtick => "`",
-                                    other => other.name(),
-                                };
-                                self.shortcut_drafts
-                                    .insert(field, json!({"primary":primary,"modifiers":tags}));
-                                self.capture = None;
-                                ui.input_mut(|input| {
-                                    input.consume_key(modifiers, key);
-                                });
-                                break;
-                            }
-                        }
-                    }
-                    let next = self.shortcut_drafts.get(field).cloned();
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add_enabled(
-                                next.as_ref().is_some_and(|next| next != &binding)
-                                    && !view.busy(command),
-                                egui::Button::new(view.t("style.pack.save")),
-                            )
-                            .clicked()
-                        {
-                            if let Some(next) = next {
-                                view.run(
-                                    command,
-                                    json!({"binding":next}),
-                                    &["get_settings_snapshot", "get_settings"],
-                                );
-                            }
-                        }
-                        if optional
-                            && ui
-                                .add_enabled(
-                                    !binding.is_null() && !view.busy(command),
-                                    egui::Button::new(view.t("settings.shortcuts.disable")),
-                                )
-                                .clicked()
-                        {
-                            view.run(
-                                command,
-                                json!({"binding":null}),
-                                &["get_settings_snapshot", "get_settings"],
-                            );
-                        }
-                        if field == "translationHotkey"
-                            && ui
-                                .button(view.t("settings.recording.comboResetBtn"))
-                                .clicked()
-                        {
-                            self.capture = None;
-                            self.shortcut_drafts
-                                .insert(field, json!({"primary":"Shift","modifiers":[]}));
-                        }
-                        if ui.small_button(view.t("common.cancel")).clicked() {
-                            self.capture = None;
-                            self.shortcut_drafts.remove(field);
-                        }
-                    });
-                });
-            }
-            self.toggle(
-                ui,
-                view,
-                "/skipAutoStylePickerEnabled",
-                "settings.shortcuts.skipAutoStylePicker",
-                None,
-            );
-        });
     }
 }

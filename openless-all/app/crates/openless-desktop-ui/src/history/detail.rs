@@ -1,7 +1,7 @@
 use super::presentation::{
     clock, field, format_duration, format_referenced_text, original, style_label,
 };
-use super::{History, Tab, HISTORY_INVALIDATION, PLAYBACK};
+use super::{learning::Learning, History, Tab, HISTORY_INVALIDATION, PICK_DIRECTORY, PLAYBACK};
 use crate::{icons, ui as design, View};
 use egui::{vec2, Align, Align2, FontId, Layout, Rect, RichText, Sense, Ui, Vec2};
 use serde_json::{json, Value};
@@ -93,7 +93,7 @@ impl History {
                 .as_str()
                 .is_none_or(|updated| updated == id);
         let pending = self.retranscribing && view.busy("retranscribe_recording");
-        if self.tab == Tab::Retranscription && !pending && !transcribed {
+        if self.tab == Tab::Retranscription && !self.retranscribing && !transcribed {
             self.tab = Tab::Final;
         }
         let summary = if original(item) || item["source"] == "voice_edit" {
@@ -112,12 +112,15 @@ impl History {
                 (
                     Tab::Raw,
                     view.t("history.rawLabel"),
-                    !field(item, "rawTranscript").is_empty(),
+                    !field(item, "rawTranscript").is_empty()
+                        || item["references"]
+                            .as_array()
+                            .is_some_and(|refs| !refs.is_empty()),
                 ),
                 (
                     Tab::Retranscription,
                     view.t("history.retranscribeTab"),
-                    transcribed || pending,
+                    transcribed || self.retranscribing,
                 ),
             ] {
                 if visible
@@ -132,7 +135,11 @@ impl History {
         });
         ui.add_space(6.0);
         let available = ui.available_height();
-        let height = (available - 38.0).max(1.0);
+        let height = if self.tab == Tab::Repolish {
+            available
+        } else {
+            (available - 38.0).max(1.0)
+        };
         let mut text = String::new();
         egui::ScrollArea::vertical()
             .id_salt(("text", id, self.tab))
@@ -155,11 +162,34 @@ impl History {
                         ui.weak(view.t("history.retranscribing"));
                         return;
                     }
+                    Tab::Retranscription if !transcribed => {
+                        ui.weak(view.t("common.operationFailed"));
+                        self.transcribe_button(ui, view, item);
+                        return;
+                    }
                     Tab::Retranscription => field(transcript, "text").to_owned(),
-                    Tab::Repolish => self.repolish(ui, view, item, notes),
+                    Tab::Repolish => return self.repolish(ui, view, item, notes),
                 };
                 if text.is_empty() {
-                    if self.tab != Tab::Repolish {
+                    if self.tab == Tab::Final && !item["errorCode"].is_null() {
+                        let message = match field(item, "errorCode") {
+                            "recording" => "quickNote.recording",
+                            "cancelled" => "quickNote.cancelledTitle",
+                            "recordingFailed" => "history.failedStatus.recordingFailed",
+                            "emptyTranscript" => "history.failedStatus.emptyTranscript",
+                            "transcribeFailed" => "history.failedStatus.transcribeFailed",
+                            "polishFailed" => "history.failedStatus.polishFailed",
+                            "insertFailed" | "insertTargetChanged" | "insertOutcomeUnknown" => {
+                                "history.failedStatus.insertFailed"
+                            }
+                            _ => "history.rawEmpty",
+                        };
+                        ui.strong(view.t(message));
+                        self.transcribe_button(ui, view, item);
+                    } else if notes && self.tab == Tab::Final {
+                        ui.weak(view.t("quickNote.noTranscript"));
+                        self.transcribe_button(ui, view, item);
+                    } else {
                         ui.weak(view.t("history.rawEmpty"));
                     }
                 } else {
@@ -174,28 +204,24 @@ impl History {
                         .selectable(true),
                     );
                 }
-                if !item["errorCode"].is_null() && self.tab == Tab::Final {
+                if !matches!(
+                    item["errorCode"].as_str(),
+                    None | Some("recording" | "qaSession")
+                ) && self.tab == Tab::Final
+                {
                     ui.weak(view.t(if item["hasAudioRecording"] == true {
                         "history.audioRetranscribeHint"
                     } else {
                         "history.audioUnavailableHint"
                     }));
                 }
-                if self.tab == Tab::Raw {
-                    for reference in item["references"].as_array().into_iter().flatten() {
-                        let value = ["text", "name", "url"]
-                            .iter()
-                            .map(|key| field(reference, key))
-                            .find(|value| !value.is_empty())
-                            .unwrap_or_default();
-                        if !value.is_empty() {
-                            ui.separator();
-                            ui.weak(view.t("history.copiedContent"));
-                            ui.add(egui::Label::new(value).wrap().selectable(true));
-                        }
-                    }
+                if matches!(self.tab, Tab::Raw | Tab::Final) {
+                    self.materials.show(ui, view, item, notes);
                 }
             });
+        if self.tab == Tab::Repolish {
+            return;
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let now = ui.input(|input| input.time);
             let copied = self
@@ -244,25 +270,28 @@ impl History {
                 )
                 .clicked()
             {
-                view.run("export_audio_recording", args.clone(), &[]);
+                view.run("export_audio_recording", args, &[]);
                 ui.close();
             }
-            if ui
-                .add_enabled(
-                    !view.busy("retranscribe_recording"),
-                    egui::Button::new(view.t("history.retranscribe")),
-                )
-                .clicked()
-            {
-                self.tab = Tab::Retranscription;
-                self.retranscribing = true;
-                view.run("retranscribe_recording", args, HISTORY_INVALIDATION);
+            if self.transcribe_button(ui, view, item) {
                 ui.close();
             }
             ui.separator();
         }
-        let polish =
-            item["errorCode"] != "qaSession" && (notes || !field(item, "rawTranscript").is_empty());
+        if !notes
+            && Learning::eligible(item, view)
+            && ui
+                .add_enabled(
+                    !view.busy("cancel_history_learning"),
+                    egui::Button::new(view.t("historyLearning.title")),
+                )
+                .clicked()
+        {
+            self.learning = Some(Learning::open(view, id));
+            ui.close();
+        }
+        let polish = item["errorCode"] != "qaSession"
+            && (notes || !field(item, "rawTranscript").trim().is_empty());
         if ui
             .add_enabled(polish, egui::Button::new(view.t("history.repolish.title")))
             .clicked()
@@ -273,29 +302,30 @@ impl History {
         }
         if notes && item["hasAudioRecording"] == true {
             let folder = field(view.prefs(), "quickNoteExportDirectory");
-            ui.label(view.t(if folder.is_empty() {
+            let label = if folder.is_empty() {
                 "history.saveDirectory"
             } else {
                 "history.changeSaveDirectory"
-            }));
-            let draft = self
-                .export_directory
-                .get_or_insert_with(|| folder.to_owned());
-            ui.text_edit_singleline(draft);
+            };
+            let ready = !self.picking_directory && !view.busy("update_setting_fields");
             if ui
-                .add_enabled(
-                    draft != folder && !view.busy("update_setting_fields"),
-                    egui::Button::new(view.t("style.pack.save")),
-                )
+                .add_enabled(ready, egui::Button::new(view.t(label)))
+                .on_hover_text(folder)
                 .clicked()
             {
-                view.edit("/quickNoteExportDirectory", Value::String(draft.clone()));
-                self.export_directory = None;
+                self.picking_directory = true;
+                view.query(PICK_DIRECTORY, PICK_DIRECTORY, json!({}));
                 ui.close();
             }
-            if !folder.is_empty() && ui.button(view.t("history.resetSaveDirectory")).clicked() {
-                self.export_directory = None;
-                view.edit("/quickNoteExportDirectory", Value::String(String::new()));
+            if !folder.is_empty()
+                && ui
+                    .add_enabled(
+                        ready,
+                        egui::Button::new(view.t("history.resetSaveDirectory")),
+                    )
+                    .clicked()
+            {
+                view.edit("quickNoteExportDirectory", Value::String(String::new()));
                 ui.close();
             }
         }
@@ -318,7 +348,7 @@ impl History {
         }
     }
 
-    fn repolish(&mut self, ui: &mut Ui, view: &mut View<'_>, item: &Value, notes: bool) -> String {
+    fn repolish(&mut self, ui: &mut Ui, view: &mut View<'_>, item: &Value, notes: bool) {
         let packs = view
             .data("list_style_packs")
             .as_array()
@@ -366,6 +396,7 @@ impl History {
                 )
                 .clicked()
             {
+                self.repolish_before = Some(view.success("repolish"));
                 view.run(
                     "repolish",
                     json!({"sessionId":id,"rawText":raw,"stylePackId":self.repolish_style}),
@@ -376,35 +407,92 @@ impl History {
         });
         if view.busy("repolish") {
             ui.spinner();
-            return String::new();
+        } else if let Some(previous) = self.repolish_before.take() {
+            let result = view.data("repolish");
+            if view.success("repolish") > previous && result["sessionId"] == id {
+                let style = field(result, "stylePackId");
+                self.results.retain(|(pack, _)| pack != style);
+                self.results
+                    .insert(0, (style.to_owned(), field(result, "text").to_owned()));
+                self.copied = None;
+            }
         }
-        let result = view.data("repolish");
-        if result["sessionId"] != id || result["stylePackId"] != self.repolish_style {
-            ui.weak(view.t(if raw.trim().is_empty() {
-                "quickNote.repolishNeedsTranscript"
-            } else {
-                "history.repolish.hint"
-            }));
-            return String::new();
+        if raw.trim().is_empty() {
+            ui.weak(view.t("quickNote.repolishNeedsTranscript"));
+            self.transcribe_button(ui, view, item);
+        } else if self.repolish_style.is_empty() && !view.loading("list_style_packs") {
+            ui.weak(view.t("history.repolish.noPacks"));
+            if ui.button(view.t("emptyStates.tryAgain")).clicked() {
+                view.actions.invalidate.push("list_style_packs");
+                ui.ctx().request_repaint();
+            }
+        } else if self.results.is_empty() && !generating {
+            ui.weak(view.t("history.repolish.hint"));
         }
-        let text = field(result, "text");
-        if text.trim().is_empty() {
-            ui.weak(view.t("history.repolish.empty"));
-        } else if notes
+        if !self.results.is_empty() && ui.small_button(view.t("history.repolish.clear")).clicked() {
+            self.results.clear();
+        }
+        for (style, text) in &self.results {
+            ui.separator();
+            let name = packs
+                .iter()
+                .find(|pack| pack["id"] == style.as_str())
+                .map(|pack| crate::styles::pack_name(pack, view))
+                .unwrap_or_else(|| style.clone());
+            ui.strong(
+                view.t("history.repolish.resultTitle")
+                    .replace("{{name}}", &name),
+            );
+            if text.trim().is_empty() {
+                ui.weak(view.t("history.repolish.empty"));
+                continue;
+            }
+            ui.add(egui::Label::new(text.as_str()).wrap().selectable(true));
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button(view.t("common.copy")).clicked() {
+                    ui.ctx().copy_text(text.clone());
+                    self.notice = Some(("common.copied", ui.ctx().time() + 1.5));
+                    ui.ctx().request_repaint_after_secs(1.5);
+                }
+                if notes
+                    && ui
+                        .add_enabled(
+                            !view.busy("apply_quick_note_repolish"),
+                            egui::Button::new(view.t("quickNote.applyResult")),
+                        )
+                        .clicked()
+                {
+                    self.applying = Some(view.success("apply_quick_note_repolish"));
+                    view.run(
+                        "apply_quick_note_repolish",
+                        json!({"sessionId":id,"stylePackId":style,"text":text}),
+                        HISTORY_INVALIDATION,
+                    );
+                }
+            });
+        }
+    }
+
+    fn transcribe_button(&mut self, ui: &mut Ui, view: &mut View<'_>, item: &Value) -> bool {
+        if item["hasAudioRecording"] == true
+            && item["errorCode"] != "recording"
             && ui
                 .add_enabled(
-                    !view.busy("apply_quick_note_repolish"),
-                    egui::Button::new(view.t("quickNote.applyResult")),
+                    !view.busy("retranscribe_recording"),
+                    egui::Button::new(view.t("history.retranscribe")),
                 )
                 .clicked()
         {
+            self.tab = Tab::Retranscription;
+            self.retranscribing = true;
             view.run(
-                "apply_quick_note_repolish",
-                json!({"sessionId":id,"stylePackId":self.repolish_style,"text":text}),
+                "retranscribe_recording",
+                json!({"sessionId":item["id"]}),
                 HISTORY_INVALIDATION,
             );
+            return true;
         }
-        text.to_owned()
+        false
     }
 }
 

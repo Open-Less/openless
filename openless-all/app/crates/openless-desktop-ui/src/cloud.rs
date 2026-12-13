@@ -41,6 +41,8 @@ pub(crate) struct Cloud {
     secret_edited_at: f64,
     secret_submission: Option<(&'static str, u64)>,
     refresh_sequence: u64,
+    cleared_auth: Option<u64>,
+    server_save: Option<(u64, String)>,
 }
 
 impl Default for Cloud {
@@ -67,6 +69,8 @@ impl Default for Cloud {
             secret_edited_at: 0.0,
             secret_submission: None,
             refresh_sequence: 0,
+            cleared_auth: None,
+            server_save: None,
         }
     }
 }
@@ -78,9 +82,177 @@ impl Cloud {
         wipe(&mut self.password_confirmation);
         wipe(&mut self.current_password);
         self.secret_submission = None;
+        self.server_save = None;
+        self.origin_initialized = false;
+    }
+
+    fn account(&mut self, ui: &mut Ui, view: &mut crate::View<'_>) {
+        const AUTH: &str = "marketplace_auth_status";
+        const LOGOUT: &str = "marketplace_logout";
+        view.read(AUTH);
+        crate::ui::panel(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.strong(view.t("settings.marketplace.title"));
+            let login = view.prefs()["marketplaceDevLogin"]
+                .as_str()
+                .unwrap_or_default()
+                .trim();
+            if view.loading(AUTH) || view.busy(LOGOUT) {
+                ui.spinner();
+                return;
+            }
+            match view.data(AUTH)["signedIn"].as_bool() {
+                Some(true) => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(view.t("settings.marketplace.github.signedIn"));
+                        if !login.is_empty() {
+                            ui.monospace(format!("@{login}"));
+                        }
+                        if ui
+                            .button(view.t("settings.marketplace.github.signOut"))
+                            .clicked()
+                        {
+                            view.run(
+                                LOGOUT,
+                                Value::Null,
+                                &[
+                                    AUTH,
+                                    STATUS,
+                                    REFRESH_BACKUP,
+                                    "marketplace_my_likes",
+                                    "marketplace_my_packs",
+                                ],
+                            );
+                        }
+                    });
+                }
+                Some(false) => {
+                    if !login.is_empty()
+                        && !view.busy("update_setting_fields")
+                        && self.cleared_auth != Some(view.revision(AUTH))
+                    {
+                        self.cleared_auth = Some(view.revision(AUTH));
+                        view.edit("/marketplaceDevLogin", json!(""));
+                    }
+                    if ui
+                        .button(view.t("settings.marketplace.github.signIn"))
+                        .clicked()
+                    {
+                        view.actions.sign_in = true;
+                    }
+                }
+                None => {
+                    if ui.button(view.t("common.retry")).clicked() {
+                        view.actions.invalidate.push(AUTH);
+                    }
+                }
+            }
+        });
+    }
+
+    pub(crate) fn server(&mut self, ui: &mut Ui, view: &mut crate::View<'_>) {
+        const CONFIGURE: &str = "cloud_sync_e2ee_configure_server";
+        const SIGN_IN: &str = "cloud_sync_e2ee_sign_in_with_token";
+        view.read(STATUS);
+        let now = ui.ctx().time();
+        let configured = view.prefs()["syncCustomServerOrigin"]
+            .as_str()
+            .unwrap_or_default();
+        if !self.origin_initialized {
+            self.custom_origin = configured.to_owned();
+            self.origin_initialized = true;
+        }
+        if !view.busy(CONFIGURE) {
+            if let Some((previous, origin)) = self.server_save.take() {
+                if view.success(CONFIGURE) > previous {
+                    self.clear_sensitive();
+                    if !origin.is_empty()
+                        && view.data(CONFIGURE)["serviceOrigin"]
+                            .as_str()
+                            .is_some_and(|active| active.trim_end_matches('/') == origin)
+                    {
+                        view.run(SIGN_IN, Value::Null, INVALIDATE_STATUS);
+                    }
+                }
+            }
+        }
+        if !self.custom_token.is_empty() {
+            if now - self.secret_edited_at > 60.0 {
+                wipe(&mut self.custom_token);
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        let busy = !view.data(STATUS).is_object()
+            || view.busy(CONFIGURE)
+            || view.busy(SIGN_IN)
+            || view.loading(STATUS)
+            || view.data(STATUS)["syncState"] == "syncing";
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.add_space(10.0);
+            ui.group(|ui| {
+                ui.strong(view.t("cloudSyncE2ee.customServerTitle"));
+                ui.label(view.t("cloudSyncE2ee.customServerHint"));
+                let origin_response = ui.add(
+                    egui::TextEdit::singleline(&mut self.custom_origin)
+                        .hint_text(view.t("cloudSyncE2ee.customServerOrigin")),
+                );
+                if origin_response.changed() {
+                    self.clear_sensitive();
+                    self.origin_initialized = true;
+                    self.setup_step = None;
+                    let token_id = ui.make_persistent_id("cloud-server-token");
+                    ui.ctx()
+                        .data_mut(|data| data.remove::<egui::text_edit::TextEditState>(token_id));
+                }
+                ui.label(view.t("cloudSyncE2ee.customServerToken"));
+                let mut token_response = egui::TextEdit::singleline(&mut self.custom_token)
+                    .id(ui.make_persistent_id("cloud-server-token"))
+                    .password(true)
+                    .char_limit(16384)
+                    .hint_text(view.t("cloudSyncE2ee.customServerToken"))
+                    .desired_width(f32::INFINITY)
+                    .show(ui);
+                token_response.state.clear_undoer();
+                token_response
+                    .state
+                    .store(ui.ctx(), token_response.response.id);
+                if token_response.response.changed() {
+                    self.secret_edited_at = now;
+                }
+                let origin = self.custom_origin.trim().trim_end_matches('/');
+                let token = self.custom_token.trim();
+                let valid = if self.custom_origin.trim().is_empty() {
+                    token.is_empty() && !configured.is_empty()
+                } else {
+                    !token.is_empty()
+                        && origin.strip_prefix("https://").is_some_and(|host| {
+                            !host.is_empty()
+                                && !host.contains(['/', '@', '?', '#', '\\'])
+                                && !host.contains(char::is_whitespace)
+                        })
+                };
+                if ui
+                    .add_enabled(
+                        valid,
+                        egui::Button::new(view.t("cloudSyncE2ee.customServerSave")),
+                    )
+                    .clicked()
+                {
+                    self.server_save = Some((view.success(CONFIGURE), origin.to_owned()));
+                    view.run(
+                        CONFIGURE,
+                        json!({"origin":(!origin.is_empty()).then_some(origin),"token":token}),
+                        &[STATUS, REFRESH_BACKUP, "get_settings_snapshot"],
+                    );
+                }
+            });
+        });
     }
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
+        self.account(ui, view);
+        ui.add_space(12.0);
         view.read(STATUS);
         view.read("get_settings_snapshot");
 
@@ -115,29 +287,22 @@ impl Cloud {
         let status = latest_status(view.data(STATUS), view.data(REFRESH_BACKUP));
         let scope = status_scope(status);
         let preferences = view.prefs();
-        if !self.origin_initialized && preferences.is_object() {
-            self.custom_origin = preferences
-                .get("syncCustomServerOrigin")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            self.origin_initialized = true;
-        }
+        self.origin_initialized = false;
+        self.server_save = None;
+        wipe(&mut self.custom_token);
         let configured_origin = preferences
             .get("syncCustomServerOrigin")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .trim();
-        let server_matches = self.origin_initialized
-            && self.custom_origin.trim() == configured_origin
-            && status
-                .get("serviceOrigin")
-                .and_then(Value::as_str)
-                .is_some_and(|service_origin| {
-                    configured_origin.is_empty()
-                        || service_origin.trim_end_matches('/')
-                            == configured_origin.trim_end_matches('/')
-                });
+        let server_matches = status
+            .get("serviceOrigin")
+            .and_then(Value::as_str)
+            .is_some_and(|service_origin| {
+                configured_origin.is_empty()
+                    || service_origin.trim_end_matches('/')
+                        == configured_origin.trim_end_matches('/')
+            });
         if !server_matches {
             self.consent_scope = None;
             self.protocol_read = false;
@@ -265,6 +430,9 @@ impl Cloud {
             .unwrap_or(true);
         let busy = status.get("syncState").and_then(Value::as_str) == Some("syncing")
             || view.loading(STATUS)
+            || view.busy("marketplace_logout")
+            || view.busy("cloud_sync_e2ee_prepare_enable")
+            || view.busy("cloud_sync_e2ee_configure_server")
             || view.busy("cloud_sync_e2ee_create")
             || view.busy("cloud_sync_e2ee_unlock")
             || view.busy("cloud_sync_e2ee_apply_restore");
@@ -316,37 +484,6 @@ impl Cloud {
                     if ui.button(view.t("cloudSyncE2ee.cancelSync")).clicked() {
                         view.run("cloud_sync_e2ee_cancel", json!({"taskId": task_id}), INVALIDATE_STATUS);
                     }
-                }
-            });
-
-            ui.add_space(10.0);
-            ui.group(|ui| {
-                ui.strong(view.t("cloudSyncE2ee.customServerTitle"));
-                ui.label(view.t("cloudSyncE2ee.customServerHint"));
-                let origin_response = ui.add(egui::TextEdit::singleline(&mut self.custom_origin).hint_text(view.t("cloudSyncE2ee.customServerOrigin")));
-                if origin_response.changed() {
-                    self.clear_sensitive();
-                    self.setup_step = None;
-                    let token_id = ui.make_persistent_id("cloud-server-token");
-                    ui.ctx().data_mut(|data| data.remove::<egui::text_edit::TextEditState>(token_id));
-                }
-                ui.label(view.t("cloudSyncE2ee.customServerToken"));
-                let mut token_response = egui::TextEdit::singleline(&mut self.custom_token)
-                    .id(ui.make_persistent_id("cloud-server-token"))
-                    .password(true)
-                    .char_limit(16384)
-                    .hint_text(view.t("cloudSyncE2ee.customServerToken"))
-                    .desired_width(f32::INFINITY)
-                    .show(ui);
-                token_response.state.clear_undoer();
-                token_response.state.store(ui.ctx(), token_response.response.id);
-                if token_response.response.changed() { self.secret_edited_at = now; }
-                if ui.add_enabled(!self.custom_token.trim().is_empty() && !busy, egui::Button::new(view.t("cloudSyncE2ee.customServerSave"))).clicked() {
-                    let origin = self.custom_origin.trim();
-                    let origin = if origin.is_empty() { Value::Null } else { Value::String(origin.to_owned()) };
-                    self.secret_submission = Some(("cloud_sync_e2ee_configure_server", view.success("cloud_sync_e2ee_configure_server")));
-                    view.run("cloud_sync_e2ee_configure_server", json!({"origin": origin, "token": self.custom_token}), INVALIDATE_STATUS);
-                    wipe(&mut self.custom_token);
                 }
             });
 

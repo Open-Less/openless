@@ -56,16 +56,11 @@ impl eframe::App for CapsuleApp {
                 .is_none_or(|current| frame.sequence >= current.sequence)
             {
                 // Do not show an empty renderer during font/window initialization.
-                if let Some(bounds) = frame.bounds {
+                if let Some(bounds) = frame.bounds.filter(|bounds| {
+                    self.frame.as_ref().and_then(|previous| previous.bounds) != Some(*bounds)
+                }) {
                     platform::place(&self.window, bounds);
                 }
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::MousePassthrough(
-                        !frame.interactive
-                            || frame.leaving
-                            || frame.state.selection_polish
-                            || frame.state.style == "siri",
-                    ));
                 self.frame = Some(*frame);
                 if !self.shown {
                     ui.ctx()
@@ -105,23 +100,18 @@ impl eframe::App for CapsuleApp {
         // The process exits at idle; while visible this also detects entry from a click-through area.
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(16));
-        let action_session = if action == CapsuleAction::CancelProcessing {
-            frame
-                .processing_session_id
-                .as_deref()
-                .unwrap_or(&frame.session_id)
-        } else {
-            &frame.session_id
+        let (action_session, action) = match action {
+            CapsuleAction::None => return,
+            CapsuleAction::Cancel => (frame.session_id.as_str(), Action::Cancel),
+            CapsuleAction::CancelProcessing => {
+                let Some(job) = frame.processing_session_id.as_deref() else {
+                    return;
+                };
+                (job, Action::Cancel)
+            }
+            CapsuleAction::Confirm => (frame.session_id.as_str(), Action::Confirm),
         };
-        let action = match action {
-            CapsuleAction::None => None,
-            CapsuleAction::Cancel => Some(Action::Cancel),
-            CapsuleAction::CancelProcessing => Some(Action::Cancel),
-            CapsuleAction::Confirm => Some(Action::Confirm),
-        };
-        if let Some(action) =
-            action.filter(|action| frame.accepts(action_session, frame.sequence, *action))
-        {
+        if frame.accepts(action_session, frame.sequence, action) {
             let message = UiMessage::Action {
                 version: PROTOCOL_VERSION,
                 session_id: action_session.to_owned(),
@@ -257,10 +247,22 @@ fn baseline(bytes: &[u8], face: u32) -> Option<f32> {
 }
 
 fn main() -> eframe::Result<()> {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--desktop")) {
+    let mode = std::env::args_os().nth(1);
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--desktop")) {
         return openless_desktop_ui::run(install_desktop_fonts, platform::reduce_motion());
     }
     platform::configure_early().map_err(eframe::Error::AppCreation)?;
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--overlay")) {
+        return openless_desktop_ui::run_window(
+            install_desktop_fonts,
+            platform::reduce_motion(),
+            eframe::NativeOptions {
+                event_loop_builder: Some(Box::new(platform::configure_event_loop)),
+                ..Default::default()
+            },
+            platform::configure_native,
+        );
+    }
     let incoming = Arc::new(Mutex::new(IncomingSlot::default()));
     let incoming_for_reader = Arc::clone(&incoming);
     let context = Arc::new(Mutex::new(None::<egui::Context>));

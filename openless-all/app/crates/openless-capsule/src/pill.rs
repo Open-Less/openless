@@ -183,6 +183,15 @@ enum Target {
     Background,
 }
 
+impl Target {
+    fn session(self, frame: &Frame) -> Option<&str> {
+        match self {
+            Self::Background => frame.processing_session_id.as_deref(),
+            _ => Some(&frame.session_id),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Waveform {
     smoothed: f32,
@@ -462,7 +471,7 @@ pub struct DefaultCapsule {
     badge_scale: Tween,
     sweep: ProcessingSweep,
     waveform: Waveform,
-    pressed: Option<Target>,
+    pressed: Option<(Target, String)>,
     rail: Option<Rail>,
 }
 
@@ -534,15 +543,22 @@ impl DefaultCapsule {
         let Some((shell, opacity)) = self.glass else { return Vec::new(); };
         if opacity <= 0.001 { return Vec::new(); }
         let center = shell.center();
-        let mut regions = vec![Rect::from_center_size(
-            pos2(if frame.state.phase == "recording" { center.x - BUTTON_OFFSET } else { shell.left() + 16.0 }, center.y), egui::vec2(BUTTON_RADIUS*2.0, BUTTON_RADIUS*2.0))];
-        if frame.state.phase == "recording" {
-            regions.push(Rect::from_center_size(pos2(center.x + BUTTON_OFFSET, center.y),
-                egui::vec2(BUTTON_RADIUS*2.0, BUTTON_RADIUS*2.0)));
+        let mut regions = Vec::with_capacity(3);
+        let recording = frame.state.phase == "recording";
+        let cancel_x = if recording { center.x - BUTTON_OFFSET } else { shell.left() + 16.0 };
+        for x in [Some(cancel_x), recording.then_some(center.x + BUTTON_OFFSET)].into_iter().flatten() {
+            let button = Rect::from_center_size(pos2(x, center.y), vec2(BUTTON_RADIUS * 2.0, BUTTON_RADIUS * 2.0));
+            let visible = button.intersect(shell);
+            if visible.is_positive() {
+                regions.push(visible);
+            }
         }
         if frame.processing_session_id.is_some() {
             if let Some(rear) = self.rear {
-                regions.push(Rect::from_min_max(rear.min, pos2(rear.right(), shell.top())));
+                let exposed = Rect::from_min_max(rear.min, pos2(rear.right(), rear.bottom().min(shell.top())));
+                if exposed.is_positive() {
+                    regions.push(exposed);
+                }
             }
         }
         regions
@@ -566,6 +582,7 @@ impl DefaultCapsule {
         self.glass = None;
         self.rear = None;
         if frame.state.selection_polish {
+            self.pressed = None;
             if notice(&painter, stage, frame, &tokens, now) && !reduced {
                 ui.ctx().request_repaint();
             }
@@ -576,7 +593,8 @@ impl DefaultCapsule {
         let reference_notice = crate::reference_notice_for_paint(ui.ctx(), state);
         let phase = state.phase.as_str();
         let recording = phase == "recording";
-        let warming = recording && state.warming;
+        // Interactive sessions can be stopped while the microphone is opening.
+        let compact = recording && state.warming && !frame.interactive;
         let processing = matches!(phase, "transcribing" | "polishing");
         let leaving = frame.leaving;
         let label = status_label(frame);
@@ -590,17 +608,17 @@ impl DefaultCapsule {
 
         if !self.started {
             self.started = true;
-            let layer = (recording || warming) as u8 as f32;
+            let layer = recording as u8 as f32;
             self.layer.jump(layer);
             self.status.jump(1.0 - layer);
             self.actions.jump(recording as u8 as f32);
             if reduced {
-                self.width.jump(if warming { COMPACT_WIDTH } else if recording { RECORDING_WIDTH } else { status_width });
+                self.width.jump(if compact { COMPACT_WIDTH } else if recording { RECORDING_WIDTH } else { status_width });
                 self.opacity.jump(1.0);
                 self.lift.jump(0.0);
             }
         }
-        let width = if leaving || warming {
+        let width = if leaving || compact {
             COMPACT_WIDTH
         } else if recording {
             RECORDING_WIDTH
@@ -622,7 +640,7 @@ impl DefaultCapsule {
             0.0,
             MORPH,
         );
-        let layer_visible = recording || warming;
+        let layer_visible = recording;
         self.layer
             .set(now, layer_visible as u8 as f32, time(0.09), time(0.06), LINEAR);
         self.actions.set(
@@ -719,11 +737,17 @@ impl DefaultCapsule {
                 }
             });
         if pressed {
-            self.pressed = hovered;
+            self.pressed = hovered.and_then(|target| {
+                Some((target, target.session(frame)?.to_owned()))
+            });
         }
         let mut action = CapsuleAction::None;
         if released {
-            if let Some(target) = self.pressed.take().filter(|&target| Some(target) == hovered) {
+            // A new capture or a different background job can replace the
+            // button under a stationary pointer before mouse-up.
+            if let Some((target, _)) = self.pressed.take().filter(|(target, session)| {
+                Some(*target) == hovered && target.session(frame) == Some(session.as_str())
+            }) {
                 action = match target {
                     Target::Confirm => CapsuleAction::Confirm,
                     Target::Cancel | Target::Processing => CapsuleAction::Cancel,
@@ -867,7 +891,7 @@ impl DefaultCapsule {
             }
             let actions = layer * self.actions.value(now);
             if actions > 0.0 {
-                let held = if down { self.pressed } else { None };
+                let held = self.pressed.as_ref().map(|(target, _)| *target);
                 for (target, center, fill, ink, icon, size, stroke) in [
                     (
                         Target::Cancel,

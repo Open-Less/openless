@@ -1,0 +1,255 @@
+use super::*;
+
+const SAVE: &str = "save_correction_rule";
+const LIST: &str = "list_correction_rules";
+const TOGGLE: &str = "set_correction_rule_enabled";
+const REMOVE: &str = "remove_correction_rule";
+
+#[derive(Default)]
+pub(super) struct Draft {
+    original: Option<Value>,
+    pattern: String,
+    replacement: String,
+    submitted: Option<u64>,
+    focus: bool,
+}
+
+fn summary(rule: &Value) -> String {
+    format!(
+        "{} → {}",
+        word(rule),
+        rule["replacement"].as_str().unwrap_or_default()
+    )
+}
+
+impl Draft {
+    fn form(&mut self, ui: &mut Ui, view: &mut View<'_>, rules: &[Value]) {
+        let editing = self.original.is_some();
+        let mut enter = false;
+        ui.horizontal_wrapped(|ui| {
+            let width = ((ui.available_width() - 165.0) * 0.5).max(128.0);
+            let first = ui.add(
+                TextEdit::singleline(&mut self.pattern)
+                    .desired_width(width)
+                    .hint_text(view.t("vocab.corrections.patternPlaceholder")),
+            );
+            if std::mem::take(&mut self.focus) {
+                first.request_focus();
+            }
+            ui.label("→");
+            let last = ui.add(
+                TextEdit::singleline(&mut self.replacement)
+                    .desired_width(width)
+                    .hint_text(view.t("vocab.corrections.replacementPlaceholder")),
+            );
+            if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                if first.lost_focus() {
+                    last.request_focus();
+                } else {
+                    enter = last.lost_focus();
+                }
+            }
+        });
+        let pattern = self.pattern.trim();
+        let replacement = self.replacement.trim();
+        let id = self.original.as_ref().and_then(|rule| rule["id"].as_str());
+        let valid = match pattern.matches("{num}").count() {
+            0 => !replacement.contains("{num}"),
+            1 => pattern != "{num}",
+            _ => false,
+        };
+        let duplicate = rules
+            .iter()
+            .find(|rule| rule["id"].as_str() != id && word(rule).trim() == pattern);
+        let stale = self
+            .original
+            .as_ref()
+            .is_some_and(|original| !rules.contains(original));
+        if stale {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                view.t("common.operationFailed"),
+            );
+        } else if !valid {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                view.t("vocab.corrections.invalid"),
+            );
+        } else if let Some(rule) = duplicate {
+            let label = match view.locale {
+                "zh-CN" => "原词已存在",
+                "zh-TW" => "原詞已存在",
+                _ => "Pattern already exists",
+            };
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("{label} · {}", summary(rule)),
+            );
+        }
+        let changed = self
+            .original
+            .as_ref()
+            .is_none_or(|rule| word(rule) != pattern || rule["replacement"] != replacement);
+        let ready = valid && changed && !pattern.is_empty() && !stale && duplicate.is_none();
+        let cancel = ui
+            .horizontal_wrapped(|ui| {
+                let label = view.t(if editing {
+                    "vocab.editSave"
+                } else {
+                    "common.add"
+                });
+                if (ui.add_enabled(ready, egui::Button::new(label)).clicked() || enter) && ready {
+                    self.submitted = Some(view.success(SAVE));
+                    view.run(
+                        SAVE,
+                        json!({"id":id,"pattern":pattern,"replacement":replacement,"enabled":null}),
+                        RULES,
+                    );
+                }
+                editing && ui.button(view.t("common.cancel")).clicked()
+            })
+            .inner;
+        if cancel {
+            *self = Self::default();
+        }
+    }
+}
+
+impl Vocabulary {
+    pub(super) fn corrections(&mut self, ui: &mut Ui, view: &mut View<'_>) {
+        view.read(LIST);
+        ui.heading(view.t("vocab.corrections.title"));
+        ui.weak(view.t("vocab.corrections.tip"));
+        if let Some(removal) = &mut self.removal {
+            if removal.show(ui, view) {
+                self.removal = None;
+            }
+        }
+        if self
+            .rule
+            .submitted
+            .is_some_and(|before| view.success(SAVE) > before)
+        {
+            self.rule = Default::default();
+        }
+        let Some(rules) = view.data(LIST).as_array() else {
+            if view.loading(LIST) {
+                ui.spinner();
+            } else if ui.button(view.t("common.retry")).clicked() {
+                view.actions.invalidate.push(LIST);
+            }
+            return;
+        };
+        let available = !view.loading(LIST)
+            && ![SAVE, TOGGLE, REMOVE].iter().any(|cmd| view.busy(cmd))
+            && self.removal.is_none();
+        ui.add_enabled_ui(available, |ui| self.rule.form(ui, view, rules));
+        let learned = rules.iter().filter(|rule| rule["source"] == "learned");
+        let count = learned.clone().count();
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                TextEdit::singleline(&mut self.search).hint_text(view.t("vocab.searchPlaceholder")),
+            );
+            ui.selectable_value(&mut self.filter, 0, view.t("vocab.filter.all"));
+            ui.selectable_value(
+                &mut self.filter,
+                4,
+                view.t("vocab.corrections.onlyLearned")
+                    .replace("{{count}}", &count.to_string()),
+            );
+            if ui
+                .add_enabled(
+                    available && count > 0 && self.rule.original.is_none(),
+                    egui::Button::new(view.t("vocab.corrections.removeAllLearned")),
+                )
+                .clicked()
+            {
+                let target = view
+                    .t("vocab.corrections.deleteLearnedTarget")
+                    .replace("{{count}}", &count.to_string());
+                let ids = learned.map(|rule| batch::key(rule).to_owned()).collect();
+                self.removal = Some(batch::Removal::new(
+                    view.t("vocab.corrections.deleteScope")
+                        .replace("{{target}}", &target),
+                    ids,
+                    true,
+                ));
+            }
+            if ui.button(view.t("common.refresh")).clicked() {
+                view.actions.invalidate.push(LIST);
+            }
+        });
+        self.update_filter(view.revision(LIST), self.filter, rules);
+        if self.visible.is_empty() {
+            ui.weak(view.t(if rules.is_empty() {
+                "vocab.corrections.empty"
+            } else {
+                "vocab.searchEmpty"
+            }));
+        }
+        ui.add_enabled_ui(available && self.rule.original.is_none(), |ui| {
+            ScrollArea::vertical().show_rows(ui, 38.0, self.visible.len(), |ui, range| {
+                for position in range {
+                    let rule = &rules[self.visible[position]];
+                    let target = summary(rule);
+                    ui.horizontal(|ui| {
+                        ui.set_height(38.0);
+                        let mut enabled = rule["enabled"].as_bool().unwrap_or(true);
+                        let hint = view.t(if enabled {
+                            "vocab.corrections.tipDisabled"
+                        } else {
+                            "vocab.corrections.tipEnabled"
+                        });
+                        if ui
+                            .add(egui::Checkbox::without_text(&mut enabled))
+                            .on_hover_text(hint)
+                            .changed()
+                        {
+                            view.run(TOGGLE, json!({"id":rule["id"],"enabled":enabled}), RULES);
+                        }
+                        if rule["source"] == "learned" {
+                            ui.weak(view.t("vocab.corrections.learnedBadge"))
+                                .on_hover_text(view.t("vocab.corrections.learnedTip"));
+                        }
+                        ui.add_sized(
+                            [(ui.available_width() - 82.0).max(24.0), 32.0],
+                            egui::Label::new(target.as_str()).truncate(),
+                        )
+                        .on_hover_text(&target);
+                        if design::icon_button(ui, "line-pencil", view.t("vocab.edit"), 30.0, true)
+                            .clicked()
+                        {
+                            self.rule = Draft {
+                                original: Some(rule.clone()),
+                                pattern: word(rule).into(),
+                                replacement: rule["replacement"]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .into(),
+                                submitted: None,
+                                focus: true,
+                            };
+                        }
+                        if design::icon_button(
+                            ui,
+                            "line-trash",
+                            view.t("vocab.corrections.removeAria"),
+                            30.0,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            view.confirm(
+                                view.t("vocab.corrections.deleteScope")
+                                    .replace("{{target}}", &target),
+                                REMOVE,
+                                json!({"id":rule["id"]}),
+                                RULES,
+                            );
+                        }
+                    });
+                }
+            });
+        });
+    }
+}

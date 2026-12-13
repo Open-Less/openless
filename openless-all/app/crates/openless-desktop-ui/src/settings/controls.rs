@@ -15,6 +15,11 @@ impl Draft {
         let text = match source {
             Value::String(text) => text.clone(),
             Value::Null => String::new(),
+            Value::Array(lines) => lines
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n"),
             value => value.to_string(),
         };
         Self {
@@ -239,7 +244,9 @@ impl Settings {
         let Some(source) = view
             .prefs()
             .pointer(pointer)
-            .filter(|value| value.is_string())
+            .filter(|value| {
+                value.is_string() || (pointer == "/selectionVoiceEditKeywords" && value.is_array())
+            })
             .cloned()
         else {
             return;
@@ -259,7 +266,19 @@ impl Settings {
             let response = ui.add_enabled(!draft.submitted, edit);
             draft.focused = response.has_focus();
             if response.changed() {
-                draft.candidate = Some(Value::String(draft.text.clone()));
+                draft.candidate = Some(if source.is_array() {
+                    Value::Array(
+                        draft
+                            .text
+                            .lines()
+                            .map(str::trim)
+                            .filter(|line| !line.is_empty())
+                            .map(Value::from)
+                            .collect(),
+                    )
+                } else {
+                    Value::String(draft.text.clone())
+                });
             }
         });
         ui.add_space(6.0);

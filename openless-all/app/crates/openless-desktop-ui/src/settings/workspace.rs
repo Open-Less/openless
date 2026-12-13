@@ -51,7 +51,7 @@ impl Navigation {
         false
     }
 
-    fn rail(&mut self, ui: &mut Ui, view: &View<'_>, compact: bool) -> bool {
+    fn rail(&mut self, ui: &mut Ui, view: &View<'_>, compact: bool, locked: bool) -> bool {
         let mut close = false;
         let padding = Margin {
             top: if cfg!(target_os = "macos") { 48 } else { 20 },
@@ -62,6 +62,9 @@ impl Navigation {
         let frame = Frame::new().fill(design::sidebar(ui)).inner_margin(padding);
         if compact {
             Panel::top("settings-compact").frame(frame).show(ui, |ui| {
+                if locked {
+                    ui.disable();
+                }
                 ui.horizontal(|ui| {
                     close = ui.button(view.t("uiRefinement.back")).clicked();
                     ui.menu_button(view.t("modal.categoriesLabel"), |ui| {
@@ -78,6 +81,9 @@ impl Navigation {
                 .show_separator_line(false)
                 .frame(frame)
                 .show(ui, |ui| {
+                    if locked {
+                        ui.disable();
+                    }
                     ui.spacing_mut().item_spacing.y = 0.0;
                     close = rail_row(
                         ui,
@@ -265,7 +271,9 @@ impl Settings {
     pub(crate) fn show_workspace(&mut self, ui: &mut Ui, view: &mut View<'_>) -> bool {
         view.read("get_platform_capabilities");
         let compact = ui.available_width() < 760.0;
-        let accept_keys = !self.capturing()
+        let locked =
+            self.capturing() || (self.navigation.section == "services" && self.services.pending());
+        let accept_keys = !locked
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.memory(|memory| memory.allows_interaction(ui.layer_id()));
         if accept_keys && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -280,12 +288,12 @@ impl Settings {
             }
             ui.ctx().request_repaint();
         }
-        if self.navigation.rail(ui, view, compact) {
+        if self.navigation.rail(ui, view, compact, locked) {
             return true;
         }
         let searching = !self.navigation.query.trim().is_empty();
         let section = self.navigation.section;
-        if section != "shortcuts" || searching {
+        if (section != "shortcuts" && self.navigation.page != Some("recording")) || searching {
             self.capture = None;
         }
         if section != "services" || searching {
@@ -297,7 +305,7 @@ impl Settings {
             self.cloud.clear_sensitive();
         }
         let page = self.navigation.page;
-        if page != Some("webSearch") || searching || !ui.input(|input| input.focused) {
+        if page != Some("webSearch") || searching {
             self.search_settings = super::advanced::Search::default();
         }
         let active = PAGES
@@ -434,18 +442,26 @@ impl Settings {
             "connections" => self.network(ui, view),
             "startupDiagnostics" => {
                 crate::ui::panel(ui).show(ui, |ui| {
-                    ui.monospace(serde_json::to_string_pretty(&self.startup).unwrap_or_default());
+                    let mut timings: Vec<_> = self.startup.iter().collect();
+                    timings.sort_by_key(|(_, elapsed)| **elapsed);
+                    for (name, elapsed) in timings {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(*name);
+                            ui.monospace(format!("{elapsed} ms"));
+                        });
+                    }
                 });
             }
             "webSearch" => self.search_settings.show(ui, view),
-            "cloudServices" | "customSyncServer" => self.cloud.show(ui, view),
+            "cloudServices" => self.cloud.show(ui, view),
+            "customSyncServer" => self.cloud.server(ui, view),
             "appearance" => self.appearance(ui, view),
             "privacy" => self.privacy(ui, view),
             "debug" => self.debug(ui, view),
             "cursorContext" => self.cursor_context(ui, view),
             "voiceEnhancement" => self.audio(ui, view),
             "polishStrategy" => self.polish_strategy(ui, view),
-            "askEntry" | "askHistory" | "intentRouting" => self.ask(ui, view),
+            "askEntry" | "askHistory" | "intentRouting" => self.ask(ui, view, target),
             "dictationReferences" => self.toggle(
                 ui,
                 view,

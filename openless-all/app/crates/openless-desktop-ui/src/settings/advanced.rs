@@ -149,7 +149,19 @@ pub(super) struct Search {
     saved: Option<u64>,
 }
 
+impl Drop for Search {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
 impl Search {
+    fn wipe(&mut self) {
+        let mut bytes = std::mem::take(&mut self.value).into_bytes();
+        bytes.fill(0);
+        std::hint::black_box(bytes);
+    }
+
     pub(super) fn show(&mut self, ui: &mut egui::Ui, view: &mut View<'_>) {
         view.read(READ);
         let source = view.data(READ);
@@ -161,10 +173,11 @@ impl Search {
             }
             return;
         }
-        if self.revision != view.revision(READ) {
+        let committed = self.saved.is_some_and(|before| view.success(SAVE) > before);
+        if self.revision != view.revision(READ) && (committed || self.value.is_empty()) {
             self.provider = source["provider"].as_str().unwrap_or("free").to_owned();
             self.revision = view.revision(READ);
-            self.value.clear();
+            self.wipe();
         }
         let chinese = view.locale.starts_with("zh");
         let names = [
@@ -192,6 +205,9 @@ impl Search {
             ("off", if chinese { "关闭" } else { "Off" }),
         ];
         design::panel(ui).show(ui, |ui| {
+            if view.busy(SAVE) || view.loading(READ) {
+                ui.disable();
+            }
             ui.set_width(ui.available_width());
             ui.label(if chinese {
                 "搜索服务"
@@ -210,7 +226,7 @@ impl Search {
                             .selectable_value(&mut self.provider, key.into(), label)
                             .changed()
                         {
-                            self.value.clear();
+                            self.wipe();
                             self.saved = None;
                         }
                     }
@@ -231,12 +247,16 @@ impl Search {
                 } else {
                     ""
                 };
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.value)
-                        .password(key)
-                        .hint_text(hint)
-                        .desired_width(320.0),
-                );
+                let mut field = egui::TextEdit::singleline(&mut self.value)
+                    .password(key)
+                    .hint_text(hint)
+                    .desired_width(320.0)
+                    .show(ui);
+                field.state.clear_undoer();
+                field.state.store(ui.ctx(), field.response.id);
+                if field.response.changed() {
+                    self.saved = None;
+                }
             }
             let draft = self.value.trim();
             let valid = if draft.is_empty() {
@@ -258,7 +278,6 @@ impl Search {
                 }
                 self.saved = Some(view.success(SAVE));
                 view.run(SAVE, update, &[READ]);
-                self.value.clear();
             }
             if !changed
                 && self

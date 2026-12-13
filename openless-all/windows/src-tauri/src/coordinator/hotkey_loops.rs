@@ -191,50 +191,19 @@ pub(super) fn hotkey_supervisor_loop(inner: Arc<Inner>) {
             mode: target.dictation_mode,
             keys: None,
         };
-        let (tx, rx) = mpsc::channel::<HotkeyEvent>();
-        let cancel_tx = spawn_esc_cancel_bridge(&inner);
-        let combo_tx = spawn_combo_abort_bridge(&inner, handle_trigger_combined);
-        match HotkeyMonitor::start(binding, tx, cancel_tx, combo_tx) {
-            Ok(monitor) => {
-                configure_shift_translation(&inner, &monitor);
-                let adapter = monitor.kind();
-                *inner.hotkey.lock() = Some(monitor);
+        let coordinator = Coordinator { inner: Arc::clone(&inner) };
+        match coordinator.try_ensure_modifier_hotkey_monitor(binding) {
+            Ok(()) => {
                 crate::ask_window::hotkey::set_binding(&target.dictation, target.dictation_mode);
-                if let Some(monitor) = inner.hotkey.lock().as_ref() {
-                    let (qa_trigger, selection_polish_trigger, translation_trigger) =
-                        modifier_shortcut_triggers(&inner);
-                    monitor.update_modifier_shortcuts(
-                        qa_trigger,
-                        selection_polish_trigger,
-                        translation_trigger,
-                    );
-                }
-                *inner.hotkey_status.lock() = HotkeyStatus {
-                    adapter,
-                    state: HotkeyStatusState::Installed,
-                    message: Some(format!("{} 已安装", adapter.display_name())),
-                    last_error: None,
-                };
+                coordinator.update_modifier_shortcut_bindings();
                 log::info!(
                     "[coord] hotkey listener installed (after {} attempt(s))",
                     attempts + 1
                 );
-                let inner_clone = Arc::clone(&inner);
-                std::thread::Builder::new()
-                    .name("openless-hotkey-bridge".into())
-                    .spawn(move || hotkey_bridge_loop(inner_clone, rx))
-                    .ok();
                 return;
             }
-            Err(e) => {
+            Err(error_message) => {
                 attempts += 1;
-                let error_message = e.message.clone();
-                *inner.hotkey_status.lock() = HotkeyStatus {
-                    adapter: capability.adapter,
-                    state: HotkeyStatusState::Failed,
-                    message: Some(error_message.clone()),
-                    last_error: Some(e),
-                };
                 if attempts <= 3 || attempts % 10 == 0 {
                     log::warn!(
                         "[coord] hotkey listener attempt #{attempts} failed: {}; retrying in 3s",

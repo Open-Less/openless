@@ -254,7 +254,7 @@ fn publish_capsule_payload_locked(inner: &Arc<Inner>, payload: CapsulePayload) -
 
 /// Native or WebView capsule presentation plus the `capsule:state` events. On Windows this
 /// runs on the event-loop thread; other platforms keep their existing dispatch behavior.
-fn present_capsule_payload(
+pub(super) fn present_capsule_payload(
     inner: &Arc<Inner>,
     payload: CapsulePayload,
     event_epoch: u64,

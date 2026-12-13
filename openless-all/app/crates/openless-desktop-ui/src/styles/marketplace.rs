@@ -1,5 +1,14 @@
 use super::*;
 
+const MINE: &str = "marketplace_my_packs";
+const LIKES: &str = "marketplace_my_likes";
+const UPLOAD: &str = "marketplace_upload";
+const INSTALL: &str = "marketplace_install";
+const DOWNLOAD: &str = "marketplace_download";
+const LIKE: &str = "marketplace_like";
+const LOGOUT: &str = "marketplace_logout";
+const PAGE_SIZE: usize = 24;
+
 #[derive(Default)]
 pub(super) struct Marketplace {
     search: String,
@@ -7,232 +16,417 @@ pub(super) struct Marketplace {
     search_at: f64,
     sort: u8,
     mine: bool,
+    extra: usize,
     refresh: u64,
     selected: Option<String>,
-    download_path: String,
-    upload_open: bool,
-    upload_pack: String,
-    upload_origin: Option<String>,
-    upload_before: Option<u64>,
-    install_before: Option<u64>,
-    visible: Vec<usize>,
-    filter_stamp: Option<(u64, u64, String, u8, bool, bool)>,
+    owner: Option<String>,
+    upload: Option<Upload>,
+    install: Option<(String, u64)>,
+    download: Option<String>,
+    notice: Option<String>,
+    withdrawn: u64,
 }
 
 #[derive(Default)]
-pub(crate) struct Login {
-    login_open: bool,
-    login_attempt: u64,
-    poll_attempt: u64,
-    poll_at: f64,
-    poll_revision: u64,
-    flow_started_at: f64,
-    cancel_before: Option<u64>,
-    active_flow: String,
-    poll_flow: String,
+struct Upload {
+    selected: String,
+    origin: Option<(String, String)>,
+    submitted: Option<u64>,
+}
+
+fn file_name(item: &Value) -> String {
+    fn part(value: &str) -> String {
+        value
+            .trim()
+            .split(|c: char| c.is_whitespace() || c.is_control() || "<>:\"/\\|?*-".contains(c))
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+            .trim_matches(['.', '-'])
+            .to_lowercase()
+    }
+    let name = part(text(item, "name"));
+    let name = if name.is_empty() { "style-pack" } else { &name };
+    let version = part(text(item, "version"));
+    let version = version
+        .strip_prefix('v')
+        .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+        .unwrap_or(&version);
+    if version.is_empty() {
+        format!("{name}.zip")
+    } else {
+        format!("{name}-v{version}.zip")
+    }
+}
+
+fn ready(ui: &mut egui::Ui, view: &mut crate::View<'_>, key: &'static str) -> bool {
+    if view.loading(key) || !view.settled(key) {
+        ui.spinner();
+    } else if view.data(key).is_null() {
+        ui.weak(view.t("common.operationFailed"));
+        if ui.button(view.t("common.retry")).clicked() {
+            view.actions.invalidate.push(key);
+        }
+    } else {
+        return true;
+    }
+    false
 }
 
 impl Marketplace {
     pub(super) fn show(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         view.read(AUTH);
-        let signed_in = flag(view.data(AUTH), "signedIn");
-        if signed_in {
-            view.read("marketplace_my_likes");
-            view.query(
-                "marketplace_my_packs",
-                "marketplace_my_packs",
-                json!({"refresh":self.refresh}),
-            );
-        }
-        if self
-            .upload_before
-            .is_some_and(|previous| view.success("marketplace_upload") > previous)
-        {
-            self.upload_open = false;
-            self.upload_before = None;
-        }
-        if self
-            .install_before
-            .is_some_and(|previous| view.success("marketplace_install") > previous)
-        {
-            self.selected = None;
-            self.install_before = None;
-        }
         header(ui, view.t("marketplace.title"), view.t("marketplace.desc"));
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.mine, false, view.t("marketplace.title"));
-            ui.add_enabled_ui(signed_in, |ui| {
-                ui.selectable_value(
-                    &mut self.mine,
-                    true,
-                    view.t("marketplace.myPacks.buttonLabel"),
-                );
-                if ui.button(view.t("marketplace.uploadBtn")).clicked() {
-                    self.upload_open = true;
-                    self.upload_origin = None;
-                    self.upload_pack.clear();
+        let login = text(view.prefs(), "marketplaceDevLogin").trim();
+        let auth_pending =
+            view.loading(AUTH) || view.busy(LOGOUT) || view.busy("update_setting_fields");
+        let signed_in = !auth_pending && flag(view.data(AUTH), "signedIn");
+        if !auth_pending && self.owner.as_deref() != signed_in.then_some(login) {
+            self.owner = signed_in.then(|| login.to_owned());
+            self.mine = false;
+            self.selected = None;
+            self.upload = None;
+            self.notice = None;
+            if self.sort == 2 {
+                self.sort = 0;
+            }
+        }
+        if signed_in {
+            let account =
+                json!({"login":login,"authRevision":view.revision(AUTH),"refresh":self.refresh});
+            view.query(LIKES, LIKES, account.clone());
+            if self.mine {
+                view.query(MINE, MINE, account);
+            }
+        }
+        if let Some((name, before)) = &self.install {
+            if !view.busy(INSTALL) {
+                if view.success(INSTALL) > *before {
+                    self.notice = Some(view.t("marketplace.installed").replace("{{name}}", name));
                 }
-            });
-            if !signed_in && ui.button(view.t("marketplace.oauth.loginBtn")).clicked() {
+                self.install = None;
+            }
+        }
+        if !view.busy(DOWNLOAD) {
+            self.download = None;
+        }
+        if view.success("marketplace_delete") > self.withdrawn {
+            self.withdrawn = view.success("marketplace_delete");
+            self.selected = None;
+            self.notice = Some(view.t("marketplace.detail.withdrawSuccess").into());
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(
+                    !self.mine && self.selected.is_none(),
+                    view.t("marketplace.title"),
+                )
+                .clicked()
+            {
+                self.switch(false);
+            }
+            if auth_pending {
+                ui.spinner();
+                return;
+            }
+            if signed_in {
+                if ui
+                    .selectable_label(self.mine, view.t("marketplace.myPacks.buttonLabel"))
+                    .clicked()
+                {
+                    self.switch(true);
+                }
+                if action(ui, view, UPLOAD, "marketplace.uploadBtn", true) {
+                    self.upload = Some(Upload::default());
+                }
+                let user = if login.is_empty() {
+                    "GitHub".to_owned()
+                } else {
+                    format!("@{login}")
+                };
+                if ui
+                    .button(user)
+                    .on_hover_text(
+                        view.t("marketplace.oauth.reloginTooltip")
+                            .replace("{{login}}", login),
+                    )
+                    .clicked()
+                {
+                    view.actions.sign_in = true;
+                }
+                if action(
+                    ui,
+                    view,
+                    LOGOUT,
+                    "cloudSyncE2ee.signOut",
+                    !view.busy(UPLOAD),
+                ) {
+                    view.run(
+                        LOGOUT,
+                        Value::Null,
+                        &[AUTH, LIKES, MINE, DETAIL, "cloud_sync_e2ee_status"],
+                    );
+                }
+            } else if ui.button(view.t("marketplace.oauth.title")).clicked() {
                 view.actions.sign_in = true;
             }
         });
-        if self.upload_open {
-            self.upload(ui, view, signed_in);
+        if let Some(notice) = &self.notice {
+            if ui.button(format!("{notice}  ×")).clicked() {
+                self.notice = None;
+            }
+        }
+        if auth_pending && (self.mine || self.sort == 2 || self.upload.is_some()) {
+            return;
+        }
+        if let Some(upload) = &mut self.upload {
+            if upload
+                .submitted
+                .is_some_and(|before| view.success(UPLOAD) > before)
+            {
+                self.notice = Some(view.t("marketplace.uploaded").into());
+                self.upload = None;
+                ui.ctx().request_repaint();
+            } else {
+                let title = upload
+                    .origin
+                    .as_ref()
+                    .map(|(_, name)| {
+                        view.t("marketplace.upload.updateTitle")
+                            .replace("{{name}}", name)
+                    })
+                    .unwrap_or_else(|| view.t("marketplace.uploadTitle").into());
+                if crate::ui::dialog(ui, "styles-upload", &title, 450.0, |ui| {
+                    upload.show(ui, view, login)
+                }) && !view.busy(UPLOAD)
+                {
+                    self.upload = None;
+                }
+            }
         }
         if self.selected.is_some() {
             self.detail(ui, view, signed_in);
             return;
         }
+        self.list(ui, view, signed_in);
+    }
+
+    fn switch(&mut self, mine: bool) {
+        if mine != self.mine {
+            self.mine = mine;
+            self.search.clear();
+            self.submitted_search.clear();
+            self.extra = 0;
+        }
+        self.selected = None;
+        self.notice = None;
+    }
+
+    fn list(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, signed_in: bool) {
         let now = ui.input(|input| input.time);
+        let hint = if self.mine {
+            "marketplace.myPacks.searchPlaceholder"
+        } else {
+            "marketplace.searchPlaceholder"
+        };
         if ui
             .add(
                 egui::TextEdit::singleline(&mut self.search)
-                    .hint_text(view.t("marketplace.searchPlaceholder"))
+                    .hint_text(view.t(hint))
                     .desired_width(f32::INFINITY),
             )
             .changed()
         {
             self.search_at = now + 0.3;
         }
-        if self.submitted_search != self.search {
-            if now >= self.search_at {
-                self.submitted_search.clone_from(&self.search);
-            } else {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(300));
-            }
-        }
+        let old_sort = self.sort;
         ui.horizontal_wrapped(|ui| {
             if !self.mine {
                 ui.selectable_value(&mut self.sort, 0, view.t("marketplace.sortPopular"));
                 ui.selectable_value(&mut self.sort, 1, view.t("marketplace.sortNew"));
-                ui.add_enabled_ui(signed_in, |ui| {
-                    ui.selectable_value(&mut self.sort, 2, view.t("marketplace.sortLiked"));
-                });
+                if ui
+                    .selectable_label(self.sort == 2, view.t("marketplace.sortLiked"))
+                    .clicked()
+                {
+                    if signed_in {
+                        self.sort = 2;
+                    } else {
+                        view.actions.sign_in = true;
+                    }
+                }
             }
             if ui.button(view.t("common.refresh")).clicked() {
                 self.refresh += 1;
+                view.actions.invalidate.extend([AUTH, DETAIL]);
             }
         });
-        if self.mine && !signed_in {
-            ui.weak(view.t("marketplace.modal.notLoggedInLabel"));
+        if old_sort != self.sort {
+            self.extra = 0;
+        }
+        if self.submitted_search != self.search {
+            if now < self.search_at && !self.mine {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(300));
+                ui.spinner();
+                return;
+            }
+            self.submitted_search.clone_from(&self.search);
+            self.extra = 0;
+        }
+        let limit = PAGE_SIZE + self.extra;
+        let source = if self.mine { MINE } else { MARKET };
+        if !self.mine {
+            view.query(MARKET, "marketplace_list", json!({"query":self.submitted_search.trim(),"sort":if self.sort==1 {"new"} else {"popular"},"limit":limit,"refresh":self.refresh}));
+        } else if !signed_in {
             return;
         }
-        view.query(MARKET, "marketplace_list", json!({"query":self.submitted_search,"sort":if self.sort == 1 {"new"} else {"popular"},"limit":50,"refresh":self.refresh}));
-        let source = if self.mine {
-            "marketplace_my_packs"
-        } else {
-            MARKET
-        };
+        if !ready(ui, view, source) || (!self.mine && self.sort == 2 && !ready(ui, view, LIKES)) {
+            return;
+        }
         let items = array(view.data(source));
-        let likes = array(view.data("marketplace_my_likes"));
-        let stamp = (
-            view.revision(source),
-            view.revision("marketplace_my_likes"),
-            self.submitted_search.clone(),
-            self.sort,
-            self.mine,
-            signed_in,
-        );
-        if self.filter_stamp.as_ref() != Some(&stamp) {
-            let search = self.submitted_search.trim().to_lowercase();
-            self.visible.clear();
-            for (index, item) in items.iter().enumerate() {
-                if self.mine {
-                    if matches!(text(item, "state"), "withdrawn" | "superseded") {
-                        continue;
-                    }
-                    if !search.is_empty()
-                        && !text(item, "name").to_lowercase().contains(&search)
-                        && !text(item, "description").to_lowercase().contains(&search)
-                        && !array(&item["tags"]).iter().any(|tag| {
+        let search = self.submitted_search.trim().to_lowercase();
+        let visible: Vec<_> = items
+            .iter()
+            .filter(|item| {
+                if !self.mine {
+                    return self.sort != 2 || array(view.data(LIKES)).contains(&item["id"]);
+                }
+                !matches!(text(item, "state"), "withdrawn" | "superseded")
+                    && (search.is_empty()
+                        || ["name", "description"]
+                            .iter()
+                            .any(|field| text(item, field).to_lowercase().contains(&search))
+                        || array(&item["tags"]).iter().any(|tag| {
                             tag.as_str()
                                 .unwrap_or_default()
                                 .to_lowercase()
                                 .contains(&search)
-                        })
-                    {
-                        continue;
-                    }
-                } else if self.sort == 2
-                    && (!signed_in || !likes.iter().any(|id| id == &item["id"]))
-                {
-                    continue;
-                }
-                self.visible.push(index);
-            }
-            self.filter_stamp = Some(stamp);
-        }
-        if self.visible.is_empty() {
-            pending(
-                ui,
-                view,
-                source,
-                if self.mine {
-                    "marketplace.myPacks.emptyTitle"
-                } else if self.sort == 2 {
-                    "marketplace.likedEmpty"
-                } else {
-                    "marketplace.empty"
-                },
+                        }))
+            })
+            .collect();
+        if visible.is_empty() {
+            ui.weak(view.t(match (self.mine, self.sort, search.is_empty()) {
+                (true, _, false) => "marketplace.myPacks.noMatch",
+                (true, _, true) => "marketplace.myPacks.emptyTitle",
+                (false, 2, _) => "marketplace.likedEmpty",
+                _ => "marketplace.empty",
+            }));
+        } else if self.mine {
+            let pending = visible
+                .iter()
+                .filter(|item| item["state"] == "pending")
+                .count();
+            let summary = view.t(if pending == 0 {
+                "marketplace.myPacks.summary"
+            } else {
+                "marketplace.myPacks.summaryPending"
+            });
+            ui.weak(
+                summary
+                    .replace("{{count}}", &visible.len().to_string())
+                    .replace("{{pending}}", &pending.to_string()),
             );
         }
         let columns = ((ui.available_width() / 310.0).floor() as usize).clamp(1, 3);
-        let mut offset = 0;
-        while offset < self.visible.len() {
+        for row in visible.chunks(columns) {
             ui.columns(columns, |panels| {
-                for (column, panel) in panels.iter_mut().enumerate() {
-                    let Some(index) = self.visible.get(offset + column) else {
-                        continue;
-                    };
-                    let Some(item) = items.get(*index) else {
-                        continue;
-                    };
+                for (panel, &item) in panels.iter_mut().zip(row) {
                     panel.push_id(text(item, "id"), |ui| {
                         card(ui, |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(text(item, "name")).strong().size(16.0),
-                                    )
-                                    .wrap(),
-                                )
-                                .clicked()
-                            {
+                            let name = RichText::new(text(item, "name")).strong().size(16.0);
+                            if ui.add(egui::Button::new(name).wrap()).clicked() {
                                 self.selected = Some(text(item, "id").to_owned());
-                                self.download_path.clear();
+                                self.notice = None;
+                                view.actions.invalidate.push(DETAIL);
+                                ui.ctx().request_repaint();
                             }
-                            ui.weak(format!(
-                                "@{} · v{}",
-                                text(item, "authorLogin"),
-                                text(item, "version")
-                            ));
-                            ui.label(text(item, "description"));
-                            ui.horizontal_wrapped(|ui| {
-                                for tag in array(&item["tags"]) {
-                                    badge(ui, tag.as_str().unwrap_or_default());
-                                }
-                            });
-                            stats(ui, item, view);
+                            summary(ui, item, view);
                             if self.mine {
-                                badge(ui, view.t(state_key(text(item, "state"))));
                                 ui.horizontal_wrapped(|ui| {
-                                    if ui
-                                        .button(view.t("marketplace.myPacks.actions.update"))
-                                        .clicked()
-                                    {
-                                        self.open_update(item, view);
+                                    if action(
+                                        ui,
+                                        view,
+                                        UPLOAD,
+                                        "marketplace.myPacks.actions.update",
+                                        true,
+                                    ) {
+                                        self.upload = Some(Upload::update(item, view));
+                                        ui.ctx().request_repaint();
                                     }
                                     withdraw(ui, view, item);
                                 });
+                            } else {
+                                self.actions(ui, view, item, signed_in);
                             }
-                        });
+                        })
                     });
                 }
             });
-            offset += columns;
         }
+        if !self.mine && items.len() >= limit && ui.button(view.t("nav.more")).clicked() {
+            self.extra += PAGE_SIZE;
+        }
+    }
+
+    fn actions(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &mut crate::View<'_>,
+        item: &Value,
+        signed_in: bool,
+    ) {
+        let id = text(item, "id");
+        ui.horizontal_wrapped(|ui| {
+            let likes_ready = !view.loading(LIKES) && view.data(LIKES).is_array();
+            let liked = signed_in && likes_ready && array(view.data(LIKES)).contains(&item["id"]);
+            if ui
+                .add_enabled(
+                    !view.busy(LIKE) && !view.loading(AUTH),
+                    egui::Button::new(view.t("marketplace.likeBtn")).selected(liked),
+                )
+                .clicked()
+            {
+                if signed_in {
+                    view.run(LIKE, json!({"packId":id}), &[MARKET, DETAIL, MINE, LIKES]);
+                } else {
+                    view.actions.sign_in = true;
+                }
+            }
+            let downloading = self.download.as_deref() == Some(id);
+            if action(
+                ui,
+                view,
+                DOWNLOAD,
+                if downloading {
+                    "marketplace.downloadingZipBtn"
+                } else {
+                    "marketplace.downloadZipBtn"
+                },
+                true,
+            ) {
+                self.download = Some(id.to_owned());
+                view.run(
+                    DOWNLOAD,
+                    json!({"packId":id,"fileName":file_name(item)}),
+                    &[MARKET, DETAIL, MINE],
+                );
+            }
+            if action(ui, view, INSTALL, "marketplace.installBtn", true) {
+                self.install = Some((text(item, "name").to_owned(), view.success(INSTALL)));
+                view.run(
+                    INSTALL,
+                    json!({"packId":id}),
+                    &[
+                        PACKS,
+                        ROUTING,
+                        MARKET,
+                        DETAIL,
+                        MINE,
+                        "get_settings_snapshot",
+                    ],
+                );
+            }
+        });
     }
 
     fn detail(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, signed_in: bool) {
@@ -240,304 +434,142 @@ impl Marketplace {
             self.selected = None;
             return;
         }
-        let Some(selected) = self.selected.as_deref() else {
+        let Some(id) = self.selected.as_deref() else {
             return;
         };
-        view.query(DETAIL, "marketplace_detail", json!({"packId":selected}));
-        let detail = view.data(DETAIL);
-        if text(detail, "id") != selected {
-            pending(ui, view, DETAIL, "common.operationFailed");
+        view.query(
+            DETAIL,
+            "marketplace_detail",
+            json!({"packId":id,"refresh":self.refresh,"owner":self.owner}),
+        );
+        if !ready(ui, view, DETAIL) {
+            return;
+        }
+        let item = view.data(DETAIL);
+        if text(item, "id") != id {
+            if ui.button(view.t("common.retry")).clicked() {
+                view.actions.invalidate.push(DETAIL);
+            }
             return;
         }
         card(ui, |ui| {
-            ui.heading(text(detail, "name"));
-            ui.weak(format!(
-                "@{} · v{}",
-                text(detail, "authorLogin"),
-                text(detail, "version")
+            ui.heading(text(item, "name"));
+            summary(ui, item, view);
+            ui.label(format!(
+                "{} · {}",
+                view.t("style.pack.metaBaseMode"),
+                text(item, "baseMode")
             ));
-            ui.label(text(detail, "description"));
-            stats(ui, detail, view);
-            let origin = text(detail, "originAuthorLogin");
-            if !origin.is_empty() {
-                ui.weak(interpolate(
-                    view.t("marketplace.derivativeBadge"),
-                    &[("login", origin)],
-                ));
+            if text(item, "state") == "approved" {
+                self.actions(ui, view, item, signed_in);
             }
+            if signed_in {
+                withdraw(ui, view, item);
+            }
+            ui.separator();
             ui.horizontal_wrapped(|ui| {
-                if action(
-                    ui,
-                    view,
-                    "marketplace_install",
-                    "marketplace.installBtn",
-                    true,
-                ) {
-                    self.install_before = Some(view.success("marketplace_install"));
-                    view.run(
-                        "marketplace_install",
-                        json!({"packId":selected}),
-                        &[PACKS, ROUTING, MARKET, DETAIL, "get_settings_snapshot"],
-                    );
-                }
-                let liked = signed_in
-                    && array(view.data("marketplace_my_likes"))
-                        .iter()
-                        .any(|id| id == &detail["id"]);
-                if ui
-                    .add_enabled(
-                        signed_in && !view.busy("marketplace_like"),
-                        egui::Button::new(view.t("marketplace.likeBtn")).selected(liked),
-                    )
-                    .clicked()
-                {
-                    view.run(
-                        "marketplace_like",
-                        json!({"packId":selected}),
-                        MARKET_INVALIDATE,
-                    );
-                }
-                let login = view.prefs()["marketplaceDevLogin"]
-                    .as_str()
-                    .unwrap_or_default();
-                if signed_in && !login.is_empty() && text(detail, "authorLogin") == login {
-                    withdraw(ui, view, detail);
+                ui.strong(view.t("style.pack.fullPromptTitle"));
+                if ui.button(view.t("common.copy")).clicked() {
+                    ui.ctx().copy_text(text(item, "prompt").to_owned());
                 }
             });
-            egui::CollapsingHeader::new(view.t("marketplace.downloadZipBtn")).show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.download_path)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("/…/style.zip"),
-                );
-                if action(
-                    ui,
-                    view,
-                    "marketplace_download",
-                    "marketplace.downloadZipBtn",
-                    !self.download_path.trim().is_empty(),
-                ) {
-                    view.run(
-                        "marketplace_download",
-                        json!({"packId":selected,"targetPath":self.download_path.trim()}),
-                        &[],
-                    );
-                }
-            });
-            egui::CollapsingHeader::new(view.t("style.pack.fullPromptTitle")).show(ui, |ui| {
-                ui.label(text(detail, "prompt"));
-            });
-        });
-    }
-
-    fn open_update(&mut self, item: &Value, view: &crate::View<'_>) {
-        self.upload_origin = Some(text(item, "id").to_owned());
-        self.upload_pack = array(view.data(PACKS))
-            .iter()
-            .find(|pack| {
-                text(pack, "kind") != "builtin"
-                    && text(pack, "name")
-                        .trim()
-                        .eq_ignore_ascii_case(text(item, "name").trim())
-            })
-            .map(|pack| text(pack, "id").to_owned())
-            .unwrap_or_default();
-        self.upload_open = true;
-    }
-
-    fn upload(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, signed_in: bool) {
-        card(ui, |ui| {
-            ui.strong(view.t("marketplace.uploadTitle"));
-            let packs = array(view.data(PACKS));
-            let mut count = 0;
-            for pack in packs.iter().filter(|pack| text(pack, "kind") != "builtin") {
-                count += 1;
-                ui.selectable_value(
-                    &mut self.upload_pack,
-                    text(pack, "id").to_owned(),
-                    pack_name(pack, view),
-                );
-            }
-            if count == 0 {
-                ui.weak(view.t("marketplace.uploadNoLocal"));
-            }
-            ui.horizontal_wrapped(|ui| {
-                if action(
-                    ui,
-                    view,
-                    "marketplace_upload",
-                    "marketplace.upload.confirmBtn",
-                    signed_in
-                        && packs.iter().any(|pack| {
-                            text(pack, "id") == self.upload_pack && text(pack, "kind") != "builtin"
-                        }),
-                ) {
-                    self.upload_before = Some(view.success("marketplace_upload"));
-                    view.run(
-                        "marketplace_upload",
-                        json!({"packId":self.upload_pack,"originPackId":self.upload_origin}),
-                        MARKET_INVALIDATE,
-                    );
-                }
-                if ui.button(view.t("common.cancel")).clicked() {
-                    self.upload_open = false;
-                }
-            });
+            ui.label(text(item, "prompt"));
         });
     }
 }
 
-impl Login {
-    pub(crate) fn show(&mut self, context: &egui::Context, view: &mut crate::View<'_>) {
-        self.login_open |= view.actions.sign_in;
-        if !self.login_open {
-            return;
+fn summary(ui: &mut egui::Ui, item: &Value, view: &crate::View<'_>) {
+    ui.weak(format!(
+        "@{} · v{}",
+        text(item, "authorLogin"),
+        text(item, "version")
+    ));
+    let description = text(item, "description").trim();
+    ui.label(if description.is_empty() {
+        view.t("marketplace.noDescription")
+    } else {
+        description
+    });
+    ui.horizontal_wrapped(|ui| {
+        for tag in array(&item["tags"]) {
+            badge(ui, tag.as_str().unwrap_or_default());
         }
-        let dialog = egui::Modal::new(egui::Id::unique("github-sign-in")).show(context, |ui| {
-            ui.set_max_width(400.0_f32.min(context.content_rect().width() - 48.0));
-            self.login(ui, view);
-        });
-        if dialog.should_close() && self.login_open {
-            self.cancel_before = Some(view.success("github_device_flow_cancel"));
-            view.run(
-                "github_device_flow_cancel",
-                json!({"flowId":self.active_flow}),
-                &["styles.oauth.flow", "styles.oauth.poll", AUTH],
+        let origin = text(item, "originAuthorLogin");
+        if !origin.is_empty() && origin != text(item, "authorLogin") {
+            ui.weak(
+                view.t("marketplace.derivativeBadge")
+                    .replace("{{login}}", origin),
             );
-            self.login_open = false;
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        stats(ui, item, view);
+        if !text(item, "state").is_empty() {
+            badge(ui, view.t(state_key(text(item, "state"))));
+        }
+        if let Some(date) = text(item, "updatedAt").get(..10) {
+            ui.weak(date);
+        }
+    });
+}
+
+impl Upload {
+    fn update(item: &Value, view: &crate::View<'_>) -> Self {
+        let name = text(item, "name");
+        let selected = array(view.data(PACKS))
+            .iter()
+            .find(|pack| {
+                text(pack, "kind") != "builtin"
+                    && text(pack, "name").trim().eq_ignore_ascii_case(name.trim())
+            })
+            .map(|pack| text(pack, "id").to_owned())
+            .unwrap_or_default();
+        Self {
+            selected,
+            origin: Some((text(item, "id").into(), name.into())),
+            submitted: None,
         }
     }
 
-    fn login(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
-        const FLOW: &str = "styles.oauth.flow";
-        const POLL: &str = "styles.oauth.poll";
-        let now = ui.input(|input| input.time);
-        if let Some(previous) = self.cancel_before {
-            if view.success("github_device_flow_cancel") > previous {
-                self.cancel_before = None;
-                self.login_attempt += 1;
-                self.flow_started_at = 0.0;
-                self.active_flow.clear();
-            } else {
-                ui.weak(view.t("common.loading"));
-                if !view.busy("github_device_flow_cancel")
-                    && ui.button(view.t("common.retry")).clicked()
-                {
-                    view.run(
-                        "github_device_flow_cancel",
-                        json!({"flowId":self.active_flow}),
-                        &[FLOW, POLL, AUTH],
-                    );
-                }
-                return;
-            }
+    fn show(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, login: &str) -> bool {
+        if view.busy(UPLOAD) {
+            ui.spinner();
+            return false;
         }
-        view.query(
-            FLOW,
-            "github_device_flow_start",
-            json!({"attempt":self.login_attempt}),
-        );
-        let flow = if view.loading(FLOW) {
-            &Value::Null
-        } else {
-            view.data(FLOW)
-        };
-        card(ui, |ui| {
-            ui.strong(view.t("marketplace.oauth.title"));
-            if flow.is_null() {
-                pending(ui, view, FLOW, "common.operationFailed");
+        ui.weak(view.t("marketplace.uploadHint").replace("{{login}}", login));
+        if self.origin.is_some() {
+            ui.weak(view.t("marketplace.upload.updateHint"));
+        }
+        if !ready(ui, view, PACKS) {
+            return ui.button(view.t("common.cancel")).clicked();
+        }
+        let mut available = false;
+        let mut any = false;
+        for pack in array(view.data(PACKS))
+            .iter()
+            .filter(|pack| text(pack, "kind") != "builtin")
+        {
+            any = true;
+            let label = format!("{} · v{}", pack_name(pack, view), text(pack, "version"));
+            ui.selectable_value(&mut self.selected, text(pack, "id").to_owned(), label);
+            available |= text(pack, "id") == self.selected;
+        }
+        if !any {
+            ui.weak(view.t("marketplace.uploadNoLocal"));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if action(ui, view, UPLOAD, "marketplace.upload.confirmBtn", available) {
+                self.submitted = Some(view.success(UPLOAD));
+                let origin = self.origin.as_ref().map(|(id, _)| id);
+                view.run(
+                    UPLOAD,
+                    json!({"packId":self.selected,"originPackId":origin}),
+                    MARKET_INVALIDATE,
+                );
             }
-            let flow_id = text(flow, "flowId");
-            if !flow_id.is_empty() {
-                if self.active_flow != flow_id {
-                    self.active_flow = flow_id.to_owned();
-                    self.flow_started_at = now;
-                    self.poll_at = now + flow["interval"].as_f64().unwrap_or(5.0).max(1.0);
-                    self.poll_revision = view.revision(POLL);
-                }
-                let uri = text(flow, "verificationUri");
-                if uri == "https://github.com/login/device" {
-                    ui.hyperlink_to(view.t("marketplace.oauth.openBrowserBtn"), uri);
-                }
-                ui.label(RichText::new(text(flow, "userCode")).monospace().size(22.0));
-                if ui.button(view.t("common.copy")).clicked() {
-                    ui.ctx().copy_text(text(flow, "userCode").to_owned());
-                }
-                let poll = if self.poll_flow == flow_id {
-                    view.data(POLL)
-                } else {
-                    &Value::Null
-                };
-                if view.revision(POLL) != self.poll_revision {
-                    self.poll_revision = view.revision(POLL);
-                    match text(poll, "kind") {
-                        "authorized" => {
-                            view.edit("marketplaceDevLogin", poll["login"].clone());
-                            view.actions.invalidate.extend([
-                                AUTH,
-                                "cloud_sync_e2ee_status",
-                                "marketplace_my_likes",
-                                "marketplace_my_packs",
-                            ]);
-                            self.login_open = false;
-                            self.login_attempt += 1;
-                            self.active_flow.clear();
-                            ui.ctx().request_repaint();
-                        }
-                        "slowDown" => {
-                            self.poll_at = now + flow["interval"].as_f64().unwrap_or(5.0) + 5.0;
-                        }
-                        _ => {}
-                    }
-                }
-                let expired =
-                    now - self.flow_started_at >= flow["expiresIn"].as_f64().unwrap_or(900.0);
-                if text(poll, "kind") == "error" {
-                    ui.label(text(poll, "message"));
-                }
-                if !expired
-                    && self.login_open
-                    && text(poll, "kind") != "error"
-                    && now >= self.poll_at
-                    && !view.loading(POLL)
-                {
-                    self.poll_attempt += 1;
-                    self.poll_flow = flow_id.to_owned();
-                    view.query(
-                        POLL,
-                        "github_device_flow_poll",
-                        json!({"flowId":flow_id,"attempt":self.poll_attempt}),
-                    );
-                    self.poll_at = now + flow["interval"].as_f64().unwrap_or(5.0).max(1.0);
-                }
-                ui.weak(view.t(if expired {
-                    "common.retry"
-                } else {
-                    "marketplace.oauth.waiting"
-                }));
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_secs(1));
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(view.t("common.retry")).clicked() {
-                    self.cancel_before = Some(view.success("github_device_flow_cancel"));
-                    view.run(
-                        "github_device_flow_cancel",
-                        json!({"flowId":flow["flowId"]}),
-                        &[FLOW, POLL],
-                    );
-                }
-                if ui.button(view.t("common.cancel")).clicked() {
-                    self.cancel_before = Some(view.success("github_device_flow_cancel"));
-                    view.run(
-                        "github_device_flow_cancel",
-                        json!({"flowId":flow["flowId"]}),
-                        &[FLOW, POLL, AUTH],
-                    );
-                    self.login_open = false;
-                }
-            });
-        });
+            ui.button(view.t("common.cancel")).clicked()
+        })
+        .inner
     }
 }
 

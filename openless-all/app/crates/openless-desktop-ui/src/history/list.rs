@@ -32,14 +32,10 @@ impl History {
             view.t("modal.clearSearch"),
             focus,
         );
-        let changed = search.changed()
-            || self
-                .filter_key
-                .as_ref()
-                .is_some_and(|(_, query)| query != &self.search);
-        if changed {
-            self.filter(items, view.revision("history"), notes);
-            ui.ctx().request_repaint();
+        let changed = search.changed() || self.query != self.search;
+        if search.changed() {
+            self.search_at = ui.ctx().time() + 0.3;
+            ui.ctx().request_repaint_after_secs(0.3);
         }
         if self.can_select || self.originals.is_some() {
             self.original_actions(ui, items, view);
@@ -50,17 +46,29 @@ impl History {
                 ui.add_space(24.0);
                 if view.loading("history") {
                     ui.spinner();
-                } else if !self.search.trim().is_empty() {
+                } else if !view.data("history").is_object() {
+                    ui.weak(view.t("emptyStates.failed.historyTitle"));
+                    if ui.button(view.t("emptyStates.tryAgain")).clicked() {
+                        view.actions.invalidate.push("history");
+                        ui.ctx().request_repaint();
+                    }
+                } else if !self.query.trim().is_empty() {
                     ui.weak(
                         view.t("history.searchNoMatch")
-                            .replace("{{query}}", self.search.trim()),
+                            .replace("{{query}}", self.query.trim()),
                     );
+                    if ui.button(view.t("emptyStates.clearSearch")).clicked() {
+                        self.search.clear();
+                        self.search_at = 0.0;
+                        ui.ctx().request_repaint();
+                    }
                 } else {
                     ui.weak(view.t(if notes {
                         "emptyStates.firstUse.quickNotesTitle"
                     } else {
                         "emptyStates.firstUse.historyTitle"
                     }));
+                    crate::overview::shortcut_hint(ui, view, notes);
                 }
             });
             return;
@@ -153,7 +161,10 @@ impl History {
                 };
                 if ui
                     .add_enabled(
-                        !view.loading("history") && selected.len() < eligible().count(),
+                        !view.loading("history")
+                            && view.data("history")["hasMore"] != true
+                            && self.query == self.search
+                            && selected.len() < eligible().count(),
                         egui::Button::new(view.t("history.selectAllOriginals")).frame(false),
                     )
                     .clicked()
@@ -164,7 +175,7 @@ impl History {
                 }
                 if ui
                     .add_enabled(
-                        !selected.is_empty(),
+                        !selected.is_empty() && self.query == self.search,
                         egui::Button::new(view.t("history.copyOriginals")),
                     )
                     .clicked()

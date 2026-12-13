@@ -283,7 +283,7 @@ impl Store {
         if !self.busy(command) {
             let session = args["sessionId"].as_str().map(str::to_owned);
             let style = args["stylePackId"].as_str().map(str::to_owned);
-            if matches!(command, "repolish" | "retranscribe_recording") {
+            if matches!(command, "repolish" | "retranscribe_recording" | "ask_window_open") {
                 self.entries.remove(command);
             }
             self.send(
@@ -352,13 +352,13 @@ impl Store {
     }
 
     pub(crate) fn receive(&mut self, message: Message) {
-        if let Message::Reply { id, .. } = &message {
-            if *id & (1_u64 << 63) != 0 {
-                if let Some(error) = self.shortcut.receive(&message) {
-                    self.error = Some(error);
-                }
-                return;
+        if matches!(message, Message::FnPressed { .. })
+            || matches!(&message, Message::Reply { id, .. } if *id & (1_u64 << 63) != 0)
+        {
+            if let Some(error) = self.shortcut.receive(&message) {
+                self.error = Some(error);
             }
+            return;
         }
         let (id, result) = match message {
             Message::Invalidate(keys) => {
@@ -421,6 +421,9 @@ impl Store {
                     if matches!(
                         command,
                         "repolish" | "retranscribe_recording" | crate::history::PLAYBACK
+                        | "begin_history_learning" | "submit_history_learning"
+                        | "accept_history_learning" | "pick_quick_note_directory"
+                        | "create_style_pack_from_template" | "create_channel"
                     ) || command.starts_with("cloud_sync_e2ee_")
                     {
                         if command == "repolish" {
@@ -442,6 +445,10 @@ impl Store {
                     }
                 }
                 Err(error) => {
+                    if command == "ask_window_open" {
+                        self.entries.entry(command).or_default().data = Value::String(error);
+                        return;
+                    }
                     if command == crate::history::PLAYBACK {
                         self.entries.remove(command);
                     }

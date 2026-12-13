@@ -121,6 +121,13 @@ fn show_vocab_suggestion_card(inner: &Arc<Inner>) {
             return;
         }
         inner.vocab_card_visible.store(true, Ordering::SeqCst);
+        if openless_desktop_tauri::native::panels::show(
+            capsule.app_handle(),
+            openless_desktop_tauri::native::panels::Panel::Vocabulary,
+            serde_json::json!(pending),
+        ) {
+            return;
+        }
         // The card owns the shared HWND: its full client area is interactive,
         // while the capsule rail is hidden until the card is dismissed.
         // Android has no capsule window and tauri's set_ignore_cursor_events
@@ -202,9 +209,14 @@ fn hide_vocab_suggestion_card(inner: &Arc<Inner>) {
         if !inner.vocab_card_epoch.is_current(epoch) {
             return;
         }
-        // Hide before changing geometry: restoring size and position while the
-        // window is visible can composite a frame with the card stretched wide
-        // and flying across half the screen.
+        if openless_desktop_tauri::native::panels::hide(
+            capsule.app_handle(),
+            openless_desktop_tauri::native::panels::Panel::Vocabulary,
+        ) {
+            inner.vocab_card_visible.store(false, Ordering::SeqCst);
+            return;
+        }
+        // Hide before changing geometry so the legacy card cannot flash during resize.
         let _ = capsule.hide();
         // Passthrough must be restored, or the capsule keeps blocking that
         // area at the bottom of the screen.
@@ -286,6 +298,13 @@ fn show_insert_fallback_card(inner: &Arc<Inner>, text: String, reason: &'static 
             reason: reason.to_string(),
             presentation_id,
         };
+        if openless_desktop_tauri::native::panels::show(
+            capsule.app_handle(),
+            openless_desktop_tauri::native::panels::Panel::InsertFallback,
+            serde_json::json!(payload),
+        ) {
+            return;
+        }
 
         if let Err(e) = capsule.set_card_hit_test_mode() {
             log::warn!("[fallback-card] enabling card hit testing failed: {e}");
@@ -366,6 +385,16 @@ fn hide_insert_fallback_card(inner: &Arc<Inner>) {
     let Some(capsule) = inner.host.capsule_window() else {
         return;
     };
+    if openless_desktop_tauri::native::panels::hide(
+        capsule.app_handle(),
+        openless_desktop_tauri::native::panels::Panel::InsertFallback,
+    ) {
+        if let Some(payload) = deferred_capsule {
+            let epoch = inner.capsule_event_epoch.load(Ordering::SeqCst);
+            capsule_focus::present_capsule_payload(inner, payload, epoch, None);
+        }
+        return;
+    }
     let host = inner.host.clone();
     let backend = Arc::clone(&inner.backend);
     let _ = capsule.run_on_main_thread(move |capsule| {
@@ -1341,13 +1370,28 @@ impl Coordinator {
                 configure_shift_translation(&self.inner, &monitor);
                 let adapter = monitor.kind();
                 let inner_clone = Arc::clone(&self.inner);
-                std::thread::Builder::new()
+                if let Err(error) = std::thread::Builder::new()
                     .name("openless-hotkey-bridge".into())
                     .spawn(move || hotkey_bridge_loop(inner_clone, rx))
-                    .map_err(|error| error.to_string())?;
-                // Publish only after the bridge exists. A failed thread spawn
-                // must drop this monitor, not leave a registered dead sender.
-                *self.inner.hotkey.lock() = Some(monitor);
+                {
+                    let message = format!("全局快捷键事件线程启动失败：{error}");
+                    *self.inner.hotkey_status.lock() = HotkeyStatus {
+                        adapter,
+                        state: HotkeyStatusState::Failed,
+                        message: Some(message.clone()),
+                        last_error: None,
+                    };
+                    return Err(message);
+                }
+                // Permission may arrive while the shortcut editor is already open.
+                // Publish under the same lock used to change recording mode.
+                {
+                    let mut slot = self.inner.hotkey.lock();
+                    monitor.set_recording_active(
+                        self.inner.shortcut_recording_active.load(Ordering::SeqCst),
+                    );
+                    *slot = Some(monitor);
+                }
                 *self.inner.hotkey_status.lock() = HotkeyStatus {
                     adapter,
                     state: HotkeyStatusState::Installed,

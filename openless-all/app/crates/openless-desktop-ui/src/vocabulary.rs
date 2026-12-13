@@ -3,6 +3,9 @@ use egui::{vec2, Align2, FontId, Rect, RichText, ScrollArea, Sense, TextEdit, Ui
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+mod batch;
+mod corrections;
+
 const WORDS: &[&str] = &["list_vocab", "list_vocab_groups"];
 const RULES: &[&str] = &["list_correction_rules"];
 const SUGGESTIONS: &[&str] = &["list_vocab", "list_pending_corrections"];
@@ -16,9 +19,12 @@ pub(crate) struct Vocabulary {
     filtered: Option<(u64, String, usize)>,
     editor: Option<Editor>,
     group: Option<Group>,
-    pattern: String,
-    replacement: String,
-    rule_pending: Option<u64>,
+    active_group: Option<String>,
+    selection: Option<BTreeSet<String>>,
+    anchor: Option<String>,
+    import: Option<batch::Import>,
+    removal: Option<batch::Removal>,
+    rule: corrections::Draft,
 }
 
 struct Group {
@@ -65,6 +71,10 @@ impl Vocabulary {
                 view.run("list_vocab_groups", Value::Null, &["list_vocab_groups"]);
             }
             return;
+        }
+        if self.active_group.as_deref() != selected {
+            self.change_group();
+            self.active_group = selected.map(str::to_owned);
         }
         self.toolbar(ui, view, selected, list, active);
         if let Some(group) = &mut self.group {
@@ -123,6 +133,14 @@ impl Vocabulary {
         };
         let filter = if active.is_some() { 3 } else { self.filter };
         self.update_filter(view.revision(key), filter, items);
+        self.batch_controls(ui, view, items, active, key);
+        if let Some(removal) = &mut self.removal {
+            if removal.show(ui, view) {
+                self.removal = None;
+                self.selection = None;
+                self.anchor = None;
+            }
+        }
         if self.visible.is_empty() {
             ui.weak(view.t(if items.is_empty() {
                 "vocab.empty"
@@ -153,7 +171,7 @@ impl Vocabulary {
                                 vec2(width, 38.0),
                             );
                             let mut card = design::child(ui, rect, ("word", selected, index));
-                            self.word_card(&mut card, view, active, &items[index], index);
+                            self.word_card(&mut card, view, active, items, index);
                         }
                     }
                 },
@@ -323,9 +341,10 @@ impl Vocabulary {
         ui: &mut Ui,
         view: &mut View<'_>,
         group: Option<&Value>,
-        entry: &Value,
+        items: &[Value],
         index: usize,
     ) {
+        let entry = &items[index];
         let area = ui.max_rect();
         let phrase = word(entry);
         let enabled = entry["enabled"].as_bool().unwrap_or(true);
@@ -333,6 +352,10 @@ impl Vocabulary {
             Rect::from_center_size(area.right_center() - vec2(19.0, 0.0), vec2(30.0, 30.0));
         let id = ui.scope_id();
         let mut body = area;
+        if self.selection.is_some() {
+            self.selection_card(ui, view, items, index);
+            return;
+        }
         body.max.x = action.left();
         let editable = group.is_none();
         let response = ui.interact(
@@ -352,7 +375,9 @@ impl Vocabulary {
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::CheckBox, editable, enabled, phrase)
         });
-        if editable && response.clicked() {
+        if response.secondary_clicked() || response.long_touched() {
+            self.select_word(items, index, false);
+        } else if editable && response.clicked() {
             view.run(
                 "set_vocab_enabled",
                 json!({"id":entry["id"],"enabled":!enabled}),
@@ -444,6 +469,9 @@ impl Vocabulary {
     fn change_group(&mut self) {
         self.group = None;
         self.editor = None;
+        self.selection = None;
+        self.anchor = None;
+        self.import = None;
         self.search.clear();
         self.filter = 0;
         self.filtered = None;
@@ -478,111 +506,11 @@ impl Vocabulary {
                 self.visible.push(index);
             }
         }
+        if let Some(selected) = &mut self.selection {
+            let current: BTreeSet<_> = entries.iter().map(batch::key).collect();
+            selected.retain(|key| current.contains(key.as_str()));
+        }
         self.filtered = Some((revision, self.search.clone(), filter));
-    }
-
-    fn corrections(&mut self, ui: &mut Ui, view: &mut View<'_>) {
-        view.read("list_correction_rules");
-        ui.heading(view.t("vocab.corrections.title"));
-        ui.weak(view.t("vocab.corrections.tip"));
-        ui.horizontal_wrapped(|ui| {
-            let width = ((ui.available_width() - 135.0) * 0.5).max(100.0);
-            ui.add(
-                TextEdit::singleline(&mut self.pattern)
-                    .desired_width(width)
-                    .hint_text(view.t("vocab.corrections.patternPlaceholder")),
-            );
-            ui.label("→");
-            ui.add(
-                TextEdit::singleline(&mut self.replacement)
-                    .desired_width(width)
-                    .hint_text(view.t("vocab.corrections.replacementPlaceholder")),
-            );
-            let can_add = !self.pattern.trim().is_empty()
-                && !self.replacement.trim().is_empty()
-                && !view.busy("add_correction_rule");
-            if ui
-                .add_enabled(can_add, egui::Button::new(view.t("common.add")))
-                .clicked()
-            {
-                self.rule_pending = Some(view.success("add_correction_rule"));
-                view.run(
-                    "add_correction_rule",
-                    json!({"pattern":self.pattern.trim(),"replacement":self.replacement.trim()}),
-                    RULES,
-                );
-            }
-        });
-        if self
-            .rule_pending
-            .is_some_and(|before| view.success("add_correction_rule") > before)
-        {
-            self.pattern.clear();
-            self.replacement.clear();
-            self.rule_pending = None;
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                TextEdit::singleline(&mut self.search).hint_text(view.t("vocab.searchPlaceholder")),
-            );
-            ui.selectable_value(&mut self.filter, 0, view.t("vocab.filter.all"));
-            ui.selectable_value(
-                &mut self.filter,
-                4,
-                view.t("vocab.corrections.learnedBadge"),
-            );
-        });
-        let Some(rules) = view.data("list_correction_rules").as_array() else {
-            if view.loading("list_correction_rules") {
-                ui.spinner();
-            }
-            return;
-        };
-        self.update_filter(view.revision("list_correction_rules"), self.filter, rules);
-        if self.visible.is_empty() {
-            ui.weak(view.t("vocab.corrections.empty"));
-        }
-        ScrollArea::vertical().show_rows(ui, 38.0, self.visible.len(), |ui, range| {
-            for position in range {
-                let rule = &rules[self.visible[position]];
-                let target = format!(
-                    "{} → {}",
-                    word(rule),
-                    rule["replacement"].as_str().unwrap_or_default()
-                );
-                ui.horizontal(|ui| {
-                    ui.set_height(38.0);
-                    let mut enabled = rule["enabled"].as_bool().unwrap_or(true);
-                    if ui
-                        .add_enabled(
-                            !view.busy("set_correction_rule_enabled"),
-                            egui::Checkbox::without_text(&mut enabled),
-                        )
-                        .changed()
-                    {
-                        view.run(
-                            "set_correction_rule_enabled",
-                            json!({"id":rule["id"],"enabled":enabled}),
-                            RULES,
-                        );
-                    }
-                    ui.add_sized(
-                        [ui.available_width() * 0.6, 32.0],
-                        egui::Label::new(target.as_str()).truncate(),
-                    )
-                    .on_hover_text(&target);
-                    if ui.small_button(view.t("common.delete")).clicked() {
-                        view.confirm(
-                            view.t("vocab.corrections.deleteScope")
-                                .replace("{{target}}", &target),
-                            "remove_correction_rule",
-                            json!({"id":rule["id"]}),
-                            RULES,
-                        );
-                    }
-                });
-            }
-        });
     }
 }
 

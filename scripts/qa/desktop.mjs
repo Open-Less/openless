@@ -61,7 +61,7 @@ function seedWorkspace(directory) {
     const count = 1 + (offset * 13 + 40) % 97;
     activity[key] = { count, chars: count * 56, durationMs: count * 6150 };
   }
-  for (const [file, value] of Object.entries({ history: entries, activity, preferences: { themeMode: 'dark' } })) {
+  for (const [file, value] of Object.entries({ history: entries, activity, preferences: { themeMode: 'dark', voiceEditEnabled: true } })) {
     writeFileSync(join(directory, `${file}.json`), JSON.stringify(value), { flag: 'wx' });
   }
 }
@@ -144,7 +144,7 @@ const firstLaunch = [
   capture('overview.metricTotal', 'native-overview'),
 ];
 const restart = [
-  { ...click('desktopGuide.skipAll'), optional: true },
+  click('desktopGuide.skipAll'),
   { ...click('shell.providerPrompt.later'), optional: true },
   click('nav.vocab'),
   capture(word, '17-restored'),
@@ -219,7 +219,7 @@ async function runJourney(app, name, steps) {
         const labels = state.extra.windows.map(window => window.label);
         writeFileSync(join(app.dirs.dumps, 'native-webviews.json'), JSON.stringify(labels));
         assert.equal(state.historyCount, 65);
-        assert.ok(!labels.some(label => ['main', 'capsule', 'capsule-rail'].includes(label)), `unexpected WebViews ${labels.join(', ')}`);
+        assert.ok(!labels.some(label => ['main', 'capsule', 'capsule-rail', 'voice-edit', 'selection-voice-intent', 'ask', 'qa'].includes(label)), `unexpected WebViews ${labels.join(', ')}`);
       }
       if (app.opts.platform === 'macos') {
         await delay(1600);
@@ -231,7 +231,7 @@ async function runJourney(app, name, steps) {
       const words = await app.invoke('list_vocab');
       assert.equal(words.some((entry) => entry.phrase === word), name === 'first-launch');
       const onboarding = await app.invoke('get_desktop_onboarding_state');
-      assert.equal(onboarding.finished, true);
+      assert.equal(onboarding.finished, false, 'Explore first must preserve unfinished onboarding');
       const window = execFileSync('xdotool', ['search', '--onlyvisible', '--pid', String(result.pid)], { encoding: 'utf8' }).trim().split('\n')[0];
       execFileSync('xdotool', ['windowfocus', '--sync', window, 'key', 'ctrl+comma'], { timeout: 5000 });
       await delay(550);

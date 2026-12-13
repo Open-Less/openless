@@ -1,5 +1,7 @@
 mod detail;
+mod learning;
 mod list;
+mod materials;
 mod playback;
 pub(crate) mod presentation;
 
@@ -10,7 +12,8 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 pub(crate) const PLAYBACK: &str = "recording_playback";
-const HISTORY_INVALIDATION: &[&str] = &["history"];
+const HISTORY_INVALIDATION: &[&str] = &["history", "usage_history"];
+const PICK_DIRECTORY: &str = "pick_quick_note_directory";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 enum Tab {
@@ -24,6 +27,10 @@ enum Tab {
 #[derive(Default)]
 pub(crate) struct History {
     search: String,
+    query: String,
+    search_at: f64,
+    learning: Option<learning::Learning>,
+    materials: materials::Materials,
     filter_key: Option<(u64, String)>,
     indices: Vec<usize>,
     selected: String,
@@ -33,7 +40,10 @@ pub(crate) struct History {
     narrow_list_requested: bool,
     tab: Tab,
     repolish_style: String,
-    export_directory: Option<String>,
+    picking_directory: bool,
+    results: Vec<(String, String)>,
+    repolish_before: Option<u64>,
+    applying: Option<u64>,
     repolish_open: bool,
     retranscribing: bool,
     player_open: bool,
@@ -48,6 +58,37 @@ pub(crate) struct History {
 impl History {
     pub(crate) fn show(&mut self, ui: &mut Ui, view: &mut View<'_>, notes: bool) {
         view.read("list_style_packs");
+        if self
+            .learning
+            .as_mut()
+            .is_some_and(|dialog| dialog.show(ui, view))
+        {
+            self.learning = None;
+        }
+        if self.picking_directory && !view.loading(PICK_DIRECTORY) {
+            self.picking_directory = false;
+            if view.settled(PICK_DIRECTORY) {
+                if let Some(path) = view
+                    .data(PICK_DIRECTORY)
+                    .as_str()
+                    .filter(|path| !path.trim().is_empty())
+                {
+                    view.edit("quickNoteExportDirectory", Value::String(path.to_owned()));
+                }
+            }
+            view.actions.invalidate.push(PICK_DIRECTORY);
+        }
+        let now = ui.ctx().time();
+        if self.query != self.search {
+            if now >= self.search_at {
+                self.query.clone_from(&self.search);
+            } else {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(
+                        self.search_at - now,
+                    ));
+            }
+        }
         let history = view.data("history");
         let items = history["items"]
             .as_array()
@@ -64,10 +105,19 @@ impl History {
             self.narrow_list_requested = true;
         }
         let detail_on_narrow = narrow && !self.narrow_list_requested && !self.indices.is_empty();
-        if has_more && (notes || !self.search.trim().is_empty() || self.originals.is_some()) {
+        if has_more && (notes || !self.query.trim().is_empty() || self.originals.is_some()) {
             view.more_history();
         }
-        let deletion = view.success("delete_history_entry");
+        if !view.busy("apply_quick_note_repolish") {
+            if let Some(before) = self.applying.take() {
+                if view.success("apply_quick_note_repolish") > before {
+                    self.tab = Tab::Final;
+                    self.notify(ui, "common.saved");
+                }
+            }
+        }
+        let deletion =
+            view.success("delete_history_entry") + view.success("delete_history_reference_image");
         let clear = view.success("clear_history");
         if deletion > self.last_delete || clear > self.last_clear {
             self.last_delete = deletion;
@@ -119,12 +169,12 @@ impl History {
         if self
             .filter_key
             .as_ref()
-            .is_some_and(|(seen, query)| *seen == revision && query == &self.search)
+            .is_some_and(|(seen, query)| *seen == revision && query == &self.query)
         {
             return;
         }
-        self.filter_key = Some((revision, self.search.clone()));
-        let query = self.search.trim().to_lowercase();
+        self.filter_key = Some((revision, self.query.clone()));
+        let query = self.query.trim().to_lowercase();
         self.indices.clear();
         self.can_clear = false;
         self.can_select = false;
@@ -154,11 +204,19 @@ impl History {
                 self.select(&items[first]);
             } else {
                 self.selected.clear();
+                self.results.clear();
+                self.materials = materials::Materials::default();
             }
         }
     }
 
     fn select(&mut self, item: &Value) {
+        if self.selected != field(item, "id") {
+            self.results.clear();
+            self.repolish_before = None;
+            self.applying = None;
+            self.materials = materials::Materials::default();
+        }
         self.selected = field(item, "id").to_owned();
         self.tab = if original(item) && field(item, "finalText").is_empty() {
             Tab::Raw

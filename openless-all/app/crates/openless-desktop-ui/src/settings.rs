@@ -1,6 +1,7 @@
 mod advanced;
 mod controls;
 mod preferences;
+mod shortcuts;
 mod translation;
 mod workspace;
 
@@ -17,13 +18,17 @@ pub(crate) struct Settings {
     pub(crate) startup: BTreeMap<&'static str, u128>,
     drafts: BTreeMap<&'static str, controls::Draft>,
     language_query: String,
-    capture: Option<&'static str>,
+    capture: Option<egui::Id>,
+    reopen_guide: bool,
+    shortcuts: shortcuts::Shortcuts,
     capture_visible: bool,
-    shortcut_drafts: BTreeMap<&'static str, Value>,
-    shortcut_success: BTreeMap<&'static str, u64>,
 }
 
 impl Settings {
+    pub(crate) fn take_reopen_guide(&mut self) -> bool {
+        std::mem::take(&mut self.reopen_guide)
+    }
+
     pub(crate) fn begin_capture_frame(&mut self, cancel: bool) {
         self.capture_visible = false;
         if cancel {
@@ -44,59 +49,91 @@ impl Settings {
 
     pub(crate) fn close(&mut self) {
         self.capture = None;
+        self.shortcuts = shortcuts::Shortcuts::default();
         self.search_settings = advanced::Search::default();
         self.services.clear_sensitive();
         self.cloud.clear_sensitive();
     }
 
-    fn ask(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
-        view.read("ask_get_entry_settings");
-        view.read("ask_get_context_permission");
-        view.read("ask_get_read_permissions");
-        controls::card(ui, view.t("askEntrySettings.title"), |ui| {
-            let settings = view.data("ask_get_entry_settings").clone();
-            ui.add_enabled_ui(
-                settings.is_object() && !view.busy("ask_set_entry_settings"),
-                |ui| {
-                    let mut auto_voice = settings["autoVoiceOnOpen"].as_bool().unwrap_or(false);
-                    if ui
-                        .checkbox(&mut auto_voice, view.t("askEntrySettings.autoVoiceOnOpen"))
-                        .on_hover_text(view.t("askEntrySettings.autoVoiceHint"))
-                        .changed()
-                    {
-                        view.run(
-                            "ask_set_entry_settings",
-                            json!({"settings":{"autoVoiceOnOpen":auto_voice}}),
-                            &["ask_get_entry_settings"],
-                        );
-                    }
-                    let previous = settings["intentMode"].as_str().unwrap_or("");
-                    let mut selected = previous.to_owned();
-                    ui.label(view.t("askEntrySettings.routing"));
-                    egui::ComboBox::from_id_salt("ask-intent")
-                        .selected_text(view.t(match previous {
-                            "semanticHybrid" => "askEntrySettings.semanticHybrid",
-                            "mainModelTool" => "askEntrySettings.mainModelTool",
-                            _ => "askEntrySettings.separateModel",
-                        }))
-                        .show_ui(ui, |ui| {
-                            for (value, label) in [
-                                ("semanticHybrid", "askEntrySettings.semanticHybrid"),
-                                ("separateModel", "askEntrySettings.separateModel"),
-                                ("mainModelTool", "askEntrySettings.mainModelTool"),
-                            ] {
-                                ui.selectable_value(&mut selected, value.to_owned(), view.t(label));
+    fn ask(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, target: &str) {
+        if target != "askHistory" {
+            view.read("ask_get_entry_settings");
+        }
+        if target != "intentRouting" {
+            view.read("ask_get_context_permission");
+            view.read("ask_get_read_permissions");
+        }
+        let title = match target {
+            "intentRouting" => "askEntrySettings.routing",
+            "askHistory" => "selectionAsk.history.title",
+            _ => "askEntrySettings.title",
+        };
+        controls::card(ui, view.t(title), |ui| {
+            if target != "askHistory" {
+                let settings = view.data("ask_get_entry_settings").clone();
+                ui.add_enabled_ui(
+                    settings.is_object() && !view.busy("ask_set_entry_settings"),
+                    |ui| {
+                        if target == "askEntry" {
+                            let mut auto_voice =
+                                settings["autoVoiceOnOpen"].as_bool().unwrap_or(false);
+                            if ui
+                                .checkbox(
+                                    &mut auto_voice,
+                                    view.t("askEntrySettings.autoVoiceOnOpen"),
+                                )
+                                .on_hover_text(view.t("askEntrySettings.autoVoiceHint"))
+                                .changed()
+                            {
+                                view.run(
+                                    "ask_set_entry_settings",
+                                    json!({"settings":{"autoVoiceOnOpen":auto_voice}}),
+                                    &["ask_get_entry_settings"],
+                                );
                             }
-                        });
-                    if selected != previous {
-                        view.run(
-                            "ask_set_entry_settings",
-                            json!({"settings":{"intentMode":selected}}),
-                            &["ask_get_entry_settings"],
-                        );
-                    }
-                },
-            );
+                            return;
+                        }
+                        let previous = settings["intentMode"].as_str().unwrap_or("");
+                        let mut selected = previous.to_owned();
+                        ui.label(view.t("askEntrySettings.routing"));
+                        egui::ComboBox::from_id_salt("ask-intent")
+                            .selected_text(view.t(match previous {
+                                "semanticHybrid" => "askEntrySettings.semanticHybrid",
+                                "mainModelTool" => "askEntrySettings.mainModelTool",
+                                _ => "askEntrySettings.separateModel",
+                            }))
+                            .show_ui(ui, |ui| {
+                                for (value, label) in [
+                                    ("semanticHybrid", "askEntrySettings.semanticHybrid"),
+                                    ("separateModel", "askEntrySettings.separateModel"),
+                                    ("mainModelTool", "askEntrySettings.mainModelTool"),
+                                ] {
+                                    ui.selectable_value(
+                                        &mut selected,
+                                        value.to_owned(),
+                                        view.t(label),
+                                    );
+                                }
+                            });
+                        if selected != previous {
+                            view.run(
+                                "ask_set_entry_settings",
+                                json!({"settings":{"intentMode":selected}}),
+                                &["ask_get_entry_settings"],
+                            );
+                        }
+                    },
+                );
+                if !settings.is_object()
+                    && !view.loading("ask_get_entry_settings")
+                    && ui.button(view.t("common.retry")).clicked()
+                {
+                    view.actions.invalidate.push("ask_get_entry_settings");
+                }
+            }
+            if target == "intentRouting" {
+                return;
+            }
             self.toggle(
                 ui,
                 view,
@@ -184,7 +221,8 @@ impl Settings {
             let status = view.data(read).as_str().unwrap_or("");
             ui.label(view.t(match status {
                 "granted" => "settings.permissions.granted",
-                "denied" => "settings.permissions.denied",
+                "noDevice" => "settings.permissions.micNoDevice",
+                "denied" | "restricted" => "settings.permissions.denied",
                 "notApplicable" => "settings.permissions.notApplicable",
                 _ => "settings.permissions.indeterminate",
             }));

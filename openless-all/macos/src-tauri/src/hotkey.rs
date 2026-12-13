@@ -1047,6 +1047,8 @@ pub(crate) mod platform {
                 crate::host_document::macos::record_learning_key(-1, 0, false);
                 crate::capsule_style_menu::invalidate();
                 reset_shared_held_state(&ctx.shared);
+                ctx.shared.recording_fn_held.store(false, Ordering::SeqCst);
+                ctx.fn_pressed_at.lock().take();
                 if let Some(pending) = ctx.pending_space.lock().take() {
                     pending.replay(std::ptr::null_mut());
                 }
@@ -1167,8 +1169,6 @@ pub(crate) mod platform {
         }
         match event_type {
             FLAGS_CHANGED => {
-                let keycode = unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE) };
-                let flags = unsafe { CGEventGetFlags(event) };
                 if keycode == 63
                     || crate::side_aware_combo::platform::side_from_keycode(keycode).is_some()
                 {
@@ -1435,6 +1435,7 @@ pub(crate) mod platform {
 
     fn handle_flags_changed(ctx: &CallbackContext, event: CgEventRef) {
         let flags = unsafe { CGEventGetFlags(event) };
+        let keycode = unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE) };
 
         // Recording mode: the browser never delivers Fn keydown to the web layer (the system
         // modifier is hidden), so ShortcutRecorder cannot capture it. Here the CGEventTap detects
@@ -1442,6 +1443,9 @@ pub(crate) mod platform {
         // `FnRecordingPressed`, and the upper layer forwards it to the frontend recorder to commit
         // an Fn binding.
         if ctx.shared.recording_active.load(Ordering::SeqCst) {
+            if keycode != 63 {
+                return;
+            }
             let fn_active = (flags & FLAG_MASK_SECONDARY_FN) != 0;
             let fn_was_held = ctx.shared.recording_fn_held.load(Ordering::SeqCst);
             if fn_active && !fn_was_held {
@@ -1458,7 +1462,6 @@ pub(crate) mod platform {
             return;
         }
 
-        let keycode = unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE) };
         crate::side_aware_combo::platform::dispatch_keycode(keycode, true, flags, false);
         handle_optional_modifier_trigger(
             ctx,

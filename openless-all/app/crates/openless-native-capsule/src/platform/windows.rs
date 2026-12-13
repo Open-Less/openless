@@ -52,11 +52,14 @@ unsafe extern "system" fn keep_overlay_style(
         UI::{
             Shell::{DefSubclassProc, RemoveWindowSubclass},
             WindowsAndMessaging::{
-                GWL_EXSTYLE, STYLESTRUCT, WM_NCDESTROY, WM_STYLECHANGING, WS_EX_APPWINDOW,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                GWL_EXSTYLE, MA_NOACTIVATE, STYLESTRUCT, WM_MOUSEACTIVATE, WM_NCDESTROY,
+                WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
             },
         },
     };
+    if message == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE as isize);
+    }
     if message == WM_STYLECHANGING && wparam.0 as i32 == GWL_EXSTYLE.0 {
         // Winit rewrites extended styles on show/passthrough changes; retain the overlay contract.
         let styles = &mut *(lparam.0 as *mut STYLESTRUCT);
@@ -96,7 +99,21 @@ pub fn update_input_regions(
     regions: &[egui::Rect],
     pixels_per_point: f32,
 ) {
-    let _ = (window, regions, pixels_per_point);
+    use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+
+    // A click-through window receives no pointer moves. Poll in screen
+    // pixels so the next click can reach a button even on a scaled monitor.
+    let mut cursor = POINT::default();
+    let hit = !regions.is_empty()
+        && unsafe { GetCursorPos(&mut cursor) }.is_ok()
+        && window.inner_position().is_ok_and(|origin| {
+            let point = egui::pos2(
+                (cursor.x - origin.x) as f32 / pixels_per_point,
+                (cursor.y - origin.y) as f32 / pixels_per_point,
+            );
+            regions.iter().any(|region| region.contains(point))
+        });
+    let _ = window.set_cursor_hittest(hit);
 }
 
 pub fn font_slots() -> Vec<Slot> {

@@ -30,10 +30,18 @@ pub(super) struct Journey {
 
 impl Journey {
     pub(super) fn start() -> Option<Self> {
+        Self::load("native-qa")
+    }
+
+    pub(super) fn start_panel(panel: openless_desktop_bridge::Panel) -> Option<Self> {
+        Self::load(&format!("native-qa-{panel:?}"))
+    }
+
+    fn load(folder: &str) -> Option<Self> {
         if std::env::var("OPENLESS_QA_HARNESS").as_deref() != Ok("1") {
             return None;
         }
-        let root = PathBuf::from(std::env::var_os("OPENLESS_DATA_DIR")?).join("native-qa");
+        let root = PathBuf::from(std::env::var_os("OPENLESS_DATA_DIR")?).join(folder);
         let plan = std::fs::read(root.join("steps.json")).ok()?;
         let steps = serde_json::from_slice(&plan).expect("invalid native QA steps");
         let started = Instant::now();

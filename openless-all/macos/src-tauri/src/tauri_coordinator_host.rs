@@ -527,6 +527,10 @@ pub(crate) struct TauriCapsuleWindow {
 }
 
 impl TauriCapsuleWindow {
+    pub(crate) fn app_handle(&self) -> &AppHandle {
+        &self.app
+    }
+
     fn window(&self) -> Option<tauri::WebviewWindow> {
         self.app.get_webview_window("capsule")
     }
@@ -1670,33 +1674,51 @@ impl TauriCoordinatorHost {
         if !crate::desktop_resources::active() {
             return false;
         }
-        if let Some(app) = self.app() {
-            let preferences = app
-                .state::<Arc<crate::coordinator::Coordinator>>()
-                .backend()
-                .get_preferences();
-            if payload.state == CapsuleState::Recording && previous != Some(CapsuleState::Recording)
-            {
+        let entering = payload.state == CapsuleState::Recording
+            && previous != Some(CapsuleState::Recording);
+        if entering {
+            if let Some(app) = self.app() {
+                let preferences = app
+                    .state::<Arc<crate::coordinator::Coordinator>>()
+                    .backend()
+                    .get_preferences();
                 if preferences.audio_cue_on_record
                     && !preferences.mute_during_recording
                     && !payload.selection_polish
                 {
                     crate::native_audio_cue::play_start();
                 }
-            } else if payload.state != CapsuleState::Recording
-                && previous == Some(CapsuleState::Recording)
-            {
-                crate::native_audio_cue::stop();
+                // Retry a failed setup once per recording, never per level frame.
+                let mut slot = self.native.lock();
+                if slot.is_none() {
+                    match crate::native_capsule::NativeCapsule::new(app) {
+                        Ok(native) => *slot = Some(Arc::new(native)),
+                        Err(error) => log::warn!("[native-capsule] retry failed: {error}"),
+                    }
+                }
             }
+        } else if payload.state != CapsuleState::Recording
+            && previous == Some(CapsuleState::Recording)
+        {
+            crate::native_audio_cue::stop();
         }
-        if let Some(native) = self.native.lock().as_ref() {
-            if self.capsule.fallback_card_visible.load(Ordering::SeqCst)
-                || self.capsule.hit_test_mode.load(Ordering::SeqCst) == HIT_TEST_MODE_CARD
-            {
-                native.stop();
-            } else {
-                native.present(payload, epoch, self.capsule.snapshot.lock().text.clone());
-            }
+        let Some(native) = self.native.lock().clone() else {
+            return false;
+        };
+        if self.capsule.fallback_card_visible.load(Ordering::SeqCst)
+            || self.capsule.hit_test_mode.load(Ordering::SeqCst) == HIT_TEST_MODE_CARD
+        {
+            native.stop();
+        } else {
+            let transcript = {
+                let snapshot = self.capsule.snapshot.lock();
+                if snapshot.session_id.is_some() && snapshot.session_id == payload.session_id {
+                    snapshot.text.clone()
+                } else {
+                    String::new()
+                }
+            };
+            native.present(payload, epoch, transcript);
         }
         true
     }

@@ -3,6 +3,7 @@ use egui::{Align, Layout, RichText, ScrollArea, Ui};
 use serde_json::{json, Value};
 
 const PROGRESS: &str = "get_desktop_onboarding_state";
+const SAVE_PROGRESS: &str = "save_desktop_guide_progress";
 const FINISH: &str = "set_desktop_onboarding_finished";
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -23,10 +24,37 @@ enum Step {
     Done,
 }
 
+const STEPS: [(Step, &str); 11] = [
+    (Step::Welcome, "welcome"),
+    (Step::Microphone, "microphone"),
+    (Step::Accessibility, "accessibility"),
+    (Step::Pipeline, "mode"),
+    (Step::Services, "recognition"),
+    (Step::Writing, "polish"),
+    (Step::Shortcut, "shortcut"),
+    (Step::Tutorial, "tutorialShortcut"),
+    (Step::Advanced, "tutorialAdvanced"),
+    (Step::Materials, "tutorialMaterials"),
+    (Step::Finish, "finish"),
+];
+
+impl Step {
+    fn key(self) -> &'static str {
+        STEPS
+            .iter()
+            .find(|entry| entry.0 == self)
+            .map_or("welcome", |entry| entry.1)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Guide {
     step: Step,
-    deferred: bool,
+    answers: std::collections::BTreeMap<String, String>,
+    finishing: Option<u64>,
+    poll_at: Option<std::time::Instant>,
+    polls: u8,
+    focused: bool,
     name: String,
     preview_started: Option<f64>,
     logo: Option<egui::TextureHandle>,
@@ -58,22 +86,38 @@ pub(crate) fn configured(status: &Value) -> bool {
 }
 
 impl Guide {
+    pub(crate) fn reopen(&mut self) {
+        *self = Self {
+            step: Step::Welcome,
+            ..Self::default()
+        };
+    }
+
+    fn progress(&self, finished: bool) -> Value {
+        json!({"version":1, "step":self.step.key(), "name":self.name.trim(), "answers":self.answers, "finished":finished})
+    }
+
     pub(crate) fn active(&mut self, view: &mut View<'_>) -> bool {
-        if view.success(FINISH) > 0 {
+        if self
+            .finishing
+            .is_some_and(|count| view.success(FINISH) > count)
+        {
+            self.finishing = None;
             self.step = Step::Done;
         }
         if self.step == Step::Loading {
             view.read(PROGRESS);
             view.read("get_platform_capabilities");
             view.read("get_credentials");
-            if cfg!(target_os = "macos") {
+            if !cfg!(windows) {
                 view.read("check_accessibility_permission");
                 view.read("check_microphone_permission");
-            } else if cfg!(windows) {
+            } else {
                 view.read("get_hotkey_status");
             }
             if [
                 PROGRESS,
+                "get_settings_snapshot",
                 "get_platform_capabilities",
                 "get_credentials",
                 "check_accessibility_permission",
@@ -86,6 +130,58 @@ impl Guide {
                 return true;
             }
             let finished = view.data(PROGRESS)["finished"] == true;
+            let progress = &view.data(PROGRESS)["progress"];
+            if !finished
+                && progress["version"] == 1
+                && progress["finished"] == false
+                && (progress["step"] != "welcome"
+                    || progress["name"]
+                        .as_str()
+                        .is_some_and(|name| !name.is_empty())
+                    || progress["answers"]
+                        .as_object()
+                        .is_some_and(|answers| !answers.is_empty()))
+            {
+                self.name = progress["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(40)
+                    .collect();
+                self.answers = STEPS
+                    .iter()
+                    .filter_map(|(_, id)| {
+                        let answer = progress["answers"][*id].as_str()?;
+                        matches!(answer, "done" | "later")
+                            .then(|| ((*id).to_owned(), answer.to_owned()))
+                    })
+                    .collect();
+                self.step = STEPS
+                    .iter()
+                    .find(|entry| progress["step"] == entry.1)
+                    .map_or(
+                        if progress["step"] == "features" {
+                            Step::Tutorial
+                        } else {
+                            Step::Welcome
+                        },
+                        |entry| entry.0,
+                    );
+                return true;
+            }
+            if cfg!(windows)
+                && (finished || configured(view.data("get_credentials")))
+                && view.data("get_hotkey_status")["state"] == "starting"
+                && self.polls < 20
+            {
+                let now = std::time::Instant::now();
+                if self.poll_at.is_none_or(|deadline| now >= deadline) {
+                    self.polls += 1;
+                    self.poll_at = Some(now + std::time::Duration::from_millis(150));
+                    view.actions.invalidate.push("get_hotkey_status");
+                }
+                return true;
+            }
             let microphone = view.data("check_microphone_permission").as_str();
             self.step = if !finished && !configured(view.data("get_credentials")) {
                 Step::Welcome
@@ -98,7 +194,7 @@ impl Guide {
                 )
             {
                 Step::Accessibility
-            } else if cfg!(target_os = "macos")
+            } else if !cfg!(windows)
                 && (matches!(microphone, Some("denied" | "restricted"))
                     || (!finished && microphone == Some("notDetermined")))
             {
@@ -112,27 +208,28 @@ impl Guide {
 
     pub(crate) fn show(&mut self, ui: &mut Ui, view: &mut View<'_>, settings: &mut Settings) {
         if self.step == Step::Loading {
+            if self.poll_at.is_some() {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(150));
+            }
             ui.centered_and_justified(|ui| {
                 ui.spinner();
             });
             return;
         }
-        let step = self.step;
-        let multimodal = view.prefs()["pipelineMode"] == "multimodal";
-        let tutorial = matches!(step, Step::Tutorial | Step::Advanced | Step::Materials);
-        let steps = [
-            Step::Welcome,
-            Step::Microphone,
-            Step::Accessibility,
-            Step::Pipeline,
-            Step::Services,
-            Step::Writing,
-            Step::Shortcut,
-            Step::Tutorial,
-            Step::Advanced,
-            Step::Materials,
-            Step::Finish,
-        ];
+        let mode = crate::services::pipeline(view.prefs());
+        let multimodal = mode == "multimodal";
+        let focused = ui.input(|input| input.focused);
+        if focused && !self.focused {
+            view.actions.invalidate.extend([
+                "check_microphone_permission",
+                "check_accessibility_permission",
+                "get_credentials",
+            ]);
+        }
+        self.focused = focused;
+        view.read("get_credentials");
+        let steps = STEPS.map(|entry| entry.0);
         let visible = |step: &Step| match step {
             Step::Accessibility => cfg!(target_os = "macos"),
             Step::Writing => !multimodal,
@@ -142,6 +239,26 @@ impl Guide {
             _ => true,
         };
         let steps = steps.into_iter().filter(visible).collect::<Vec<_>>();
+        if !steps.contains(&self.step) {
+            self.step = Step::Services;
+        }
+        let step = self.step;
+        let tutorial = matches!(step, Step::Tutorial | Step::Advanced | Step::Materials);
+        let blocked = |view: &View<'_>, settings: &Settings| {
+            settings.services.pending()
+                || settings.capturing()
+                || view.busy(FINISH)
+                || view.busy(SAVE_PROGRESS)
+                || view.busy("update_setting_fields")
+                || view.busy("set_dictation_hotkey")
+                || view.busy("set_credential")
+                || view.busy("create_channel")
+                || view.busy("set_channel_enabled")
+                || view.busy("set_channel_provider_type")
+                || view.busy("set_active_omni_provider")
+                || view.busy("set_active_asr_provider")
+                || view.busy("set_active_llm_provider")
+        };
         let index = steps
             .iter()
             .position(|candidate| *candidate == step)
@@ -169,7 +286,7 @@ impl Guide {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add_enabled(
-                        !view.busy(FINISH),
+                        !blocked(view, settings),
                         egui::Button::new(view.t("desktopGuide.skipAll")).frame(false),
                     )
                     .clicked()
@@ -210,7 +327,7 @@ impl Guide {
             ),
             Step::Finish => (
                 "desktopGuide.finishTitle",
-                if self.deferred {
+                if self.answers.values().any(|answer| answer == "later") {
                     "desktopGuide.finishPending"
                 } else {
                     "desktopGuide.finishBody"
@@ -316,7 +433,7 @@ impl Guide {
                                     "desktopGuide.multimodalHint",
                                 ),
                             ] {
-                                let active = (mode == "multimodal") == multimodal;
+                                let active = crate::services::pipeline(view.prefs()) == mode;
                                 design::panel(ui).show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     if ui
@@ -326,21 +443,66 @@ impl Guide {
                                         )
                                         .clicked()
                                     {
-                                        view.edit("/pipelineMode", json!(mode));
+                                        crate::services::activate(view, mode);
                                     }
                                     ui.weak(view.t(hint));
                                 });
                             }
                         }
-                        Step::Services | Step::Writing => settings.services.show(ui, view),
-                        Step::Shortcut => settings.shortcuts(ui, view),
+                        Step::Services => {
+                            settings
+                                .services
+                                .setup(ui, view, if multimodal { 2 } else { 0 })
+                        }
+                        Step::Writing => settings.services.setup(ui, view, 1),
+                        Step::Shortcut => {
+                            settings.dictation_shortcut(ui, view);
+                            ui.weak(view.t("desktopGuide.shortcutHint"));
+                        }
+                        Step::Finish => {
+                            for (item, title) in [
+                                (Step::Microphone, "desktopGuide.microphoneTitle"),
+                                (Step::Accessibility, "desktopGuide.accessibilityTitle"),
+                                (
+                                    Step::Services,
+                                    if multimodal {
+                                        "desktopGuide.omniTitle"
+                                    } else {
+                                        "desktopGuide.recognitionTitle"
+                                    },
+                                ),
+                                (Step::Writing, "desktopGuide.polishTitle"),
+                                (Step::Shortcut, "desktopGuide.shortcutTitle"),
+                            ] {
+                                if steps.contains(&item) {
+                                    let done = self
+                                        .answers
+                                        .get(item.key())
+                                        .is_some_and(|answer| answer == "done");
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(view.t(title));
+                                        ui.strong(view.t(if done {
+                                            "desktopGuide.allSet"
+                                        } else {
+                                            "desktopGuide.deferred"
+                                        }));
+                                    });
+                                }
+                            }
+                        }
                         _ => {}
                     });
                 });
             });
         ui.horizontal_wrapped(|ui| {
             if let Some(previous) = steps[..index].last().copied() {
-                if ui.button(view.t("desktopGuide.back")).clicked() {
+                if ui
+                    .add_enabled(
+                        !blocked(view, settings),
+                        egui::Button::new(view.t("desktopGuide.back")),
+                    )
+                    .clicked()
+                {
                     self.step = previous;
                 }
             }
@@ -358,18 +520,30 @@ impl Guide {
                 }
                 Step::Services => view.data("get_credentials")["asrConfigured"] == true,
                 Step::Writing => view.data("get_credentials")["llmConfigured"] == true,
+                Step::Shortcut => !view.prefs()["dictationHotkey"]["primary"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .is_empty(),
                 _ => true,
             };
             let next_label = match step {
                 Step::Welcome => "desktopGuide.start",
                 Step::Finish => "desktopGuide.enter",
+                Step::Shortcut if ready => "desktopGuide.keepShortcut",
                 _ if !ready => "desktopGuide.later",
                 _ => "desktopGuide.next",
             };
-            let busy = view.busy(FINISH)
-                || view.busy("set_credential")
-                || view.busy("update_setting_fields")
-                || view.busy("set_dictation_hotkey");
+            let busy = blocked(view, settings)
+                || (step == Step::Microphone
+                    && (view.loading("check_microphone_permission")
+                        || view.busy("request_microphone_permission")))
+                || (step == Step::Accessibility
+                    && (view.loading("check_accessibility_permission")
+                        || view.busy("request_accessibility_permission")))
+                || (step == Step::Pipeline && (mode == "deepseek" || !view.prefs().is_object()))
+                || (matches!(step, Step::Writing | Step::Services)
+                    && view.loading("get_credentials"))
+                || (step == Step::Shortcut && view.loading("get_settings_snapshot"));
             let next = ui
                 .with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let ink = if ui.visuals().dark_mode {
@@ -392,7 +566,15 @@ impl Guide {
                 })
                 .inner;
             if next {
-                self.deferred |= !ready;
+                if step == Step::Pipeline && multimodal {
+                    self.answers.remove("polish");
+                }
+                if step != Step::Finish {
+                    self.answers.insert(
+                        step.key().to_owned(),
+                        if ready { "done" } else { "later" }.into(),
+                    );
+                }
                 if let Some(next) = steps.get(index + 1).copied() {
                     self.step = next;
                 } else {
@@ -400,10 +582,18 @@ impl Guide {
                 }
             }
         });
+        if self.step != step && view.data(PROGRESS).get("progress").is_some() {
+            view.run(
+                SAVE_PROGRESS,
+                json!({"progress": self.progress(false)}),
+                &[],
+            );
+        }
         if let Some(skipped) = finish {
+            self.finishing = Some(view.success(FINISH));
             view.run(
                 FINISH,
-                json!({"finished":true, "skipped":skipped}),
+                json!({"finished":!skipped, "skipped":skipped, "progress":self.progress(!skipped), "markTutorial": !skipped || tutorial || step == Step::Finish}),
                 &[PROGRESS],
             );
         }
@@ -411,7 +601,10 @@ impl Guide {
             settings.close();
             self.preview_started = None;
             match self.step {
-                Step::Services => settings.services.select(if multimodal { 2 } else { 0 }),
+                Step::Services => {
+                    view.actions.invalidate.push("get_credentials");
+                    settings.services.select(if multimodal { 2 } else { 0 });
+                }
                 Step::Writing => settings.services.select(1),
                 _ => {}
             }

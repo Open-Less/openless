@@ -2,8 +2,10 @@ use egui::{self, RichText};
 use serde_json::{json, Value};
 
 mod editor;
+mod images;
+mod login;
 mod marketplace;
-pub(crate) use marketplace::Login;
+pub(crate) use login::Login;
 mod presentation;
 mod routing;
 
@@ -24,6 +26,7 @@ const MARKET_INVALIDATE: &[&str] = &[
 #[derive(Default)]
 pub(crate) struct Styles {
     selection: bool,
+    images: images::Images,
     editor: Option<editor::Editor>,
     app_search: String,
     member_search: String,
@@ -44,6 +47,9 @@ impl Styles {
             _ => return,
         }
         view.read(PACKS);
+        if page == crate::Page::Style {
+            self.images.sync(ui, view);
+        }
         egui::ScrollArea::vertical()
             .id_salt(match page {
                 crate::Page::Style => "styles.local.scroll",
@@ -87,13 +93,23 @@ impl Styles {
             });
         });
         if let Some(editor) = &mut self.editor {
-            if editor.show(ui, view, self.selection) {
+            if editor.show(ui, view, &mut self.selection) {
                 self.editor = None;
             }
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(view.t("style.pack.listTitle")).font(crate::ui::semibold(15.0)));
+            if ui.button(view.t("style.pack.marketplaceBtn")).clicked() {
+                view.navigate(crate::Page::Marketplace);
+            }
+            ui.label(
+                RichText::new(view.t(if self.selection {
+                    "style.pack.selectionListTitle"
+                } else {
+                    "style.pack.listTitle"
+                }))
+                .font(crate::ui::semibold(15.0)),
+            );
             if !self.selection
                 && ui
                     .selectable_label(
@@ -197,6 +213,7 @@ impl Styles {
                                 flag(pack, "active")
                             };
                             ui.horizontal_wrapped(|ui| {
+                                self.images.pack(ui, view, pack);
                                 ui.label(RichText::new(pack_name(pack, view)).strong().size(16.0));
                                 badge(
                                     ui,
@@ -270,19 +287,18 @@ impl Styles {
                                         &[],
                                     );
                                 }
-                                if ui
-                                    .add_enabled(
-                                        text(pack, "kind") != "builtin",
-                                        egui::Button::new(view.t("style.pack.edit")),
-                                    )
-                                    .clicked()
-                                {
+                                if ui.button(view.t("style.pack.edit")).clicked() {
                                     self.editor = Some(editor::Editor::existing(pack));
+                                }
+                                if ui.button(view.t("common.copy")).clicked() {
+                                    self.editor = Some(editor::Editor::duplicate(pack, view));
                                 }
                                 let mut enabled = flag(pack, "enabled");
                                 if ui
                                     .add_enabled_ui(
-                                        !active && !view.busy("set_style_pack_enabled"),
+                                        !flag(pack, "active")
+                                            && text(pack, "id") != selection_id
+                                            && !view.busy("set_style_pack_enabled"),
                                         |ui| {
                                             ui.set_max_width(48.0);
                                             crate::ui::toggle(ui, "", None, &mut enabled)

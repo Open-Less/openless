@@ -9,6 +9,9 @@ pub(super) struct Editor {
     discard: bool,
     saved_before: Option<u64>,
     reset_before: Option<u64>,
+    sample: String,
+    result_before: Option<u64>,
+    saved: bool,
     preview_changed: bool,
     preview_at: f64,
 }
@@ -28,6 +31,9 @@ impl Editor {
             discard: false,
             saved_before: None,
             reset_before: None,
+            sample: String::new(),
+            result_before: None,
+            saved: false,
             preview_changed: true,
             preview_at: 0.0,
         }
@@ -44,6 +50,27 @@ impl Editor {
             "examples":[], "tags":[], "iconPath":null, "enabled":true, "active":false,
             "recommendedModel":null, "compatibleAppVersion":null
         });
+        Self::template(pack)
+    }
+
+    pub(super) fn duplicate(pack: &Value, view: &crate::View<'_>) -> Self {
+        let mut copy = pack.clone();
+        copy["name"] = json!(format!(
+            "{} · {}",
+            pack_name(pack, view),
+            view.t("common.copy")
+        ));
+        Self::template(copy)
+    }
+
+    fn template(mut pack: Value) -> Self {
+        pack["id"] = json!(format!("imported-{}", uuid::Uuid::new_v4().simple()));
+        pack["kind"] = json!("imported");
+        pack["active"] = json!(false);
+        pack["enabled"] = json!(true);
+        for field in ["iconPath", "createdAt", "updatedAt"] {
+            pack[field] = Value::Null;
+        }
         let mut editor = Self::existing(&pack);
         editor.fresh = true;
         editor.dirty = true;
@@ -54,32 +81,101 @@ impl Editor {
         &mut self,
         ui: &mut egui::Ui,
         view: &mut crate::View<'_>,
-        selection: bool,
+        selection: &mut bool,
     ) -> bool {
         let command = if self.fresh {
             "create_style_pack_from_template"
         } else {
             "save_style_pack"
         };
-        let saving = self.saved_before.is_some() && view.busy(command);
-        if self
+        let reset = "reset_builtin_style_pack";
+        let saving = view.busy(command) || view.busy(reset);
+        let saved = self
+            .saved_before
+            .is_some_and(|previous| view.success(command) > previous);
+        let restored = self
             .reset_before
-            .is_some_and(|previous| view.success("reset_builtin_style_pack") > previous)
-        {
-            return true;
-        }
-        if let Some(previous) = self.saved_before {
-            if view.success(command) > previous {
-                self.saved_before = None;
-                return true;
+            .is_some_and(|previous| view.success(reset) > previous);
+        let current = array(view.data(PACKS))
+            .iter()
+            .find(|pack| pack["id"] == self.draft["id"]);
+        if saved || restored {
+            if view.loading(PACKS) {
+                ui.spinner();
+                return false;
+            }
+            if let Some(pack) = current {
+                let sample = std::mem::take(&mut self.sample);
+                *self = Self::existing(pack);
+                self.sample = sample;
+                self.saved = true;
+            } else {
+                ui.weak(view.t("common.operationFailed"));
+                if ui.button(view.t("common.retry")).clicked() {
+                    view.actions.invalidate.push(PACKS);
+                }
+                return ui.button(view.t("common.close")).clicked();
             }
         }
+        if !saving {
+            self.saved_before = None;
+        }
+        let conflict = !self.fresh
+            && !view.loading(PACKS)
+            && current.is_none_or(|pack| {
+                [
+                    "name",
+                    "description",
+                    "author",
+                    "version",
+                    "tags",
+                    "prompt",
+                    "selectionPrompt",
+                    "voiceEditPrompt",
+                    "examples",
+                    "recommendedModel",
+                    "compatibleAppVersion",
+                    "baseMode",
+                ]
+                .iter()
+                .any(|&key| pack[key] != self.original[key])
+            });
+        if conflict {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                match view.locale {
+                    "zh-CN" => "原风格已变更。可另存副本，或重新加载。",
+                    "zh-TW" => "原風格已變更。可另存副本，或重新載入。",
+                    _ => "The saved style changed. Save a copy or reload.",
+                },
+            );
+            if ui.button(view.t("common.copy")).clicked() {
+                *self = Self::duplicate(&self.draft, view);
+                return false;
+            }
+            if let Some(pack) = current {
+                if ui.button(view.t("common.refresh")).clicked() {
+                    *self = Self::existing(pack);
+                    return false;
+                }
+            }
+        }
+        let shortcut = !saving
+            && !self.discard
+            && ui.memory(|m| m.allows_interaction(ui.layer_id()))
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
         let mut close = false;
         ui.horizontal_wrapped(|ui| {
             ui.strong(view.t("style.pack.editorTitle"));
-            if self.dirty {
+            if saving {
+                ui.spinner();
+            } else if self.dirty {
                 badge(ui, view.t("style.pack.unsaved"));
+            } else if self.saved {
+                badge(ui, view.t("style.pack.saveSuccess"));
             }
+            ui.selectable_value(selection, false, view.t("style.pack.dictationTab"));
+            ui.selectable_value(selection, true, view.t("style.pack.selectionTab"));
             if ui
                 .add_enabled(!saving, egui::Button::new(view.t("common.close")))
                 .clicked()
@@ -103,6 +199,7 @@ impl Editor {
                     }
                 });
             });
+            return close;
         }
         let mut changed = false;
         ui.add_enabled_ui(!saving, |ui| {
@@ -140,7 +237,7 @@ impl Editor {
                 }
             });
             card(ui, |ui| {
-                if selection {
+                if *selection {
                     changed |= field_edit(
                         ui,
                         &mut self.draft,
@@ -212,17 +309,21 @@ impl Editor {
         });
         if changed {
             self.dirty = self.fresh || self.draft != self.original;
+            self.saved = false;
+            self.result_before = None;
             self.preview_changed = true;
             self.preview_at = ui.input(|input| input.time) + 0.25;
         }
         ui.horizontal_wrapped(|ui| {
-            if action(
-                ui,
-                view,
-                command,
-                "style.pack.save",
-                self.dirty && !text(&self.draft, "name").trim().is_empty(),
-            ) {
+            let ready = !saving
+                && !conflict
+                && !view.loading(PACKS)
+                && self.dirty
+                && !text(&self.draft, "name").trim().is_empty();
+            if action(ui, view, command, "style.pack.save", ready) || (shortcut && ready) {
+                if let Some(pack) = current {
+                    self.draft["enabled"] = pack["enabled"].clone();
+                }
                 self.saved_before = Some(view.success(command));
                 let args = if self.fresh {
                     json!({"template":self.draft})
@@ -233,7 +334,7 @@ impl Editor {
             }
             if ui
                 .add_enabled(
-                    self.dirty && !saving,
+                    self.dirty && !saving && !view.busy(command),
                     egui::Button::new(view.t("style.pack.revert")),
                 )
                 .clicked()
@@ -245,6 +346,7 @@ impl Editor {
                     .collect::<Vec<_>>()
                     .join(", ");
                 self.dirty = self.fresh;
+                self.result_before = None;
                 self.preview_changed = true;
             }
             if !self.fresh
@@ -254,7 +356,7 @@ impl Editor {
                     view,
                     "reset_builtin_style_pack",
                     "style.pack.resetBuiltin",
-                    !saving,
+                    !saving && !view.busy(command) && !conflict,
                 )
             {
                 self.reset_before = Some(view.success("reset_builtin_style_pack"));
@@ -269,13 +371,22 @@ impl Editor {
                 );
             }
         });
-        if !self.fresh {
+        if !self.fresh && !conflict && !saving {
             self.transfer(ui, view);
+            if !*selection && !self.dirty {
+                self.try_style(ui, view);
+            }
+        }
+        if *selection {
+            return close;
         }
         egui::CollapsingHeader::new(view.t("style.pack.runtimeTitle"))
             .id_salt("styles.runtime.header")
             .show(ui, |ui| {
-                if self.preview_changed && ui.input(|input| input.time) >= self.preview_at {
+                if ui.input(|input| input.time) >= self.preview_at
+                    && (self.preview_changed
+                        || (!view.loading("styles.runtime") && !view.settled("styles.runtime")))
+                {
                     view.query(
                         "styles.runtime",
                         "preview_style_pack_runtime",
@@ -289,6 +400,13 @@ impl Editor {
                 let preview = view.data("styles.runtime");
                 if view.loading("styles.runtime") || self.preview_changed {
                     ui.spinner();
+                    return;
+                }
+                if preview["packId"] != self.draft["id"] {
+                    if ui.button(view.t("common.retry")).clicked() {
+                        view.actions.invalidate.push("styles.runtime");
+                    }
+                    return;
                 }
                 for (field, label) in [
                     ("contextPremise", "style.pack.runtimeContextTitle"),
@@ -300,6 +418,26 @@ impl Editor {
                 }
             });
         close
+    }
+
+    fn try_style(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
+        const RESULT: &str = "styles.editor.result";
+        egui::CollapsingHeader::new(view.t("history.repolish.title")).show(ui, |ui| {
+            if ui.add(egui::TextEdit::multiline(&mut self.sample).hint_text(view.t("style.pack.exampleInput")).desired_width(f32::INFINITY)).changed() {
+                self.result_before = None;
+            }
+            if ui.add_enabled(!self.sample.trim().is_empty() && !view.loading(RESULT), egui::Button::new(view.t("history.repolish.title"))).clicked() {
+                self.result_before = Some(view.revision(RESULT));
+                view.query(RESULT, "repolish", json!({"rawText":self.sample, "stylePackId":self.draft["id"],"mode":self.draft["baseMode"],"request":uuid::Uuid::new_v4().to_string()}));
+            }
+            if view.loading(RESULT) { ui.spinner(); }
+            else if self.result_before.is_some_and(|before| view.revision(RESULT) > before) {
+                if let Some(result) = view.data(RESULT).as_str() {
+                    ui.label(result);
+                    if ui.button(view.t("common.copy")).clicked() { ui.ctx().copy_text(result.to_owned()); }
+                } else { ui.weak(view.t("common.operationFailed")); }
+            }
+        });
     }
 
     fn transfer(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
@@ -323,6 +461,11 @@ impl Editor {
         });
         if text(&self.draft, "kind") != "builtin" {
             view.read(AUTH);
+            if !flag(view.data(AUTH), "signedIn")
+                && ui.button(view.t("marketplace.oauth.title")).clicked()
+            {
+                view.actions.sign_in = true;
+            }
             if action(
                 ui,
                 view,
@@ -330,7 +473,9 @@ impl Editor {
                 "style.pack.publishMarketplace",
                 !self.dirty && flag(view.data(AUTH), "signedIn"),
             ) {
-                view.run(
+                view.confirm(
+                    view.t("marketplace.uploadHint")
+                        .replace("{{login}}", text(view.prefs(), "marketplaceDevLogin")),
                     "marketplace_upload",
                     json!({"packId":self.draft["id"],"originPackId":null}),
                     MARKET_INVALIDATE,
@@ -348,11 +493,10 @@ fn field_edit(
     multiline: bool,
 ) -> bool {
     ui.label(label);
-    if !value[field].is_string() {
-        value[field] = Value::String(String::new());
-    }
-    let Some(Value::String(buffer)) = value.get_mut(field) else {
-        return false;
+    let mut empty = String::new();
+    let buffer = match value.get_mut(field) {
+        Some(Value::String(existing)) => existing,
+        _ => &mut empty,
     };
     let edit = if multiline {
         egui::TextEdit::multiline(buffer).desired_rows(
@@ -365,5 +509,13 @@ fn field_edit(
     } else {
         egui::TextEdit::singleline(buffer)
     };
-    ui.add(edit.desired_width(f32::INFINITY)).changed()
+    let changed = ui
+        .push_id(field, |ui| {
+            ui.add(edit.desired_width(f32::INFINITY)).changed()
+        })
+        .inner;
+    if changed && !value[field].is_string() {
+        value[field] = Value::String(empty);
+    }
+    changed
 }

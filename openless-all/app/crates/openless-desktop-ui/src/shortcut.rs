@@ -1,11 +1,14 @@
 use openless_desktop_bridge::{Message, Request};
 use serde_json::json;
+use std::cell::Cell;
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(crate) struct Capture {
     owner: Option<String>,
+    function_key: Cell<bool>,
+    recording: bool,
     pending: Option<(u64, bool, Instant)>,
     acknowledged: Option<Instant>,
     next_id: u64,
@@ -15,6 +18,10 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
+    pub(crate) fn fn_pressed(&self) -> bool {
+        self.function_key.replace(false) && self.recording && self.ready()
+    }
+
     pub(crate) fn ready(&self) -> bool {
         !self.failed
             && self
@@ -27,6 +34,12 @@ impl Capture {
     }
 
     pub(crate) fn receive(&mut self, message: &Message) -> Option<String> {
+        if let Message::FnPressed { owner } = message {
+            if self.recording && !self.failed && self.owner.as_ref() == Some(owner) {
+                self.function_key.set(true);
+            }
+            return None;
+        }
         let Message::Reply { id, result } = message else {
             return None;
         };
@@ -39,10 +52,11 @@ impl Capture {
         self.pending = None;
         match result {
             Ok(_) if active && started.elapsed() < Duration::from_secs(10) => {
-                self.acknowledged = Some(started);
+                self.acknowledged = self.recording.then_some(started);
                 None
             }
             Ok(_) if !active => {
+                self.function_key.set(false);
                 self.owner = None;
                 self.acknowledged = None;
                 None
@@ -63,6 +77,10 @@ impl Capture {
     }
 
     pub(crate) fn update(&mut self, wanted: bool, sender: &SyncSender<Request>) -> Option<String> {
+        if !wanted || self.failed || !self.recording {
+            self.function_key.set(false);
+        }
+        self.recording = wanted && !self.failed && !matches!(self.pending, Some((_, false, _)));
         let mut error = None;
         if self
             .pending
@@ -122,6 +140,7 @@ impl Capture {
     }
 
     fn report(&mut self, error: String) -> Option<String> {
+        self.function_key.set(false);
         if std::mem::replace(&mut self.reported, true) {
             None
         } else {

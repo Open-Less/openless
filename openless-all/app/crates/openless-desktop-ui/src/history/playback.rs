@@ -28,6 +28,11 @@ impl History {
                 self.next_playback_update = now + 0.25;
             }
             if !active {
+                if view.busy(PLAYBACK) {
+                    ui.spinner();
+                } else if state.is_null() {
+                    ui.weak(view.t("history.audioUnavailableHint"));
+                }
                 return;
             }
             let duration = state["durationMs"].as_u64().unwrap_or_default();

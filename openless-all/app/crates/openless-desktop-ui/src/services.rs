@@ -26,18 +26,40 @@ pub(crate) struct Services {
     created_before: Option<u64>,
     editor: Option<credentials::Editor>,
     tools: tools::Tools,
-    last_frame: Option<u64>,
+    mode_save: Option<u64>,
     siwc_refresh_at: f64,
     siwc_generation: u64,
     initialized: bool,
 }
 
+pub(crate) fn pipeline(prefs: &Value) -> &'static str {
+    match prefs["pipelineMode"].as_str() {
+        Some("multimodal") if prefs["multimodalPipelineEnabled"] == true => "multimodal",
+        Some("deepseek") => "deepseek",
+        _ => "traditional",
+    }
+}
+
+pub(crate) fn activate(view: &mut crate::View<'_>, mode: &str) {
+    view.edit("/pipelineMode", json!(mode));
+    view.edit("/multimodalPipelineEnabled", json!(true));
+    view.actions.invalidate.push(STATUS);
+}
+
 impl Services {
+    pub(crate) fn pending(&self) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(credentials::Editor::pending)
+    }
+
     pub(crate) fn select(&mut self, kind: usize) {
         self.clear_sensitive();
         self.editor = None;
         self.add_open = false;
         self.provider.clear();
+        self.name.clear();
+        self.created_before = None;
         self.tools = tools::Tools::default();
         self.kind = kind;
         self.initialized = true;
@@ -50,68 +72,90 @@ impl Services {
     }
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
-        let frame = ui.ctx().cumulative_frame_nr();
-        if self.last_frame.is_some_and(|previous| frame > previous + 1) {
-            self.clear_sensitive();
+        self.render(ui, view, false);
+    }
+
+    pub(crate) fn setup(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, kind: usize) {
+        if self.kind != kind || !self.initialized {
+            self.select(kind);
         }
-        self.last_frame = Some(frame);
-        if !ui.input(|input| input.focused) {
-            self.clear_sensitive();
+        self.render(ui, view, true);
+    }
+
+    fn render(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, setup: bool) {
+        if !view.busy("update_setting_fields") {
+            if self
+                .mode_save
+                .take()
+                .is_some_and(|previous| view.success("update_setting_fields") > previous)
+            {
+                view.actions.invalidate.push(STATUS);
+                ui.ctx().request_repaint();
+            }
         }
         view.read(STATUS);
-        if !self.initialized && view.prefs().is_object() {
-            self.kind = match view.prefs()["pipelineMode"].as_str() {
-                Some("multimodal") => 2,
-                Some("deepseek") => 3,
-                _ => 0,
+        let current = pipeline(view.prefs());
+        if !self.initialized {
+            self.select(match current {
+                "multimodal" => 2,
+                "deepseek" => 3,
+                _ => 1,
+            });
+        }
+        if !setup {
+            ui.add_enabled_ui(
+                !self.pending() && !view.busy("update_setting_fields"),
+                |ui| {
+                    ui.label(view.t("settings.providers.pipelineModeLabel"));
+                    ui.horizontal_wrapped(|ui| {
+                        for (mode, label) in [
+                            ("traditional", "settings.providers.pipelineModeTraditional"),
+                            ("multimodal", "settings.providers.pipelineModeMultimodal"),
+                            ("deepseek", "settings.providers.pipelineModeDeepseek"),
+                        ] {
+                            if ui
+                                .selectable_label(current == mode, view.t(label))
+                                .clicked()
+                                && current != mode
+                            {
+                                self.mode_save = Some(view.success("update_setting_fields"));
+                                activate(view, mode);
+                            }
+                        }
+                    });
+                    ui.weak(view.t("settings.providers.pipelineIsolationNotice"));
+                    if current == "traditional" {
+                        ui.horizontal_wrapped(|ui| {
+                            for (index, label, configured) in [
+                                (1, "settings.providers.llmTitle", "llmConfigured"),
+                                (0, "settings.providers.asrTitle", "asrConfigured"),
+                            ] {
+                                let mut title = view.t(label).to_owned();
+                                if view.data(STATUS)[configured] == false {
+                                    title.push_str(" · ");
+                                    title.push_str(view.t("modal.serviceViews.statusMissing"));
+                                }
+                                if ui.selectable_label(self.kind == index, title).clicked()
+                                    && self.kind != index
+                                {
+                                    self.select(index);
+                                }
+                            }
+                        });
+                    }
+                },
+            );
+            let target = match current {
+                "multimodal" => 2,
+                "deepseek" => 3,
+                _ if self.kind > 1 => 1,
+                _ => self.kind,
             };
-            self.initialized = true;
-        }
-        let previous_kind = self.kind;
-        ui.heading(view.t("settings.providers.providerLabel"));
-        ui.horizontal_wrapped(|ui| {
-            for (index, label) in [
-                "settings.providers.asrTitle",
-                "settings.providers.llmTitle",
-                "settings.providers.omniTitle",
-                "settings.providers.pipelineModeDeepseek",
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                ui.selectable_value(&mut self.kind, index, view.t(label));
+            if target != self.kind && !self.pending() {
+                self.select(target);
             }
-        });
-        if self.kind != previous_kind {
-            self.select(self.kind);
+            ui.separator();
         }
-        let current_mode = view.prefs()["pipelineMode"]
-            .as_str()
-            .unwrap_or("traditional");
-        let mode = match self.kind {
-            2 => "multimodal",
-            3 => "deepseek",
-            _ => "traditional",
-        };
-        ui.horizontal_wrapped(|ui| {
-            ui.weak(view.t("settings.providers.pipelineModeLabel"));
-            ui.label(view.t(match current_mode {
-                "multimodal" => "settings.providers.pipelineModeMultimodal",
-                "deepseek" => "settings.providers.pipelineModeDeepseek",
-                _ => "settings.providers.pipelineModeTraditional",
-            }));
-            if ui
-                .add_enabled(
-                    mode != current_mode && !view.busy("update_setting_fields"),
-                    egui::Button::new(view.t("style.pack.activate")).wrap(),
-                )
-                .clicked()
-            {
-                self.clear_sensitive();
-                view.edit("pipelineMode", json!(mode));
-            }
-        });
-        ui.separator();
         let kind = self.kind_name();
         if self.kind < 3 {
             view.query(
@@ -120,8 +164,11 @@ impl Services {
                 json!({"kind":kind}),
             );
             if view.loading(DESCRIPTORS) {
-                self.clear_sensitive();
                 ui.spinner();
+                return;
+            }
+            if !view.data(DESCRIPTORS).is_array() {
+                self.retry_editor(ui, view, DESCRIPTORS);
                 return;
             }
         }
@@ -140,15 +187,35 @@ impl Services {
         }
         let key = self.channel_key();
         view.query(key, "list_channels", json!({"kind":kind}));
-        if self
-            .created_before
-            .is_some_and(|previous| view.success("create_channel") > previous)
+        if !view.loading(key) && view.data(key).is_null() {
+            self.retry_editor(ui, view, key);
+            return;
+        }
+        if !view.loading(key)
+            && self
+                .created_before
+                .is_some_and(|previous| view.success("create_channel") > previous)
         {
+            let created = view.data("create_channel");
+            if let Some(channel) = items(view.data(key)).iter().find(|channel| {
+                created.is_string()
+                    && &channel["id"] == created
+                    && string(channel, "providerType") == self.provider
+            }) {
+                let preset = descriptor(view.data(DESCRIPTORS), &self.provider);
+                if !preset.is_null() && self.editor.is_none() {
+                    self.editor = Some(credentials::Editor::channel(kind, channel, preset));
+                    self.tools = tools::Tools::default();
+                }
+            }
             self.created_before = None;
             self.add_open = false;
             self.name.clear();
         }
-        if self.editor.is_some() && ui.button(view.t("settings.channels.backToList")).clicked() {
+        if self.editor.is_some()
+            && !self.pending()
+            && ui.button(view.t("settings.channels.backToList")).clicked()
+        {
             self.clear_sensitive();
             self.editor = None;
             self.tools = tools::Tools::default();
@@ -163,27 +230,60 @@ impl Services {
                 let descriptor =
                     descriptor(view.data(DESCRIPTORS), string(channel, "providerType"));
                 if descriptor.is_null() {
-                    loading(ui, view, DESCRIPTORS);
+                    self.retry_editor(ui, view, DESCRIPTORS);
                     return;
                 }
                 if editor.provider_type != string(channel, "providerType") {
-                    self.clear_sensitive();
-                    self.editor = None;
-                    return;
+                    if editor.pending() {
+                        self.retry_editor(ui, view, key);
+                        return;
+                    }
+                    *editor = credentials::Editor::channel(kind, channel, descriptor);
+                    self.tools = tools::Tools::default();
                 }
-                editor.show(ui, view, descriptor);
+                let changing = view.busy("set_channel_provider_type") || view.loading(key);
+                let editable = !changing
+                    && !editor.pending()
+                    && !view.loading("services.check")
+                    && !view.loading("services.models");
+                ui.add_enabled_ui(editable, |ui| {
+                    ui.label(view.t("settings.channels.providerLabel"));
+                    egui::ComboBox::from_id_salt("channel-provider")
+                        .selected_text(provider_label(descriptor, &editor.provider_type, view))
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            for preset in items(view.data(DESCRIPTORS)).iter().filter(|item| available(item)) {
+                                let provider = string(preset, "providerType");
+                                let label = provider_label(preset, provider, view);
+                                let selected = provider == editor.provider_type;
+                                if ui.selectable_label(selected, label.as_str()).clicked() && !selected {
+                                    view.confirm(
+                                        format!("{} · {label}",view.t("settings.channels.providerLabel")),
+                                        "set_channel_provider_type",
+                                        json!({"kind":kind,"id":channel["id"],"providerType":provider}),
+                                        INVALIDATE,
+                                    );
+                                }
+                            }
+                        });
+                });
+                ui.add_enabled_ui(!changing, |ui| editor.show(ui, view, descriptor));
                 self.tools.show(
                     ui,
                     view,
                     kind,
                     Some(string(channel, "id")),
                     descriptor,
-                    editor.has_input(),
+                    changing || editor.pending(),
                 );
-                if string(descriptor, "authRequirement") == "siwc" {
+                if !changing && string(descriptor, "authRequirement") == "siwc" {
                     siwc_channel = Some(string(channel, "id"));
                 }
             } else if !view.loading(key) {
+                if editor.pending() {
+                    self.retry_editor(ui, view, key);
+                    return;
+                }
                 self.clear_sensitive();
                 self.editor = None;
             } else {
@@ -198,7 +298,7 @@ impl Services {
             self.add_open = !self.add_open;
         }
         if self.add_open {
-            self.add(ui, view);
+            ui.add_enabled_ui(!view.busy("create_channel"), |ui| self.add(ui, view));
         }
         let channels = items(view.data(key));
         if channels.is_empty() {
@@ -312,6 +412,15 @@ impl Services {
         }
     }
 
+    fn retry_editor(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, key: &'static str) {
+        if ui.button(view.t("common.retry")).clicked() {
+            view.actions.invalidate.push(key);
+        }
+        if self.pending() && ui.button(view.t("common.cancel")).clicked() {
+            self.select(self.kind);
+        }
+    }
+
     fn add(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         panel(ui, |ui| {
             ui.strong(view.t("settings.channels.createTitle"));
@@ -345,9 +454,10 @@ impl Services {
                 view,
                 "create_channel",
                 "settings.channels.create",
-                descriptors.iter().any(|descriptor| {
-                    string(descriptor, "providerType") == self.provider && available(descriptor)
-                }),
+                !view.loading(self.channel_key())
+                    && descriptors.iter().any(|descriptor| {
+                        string(descriptor, "providerType") == self.provider && available(descriptor)
+                    }),
             ) {
                 self.created_before = Some(view.success("create_channel"));
                 view.run("create_channel", json!({"kind":self.kind_name(),"providerType":self.provider,"name":self.name.trim()}), INVALIDATE);
@@ -365,25 +475,27 @@ impl Services {
             .map(|editor| editor.provider.as_str())
             .unwrap_or(current)
             .to_owned();
-        egui::ComboBox::from_id_salt("services.omni.provider")
-            .selected_text(provider_label(
-                descriptor(view.data(DESCRIPTORS), &selected),
-                &selected,
-                view,
-            ))
-            .width(ui.available_width())
-            .show_ui(ui, |ui| {
-                for descriptor in items(view.data(DESCRIPTORS)) {
-                    ui.selectable_value(
-                        &mut selected,
-                        string(descriptor, "providerType").to_owned(),
-                        provider_label(descriptor, string(descriptor, "providerType"), view),
-                    );
-                }
-            });
+        ui.add_enabled_ui(!self.pending(), |ui| {
+            egui::ComboBox::from_id_salt("services.omni.provider")
+                .selected_text(provider_label(
+                    descriptor(view.data(DESCRIPTORS), &selected),
+                    &selected,
+                    view,
+                ))
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for descriptor in items(view.data(DESCRIPTORS)) {
+                        ui.selectable_value(
+                            &mut selected,
+                            string(descriptor, "providerType").to_owned(),
+                            provider_label(descriptor, string(descriptor, "providerType"), view),
+                        );
+                    }
+                });
+        });
         let descriptor = descriptor(view.data(DESCRIPTORS), &selected);
         if descriptor.is_null() {
-            loading(ui, view, DESCRIPTORS);
+            self.retry_editor(ui, view, DESCRIPTORS);
             return;
         }
         if self
@@ -400,7 +512,7 @@ impl Services {
             view,
             "set_active_omni_provider",
             "style.pack.activate",
-            selected != current,
+            selected != current && !self.pending(),
         ) {
             view.run(
                 "set_active_omni_provider",

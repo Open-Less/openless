@@ -1,371 +1,456 @@
-use crate::View;
-use egui::{RichText, Stroke};
-use serde_json::{json, Value};
-use std::collections::BTreeMap;
+mod model;
+use crate::{ui as design, View};
+use egui::{vec2, RichText, Ui};
+use model::{Dashboard, Reports, PURPOSES};
+use serde_json::json;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const USAGE_INVALIDATION: &[&str] = &["get_service_usage"];
+const LEDGER: &str = "get_service_usage";
+const HISTORY: &str = "usage_history";
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum UsageTab {
-    #[default]
+    Overview,
     Purpose,
     Services,
 }
 
-#[derive(Clone, Default)]
-struct Totals {
-    records: u64,
-    succeeded: u64,
-    failed: u64,
-    cancelled: u64,
-    unknown: u64,
-    input_tokens: Option<u64>,
-    output_tokens: Option<u64>,
-    cached_input_tokens: Option<u64>,
-    cache_write_input_tokens: Option<u64>,
-    reasoning_tokens: Option<u64>,
-    audio_ms: Option<u64>,
-    synthesized_characters: Option<u64>,
-}
-
-impl Totals {
-    fn add(&mut self, record: &Value) {
-        self.records += 1;
-        match record["outcome"].as_str().unwrap_or_default() {
-            "succeeded" => self.succeeded += 1,
-            "failed" => self.failed += 1,
-            "cancelled" => self.cancelled += 1,
-            _ => self.unknown += 1,
-        }
-        add_metric(&mut self.input_tokens, record, "inputTokens");
-        add_metric(&mut self.output_tokens, record, "outputTokens");
-        add_metric(&mut self.cached_input_tokens, record, "cachedInputTokens");
-        add_metric(
-            &mut self.cache_write_input_tokens,
-            record,
-            "cacheWriteInputTokens",
-        );
-        add_metric(&mut self.reasoning_tokens, record, "reasoningTokens");
-        add_metric(&mut self.audio_ms, record, "audioMs");
-        add_metric(
-            &mut self.synthesized_characters,
-            record,
-            "synthesizedCharacters",
-        );
-    }
-}
-
-#[derive(Default)]
-struct Aggregates {
-    services: Vec<(String, Totals)>,
-    purposes: Vec<(String, Totals)>,
-    overall: Totals,
-    dropped_or_failed: u64,
-}
-
 pub(crate) struct Usage {
     tab: UsageTab,
-    period_days: u32,
-    cache_key: Option<(u64, u32, i64)>,
-    aggregates: Aggregates,
-    last_clear_success: u64,
-    success_notice_until: f64,
+    days: i32,
+    cache: Option<(u64, u64, i32, i64, String)>,
+    dashboard: Dashboard,
+    cleared: u64,
+    notice_until: f64,
 }
 
 impl Default for Usage {
     fn default() -> Self {
         Self {
-            tab: UsageTab::Purpose,
-            period_days: 30,
-            cache_key: None,
-            aggregates: Aggregates::default(),
-            last_clear_success: 0,
-            success_notice_until: 0.0,
+            tab: UsageTab::Overview,
+            days: 30,
+            cache: None,
+            dashboard: Dashboard::default(),
+            cleared: 0,
+            notice_until: 0.0,
         }
     }
 }
 
 impl Usage {
-    pub(crate) fn show(&mut self, ui: &mut egui::Ui, view: &mut View<'_>) {
-        view.read("get_service_usage");
-        let revision = view.revision("get_service_usage");
-        let minute: i64 = now_ms() / 60_000;
-        let key = (revision, self.period_days, minute);
-        let has_records = view.data("get_service_usage")["records"]
-            .as_array()
-            .is_some_and(|records| !records.is_empty());
-        if self.cache_key != Some(key) {
-            self.aggregates = aggregate(
-                view.data("get_service_usage"),
-                self.period_days,
-                now_ms(),
-                view,
+    pub(crate) fn show(&mut self, ui: &mut Ui, view: &mut View<'_>) {
+        view.read(LEDGER);
+        view.query(HISTORY, HISTORY, json!({}));
+        let ledger = view.data(LEDGER);
+        let history = view.data(HISTORY);
+        let records = ledger["records"].as_array();
+        ui.heading(view.t("shell.footer.usage"));
+        ui.weak(view.t("desktopUsage.description"));
+        ui.add_space(8.0);
+        design::segments(ui, |ui| {
+            ui.selectable_value(
+                &mut self.tab,
+                UsageTab::Overview,
+                view.t("desktopUsage.tabs.overview"),
             );
-            self.cache_key = Some(key);
+            ui.selectable_value(
+                &mut self.tab,
+                UsageTab::Purpose,
+                view.t("desktopUsage.tabs.purpose"),
+            );
+            ui.selectable_value(
+                &mut self.tab,
+                UsageTab::Services,
+                view.t("desktopUsage.tabs.services"),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            design::segments(ui, |ui| {
+                ui.selectable_value(&mut self.days, 7, view.t("desktopUsage.periods.last7Days"));
+                ui.selectable_value(
+                    &mut self.days,
+                    30,
+                    view.t("desktopUsage.periods.last30Days"),
+                );
+            });
+            if self.tab == UsageTab::Purpose && records.is_some() {
+                let enabled = records.is_some_and(|rows| !rows.is_empty())
+                    && !view.busy("clear_service_usage");
+                if ui
+                    .add_enabled(enabled, egui::Button::new(view.t("usage.clear")))
+                    .clicked()
+                {
+                    view.confirm(
+                        view.t("usage.clearScope").to_owned(),
+                        "clear_service_usage",
+                        json!({}),
+                        &[LEDGER],
+                    );
+                }
+            }
+            if self.cleared != view.success("clear_service_usage") {
+                self.cleared = view.success("clear_service_usage");
+                self.notice_until = ui.ctx().time() + 2.0;
+                ui.ctx().request_repaint_after_secs(2.0);
+            }
+            if ui.ctx().time() < self.notice_until {
+                ui.weak(view.t("usage.cleared"));
+            }
+        });
+        let now = now_ms();
+        let today = view.data("today").as_str().unwrap_or_default();
+        let key = (
+            view.revision(LEDGER),
+            view.revision(HISTORY),
+            self.days,
+            now / 60_000,
+            today.to_owned(),
+        );
+        if self.cache.as_ref() != Some(&key) {
+            self.dashboard = Dashboard::build(history, ledger, self.days, today, now);
+            self.cache = Some(key);
         }
-
+        ui.ctx().request_repaint_after_secs(60.0);
         egui::ScrollArea::vertical()
+            .id_salt(self.tab)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.add_space(16.0);
-                ui.horizontal(|ui| {
-                    ui.heading(view.t("shell.footer.usage"));
-                });
-                ui.label(RichText::new(view.t("desktopUsage.description")).weak());
-                ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    for (tab, label) in [
-                        (UsageTab::Purpose, "desktopUsage.tabs.purpose"),
-                        (UsageTab::Services, "desktopUsage.tabs.services"),
-                    ] {
-                        if ui
-                            .selectable_label(self.tab == tab, view.t(label))
-                            .clicked()
-                        {
-                            self.tab = tab;
+                ui.spacing_mut().item_spacing.y = 10.0;
+                ui.add_space(6.0);
+                for (key, missing, label) in [
+                    (
+                        HISTORY,
+                        !history.is_array() && self.tab != UsageTab::Purpose,
+                        "emptyStates.failed.usageHistoryTitle",
+                    ),
+                    (LEDGER, records.is_none(), "emptyStates.failed.usageTitle"),
+                ] {
+                    if missing {
+                        if view.loading(key) {
+                            ui.spinner();
+                        } else {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.weak(view.t(label));
+                                if ui.button(view.t("emptyStates.tryAgain")).clicked() {
+                                    view.actions.invalidate.push(key);
+                                    ui.ctx().request_repaint();
+                                }
+                            });
                         }
                     }
-                    if self.tab == UsageTab::Purpose {
-                        let clear = ui.add_enabled(
-                            !view.busy("clear_service_usage") && has_records,
-                            egui::Button::new(view.t("usage.clear")),
+                }
+                if let Some(count) = ledger["droppedOrFailed"].as_u64().filter(|n| *n > 0) {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        format!("{} · {count}", view.t("desktopUsage.droppedOrFailed")),
+                    );
+                }
+                let data = &self.dashboard;
+                match self.tab {
+                    UsageTab::Overview => overview(ui, view, data, history.is_array()),
+                    UsageTab::Purpose if records.is_some() => purposes(ui, view, data),
+                    UsageTab::Purpose => (),
+                    UsageTab::Services => services(ui, view, data),
+                }
+            });
+    }
+}
+
+fn compact(value: Option<u64>) -> String {
+    let Some(n) = value else {
+        return "—".into();
+    };
+    for (threshold, divisor, suffix) in [
+        (999_950_000, 1e9, "B"),
+        (999_950, 1e6, "M"),
+        (1000, 1e3, "K"),
+    ] {
+        if n >= threshold {
+            let number = format!("{:.1}", n as f64 / divisor);
+            return format!("{}{suffix}", number.trim_end_matches(".0"));
+        }
+    }
+    n.to_string()
+}
+
+fn percent(rate: Option<f64>, view: &View<'_>) -> String {
+    rate.map(|value| crate::overview::decimal(value * 100.0, view.locale) + "%")
+        .unwrap_or_else(|| "—".into())
+}
+
+fn overview(ui: &mut Ui, view: &View<'_>, data: &Dashboard, ready: bool) {
+    let reports = &data.overall;
+    let duration = match data.duration {
+        Some(ms) if ms > 0 && ms < 60000 => view
+            .t("common.durationSeconds")
+            .replace("{{value}}", &((ms + 500) / 1000).to_string()),
+        Some(ms) => view.t("common.durationMinutes").replace(
+            "{{value}}",
+            &((ms.saturating_add(30000)) / 60000).to_string(),
+        ),
+        None => "—".into(),
+    };
+    let metrics = [
+        ("desktopUsage.kinds.asr", ready.then_some(data.counts[0])),
+        ("desktopUsage.processing", ready.then_some(data.counts[1])),
+        (
+            "desktopUsage.kinds.multimodal",
+            ready.then_some(data.counts[2]),
+        ),
+        // React reserves the TTS card until there is a comparable usage unit.
+        ("desktopUsage.kinds.tts", None),
+        ("desktopUsage.input", reports.metrics[0].value()),
+        ("desktopUsage.output", reports.metrics[1].value()),
+        ("desktopUsage.rate", None),
+        ("desktopUsage.duration", None),
+    ];
+    let columns = if ui.available_width() >= 740.0 {
+        4
+    } else if ui.available_width() >= 350.0 {
+        2
+    } else {
+        1
+    };
+    for row in metrics.chunks(columns) {
+        ui.columns(columns, |panels| {
+            for (panel, &(key, number)) in panels.iter_mut().zip(row) {
+                design::panel(panel).inner_margin(14).show(panel, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.set_min_height(82.0);
+                    ui.weak(view.t(key));
+                    let value = match key {
+                        "desktopUsage.rate" => percent(reports.rate(), view),
+                        "desktopUsage.duration" => duration.clone(),
+                        _ => compact(number),
+                    };
+                    let label = ui.label(RichText::new(value).font(design::semibold(22.0)));
+                    if let Some(n) = number {
+                        label.on_hover_text(n.to_string());
+                    }
+                    if key == "desktopUsage.rate" && view.data(LEDGER)["records"].is_array() {
+                        coverage(ui, view, reports);
+                    }
+                });
+            }
+        });
+    }
+    if !ready {
+        return;
+    }
+    design::panel(ui).inner_margin(16).show(ui, |ui| {
+        let peak = data.daily.values().copied().max().unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(view.t("desktopUsage.daily"));
+            ui.weak(format!(
+                "{} {} · {} {}",
+                data.daily.values().sum::<u64>(),
+                view.t("desktopUsage.records"),
+                view.t("desktopUsage.peak"),
+                peak
+            ));
+        });
+        let (area, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 160.0), egui::Sense::hover());
+        let step = area.width() / data.daily.len().max(1) as f32;
+        let dense = data.daily.len() > 7 || step < 46.0;
+        for (index, (date, &count)) in data.daily.iter().enumerate() {
+            let x = area.left() + (index as f32 + 0.5) * step;
+            let base = area.bottom() - 24.0;
+            let height =
+                (count as f32 / peak.max(1) as f32 * 110.0).max(if count == 0 { 3.0 } else { 6.0 });
+            let bar = egui::Rect::from_center_size(
+                egui::pos2(x, base - height / 2.0),
+                vec2((step * 0.68).min(42.0), height),
+            );
+            let response = ui.interact(
+                egui::Rect::from_center_size(
+                    egui::pos2(x, area.center().y),
+                    vec2(step, area.height()),
+                ),
+                ui.scope_id().with(date),
+                egui::Sense::hover(),
+            );
+            let color = if count == 0 {
+                design::dim(ui)
+            } else if response.hovered() || index + 1 == data.daily.len() {
+                ui.visuals().hyperlink_color
+            } else {
+                ui.visuals().selection.bg_fill
+            };
+            ui.painter().rect_filled(bar, 4, color);
+            response.on_hover_text(format!(
+                "{} · {count}",
+                crate::overview::local_date(date, view.locale, true)
+            ));
+            if !dense {
+                ui.painter().text(
+                    egui::pos2(x, bar.top() - 9.0),
+                    egui::Align2::CENTER_CENTER,
+                    count,
+                    design::medium(11.0),
+                    design::secondary(ui),
+                );
+            }
+            if !dense
+                || index == 0
+                || index == data.daily.len() / 2
+                || index + 1 == data.daily.len()
+            {
+                ui.painter().text(
+                    egui::pos2(
+                        x.clamp(
+                            area.left() + 20.0,
+                            (area.right() - 20.0).max(area.left() + 20.0),
+                        ),
+                        base + 12.0,
+                    ),
+                    egui::Align2::CENTER_CENTER,
+                    crate::overview::local_date(date, view.locale, false),
+                    egui::FontId::proportional(11.0),
+                    design::secondary(ui),
+                );
+            }
+        }
+    });
+}
+
+fn coverage(ui: &mut Ui, view: &View<'_>, reports: &Reports) {
+    ui.weak(format!("{}/{}", reports.comparable.count, reports.records))
+        .on_hover_text(view.t("desktopUsage.coverage"));
+}
+
+fn purposes(ui: &mut Ui, view: &View<'_>, data: &Dashboard) {
+    for (purpose, group) in PURPOSES.iter().zip(&data.purposes) {
+        design::panel(ui).inner_margin(14).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.strong(format!(
+                "{} · {} {}",
+                purpose_name(purpose, view),
+                group.records,
+                view.t("desktopUsage.records")
+            ));
+            ui.horizontal_wrapped(|ui| {
+                for (key, metric) in [
+                    "desktopUsage.input",
+                    "desktopUsage.output",
+                    "desktopUsage.cachedInput",
+                    "desktopUsage.cacheWrite",
+                ]
+                .iter()
+                .zip(&group.metrics)
+                {
+                    ui.vertical(|ui| {
+                        ui.weak(view.t(key));
+                        ui.strong(compact(metric.value())).on_hover_text(
+                            metric
+                                .value()
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "—".into()),
                         );
-                        if clear.clicked() {
-                            view.confirm(
-                                view.t("usage.clearScope").to_owned(),
-                                "clear_service_usage",
-                                json!({}),
-                                USAGE_INVALIDATION,
-                            );
-                        }
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    for (days, label) in [
-                        (7, "desktopUsage.periods.last7Days"),
-                        (30, "desktopUsage.periods.last30Days"),
-                    ] {
-                        if ui
-                            .selectable_label(self.period_days == days, view.t(label))
-                            .clicked()
-                        {
-                            self.period_days = days;
-                            self.cache_key = None;
-                        }
-                    }
-                });
-                ui.add_space(10.0);
-
-                let data = view.data("get_service_usage");
-                let records_ready = data["records"].is_array();
-                if !records_ready {
-                    let loading = view.loading("get_service_usage");
-                    ui.label(if loading {
-                        view.t("common.loading")
-                    } else {
-                        view.t("emptyStates.failed.usageTitle")
+                        ui.weak(format!("{}/{}", metric.count, group.records))
+                            .on_hover_text(view.t("desktopUsage.coverage"));
                     });
-                    if !loading {
-                        ui.label(RichText::new(view.t("emptyStates.failed.usageDesc")).weak());
-                    }
-                    return;
                 }
+                ui.vertical(|ui| {
+                    ui.weak(view.t("desktopUsage.rate"));
+                    ui.strong(percent(group.rate(), view));
+                    coverage(ui, view, group);
+                });
+            });
+        });
+    }
+}
 
-                if self.aggregates.dropped_or_failed > 0 {
-                    ui.label(format!(
-                        "{} {}",
-                        view.t("desktopUsage.droppedOrFailed"),
-                        self.aggregates.dropped_or_failed
-                    ));
-                }
-                if self.aggregates.overall.records == 0 {
-                    ui.label(view.t("emptyStates.firstUse.usageServicesTitle"));
+fn services(ui: &mut Ui, view: &View<'_>, data: &Dashboard) {
+    let total = data.calls.iter().map(|(_, n)| n).sum::<u64>();
+    let models = |ui: &mut Ui| {
+        ui.strong(format!(
+            "{} · {}",
+            view.t("desktopUsage.models"),
+            data.models.len()
+        ));
+        if data.models.is_empty() && view.data(LEDGER)["records"].is_array() {
+            ui.weak(view.t("emptyStates.firstUse.usageCacheTitle"));
+        }
+        for ([service, channel, model, protocol], group) in &data.models {
+            design::panel(ui).inner_margin(12).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.strong(if model.is_empty() {
+                    view.t("desktopUsage.service.unknown")
                 } else {
-                    Self::totals(ui, &self.aggregates.overall, view);
-                    ui.add_space(10.0);
-                    if self.tab == UsageTab::Services {
-                        for (name, totals) in &self.aggregates.services {
-                            Self::row(ui, name, totals, view);
-                        }
-                    } else {
-                        for (name, totals) in &self.aggregates.purposes {
-                            Self::row(ui, name, totals, view);
-                        }
-                    }
+                    model.as_str()
+                });
+                let labels = [
+                    service_label(service, view),
+                    channel.clone(),
+                    protocol_label(protocol, view),
+                ];
+                let details = labels
+                    .into_iter()
+                    .filter(|label| !label.is_empty() && !label.eq_ignore_ascii_case(model))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                if !details.is_empty() {
+                    ui.weak(details);
                 }
-
-                if ui.input(|input| input.time) < self.success_notice_until {
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(view.t("usage.cleared"))
-                            .color(ui.visuals().strong_text_color()),
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(percent(group.rate(), view));
+                    coverage(ui, view, group);
+                });
+                if let Some(rate) = group.rate() {
+                    ui.add_sized(
+                        [ui.available_width(), 5.0],
+                        egui::ProgressBar::new(rate as f32),
                     );
                 }
             });
-
-        let clear_success = view.success("clear_service_usage");
-        if clear_success > self.last_clear_success {
-            self.last_clear_success = clear_success;
-            self.cache_key = None;
-            self.success_notice_until = ui.input(|input| input.time) + 2.0;
         }
-    }
-
-    fn row(ui: &mut egui::Ui, name: &str, totals: &Totals, view: &View<'_>) {
-        egui::Frame::group(ui.style())
-            .fill(ui.visuals().window_fill())
-            .stroke(Stroke::new(
-                1.0,
-                ui.visuals().widgets.noninteractive.bg_stroke.color,
-            ))
-            .inner_margin(10.0)
-            .show(ui, |ui| {
-                ui.label(RichText::new(name).strong());
-                Self::totals(ui, totals, view);
+    };
+    let calls = |ui: &mut Ui| {
+        ui.strong(format!("{} · {total}", view.t("desktopUsage.calls")));
+        if total == 0 && view.data(HISTORY).is_array() {
+            ui.weak(view.t("emptyStates.firstUse.usageServicesTitle"));
+        }
+        for ((stage, provider, model), count) in &data.calls {
+            design::panel(ui).inner_margin(12).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                let kind = [
+                    "desktopUsage.kinds.asr",
+                    "desktopUsage.purposes.dictationPostprocess",
+                    "desktopUsage.kinds.multimodal",
+                    "desktopUsage.purposes.translation",
+                ][*stage];
+                let share = *count as f64 / total as f64;
+                ui.strong(format!(
+                    "{} · {count} · {}",
+                    view.t(kind),
+                    percent(Some(share), view)
+                ));
+                ui.weak(
+                    [provider.as_str(), model.as_str()]
+                        .into_iter()
+                        .filter(|label| !label.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                );
+                ui.add_sized(
+                    [ui.available_width(), 5.0],
+                    egui::ProgressBar::new(share as f32),
+                );
             });
-    }
-
-    fn totals(ui: &mut egui::Ui, totals: &Totals, view: &View<'_>) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "{} {} · {} {}",
-                number_text(totals.records),
-                view.t("desktopUsage.records"),
-                number_text(totals.succeeded),
-                view.t("desktopUsage.succeeded")
-            ));
-            for (key, value) in [
-                ("desktopUsage.input", totals.input_tokens),
-                ("desktopUsage.output", totals.output_tokens),
-                ("desktopUsage.cachedInput", totals.cached_input_tokens),
-                ("desktopUsage.cacheWrite", totals.cache_write_input_tokens),
-                ("desktopUsage.reasoning", totals.reasoning_tokens),
-                ("desktopUsage.audio", totals.audio_ms),
-                ("desktopUsage.characters", totals.synthesized_characters),
-            ] {
-                if let Some(value) = value {
-                    ui.label(format!("{} {}", view.t(key), number_text(value)));
-                }
-            }
-            if totals.failed > 0 {
-                ui.label(format!(
-                    "{} {}",
-                    view.t("desktopUsage.failed"),
-                    number_text(totals.failed)
-                ));
-            }
-            if totals.cancelled > 0 {
-                ui.label(format!(
-                    "{} {}",
-                    view.t("desktopUsage.cancelled"),
-                    number_text(totals.cancelled)
-                ));
-            }
-            if totals.unknown > 0 {
-                ui.label(format!(
-                    "{} {}",
-                    view.t("desktopUsage.unknownOutcome"),
-                    number_text(totals.unknown)
-                ));
-            }
-        });
-    }
-}
-
-fn aggregate(data: &Value, period_days: u32, now: i64, view: &View<'_>) -> Aggregates {
-    let mut result = Aggregates {
-        dropped_or_failed: number(data, "droppedOrFailed"),
-        ..Aggregates::default()
-    };
-    let cutoff = now.saturating_sub(i64::from(period_days) * 86_400_000);
-    let mut services = BTreeMap::<(String, String, String, String, String, String), Totals>::new();
-    let mut purposes = BTreeMap::<String, Totals>::new();
-    if let Some(records) = data["records"].as_array() {
-        for record in records {
-            let occurred_at = record["occurredAtMs"].as_i64().unwrap_or(0);
-            if occurred_at < cutoff || occurred_at > now {
-                continue;
-            }
-            result.overall.add(record);
-            let kind = string(record, "kind");
-            let service_key = (
-                kind.clone(),
-                string(record, "provider"),
-                string(record, "service"),
-                string(record, "protocol"),
-                string(record, "channel"),
-                string(record, "model"),
-            );
-            services.entry(service_key).or_default().add(record);
-            purposes
-                .entry(string(record, "purpose"))
-                .or_default()
-                .add(record);
         }
-    }
-    result.services = services
-        .into_iter()
-        .map(|(key, totals)| (service_name(&key, view), totals))
-        .collect();
-    result
-        .services
-        .sort_by(|(left_name, left), (right_name, right)| {
-            right
-                .records
-                .cmp(&left.records)
-                .then_with(|| left_name.cmp(right_name))
+    };
+    if ui.available_width() >= 700.0 {
+        ui.columns(2, |panels| {
+            models(&mut panels[0]);
+            calls(&mut panels[1]);
         });
-    result.purposes = purposes
-        .into_iter()
-        .map(|(purpose, totals)| (purpose_name(&purpose, view), totals))
-        .collect();
-    result
-        .purposes
-        .sort_by(|(left_name, left), (right_name, right)| {
-            right
-                .records
-                .cmp(&left.records)
-                .then_with(|| left_name.cmp(right_name))
-        });
-    result
-}
-
-fn service_name(key: &(String, String, String, String, String, String), view: &View<'_>) -> String {
-    let kind_key = match key.0.as_str() {
-        "asr" => "desktopUsage.kinds.asr",
-        "llm" => "desktopUsage.kinds.llm",
-        "multimodal" => "desktopUsage.kinds.multimodal",
-        "tts" => "desktopUsage.kinds.tts",
-        _ => "desktopUsage.service.unknown",
-    };
-    let service = if key.2.is_empty() {
-        view.t("desktopUsage.service.unknown").to_owned()
     } else {
-        service_label(&key.2, view)
-    };
-    let protocol = if key.3.is_empty() {
-        String::new()
-    } else {
-        protocol_label(&key.3, view)
-    };
-    let mut parts = vec![view.t(kind_key).to_owned(), service];
-    parts.extend([
-        service_label(&key.1, view),
-        protocol,
-        key.4.clone(),
-        key.5.clone(),
-    ]);
-    let mut unique_parts = Vec::new();
-    for part in parts.into_iter().filter(|part| !part.is_empty()) {
-        if !unique_parts.contains(&part) {
-            unique_parts.push(part);
-        }
+        models(ui);
+        calls(ui);
     }
-    unique_parts.join(" · ")
 }
-
 fn purpose_name(purpose: &str, view: &View<'_>) -> String {
     let key = match purpose {
         "dictation" => "desktopUsage.purposes.dictation",
@@ -410,36 +495,6 @@ fn protocol_label(protocol: &str, view: &View<'_>) -> String {
         _ => return protocol.to_owned(),
     };
     view.t(key).to_owned()
-}
-
-fn string(value: &Value, key: &str) -> String {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
-}
-
-fn number(value: &Value, key: &str) -> u64 {
-    value.get(key).and_then(Value::as_u64).unwrap_or(0)
-}
-
-fn add_metric(total: &mut Option<u64>, record: &Value, key: &str) {
-    if let Some(value) = record.get(key).and_then(Value::as_u64) {
-        *total = Some((*total).unwrap_or(0).saturating_add(value));
-    }
-}
-
-fn number_text(value: u64) -> String {
-    let digits = value.to_string();
-    let mut output = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, character) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
-            output.push(',');
-        }
-        output.push(character);
-    }
-    output
 }
 
 fn now_ms() -> i64 {

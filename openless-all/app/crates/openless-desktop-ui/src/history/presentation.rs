@@ -31,9 +31,9 @@ pub(crate) fn style_label(item: &Value, view: &crate::View<'_>) -> String {
     }
 }
 
-pub(crate) fn clock(item: &Value, view: &crate::View<'_>) -> String {
+pub(crate) fn time_of_day(item: &Value, view: &crate::View<'_>) -> String {
     let stamp = field(item, "createdAt");
-    let Some((date, time)) = stamp.split_once('T') else {
+    let Some((_, time)) = stamp.split_once('T') else {
         return stamp.to_owned();
     };
     let mut clock = time.get(..5).unwrap_or(time).to_owned();
@@ -47,14 +47,25 @@ pub(crate) fn clock(item: &Value, view: &crate::View<'_>) -> String {
             );
         }
     }
+    clock
+}
+
+pub(crate) fn clock(item: &Value, view: &crate::View<'_>) -> String {
+    let clock = time_of_day(item, view);
+    let Some((date, _)) = field(item, "createdAt").split_once('T') else {
+        return clock;
+    };
     if view.data("today") == date {
         clock
     } else {
-        format!("{} {clock}", date.get(5..).unwrap_or(date))
+        format!(
+            "{} {clock}",
+            crate::overview::local_date(date, view.locale, false)
+        )
     }
 }
 
-fn ordinal(index: u64, locale: &str) -> String {
+pub(super) fn ordinal(index: u64, locale: &str) -> String {
     if !locale.starts_with("zh") || !(1..100).contains(&index) {
         return index.to_string();
     }
@@ -162,23 +173,14 @@ pub(crate) fn format_duration(view: &crate::View<'_>, milliseconds: u64) -> Stri
     if milliseconds == 0 {
         return "—".to_owned();
     }
-    if milliseconds < 60_000 {
-        let mut seconds = milliseconds / 1_000;
-        let mut tenths = (milliseconds % 1_000 + 50) / 100;
-        if tenths == 10 {
-            seconds += 1;
-            tenths = 0;
-        }
-        view.t("common.durationSeconds")
-            .replace("{{value}}", &format!("{seconds}.{tenths}"))
+    let (label, divisor) = if milliseconds < 60_000 {
+        ("common.durationSeconds", 1000)
     } else {
-        let mut minutes = milliseconds / 60_000;
-        let mut tenths = (milliseconds % 60_000 + 3_000) / 6_000;
-        if tenths == 10 {
-            minutes += 1;
-            tenths = 0;
-        }
-        view.t("common.durationMinutes")
-            .replace("{{value}}", &format!("{minutes}.{tenths}"))
-    }
+        ("common.durationMinutes", 60000)
+    };
+    let tenths = milliseconds.saturating_add(divisor / 20) / (divisor / 10);
+    view.t(label).replace(
+        "{{value}}",
+        &crate::overview::decimal(tenths as f64 / 10.0, view.locale),
+    )
 }

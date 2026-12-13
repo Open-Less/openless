@@ -2167,6 +2167,10 @@ fn ensure_voice_edit_window<R: tauri::Runtime>(
 }
 
 pub(crate) fn show_voice_edit_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    use openless_desktop_tauri::native::panels::{self, Panel};
+    if panels::show(app, Panel::VoiceEdit, serde_json::Value::Null) {
+        return Ok(());
+    }
 
     {
         let window = ensure_voice_edit_window(app)?;
@@ -2193,6 +2197,10 @@ pub(crate) fn set_voice_edit_interactive<R: tauri::Runtime>(app: &AppHandle<R>, 
 }
 
 pub(crate) fn hide_voice_edit_window<R: tauri::Runtime>(app: &AppHandle<R>) {
+    use openless_desktop_tauri::native::panels::{self, Panel};
+    if panels::hide(app, Panel::VoiceEdit) {
+        return;
+    }
     if let Some(window) = app.get_webview_window("voice-edit") {
         let _ = window.hide();
     }
@@ -2225,6 +2233,10 @@ fn ensure_selection_voice_intent_prompt_window<R: tauri::Runtime>(
 }
 
 pub(crate) fn show_selection_voice_intent_prompt<R: tauri::Runtime>(app: &AppHandle<R>) {
+    use openless_desktop_tauri::native::panels::{self, Panel};
+    if panels::show(app, Panel::SelectionIntent, serde_json::Value::Null) {
+        return;
+    }
     let Some(window) = ensure_selection_voice_intent_prompt_window(app) else {
         return;
     };
@@ -2239,6 +2251,10 @@ pub(crate) fn show_selection_voice_intent_prompt<R: tauri::Runtime>(app: &AppHan
 }
 
 pub(crate) fn hide_selection_voice_intent_prompt<R: tauri::Runtime>(app: &AppHandle<R>) {
+    use openless_desktop_tauri::native::panels::{self, Panel};
+    if panels::hide(app, Panel::SelectionIntent) {
+        return;
+    }
     if let Some(window) = app.get_webview_window("selection-voice-intent") {
         let _ = window.hide();
     }
