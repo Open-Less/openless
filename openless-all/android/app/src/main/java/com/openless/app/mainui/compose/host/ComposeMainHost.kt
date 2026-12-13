@@ -578,7 +578,10 @@ internal fun reconcileHistorySecondaryForHistoryState(
     secondary: HistorySecondaryUiState?,
     history: HistoryUiState,
 ): HistorySecondaryUiState? = if (
-    secondary != null && (history.listPhase == HistoryListPhase.Ready || history.listPhase == HistoryListPhase.Empty)
+    secondary != null && (
+        history.listPhase == HistoryListPhase.Empty ||
+            (history.listPhase == HistoryListPhase.Ready && !history.hasMore)
+        )
 ) {
     constrainHistorySecondaryToVisibleRecords(secondary, history.items)
 } else {

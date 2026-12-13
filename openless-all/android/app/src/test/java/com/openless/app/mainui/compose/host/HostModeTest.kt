@@ -3,6 +3,8 @@ package com.openless.app.mainui.compose.host
 import android.content.Intent
 import com.openless.app.mainui.compose.bridge.Issue14Restoration
 import com.openless.app.mainui.compose.bridge.Issue14UiState
+import com.openless.app.mainui.compose.history.HistoryListPhase
+import com.openless.app.mainui.compose.history.HistoryUiState
 import com.openless.app.mainui.compose.navigation.FabRoute
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationState
@@ -222,6 +224,32 @@ class HostModeTest {
             selection = HistorySelectionState(setOf("record"), isSelecting = true),
         )
         assertEquals(setOf("record"), restored.selection.selectedIds)
+    }
+
+    @Test fun firstReadyPageWithMorePreservesRestoredSecondaryDetailUntilFinalAdmission() {
+        val restored = HistorySecondaryUiState(
+            route = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute.Detail(
+                HistorySecondaryEntry.GLOBAL_FAB,
+                "later",
+            ),
+            selection = HistorySelectionState(setOf("later"), isSelecting = true),
+            detailOpen = true,
+        )
+        val firstPage = HistoryUiState(
+            listPhase = HistoryListPhase.Ready,
+            items = emptyList(),
+            hasMore = true,
+        )
+        assertEquals(restored, reconcileHistorySecondaryForHistoryState(restored, firstPage))
+
+        val finalPage = firstPage.copy(hasMore = false)
+        val admitted = reconcileHistorySecondaryForHistoryState(restored, finalPage)
+        assertEquals(
+            com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute.List(HistorySecondaryEntry.GLOBAL_FAB),
+            admitted?.route,
+        )
+        assertTrue(admitted?.selection?.selectedIds?.isEmpty() == true)
+        assertFalse(admitted?.detailOpen == true)
     }
 
     @Test fun closingHistoryDetailNormalizesTheSecondaryRoute() {
