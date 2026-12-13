@@ -10,6 +10,8 @@ import com.openless.app.mainui.compose.bridge.LifecycleState
 import com.openless.app.mainui.compose.bridge.MutationState
 import com.openless.app.mainui.compose.overview.OverviewIntent
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationState
 import com.openless.app.mainui.compose.routes.settings.SettingsRouteEffect
 import com.openless.app.mainui.compose.routes.settings.SettingsRouteIntent
 import com.openless.app.mainui.compose.routes.settings.SettingsRouteState
@@ -26,6 +28,7 @@ sealed interface ComposeHostIntent {
     data object DismissMigrationNotice : ComposeHostIntent
     data class Overview(val value: OverviewIntent) : ComposeHostIntent
     data class Vocabulary(val value: VocabularyRouteIntent) : ComposeHostIntent
+    data class PrimaryNavigation(val value: PrimaryNavigationIntent) : ComposeHostIntent
     data class Style(val value: StyleRouteIntent) : ComposeHostIntent
     data class Settings(val value: SettingsRouteIntent) : ComposeHostIntent
     data class Bridge(val value: Issue14UiIntent) : ComposeHostIntent
@@ -35,6 +38,7 @@ data class ComposeHostState(
     val bridge: Issue14UiState = Issue14UiState(),
     val overview: com.openless.app.mainui.compose.overview.OverviewUiState =
         overviewUiStateForBridge(bridge),
+    val primaryNavigation: PrimaryNavigationState = PrimaryNavigationState.initial(),
     val style: StyleRouteState = StyleRouteState.initial(),
     val settings: SettingsRouteState = SettingsRouteState.initial(),
     val hostError: String? = null,
@@ -72,6 +76,20 @@ class ComposeMainHost(
             stateHolder.value = stateHolder.value.copy(
                 bridge = next,
                 overview = overviewUiStateForBridge(next),
+                primaryNavigation = stateHolder.value.primaryNavigation.copy(
+                    route = primaryNavigationRouteForBridge(next),
+                    backStack = next.backStack.map { key ->
+                        val parts = key.split(':', limit = 2)
+                        primaryNavigationRouteForBridge(
+                            Issue14UiState(
+                                route = parts.firstOrNull().orEmpty(),
+                                section = parts.getOrNull(1).orEmpty(),
+                            ),
+                        )
+                    },
+                    fabMenuOpen = false,
+                ),
+
             )
             if (!previousRoute.equals(next.route, ignoreCase = true)) {
                 when (ComposeHostRouteRegistry.registrationFor(next.route)?.id) {
@@ -154,6 +172,19 @@ class ComposeMainHost(
             is ComposeHostIntent.Vocabulary -> {
                 onVocabularyIntent(intent.value)
                 bridgeIntentForVocabularyIntent(intent.value)?.let(adapter::dispatch)
+            is ComposeHostIntent.PrimaryNavigation -> {
+                val reduction = com.openless.app.mainui.compose.navigation.reducePrimaryNavigation(
+                    state.primaryNavigation,
+                    intent.value,
+                )
+                stateHolder.value = stateHolder.value.copy(primaryNavigation = reduction.state)
+                if (reduction.consumed &&
+                    (reduction.state.route != state.primaryNavigation.route ||
+                        intent.value is PrimaryNavigationIntent.Back)
+                ) {
+                    dispatchPrimaryRoute(reduction.state)
+                }
+            }
             is ComposeHostIntent.Style -> {
                 onStyleIntent(intent.value)
                 val reduction = com.openless.app.mainui.compose.routes.styles.reduceStyleRoute(
@@ -201,25 +232,15 @@ class ComposeMainHost(
     }
 
     fun handleBack(): Boolean {
-        val current = state.bridge
-        if (current.mutation == MutationState.IN_FLIGHT) return true
-        val previous = current.backStack.lastOrNull()
-        if (previous != null) {
-            val parts = previous.split(':', limit = 2)
-            adapter.dispatch(Issue14UiIntent.Restore(Issue14Restoration(
-                route = parts.firstOrNull().orEmpty().ifBlank { "overview" },
-                section = parts.getOrNull(1).orEmpty().ifBlank { "my-styles" },
-                scrollPositions = current.scrollPositions,
-                backStack = current.backStack.dropLast(1),
-                uncertainMutation = current.uncertainMutation,
-            )))
-            return true
-        }
-        if (current.route != "overview") {
-            adapter.dispatch(Issue14UiIntent.Restore(restorationForOverviewBack(current)))
-            return true
-        }
-        return false
+        if (state.bridge.mutation == MutationState.IN_FLIGHT) return true
+        val reduction = com.openless.app.mainui.compose.navigation.reducePrimaryNavigation(
+            state.primaryNavigation,
+            PrimaryNavigationIntent.Back,
+        )
+        if (!reduction.consumed) return false
+        stateHolder.value = stateHolder.value.copy(primaryNavigation = reduction.state)
+        dispatchPrimaryRoute(reduction.state)
+        return true
     }
 
     fun saveRestoration(): Issue14Restoration {
@@ -305,6 +326,23 @@ class ComposeMainHost(
         }
     }
 
+    /** Keep the typed navigation reducer's bounded stack authoritative at the bridge boundary. */
+    private fun dispatchPrimaryRoute(navigation: PrimaryNavigationState) {
+        val navigate = bridgeIntentForPrimaryRoute(navigation.route) as Issue14UiIntent.Navigate
+        val backStack = navigation.backStack.map { route ->
+            val previous = bridgeIntentForPrimaryRoute(route) as Issue14UiIntent.Navigate
+            "${previous.route}:${previous.section}"
+        }
+        val current = state.bridge
+        adapter.dispatch(Issue14UiIntent.Restore(Issue14Restoration(
+            route = navigate.route,
+            section = navigate.section,
+            scrollPositions = current.scrollPositions,
+            backStack = backStack,
+            uncertainMutation = current.uncertainMutation,
+        )))
+    }
+
     private fun activateRegisteredRoute(route: String) {
         when (ComposeHostRouteRegistry.registrationFor(route)?.id) {
             com.openless.app.mainui.compose.navigation.PrimaryRouteId.STYLES ->
@@ -370,6 +408,20 @@ internal fun composeHostStateForInitialFrame(
             section = normalized.section,
             scrollPositions = normalized.scrollPositions.toMap(),
             backStack = normalized.backStack.toList(),
+        ),
+        primaryNavigation = PrimaryNavigationState(
+            route = primaryNavigationRouteForBridge(
+                Issue14UiState(route = normalized.route, section = normalized.section),
+            ),
+            backStack = normalized.backStack.map { key ->
+                val parts = key.split(':', limit = 2)
+                primaryNavigationRouteForBridge(
+                    Issue14UiState(
+                        route = parts.firstOrNull().orEmpty(),
+                        section = parts.getOrNull(1).orEmpty(),
+                    ),
+                )
+            },
         ),
         migrationNotice = migrationNotice,
     )

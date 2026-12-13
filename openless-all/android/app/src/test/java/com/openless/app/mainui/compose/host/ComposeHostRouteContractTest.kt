@@ -16,6 +16,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import kotlin.io.path.readText
+import com.openless.app.mainui.compose.navigation.GlobalDockItem
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationState
 import com.openless.app.mainui.compose.navigation.PrimaryRouteId
 import com.openless.app.mainui.compose.routes.settings.SettingsRouteEffect
 import com.openless.app.mainui.compose.routes.settings.SettingsRouteIntent
@@ -208,6 +212,53 @@ class ComposeHostRouteContractTest {
     }
 
     @Test
+    fun primaryNavigationReachesBothRegisteredRootsAndPreservesSiblingRoutes() {
+        val style = com.openless.app.mainui.compose.navigation.reducePrimaryNavigation(
+            PrimaryNavigationState.initial(),
+            PrimaryNavigationIntent.SelectDock(GlobalDockItem.STYLES),
+        ).state
+        assertEquals(PrimaryNavigationRoute.Styles(), style.route)
+
+        val settings = com.openless.app.mainui.compose.navigation.reducePrimaryNavigation(
+            style,
+            PrimaryNavigationIntent.SelectDock(GlobalDockItem.SETTINGS),
+        ).state
+        assertEquals(PrimaryNavigationRoute.Settings, settings.route)
+        assertEquals(listOf(PrimaryNavigationRoute.Home, PrimaryNavigationRoute.Styles()), settings.backStack)
+
+        val back = com.openless.app.mainui.compose.navigation.reducePrimaryNavigation(
+            settings,
+            PrimaryNavigationIntent.Back,
+        )
+        assertTrue(back.consumed)
+        assertEquals(PrimaryNavigationRoute.Styles(), back.state.route)
+        assertEquals(listOf(PrimaryNavigationRoute.Home), back.state.backStack)
+    }
+
+    @Test
+    fun bridgeRouteAdapterKeepsTypedStyleSectionsAndSiblingIdentity() {
+        assertEquals(
+            PrimaryNavigationRoute.Styles(com.openless.app.mainui.components.StyleSection.TRANSLATION),
+            primaryNavigationRouteForBridge(
+                com.openless.app.mainui.compose.bridge.Issue14UiState(
+                    route = "style",
+                    section = "translation",
+                ),
+            ),
+        )
+        assertEquals(
+            com.openless.app.mainui.compose.bridge.Issue14UiIntent.Navigate("settings", "my-styles"),
+            bridgeIntentForPrimaryRoute(PrimaryNavigationRoute.Settings),
+        )
+        assertEquals(
+            PrimaryNavigationRoute.History(),
+            primaryNavigationRouteForBridge(
+                com.openless.app.mainui.compose.bridge.Issue14UiState(route = "history"),
+            ),
+        )
+    }
+
+    @Test
     fun productionHostSourceRendersRegisteredRoutesAndForwardsTypedCallbacks() {
         val root = locateComposeRoot()
         val host = root.resolve("host/ComposeMainHost.kt").readText()
@@ -222,6 +273,8 @@ class ComposeHostRouteContractTest {
         assertTrue(shell.contains("SettingsRoute("))
         assertTrue(shell.contains("ComposeHostIntent.Style(value)"))
         assertTrue(shell.contains("ComposeHostIntent.Settings(value)"))
+        assertTrue(shell.contains("GlobalDockAndFab("))
+        assertTrue(shell.contains("ComposeHostIntent.PrimaryNavigation(value)"))
         assertTrue(!shell.contains("get_native_capabilities"))
     }
 

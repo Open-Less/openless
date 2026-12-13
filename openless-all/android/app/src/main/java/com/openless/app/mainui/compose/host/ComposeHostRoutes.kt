@@ -13,9 +13,9 @@ import com.openless.app.mainui.compose.overview.OverviewUiState
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
 import com.openless.app.mainui.compose.navigation.PrimaryRouteId
 import com.openless.app.mainui.compose.navigation.ScrollPositionPx
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute
+import com.openless.app.mainui.components.StyleSection
 import java.util.Locale
-
-import com.openless.app.mainui.compose.navigation.PrimaryRouteId
 /** The typed root routes owned by the Compose host; other destinations stay on the shell fallback. */
 data class ComposeHostRouteRegistration(
     val id: PrimaryRouteId,
@@ -33,6 +33,7 @@ object ComposeHostRouteRegistry {
     fun registrationFor(route: String): ComposeHostRouteRegistration? =
         registrations.firstOrNull { it.bridgeRoute == route.trim().lowercase(Locale.ROOT) }
 }
+
 
 
 internal fun bridgeIntentForOverviewIntent(
@@ -109,4 +110,37 @@ private fun issue14ErrorMessage(error: Issue14UiError?): String = when (error) {
     is Issue14UiError.OperationFailed -> error.detail
     Issue14UiError.MutationUncertain -> "Refresh before retrying an uncertain mutation."
     null -> "Native data service unavailable."
+/** Maps the complete bridge route surface to the typed primary-navigation identity. */
+internal fun primaryNavigationRouteForBridge(state: Issue14UiState): PrimaryNavigationRoute = when {
+    state.route.equals("settings", ignoreCase = true) -> PrimaryNavigationRoute.Settings
+    state.route.equals("style", ignoreCase = true) -> PrimaryNavigationRoute.Styles(
+        styleSectionForBridge(state.section),
+    )
+    state.route.equals("history", ignoreCase = true) -> PrimaryNavigationRoute.History(
+        styleSectionForBridge(state.section),
+    )
+    state.route.equals("vocabulary", ignoreCase = true) -> PrimaryNavigationRoute.Vocabulary
+    else -> PrimaryNavigationRoute.Home
+}
+
+/** Serialize a typed navigation result only at the host/bridge boundary. */
+internal fun bridgeIntentForPrimaryRoute(route: PrimaryNavigationRoute): Issue14UiIntent = when (route) {
+    PrimaryNavigationRoute.Home -> Issue14UiIntent.Navigate("overview")
+    is PrimaryNavigationRoute.History -> Issue14UiIntent.Navigate("history", route.section.bridgeValue())
+    PrimaryNavigationRoute.Vocabulary -> Issue14UiIntent.Navigate("vocabulary")
+    PrimaryNavigationRoute.Settings -> Issue14UiIntent.Navigate("settings")
+    is PrimaryNavigationRoute.Styles -> Issue14UiIntent.Navigate("style", route.section.bridgeValue())
+}
+
+private fun styleSectionForBridge(value: String): StyleSection = when (value.lowercase(Locale.ROOT)) {
+    "marketplace" -> StyleSection.MARKETPLACE
+    "translation" -> StyleSection.TRANSLATION
+    else -> StyleSection.MY_STYLES
+}
+
+private fun StyleSection.bridgeValue(): String = when (this) {
+    StyleSection.MY_STYLES -> "my-styles"
+    StyleSection.MARKETPLACE -> "marketplace"
+    StyleSection.TRANSLATION -> "translation"
+
 }
