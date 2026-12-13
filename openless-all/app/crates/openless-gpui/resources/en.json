@@ -3291,5 +3291,14 @@
     "title": "Import a copy from OpenLess",
     "detail": "Copy history, recordings, dictionary, styles and preferences. Current development data will be backed up and replaced. Accounts, keys and sync stay separate.",
     "apply": "Import and restart"
+  },
+  "appMenu": {
+    "edit": "Edit",
+    "undo": "Undo",
+    "redo": "Redo",
+    "cut": "Cut",
+    "paste": "Paste",
+    "all": "Select All",
+    "hide": "Hide OpenLess"
   }
 }

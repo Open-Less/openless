@@ -22,7 +22,9 @@ fn main() {
 
 fn windows() {
     println!("cargo:rerun-if-changed=windows/panel.c");
-    cc::Build::new().file("windows/panel.c").compile("openless_gpui_panel");
+    cc::Build::new()
+        .file("windows/panel.c")
+        .compile("openless_gpui_panel");
     println!(
         "cargo:rerun-if-changed=../../../../../windows/src-tauri/src/activity_app_icon_windows.c"
     );
@@ -42,6 +44,7 @@ fn macos() {
         .file("macos/panel.m")
         .flag("-fobjc-arc")
         .compile("openless_gpui_panel");
+    println!("cargo:rustc-link-lib=framework=ServiceManagement");
     println!("cargo:rustc-link-lib=framework=Speech");
     link_macos_compiler_runtime();
     println!(

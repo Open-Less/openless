@@ -294,7 +294,10 @@ impl DesktopTextInsertionSession {
         if !matches!(op, crate::windows_ime_protocol::ImeSubmitOp::Cancel)
             && crate::selection::selection_insertion_target_is_cancelled(&self.insertion_target)
         {
-            return Err(BackendError::new(BackendErrorCode::Cancelled, "TSF insertion cancelled"));
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "TSF insertion cancelled",
+            ));
         }
         let request = crate::windows_ime_ipc::ImeSubmitRequest {
             session_id: self.session_id.to_string(),
@@ -728,8 +731,13 @@ impl DesktopTextInsertionSession {
                     );
                     let mut recovered = false;
                     let status = loop {
-                        if crate::selection::selection_insertion_target_is_cancelled(&self.insertion_target) {
-                            return Err(BackendError::new(BackendErrorCode::Cancelled, "TSF commit cancelled"));
+                        if crate::selection::selection_insertion_target_is_cancelled(
+                            &self.insertion_target,
+                        ) {
+                            return Err(BackendError::new(
+                                BackendErrorCode::Cancelled,
+                                "TSF commit cancelled",
+                            ));
                         }
                         match self.windows_ime.submit(request.clone()).await {
                             Ok(status) => break status,
@@ -986,7 +994,9 @@ impl TextInsertionSession for DesktopTextInsertionSession {
     }
 
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-        self.insertion_target.cancelled.store(true, Ordering::Release);
+        self.insertion_target
+            .cancelled
+            .store(true, Ordering::Release);
         let session = self.clone();
         Box::pin(async move {
             {

@@ -17,6 +17,7 @@ mod hotkeys;
 pub use hotkeys::{start_hotkeys, Hotkeys};
 mod credentials;
 mod host;
+pub mod login;
 mod platform_api;
 pub mod voice_edit;
 pub(crate) use self::host::*;

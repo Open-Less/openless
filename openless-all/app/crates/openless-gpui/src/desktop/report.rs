@@ -60,17 +60,42 @@ impl Desktop {
         let today = Local::now().date_naive();
         let first = today - Days::new((self.usage_days - 1) as u64);
         let mut days = vec![0_usize; self.usage_days as usize];
+        let mut counts = [0usize; 3];
+        let now = Local::now();
+        let cutoff = now - chrono::Duration::days(self.usage_days);
+        let mut recorded = Some(0_u64);
+        for item in &self.data.history {
+            let Ok(timestamp) = chrono::DateTime::parse_from_rfc3339(&item.created_at) else {
+                continue;
+            };
+            let at = timestamp.with_timezone(&Local);
+            if at < cutoff || at > now {
+                continue;
+            }
+            let date = at.date_naive();
+            if date >= first {
+                days[(date - first).num_days() as usize] += 1;
+            }
+            let multi = item.pipeline_mode.as_deref() == Some("multimodal");
+            if !multi && item.asr_provider.as_ref().is_some_and(|s| !s.is_empty()) {
+                counts[0] += 1;
+            }
+            if item.llm_provider.as_ref().is_some_and(|s| !s.is_empty()) {
+                counts[if multi { 2 } else { 1 }] += 1;
+            }
+            recorded = recorded
+                .zip(item.duration_ms)
+                .map(|(a, b)| a.saturating_add(b));
+        }
         let mut groups = BTreeMap::<String, Totals>::new();
         let mut totals = Totals::default();
         for item in &self.data.usage {
             let Some(at) = chrono::DateTime::from_timestamp_millis(item.occurred_at_ms) else {
                 continue;
             };
-            let date = at.with_timezone(&Local).date_naive();
-            if !(first..=today).contains(&date) {
+            if at < cutoff || at > now {
                 continue;
             }
-            days[(date - first).num_days() as usize] += 1;
             totals.append(item);
             let service = item
                 .service
@@ -133,39 +158,46 @@ impl Desktop {
                 }),
             );
         }
-        toolbar = toolbar.child(self.icon_button(
-            "clear-usage",
-            "trash",
-            self.t("usage.clear"),
-            cx,
-            |view, window, cx| {
-                let confirmation = window.prompt(
-                    PromptLevel::Warning,
-                    &view.t("usage.clear"),
-                    Some(&view.t("usage.clearScope")),
-                    &[
-                        PromptButton::ok(view.t("common.delete")),
-                        PromptButton::cancel(view.t("common.cancel")),
-                    ],
-                    cx,
-                );
-                let backend = view.backend.clone();
-                view.perform(cx, async move {
-                    if confirmation.await? == 0 {
-                        if let Some(recorder) = &backend.services().usage_recorder {
-                            recorder.clear()?;
-                        } else {
-                            UsageLedger::at_data_dir(&backend.config().data_dir)?.clear()?;
+        if self.usage_tab == 1 {
+            toolbar = toolbar.child(self.icon_button(
+                "clear-usage",
+                "trash",
+                self.t("usage.clear"),
+                cx,
+                |view, window, cx| {
+                    let confirmation = window.prompt(
+                        PromptLevel::Warning,
+                        &view.t("usage.clear"),
+                        Some(&view.t("usage.clearScope")),
+                        &[
+                            PromptButton::ok(view.t("common.delete")),
+                            PromptButton::cancel(view.t("common.cancel")),
+                        ],
+                        cx,
+                    );
+                    let backend = view.backend.clone();
+                    view.perform(cx, async move {
+                        if confirmation.await? == 0 {
+                            if let Some(recorder) = &backend.services().usage_recorder {
+                                recorder.clear()?;
+                            } else {
+                                UsageLedger::at_data_dir(&backend.config().data_dir)?.clear()?;
+                            }
                         }
-                    }
-                    Ok(())
-                });
-            },
-        ));
+                        Ok(())
+                    });
+                },
+            ));
+        }
         let number = |n: Option<u64>| n.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
         let mut cards = self.row().gap_3();
         for (key, value) in [
-            ("records", totals.calls.to_string()),
+            (
+                "duration",
+                recorded
+                    .map(|v| self.duration(v as f64))
+                    .unwrap_or_else(|| "—".to_string()),
+            ),
             ("reportedInput", number(totals.input)),
             ("reportedOutput", number(totals.output)),
             ("rate", totals.rate()),
@@ -182,7 +214,47 @@ impl Desktop {
                     ),
             );
         }
-        let mut body = div().flex().flex_col().gap_3().child(toolbar).child(cards);
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(self.label(self.t("desktopUsage.description")))
+            .child(toolbar);
+        if self.usage_tab == 0 {
+            let mut categories = self.row().gap_3();
+            for (i, (label, icon)) in [
+                ("asrRecords", "mic"),
+                ("processing", "sparkle"),
+                ("omniRecords", "layout"),
+                ("ttsUsage", "play"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                categories = categories.child(
+                    self.card()
+                        .flex_1()
+                        .child(
+                            self.row()
+                                .child(crate::assets::icon(icon))
+                                .child(self.label(self.t(&format!("desktopUsage.{label}")))),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(22. * self.scale()))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(
+                                    counts
+                                        .get(i)
+                                        .map(|c| c.to_string())
+                                        .unwrap_or_else(|| "—".to_string()),
+                                ),
+                        ),
+                );
+            }
+            body = body.child(categories);
+        }
+        body = body.child(cards);
         if self.usage_tab == 0 {
             let peak = days.iter().max().copied().unwrap_or_default().max(1);
             let mut graph = div().flex().gap_2().items_end();

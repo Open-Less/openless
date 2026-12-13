@@ -42,7 +42,7 @@ openless-linux-control = { package = "openless-linux-web", path = "../../../linu
 libc = "0.2"
 cosmic-text = "=0.14.2"
 tiny-skia = "=0.11.4"
-x11rb = { version = "=0.13.2", features = ["randr", "shape", "render"] }
+x11rb = { version = "=0.13.2", features = ["randr", "shape", "render", "extra-traits"] }
 wayland-client = "=0.31.15"
 wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
 tempfile = "3"

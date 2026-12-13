@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="OpenLess GPUI Dev" Language="1033" Version="$(var.Version)" Manufacturer="OpenLess" UpgradeCode="539F7258-6A22-4C18-9107-2E1F9715A5E7">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer OpenLess GPUI Dev is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="OpenLess GPUI Dev" />
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="OpenLessDevShortcut" Guid="9CB3B302-F308-4B0A-8323-BBF146E07F6D">
+          <Shortcut Id="OpenLessDevMenu" Name="OpenLess GPUI Dev" Target="[INSTALLDIR]openless.exe" WorkingDirectory="INSTALLDIR" />
+          <RegistryValue Root="HKCU" Key="Software\OpenLess\GPUIDev" Name="Shortcut" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </Directory>
+    <Feature Id="Desktop" Title="OpenLess GPUI Dev" Level="1">
+      <ComponentGroupRef Id="Payload" />
+      <ComponentRef Id="OpenLessDevShortcut" />
+    </Feature>
+  </Product>
+</Wix>

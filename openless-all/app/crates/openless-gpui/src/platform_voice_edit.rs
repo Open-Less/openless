@@ -110,6 +110,7 @@ pub fn listen(
     backend: Arc<OpenLessBackend>,
     notices: Sender<Message>,
     locale: String,
+    main: gpui::AnyWindowHandle,
     cx: &mut App,
 ) {
     let (send, receive) = async_channel::unbounded();
@@ -124,6 +125,51 @@ pub fn listen(
     cx.spawn(async move |cx| {
         let mut panel: Option<WindowHandle<Panel>> = None;
         while let Ok(command) = receive.recv().await {
+            if matches!(command, Request::Start)
+                && !editor.backend.get_preferences().voice_edit_enabled
+            {
+                let catalog = Catalog::new(&locale);
+                let Ok(answer) = main.update(cx, |_, window, cx| {
+                    cx.activate(true);
+                    window.activate_window();
+                    window.prompt(
+                        gpui::PromptLevel::Info,
+                        &catalog.text("voiceEdit.title"),
+                        Some(&format!(
+                            "{}\n{}",
+                            catalog.text("voiceEdit.description"),
+                            catalog.text("voiceEdit.targetHint")
+                        )),
+                        &[
+                            catalog.text("settings.shortcuts.enable").as_str(),
+                            catalog.text("common.cancel").as_str(),
+                        ],
+                        cx,
+                    )
+                }) else {
+                    continue;
+                };
+                if matches!(answer.await, Ok(0)) {
+                    // Enabling must not capture the settings window as the editor. The next
+                    // tray invocation captures the field the user has since focused.
+                    let core = editor.backend.clone();
+                    let notify = notices.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let (mut prefs, revision) = core.settings_snapshot();
+                        prefs.voice_edit_enabled = true;
+                        let options =
+                            openless_core::SettingsUpdateOptions::STRICT.at_revision(revision);
+                        if let Err(error) = core.update_settings(
+                            prefs,
+                            options,
+                            &openless_core::settings::NoopSettingsRuntime,
+                        ) {
+                            let _ = notify.try_send(Message::Failure(error.to_string()));
+                        }
+                    });
+                }
+                continue;
+            }
             let task = editor.clone();
             let result = tokio::spawn(async move { task.execute(command).await })
                 .await

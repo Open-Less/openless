@@ -533,9 +533,16 @@ impl DesktopTextInsertionSession {
                     // Stable ordinary paste treats successful dispatch as delivery on macOS.
                     // Keep the shared clipboard lease and restore protection for every app path.
                     let status = crate::insertion::TextInserter::new().insert_guarded(
-                        &text, restore, shortcut, None,
-                        || !cancelled.load(Ordering::Acquire)
-                            && !crate::selection::selection_insertion_target_is_cancelled(&target),
+                        &text,
+                        restore,
+                        shortcut,
+                        None,
+                        || {
+                            !cancelled.load(Ordering::Acquire)
+                                && !crate::selection::selection_insertion_target_is_cancelled(
+                                    &target,
+                                )
+                        },
                     );
 
                     let status = if status == crate::types::InsertStatus::PasteSent {
@@ -757,7 +764,9 @@ impl TextInsertionSession for DesktopTextInsertionSession {
 
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         self.cancel_requested.store(true, Ordering::Release);
-        self.insertion_target.cancelled.store(true, Ordering::Release);
+        self.insertion_target
+            .cancelled
+            .store(true, Ordering::Release);
         let session = self.clone();
         Box::pin(async move {
             {

@@ -7,15 +7,15 @@ mod controls;
 mod dashboard;
 mod guide;
 mod history;
-mod vocabulary;
 mod sync;
+mod vocabulary;
 pub(crate) use sync::SyncEvent;
-mod pages;
-mod secondary;
-mod report;
-mod languages;
-mod providers;
 mod import;
+mod languages;
+mod pages;
+mod providers;
+mod report;
+mod secondary;
 mod settings;
 
 use crate::{
@@ -83,7 +83,7 @@ pub struct Desktop {
     usage_tab: usize,
     style_selection: bool,
     market_newest: bool,
-    pub(super) style_editor: Option<secondary::StyleEditor>,
+    style_editor: Option<secondary::StyleEditor>,
     records: history::Records,
     vocab: vocabulary::Workspace,
     copied_row: Option<String>,
@@ -111,11 +111,38 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Self {
         let catalog = Catalog::new(&settings.locale);
-        crate::platform_voice_edit::listen(backend.clone(), sender.clone(), settings.locale.clone(), cx);
+        crate::platform_voice_edit::listen(
+            backend.clone(),
+            sender.clone(),
+            settings.locale.clone(),
+            window.window_handle(),
+            cx,
+        );
         let focus = cx.focus_handle();
         cx.observe_window_appearance(window, |view, window, cx| {
             if view.settings.theme == "system" {
                 view.apply_theme(window, cx);
+            }
+        })
+        .detach();
+        cx.observe_window_bounds(window, |view, window, cx| {
+            view.settings_ui.viewport = window.viewport_size();
+            if view.page == Page::Guide {
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe_window_activation(window, |view, window, cx| {
+            if !window.is_window_active() {
+                if view.binding_shortcut {
+                    view.cancel_capture(cx);
+                }
+                return;
+            }
+            if view.page == Page::Guide
+                || (view.page == Page::Settings && view.section == "privacy")
+            {
+                view.reload(cx);
             }
         })
         .detach();
@@ -127,10 +154,17 @@ impl Desktop {
                 return;
             }
             match event {
-                InputEvent::PressEnter { secondary: false } if matches!(view.page, Page::Settings | Page::Services | Page::Models | Page::Sync) => {
+                InputEvent::PressEnter { secondary: false }
+                    if matches!(
+                        view.page,
+                        Page::Settings | Page::Services | Page::Models | Page::Sync
+                    ) =>
+                {
                     view.open_search_result(window, cx);
                 }
-                InputEvent::PressEnter { secondary: false } if view.page == Page::Guide => view.guide_next(window, cx),
+                InputEvent::PressEnter { secondary: false } if view.page == Page::Guide => {
+                    view.guide_next(window, cx)
+                }
                 InputEvent::PressEnter { secondary: false } => view.submit(window, cx),
                 InputEvent::Change => {
                     if matches!(view.page, Page::History | Page::QuickNote) {
@@ -194,7 +228,7 @@ impl Desktop {
             preview: None,
             shortcut_target: None,
             settings_ui: settings::Workspace::new(window, cx),
-            usage_days: 7,
+            usage_days: 30,
             usage_tab: 0,
             style_selection: false,
             market_newest: false,
@@ -380,10 +414,14 @@ impl Desktop {
         match message {
             Message::RestartWithCopy => cx.restart(),
             Message::StyleSaved(id) => {
-                if self.style_editor.as_ref().is_some_and(|editor|editor.id()==id) {
-                    self.style_editor=None;
+                if self
+                    .style_editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.id() == id)
+                {
+                    self.style_editor = None;
                     window.focus(&self.focus);
-                    self.notice=Some(self.t("style.pack.saveSuccess"));
+                    self.notice = Some(self.t("style.pack.saveSuccess"));
                 }
             }
             Message::AskChanged => {
@@ -432,6 +470,7 @@ impl Desktop {
             Message::Finished(token, result) if token == self.operation => {
                 self.pending = false;
                 self.settings_edit_finished(token, result.is_ok());
+                self.finish_voice_setting(token, result.is_ok());
                 match result {
                     Ok(()) => {
                         self.notice = None;
@@ -476,7 +515,9 @@ impl Desktop {
                 BackendEventKind::DictationStateChanged(state) => {
                     let previous = self.session;
                     #[cfg(target_os = "linux")]
-                    { self.session = state.session_id; }
+                    {
+                        self.session = state.session_id;
+                    }
                     #[cfg(not(target_os = "linux"))]
                     self.sync_capsule(state, window, cx);
                     if previous == self.session {
@@ -495,7 +536,8 @@ impl Desktop {
                 {
                     self.reload(cx)
                 }
-                BackendEventKind::VocabularyChanged(_) | BackendEventKind::VocabularySuggestionsChanged(_)
+                BackendEventKind::VocabularyChanged(_)
+                | BackendEventKind::VocabularySuggestionsChanged(_)
                     if matches!(self.page, Page::Vocabulary | Page::Corrections) =>
                 {
                     self.reload(cx)
@@ -661,11 +703,20 @@ impl Desktop {
             "escape" if self.dialog.is_some() => self.dismiss(window, cx),
             "enter" if command && self.dialog.is_some() => self.confirm(window, cx),
             _ if self.dialog.is_some() => return,
-            "s" if command && self.page==Page::Styles && self.style_editor.is_some() => self.save_pack(cx),
+            "s" if command && self.page == Page::Styles && self.style_editor.is_some() => {
+                self.save_pack(cx)
+            }
             "escape" if self.detached => window.remove_window(),
             _ if self.detached => return,
             "escape" if self.page == Page::Guide => self.explore_first(window, cx),
-            "s" | "enter" if command && self.page == Page::Settings && self.settings_ui.editing() => self.save_settings_editor(cx),
+            "enter" if self.page == Page::Guide && self.focus.is_focused(window) => {
+                self.guide_next(window, cx)
+            }
+            "s" | "enter"
+                if command && self.page == Page::Settings && self.settings_ui.editing() =>
+            {
+                self.save_settings_editor(cx)
+            }
             "escape" if self.page == Page::Settings && self.close_settings_editor() => cx.notify(),
             "escape" if self.page == Page::Settings && self.settings_ui.dsp => {
                 self.settings_ui.dsp = false;
@@ -690,11 +741,20 @@ impl Desktop {
             }
             "," if command && self.dialog.is_none() => self.navigate(Page::Settings, window, cx),
             "r" if command => self.reload(cx),
-            "k" | "f" if command && matches!(self.page, Page::Settings | Page::Services | Page::Models | Page::Sync) => {
+            "k" | "f"
+                if command
+                    && matches!(
+                        self.page,
+                        Page::Settings | Page::Services | Page::Models | Page::Sync
+                    ) =>
+            {
                 self.input.update(cx, |input, cx| input.focus(window, cx));
             }
             "k" if command && self.dialog.is_none() => {
-                if !matches!(self.page, Page::History | Page::QuickNote | Page::Vocabulary) {
+                if !matches!(
+                    self.page,
+                    Page::History | Page::QuickNote | Page::Vocabulary
+                ) {
                     self.navigate(Page::History, window, cx);
                 }
                 self.input.update(cx, |input, cx| input.focus(window, cx));
@@ -720,15 +780,24 @@ impl Render for Desktop {
         let palette = self.colors;
         let scale = self.scale();
         let mac = cfg!(target_os = "macos");
-        let settings = matches!(self.page, Page::Settings | Page::Services | Page::Models | Page::Sync);
+        let settings = matches!(
+            self.page,
+            Page::Settings | Page::Services | Page::Models | Page::Sync
+        );
         let overview = self.page == Page::Overview;
         let mut root = div()
-            .size_full().relative().flex().overflow_hidden()
+            .size_full()
+            .relative()
+            .flex()
+            .overflow_hidden()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .text_size(px(14. * scale))
-            .when_some(self.font_family("ui"), |root, family| root.font_family(family))
-            .text_color(palette.ink).bg(palette.surface);
+            .when_some(self.font_family("ui"), |root, family| {
+                root.font_family(family)
+            })
+            .text_color(palette.ink)
+            .bg(palette.surface);
         if self.page == Page::Guide {
             root = root.child(self.guide(cx));
         } else {
@@ -737,7 +806,12 @@ impl Render for Desktop {
             } else if self.detached {
                 (14., 16., 16., 10.)
             } else {
-                (if mac { 38. } else { 8. }, 24., if overview { 24. } else { 32. }, if overview { 2. } else { 16. })
+                (
+                    if mac { 38. } else { 8. },
+                    24.,
+                    if overview { 24. } else { 32. },
+                    if overview { 2. } else { 16. },
+                )
             };
             let header = if self.detached {
                 self.row().child(self.t("qa.title"))
@@ -747,11 +821,22 @@ impl Render for Desktop {
                 self.header(cx)
             };
             if !self.detached {
-                root = root.child(if settings { self.settings_sidebar(cx) } else { self.sidebar(window, cx) });
+                root = root.child(if settings {
+                    self.settings_sidebar(cx)
+                } else {
+                    self.sidebar(window, cx)
+                });
             }
             let body = self.body(window, cx);
-            let page = div().flex_1().min_w_0().h_full().flex().flex_col()
-                .pt(px(top * scale)).px(px(horizontal * scale)).pb(px(bottom * scale))
+            let page = div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .pt(px(top * scale))
+                .px(px(horizontal * scale))
+                .pb(px(bottom * scale))
                 .gap(px(gap * scale))
                 .child(header.flex_shrink_0())
                 .child(div().flex_1().min_h_0().flex().flex_col().child(body));
@@ -761,25 +846,63 @@ impl Render for Desktop {
             } else {
                 let transition = Animation::new(std::time::Duration::from_millis(35))
                     .with_easing(gpui::ease_out_quint());
-                root = root.child(page.with_animation(self.page.title(), transition, |page, progress| page.opacity(progress)));
+                root = root.child(page.with_animation(
+                    self.page.title(),
+                    transition,
+                    |page, progress| page.opacity(progress),
+                ));
             }
         }
         if mac && !self.detached {
-            root = root.child(div().id("window-drag").absolute().top_0().left(px(86.)).right_0()
-                .h(px(if self.page == Page::Guide { 18. } else { 32. * scale }))
-                .window_control_area(gpui::WindowControlArea::Drag)
-                .on_double_click(|_, window, _| window.titlebar_double_click()));
+            #[cfg(target_os = "macos")]
+            {
+                root = root.child(
+                    div()
+                        .id("window-drag")
+                        .absolute()
+                        .top_0()
+                        .left(px(86.))
+                        .right_0()
+                        .h(px(if self.page == Page::Guide {
+                            18.
+                        } else {
+                            32. * scale
+                        }))
+                        .window_control_area(gpui::WindowControlArea::Drag)
+                        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                            crate::app_menu::begin_drag(window)
+                        })
+                        .on_double_click(|_, window, _| window.titlebar_double_click()),
+                );
+            }
         }
         if self.dialog.is_some() {
             root = root.child(self.render_dialog(cx));
         } else if let Some(notice) = self.notice.clone().filter(|_| self.page != Page::Guide) {
-            root = root.child(div().absolute().bottom(px(18.)).left_0().right_0().flex().justify_center()
-                .child(self.row().max_w(gpui::relative(0.75)).bg(palette.card).shadow_lg()
-                    .rounded(px(14.)).pl_4().pr_1().py_1().child(div().min_w_0().child(notice))
-                    .child(self.button("dismiss-notice", "×", cx, |view, _, cx| {
-                        view.notice = None;
-                        cx.notify();
-                    }))));
+            root = root.child(
+                div()
+                    .absolute()
+                    .bottom(px(18.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        self.row()
+                            .max_w(gpui::relative(0.75))
+                            .bg(palette.card)
+                            .shadow_lg()
+                            .rounded(px(14.))
+                            .pl_4()
+                            .pr_1()
+                            .py_1()
+                            .child(div().min_w_0().child(notice))
+                            .child(self.button("dismiss-notice", "×", cx, |view, _, cx| {
+                                view.notice = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
         }
         root
     }

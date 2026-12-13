@@ -34,7 +34,7 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, Submenu},
 };
 
-pub fn acquire(dir: &Path) -> anyhow::Result<Option<File>> {
+pub fn acquire(dir: &Path, sender: Sender<Message>) -> anyhow::Result<Option<File>> {
     std::fs::create_dir_all(dir)?;
     let lock = OpenOptions::new()
         .create(true)
@@ -43,25 +43,97 @@ pub fn acquire(dir: &Path) -> anyhow::Result<Option<File>> {
         .write(true)
         .open(dir.join("desktop.lock"))?;
     match fs2::FileExt::try_lock_exclusive(&lock) {
-        Ok(()) => Ok(Some(lock)),
+        Ok(()) => {
+            listen_for_activation(dir, sender)?;
+            Ok(Some(lock))
+        }
         Err(error)
             if error.kind() == std::io::ErrorKind::WouldBlock
                 || error.raw_os_error() == Some(33) =>
         {
-            // Coalesce simultaneous launches. Never truncate or follow a pre-existing marker.
-            match OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(dir.join("desktop.activate"))
-            {
-                Ok(_) => (),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
-                Err(error) => return Err(error.into()),
+            // A concurrent launch can see the writer lock just before the endpoint is bound.
+            for attempt in 0..=10 {
+                match activate_primary(dir) {
+                    Ok(()) => return Ok(None),
+                    Err(error) if attempt == 10 => return Err(error.into()),
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                }
             }
-            Ok(None)
+            unreachable!()
         }
         Err(error) => Err(error.into()),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn listen_for_activation(dir: &Path, sender: Sender<Message>) -> std::io::Result<()> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let path = dir.join("desktop.sock");
+    // Only the lock owner may replace a stale socket inside this installation's directory.
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
+        std::fs::remove_file(&path)?;
+    }
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = sender.closed() => break,
+                connection = listener.accept() => {
+                    let Ok((stream, _)) = connection else { break };
+                    if stream.peer_cred().is_ok_and(|cred| cred.uid() == unsafe { libc_uid() }) {
+                        let _ = sender.send(Message::Host(HostAction::ShowMain)).await;
+                    }
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    #[link_name = "geteuid"]
+    fn libc_uid() -> u32;
+}
+
+#[cfg(target_os = "macos")]
+fn activate_primary(dir: &Path) -> std::io::Result<()> {
+    std::os::unix::net::UnixStream::connect(dir.join("desktop.sock")).map(drop)
+}
+
+#[cfg(windows)]
+const ACTIVATION_PIPE: &str = concat!(r"\\.\pipe\", env!("OPENLESS_APP_ID"), ".desktop");
+
+#[cfg(windows)]
+fn listen_for_activation(_: &Path, sender: Sender<Message>) -> std::io::Result<()> {
+    let pipe = tokio::net::windows::named_pipe::ServerOptions::new()
+        .first_pipe_instance(true)
+        .reject_remote_clients(true)
+        .create(ACTIVATION_PIPE)?;
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = sender.closed() => break,
+                connection = pipe.connect() => {
+                    // A client can close as soon as CreateFile succeeds, before ConnectNamedPipe.
+                    if let Err(error) = connection {
+                        if error.raw_os_error() != Some(232) { break; }
+                    }
+                    let _ = pipe.disconnect();
+                    let _ = sender.send(Message::Host(HostAction::ShowMain)).await;
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+#[cfg(windows)]
+fn activate_primary(_: &Path) -> std::io::Result<()> {
+    tokio::net::windows::named_pipe::ClientOptions::new()
+        .open(ACTIVATION_PIPE)
+        .map(drop)
 }
 
 pub fn tray(
@@ -69,21 +141,6 @@ pub fn tray(
     catalog: &Catalog,
     sender: Sender<Message>,
 ) -> anyhow::Result<TrayIcon> {
-    let activation = data_dir()?.join("desktop.activate");
-    let primary = sender.clone();
-    tokio::spawn(async move {
-        let mut timer = tokio::time::interval(std::time::Duration::from_millis(350));
-        loop {
-            tokio::select! {
-                _ = primary.closed() => break,
-                _ = timer.tick() => {
-                    if activation.try_exists().unwrap_or(false) && std::fs::remove_file(&activation).is_ok() {
-                        let _ = primary.send(Message::Host(HostAction::ShowMain)).await;
-                    }
-                }
-            }
-        }
-    });
     let bytes = include_bytes!("../../../../windows/src-tauri/icons/32x32.png");
     let rgba = image::load_from_memory(bytes)?.into_rgba8();
     let (width, height) = rgba.dimensions();
@@ -92,27 +149,17 @@ pub fn tray(
     let open = MenuItem::with_id("show", env!("OPENLESS_DATA_DIR_NAME"), true, None);
     let quit = MenuItem::with_id("quit", catalog.quit(), true, None);
     let styles = Submenu::new(catalog.text("style.title"), true);
-    let active = backend.get_preferences().active_style_pack_id;
-    for pack in backend
-        .list_style_packs(&active)?
-        .into_iter()
-        .filter(|pack| pack.enabled)
-    {
-        let label = if pack.id == active {
-            format!("✓ {}", pack.name)
-        } else {
-            pack.name
-        };
-        styles.append(&MenuItem::with_id(
-            format!("style/{}", pack.id),
-            label,
-            true,
-            None,
-        ))?;
-    }
+    let microphones = Submenu::new(catalog.text("settings.recording.microphoneLabel"), true);
+    let menus = Menus {
+        styles: styles.clone(),
+        microphones: microphones.clone(),
+        system_default: catalog.text("settings.recording.microphoneDefault"),
+    };
+    menus.update(backend, &[])?;
+    MENUS.with(|slot| *slot.borrow_mut() = Some(menus));
     let settings = MenuItem::with_id("settings", catalog.text("settings.title"), true, None);
     let edit = MenuItem::with_id("voice-edit", catalog.text("voiceEdit.title"), true, None);
-    menu.append_items(&[&open, &styles, &edit, &settings, &quit])?;
+    menu.append_items(&[&open, &styles, &microphones, &edit, &settings, &quit])?;
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_icon(icon)
@@ -128,6 +175,7 @@ pub fn tray(
                 crate::platform_voice_edit::start();
                 return;
             }
+            _ if id.starts_with("mic/") => Message::Microphone(id[4..].to_owned()),
             "settings" => Message::Settings,
             "quit" => Message::Quit,
             _ => match id.strip_prefix("style/") {
@@ -207,4 +255,99 @@ pub fn cursor_position() -> gpui::Point<gpui::Pixels> {
     let (mut x, mut y) = (0., 0.);
     unsafe { openless_panel_screen(&mut x, &mut y) };
     gpui::point(gpui::px(x), gpui::px(y))
+}
+
+struct Menus {
+    styles: Submenu,
+    microphones: Submenu,
+    system_default: String,
+}
+
+thread_local! {
+    static MENUS: std::cell::RefCell<Option<Menus>> = const { std::cell::RefCell::new(None) };
+}
+
+impl Menus {
+    fn update(&self, backend: &OpenLessBackend, devices: &[String]) -> anyhow::Result<()> {
+        let prefs = backend.get_preferences();
+        let active = prefs.active_style_pack_id;
+        let packs = backend.list_style_packs(&active)?;
+        for menu in [&self.styles, &self.microphones] {
+            for index in (0..menu.items().len()).rev() {
+                menu.remove_at(index);
+            }
+        }
+        let checked = |name: &str, selected: bool| {
+            if selected {
+                format!("✓ {name}")
+            } else {
+                name.to_owned()
+            }
+        };
+        for pack in packs.into_iter().filter(|pack| pack.enabled) {
+            self.styles.append(&MenuItem::with_id(
+                format!("style/{}", pack.id),
+                checked(&pack.name, pack.id == active),
+                true,
+                None,
+            ))?;
+        }
+        for device in std::iter::once("").chain(devices.iter().map(String::as_str)) {
+            let name = if device.is_empty() {
+                &self.system_default
+            } else {
+                device
+            };
+            self.microphones.append(&MenuItem::with_id(
+                format!("mic/{device}"),
+                checked(name, device == prefs.microphone_device_name),
+                true,
+                None,
+            ))?;
+        }
+        Ok(())
+    }
+}
+
+pub fn watch_tray(backend: std::sync::Arc<OpenLessBackend>, cx: &mut gpui::App) {
+    use openless_core::{BackendEventKind as Event, EventRecvError};
+    let mut events = backend.subscribe();
+    cx.spawn(async move |_| {
+        let mut devices = Vec::new();
+        let mut refresh_devices = true;
+        loop {
+            if refresh_devices {
+                let core = backend.clone();
+                let query =
+                    tokio::spawn(
+                        async move { core.services().platform.microphone_devices().await },
+                    );
+                if let Ok(Ok(available)) = query.await {
+                    devices = available.into_iter().map(|device| device.name).collect();
+                }
+            }
+            MENUS.with(|slot| {
+                if let Some(menus) = slot.borrow().as_ref() {
+                    if let Err(error) = menus.update(&backend, &devices) {
+                        eprintln!("OpenLess tray: {error}");
+                    }
+                }
+            });
+            loop {
+                refresh_devices = match events.recv().await {
+                    Ok(event) => match event.kind {
+                        Event::MicrophoneDevicesChanged => true,
+                        Event::PreferencesChanged(_) | Event::StylePacksChanged(_) => false,
+                        Event::BackendStopping => return,
+                        _ => continue,
+                    },
+                    Err(EventRecvError::Lagged(_)) => true,
+                    Err(EventRecvError::Empty) => continue,
+                    Err(EventRecvError::Closed) => return,
+                };
+                break;
+            }
+        }
+    })
+    .detach();
 }

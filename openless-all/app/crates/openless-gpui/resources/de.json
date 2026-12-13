@@ -3291,5 +3291,14 @@
     "title": "Kopie aus OpenLess importieren",
     "detail": "Verlauf, Aufnahmen, Wörterbuch, Stile und Einstellungen kopieren. Die Entwicklungsdaten werden gesichert und ersetzt. Konten, Schlüssel und Synchronisierung bleiben getrennt.",
     "apply": "Importieren und neu starten"
+  },
+  "appMenu": {
+    "edit": "Bearbeiten",
+    "undo": "Widerrufen",
+    "redo": "Wiederholen",
+    "cut": "Ausschneiden",
+    "paste": "Einsetzen",
+    "all": "Alles auswählen",
+    "hide": "OpenLess ausblenden"
   }
 }

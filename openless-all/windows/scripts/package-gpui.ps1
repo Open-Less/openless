@@ -19,20 +19,11 @@ if (Test-Path -LiteralPath $output) {
     }
 }
 $windowsRoot = Split-Path $PSScriptRoot -Parent
-$source = Join-Path $windowsRoot 'src-tauri'
-$cli = (Get-Item -LiteralPath (Join-Path $windowsRoot '../app/node_modules/@tauri-apps/cli/tauri.js')).FullName
-$versionModule = (Get-Item -LiteralPath (Join-Path $windowsRoot '../../scripts/cicd/lib/version.mjs')).FullName
-$config = Get-Content -Raw -LiteralPath (Join-Path $source 'tauri.conf.json') | ConvertFrom-Json -AsHashtable
-$version = $config.version
-$parseVersion = @'
-import { pathToFileURL } from 'node:url';
-const { parseVersion } = await import(pathToFileURL(process.argv[1]));
-console.log(parseVersion(process.argv[2]).wixVersion);
-'@
-$wixVersion = & node --input-type=module -e $parseVersion $versionModule $version
-if ($LASTEXITCODE -ne 0 -or $wixVersion -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw 'Invalid WiX version.' }
+$manifest = Get-Content -Raw -LiteralPath (Join-Path $windowsRoot '../app/crates/openless-gpui/Cargo.toml')
+$version = [regex]::Match($manifest, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+if ($version -notmatch '^(\d+\.\d+\.\d+)(?:[-+].+)?$') { throw 'Invalid desktop version.' }
+$wixVersion = $Matches[1]
 $sevenZip = (Get-Command 7z.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-$signUpdates = ![string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
 
 function Assert-PeMachine([string]$Path, [int]$Machine) {
     $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
@@ -95,112 +86,50 @@ if ($imports -match 'WebView2Loader|msedgewebview2|Microsoft\.Web\.WebView2') {
     throw 'The supplied binary imports WebView2.'
 }
 $work = Join-Path ([IO.Path]::GetTempPath()) "openless-gpui-$([guid]::NewGuid().ToString('N'))"
-$project = Join-Path $work 'src-tauri'
-$target = Join-Path $work 'target'
-$release = Join-Path $target 'x86_64-pc-windows-msvc/release'
-$previous = @{}
-function Set-PackageEnvironment([string]$Name, [string]$Value) {
-    if (!$previous.ContainsKey($Name)) { $previous[$Name] = [Environment]::GetEnvironmentVariable($Name) }
-    [Environment]::SetEnvironmentVariable($Name, $Value)
-}
-
-[IO.Directory]::CreateDirectory($work) | Out-Null
+$payload = Join-Path $work 'payload'
+$wix = Join-Path $env:WIX 'bin'
+$nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+$msiPath = Join-Path $work "OpenLess-GPUI-Dev-$version-x64.msi"
+$exePath = Join-Path $work "OpenLess-GPUI-Dev-$version-x64-setup.exe"
 try {
-    [IO.Directory]::CreateDirectory($project) | Out-Null
-    [IO.Directory]::CreateDirectory($release) | Out-Null
-    Set-PackageEnvironment 'CARGO_TARGET_DIR' $target
-    Copy-Item -LiteralPath $Binary -Destination $release
-    $expected = @{ 'openless.exe' = (Get-FileHash -LiteralPath $Binary).Hash }
-
-    # Keep the original publisher, package name and default binary for installer identity.
-    $manifest = Get-Content -LiteralPath (Join-Path $source 'Cargo.toml') -Raw
-    $package = [regex]::Match($manifest, '(?ms)^\[package\].*?(?=^\[)').Value
-    if ($package -notmatch '(?m)^default-run\s*=\s*"openless"') { throw 'Unexpected Windows binary identity.' }
-    $package += "`n[workspace]`n[[bin]]`nname = `"openless`"`npath = `"main.rs`"`n"
-    Set-Content -LiteralPath (Join-Path $project 'Cargo.toml') -Value $package -Encoding utf8NoBOM
-    New-Item -ItemType File -Path (Join-Path $project 'main.rs') | Out-Null
-    $config.build = @{}
-    [void]$config.Remove('app')
-    [void]$config.bundle.Remove('externalBin')
-    $config.bundle.createUpdaterArtifacts = $signUpdates
-    $windows = $config.bundle.windows
-    $windows.webviewInstallMode = @{ type = 'skip' }
-    [void]$windows.Remove('minimumWebview2Version')
-    $windows.wix.version = $wixVersion
-    Copy-Item -LiteralPath (Join-Path $source 'icons') -Destination $project -Recurse
-    $resources = @{}
-    $staging = Join-Path $project 'resources'
-    [IO.Directory]::CreateDirectory($staging) | Out-Null
-    foreach ($entry in $config.bundle.resources.GetEnumerator()) {
-        $resource = (Get-Item -LiteralPath (Join-Path $source $entry.Key)).FullName
-        if ($resource -match '\.(exe|dll)$') { throw "Unexpected desktop resource: $resource" }
-        $filename = [IO.Path]::GetFileName($resource)
-        [IO.File]::Copy($resource, (Join-Path $staging $filename), $false)
-        $resources["resources/$filename"] = $entry.Value
-        $expected[$entry.Value] = (Get-FileHash -LiteralPath $resource).Hash
-    }
-    $config.bundle.resources = $resources
-
-    $hook = (Get-Item -LiteralPath (Join-Path $source $windows.nsis.installerHooks)).FullName
-    Copy-Item -LiteralPath $hook -Destination $project
-    $windows.nsis.installerHooks = [IO.Path]::GetFileName($hook)
-    $hookText = Get-Content -Raw -LiteralPath $hook
-    $fragment = Get-Item -LiteralPath (Join-Path $source $windows.wix.fragmentPaths[0])
-    $xml = (Get-Content -Raw -LiteralPath $fragment.FullName).Replace('{{version}}', $version)
+    [IO.Directory]::CreateDirectory($payload) | Out-Null
+    $licenses = Join-Path $payload 'licenses'
+    [IO.Directory]::CreateDirectory($licenses) | Out-Null
+    Copy-Item -LiteralPath $Binary -Destination $payload
+    Copy-Item -Path (Join-Path $windowsRoot '../app/crates/micyou-dsp/LICENSE*') -Destination $licenses
+    Copy-Item -LiteralPath (Join-Path $windowsRoot '../app/crates/micyou-dsp/UPSTREAM.md') -Destination $licenses
+    Copy-Item -LiteralPath (Join-Path $windowsRoot '../app/crates/openless-gpui/resources/icons-LICENSE') -Destination $licenses
     foreach ($arch in 'x64','x86') {
         $platform = if ($arch -eq 'x64') { 'x64' } else { 'Win32' }
-        $machine = if ($arch -eq 'x64') { 0x8664 } else { 0x14c }
         $bin = Join-Path $work "ime/$arch"
         & (Join-Path $PSScriptRoot 'windows-ime-build.ps1') -Configuration Release -Platform $platform `
             -OutputDirectory $bin -IntermediateDirectory (Join-Path $work "obj/$arch")
         $dll = Join-Path $bin 'OpenLessIme.dll'
+        $machine = if ($arch -eq 'x64') { 0x8664 } else { 0x14c }
         Assert-PeMachine $dll $machine
-        $expected["windows-ime/$arch/OpenLessIme-*.dll"] = (Get-FileHash -LiteralPath $dll).Hash
-        $pattern = 'OPENLESS_IME_STAGE_AND_REPLACE\s+"{0}"\s+"(\w+)"' -f $arch
-        $key = [regex]::Match($hookText, $pattern).Groups[1].Value
-        if (!$key -or !$xml.Contains('$(env.' + $key + ')')) { throw "Inconsistent IME hooks for $arch" }
-        Set-PackageEnvironment $key $dll
-        $xml = $xml.Replace('$(env.' + $key + ')', [Security.SecurityElement]::Escape($dll))
+        $destination = Join-Path $payload "windows-ime/$arch"
+        [IO.Directory]::CreateDirectory($destination) | Out-Null
+        Copy-Item -LiteralPath $dll -Destination (Join-Path $destination "OpenLessIme-$version.dll")
     }
-    Set-Content -LiteralPath (Join-Path $project $fragment.Name) -Value $xml -Encoding utf8NoBOM
-    $windows.wix.fragmentPaths = @($fragment.Name)
-    $config | ConvertTo-Json -Depth 64 | Set-Content -LiteralPath (Join-Path $project 'tauri.conf.json') -Encoding utf8NoBOM
-
-    Push-Location -LiteralPath $work
-    try {
-        $bundleArgs = @('bundle','--ci','--target','x86_64-pc-windows-msvc','--bundles','nsis,msi')
-        $helpText = & node $cli bundle --help
-        if ($LASTEXITCODE -ne 0) { throw 'Unable to inspect Tauri CLI bundle options.' }
-        if ($helpText -match '--no-binary-patching') { $bundleArgs += '--no-binary-patching' }
-        & node $cli @bundleArgs
-        if ($LASTEXITCODE -ne 0) { throw "Tauri bundle failed ($LASTEXITCODE)." }
-    } finally { Pop-Location }
-
-    $nsis = Get-SingleFile (Join-Path $release 'bundle/nsis') '*.exe'
-    $msi = Get-SingleFile (Join-Path $release 'bundle/msi') '*.msi'
-    $artifacts = @($nsis, $msi)
-    foreach ($installer in $nsis, $msi) {
-        Assert-InstallerPayload $installer (Join-Path $work "verify$($installer.Extension)") $expected
-        if ($signUpdates) {
-            $artifacts += Get-SingleFile $installer.DirectoryName "$($installer.Name).sig"
-        }
+    $expected = @{}
+    foreach ($file in Get-ChildItem -LiteralPath $payload -Recurse -File) {
+        $expected[[IO.Path]::GetRelativePath($payload, $file.FullName)] = (Get-FileHash -LiteralPath $file.FullName).Hash
+    }
+    & $nsis '/V2' "/DPAYLOAD=$payload" "/DOUTPUT=$exePath" (Join-Path $PSScriptRoot 'gpui-dev.nsi')
+    if ($LASTEXITCODE -ne 0) { throw 'NSIS packaging failed.' }
+    $tree = Join-Path $work 'files.wxs'
+    & (Join-Path $wix 'heat.exe') dir $payload -nologo -sfrag -srd -sreg -scom -ag -cg Payload -dr INSTALLDIR -var var.Payload -out $tree
+    if ($LASTEXITCODE -ne 0) { throw 'WiX directory harvesting failed.' }
+    & (Join-Path $wix 'candle.exe') -nologo -arch x64 "-dPayload=$payload" "-dVersion=$wixVersion" -out "$work\" $tree (Join-Path $PSScriptRoot 'gpui-dev.wxs')
+    if ($LASTEXITCODE -ne 0) { throw 'WiX compiler failed.' }
+    & (Join-Path $wix 'light.exe') -nologo -out $msiPath (Join-Path $work 'files.wixobj') (Join-Path $work 'gpui-dev.wixobj')
+    if ($LASTEXITCODE -ne 0) { throw 'WiX linker failed.' }
+    foreach ($path in $msiPath, $exePath) {
+        $file = Get-Item -LiteralPath $path
+        Assert-InstallerPayload $file (Join-Path $work "verify$($file.Extension)") $expected
     }
     [IO.Directory]::CreateDirectory($output) | Out-Null
-    $published = @()
-    try {
-        foreach ($artifact in $artifacts) {
-            $path = Join-Path $output $artifact.Name
-            [IO.File]::Copy($artifact.FullName, $path, $false)
-            $published += $path
-            $hash = Get-FileHash -LiteralPath $path
-            if ($hash.Hash -ne (Get-FileHash -LiteralPath $artifact.FullName).Hash) { throw "Copy failed: $path" }
-            $hash
-        }
-    } catch {
-        foreach ($path in $published) { Remove-Item -LiteralPath $path -Force }
-        throw
-    }
+    Copy-Item -LiteralPath $msiPath,$exePath -Destination $output
 } finally {
-    foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name]) }
-    Remove-Item -LiteralPath $work -Recurse -Force
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 }

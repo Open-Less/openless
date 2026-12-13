@@ -13,7 +13,8 @@ pub fn launch_token()->Option<String>{
     let registry=connection.display().get_registry(&qh,());let mut state=State::default();let deadline=Instant::now()+Duration::from_millis(150);
     while state.global.is_none(){pump(&connection,&mut queue,&mut state,deadline)?;}
     let activation:activation::XdgActivationV1=registry.bind(state.global?,1,&qh,());let token=activation.get_activation_token(&qh,());
-    token.set_app_id("top.openless.OpenLess".into());token.commit();
+    let app_id = if crate::INSTALL_ID == "top.openless.linux" { "top.openless.OpenLess" } else { crate::INSTALL_ID };
+    token.set_app_id(app_id.into());token.commit();
     while state.token.is_none(){pump(&connection,&mut queue,&mut state,deadline)?;}
     token.destroy();activation.destroy();state.token.filter(|token|valid(token))
 }

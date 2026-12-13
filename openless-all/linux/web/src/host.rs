@@ -188,7 +188,9 @@ pub fn claim_single_instance(directory: &Path) -> io::Result<InstanceGuard> {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("openless-web.sock");
-    reject_live_legacy_instance(&legacy)?;
+    if openless_linux_host::INSTALL_ID == "top.openless.linux" {
+        reject_live_legacy_instance(&legacy)?;
+    }
     let path = runtime_socket_path(runtime.as_deref(), unsafe { libc::geteuid() });
     let (listener, lease) = crate::ctl::transport::bind(&path)?;
     if std::env::var_os("OPENLESS_DATA_DIR").is_none()

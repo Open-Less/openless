@@ -305,10 +305,14 @@ impl Model {
         let phase = self.state.phase;
         let time = self.born.elapsed().as_secs_f32();
         let elapsed = self.phase_start.elapsed().as_secs_f32();
-        let delta = self.last_tick.elapsed().as_secs_f32();
+        let delta = self.last_tick.elapsed().as_secs_f32().min(0.05);
         self.last_tick = Instant::now();
-        let level = self.state.level.clamp(0., 1.);
-        let speed = if level > self.level { 23. } else { 8. };
+        let level = ((self.state.level - 0.008) / 0.32).clamp(0., 1.);
+        let speed = if level > self.level {
+            1. / 0.035
+        } else {
+            1. / 0.090
+        };
         self.level += (level - self.level) * (1. - (-speed * delta).exp());
         let warming =
             phase == Phase::Starting || phase == Phase::Recording && !self.state.recording_ready;
@@ -340,7 +344,7 @@ impl Model {
             (text_width(&label, 13.) + 30.).clamp(116., 440.)
         };
         let width = 68. + (target - 68.) * (1. - (1. - elapsed * 5.).max(0.).powi(3));
-        let height = if siri { 44. } else { 36. };
+        let height = if siri { 44. } else { 32. };
         let pill = Rect::centered(CENTER, BASE, width, height);
         let foreground = if siri { WHITE } else { INK };
         scene.panel(pill, height * 0.5, if siri { 0x101221fa } else { WHITE });
@@ -372,25 +376,30 @@ impl Model {
                 .enumerate()
                 {
                     let x = index as f32 - 5.;
-                    let modulation = (time * 12. + x * 1.4).sin() * 0.23 + 0.77;
-                    let amplitude = if warming { 0.12 } else { self.level.sqrt() };
-                    let h = 3. + weight * modulation * (2. + amplitude * 21.);
+                    let ripple = 0.86 + 0.14 * (time / 0.085 + index as f32 * 0.8).sin();
+                    let amplitude = if warming { 0. } else { self.level.powf(0.6) };
+                    let h = 1.5 + 14.5 * amplitude * weight * ripple;
                     scene.fill(Rect::centered(CENTER + x * 4.4, BASE, 2.7, h), 1.35, BLUE);
                 }
             }
             if recording && width >= 105. {
                 for (side, action, icon) in [(-1., Action::Cancel, "×"), (1., Action::Confirm, "✓")]
                 {
-                    let x = CENTER + side * (width * 0.5 - 18.);
-                    let hit = Rect::centered(x, BASE, 30., 30.);
-                    if pointer.is_some_and(|(x, y)| hit.contains(x, y)) {
-                        scene.fill(hit, 15., 0x679dff40);
-                    }
+                    let x = CENTER + side * (width * 0.5 - 16.);
+                    let hit = Rect::centered(x, BASE, 24., 24.);
+                    let hovered = pointer.is_some_and(|(x, y)| hit.contains(x, y));
+                    let color = match (side > 0., hovered) {
+                        (true, true) => 0x225de0ff,
+                        (true, false) => BLUE,
+                        (false, true) => 0x8a9cb661,
+                        (false, false) => 0x8a9cb630,
+                    };
+                    scene.fill(hit, 12., color);
                     scene.label(
                         hit,
                         icon.into(),
-                        19.,
-                        if side > 0. { BLUE } else { foreground },
+                        17.,
+                        if side > 0. { WHITE } else { foreground },
                     );
                     scene.hits.push((hit, action));
                 }
@@ -430,16 +439,26 @@ impl Model {
             if !terminal(phase) && self.pending != Some(Action::Cancel) {
                 scene.hits.push((pill, Action::Cancel));
             }
-            scene.label(
-                pill,
-                label,
-                13.,
-                if phase == Phase::Failed {
+            if processing(phase) && elapsed < 4.2 && self.pending != Some(Action::Cancel) {
+                let mut left = CENTER - text_width(&label, 12.) * 0.5;
+                let last = label.chars().count().saturating_sub(1).max(1) as f32;
+                for (i, ch) in label.chars().enumerate() {
+                    let cell = if ch.is_ascii() { 7.56 } else { 12. };
+                    let delay = 0.04 + (i as f32 / last).powf(1.55) * 0.96;
+                    let pulse =
+                        (1. - ((elapsed - delay).rem_euclid(1.8) - 0.2).abs() / 0.2).max(0.);
+                    let rect = Rect::centered(left + cell * 0.5, BASE - pulse, cell + 5., height);
+                    scene.label(rect, ch.to_string(), 12. + pulse * 2., foreground);
+                    left += cell;
+                }
+            } else {
+                let color = if phase == Phase::Failed {
                     0xef4444ff
                 } else {
                     foreground
-                },
-            );
+                };
+                scene.label(pill, label, 12., color);
+            }
         }
         if recording && !self.badge.is_empty() {
             let badge = Rect::centered(
@@ -523,6 +542,18 @@ impl Model {
             );
             scene.panel(rect, 12., 0x171a23ee);
             scene.label(rect, tail, self.font, WHITE);
+        }
+        let exit = if phase == Phase::Failed { 3.0 } else { 1.15 };
+        let presence = if terminal(phase) {
+            ((exit - elapsed) / 0.16).clamp(0., 1.)
+        } else {
+            (time / 0.12).min(1.)
+        };
+        if presence < 1. {
+            for layer in &mut scene.layers {
+                let alpha = ((layer.color & 255) as f32 * presence) as u32;
+                layer.color = (layer.color & 0xffffff00) | alpha;
+            }
         }
         scene
     }

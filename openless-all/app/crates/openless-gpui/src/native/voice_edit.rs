@@ -5,8 +5,8 @@ use openless_tauri_shared::coordinator::voice_edit_session::{VoiceEditHost, Voic
 use parking_lot::Mutex;
 use std::sync::Arc;
 
-use openless_tauri_shared::coordinator::voice_edit_session as session;
 use openless_core::{SessionId, VoiceEditSnapshot};
+use openless_tauri_shared::coordinator::voice_edit_session as session;
 
 pub struct Editor(Arc<Host>);
 
@@ -17,7 +17,10 @@ struct Host {
 
 impl Editor {
     pub fn new(backend: Arc<OpenLessBackend>) -> Self {
-        Self(Arc::new(Host { backend, state: Mutex::default() }))
+        Self(Arc::new(Host {
+            backend,
+            state: Mutex::default(),
+        }))
     }
 
     pub async fn start(&self) -> Result<VoiceEditSnapshot, String> {
@@ -34,7 +37,8 @@ impl Editor {
             "start_voice_edit_instruction" => session::start_instruction(&self.0, id).await,
             "finalize_voice_edit_instruction" => session::finish_instruction(&self.0, id).await,
             "commit_voice_edit" => session::commit(&self.0, id).await,
-            "cancel_voice_edit_session" => session::cancel(&self.0, Some(id)).await?
+            "cancel_voice_edit_session" => session::cancel(&self.0, Some(id))
+                .await?
                 .ok_or_else(|| "voiceEditSessionUnavailable".into()),
             _ => Err("voiceEditSessionUnavailable".into()),
         }
@@ -44,9 +48,13 @@ impl Editor {
 impl VoiceEditHost for Host {
     type Target = NativeVoiceEditTarget;
 
-    fn backend(&self) -> &OpenLessBackend { &self.backend }
+    fn backend(&self) -> &OpenLessBackend {
+        &self.backend
+    }
 
-    fn state(&self) -> &Mutex<VoiceEditHostState<Self::Target>> { &self.state }
+    fn state(&self) -> &Mutex<VoiceEditHostState<Self::Target>> {
+        &self.state
+    }
 
     // The GPUI panel is interactive only while its session is visible.
     fn set_interactive(&self, _: bool) {}
@@ -55,12 +63,20 @@ impl VoiceEditHost for Host {
         crate::host_document::capture_voice_edit_target()
     }
 
-    fn apply_target(&self, target: &Self::Target, text: &str) -> Result<HistoryInsertStatus, String> {
+    fn apply_target(
+        &self,
+        target: &Self::Target,
+        text: &str,
+    ) -> Result<HistoryInsertStatus, String> {
         let mut status = HistoryInsertStatus::Inserted;
         crate::host_document::apply_voice_edit_target(target, text, |text, still_current| {
             let prefs = self.backend.get_preferences();
             match crate::insertion::TextInserter::new().insert_guarded(
-                text, prefs.restore_clipboard_after_paste, prefs.paste_shortcut, None, still_current,
+                text,
+                prefs.restore_clipboard_after_paste,
+                prefs.paste_shortcut,
+                None,
+                still_current,
             ) {
                 InsertStatus::Inserted => Ok(()),
                 InsertStatus::PasteSent => {
@@ -68,7 +84,9 @@ impl VoiceEditHost for Host {
                     Ok(())
                 }
                 InsertStatus::CopiedFallback => Err("voiceEditInsertFallback".into()),
-                InsertStatus::Failed | InsertStatus::NotRequested => Err("voiceEditInsertFailed".into()),
+                InsertStatus::Failed | InsertStatus::NotRequested => {
+                    Err("voiceEditInsertFailed".into())
+                }
             }
         })?;
         Ok(status)

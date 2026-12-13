@@ -92,7 +92,9 @@ jobs:
               sudo apt-get install -y --no-install-recommends "$PAIR/baseline/"*.deb
               dpkg-deb -x "$PAIR/candidate/"*.deb "$PAIR/native"
               echo "BASE=/usr/bin/openless" >> "$GITHUB_ENV"
-              echo "NATIVE=$PAIR/native/usr/lib/openless/openless" >> "$GITHUB_ENV"
+              native="$PAIR/native/usr/lib/openless-gpui-dev/openless"
+              if [[ ! -f "$native" ]]; then native="$PAIR/native/usr/lib/openless/openless"; fi
+              echo "NATIVE=$native" >> "$GITHUB_ENV"
               ;;
             Windows)
               choco install tesseract -y --no-progress
@@ -110,7 +112,8 @@ jobs:
               for item in baseline candidate; do
                 dmg=$(find "$PAIR/$item" -name '*.dmg' -print -quit)
                 hdiutil attach -readonly -nobrowse -mountpoint "$PAIR/mount" "$dmg"
-                ditto "$PAIR/mount/OpenLess.app" "$PAIR/$item/OpenLess.app"
+                bundle=$(find "$PAIR/mount" -maxdepth 1 -type d -name 'OpenLess*.app' -print -quit)
+                ditto "$bundle" "$PAIR/$item/OpenLess.app"
                 hdiutil detach "$PAIR/mount"
                 binary=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PAIR/$item/OpenLess.app/Contents/Info.plist")
                 if [[ "$item" == baseline ]]; then key=BASE; else key=NATIVE; fi

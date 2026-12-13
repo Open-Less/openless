@@ -147,18 +147,33 @@ chmod 0755 "$POST_INSTALL"
 stage_common() {
   local root=$1
   if [[ -n "$GPUI_BIN" ]]; then
-    install -Dm755 "$GPUI_BIN" "$root/usr/lib/openless/openless"
-    install -d "$root/usr/bin"
-    ln -s ../lib/openless/openless "$root/usr/bin/openless"
-  else
-    install -Dm755 "$HOST_BIN" "$root/usr/lib/openless/openless-linux-web"
-    install -Dm755 "$APP_ROOT/../linux/scripts/openless" "$root/usr/bin/openless"
+    install -Dm755 "$GPUI_BIN" "$root/usr/lib/$PKG_NAME/openless"
+    install -d "$root/usr/bin" "$root/usr/share/applications" "$root/usr/share/$PKG_NAME"
+    ln -s "../lib/$PKG_NAME/openless" "$root/usr/bin/$PKG_NAME"
+    sed -e "s/^Exec=.*/Exec=$PKG_NAME/" -e "s/^Icon=.*/Icon=$PKG_NAME/" \
+        -e 's/^Name=.*/Name=OpenLess GPUI Dev/' "$PACKAGING/openless.desktop" \
+        > "$root/usr/share/applications/$PKG_NAME.desktop"
+    for spec in "32x32:32x32.png" "64x64:64x64.png" "128x128:128x128.png" \
+                "256x256:128x128@2x.png" "512x512:icon.png"; do
+      install -Dm644 "$ICON_DIR/${spec#*:}" \
+        "$root/usr/share/icons/hicolor/${spec%%:*}/apps/$PKG_NAME.png"
+    done
+    printf 'OpenLess %s\n' "$VERSION" > "$root/usr/share/$PKG_NAME/version"
+    printf '%s\n' "$edition" > "$root/usr/share/$PKG_NAME/edition"
+    install -d "$root/usr/share/doc/$PKG_NAME"
+    cp "$APP_ROOT"/crates/micyou-dsp/LICENSE* "$APP_ROOT"/crates/micyou-dsp/UPSTREAM.md \
+        "$APP_ROOT/crates/openless-gpui/resources/icons-LICENSE" "$root/usr/share/doc/$PKG_NAME/"
+    # Keep the developer addon private when the system already has the release addon.
+    install -Dm755 "$PLUGIN_ROOT/libopenless.so" "$root/usr/lib/$PKG_NAME/resources/linux-fcitx5-plugin/libopenless.so"
+    install -Dm644 "$PLUGIN_ROOT/openless.conf" "$root/usr/lib/$PKG_NAME/resources/linux-fcitx5-plugin/openless.conf"
+    return
   fi
+  install -Dm755 "$HOST_BIN" "$root/usr/lib/openless/openless-linux-web"
+  install -Dm755 "$APP_ROOT/../linux/scripts/openless" "$root/usr/bin/openless"
   install -d "$root/usr/share/openless"
   printf 'OpenLess %s\n' "$VERSION" > "$root/usr/share/openless/version"
   printf '%s\n' "$edition" > "$root/usr/share/openless/edition"
   [ "$edition" != cli ] || return 0
-  if [[ -z "$GPUI_BIN" ]]; then
   install -Dm755 "$QT_BIN" "$root/usr/lib/openless/openless-qt"
   install -Dm755 "$GTK_BIN" "$root/usr/lib/openless/openless-gtk"
   # Do not silently regress to the legacy 127.0.0.1:PORT handshake: it leaves
@@ -169,7 +184,6 @@ stage_common() {
   }
   mkdir -p "$root/usr/lib/openless/web/dist"
   cp -a "$DIST_DIR/." "$root/usr/lib/openless/web/dist/"
-  fi
   install -Dm644 "$PACKAGING/openless.desktop" "$root/usr/share/applications/openless.desktop"
   [ -f "$PACKAGING/top.openless.OpenLess.metainfo.xml" ] && \
     install -Dm644 "$PACKAGING/top.openless.OpenLess.metainfo.xml" \
@@ -179,11 +193,6 @@ stage_common() {
     install -Dm644 "$ICON_DIR/${spec#*:}" \
       "$root/usr/share/icons/hicolor/${spec%%:*}/apps/openless.png"
   done
-  if [[ -n "$GPUI_BIN" ]]; then
-    install -d "$root/usr/share/doc/openless"
-    cp "$APP_ROOT"/crates/micyou-dsp/LICENSE* "$root/usr/share/doc/openless/"
-    return
-  fi
   # LGPLv3 合规：随包附带 Qt / QtWebEngine / LayerShellQt 的许可证与声明。
   install -Dm644 "$APP_ROOT/../linux/qt/THIRD-PARTY.md" \
     "$root/usr/share/doc/openless/THIRD-PARTY.md"
@@ -215,6 +224,9 @@ fi
 RPM_DEPENDS='fcitx5, fcitx5-qt6, qt6-qtwebengine, qt6-qtwayland, layer-shell-qt, alsa-lib, dbus-libs, pipewire-libs'
 RPM_RECOMMENDS='Recommends: python3-gobject, ibus-libs, gtk4, webkitgtk6.0, gtk4-layer-shell, libsoup3'
 if [[ -n "$GPUI_BIN" ]]; then
+  PKG_NAME=openless-gpui-dev
+  ARTIFACT_NAME=OpenLess-GPUI-Dev-Linux
+  CONFLICTS=
   DEB_DEPENDS='fcitx5, fcitx5-module-dbus, libc6, libgcc-s1, libstdc++6, libdbus-1-3, libpipewire-0.3-0, libpulse0, libasound2t64 | libasound2, libfontconfig1, libxcb1, libxkbcommon-x11-0, libvulkan1, libwayland-client0, libfcitx5core7, libfcitx5config6, libfcitx5utils2'
   DEB_RECOMMENDS='Recommends: python3-gi, gir1.2-ibus-1.0, mesa-vulkan-drivers'
   RPM_DEPENDS='fcitx5, alsa-lib, dbus-libs, pipewire-libs, pulseaudio-libs, fontconfig, libxcb, libxkbcommon-x11, vulkan-loader, wayland-libs'
@@ -232,7 +244,7 @@ fi
 DEB_ROOT="$WORK/$edition/deb-root"
 mkdir -p "$WORK/$edition"
 stage_common "$DEB_ROOT"
-if [ "$edition" = ui ]; then
+if [[ "$edition" = ui && -z "$GPUI_BIN" ]]; then
 install -Dm755 "$PLUGIN_ROOT/libopenless.so" \
   "$DEB_ROOT/usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so"
 install -Dm644 "$PLUGIN_ROOT/openless.conf" "$DEB_ROOT/usr/share/fcitx5/addon/openless.conf"
@@ -253,7 +265,7 @@ Maintainer: OpenLess Contributors
 Description: OpenLess for Linux - voice dictation and writing assistant
 Depends: $DEB_DEPENDS
 $DEB_RECOMMENDS
-Conflicts: $CONFLICTS
+${CONFLICTS:+Conflicts: $CONFLICTS}
 Homepage: https://github.com/Open-Less/openless
 EOF
 if [ "$edition" = ui ]; then
@@ -274,7 +286,7 @@ if [ "$FORMATS" != deb ]; then
   rm -rf "$RPM_ROOT/DEBIAN"
   bash "$APP_ROOT/../linux/scripts/check-system-libs.sh" "$RPM_ROOT"
   # RPM 系发行版把 fcitx5 插件放在 /usr/lib64
-  if [ "$edition" = ui ]; then
+  if [[ "$edition" = ui && -z "$GPUI_BIN" ]]; then
   mkdir -p "$RPM_ROOT/usr/lib64/fcitx5"
   mv "$RPM_ROOT/usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so" \
     "$RPM_ROOT/usr/lib64/fcitx5/libopenless.so"
@@ -294,7 +306,7 @@ BuildArch: x86_64
 %global __os_install_post %{nil}
 Requires: $RPM_DEPENDS
 $RPM_RECOMMENDS
-Conflicts: $CONFLICTS
+${CONFLICTS:+Conflicts: $CONFLICTS}
 %description
 OpenLess Linux $edition edition: voice dictation and writing assistant.
 %prep
@@ -304,6 +316,18 @@ rm -rf %{buildroot}
 mkdir -p %{buildroot}
 cp -a $RPM_ROOT/. %{buildroot}/
 %files
+EOF
+  if [[ -n "$GPUI_BIN" ]]; then
+    cat >> "$WORK/$edition/openless.spec" << EOF
+/usr/bin/$PKG_NAME
+/usr/lib/$PKG_NAME
+/usr/share/$PKG_NAME
+/usr/share/applications/$PKG_NAME.desktop
+/usr/share/icons/hicolor/*/apps/$PKG_NAME.png
+/usr/share/doc/$PKG_NAME
+EOF
+  else
+    cat >> "$WORK/$edition/openless.spec" << EOF
 /usr/bin/openless
 /usr/lib/openless
 /usr/share/openless/version
@@ -319,6 +343,7 @@ EOF
 /usr/share/metainfo/top.openless.OpenLess.metainfo.xml
 /usr/share/openless/fcitx5-addon.sha256
 EOF
+  fi
   fi
   if rpmbuild --define "_topdir $WORK/$edition/rpmtop" --define "_rpmdir $WORK/$edition/rpmout" -bb \
       "$WORK/$edition/openless.spec" >"$WORK/$edition/rpmbuild.log" 2>&1; then

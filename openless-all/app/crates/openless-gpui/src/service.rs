@@ -135,6 +135,7 @@ impl Data {
                 data.credentials = backend.get_credentials_status().await.ok();
             }
             Page::Usage => {
+                data.history = backend.list_history()?;
                 if let Some(recorder) = backend.services().usage_recorder.as_ref() {
                     data.usage = recorder.snapshot()?.0;
                 } else {

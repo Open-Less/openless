@@ -3291,5 +3291,14 @@
     "title": "Importer une copie depuis OpenLess",
     "detail": "Copier l’historique, les enregistrements, le dictionnaire, les styles et les préférences. Les données de développement seront sauvegardées et remplacées. Les comptes, les clés et la synchronisation restent séparés.",
     "apply": "Importer et redémarrer"
+  },
+  "appMenu": {
+    "edit": "Édition",
+    "undo": "Annuler",
+    "redo": "Rétablir",
+    "cut": "Couper",
+    "paste": "Coller",
+    "all": "Tout sélectionner",
+    "hide": "Masquer OpenLess"
   }
 }

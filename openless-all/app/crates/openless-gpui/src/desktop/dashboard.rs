@@ -145,16 +145,24 @@ impl Desktop {
         let today = Local::now().date_naive();
         let width = f32::from(window.viewport_size().width) / s;
         let content = width - if width < 800. { 60. } else { 226. } - 48.;
-        let narrow = content < 685.;
-        let mut lower = div().flex().flex_1().min_h(px(248. * s)).gap(px(16. * s));
+        let height = f32::from(window.viewport_size().height) / s
+            - if cfg!(target_os = "macos") { 62. } else { 32. };
+        let narrow = content < 480.;
+        let compact = height < 600. || (content < 956. && height <= 740.);
+        let side_stats = content >= 956. && height >= 600.;
+        let mut lower = div()
+            .flex()
+            .flex_1()
+            .min_h(px(if compact { 165. } else { 248. } * s))
+            .gap(px(16. * s));
         if narrow {
             lower = lower.flex_col().min_h(px(520. * s));
         }
-        // The 12-column grid has eleven gutters, four of them inside the chart.
+        let columns = if compact { 7. } else { 5. };
         let chart = self
-            .period_chart(today, cx)
+            .period_chart(today, compact, cx)
             .when(!narrow, |chart| {
-                chart.w(px((content * 5. / 12. - 16. * 7. / 12.) * s))
+                chart.w(px(((content + 16.) * columns / 12. - 16.) * s))
             })
             .when(narrow, |chart| chart.flex_1());
         lower = lower.child(chart).child(self.recent(cx));
@@ -166,13 +174,18 @@ impl Desktop {
                 .flex_col()
                 .overflow_y_scroll()
                 .gap(px(8. * s))
-                .child(self.today_metrics(narrow))
+                .child(self.today_metrics(narrow, compact))
                 .child(lower)
-                .when(self.backend.get_preferences().show_overview_activity_heatmap, |column| column.child(self.heatmap(today, content, cx))),
+                .when(
+                    self.backend
+                        .get_preferences()
+                        .show_overview_activity_heatmap,
+                    |column| column.child(self.heatmap(today, content, side_stats, compact, cx)),
+                ),
         )
     }
 
-    fn today_metrics(&self, narrow: bool) -> Div {
+    fn today_metrics(&self, narrow: bool, compact: bool) -> Div {
         let s = self.scale();
         let (count, chars, millis) = self.data.today;
         let items = [
@@ -213,7 +226,8 @@ impl Desktop {
                 row = row.child(
                     self.card()
                         .flex_1()
-                        .h(px(110. * s))
+                        .h(px(if compact { 94. } else { 110. } * s))
+                        .when(compact, |card| card.py(px(8. * s)).px(px(12. * s)))
                         .gap_0()
                         .justify_between()
                         .child(
@@ -223,7 +237,7 @@ impl Desktop {
                                 .text_size(px(13. * s))
                                 .line_height(px(20. * s))
                                 .child(crate::assets::icon(icon).size(px(13. * s)))
-                                .child(div().truncate().child(self.t(label))),
+                                .child(div().flex_1().min_w_0().line_clamp(2).child(self.t(label))),
                         )
                         .child(
                             div()
@@ -246,7 +260,7 @@ impl Desktop {
         rows
     }
 
-    fn segments(&self, period: bool, cx: &Context<Self>) -> Div {
+    fn segments(&self, period: bool, compact: bool, cx: &Context<Self>) -> Div {
         let s = self.scale();
         let options: &[(usize, &str)] = if period {
             &[
@@ -284,6 +298,12 @@ impl Desktop {
                 .py_0()
                 .px(px(8. * s))
                 .text_size(px(12. * s))
+                .when(compact, |tab| {
+                    tab.px(px(3. * s))
+                        .text_size(px(11. * s))
+                        .min_h(px(22. * s))
+                        .h(px(22. * s))
+                })
                 .text_color(self.colors.inactive)
                 .when(active, |tab| {
                     tab.bg(self.colors.active).text_color(self.colors.ink)
@@ -293,7 +313,7 @@ impl Desktop {
         group
     }
 
-    fn period_chart(&self, today: NaiveDate, cx: &Context<Self>) -> Div {
+    fn period_chart(&self, today: NaiveDate, compact: bool, cx: &Context<Self>) -> Div {
         let s = self.scale();
         let dense = self.period > 7;
         let buckets: Vec<_> = (0..self.period)
@@ -323,7 +343,7 @@ impl Desktop {
         let mut dates = self
             .row()
             .justify_between()
-            .mt(px(8. * s))
+            .mt(px(if compact { 4. } else { 8. } * s))
             .text_size(px(10. * s))
             .line_height(px(15. * s))
             .text_color(self.colors.faint);
@@ -399,20 +419,23 @@ impl Desktop {
             }
         }
         self.card()
+            .when(compact, |c| c.p(px(8. * s)).gap(px(4. * s)))
             .min_h_0()
             .overflow_hidden()
             .child(
                 self.row()
                     .justify_between()
                     .flex_wrap()
-                    .child(self.segments(true, cx))
-                    .child(self.segments(false, cx)),
+                    .when(compact, |r| r.gap(px(4. * s)))
+                    .child(self.segments(true, compact, cx))
+                    .child(self.segments(false, compact, cx)),
             )
             .child(
                 div()
+                    .when(compact, |row| row.flex().items_center().gap(px(10. * s)))
                     .child(
                         div()
-                            .text_size(px(26. * s))
+                            .text_size(px(if compact { 22. } else { 26. } * s))
                             .line_height(px(28.6 * s))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.metric_value(total)),
@@ -462,13 +485,32 @@ impl Desktop {
             .overflow_hidden()
             .child(header);
         if self.data.history.is_empty() {
+            if self.loading {
+                return panel.child(self.label(self.t("common.loading")).p_4());
+            }
             return panel.child(
-                self.label(self.t(if self.loading {
-                    "common.loading"
-                } else {
-                    "overview.recentEmptyHint"
-                }))
-                .p_4(),
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .p_3()
+                    .child(crate::assets::icon("mic").size(px(20. * s)))
+                    .child(self.label(self.t("emptyStates.firstUse.recentTitle")))
+                    .child(
+                        self.button(
+                            "first-use-shortcuts",
+                            self.t("emptyStates.firstUse.viewShortcuts"),
+                            cx,
+                            |view, window, cx| {
+                                view.navigate(Page::Settings, window, cx);
+                                view.section = "shortcuts";
+                            },
+                        )
+                        .bg(self.colors.active),
+                    ),
             );
         }
         panel.child(
@@ -556,7 +598,14 @@ impl Desktop {
         )
     }
 
-    fn heatmap(&self, today: NaiveDate, width: f32, cx: &Context<Self>) -> Div {
+    fn heatmap(
+        &self,
+        today: NaiveDate,
+        width: f32,
+        side_stats: bool,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let s = self.scale();
         let year = today.year();
         let first = NaiveDate::from_ymd_opt(year, 1, 1).unwrap();
@@ -571,8 +620,7 @@ impl Desktop {
             active += u64::from(day.count > 0);
             peak = peak.max(day.count);
         }
-        let compact = width < 700.;
-        let aside = if compact { 100. } else { 168. };
+        let aside = if side_stats { 168. } else { 0. };
         let step = ((width - aside - 44.) / weeks as f32).clamp(4., 14.);
         let size = step * 11. / 14.;
         let mut grid = div().flex().justify_center().gap(px((step - size) * s));
@@ -636,8 +684,8 @@ impl Desktop {
         }
         let mut summary = div()
             .flex()
-            .flex_col()
-            .w(px(aside * s))
+            .when(side_stats, |r| r.flex_col().w(px(aside * s)))
+            .when(!side_stats, |r| r.items_center().max_w(relative(0.72)))
             .flex_shrink_0()
             .border_l_1()
             .border_color(self.colors.line)
@@ -645,11 +693,15 @@ impl Desktop {
             .gap(px(12. * s))
             .child(
                 div()
-                    .text_size(px(15. * s))
+                    .text_size(px(if side_stats { 16. } else { 12. } * s))
                     .font_weight(FontWeight::MEDIUM)
                     .child(self.t("overview.activityYearTitle")),
             );
-        let mut stats = div().flex().flex_col().flex_1().justify_between();
+        let mut stats = div()
+            .flex()
+            .when(side_stats, |r| r.flex_col().flex_1())
+            .gap(px(12. * s))
+            .justify_between();
         for (key, value) in [
             ("overview.activityActiveDays", self.number(active)),
             ("overview.activityPeakDay", self.number(peak.into())),
@@ -662,12 +714,16 @@ impl Desktop {
                 div()
                     .child(
                         div()
-                            .text_size(px(22. * s))
-                            .line_height(px(27. * s))
+                            .text_size(px(if side_stats { 22. } else { 18. } * s))
+                            .line_height(px(if side_stats { 27. } else { 22. } * s))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(value),
                     )
-                    .child(self.label(self.t(key)).text_size(px(13. * s)).truncate()),
+                    .child(
+                        self.label(self.t(key))
+                            .text_size(px(if side_stats { 13. } else { 11. } * s))
+                            .truncate(),
+                    ),
             );
         }
         summary = summary.child(stats);
@@ -682,16 +738,42 @@ impl Desktop {
             .font_weight(FontWeight::MEDIUM)
             .child(title);
         let mut left = div().flex().flex_1().min_w_0().flex_col().justify_between();
-        if !self.show_apps {
-            left = left.child(heading).child(grid);
-        }
-        self.card()
+        let mut panel = self
+            .card()
             .flex_row()
             .flex_shrink_0()
-            .h(px(256. * s))
-            .pl(px(12. * s))
-            .child(left.child(self.app_ranking(cx)))
-            .child(summary)
+            .h(px(if side_stats {
+                256.
+            } else if compact {
+                216.
+            } else {
+                238.
+            } * s))
+            .pl(px(12. * s));
+        if side_stats {
+            if !self.show_apps {
+                left = left.child(heading).child(grid);
+            }
+            panel = panel
+                .child(left.child(self.app_ranking(compact, cx)))
+                .child(summary);
+        } else {
+            if !self.show_apps {
+                left = left
+                    .child(
+                        self.row()
+                            .justify_between()
+                            .child(heading.text_size(px(14. * s)).min_w_0().truncate())
+                            .child(summary),
+                    )
+                    .child(grid);
+            }
+            panel = panel
+                .pt(px(12. * s))
+                .pb(px(10. * s))
+                .child(left.child(self.app_ranking(compact, cx)));
+        }
+        panel
     }
 
     fn app_icon(&self, name: &str) -> gpui::AnyElement {
@@ -706,7 +788,7 @@ impl Desktop {
             .into_any_element()
     }
 
-    fn app_ranking(&self, cx: &Context<Self>) -> Div {
+    fn app_ranking(&self, compact: bool, cx: &Context<Self>) -> Div {
         let s = self.scale();
         let colors = self.colors;
         let mut toggle = self
@@ -714,7 +796,7 @@ impl Desktop {
             .id("toggle-apps")
             .tab_stop(true)
             .cursor_pointer()
-            .h(px(52. * s))
+            .h(px(if compact { 44. } else { 52. } * s))
             .px(px(16. * s))
             .flex_shrink_0()
             .rounded(px(16. * s))

@@ -12,7 +12,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
+#[cfg(not(feature = "gpui-dev"))]
 const AUTOSTART_FILE: &str = "openless.desktop";
+#[cfg(feature = "gpui-dev")]
+const AUTOSTART_FILE: &str = concat!(env!("OPENLESS_BUILD_BUNDLE_ID"), ".desktop");
 const NOTIFICATION_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
@@ -66,6 +69,9 @@ pub struct AutostartManager {
 impl AutostartManager {
     /// The desktop host provides its own path; the HTTP backend is not a launcher.
     pub fn detect_gui() -> Result<Self, DesktopError> {
+        #[cfg(feature = "gpui-dev")]
+        let executable = std::env::current_exe().map_err(|error| io_error("resolve GPUI launcher", error))?;
+        #[cfg(not(feature = "gpui-dev"))]
         let executable = std::env::var_os("OPENLESS_GUI_EXECUTABLE")
             .map(PathBuf::from)
             .ok_or_else(|| DesktopError::InvalidInput("No OpenLess desktop launcher is available".into()))?;
@@ -199,8 +205,9 @@ fn desktop_entry(executable: &Path, minimized: bool) -> Result<String, DesktopEr
         .replace('"', "\\\"")
         .replace('`', "\\`")
         .replace('$', "\\$");
+    let title = crate::INSTALL_DIRECTORY;
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nVersion=1.0\nName=OpenLess\nComment=Start OpenLess in the background\nExec=\"{escaped}\"{}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+        "[Desktop Entry]\nType=Application\nVersion=1.0\nName={title}\nComment=Start OpenLess in the background\nExec=\"{escaped}\"{}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
         if minimized { " --minimized" } else { "" }
     ))
 }

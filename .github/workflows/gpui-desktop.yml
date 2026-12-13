@@ -8,6 +8,7 @@ on:
       - openless-all/linux/scripts/package-linux-qt.sh
       - openless-all/macos/scripts/package-gpui.sh
       - openless-all/windows/scripts/package-gpui.ps1
+      - openless-all/windows/scripts/gpui-dev.*
       - scripts/qa/gpui-desktop.py
       - scripts/qa/gpui-local-asr.py
       - .github/workflows/gpui-desktop.yml
@@ -138,12 +139,26 @@ jobs:
           bash openless-all/linux/scripts/package-linux-qt.sh --edition ui --formats all
           cp "$RUN_ROOT/linux/"*.{deb,rpm} "$RUN_ROOT/packages/"
           dpkg-deb -x "$RUN_ROOT/packages/"*.deb "$RUN_ROOT/deb"
-          cmp "$OPENLESS_GPUI_BINARY" "$RUN_ROOT/deb/usr/bin/openless"
+          cmp "$OPENLESS_GPUI_BINARY" "$RUN_ROOT/deb/usr/bin/openless-gpui-dev"
           rpm -qpl "$RUN_ROOT/packages/"*.rpm > "$RUN_ROOT/report/rpm-files.txt"
-          grep -Fx /usr/lib/openless/openless "$RUN_ROOT/report/rpm-files.txt"
+          grep -Fx /usr/lib/openless-gpui-dev/openless "$RUN_ROOT/report/rpm-files.txt"
       - name: Create and verify macOS disk image
         if: runner.os == 'macOS'
         run: bash openless-all/macos/scripts/package-gpui.sh "$CARGO_TARGET_DIR/release/openless" "$RUN_ROOT/packages"
+      - name: Install native Windows packaging tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}/NSIS/makensis.exe")) {
+            choco install nsis --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed.' }
+          }
+          if (!$env:WIX) {
+            choco install wixtoolset --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'WiX installation failed.' }
+            $wixRoot = Get-ChildItem "${env:ProgramFiles(x86)}/WiX Toolset v3*" -Directory | Select-Object -First 1
+            "WIX=$($wixRoot.FullName)" >> $env:GITHUB_ENV
+          }
       - name: Build Windows installers
         if: runner.os == 'Windows'
         shell: pwsh
@@ -184,7 +199,7 @@ jobs:
             exe="$RUN_ROOT/OpenLess.app/Contents/MacOS/openless"
           else
             source "$RUN_ROOT/venv/bin/activate"
-            exe="$RUN_ROOT/deb/usr/lib/openless/openless"
+            exe="$RUN_ROOT/deb/usr/lib/openless-gpui-dev/openless"
           fi
           python -m pip install pillow psutil imageio-ffmpeg
           if [[ "$RUNNER_OS" == macOS ]]; then
@@ -216,7 +231,7 @@ jobs:
         if: runner.os == 'Linux' && !cancelled() && steps.linux-package.outcome == 'success'
         run: |
           set -euo pipefail
-          exe="$RUN_ROOT/deb/usr/lib/openless/openless"
+          exe="$RUN_ROOT/deb/usr/lib/openless-gpui-dev/openless"
           test -x "$exe"
           export XDG_RUNTIME_DIR="$RUN_ROOT/speech-runtime" OPENLESS_DATA_DIR="$RUN_ROOT/speech-profile"
           install -d -m700 "$XDG_RUNTIME_DIR" "$OPENLESS_DATA_DIR"

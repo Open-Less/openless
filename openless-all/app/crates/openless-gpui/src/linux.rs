@@ -16,6 +16,11 @@ use openless_core::{BackendEventKind, EventRecvError};
 use openless_linux_control::native_control::{InstanceGuard, NativeControl, claim_single_instance};
 
 pub fn data_dir() -> Result<PathBuf> {
+    anyhow::ensure!(
+        openless_linux_host::INSTALL_DIRECTORY == env!("OPENLESS_DATA_DIR_NAME")
+            && openless_linux_host::INSTALL_ID == env!("OPENLESS_APP_ID"),
+        "Linux host and GPUI build identities differ"
+    );
     if let Some(dir) = std::env::var_os("OPENLESS_DATA_DIR") {
         return Ok(dir.into());
     }
@@ -23,11 +28,6 @@ pub fn data_dir() -> Result<PathBuf> {
         Some(dir) => PathBuf::from(dir),
         None => PathBuf::from(std::env::var_os("HOME").context("HOME")?).join(".local/share"),
     };
-    anyhow::ensure!(
-        openless_linux_host::INSTALL_DIRECTORY == env!("OPENLESS_DATA_DIR_NAME")
-            && openless_linux_host::INSTALL_ID == env!("OPENLESS_APP_ID"),
-        "Linux host and GPUI build identities differ"
-    );
     Ok(base.join(env!("OPENLESS_DATA_DIR_NAME")))
 }
 
