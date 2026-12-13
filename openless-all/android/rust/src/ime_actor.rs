@@ -92,10 +92,21 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeImeActorLiveCa
             "{\"ok\":false,\"error\":\"invalid_string\"}".into(),
         );
     };
-    output(
-        &mut env,
-        openless_core::ime_live_host::native_live_call(&operation, &handle, &payload),
-    )
+    let reply = openless_core::ime_live_host::native_live_call(&operation, &handle, &payload);
+    if operation == "capabilities" {
+        // Both Core variants use wire version 1. Probe only the linked serde
+        // schema, never dispatch an unknown field into a live writer session.
+        let probe = r#"{"version":1,"request":"1","command":{"command":"publish_pro","ticket":"1","results":[],"clock":{"year":2026,"month":1,"day":1,"hour":0,"minute":0},"android_full":true,"prefix":{"consume_end":1,"characters":["中"]}}}"#;
+        if let Ok(mut caps) = serde_json::from_str::<serde_json::Value>(&reply) {
+            if caps["ok"] == true {
+                caps["android_full_pinyin_v1"] = serde_json::Value::Bool(
+                    serde_json::from_str::<openless_core::ime_host_bridge::Envelope>(probe).is_ok(),
+                );
+                return output(&mut env, caps.to_string());
+            }
+        }
+    }
+    output(&mut env, reply)
 }
 #[cfg(test)]
 mod tests {

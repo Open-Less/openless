@@ -18,7 +18,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     private val executor: Executor = RimeTaskQueue.executor,
 ) : ImeLiveDecoder {
     private val app = context.applicationContext
-    private class Job(val raw: String, val prefixOnly: Boolean, val glide: Boolean, val future: CompletableFuture<List<String>>)
+    private class Job(val raw: String, val prefixOnly: Boolean, val glide: Boolean, val future: CompletableFuture<List<String>>, val retry: Boolean = false)
     private val pending = AtomicReference<Job?>(null)
     private val running = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -96,13 +96,16 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                     val job = pending.getAndSet(null) ?: break
                     try {
                         initialize(app)
-                        if (sessionGeneration != generation()) session = ""
+                        val currentGeneration = generation()
+                        if (sessionGeneration != currentGeneration) session = ""
                         if (session.isEmpty()) {
                             // The actor expands double-pinyin and T9 to canonical full pinyin.
                             // Never send those expanded queries to a double-pinyin schema again.
                             val schemaArg = when { isWubi -> scheme; fullPinyinRecall -> "android_full"; else -> "" }
                             session = request(if (isWubi) "create_wubi" else "create_exact", "", schemaArg).getString("session")
-                            sessionGeneration = generation()
+                            sessionGeneration = currentGeneration
+                            supportsSetSpelling = true
+                            check(session.isNotEmpty() && generation() == currentGeneration)
                         }
                         val input = job.raw.takeWhile { it in 'a'..'z' || it=='\'' }; val suffix = job.raw.substring(input.length)
                         fun superseded() = closed.get() || pending.get() != null
@@ -122,7 +125,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             return state
                         }
                         val state = resetSpelling()?.let { request("candidates", session, "") }
-                        val rows = state?.optJSONArray("candidates")
+                        val rows = state?.getJSONArray("candidates")
                         val valid = mutableListOf<String>()
                         val codes = mutableMapOf<String, String>()
                         if (rows != null) for (index in 0 until minOf(rows.length(), if (job.glide) 12 else 128)) {
@@ -152,12 +155,25 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                                 if (isWubi) codes["${job.raw}\u0000$label"] = state?.optJSONArray("comments")?.optString(index).orEmpty().ifEmpty { "〔${job.raw}〕" }
                             }
                         }
-                        if (superseded()) { job.future.complete(emptyList()); continue }
+                        if (superseded()) continue
+                        val result = if (job.prefixOnly || job.glide) valid else ImeContactNames.complete(job.raw,valid,
+                            (ImeContactNames.names(app) + contextCompletions()).distinct())
+                        if (superseded()) continue
+                        check(generation() == currentGeneration)
                         hints = codes
-                        job.future.complete(if (job.prefixOnly || job.glide) valid else ImeContactNames.complete(job.raw,valid,
-                            (ImeContactNames.names(app) + contextCompletions()).distinct()))
-                    } catch (_: Exception) { destroySession() }
-                    finally { job.future.complete(emptyList()) }
+                        job.future.complete(result)
+                    } catch (error: Exception) {
+                        android.util.Log.e("OpenLessIme", "Private Rime decode failed (${error.javaClass.simpleName})")
+                        destroySession()
+                        // Retry only private reads, never a host write. CAS gives a newer key priority.
+                        if (!job.retry && !closed.get()) {
+                            val retry = Job(job.raw, job.prefixOnly, job.glide, job.future, retry = true)
+                            if (pending.compareAndSet(null, retry) && closed.get()) pending.compareAndSet(retry, null)
+                        }
+                    } finally {
+                        // Only a queued retry may keep this future outstanding.
+                        if (pending.get()?.future !== job.future) job.future.complete(emptyList())
+                    }
                 }
             } finally {
                 running.set(false)

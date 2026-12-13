@@ -2018,11 +2018,14 @@ internal class ImeTypingPanel(
                 MotionEvent.ACTION_UP -> uiTrace.record(ImeUiTrace.Event.TOUCH_UP)
                 MotionEvent.ACTION_CANCEL -> uiTrace.record(ImeUiTrace.Event.TOUCH_CANCEL)
             }
-            if (keyboardSwipe.tracking) return keyboardSwipe.touch(this, event)
+            // A new Android stream supersedes any lost UP/CANCEL, including a
+            // language swipe. Reset before routing to any exclusive recognizer.
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                cancelTouch()
+            } else if (keyboardSwipe.tracking) return keyboardSwipe.touch(this, event)
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 val key = hit(event.x, event.y)
                 if (specOf(key)?.action == ImeKeyAction.Language && key != null) {
-                    cancelTouch()
                     return keyboardSwipe.touch(key, event)
                 }
             }
@@ -2037,8 +2040,7 @@ internal class ImeTypingPanel(
             }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                    if(event.actionMasked == MotionEvent.ACTION_DOWN) cancelTouch()
-                    else for (capture in captures.values) {
+                    if(event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) for (capture in captures.values) {
                         capture.cancelGlideTap = capture.cancelGlideTap || capture.path?.isGlide == true
                         capture.path = null
                         if (capture.cancelGlideTap) invalidate()
@@ -2239,6 +2241,7 @@ internal class ImeTypingPanel(
         fun pointerIsActive():Boolean=arbiter.active
         fun cancelTouch(reason: ImeUiTrace.CancelReason = ImeUiTrace.CancelReason.EXPLICIT) {
             uiTrace.cancel(reason)
+            if (inkPointer) { inkPointer = false; letterInk.reset() }
             keyboardSwipe.cancel()
             arbiter.cancel()
             captures.values.forEach { it.repeatValid=false;it.key.isPressed=false;it.key.activeOverride=null;it.key.cursorSlideActive=false;it.key.invalidate() }

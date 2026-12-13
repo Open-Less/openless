@@ -123,6 +123,7 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
     }
     fun up(pointer: Int, validRelease: Boolean = true) {
         val s = sessions.remove(pointer) ?: return
+        if (sessions.isEmpty()) multiCycle = false
         // Remove BEFORE callbacks: page changes and cancellation cannot re-enter this terminal action.
         when (s.state) {
             State.PRESSED -> if (validRelease) effect(s, Action.TAP)
@@ -134,12 +135,13 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
             else -> Unit
         }
         effect(s, Action.RELEASE)
-        if (sessions.isEmpty()) multiCycle = false
     }
     private fun suppress(s: Session) {
-        if (s.state == State.DELETE_PREVIEW) effect(s, Action.DELETE_CANCEL)
-        if (s.state == State.VOICE) effect(s, Action.VOICE_END, 1)
-        s.state = State.SUPPRESSED; effect(s, Action.RELEASE)
+        val previous = s.state
+        s.state = State.SUPPRESSED
+        if (previous == State.DELETE_PREVIEW) effect(s, Action.DELETE_CANCEL)
+        if (previous == State.VOICE) effect(s, Action.VOICE_END, 1)
+        effect(s, Action.RELEASE)
     }
     fun cancel() {
         val old = sessions.values.toList(); sessions.clear(); multiCycle = false

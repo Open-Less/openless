@@ -463,7 +463,7 @@ class ImeLiveSessionTest {
         assertTrue(owner.blocked); assertTrue(h.model.blocked)
         owner.newEditor(); assertFalse(owner.blocked)
     }
-    private class FakeEditor : ImeLivePort {
+    internal class FakeEditor : ImeLivePort {
         private var translation: String? = null
         override fun previewTranslation(text: String): CompletableFuture<Boolean> {
             translation = text
@@ -517,7 +517,7 @@ class ImeLiveSessionTest {
             return CompletableFuture.completedFuture(Unit)
         }
     }
-    private class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null, calibration:Boolean=false,ai:((String,String)->String)?=null,history:()->org.json.JSONArray={org.json.JSONArray()},personalization:Boolean=true, owner:ImeWriterOwner=ImeWriterOwner(), fault:String="", decodeGate:CompletableFuture<List<String>>?=null,onExit:()->Unit={},preserve:(String,String)->Unit={_,_->},predictions:Boolean=true,
+    internal class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null, calibration:Boolean=false,ai:((String,String)->String)?=null,history:()->org.json.JSONArray={org.json.JSONArray()},personalization:Boolean=true, owner:ImeWriterOwner=ImeWriterOwner(), fault:String="", decodeGate:CompletableFuture<List<String>>?=null,onExit:()->Unit={},preserve:(String,String)->Unit={_,_->},predictions:Boolean=true,
         pinyinRecall: ((String) -> List<String>)? = null) {
         val studioViews=LinkedBlockingQueue<ImeStudioState>()
         fun awaitStudio(predicate:(ImeStudioState)->Boolean):ImeStudioState{var last:ImeStudioState?=null;val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<until){val state=studioViews.poll(100,TimeUnit.MILLISECONDS)?:continue;last=state;if(predicate(state))return state};error("studio timeout; last=$last")}
@@ -528,6 +528,17 @@ class ImeLiveSessionTest {
         val acceptedCalibration=java.util.concurrent.atomic.AtomicInteger()
         val spatialSamples=java.util.Collections.synchronizedList(mutableListOf<String>())
         val model=ImeLiveSession({op,handle,payload ->
+            if (fault == "legacy16") {
+                if (op == "capabilities") return@ImeLiveSession "{\"ok\":true,\"protocol\":1}"
+                if (op == "dispatch") {
+                    val command = JSONObject(payload).getJSONObject("command")
+                    if (command.optString("command") == "publish_pro") {
+                        check(!command.has("android_full") && !command.has("prefix"))
+                        val results = command.getJSONArray("results")
+                        for (i in 0 until results.length()) check(results.getJSONArray(i).length() <= 16)
+                    }
+                }
+            }
             if (editor.writes > 0) {
                 if (fault=="state" && op=="state") { if(editor.unknown)assertTrue(owner.blocked); error("injected state failure") }
                 if (op in listOf("dispatch","dispatch_revoked") && JSONObject(payload).getJSONObject("command").optString("command")=="ack_host_write") {
@@ -576,6 +587,41 @@ class ImeLiveSessionTest {
             error("render timeout; last=$last; text=${editor.text}; writes=${editor.writes}; deletes=${editor.deletes}")
         }
     }
+    @Test fun nextSpellingQueuesBehindDelayedReceiptWithoutASecondWriter() {
+        val gate = CompletableFuture<Unit>()
+        val owner = ImeWriterOwner()
+        val h = Harness(editor = FakeEditor().apply { receiptGate = gate }, owner = owner)
+        try {
+            h.model.input("nihao")
+            val row = h.settledView { it.second.any { r -> r.text == "你好" } }.second.first { it.text == "你好" }
+            h.model.choose(row)
+            assertEquals(true, h.editor.receiptReady.poll(1, TimeUnit.SECONDS))
+            assertTrue(owner.blocked)
+            assertTrue(owner.canQueueTyping())
+            h.model.input("zh")
+            h.model.input("ong")
+            gate.complete(Unit)
+            h.settledView { it.first == "zhong" && it.second.any { r -> r.text == "中" } }
+            assertEquals(1, h.editor.writes)
+            assertFalse(owner.blocked)
+        } finally { gate.complete(Unit); h.model.close() }
+    }
+
+    @Test fun missingMonitorChangeRequiresFreshCandidateBeforeWriting() {
+        val h = Harness()
+        try {
+            h.model.input("nihao")
+            val old = h.settledView { it.second.any { r -> r.text == "你好" } }.second.first { it.text == "你好" }
+            h.editor.version++; h.editor.text = "a"; h.editor.caret = 1
+            h.model.choose(old)
+            val fresh = h.settledView { it.second.any { r -> r.text == "你好" && r.revision != old.revision } }
+            assertEquals(0, h.editor.writes)
+            h.model.choose(fresh.second.first { it.text == "你好" })
+            h.await { h.editor.writes == 1 && it.first.isEmpty() }
+            assertEquals("a你好", h.editor.text)
+        } finally { h.model.close() }
+    }
+
     @Test fun fullPinyinInitialPhraseIsPublishedAndCommitted() {
         val h = Harness(pinyinRecall = { if (it == "hspg") listOf("红烧排骨") else emptyList() })
         try {
@@ -664,6 +710,20 @@ class ImeLiveSessionTest {
             assertFalse(h.model.blocked)
         } finally { h.model.close() }
     }
+    @Test fun legacyProtocolDoesNotLoseCommonSpellingsWithMoreThanSixteenRows() {
+        val h = Harness(fault = "legacy16", pinyinRecall = { (1..100).map { "候选$it" } })
+        try {
+            for (text in listOf("n", "i")) {
+                h.model.input(text)
+                val draft = if (text == "n") "n" else "ni"
+                val rows = h.settledView { it.first == draft && it.second.any { row -> row.text == "候选1" } }.second
+                if (text == "i") h.model.choose(rows.first { it.text == "候选1" })
+            }
+            h.await { h.editor.writes == 1 && it.first.isEmpty() }
+            assertEquals("候选1", h.editor.text)
+        } finally { h.model.close() }
+    }
+
     @Test fun decoderLongTailSurvivesAssemblyAndPagingInOrder() {
         val values=(1..100).map { "候选$it" }
         val h=Harness(decodeGate=CompletableFuture.completedFuture(values))

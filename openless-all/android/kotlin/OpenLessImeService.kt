@@ -1346,6 +1346,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun dictationEditingLocked(): Boolean = voiceUiState().editorLocked || liveQuarantined
+    private fun canQueueTyping(actor: ImeLiveSession): Boolean = liveIme === actor && !actor.blocked &&
+        liveWriterOwner.canQueueTyping() && !voiceUiState().editorLocked && pendingKeyboardChoice == null
 
     private fun ownsImeRequest(): Boolean = activeImeOwner?.matches(sessionEpoch, imeRequestId) == true
     private fun hasForeignVoiceActivity(): Boolean = (externalRecording || externalProcessing) && !ownsImeRequest()
@@ -1585,7 +1587,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             onDeleteWord = ::handleTypingDeleteWord,
             onRepeatDelete = { valid, done ->
                 val actor=liveIme
-                if(actor != null && !dictationEditingLocked() && !liveQuarantined) actor.backspace(valid,done)
+                if(actor != null && canQueueTyping(actor)) actor.backspace(valid,done)
                 else if(valid() && !dictationEditingLocked() && !liveQuarantined && latinInputMode == LatinInputMode.PINYIN && !rimePinyinController.isEmpty()) {
                     rimePinyinController.backspace(::renderPinyinCandidates,
                         { if(valid()) handleTypingAction(ImeKeyAction.Backspace) }, valid, done)
@@ -1598,7 +1600,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     else legacyDeleteGesture(steps,finished,recall)
                 }
             },
-            collectLetterTrace = { liveIme?.blocked == false && !liveQuarantined && !recording && !processing },
+            collectLetterTrace = { liveIme?.let(::canQueueTyping) == true },
             allowPinyinShadow = { latinInputMode == LatinInputMode.PINYIN && inputMode == InputMode.ENGLISH && personalizedLearningAllowed() && !liveQuarantined && !recording && !processing },
             preferGlide = { liveIme?.let { !it.blocked && it.glideEnabled } == true },
             onToolbarVoice = ::startToolbarDictation,
@@ -1638,7 +1640,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             },
             onLetterTouch = { key, x, y, trace ->
                 val actor = liveIme
-                if (actor == null) false else if (dictationEditingLocked() || pendingKeyboardChoice != null || liveQuarantined) true else {
+                if (actor == null) false else if (!canQueueTyping(actor)) true else {
                     if (trace.isNotEmpty()) { actor.glide(trace); consumeShiftOnce() }
                     else { actor.input(key); actor.touch(key.lowercase(), x, y); consumeShiftOnce() }
                     true
@@ -1684,19 +1686,21 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun handleTypingAction(action: ImeKeyAction) {
-        if (recording || processing || dictationEditingLocked() || pendingKeyboardChoice != null || liveQuarantined) return
+        if (recording || processing || pendingKeyboardChoice != null) return
         liveIme?.let { actor ->
+            if (!canQueueTyping(actor)) return
             when (action) {
                 is ImeKeyAction.Text -> { actor.input(action.value, action.literalDecimal); consumeShiftOnce(); return }
                 ImeKeyAction.Backspace -> { actor.backspace(); return }
                 ImeKeyAction.Space -> { actor.space(); return }
-                ImeKeyAction.Enter -> { if (actor.editingToolDraft) { actor.input("\n"); return }; if (actor.hasDraft()) {
+                ImeKeyAction.Enter -> { if (liveQuarantined) return; if (actor.editingToolDraft) { actor.input("\n"); return }; if (actor.hasDraft()) {
                     if (latinInputMode == LatinInputMode.PINYIN) actor.commitRaw() else actor.confirm()
                     return
                 }; if (!liveHandoff()) return }
                 else -> Unit
             }
         }
+        if (dictationEditingLocked()) return
         when (action) {
             is ImeKeyAction.Text -> if (action.literalDecimal) commitEnglishChar(action.value, true) else commitEnglishChar(action.value)
             ImeKeyAction.Backspace -> englishDeleteBackward()

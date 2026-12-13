@@ -11,6 +11,15 @@ class ImeTouchArbiterTest {
         ImeTouchArbiter.Behavior(kind,kind==ImeTouchArbiter.Kind.TEXT,kind==ImeTouchArbiter.Kind.TEXT,
             kind==ImeTouchArbiter.Kind.TEXT || kind==ImeTouchArbiter.Kind.SPACE),policy,100f,100f,0)
     private fun actions(action:ImeTouchArbiter.Action) = effects.filter { it.action==action }
+    @Test fun lastMultiTouchReleaseMayStartANewSinglePointerStreamReentrantly() {
+        lateinit var owner: ImeTouchArbiter
+        fun press(id: Int) = owner.down(id, ImeTouchArbiter.Behavior(ImeTouchArbiter.Kind.TEXT), policy, 0f, 0f, 0)
+        owner = ImeTouchArbiter { if (it.action == ImeTouchArbiter.Action.TAP && it.pointer == 2) press(3) }
+        press(1); press(2); owner.up(1); owner.up(2)
+        assertFalse(owner.session(3)!!.multi)
+        owner.cancel()
+        assertFalse(owner.active)
+    }
     @Test fun tapAndStaleTimerAreIdempotent(){down();arbiter.up(7);arbiter.up(7);arbiter.tick(2000);assertEquals(1,actions(ImeTouchArbiter.Action.TAP).size)}
     @Test fun keyLockDoesNotCommitDuringMove(){down();arbiter.move(7,112f,100f,10);assertTrue(actions(ImeTouchArbiter.Action.TAP).isEmpty());arbiter.up(7);assertEquals(1,actions(ImeTouchArbiter.Action.TAP).size)}
     @Test fun swipeRetreatNeverFallsBackToTap(){down();arbiter.move(7,100f,60f,10);arbiter.move(7,100f,98f,20);arbiter.up(7);assertTrue(actions(ImeTouchArbiter.Action.TAP).isEmpty());assertTrue(actions(ImeTouchArbiter.Action.SECONDARY).isEmpty())}

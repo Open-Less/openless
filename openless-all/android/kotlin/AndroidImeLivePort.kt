@@ -85,7 +85,19 @@ class AndroidImeLivePort(private val connection: InputConnection, private val ed
         if (writing || translationComposing || last == null) return false
         val changed = minOf(start, end) != selectionStart || maxOf(start, end) != selectionEnd ||
             composingStart >= 0 || composingEnd >= 0
-        return changed && invalidateSnapshot()
+        if (!changed || snapshotDirty) return false
+        // A delayed selection notification can describe the previous commit. Only
+        // dismiss it with a fresh, complete proof; never trust a cached selection
+        // for a write, or discard composing/partial document monitor evidence.
+        if (composingStart < 0 && composingEnd < 0 && start >= 0 && end >= 0) {
+            val priorVersion = version
+            val actual = runCatching { readNow() }.getOrNull()
+            if (actual != null) return version != priorVersion
+            // readNow dirties the cache even on failure. Still revoke this draft.
+            version++
+            return true
+        }
+        return invalidateSnapshot()
     }
 
     private fun invalidateSnapshot(): Boolean {

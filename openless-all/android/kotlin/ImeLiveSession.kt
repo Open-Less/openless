@@ -38,6 +38,9 @@ class ImeWriterOwner {
     private var inFlight = 0
     private var unknown = false
     val blocked: Boolean @Synchronized get() = closing > 0 || inFlight > 0 || unknown
+    // Only the active actor's FIFO may accept keys behind its own write.
+    // All other writers must continue to use the full blocked barrier.
+    @Synchronized fun canQueueTyping() = closing == 0 && !unknown
     @Synchronized fun quarantine() { unknown = true }
     @Synchronized fun newEditor() { if (closing == 0 && inFlight == 0) unknown = false }
     @Synchronized fun beginWrite() { inFlight++ }
@@ -75,6 +78,15 @@ class ImeLiveSession(
     private val drained = CompletableFuture<Unit>()
     private fun quarantine() { blocked = true; writerOwner.quarantine() }
     private val epoch = AtomicLong(0) // candidate-request sequence, not a write revocation
+    // Secondary queries run inline on the Rime completion thread. Without a
+    // common admission lock, an old continuation can pass its epoch check,
+    // pause, then overwrite the newer actor job in the decoder's single slot.
+    private val decodeAdmission = Any()
+    private fun decodeCurrent(event: Long, submit: () -> CompletableFuture<List<String>>) =
+        synchronized(decodeAdmission) {
+            if (closed.get() || event != epoch.get()) CompletableFuture.completedFuture(emptyList<String>())
+            else submit()
+        }
     private val focus = AtomicLong(0) // native editor/cursor revocation only
     private val pending = AtomicLong(0)
     @Volatile var blocked: Boolean = false; private set
@@ -147,6 +159,9 @@ class ImeLiveSession(
         command(JSONObject().put("command","edit_composition").put("position",pos).put("delete_before",remove).put("text",text), candidateEvent = event)
     }
     private fun formulaDraft(value: String) = value.any { it in '0'..'9' } && value.all { it in "0123456789.+-*/()=" }
+    // Optional wire extensions must be advertised before use. PR #1544's v1
+    // command enum denies unknown fields; probing via dispatch would revoke the actor.
+    private var androidFullProtocol = false
     private var request = 0L
     private var scope = JSONObject()
     private var revision = "0"
@@ -443,6 +458,10 @@ class ImeLiveSession(
     fun start(config: String, prepareAssets: () -> Unit = {}) = enqueue {
         prepareAssets()
         handle = call("create", config).getString("handle")
+        androidFullProtocol = runCatching {
+            val capabilities = JSONObject(native("capabilities", "", ""))
+            capabilities.optBoolean("ok") && capabilities.optBoolean("android_full_pinyin_v1")
+        }.getOrDefault(false)
         val snapshot = capture()
         call("state", snapshot.state.toString())
         command(JSONObject().put("command", "enter_editor").put("editor", snapshot.state.getString("editor"))
@@ -534,7 +553,17 @@ class ImeLiveSession(
                 resetAi(); raw = row.text; literalDraft = true; draftCursor = -1
                 refresh(capture()); query(invalidate()); paintStudio(); return@enqueue
             }
-            call("state", capture().state.toString())
+            val current = capture()
+            if (event != focus.get() || closed.get()) return@enqueue
+            if (knownDocumentRevision != current.state.getString("document_revision")) {
+                // An editor without timely monitor updates changed underneath this
+                // menu. Never commit the stale row or leave it permanently armed.
+                samples.clear()
+                refresh(current)
+                if (raw.isNotEmpty()) query(selectionEpoch)
+                return@enqueue
+            }
+            call("state", current.state.toString())
             val evidence = if (row.id == "0" && learning && calibration && ink.isEmpty() &&
                 sampleFocus == event && sampleEpoch == selectionEpoch && sampleLayout == selectedLayout && row.text == raw &&
                 samples.size == raw.length && samples.indices.all { samples[it].first[0] == raw[it].lowercaseChar() })
@@ -755,6 +784,11 @@ class ImeLiveSession(
                 if (sampleFocus != owner || sampleLayout != layout || sampleEpoch + 1 != edit || samples.size + 1 != raw.length) samples.clear()
                 sampleFocus = owner; sampleEpoch = edit; sampleLayout = layout
                 if (samples.size < 256) samples.add(Triple(key, x, y))
+                val priors = JSONArray()
+                for (letter in 'a'..'z') priors.put(JSONObject().put("key", letter.toString()).put("probability", 1.0 / 26))
+                command(JSONObject().put("command", "spatial_decode").put("scope", scope)
+                    .put("point", JSONObject().put("x", x).put("y", y)).put("priors", priors).put("limit", 6),
+                    tolerate = true, paint = false)
             }
         }
     }
@@ -776,7 +810,7 @@ class ImeLiveSession(
                 work = work.thenCompose { rows ->
                     if (!current()) CompletableFuture.completedFuture(rows)
                     else if (english) CompletableFuture.completedFuture(rows + word)
-                    else decoder.decodeGlide(word).handle { decoded, error ->
+                    else decodeCurrent(event) { decoder.decodeGlide(word) }.handle { decoded, error ->
                         rows + if (error == null) decoded.filter { text -> text.any { it in '\u3400'..'\u9fff' } }.take(3) else emptyList()
                     }
                 }
@@ -911,7 +945,7 @@ class ImeLiveSession(
         val suffix=source.takeLastWhile { it in 'a'..'z' || it=='\'' }
         if(toolEditor && !english && !t9Enabled && suffix.isNotEmpty() && suffix.length<source.length) {
             val prefix=source.dropLast(suffix.length)
-            decoder.decode(suffix).whenComplete { values,error -> enqueue {
+            decodeCurrent(event) { decoder.decode(suffix) }.whenComplete { values,error -> enqueue {
                 if(event!=epoch.get() || source!=raw || error!=null)return@enqueue
                 lastRows=values.take(128).mapIndexed { i,value -> ImeLiveRow("tool:$i",prefix+value,revision) } + ImeLiveRow("tool:raw",source,revision)
                 render(raw,lastRows,"扩展区草稿候选");paintStudio()
@@ -928,14 +962,15 @@ class ImeLiveSession(
             val query=queries.getString(i)
             work=work.thenCompose { accumulated ->
                 if(closed.get()||event!=epoch.get())CompletableFuture.completedFuture(accumulated+listOf(emptyList<String>()))
-                else decoder.decode(query).handle { rows,error -> accumulated+listOf(if(error==null)rows.take(128)else emptyList()) }
+                else decodeCurrent(event) { decoder.decode(query) }.handle { rows,error -> accumulated+listOf(if(error==null)rows.take(128)else emptyList()) }
             }
         }
-        val androidFull = fullPinyinStrip(source)
+        val androidFull = androidFullProtocol && fullPinyinStrip(source)
         work.thenCompose { rows ->
             if (!androidFull) CompletableFuture.completedFuture(rows to null)
-            else ImePinyinRecall.fallback(source, rows, { !closed.get() && event == epoch.get() }, decoder::decodePrefix)
-                .thenApply { rows to it }
+            else ImePinyinRecall.fallback(source, rows, { !closed.get() && event == epoch.get() }) { prefix ->
+                decodeCurrent(event) { decoder.decodePrefix(prefix) }
+            }.thenApply { rows to it }
         }.whenComplete { resultRows,error ->
             if(closed.get()||event!=epoch.get()||error!=null)return@whenComplete
             val (rows, prefix) = resultRows
@@ -944,7 +979,10 @@ class ImeLiveSession(
                 call("state",captureDraft().state.toString())
                 if (event != epoch.get()) return@enqueue
                 val clock=java.util.GregorianCalendar();val date=JSONObject().put("year",clock.get(java.util.Calendar.YEAR)).put("month",clock.get(java.util.Calendar.MONTH)+1).put("day",clock.get(java.util.Calendar.DAY_OF_MONTH)).put("hour",clock.get(java.util.Calendar.HOUR_OF_DAY)).put("minute",clock.get(java.util.Calendar.MINUTE))
-                val result=JSONArray();rows.forEach{result.put(JSONArray(it))}
+                // PR #1544 consumes the ticket before rejecting any query over
+                // 16 rows. One common spelling must not lose its entire menu.
+                val result = JSONArray()
+                rows.forEach { result.put(JSONArray(it.take(if (androidFullProtocol) 128 else 16))) }
                 val publish = JSONObject().put("command","publish_pro").put("ticket",ticket).put("results",result).put("clock",date)
                 if (androidFull) publish.put("android_full", true)
                 if (prefix != null) publish.put("prefix", JSONObject().put("consume_end", prefix.consumeEnd)
@@ -1014,9 +1052,10 @@ class ImeLiveSession(
             if (raw.isNotEmpty() && consumed) {
                 // Applied ACK retires the old candidate snapshot. Rebase on the
                 // verified editor read-back before decoding the unconsumed tail.
-                val next = invalidate()
+                // Do not advance past a key already admitted behind this ACK.
+                // Its own FIFO edit will supersede this tail by source/revision.
                 refresh(snapshot)
-                query(next)
+                query(epoch.get())
                 paintStudio()
                 return
             }

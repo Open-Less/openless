@@ -47,6 +47,12 @@ class ImeHotPathGlideTest {
             }
             send(MotionEvent.ACTION_DOWN,start); send(MotionEvent.ACTION_UP,start)
             assertEquals(listOf(emptyList<Pair<Float,Float>>()), traces)
+            // Interrupt the language recognizer without UP/CANCEL. A new stream
+            // must start on its own key instead of being stolen by the picker.
+            send(MotionEvent.ACTION_DOWN, panel.findViewWithTag<View>("ime-key-language"))
+            send(MotionEvent.ACTION_DOWN, start); send(MotionEvent.ACTION_UP, start)
+            assertEquals(2, traces.size)
+            traces.removeAt(1)
             down = android.os.SystemClock.uptimeMillis()
             send(MotionEvent.ACTION_DOWN,start); send(MotionEvent.ACTION_MOVE,end)
             assertTrue(panel.findViewWithTag<View>("ime-key-popup")?.visibility != View.VISIBLE)
