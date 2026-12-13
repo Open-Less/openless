@@ -67,5 +67,6 @@ class TranslationStateTest {
         assertEquals("openless.translation.secondary.search", TranslationSemantics.SEARCH)
         assertEquals("openless.translation.secondary.output.menu", TranslationSemantics.OUTPUT_MENU)
         assertEquals("openless.translation.secondary.language.ja", TranslationSemantics.language("ja"))
+        assertEquals("openless.translation.secondary.delete.requires_open_row", TranslationSemantics.DELETE_ACTION_REQUIRES_OPEN_ROW)
     }
 }

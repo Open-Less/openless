@@ -24,6 +24,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.awaitPointerEvent
+import androidx.compose.ui.input.pointer.awaitPointerEventScope
+import androidx.compose.ui.input.pointer.consume
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -48,6 +52,8 @@ object StyleMarketSemantics {
     const val DETAIL = "$ROOT.detail"
     const val DETAIL_CLOSE = "$DETAIL.close"
     const val DETAIL_INSTALL = "$DETAIL.install"
+    const val DETAIL_MODAL_BARRIER = "$DETAIL.modal_barrier"
+    const val DETAIL_MODAL_BARRIER_Z_INDEX = 3f
     fun card(id: String): String = "$ROOT.card.$id"
     fun install(id: String): String = "$ROOT.card.$id.install"
 }
@@ -131,6 +137,23 @@ fun StyleMarketScreen(
                 onQueryChange = { onIntent(StyleMarketIntent.SearchChanged(it)) },
                 placeholder = "Search style market…",
                 contentDescription = "Search style market",
+            )
+        }
+        if (state.detailItem != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(tokens.colors.canvas.copy(alpha = 0.32f))
+                    .zIndex(StyleMarketSemantics.DETAIL_MODAL_BARRIER_Z_INDEX)
+                    .testTag(StyleMarketSemantics.DETAIL_MODAL_BARRIER)
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { change -> change.consume() }
+                            }
+                        }
+                    },
             )
         }
         AnimatedVisibility(

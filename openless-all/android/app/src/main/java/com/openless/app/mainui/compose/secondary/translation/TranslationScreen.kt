@@ -3,7 +3,7 @@ package com.openless.app.mainui.compose.secondary.translation
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -23,7 +23,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.consume
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 
@@ -48,6 +47,7 @@ object TranslationSemantics {
     const val OUTPUT_MENU = "$ROOT.output.menu"
     const val EMPTY = "$ROOT.empty"
     const val ADD = "$ROOT.add"
+    const val DELETE_ACTION_REQUIRES_OPEN_ROW = "$ROOT.delete.requires_open_row"
     fun language(id: String): String = "$ROOT.language.$id"
     fun delete(id: String): String = "${language(id)}.delete"
 }
@@ -220,7 +220,7 @@ private fun TranslationLanguageRow(
         OpenLessSemanticButton(
             label = "Delete",
             state = OpenLessComponentState(
-                enabled = !busy,
+                enabled = active && !busy,
                 busy = busy,
                 contentDescription = "Delete ${language.name}",
             ),
@@ -232,13 +232,12 @@ private fun TranslationLanguageRow(
                 .fillMaxWidth()
                 .graphicsLayer { translationX = animatedOffset }
                 .pointerInput(language.id) {
-                    detectDragGestures(
+                    detectHorizontalDragGestures(
                         onDragStart = { onIntent(TranslationIntent.StartSwipe(language.id)) },
                         onDragCancel = { onIntent(TranslationIntent.CancelSwipe(language.id)) },
                         onDragEnd = { onIntent(TranslationIntent.CommitSwipe(language.id)) },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            onIntent(TranslationIntent.UpdateSwipe(language.id, dragAmount.x))
+                        onHorizontalDrag = { _, dragAmount ->
+                            onIntent(TranslationIntent.UpdateSwipe(language.id, dragAmount))
                         },
                     )
                 }

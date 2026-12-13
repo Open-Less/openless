@@ -65,5 +65,6 @@ class StyleMarketStateTest {
     fun screenExposesTypedSemanticsAndDoesNotOwnPlatformCapabilities() {
         assertEquals("openless.market.secondary.search", StyleMarketSemantics.SEARCH)
         assertEquals("openless.market.secondary.detail.install", StyleMarketSemantics.DETAIL_INSTALL)
+        assertEquals(3f, StyleMarketSemantics.DETAIL_MODAL_BARRIER_Z_INDEX)
     }
 }
