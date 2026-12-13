@@ -195,6 +195,14 @@ fn main() -> Result<()> {
                 // GPUI 0.2.2 maps Linux windows unconditionally. Wait for initial configure.
                 window.on_next_frame(|window, _| window.minimize_window());
             }
+            #[cfg(target_os = "macos")]
+            if !minimized {
+                window.on_next_frame(|window, cx| {
+                    cx.activate(true);
+                    window.activate_window();
+                    window.refresh();
+                });
+            }
             let view = cx.new(|cx| {
                 desktop::Desktop::new(app_backend, settings, notify, receive, window, cx)
             });

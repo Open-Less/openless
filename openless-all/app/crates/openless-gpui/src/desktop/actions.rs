@@ -161,6 +161,14 @@ impl Desktop {
         }
         if candidate.locale != self.settings.locale {
             self.catalog = crate::locale::Catalog::new(&candidate.locale);
+            if matches!(
+                self.page,
+                Page::Settings | Page::Models | Page::Sync | Page::Services
+            ) {
+                let hint = self.t("modal.searchPlaceholder");
+                self.input
+                    .update(cx, |state, cx| state.set_placeholder(hint, window, cx));
+            }
             #[cfg(target_os = "macos")]
             crate::app_menu::update(&self.catalog, cx);
         }

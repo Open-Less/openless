@@ -289,6 +289,9 @@ impl Desktop {
         items.retain(|item| {
             let (title, desc) = self.settings_labels(*item);
             let mut text = format!("{title} {desc} {}", item.id.unwrap_or(item.section));
+            if item.section == "about" {
+                text.push_str(&self.t("desktopGuide.reopen"));
+            }
             if item.section == "shortcuts" {
                 for key in [
                     "settings.shortcuts.startStop",
@@ -336,7 +339,8 @@ impl Desktop {
             "cloudServices" => Page::Sync,
             _ => Page::Settings,
         };
-        if self.page != page {
+        let changed = self.page != page;
+        if changed {
             self.navigate(page, window, cx);
         } else {
             self.input
@@ -354,6 +358,11 @@ impl Desktop {
         }
         self.section = item.section;
         self.detail = item.id;
+        if page == Page::Settings
+            && (!changed || self.detail.is_some() || self.section == "privacy")
+        {
+            self.reload(cx);
+        }
         self.cancel_capture(cx);
         window.focus(&self.focus);
         cx.notify();
@@ -451,22 +460,22 @@ impl Desktop {
             .overflow_y_scroll()
             .child(
                 self.row()
-                    .mb(px(12. * s))
-                    .child(self.icon_button(
-                        "back-to-app",
-                        "chevLeft",
-                        self.t("modal.back"),
-                        cx,
-                        |view, window, cx| {
-                            view.navigate(view.return_page, window, cx);
-                        },
-                    ))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(17. * s))
-                            .child(self.t("settings.title")),
-                    ),
+                    .id("back-to-app")
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .px(px(10. * s))
+                    .min_h(px(34. * s))
+                    .rounded(px(8. * s))
+                    .mb(px(8. * s))
+                    .text_size(px(14. * s))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colors.secondary)
+                    .hover(move |row| row.bg(colors.active).text_color(colors.ink))
+                    .child(crate::assets::icon("chevLeft").size(px(16. * s)))
+                    .child(self.t("uiRefinement.back"))
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.navigate(view.return_page, window, cx)
+                    })),
             )
             .child(
                 div().mb(px(12. * s)).child(

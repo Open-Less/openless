@@ -50,7 +50,9 @@ pub fn install(
     let prefs = backend.get_preferences();
     let mut enabled = prefs.launch_at_login;
     let mut minimized = prefs.start_minimized;
-    let initial = (!ui.autostart_initialized && enabled && env!("OPENLESS_APP_ID")=="com.openless.app").then_some(true);
+    let initial =
+        (!ui.autostart_initialized && enabled && env!("OPENLESS_APP_ID") == "com.openless.app")
+            .then_some(true);
     match configure(initial, minimized) {
         Ok(actual) => {
             if let Err(error) = reflect(&backend, enabled, actual) {
@@ -58,11 +60,15 @@ pub fn install(
             }
             enabled = actual;
         }
+        Err(error) if initial.is_none() => {
+            // A development application may not be registered with Launch Services yet.
+            eprintln!("OpenLess login item status: {error}");
+            let _ = reflect(&backend, enabled, false);
+            enabled = false;
+        }
         Err(error) => {
-            if initial.is_some() {
-                let _ = reflect(&backend, enabled, false);
-                enabled = false;
-            }
+            let _ = reflect(&backend, enabled, false);
+            enabled = false;
             let _ = notifications.try_send(Message::Failure(error.to_string()));
         }
     }

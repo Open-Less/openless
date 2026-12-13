@@ -11,6 +11,8 @@ on:
       - openless-all/windows/scripts/gpui-dev.*
       - scripts/qa/gpui-desktop.py
       - scripts/qa/gpui-local-asr.py
+      - scripts/qa/gpui-capsule.py
+      - openless-all/linux/scripts/gpui-dev-fcitx5.sh
       - .github/workflows/gpui-desktop.yml
   workflow_dispatch:
     inputs:
@@ -69,7 +71,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libxcb-shape0-dev libxcb-xfixes0-dev \
             libxkbcommon-x11-dev libfontconfig-dev libvulkan-dev mesa-vulkan-drivers \
             vulkan-tools xvfb xauth openbox xdotool x11-utils dbus-x11 fonts-noto-cjk \
-            pulseaudio pulseaudio-utils scrot python3-tk weston rpm tesseract-ocr tesseract-ocr-chi-sim \
+            pulseaudio pulseaudio-utils scrot python3-tk sway grim wtype zenity gnome-keyring rpm tesseract-ocr tesseract-ocr-chi-sim \
             libfcitx5config-dev libfcitx5core-dev libfcitx5utils-dev fcitx5-modules-dev
       - name: Check graphics and audio
         run: |
@@ -246,6 +248,43 @@ jobs:
           "$exe" ctl quit
           wait "$pid"
           trap - EXIT
+      - name: Verify non-activating Linux overlays and cancellation
+        if: runner.os == 'Linux' && !cancelled() && steps.linux-package.outcome == 'success'
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$RUN_ROOT/gui-runtime" OPENLESS_DATA_DIR="$RUN_ROOT/speech-profile"
+          export GPUI_BIN="$RUN_ROOT/deb/usr/lib/openless-gpui-dev/openless"
+          export GPUI_PYTHON="$RUN_ROOT/venv/bin/python"
+          test -s "$RUN_ROOT/report/local-asr.json"
+          install -d -m700 "$XDG_RUNTIME_DIR"
+          pulseaudio --start --exit-idle-time=-1
+          if ! pactl list short sinks | grep -q OpenLessQA; then pactl load-module module-null-sink sink_name=OpenLessQA; fi
+          pactl set-default-source OpenLessQA.monitor
+          export PULSE_SOURCE=OpenLessQA.monitor
+          status=0
+          xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -eu -c '
+            openbox &
+            printf "\n" | gnome-keyring-daemon --unlock --components=secrets
+            "$GPUI_PYTHON" scripts/qa/gpui-capsule.py "$GPUI_BIN" "$RUN_ROOT/report/x11"
+          ' || status=1
+          export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
+          dbus-run-session -- bash -eu -c '
+            printf "output * mode 1600x1000\n" > "$RUN_ROOT/sway.conf"
+            sway -c "$RUN_ROOT/sway.conf" > "$RUN_ROOT/report/compositor.log" 2>&1 &
+            compositor=$!
+            trap "kill $compositor 2>/dev/null || true" EXIT
+            for i in {1..100}; do
+              SWAYSOCK=$(find "$XDG_RUNTIME_DIR" -name "sway-ipc.*.sock" -type s -print -quit)
+              WAYLAND_DISPLAY=$(find "$XDG_RUNTIME_DIR" -name "wayland-*" -type s -printf "%f" -quit)
+              if [[ -n "$SWAYSOCK" && -n "$WAYLAND_DISPLAY" ]]; then break; fi
+              sleep 0.1
+            done
+            test -n "$SWAYSOCK" && test -n "$WAYLAND_DISPLAY"
+            export SWAYSOCK WAYLAND_DISPLAY GDK_BACKEND=wayland
+            printf "\n" | gnome-keyring-daemon --unlock --components=secrets
+            "$GPUI_PYTHON" scripts/qa/gpui-capsule.py "$GPUI_BIN" "$RUN_ROOT/report/wayland"
+          ' || status=1
+          exit "$status"
       - uses: actions/upload-artifact@v6
         if: always() && env.RUN_ROOT != ''
         with:

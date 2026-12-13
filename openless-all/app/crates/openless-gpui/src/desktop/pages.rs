@@ -27,14 +27,26 @@ impl Desktop {
             Page::History | Page::QuickNote => unreachable!(),
         };
         div()
-            .id(gpui::SharedString::from(format!("{}-{}-{:?}-{}-{}", self.page.title(), self.section, self.detail, self.settings_ui.dsp, self.settings_ui.editing())))
+            .id(gpui::SharedString::from(format!(
+                "{}-{}-{:?}-{}-{}",
+                self.page.title(),
+                self.section,
+                self.detail,
+                self.settings_ui.dsp,
+                self.settings_ui.editing()
+            )))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .child(body)
-            .when(self.loading, |column| {
-                column.child(self.label(self.t("common.loading")))
-            })
+            .when(
+                self.loading
+                    && matches!(
+                        self.page,
+                        Page::Sync | Page::Services | Page::Marketplace | Page::Models
+                    ),
+                |column| column.child(self.label(self.t("common.loading"))),
+            )
             .into_any_element()
     }
 

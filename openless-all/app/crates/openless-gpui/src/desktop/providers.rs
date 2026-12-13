@@ -557,7 +557,26 @@ impl Desktop {
                         view.perform(cx, async move {
                             let engine = &backend.services().local_asr;
                             if installed {
-                                engine.set_active_model(target).await?;
+                                let provider_id = match target.runtime {
+                                    openless_core::LocalAsrRuntime::SherpaOnnx => {
+                                        "sherpa-onnx-local"
+                                    }
+                                    openless_core::LocalAsrRuntime::Foundry => {
+                                        "foundry-local-whisper"
+                                    }
+                                    openless_core::LocalAsrRuntime::Generic => {
+                                        engine.set_active_model(target).await?;
+                                        return Ok(());
+                                    }
+                                };
+                                backend
+                                    .activate_local_asr(
+                                        openless_core::domains::LocalAsrActivationRequest {
+                                            target,
+                                            provider_id: provider_id.into(),
+                                        },
+                                    )
+                                    .await?;
                             } else {
                                 engine.start_download(target, None).await?;
                             }

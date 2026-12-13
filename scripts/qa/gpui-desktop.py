@@ -402,7 +402,7 @@ SECTIONS = {
 }
 BACK = ('backtoapp', '返回应用', 'back', '返回')
 MODELS = ('localmodels', '本地模型')
-GUIDE = ('gettingstartedguide', '重新打开入门引导')
+GUIDE = ('gettingstartedguide', 'runthegettingstartedguide', '重新打开入门引导')
 
 
 def locate(words, labels):
@@ -507,7 +507,13 @@ class Journeys(WindowControls):
 
     def settings_link(self, image, labels, divider):
         if labels == MODELS and self.layout == 'sections':
-            self.click(self.find(image, labels, (divider, self.header_bottom, image.width, min(370, image.height))))
+            # The AI page description also mentions local models. Only the tabs below the mode picker are actionable.
+            mode = self.find(image, ('traditional', '传统模式', '传统'),
+                             (divider, self.header_bottom, image.width, min(320, image.height)))
+            self.click(self.find(image, labels, (divider, round(mode[1]*image.height)+25, image.width, min(405, image.height))))
+            return
+        if labels == GUIDE:
+            self.click(self.find(image, labels, (divider, self.header_bottom, image.width, image.height)))
             return
         right = min(image.width, divider+153) if labels == SECTIONS['services'] else image.width
         bottom = self.header_bottom+74 if labels == SECTIONS['services'] else min(image.height, 370)
@@ -571,16 +577,7 @@ class Journeys(WindowControls):
         market = ('marketplace', '风格市场')
         image = self.group(group, market)
         if child == group:
-            # Only the second Style row, between the group and Marketplace.
-            _, sibling = self.sidebar(image, market)
-            bottom = round(sibling*image.height)-16
-            # The two 36 px rows have a 4 px gap. Read the parent and child
-            # independently even if full-rail OCR merges the repeated label.
-            top = bottom-48
-            if top < 48:
-                raise RuntimeError('No distinct child row between Style and Marketplace')
-            self.find(image, group, (38, top-40, self.divider, top))
-            point = self.find(image, ('style', '风格', 'polishmode', '润色模式'), (48, top, self.divider, bottom))
+            point = self.sidebar(image, ('polishmode', '润色模式'))
         else:
             point = self.sidebar(image, child)
         self.click(point)
@@ -622,7 +619,19 @@ class Journeys(WindowControls):
         except Exception as exc:
             result['error'] = f'{type(exc).__name__}: {exc}'
             try:
-                self.snapshot('-failure')
+                failed = self.snapshot('-failure')
+                # Record the failed step first, then recover the main window for independent journeys.
+                if matches(ocr(failed, self.run.lang), 'settings'):
+                    for _ in range(3):
+                        self.run.check_window()
+                        self.desktop.key(False)
+                        time.sleep(0.4)
+                        if matches(ocr(self.snapshot('-recovery'), self.run.lang), 'home'):
+                            break
+                elif name == 'dictionary-add':
+                    self.run.check_window()
+                    self.desktop.key(False)
+                    time.sleep(0.4)
             except Exception as capture_error:
                 result['capture_error'] = str(capture_error)
         self.results.append(result)

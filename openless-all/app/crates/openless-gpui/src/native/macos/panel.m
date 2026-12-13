@@ -61,7 +61,8 @@ int openless_login_item(const char *identity, int requested) {
             switch (service.status) {
                 case SMAppServiceStatusEnabled: return 1;
                 case SMAppServiceStatusNotRegistered: return 0;
-                case SMAppServiceStatusRequiresApproval: return -3;
+                case SMAppServiceStatusRequiresApproval: return requested < 0 ? 0 : -3;
+                case SMAppServiceStatusNotFound: return requested <= 0 ? 0 : -1;
                 default: return -1;
             }
         }

@@ -74,12 +74,12 @@ pub(super) fn start(
                 initial = false;
                 state = Some(backend.snapshot().dictation);
             } else {
-                let delay = if surface.is_some() { 16 } else { 1000 };
+                let showing = surface.is_some();
                 let event = executor.block_on(async {
                     tokio::select! {
                         _ = sender.closed() => None,
                         event = events.recv() => Some(event),
-                        _ = tokio::time::sleep(Duration::from_millis(delay)) => None,
+                        _ = tokio::time::sleep(Duration::from_millis(16)), if showing => None,
                     }
                 });
                 match event {

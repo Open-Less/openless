@@ -95,6 +95,7 @@ impl Data {
         page: Page,
         query: String,
         sort: &'static str,
+        settings_target: &'static str,
     ) -> Result<Self> {
         let mut data = Self::default();
         match page {
@@ -348,7 +349,13 @@ impl Data {
                 data.settings_latency
                     .push(("modal.sections.shortcuts", started.elapsed().as_millis()));
                 let started = std::time::Instant::now();
-                if let Ok(config) = search_config(backend).await {
+                if matches!(settings_target, "webSearch" | "startupDiagnostics")
+                    && let Ok(Ok(config)) = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        search_config(backend),
+                    )
+                    .await
+                {
                     data.search_provider =
                         Some((config.provider, config.endpoint, !config.api_key.is_empty()));
                 }
@@ -357,22 +364,32 @@ impl Data {
                     started.elapsed().as_millis(),
                 ));
                 let started = std::time::Instant::now();
-                data.microphones = backend
-                    .services()
-                    .platform
-                    .microphone_devices()
+                if matches!(settings_target, "recording" | "startupDiagnostics") {
+                    data.microphones = tokio::time::timeout(
+                        std::time::Duration::from_secs(4),
+                        backend.services().platform.microphone_devices(),
+                    )
                     .await
+                    .ok()
+                    .and_then(Result::ok)
                     .unwrap_or_default()
                     .into_iter()
                     .map(|device| device.name)
                     .collect();
+                }
                 data.settings_latency.push((
                     "settings.recording.microphoneLabel",
                     started.elapsed().as_millis(),
                 ));
             }
         }
-        if matches!(page, Page::Guide | Page::Settings) {
+        if page == Page::Guide
+            || (page == Page::Settings
+                && matches!(
+                    settings_target,
+                    "privacy" | "recording" | "startupDiagnostics"
+                ))
+        {
             let platform = &backend.services().platform;
             data.mic = platform
                 .microphone_permission()

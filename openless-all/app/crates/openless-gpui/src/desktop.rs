@@ -438,8 +438,9 @@ impl Desktop {
         let backend = self.backend.clone();
         let sender = self.sender.clone();
         let sort = self.market.sort;
+        let settings_target = self.detail.unwrap_or(self.section);
         tokio::spawn(async move {
-            let data = Data::load(&backend, page, query, sort).await;
+            let data = Data::load(&backend, page, query, sort, settings_target).await;
             let _ = sender.send(Message::Loaded(request, data)).await;
         });
         cx.notify();
