@@ -22,6 +22,40 @@ class HostModeTest {
             is com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Uncertain)
         assertTrue(settingsSaveFailureFor("native transport unavailable", 3L)
             is com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Error)
+        assertTrue(settingsSaveFailureFor("JSON replacement outcome needs verification", 3L)
+            is com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Uncertain)
+        assertTrue(settingsSaveFailureFor("stored data durability needs verification", 3L)
+            is com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Uncertain)
+    }
+
+    @Test fun restoredSettingsSurviveHostActivation() {
+        val snapshot = com.openless.app.mainui.compose.routes.settings.SettingsRouteSnapshot(
+            com.openless.app.mainui.compose.routes.settings.SettingsRouteTheme.DARK, 14, true, 9L,
+        )
+        val draft = com.openless.app.mainui.compose.routes.settings.SettingsRouteDraft(
+            9L, com.openless.app.mainui.compose.routes.settings.SettingsRouteTheme.LIGHT, "21", false,
+        )
+        val pending = com.openless.app.mainui.compose.routes.settings.SettingsRoutePendingSave(
+            4L,
+            com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveRequest(
+                9L,
+                com.openless.app.mainui.compose.routes.settings.SettingsRouteEdits(
+                    com.openless.app.mainui.compose.routes.settings.SettingsRouteTheme.LIGHT, 21, false,
+                ),
+            ),
+        )
+        val state = composeHostStateForInitialFrame(
+            Issue14Restoration("settings", "my-styles", emptyMap(), emptyList(), false),
+            null,
+            ComposeActivityRestoration(
+                "SETTINGS", "MY_STYLES", emptyMap(), emptyList(), false,
+                settingsSnapshot = snapshot, settingsDraft = draft, settingsPendingSave = pending,
+            ),
+        )
+        assertEquals(com.openless.app.mainui.compose.routes.settings.SettingsRouteLoad.Ready(snapshot), state.settings.load)
+        assertEquals(draft, state.settings.draft)
+        assertEquals(pending, state.settings.pendingSave)
+        assertEquals(com.openless.app.mainui.compose.routes.settings.SettingsRouteFeedback.Saving, state.settings.feedback)
     }
 
     @Test fun defaultsToViewsWithoutAnExplicitCandidate() {

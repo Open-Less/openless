@@ -285,7 +285,12 @@ sealed interface SettingsRouteIntent {
     data class LoadFailed(val generation: Long, val message: String) : SettingsRouteIntent
     data class SaveSucceeded(val generation: Long, val snapshot: SettingsRouteSnapshot) : SettingsRouteIntent
     data class SaveFailed(val generation: Long, val failure: SettingsRouteSaveFailure) : SettingsRouteIntent
-    data class Restore(val query: String, val draft: SettingsRouteDraft?) : SettingsRouteIntent
+    data class Restore(
+        val query: String,
+        val draft: SettingsRouteDraft?,
+        val snapshot: SettingsRouteSnapshot? = null,
+        val pendingSave: SettingsRoutePendingSave? = null,
+    ) : SettingsRouteIntent
 }
 
 sealed interface SettingsRouteSaveFailure {
@@ -377,10 +382,12 @@ fun reduceSettingsRoute(
     }
     is SettingsRouteIntent.Restore -> SettingsRouteReduction(
         state.copy(
+            load = intent.snapshot?.let(SettingsRouteLoad::Ready) ?: state.load,
             query = intent.query.take(SETTINGS_ROUTE_MAX_QUERY_LENGTH),
             draft = intent.draft,
-            feedback = SettingsRouteFeedback.Idle,
-            pendingSave = null,
+            feedback = if (intent.pendingSave != null) SettingsRouteFeedback.Saving else SettingsRouteFeedback.Idle,
+            saveGeneration = intent.pendingSave?.generation ?: state.saveGeneration,
+            pendingSave = intent.pendingSave,
         ),
     )
 }

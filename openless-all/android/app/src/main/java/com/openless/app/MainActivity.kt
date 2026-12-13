@@ -55,6 +55,13 @@ internal fun settingsSaveFailureFor(message: String, expectedRevision: Long): Se
         listOf("timed out", "timeout", "unknown outcome", "connection lost", "connection reset")
             .any(normalized::contains) ->
             SettingsRouteSaveFailure.Uncertain(message.ifBlank { "Settings save outcome is unknown." })
+        listOf(
+            "json replacement outcome needs verification",
+            "stored data durability needs verification",
+            "replacement outcome needs verification",
+            "durability needs verification",
+        ).any(normalized::contains) ->
+            SettingsRouteSaveFailure.Uncertain(message.ifBlank { "Settings save outcome is unknown." })
         else -> SettingsRouteSaveFailure.Error(message.ifBlank { "Settings save failed." })
     }
 }

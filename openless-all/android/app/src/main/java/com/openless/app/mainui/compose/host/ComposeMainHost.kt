@@ -15,6 +15,7 @@ import com.openless.app.mainui.compose.navigation.PrimaryNavigationState
 import com.openless.app.mainui.compose.routes.settings.SettingsRouteEffect
 import com.openless.app.mainui.compose.routes.settings.SettingsRouteIntent
 import com.openless.app.mainui.compose.routes.settings.SettingsRouteState
+import com.openless.app.mainui.compose.routes.settings.SettingsRouteLoad
 import com.openless.app.mainui.compose.routes.styles.StyleRouteEffect
 import com.openless.app.mainui.compose.routes.styles.StyleRouteIntent
 import com.openless.app.mainui.compose.routes.styles.StyleRouteState
@@ -98,7 +99,7 @@ class ComposeMainHost(
                     com.openless.app.mainui.compose.navigation.PrimaryRouteId.STYLES ->
                         dispatch(ComposeHostIntent.Style(StyleRouteIntent.Refresh))
                     com.openless.app.mainui.compose.navigation.PrimaryRouteId.SETTINGS ->
-                        dispatch(ComposeHostIntent.Settings(SettingsRouteIntent.RetryLoad))
+                        dispatchSettingsRouteIfLoading()
                     else -> Unit
                 }
             }
@@ -365,8 +366,14 @@ class ComposeMainHost(
             com.openless.app.mainui.compose.navigation.PrimaryRouteId.STYLES ->
                 dispatch(ComposeHostIntent.Style(StyleRouteIntent.Refresh))
             com.openless.app.mainui.compose.navigation.PrimaryRouteId.SETTINGS ->
-                dispatch(ComposeHostIntent.Settings(SettingsRouteIntent.RetryLoad))
+                dispatchSettingsRouteIfLoading()
             else -> Unit
+        }
+    }
+
+    private fun dispatchSettingsRouteIfLoading() {
+        if (state.settings.load is SettingsRouteLoad.Loading) {
+            dispatch(ComposeHostIntent.Settings(SettingsRouteIntent.RetryLoad))
         }
     }
 }
@@ -423,16 +430,13 @@ internal fun composeHostStateForInitialFrame(
     ).state
     val settingsRestored = reduceSettingsRoute(
         SettingsRouteState.initial(),
-        SettingsRouteIntent.Restore(normalized.settingsQuery, normalized.settingsDraft),
-    ).state.let { restored ->
-        normalized.settingsPendingSave?.let { pending ->
-            restored.copy(
-                saveGeneration = pending.generation,
-                pendingSave = pending,
-                feedback = com.openless.app.mainui.compose.routes.settings.SettingsRouteFeedback.Saving,
-            )
-        } ?: restored
-    }
+        SettingsRouteIntent.Restore(
+            query = normalized.settingsQuery,
+            draft = normalized.settingsDraft,
+            snapshot = normalized.settingsSnapshot,
+            pendingSave = normalized.settingsPendingSave,
+        ),
+    ).state
     return ComposeHostState(
         bridge = Issue14UiState(
             lifecycle = LifecycleState.STOPPED,
