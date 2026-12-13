@@ -206,7 +206,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     when { row.id=="clear_recall" -> model.clearField(true); row.id=="delete_recall" -> model.deleteGesture(0,true,true); row.id.startsWith("clip") -> model.clipboardAction(row); row.id.startsWith("t9:") -> model.selectT9(row); row.id.startsWith("suggestion:") -> model.chooseSuggestion(row); row.id=="glide" -> model.chooseGlide(row); row.id=="prediction" -> model.choosePrediction(row); else -> model.choose(row) }
                 }, if(row.id.toLongOrNull()?.let{it>0}==true) ({ showLiveCandidateActions(model,row) }) else null,
                     ImeCandidateIdentity(row.text,"actor:${row.id.substringBefore(':')}","${row.id}:${row.text}",Triple(model,row.id,row.revision))) },
-                    draft.takeIf { it.isNotEmpty() }, hint, composition = draft.takeIf { it.isNotEmpty() }?.let { model to it }, displayFrame = true)
+                    draft.takeIf { it.isNotEmpty() }, hint, composition = draft.takeIf { it.isNotEmpty() }?.let { Triple(model, it, candidateRevision) },
+                    displayFrame = true, formatted = decoder.formattedSpelling(draft))
                 typingPanel?.submitExperimentActions(model, draft.isEmpty(), {requestLiveHistory(model)}, {requestSystemCode(model)})
                 typingPanel?.setLiveSuggestionChips(rows.filter{it.id.startsWith("suggestion:")}.map{row->ImeTypingPanel.Candidate(row.text,{if(liveIme===model)model.chooseSuggestion(row)})})
                 renderClipboardQuickChip()
@@ -2698,7 +2699,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             }
             panel.setCandidatePagination(model.nextPageLoader(::renderPinyinCandidates), composition)
             panel.setDraftCursor(model.currentCursor(), resubmit = false)
-            panel.submitCandidates(items, preedit, hint, if (hint == null) composition else null, displayFrame = true)
+            panel.submitCandidates(items, preedit, hint, if (hint == null) composition else null,
+                displayFrame = true, formatted = model.currentPreedit())
         }
     }
 

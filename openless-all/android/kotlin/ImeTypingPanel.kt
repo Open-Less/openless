@@ -137,7 +137,10 @@ internal class ImeTypingPanel(
         val availableWidth = (View.MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight - dp(4)).coerceAtLeast(0)
         val maxWidth = if (preeditExpanded) availableWidth else (availableWidth * .72f).toInt()
         pillParams.width = if (preeditExpanded) maxWidth else minOf(pillContentWidth, maxWidth)
-        pillParams.height = dp(if (preeditExpanded) 48 else 32)
+        // Keep the overhang within its fixed 52dp host even at large font scales.
+        val fontHeight = preeditLabel.lineHeight + dp(2)
+        pillParams.height = if (preeditExpanded) fontHeight.coerceIn(dp(36), dp(48))
+            else fontHeight.coerceIn(dp(28), dp(34))
     }
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -636,8 +639,9 @@ internal class ImeTypingPanel(
     private val liveSuggestionStrip = HorizontalScrollView(context).apply { visibility=GONE; isHorizontalScrollBarEnabled=false; setBackgroundColor(palette.surface) }
     private val preeditBar = LinearLayout(context)
     private val preeditScroll = HorizontalScrollView(context)
-    private val preeditLabel = label("", 13f)
-    private val preeditClear = label("✕", 14f)
+    private val preeditLabel = label("", 16f)
+    private val preeditClear = label("✕", 18f)
+    private var spelling = ImePinyinDisplay.from("", null)
     private val preview = PreviewBubble(context)
     private val body = FrameLayout(context).apply { tag="ime-keyboard-body" }
     private val keyboardSwipe by lazy { ImeKeyboardSwipePicker(body, palette,
@@ -757,16 +761,20 @@ internal class ImeTypingPanel(
     private fun updatePreeditEditing() {
         // Editing owns the entire row: no trailing tools, including clear.
         preeditClear.visibility = if (preeditExpanded) GONE else VISIBLE
-        preeditLabel.textSize = if (preeditExpanded) 17f else 13f
+        preeditLabel.textSize = if (preeditExpanded) 20f else 16f
         compactHeader?.visibility = if (preeditExpanded) INVISIBLE else VISIBLE
         preeditBar.requestLayout()
     }
     private var draftCursor = -1
-    fun setDraftCursor(position: Int, resubmit: Boolean = true) { draftCursor=position; paintDraft(); if(resubmit && !candidatePreedit.isNullOrEmpty())submitCandidates(candidates,candidatePreedit) }
+    fun setDraftCursor(position: Int, resubmit: Boolean = true) {
+        draftCursor = position
+        if (resubmit) paintDraft()
+    }
     private fun paintDraft() {
         val raw=candidatePreedit.orEmpty()
         val pos=if(draftCursor<0)raw.codePointCount(0,raw.length)else draftCursor.coerceIn(0,raw.codePointCount(0,raw.length))
-        preeditLabel.text=ImePreeditMapping.display(raw,pos)
+        val rendered = spelling.render(pos)
+        if (preeditLabel.text.toString() != rendered) preeditLabel.text = rendered
         preeditLabel.contentDescription = if (english) "Edit pinyin, cursor $pos: $raw" else "编辑拼音，光标 $pos：$raw"
     }
     private var english = interfaceEnglish
@@ -809,7 +817,9 @@ internal class ImeTypingPanel(
                     val index=getOffsetForPosition(event.x,event.y).coerceIn(0,text.length)
                     val raw = candidatePreedit.orEmpty()
                     val cursor = if (draftCursor < 0) raw.codePointCount(0,raw.length) else draftCursor
-                    val selectedCursor = ImePreeditMapping.rawCursor(raw,cursor,index)
+                    val right = layout?.getLineRight(0)?.plus(totalPaddingLeft)
+                    val selectedCursor = if (right != null && event.x >= right) raw.codePointCount(0,raw.length)
+                        else spelling.hit(cursor,index)
                     expandPreedit()
                     onPreeditCursor(selectedCursor)
                 }
@@ -819,6 +829,7 @@ internal class ImeTypingPanel(
             setOnLongClickListener { if(!listening&&!processing) { expandPreedit(); onSemanticFeedback(ImeFeedbackIntent.LOCK) };true }
         }
         preeditScroll.apply {
+            isFillViewport = true // let the label own taps past the last glyph
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(preeditLabel, ViewGroup.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
@@ -849,7 +860,7 @@ internal class ImeTypingPanel(
         }
         // Independent upper-left extension: never shares candidate-strip width.
         preeditBar.setOnClickListener { if (!listening && !processing) expandPreedit() }
-        preeditHeadroom.addView(preeditBar, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(32), Gravity.BOTTOM or Gravity.START).apply {
+        preeditHeadroom.addView(preeditBar, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(28), Gravity.BOTTOM or Gravity.START).apply {
             marginStart = dp(2); bottomMargin = dp(2)
         })
         addView(preeditHeadroom, LayoutParams(LayoutParams.MATCH_PARENT, preeditHeadroomPx))
@@ -1035,22 +1046,22 @@ internal class ImeTypingPanel(
         grid.publishPrior(layout,composition,probabilities)
     internal fun touchShadowCounts(): Pair<Long,Long> = grid.shadowCounts()
 
-    private data class CandidateOffer(val items: List<Candidate>, val preedit: String?, val hint: String?, val composition: Any?)
+    private data class CandidateOffer(val items: List<Candidate>, val preedit: String?, val hint: String?, val composition: Any?, val formatted: String?)
     private val candidateMailbox = ImeFrameMailbox<CandidateOffer>(
         { frame -> if (isAttachedToWindow) postOnAnimation { frame() } else frame() },
-        { applyCandidates(it.items,it.preedit,it.hint,it.composition) }, uiTrace)
+        { applyCandidates(it.items,it.preedit,it.hint,it.composition,it.formatted) }, uiTrace)
     internal val candidateOfferCount get() = candidateMailbox.offers
     internal val candidateApplyCount get() = candidateMailbox.applies
     private var offeredPreedit: String? = null
-    fun submitCandidates(items: List<Candidate>, preedit: String?, statusHint: String? = null, composition: Any? = preedit, displayFrame: Boolean = false) {
+    fun submitCandidates(items: List<Candidate>, preedit: String?, statusHint: String? = null, composition: Any? = preedit, displayFrame: Boolean = false, formatted: String? = null) {
         // Revoke old hit priors immediately, even while the display offer waits for VSync.
         if (offeredPreedit != preedit) { offeredPreedit=preedit; grid.acknowledgeComposition() }
         if (displayFrame) {
             // The Service already owns a capacity-one frame; avoid cascading extra VSync delays.
-            candidateMailbox.cancel();applyCandidates(items,preedit,statusHint,composition)
-        } else candidateMailbox.offer(CandidateOffer(items,preedit,statusHint,composition))
+            candidateMailbox.cancel();applyCandidates(items,preedit,statusHint,composition,formatted)
+        } else candidateMailbox.offer(CandidateOffer(items,preedit,statusHint,composition,formatted))
     }
-    private fun applyCandidates(items: List<Candidate>, preedit: String?, statusHint: String?, composition: Any?) {
+    private fun applyCandidates(items: List<Candidate>, preedit: String?, statusHint: String?, composition: Any?, formatted: String?) {
         if(inputStatus.parent==null) preeditHeadroom.addView(inputStatus,FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT))
         val problem=statusHint?.takeIf{hint->listOf("未知","未完成","不可用","未确认","不再支持","繁忙","失败","未识别","未接收").any{it in hint}}
         // Status is not a candidate. Keep recovery feedback separate from the toolbar.
@@ -1060,16 +1071,17 @@ internal class ImeTypingPanel(
         inputStatus.visibility=if(problem!=null)VISIBLE else GONE
         candidates = items
         candidatePreedit = preedit
+        spelling = ImePinyinDisplay.from(preedit.orEmpty(), formatted)
         if (allowPinyinShadow() && !preedit.isNullOrEmpty()) grid.publishPinyin(preedit)
         val hasPreedit = !preedit.isNullOrEmpty()
         if (!hasPreedit) { preeditExpanded = false; updatePreeditEditing() }
         updatePreeditVisibility()
         if (hasPreedit) {
             paintDraft()
-            preeditLabel.contentDescription = if (english) "Edit pinyin: $preedit" else "编辑拼音：$preedit"
+            preeditLabel.contentDescription = if (english) "Edit pinyin: ${spelling.text}" else "编辑拼音：${spelling.text}"
             preeditScroll.post {
                 if(draftCursor<0)preeditScroll.fullScroll(View.FOCUS_RIGHT)
-                else preeditScroll.smoothScrollTo((preeditLabel.paint.measureText(candidatePreedit.orEmpty().take(draftCursor))-preeditScroll.width/2).toInt().coerceAtLeast(0),0)
+                else preeditScroll.smoothScrollTo((preeditLabel.paint.measureText(spelling.text.take(spelling.caret(draftCursor)))-preeditScroll.width/2).toInt().coerceAtLeast(0),0)
             }
         }
         val prediction = !hasPreedit && items.isNotEmpty() && items.all {

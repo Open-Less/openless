@@ -27,7 +27,9 @@ interface ImeLivePort {
 }
 interface ImeLiveDecoder {
     val fullPinyinRecall: Boolean get() = false
+    fun partialChoices(raw: String): Map<String, String> = emptyMap()
     fun decode(raw: String): CompletableFuture<List<String>>
+    fun decodeVariant(raw: String): CompletableFuture<List<String>> = decode(raw)
     fun decodePrefix(raw: String): CompletableFuture<List<String>> = decode(raw)
     fun decodeGlide(raw: String): CompletableFuture<List<String>> = decode(raw)
     fun predict(before: String): CompletableFuture<List<String>> = CompletableFuture.completedFuture(emptyList())
@@ -540,6 +542,45 @@ class ImeLiveSession(
             } finally { completed() }
         }
     }
+    // Local segment choices are edits, not host-write grants. Bind the tail to
+    // the exact row and source; stale taps cannot adopt a different spelling.
+    private data class Segment(val source: String, val tail: String)
+    private var segments = emptyMap<ImeLiveRow, Segment>()
+    private fun segmentRows(source: String, choices: Map<String, String>, whole: List<String>): List<ImeLiveRow> {
+        val entries = linkedMapOf<ImeLiveRow, Segment>()
+        fun add(label: String, tail: String) {
+            if (label.isEmpty() || !label.all(::isPinyinHan) || !source.endsWith(tail) || tail.length >= source.length) return
+            val row = ImeLiveRow("segment:${entries.size}", label, revision)
+            entries[row] = Segment(source, tail)
+        }
+        whole.distinct().take(128).forEach { add(it, "") }
+        choices.forEach { (label, tail) -> if (tail.isNotEmpty() && label !in whole) add(label, tail) }
+        segments = entries
+        return entries.keys.toList()
+    }
+
+    private fun adoptSegment(row: ImeLiveRow, current: ImeLiveSnapshot, event: Long, focused: Long): Boolean {
+        if (!row.id.startsWith("segment:")) return false
+        val segment = segments[row] ?: return true
+        if (segment.source != raw || row.revision != revision || row !in lastRows || event != epoch.get() ||
+            focused != focus.get() || knownDocumentRevision != current.state.getString("document_revision")) return true
+        segments = emptyMap(); candidatePage = null; samples.clear(); draftCursor = -1
+        raw = raw.takeWhile(::isPinyinHan) + row.text + segment.tail
+        lastRows = emptyList()
+        refresh(current, paint = false)
+        if (segment.tail.isNotEmpty()) {
+            render(raw, lastRows, "", event)
+            query(event)
+        } else {
+            // The final converted draft goes through the normal actor claim/ACK.
+            val result = command(JSONObject().put("command", "lock_and_commit").put("revision", revision)
+                .put("candidate", "0").put("learning", JSONObject.NULL), tolerate = true)
+            if (events(result).none { it.optString("event") == "rejected" }) drain(focused)
+            else refresh(current)
+        }
+        return true
+    }
+
     fun choose(row: ImeLiveRow) {
         if (blocked) return
         lastSpaceAt=0
@@ -563,6 +604,7 @@ class ImeLiveSession(
                 if (raw.isNotEmpty()) query(selectionEpoch)
                 return@enqueue
             }
+            if (adoptSegment(row, current, selectionEpoch, event)) return@enqueue
             call("state", current.state.toString())
             val evidence = if (row.id == "0" && learning && calibration && ink.isEmpty() &&
                 sampleFocus == event && sampleEpoch == selectionEpoch && sampleLayout == selectedLayout && row.text == raw &&
@@ -610,6 +652,7 @@ class ImeLiveSession(
                 else if (raw.isEmpty()) { raw = " "; refresh(capture()); lastRows.firstOrNull() }
                 else displayed ?: if (fullPinyinStrip(raw)) ImeLiveRow("0", raw, revision) else null
             if (row == null) return@enqueue
+            if (adoptSegment(row, snapshotBefore, epoch.get(), focus.get())) return@enqueue
             call("state", capture().state.toString())
             val response = command(JSONObject().put("command", "lock_and_commit").put("revision", row.revision).put("candidate", row.id).put("learning", JSONObject.NULL), tolerate = true)
             if (events(response).any { it.optString("event") == "rejected" }) { render(raw,lastRows,"候选已更新，请重新选择"); return@enqueue }
@@ -662,7 +705,10 @@ class ImeLiveSession(
                         val id = row.optString("id").ifEmpty { return@enqueue }
                         ImeLiveRow(id, row.getString("text"), ticket.revision)
                     }
-                    lastRows = (lastRows + rows.filter(::visibleTypingRow)).distinctBy { it.id }
+                    // A prefix supplied by the actor may also occur on later
+                    // pages. Keep its local edit action, never a second write action.
+                    val localLabels = lastRows.filter { it.id.startsWith("segment:") }.mapTo(hashSetOf()) { it.text }
+                    lastRows = (lastRows + rows.filter { visibleTypingRow(it) && it.text !in localLabels }).distinctBy { it.id }
                     candidatePage = if (ticket.next + 1 < pages)
                         CandidatePage(ticket.revision, ticket.epoch, ticket.focus, ticket.next + 1) else null
                     render(raw, lastRows, "事务候选", ticket.epoch)
@@ -943,6 +989,18 @@ class ImeLiveSession(
         // mixed Chinese/Latin buffer as literal English. These rows only edit
         // this draft; they never carry native editor-write authority.
         val suffix=source.takeLastWhile { it in 'a'..'z' || it=='\'' }
+        if (suffix.isNotEmpty() && suffix.length < source.length && fullPinyinStrip(suffix) && source.dropLast(suffix.length).all(::isPinyinHan)) {
+            val expected = revision
+            decodeCurrent(event) { decoder.decode(suffix) }.whenComplete { values, error -> enqueue {
+                if (event != epoch.get() || source != raw || expected != revision) return@enqueue
+                val choices = if (error == null) decoder.partialChoices(suffix) else emptyMap()
+                val rows = segmentRows(source, choices, values.orEmpty())
+                candidatePage = null
+                lastRows = rows.ifEmpty { listOf(ImeLiveRow("0", source, revision)) }
+                render(source, lastRows, "", event)
+            } }
+            return
+        }
         if(toolEditor && !english && !t9Enabled && suffix.isNotEmpty() && suffix.length<source.length) {
             val prefix=source.dropLast(suffix.length)
             decodeCurrent(event) { decoder.decode(suffix) }.whenComplete { values,error -> enqueue {
@@ -962,7 +1020,12 @@ class ImeLiveSession(
             val query=queries.getString(i)
             work=work.thenCompose { accumulated ->
                 if(closed.get()||event!=epoch.get())CompletableFuture.completedFuture(accumulated+listOf(emptyList<String>()))
-                else decodeCurrent(event) { decoder.decode(query) }.handle { rows,error -> accumulated+listOf(if(error==null)rows.take(128)else emptyList()) }
+                else decodeCurrent(event) {
+                    // Fuzzy/initial queries may contribute whole sentences, but
+                    // their preedit and consumed offsets belong to another string.
+                    if (fullPinyinStrip(source) && !query.equals(source, ignoreCase = true)) decoder.decodeVariant(query)
+                    else decoder.decode(query)
+                }.handle { rows,error -> accumulated+listOf(if(error==null)rows.take(128)else emptyList()) }
             }
         }
         val androidFull = androidFullProtocol && fullPinyinStrip(source)
@@ -987,7 +1050,9 @@ class ImeLiveSession(
                 if (androidFull) publish.put("android_full", true)
                 if (prefix != null) publish.put("prefix", JSONObject().put("consume_end", prefix.consumeEnd)
                     .put("characters", JSONArray(prefix.characters)))
-                command(publish,tolerate=true,candidateEvent=event)
+                val partial = if (fullPinyinStrip(source)) decoder.partialChoices(source).toMutableMap() else mutableMapOf()
+                if (prefix != null) prefix.characters.forEach { partial[it] = source.drop(prefix.consumeEnd) }
+                command(publish, tolerate = true, candidateEvent = event, partial = partial)
                 if(event==epoch.get() && t9Rows.isNotEmpty() && raw==t9Source){lastRows=lastRows+t9Rows.map{it.copy(revision=revision)};render(raw,lastRows,"事务候选 · 音节筛选",event)}
             }
         }
@@ -1105,7 +1170,8 @@ class ImeLiveSession(
 
     private fun visibleTypingRow(row: ImeLiveRow) = !fullPinyinStrip(raw) || ImePinyinRecall.showCandidate(raw, row.text)
 
-    private fun command(command: JSONObject, tolerate: Boolean = false, paint: Boolean = true, revoked: Boolean = false, candidateEvent: Long? = null): JSONObject {
+    private fun command(command: JSONObject, tolerate: Boolean = false, paint: Boolean = true, revoked: Boolean = false,
+                        candidateEvent: Long? = null, partial: Map<String, String> = emptyMap()): JSONObject {
         if (closed.get() && !revoked) error("closed")
         check(request < Long.MAX_VALUE)
         val frame = JSONObject().put("version", 1).put("request", (++request).toString()).put("command", command)
@@ -1134,6 +1200,13 @@ class ImeLiveSession(
                                 if (snapshot.getString("preferred") == "0") listOf(original) + first else first + original
                             } else rows.distinctBy { it.id }
                         lastRows = lastRows.filter(::visibleTypingRow)
+                        // Publish the new revision once. Exposing the native prefix
+                        // first would briefly arm a host commit for a local edit.
+                        if (partial.isNotEmpty() && candidateEvent == epoch.get() &&
+                            responseEvents.none { it.optString("event") == "rejected" }) {
+                            val local = segmentRows(raw, partial, emptyList())
+                            lastRows = lastRows.filterNot { it.text in partial } + local
+                        }
                         if (!blocked) render(raw, lastRows, "事务候选", candidateEvent)
                     }
                 }

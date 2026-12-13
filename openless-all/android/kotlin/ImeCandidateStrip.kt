@@ -114,11 +114,16 @@ internal class ImeCandidateStrip(
     }
     private val scroll = ImeFractionalScrollView(context)
     private val row = LinearLayout(context)
-    private val rowTrack = FrameLayout(context)
+    // During a scroll the track already has exact bounds. A recycled TextView's
+    // requestLayout must not restart HorizontalScrollView layout mid-fling.
+    private val rowTrack = object : FrameLayout(context) {
+        var recycling = false
+        override fun requestLayout() { if (!recycling) super.requestLayout() }
+    }
     private var rowGeometryItems: List<Item>? = null
     private var rowGeometryStyle = ""
     private val rowOffsets = mutableListOf(0)
-    private val rowBatch = 16
+    private var poolCapacity = 1
     internal val measuredRowCount: Int get() = rowOffsets.lastIndex
     private val candidatePrefs = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
     private val rowMeasurePaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG)
@@ -224,7 +229,7 @@ internal class ImeCandidateStrip(
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(row, ViewGroup.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
             tag = "ime-candidate-horizontal-scroll"
-            setOnScrollChangeListener { _, _, _, _, _ -> if (!isExpanded) { reconcileRow(); loadNearEnd() } }
+            setOnScrollChangeListener { _, _, _, _, _ -> if (!isExpanded) { bindWindow(); loadNearEnd() } }
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (!isExpanded) { reconcileRow(); loadNearEnd() } }
         }
         addView(scroll, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
@@ -327,7 +332,14 @@ internal class ImeCandidateStrip(
         if (next != null) {
             if (displayLease.active) { displayLease.offer(next); return@Runnable }
             uiTrace.record(ImeUiTrace.Event.SNAPSHOT_APPLY)
-            if (exposureKey != next.composition) hardwareId = null
+            if (exposureKey != next.composition) {
+                hardwareId = null
+                // A selection can replace the menu while DOWN still owns the
+                // old viewport. Reset only after release, never on page append.
+                scroll.scrollTo(0, 0)
+                if (expandedCreated) expandedScroll.scrollTo(0, 0)
+                windowStart = 0
+            }
             exposureKey = next.composition
             items = exposure.offer(next.composition,next.items) { it.copy(select={},forget=null,authorized=false) }
             hasSingleChars = items.any { it.singleChar }
@@ -445,25 +457,60 @@ internal class ImeCandidateStrip(
                 semanticTokens.typography.candidateSp(gear), resources.displayMetrics)
             rowMeasurePaint.textLocales = resources.configuration.locales
         }
-        val viewport = scroll.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-        val scrollEnd = scroll.scrollX + viewport + dp(120) - rowTrack.left
-        val measuredCount = rowOffsets.lastIndex
-        if (measuredCount < items.size && (measuredCount == 0 || rowOffsets.last() <= scrollEnd || ensureIndex >= measuredCount)) {
-            // Exact widths only for the loaded prefix. Extend as the viewport approaches it;
-            // unlike estimated offsets, this doesn't jump under a stationary finger.
-            val locales = resources.configuration.locales.toLanguageTags()
-            val end = minOf(items.size, maxOf(measuredCount + rowBatch, ensureIndex + 1))
-            for (index in measuredCount until end) {
-                val item = items[index]
-                val key = with(rowMeasurePaint) { ImeNaturalWidthCache.Key(item.label, typeface, textSize, textScaleX,
-                    textSkewX, letterSpacing, locales, fontFeatureSettings, flags, layoutDirection) }
-                val measured = widthCache.width(key) { android.text.Layout.getDesiredWidth(item.label, rowMeasurePaint) }
-                val natural = kotlin.math.ceil(measured.toDouble()).toInt() + dp(24)
-                rowOffsets.add(rowOffsets.last() + maxOf(dp(42), natural) + dp(2))
+        val viewport = scroll.width.takeIf { it > 0 } ?: minOf(resources.displayMetrics.widthPixels, dp(720))
+        // Freeze ordinary pages in full. Large imported lists retain their lazy
+        // shaping budget; an unmeasured cell contributes only its minimum width.
+        if (items.size <= 128) measureThrough(items.size)
+        else {
+            measureThrough(maxOf(16, ensureIndex + 1))
+            if (scroll.width > 0) measureViewport(viewport)
+        }
+        val extent = trackExtent()
+        if (rowTrack.layoutParams.width != extent)
+            rowTrack.layoutParams = rowTrack.layoutParams.apply { width = extent }
+        poolCapacity = (viewport + dp(160)) / maxOf(1, dp(42) + dp(2)) + 3
+        while (rowSlots.size < minOf(poolCapacity, items.size)) {
+            val slot = Slot(rowSlots.size)
+            slot.view = createCandidateView(slot, expanded = false)
+            rowTrack.addView(slot.view, FrameLayout.LayoutParams(0, LayoutParams.MATCH_PARENT))
+            rowSlots.add(slot)
+        }
+        bindWindow(viewport, styleChanged, scrolling = false)
+    }
+
+    private fun trackExtent() = rowOffsets.last() + (items.size - rowOffsets.lastIndex) * (dp(42) + dp(2))
+
+    private fun measureThrough(count: Int) {
+        if (count <= rowOffsets.lastIndex) return
+        val locales = resources.configuration.locales.toLanguageTags()
+        for (index in rowOffsets.lastIndex until minOf(count, items.size)) {
+            val item = items[index]
+            val key = with(rowMeasurePaint) { ImeNaturalWidthCache.Key(item.label, typeface, textSize, textScaleX,
+                textSkewX, letterSpacing, locales, fontFeatureSettings, flags, layoutDirection) }
+            val measured = widthCache.width(key) { android.text.Layout.getDesiredWidth(item.label, rowMeasurePaint) }
+            val natural = kotlin.math.ceil(measured.toDouble()).toInt() + dp(24)
+            rowOffsets.add(rowOffsets.last() + maxOf(dp(42), natural) + dp(2))
+        }
+    }
+
+    private fun measureViewport(viewport: Int) {
+        val edge = scroll.scrollX + viewport + dp(120) - rowTrack.left
+        while (rowOffsets.lastIndex < items.size && rowOffsets.last() < edge) measureThrough(rowOffsets.lastIndex + 16)
+    }
+
+    private fun bindWindow(viewport: Int = scroll.width, styleChanged: Boolean = false, scrolling: Boolean = true) {
+        if (rowSlots.isEmpty() || rowGeometryItems !== items) return
+        if (scrolling && rowOffsets.lastIndex < items.size) {
+            measureViewport(viewport)
+            // Only the offscreen right edge can grow. Persist it for the next
+            // normal traversal without invalidating the scroll parent's layout.
+            val extent = trackExtent()
+            if (extent > rowTrack.width) {
+                rowTrack.layoutParams.width = extent
+                rowTrack.right = rowTrack.left + extent
+                row.right = row.left + rowTrack.right
             }
         }
-        if (rowTrack.layoutParams.width != rowOffsets.last())
-            rowTrack.layoutParams = rowTrack.layoutParams.apply { width = rowOffsets.last() }
         // Fling/resize may briefly report an overscrolled offset. Keep the
         // terminal viewport bound rather than emptying the pool past the end.
         val viewportStart = (scroll.scrollX - rowTrack.left).coerceIn(0, (rowOffsets.last() - viewport).coerceAtLeast(0))
@@ -480,31 +527,38 @@ internal class ImeCandidateStrip(
         }
         val start = at(left)
         val end = (at(right) + 1).coerceAtMost(rowOffsets.lastIndex)
-        val count = (end - start).coerceAtLeast(0)
-        for (poolIndex in 0 until count) {
-            val index = start + poolIndex
-            val slot = rowSlots.getOrNull(poolIndex) ?: Slot(index).also {
-                it.item = items[index]
-                it.view = createCandidateView(it, expanded = false)
-                rowTrack.addView(it.view, FrameLayout.LayoutParams(0, LayoutParams.MATCH_PARENT))
-                rowSlots.add(it)
+        // A ring keeps every overlapping candidate on its original view.
+        rowTrack.recycling = scrolling
+        try {
+            for ((poolIndex, slot) in rowSlots.withIndex()) {
+                val index = start + (poolIndex - start % poolCapacity + poolCapacity) % poolCapacity
+                val view = slot.view!!
+                if (poolIndex >= poolCapacity || index >= end) {
+                    slot.item = null
+                    view.tag = null
+                    view.visibility = INVISIBLE
+                    continue
+                }
+                if (scrolling && slot.index == index && slot.item === items[index]) continue
+                val changed = slot.index != index || slot.item !== items[index]
+                slot.index = index; slot.item = items[index]
+                view.visibility = VISIBLE
+                if (changed || styleChanged || view.tag == null) updateCandidateView(slot, expanded = false)
+                val width = rowOffsets[index + 1] - rowOffsets[index] - dp(2)
+                val params = view.layoutParams as FrameLayout.LayoutParams
+                if (params.width != width || params.leftMargin != rowOffsets[index]) {
+                    params.width = width; params.leftMargin = rowOffsets[index]
+                    params.topMargin = dp(4); params.bottomMargin = dp(4)
+                    if (!scrolling) view.layoutParams = params
+                }
+                if (scrolling) {
+                    val height = (rowTrack.height - 2 * params.topMargin).coerceAtLeast(0)
+                    view.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+                    view.layout(params.leftMargin, params.topMargin, params.leftMargin + width, params.topMargin + height)
+                }
             }
-            val changed = slot.index != index || slot.item !== items[index]
-            slot.index = index; slot.item = items[index]
-            val view = slot.view!!
-            view.visibility = VISIBLE
-            if (changed || styleChanged || view.tag == null) updateCandidateView(slot, expanded = false)
-            val width = rowOffsets[index + 1] - rowOffsets[index] - dp(2)
-            val params = view.layoutParams as FrameLayout.LayoutParams
-            if (params.width != width || params.leftMargin != rowOffsets[index]) {
-                params.width = width; params.leftMargin = rowOffsets[index]
-                params.topMargin = dp(4); params.bottomMargin = dp(4)
-                view.layoutParams = params
-            }
-        }
-        for (index in count until rowSlots.size) rowSlots[index].apply {
-            item = null; view?.visibility = GONE
-        }
+        } finally { rowTrack.recycling = false }
     }
 
     private fun updateHint() {
@@ -615,6 +669,7 @@ internal class ImeCandidateStrip(
                 addState(intArrayOf(), chip(softKey))
             }
         }
+        if (view.paddingLeft != dp(12) || view.paddingTop != 0) view.setPadding(dp(12), 0, dp(12), 0)
         applyCandidateInteractive(view, slot, expanded)
     }
 

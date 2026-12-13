@@ -187,6 +187,144 @@ class ImeCandidateRaceTest {
             View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY))
         view.layout(0, 0, 1080, 100)
     }
+    @Test fun horizontalDragKeepsExtentAndOverlappingCellsWithoutParentLayout() {
+        val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+        val items = List(96) { ImeCandidateStrip.Item("词$it", {}) }
+        strip.submit(items, composition = "same")
+        layout(strip); layout(strip)
+        val scroll = strip.findViewWithTag<android.widget.HorizontalScrollView>("ime-candidate-horizontal-scroll")
+        val track = scroll.getChildAt(0)
+        val width = track.width
+        val anchor = strip.findViewWithTag<TextView>("ime-cand-5")
+        val left = anchor.left
+        strip.uiTrace.clear()
+        scroll.scrollTo(140, 0)
+        assertSame(anchor, strip.findViewWithTag<View>("ime-cand-5"))
+        assertEquals(left, anchor.left)
+        assertTrue(strip.uiTrace.total(ImeUiTrace.Event.SET_TEXT) <= 5)
+        for (x in 150..(width - scroll.width) step 57) {
+            scroll.scrollTo(x, 0)
+            assertEquals(x, scroll.scrollX)
+            assertEquals(width, track.width)
+            assertFalse(track.isLayoutRequested)
+            assertFalse(scroll.isLayoutRequested)
+        }
+        assertEquals(0L, strip.uiTrace.total(ImeUiTrace.Event.VIEW_CREATE))
+        assertEquals("词95", strip.findViewWithTag<TextView>("ime-cand-95").text.toString())
+        val x = scroll.scrollX
+        strip.submit(items + ImeCandidateStrip.Item("追加", {}), composition = "same")
+        layout(strip)
+        assertEquals(x, scroll.scrollX)
+    }
+
+    @Test fun pageArrivingUnderFingerWaitsUntilReleaseWithoutMovingAnchor() {
+        Robolectric.buildActivity(android.app.Activity::class.java).setup().use { owner ->
+            val strip = ImeCandidateStrip(owner.get(), ImePalette.resolve(false), false)
+            owner.get().setContentView(strip)
+            val rows = List(64) { index ->
+                ImeCandidateStrip.Item("词$index", {}, identity = ImeCandidateIdentity("词$index", "local", "$index", index))
+            }
+            strip.submit(rows.take(32), composition = "typing", displayFrame = true)
+            val main = shadowOf(Looper.getMainLooper())
+            main.idleFor(Duration.ofMillis(64))
+            val scroll = strip.findViewWithTag<android.widget.HorizontalScrollView>("ime-candidate-horizontal-scroll")
+            fun touch(action: Int, x: Float) {
+                MotionEvent.obtain(0, 16, action, x, strip.height / 2f, 0).let {
+                    strip.dispatchTouchEvent(it); it.recycle()
+                }
+            }
+            touch(MotionEvent.ACTION_DOWN, strip.width * .7f)
+            touch(MotionEvent.ACTION_MOVE, strip.width * .3f)
+            scroll.scrollTo(120, 0)
+            val anchor = scroll.scrollX
+            assertTrue(anchor > 0)
+            val width = scroll.getChildAt(0).width
+            strip.submit(rows, composition = "typing", displayFrame = true)
+            main.idleFor(Duration.ofMillis(48))
+            assertEquals(32, strip.measuredRowCount)
+            assertEquals(width, scroll.getChildAt(0).width)
+            assertEquals(anchor, scroll.scrollX)
+            touch(MotionEvent.ACTION_CANCEL, strip.width * .3f)
+            // Settle samples separate Choreographer frames, then schedules binding.
+            repeat(6) { imePresentationFrame() }
+            assertEquals(1L, strip.uiTrace.total(ImeUiTrace.Event.LEASE_APPLY))
+            assertEquals(64, strip.measuredRowCount)
+            assertEquals(anchor, scroll.scrollX)
+        }
+    }
+
+    @Test fun partialNativeSelectionWithUnchangedRawReplacesRatherThanRevokesFrontRow() {
+        val engine = Engine()
+        val raw = "woxiangqubeijing"
+        val labels = listOf("我想", "去", "北京")
+        val spellings = listOf("wo xiang qu bei jing", "我想qu bei jing", "我想去bei jing")
+        var step = 0
+        val model = RimePinyinController(context, request = { op, session, arg ->
+            if (op == "select_absolute") {
+                check(arg == "0@${engine.revision}")
+                step++; engine.revision++
+                if (step == 3) engine.raw = ""
+            }
+            engine.request(if (op == "select_absolute") "state" else op, session, arg)
+                .put("preedit", spellings.getOrNull(step).orEmpty())
+                .put("candidates", JSONArray(listOfNotNull(labels.getOrNull(step))))
+        }, initialize = {}, ready = { true }, engineGeneration = { 0 })
+        val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+        fun show(rows: List<String>) {
+            val key = model.compositionIdentity()
+            strip.setPagination(null, key)
+            strip.submit(rows.map { ImeCandidateStrip.Item(it, model.candidateSelection(it, ::show), identity = model.candidateIdentity(it)) }, composition = key)
+            layout(strip)
+        }
+        try {
+            raw.forEach { model.appendLetter(it, ::show) }; drain()
+            for (i in labels.indices) {
+                assertEquals(raw, model.currentEncoding())
+                assertEquals(spellings[i], model.currentPreedit())
+                val first = strip.findViewWithTag<TextView>("ime-cand-0")
+                assertTrue(first.isEnabled && first.isClickable)
+                assertEquals(labels[i], first.text.toString())
+                assertTrue(first.performClick()); drain()
+            }
+            assertTrue(model.isEmpty())
+        } finally { model.shutdown(); drain() }
+    }
+
+    @Test fun segmentedDisplayMapsRawOffsetsAndExpandedWhitespaceMovesToEnd() {
+        val raw = "woxiangqubeijing"
+        assertEquals("wo xiang qu bei jing", ImePinyinDisplay.from(raw, raw).text)
+        assertEquals("我想qu bei jing", ImePinyinDisplay.from(raw, "我想qubeijing").text)
+        assertEquals("我想去bei jing", ImePinyinDisplay.from("我想去beijing", "我想去bei jing").text)
+        val spelling = ImePinyinDisplay.from(raw, "我想qu bei jing")
+        assertEquals("我想qu│ bei jing", spelling.render(9))
+        assertEquals(7, spelling.hit(9, 2))
+        assertEquals(9, spelling.hit(9, 6))
+        assertEquals(raw, ImePinyinDisplay.from(raw, "我想other").text)
+        assertEquals(3, ImePinyinDisplay.from("ni'hao", "ni hao").hit(6, 3))
+        var cursor = -1
+        val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context), {}, {}, { false }, {},
+            onPreeditCursor = { cursor = it; true })
+        fun measure() {
+            panel.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY))
+            panel.layout(0, 0, 1080, 900)
+        }
+        panel.setDraftCursor(9, false)
+        panel.submitCandidates(emptyList(), raw, displayFrame = true, formatted = spelling.text)
+        measure()
+        val label = panel.findViewWithTag<TextView>("ime-cand-preedit")
+        assertEquals("我想qu│ bei jing", label.text.toString())
+        label.performClick(); measure()
+        val pill = panel.findViewWithTag<View>("ime-preedit-pill")
+        assertTrue(label.width >= pill.width - 2)
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            MotionEvent.obtain(0, 10, action, pill.width - 8f, pill.height / 2f, 0).let {
+                pill.dispatchTouchEvent(it); it.recycle()
+            }
+        }
+        assertEquals(raw.length, cursor)
+    }
+
     @Test fun slotsAndBackgroundsSurviveReplacementShrinkAndRegrowthAndDownIsFrozen() {
         val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
         var chosen = ""

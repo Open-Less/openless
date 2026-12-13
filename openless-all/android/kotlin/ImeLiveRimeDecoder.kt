@@ -18,7 +18,17 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     private val executor: Executor = RimeTaskQueue.executor,
 ) : ImeLiveDecoder {
     private val app = context.applicationContext
-    private class Job(val raw: String, val prefixOnly: Boolean, val glide: Boolean, val future: CompletableFuture<List<String>>, val retry: Boolean = false)
+    private data class Menu(val raw: String, val preedit: String, val partial: Map<String, String>)
+    @Volatile private var menu: Menu? = null
+    override fun partialChoices(raw: String): Map<String, String> =
+        menu?.takeIf { it.raw == raw.lowercase() }?.partial.orEmpty()
+    internal fun formattedSpelling(draft: String): String? {
+        val prefix = draft.takeWhile(::isPinyinHan)
+        val suffix = draft.drop(prefix.length)
+        return menu?.takeIf { it.raw == suffix.lowercase() }?.let { prefix + it.preedit }
+    }
+    private data class Job(val raw: String, val prefixOnly: Boolean, val glide: Boolean,
+                           val future: CompletableFuture<List<String>>, val primary: Boolean, val retry: Boolean = false)
     private val pending = AtomicReference<Job?>(null)
     private val running = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -60,14 +70,16 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     @Volatile private var hints: Map<String, String> = emptyMap()
     fun label(raw: String, text: String): String = if (isWubi) hints["$raw\u0000$text"]?.let { "$text $it" } ?: text else text
     override fun decode(raw: String): CompletableFuture<List<String>> = submit(raw, prefixOnly = false)
+    override fun decodeVariant(raw: String) = submit(raw, prefixOnly = false, primary = false)
     override fun decodePrefix(raw: String): CompletableFuture<List<String>> = submit(raw, prefixOnly = true)
     override fun decodeGlide(raw: String): CompletableFuture<List<String>> = submit(raw, prefixOnly = false, glide = true)
 
-    private fun submit(raw: String, prefixOnly: Boolean, glide: Boolean = false): CompletableFuture<List<String>> {
+    private fun submit(raw: String, prefixOnly: Boolean, glide: Boolean = false,
+                       primary: Boolean = fullPinyinRecall && !prefixOnly && !glide): CompletableFuture<List<String>> {
         val result = trackedResult()
         if (isWubi && !Regex("[a-z]{1,4}").matches(raw)) { result.complete(emptyList()); return result }
         if (!pinyin || closed.get() || !Regex("[a-z'][a-z']{0,127}[，。！？；：、,.!?;:]?").matches(raw)) { result.complete(emptyList()); return result }
-        val job = Job(raw, prefixOnly, glide, result)
+        val job = Job(raw, prefixOnly, glide, result, primary)
         pending.getAndSet(job)?.future?.complete(emptyList())
         if (closed.get()) {
             pending.compareAndSet(job, null)
@@ -127,6 +139,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                         val state = resetSpelling()?.let { request("candidates", session, "") }
                         val rows = state?.getJSONArray("candidates")
                         val valid = mutableListOf<String>()
+                        val partial = linkedMapOf<String, String>()
                         val codes = mutableMapOf<String, String>()
                         if (rows != null) for (index in 0 until minOf(rows.length(), if (job.glide) 12 else 128)) {
                             val label = rows.getString(index)
@@ -143,6 +156,15 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             // receives a whole-query sentence, never a partial consume claim.
                             val segmented = chosen.optString("commit").isEmpty() && chosen.optString("input").isNotEmpty()
                             if (segmented && !job.prefixOnly) {
+                                // Preserve the native segment BEFORE private confirmation.
+                                // Never infer consumed spelling from a Han character count.
+                                if (job.primary && suffix.isEmpty() && label.isNotEmpty() && label.all(::isPinyinHan)) {
+                                    val display = ImePinyinDisplay.from(input, chosen.optString("preedit"))
+                                    if (display.text.takeWhile(::isPinyinHan) == label) {
+                                        val tail = input.drop(display.hit(input.length, label.length))
+                                        if (tail.isNotEmpty()) partial.putIfAbsent(label, tail)
+                                    }
+                                }
                                 chosen = request("confirm", session, "")
                             }
                             val committed = chosen.optString("commit")
@@ -160,6 +182,9 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             (ImeContactNames.names(app) + contextCompletions()).distinct())
                         if (superseded()) continue
                         check(generation() == currentGeneration)
+                        if (job.primary) {
+                            menu = Menu(job.raw, state?.optString("preedit").orEmpty().ifEmpty { input } + suffix, partial)
+                        }
                         hints = codes
                         job.future.complete(result)
                     } catch (error: Exception) {
@@ -167,7 +192,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                         destroySession()
                         // Retry only private reads, never a host write. CAS gives a newer key priority.
                         if (!job.retry && !closed.get()) {
-                            val retry = Job(job.raw, job.prefixOnly, job.glide, job.future, retry = true)
+                            val retry = job.copy(retry = true)
                             if (pending.compareAndSet(null, retry) && closed.get()) pending.compareAndSet(retry, null)
                         }
                     } finally {

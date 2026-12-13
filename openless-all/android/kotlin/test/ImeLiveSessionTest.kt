@@ -518,6 +518,7 @@ class ImeLiveSessionTest {
         }
     }
     internal class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null, calibration:Boolean=false,ai:((String,String)->String)?=null,history:()->org.json.JSONArray={org.json.JSONArray()},personalization:Boolean=true, owner:ImeWriterOwner=ImeWriterOwner(), fault:String="", decodeGate:CompletableFuture<List<String>>?=null,onExit:()->Unit={},preserve:(String,String)->Unit={_,_->},predictions:Boolean=true,
+        partial: (String) -> Map<String, String> = { emptyMap() },
         pinyinRecall: ((String) -> List<String>)? = null) {
         val studioViews=LinkedBlockingQueue<ImeStudioState>()
         fun awaitStudio(predicate:(ImeStudioState)->Boolean):ImeStudioState{var last:ImeStudioState?=null;val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<until){val state=studioViews.poll(100,TimeUnit.MILLISECONDS)?:continue;last=state;if(predicate(state))return state};error("studio timeout; last=$last")}
@@ -560,6 +561,7 @@ class ImeLiveSessionTest {
             }
         },editor,object:ImeLiveDecoder{
             override val fullPinyinRecall = pinyinRecall != null
+            override fun partialChoices(raw: String) = partial(raw)
             // Deterministic native predictor fixture, NOT a production dictionary.
             override fun predict(before:String)=CompletableFuture.completedFuture(if (!predictions) emptyList() else when(before){"你好"->listOf("世界");"hello "->listOf("world");else->emptyList()})
             override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);pinyinRecall?.let { return CompletableFuture.completedFuture(it(raw)) };return decodeGate?:CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(raw=="wqiy")listOf("你")else if(raw=="zhang")listOf("张","张三")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
@@ -659,9 +661,42 @@ class ImeLiveSessionTest {
             val rows = h.settledView { it.first == "ni'vvv" && it.second.isNotEmpty() }.second
             assertEquals(listOf("你", "泥"), rows.map { it.text })
             h.model.choose(rows.first())
-            h.await { it.first == "vvv" && it.second.any { row -> row.text == "尾巴" } }
-            assertEquals("你", h.editor.text)
+            val tail = h.await { it.first == "你vvv" && it.second.any { row -> row.text == "尾巴" } }
+            assertEquals(0, h.editor.writes)
+            h.model.choose(tail.second.first { it.text == "尾巴" })
+            h.await { it.first.isEmpty() && h.editor.text == "你尾巴" }
+            assertEquals("你尾巴", h.editor.text)
             assertEquals(1, h.editor.writes)
+        } finally { h.model.close() }
+    }
+
+    @Test fun longSentenceSelectsSegmentsLocallyUntilOneVerifiedWrite() {
+        val h = Harness(partial = { when (it) {
+            "woxiangqubeijing" -> mapOf("我想" to "qubeijing")
+            "qubeijing" -> mapOf("去" to "beijing")
+            else -> emptyMap()
+        } }, pinyinRecall = { when (it) {
+            "woxiangqubeijing" -> listOf("我想去北京")
+            "qubeijing" -> listOf("去北京")
+            "beijing" -> listOf("北京", "背景")
+            else -> emptyList()
+        } })
+        try {
+            fun row(raw: String, label: String) = h.await { view ->
+                view.first == raw && view.second.any { it.text == label }
+            }.second.first { it.text == label }
+            h.model.input("woxiangqubeijing")
+            val first = row("woxiangqubeijing", "我想")
+            h.model.choose(first)
+            val second = row("我想qubeijing", "去")
+            h.model.choose(first) // stale tap must not consume another segment
+            h.model.choose(second)
+            val last = row("我想去beijing", "北京")
+            assertEquals(0, h.editor.writes)
+            h.model.choose(last)
+            h.await { it.first.isEmpty() && h.editor.text == "我想去北京" }
+            assertEquals(1, h.editor.writes)
+            assertFalse(h.model.blocked)
         } finally { h.model.close() }
     }
 

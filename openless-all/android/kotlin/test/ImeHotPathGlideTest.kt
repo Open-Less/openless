@@ -123,6 +123,28 @@ class ImeHotPathGlideTest {
         }
     }
 
+    @Test fun segmentedProbePreservesNativeTailBeforePrivateConfirmation() {
+        val raw = "woxiangqubeijing"
+        val decoder = ImeLiveRimeDecoder(RuntimeEnvironment.getApplication(), initialize = {}, generation = { 1L },
+            request = { op, _, _ -> when (op) {
+                "create_exact" -> JSONObject().put("session", "s")
+                "set_spelling" -> JSONObject().put("revision", 1)
+                "candidates" -> JSONObject().put("revision", 1).put("preedit", "wo xiang qu bei jing")
+                    .put("candidates", JSONArray(listOf("我想")))
+                "select_absolute" -> JSONObject().put("input", raw).put("preedit", "我想qu bei jing")
+                "confirm" -> JSONObject().put("input", "").put("commit", "我想去北京")
+                "destroy" -> JSONObject()
+                else -> error(op)
+            } })
+        try {
+            assertEquals(listOf("我想去北京"), decoder.decode(raw).get(3, TimeUnit.SECONDS))
+            decoder.decodeVariant("woxiangqubeijin").get(3, TimeUnit.SECONDS)
+            assertEquals(mapOf("我想" to "qubeijing"), decoder.partialChoices(raw))
+            assertTrue(decoder.partialChoices("other").isEmpty())
+            assertEquals("wo xiang qu bei jing", decoder.formattedSpelling(raw))
+        } finally { decoder.close() }
+    }
+
     @Test fun exactProbesComposeOncePerRowAndReadTheMenuOnlyOnce() {
         var menuReads = 0
         var sets = 0

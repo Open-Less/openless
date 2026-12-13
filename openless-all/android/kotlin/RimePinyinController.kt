@@ -247,7 +247,7 @@ internal class RimePinyinController(
                     resetPages(state, displayed)
                     predictionRows = if (input.isEmpty()) displayed else emptyList()
                     imeStage("OL.ime.renderCandidates") { update(displayed) }
-                    scheduleCloud(input, displayed, epoch, revision, update)
+                    if (preedit.firstOrNull()?.let(::isPinyinHan) != true) scheduleCloud(input, displayed, epoch, revision, update)
                 }
             } catch (error: Throwable) {
                 Log.e("OpenLessRime", "engine request failed: ${error.javaClass.simpleName}: ${error.message}", error)
@@ -363,7 +363,12 @@ internal class RimePinyinController(
         val source = if (cloud) "rime-cloud" else "rime-local"
         return ImeCandidateIdentity(text,source,"$index:$text",handle)
     }
-    fun compositionIdentity(): Any? = encoding.takeIf { it.isNotEmpty() }?.let { Triple(generation,candidateSession,it) }
+    // Selecting a segment advances the menu revision without changing get_input.
+    // Only pages and reranks of the same native menu may retain exposed slots.
+    private data class Menu(val epoch: Long, val session: String, val engine: Long, val revision: Long, val raw: String)
+    fun compositionIdentity(): Any? = encoding.takeIf { it.isNotEmpty() }?.let {
+        Menu(generation, candidateSession, candidateEngineGeneration, candidateRevision, it)
+    }
     fun candidateSelection(text: String, update: (List<String>) -> Unit): () -> Unit = candidateSelection(text,update,candidateIdentity(text))
     fun candidateSelection(text: String, update: (List<String>) -> Unit, identity: ImeCandidateIdentity): () -> Unit {
         if (identity.source == "rime-prediction") {

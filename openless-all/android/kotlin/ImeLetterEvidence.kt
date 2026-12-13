@@ -30,6 +30,31 @@ internal object ImePinyinPrior {
     private val next = buildMap<String, MutableSet<Char>> {
         for (word in syllables) for (i in word.indices) getOrPut(word.take(i)) { mutableSetOf() }.add(word[i])
     }
+    /** Display-only fallback when the bridge returns an unsegmented spelling.
+     * Prefer the fewest complete syllables, then the longest left match. */
+    fun segmented(raw: String): String {
+        if (raw.length !in 2..128 || raw.any { it !in 'a'..'z' }) return raw
+        val cost = IntArray(raw.length + 1) { raw.length + 1 }
+        val ends = IntArray(raw.length)
+        cost[raw.length] = 0
+        for (i in raw.indices.reversed()) {
+            for (j in minOf(i + 6, raw.length) downTo i + 1) {
+                if (cost[j] + 1 < cost[i] && raw.substring(i, j) in syllables) {
+                    cost[i] = cost[j] + 1
+                    ends[i] = j
+                }
+            }
+        }
+        if (ends[0] == 0) return raw
+        return buildString {
+            var i = 0
+            while (i < raw.length) {
+                if (i > 0) append(' ')
+                append(raw, i, ends[i]); i = ends[i]
+            }
+        }
+    }
+
     fun after(raw: String): Set<Char> {
         val part = raw.substringAfterLast('\'')
         if (part.length !in 1..64) return emptySet()
