@@ -1,7 +1,12 @@
 mod actions;
 mod capsule;
+mod channel;
 mod controls;
 mod dashboard;
+mod guide;
+mod history;
+mod sync;
+pub(crate) use sync::SyncEvent;
 mod pages;
 
 use crate::{
@@ -48,7 +53,11 @@ pub struct Desktop {
     _input_events: Subscription,
     dialog: Option<Dialog>,
     dialog_field: Option<Entity<InputState>>,
+    channel: Option<channel::Editor>,
+    sync: sync::SyncUi,
     selected: Option<String>,
+    player: Option<history::Playback>,
+    preview: Option<(String, String)>,
     expanded_style: bool,
     expanded_tools: bool,
     period: usize,
@@ -123,7 +132,11 @@ impl Desktop {
             notice: None,
             dialog: None,
             dialog_field: None,
+            channel: None,
+            sync: sync::SyncUi::new(window, cx),
             selected: None,
+            player: None,
+            preview: None,
             expanded_tools: false,
             expanded_style: false,
             period: 7,
@@ -135,7 +148,8 @@ impl Desktop {
         };
         view.apply_theme(window, cx);
         if !view.settings.onboarding_completed {
-            view.present(Dialog::Welcome, window, cx);
+            view.page = Page::Guide;
+            view.setup_name(window, cx);
         }
         view.reload(cx);
         view
@@ -170,15 +184,28 @@ impl Desktop {
 
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != page {
-            if !matches!(self.page, Page::Settings | Page::Services | Page::Models) {
+            if self.page == Page::Sync {
+                self.leave_sync(window, cx);
+            }
+            if !matches!(
+                self.page,
+                Page::Settings | Page::Services | Page::Models | Page::Sync
+            ) {
                 self.return_page = self.page;
             }
             self.page = page;
             self.data = Data::default();
             self.selected = None;
+            self.player = None;
+            self.preview = None;
             self.notice = None;
             self.dialog = None;
+            self.dialog_field = None;
+            self.channel = None;
             self.clear_fields(window, cx);
+            if page == Page::Guide {
+                self.setup_name(window, cx);
+            }
             window.focus(&self.focus);
             self.expanded_style |=
                 matches!(page, Page::Styles | Page::AppStyles | Page::Marketplace);
@@ -231,6 +258,7 @@ impl Desktop {
 
     fn receive(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
         match message {
+            Message::Sync(token, event) => self.receive_sync(token, *event, window, cx),
             Message::Loaded(request, result) if request == self.request => {
                 self.loading = false;
                 match result {
@@ -263,6 +291,12 @@ impl Desktop {
             }
             Message::Loaded(..) | Message::Finished(..) => return,
             Message::Failure(error) => self.notice = Some(error),
+            Message::PlaybackEnded(generation, result) => self.playback_ended(generation, result),
+            Message::HistoryPreview(id, text) => {
+                if matches!(self.page, Page::History | Page::QuickNote) {
+                    self.preview = Some((id, text));
+                }
+            }
             Message::Core(event) => match event.kind {
                 BackendEventKind::DictationStateChanged(_) => self.sync_capsule(window, cx),
                 BackendEventKind::TranscriptDelta(delta) if self.session == event.session_id => {
@@ -290,6 +324,13 @@ impl Desktop {
                 }
                 BackendEventKind::QaState(_) if self.page == Page::Ask => self.reload(cx),
                 BackendEventKind::PreferencesChanged(_) => self.reload(cx),
+                BackendEventKind::CloudSyncStateChanged(_)
+                | BackendEventKind::CloudSyncRestoreCompleted(_)
+                | BackendEventKind::CloudSyncConflictDetected(_)
+                    if self.page == Page::Sync =>
+                {
+                    self.reload(cx)
+                }
                 _ => return,
             },
             Message::Host(HostAction::ShowMain | HostAction::FocusMain) => {
@@ -388,7 +429,13 @@ impl Desktop {
         };
         match key.key.as_str() {
             "escape" if self.dialog.is_some() => self.dismiss(window, cx),
-            "escape" if matches!(self.page, Page::Settings | Page::Services | Page::Models) => {
+            "escape" if self.page == Page::Guide => self.finish_guide(window, cx),
+            "escape"
+                if matches!(
+                    self.page,
+                    Page::Settings | Page::Services | Page::Models | Page::Sync
+                ) =>
+            {
                 self.navigate(self.return_page, window, cx);
             }
             "escape" if self.selected.is_some() => {
@@ -415,6 +462,12 @@ impl Render for Desktop {
             "medium" => 13.,
             _ => 14.,
         };
+        if self.page == Page::Guide {
+            return self
+                .guide(cx)
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::key));
+        }
         let mut content = div()
             .flex_1()
             .min_w_0()

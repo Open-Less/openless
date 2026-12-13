@@ -1,3 +1,4 @@
+use windows::core::w;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     UI::WindowsAndMessaging::{
@@ -5,7 +6,6 @@ use windows::Win32::{
         WM_APP, WNDCLASSW,
     },
 };
-use windows_core::w;
 
 // RegisterHotKey must run on the thread which owns the manager's window.
 // Only a wake-up crosses the message queue. The handler reads current Core state.
@@ -13,7 +13,9 @@ const REFRESH: u32 = WM_APP + 1;
 
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if message == REFRESH {
-        super::refresh();
+        if std::panic::catch_unwind(super::refresh).is_err() {
+            log::error!("hotkey refresh panicked");
+        }
         return LRESULT(0);
     }
     DefWindowProcW(hwnd, message, w, l)
@@ -56,7 +58,8 @@ impl Queue {
     }
 
     pub(super) fn notifier(&self) -> impl Fn() + Send + 'static {
-        let address = self.0 .0 as usize;
+        let HWND(handle) = self.0;
+        let address = handle as usize;
         move || unsafe {
             if let Err(error) = PostMessageW(HWND(address as _), REFRESH, WPARAM(0), LPARAM(0)) {
                 log::warn!("hotkey refresh failed: {error}");

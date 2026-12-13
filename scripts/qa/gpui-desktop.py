@@ -17,6 +17,7 @@ import signal
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import traceback
 
@@ -41,7 +42,13 @@ class Desktop:
     def __init__(self):
         if MAC:
             import Quartz
+            from AppKit import NSWorkspace, NSRunningApplication
+            from Foundation import NSRunLoop, NSDate
             self.q = Quartz
+            self.workspace = NSWorkspace.sharedWorkspace()
+            self.running_app = NSRunningApplication
+            self.run_loop = NSRunLoop.currentRunLoop()
+            self.date = NSDate
             if not Quartz.CGPreflightScreenCaptureAccess() or not Quartz.CGPreflightPostEventAccess():
                 raise RuntimeError('Grant Screen Recording and Accessibility to the runner')
         elif WIN:
@@ -63,14 +70,30 @@ class Desktop:
             rect = wintypes.RECT()
             owner = wintypes.DWORD()
             self.user.GetWindowThreadProcessId(window, ctypes.byref(owner))
-            if self.user.GetWindowRect(window, ctypes.byref(rect)):
+            if window and self.user.GetWindowRect(window, ctypes.byref(rect)):
+                rect.left = max(0, rect.left)
+                rect.top = max(0, rect.top)
+                rect.right = min(rect.right, self.user.GetSystemMetrics(0))
+                rect.bottom = min(rect.bottom, self.user.GetSystemMetrics(1))
+                work = wintypes.RECT()
+                if self.user.SystemParametersInfoW(0x0030, 0, ctypes.byref(work), 0):
+                    rect.bottom = min(rect.bottom, work.bottom)
                 return owner.value, (rect.left, rect.top, rect.right-rect.left, rect.bottom-rect.top)
         elif MAC:
             q = self.q
+            # NSWorkspace refreshes its active application on the main run loop.
+            self.run_loop.runUntilDate_(self.date.dateWithTimeIntervalSinceNow_(0.005))
+            active = self.workspace.frontmostApplication()
+            if not active:
+                return None, None
+            pid = active.processIdentifier()
             for row in q.CGWindowListCopyWindowInfo(q.kCGWindowListOptionOnScreenOnly, 0):
-                if row['kCGWindowLayer'] == 0 and row['kCGWindowAlpha'] > 0:
+                if (row['kCGWindowOwnerPID'] == pid and row['kCGWindowLayer'] == 0
+                        and row['kCGWindowAlpha'] > 0):
                     box = row['kCGWindowBounds']
-                    return row['kCGWindowOwnerPID'], tuple(round(box[k]) for k in ('X', 'Y', 'Width', 'Height'))
+                    if box['Width'] > 1 and box['Height'] > 1:
+                        return pid, tuple(round(box[k]) for k in ('X', 'Y', 'Width', 'Height'))
+            return pid, None
         else:
             try:
                 window = command('xdotool', 'getactivewindow')
@@ -81,6 +104,12 @@ class Desktop:
             except (subprocess.CalledProcessError, ValueError):
                 pass
         return None, None
+
+    def activate_mac_window(self, pid):
+        app = self.running_app.runningApplicationWithProcessIdentifier_(pid)
+        if app and not app.isActive():
+            return bool(app.activateWithOptions_(0))
+        return False
 
     def capture(self, box):
         x, y, w, h = box
@@ -117,20 +146,48 @@ class Desktop:
             command('xdotool', 'mousemove', str(x), str(y), 'click', '1')
 
 
+def sanitized_tail(data):
+    text = data.decode('utf8', 'replace')
+    text = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', text)
+    text = re.sub(r'(?i)\b[a-z][\w+.-]*://\S+|[\w.+-]{1,128}@[\w.-]+', '[redacted]', text)
+    text = re.sub(r'(?i)(?:/Users/|/home/|[a-z]:\\Users\\)[^/\\\s]+', '[home]', text)
+    private = re.compile(
+        r'authorization|bearer|cookie|password|passwd|token|secret|api[_ -]?key|credential|'
+        r'transcript|prompt|clipboard|private key|session[_ -]?id|sk-', re.I)
+    text = '\n'.join('[redacted line]' if private.search(line) else line
+                     for line in text.splitlines())
+    text = re.sub(r'[\w+/=-]{28,}', '[redacted]', text)
+    return text.encode('utf8')[-8192:].decode('utf8', 'ignore') or '[empty stderr]\n'
+
+
 class Tree:
-    def __init__(self, binary):
+    def __init__(self, binary, output):
         self.started = now()
         self.child = subprocess.Popen([str(binary)], cwd=binary.parent, stdin=subprocess.DEVNULL,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.stderr = bytearray()
+        self.reader = threading.Thread(target=self.drain_stderr, daemon=True)
+        self.reader.start()
         try:
             self.root = psutil.Process(self.child.pid)
         except Exception:
             self.child.kill()
             self.child.wait()
+            self.save_stderr(output)
             raise
         self.known = {self.root}
         self.cpu = {}
         self.previous = self.started
+
+    def drain_stderr(self):
+        with self.child.stderr as stream:
+            while chunk := stream.read1(4096):
+                self.stderr.extend(chunk)
+                del self.stderr[:-16384]
+
+    def save_stderr(self, output):
+        self.reader.join(timeout=2)
+        (output / 'stderr.txt').write_bytes(sanitized_tail(bytes(self.stderr)).encode('utf8'))
 
     def sample(self):
         if self.child.poll() is not None:
@@ -174,10 +231,10 @@ class Tree:
         raise RuntimeError(f'Processes survived cleanup: {[p.pid for p in alive]}')
 
 
-def ocr(image, lang):
+def ocr(image, lang, psm=11):
     buffer = io.BytesIO()
     image.convert('L').resize((image.width*2, image.height*2)).save(buffer, 'PNG')
-    data = subprocess.check_output(['tesseract', 'stdin', 'stdout', '-l', lang, '--psm', '11', 'tsv'],
+    data = subprocess.check_output(['tesseract', 'stdin', 'stdout', '-l', lang, '--psm', str(psm), 'tsv'],
                                    input=buffer.getvalue(), timeout=20).decode('utf8')
     words = []
     for line in data.splitlines()[1:]:
@@ -186,6 +243,14 @@ def ocr(image, lang):
             x, y, w, h = map(int, row[6:10])
             words.append((row[11].lower(), (x+w/2)/(2*image.width), (y+h/2)/(2*image.height)))
     return words
+
+
+def dashboard_labels(words):
+    text = re.sub(r'[\W_]', '', ''.join(word for word, _, _ in words))
+    patterns = ('overview|概览', 'characterstoday|今日字数', 'totalduration|总时长',
+                'avgpersegment|平均时长', 'totalrecords|总记录', 'recenttranscripts|最近记录',
+                'nodictationsyet|暂无听写', 'last7days|近7天')
+    return [pattern.split('|')[0] for pattern in patterns if re.search(pattern, text)]
 
 
 def prompt(words):
@@ -215,7 +280,9 @@ def matches(words, state):
     def count(group):
         return sum(bool(re.search(pattern, text)) for pattern in labels[group])
     if state == 'home':
-        return count('home') >= 2 and count('settings') < 3 and not inline_settings(words)
+        markers = dashboard_labels(words)
+        dashboard = len(markers) >= 3 or ('overview' in markers and len(markers) >= 2)
+        return (dashboard or count('home') >= 2) and count('settings') < 3 and not inline_settings(words)
     if state == 'settings' and inline_settings(words):
         return True
     return count('settings') >= 3 and (state == 'settings' or count('appearance') >= 2)
@@ -256,26 +323,45 @@ class Run:
             raise RuntimeError(f'Foreground changed: {owner}, {box}')
 
     def verify(self, name, state, allow_prompt=False):
-        for attempt in range(1, 4):
+        deadline = now() + (20 if allow_prompt else 8)
+        for attempt in range(1, 9):
             self.check_window()
             image = self.desktop.capture(self.box)
-            path = self.args.out / f'{self.index:02}-{name}-{attempt}.png'
-            image.save(path)
-            self.report['last_capture'] = path.name
+            captured_ms = 1000*(now()-self.tree.started)
+            filename = 'first' if name == 'startup-0' else f'{name}-{attempt}'
+            path = self.args.out / f'{self.index:02}-{filename}.png'
             words = ocr(image, self.lang)
+            if not prompt(words) and not matches(words, state):
+                # Sparse text can omit the sidebar, especially beside icons.
+                block = ocr(image, self.lang, psm=6)
+                if prompt(block) or matches(block, state):
+                    words = block
             if self.chinese and self.lang == 'eng' and not prompt(words) and not matches(words, state):
                 bilingual = ocr(image, 'eng+chi_sim')
                 if prompt(bilingual) or matches(bilingual, state):
                     self.lang = self.report['ocr'] = 'eng+chi_sim'
                     words = bilingual
             detected = prompt(words) or (state if matches(words, state) else 'unknown')
-            self.record('capture', dict(file=path.name, expected=state, detected=detected))
+            self.check_window()
+            if detected != 'unknown' or not allow_prompt:
+                image.save(path)
+                self.report['last_capture'] = path.name
+            else:
+                path = None
+            self.record('capture', dict(file=path.name if path else None, expected=state, detected=detected,
+                                        captured_ms=captured_ms, word_count=len(words),
+                                        dashboard_labels=dashboard_labels(words)))
             if detected == state or (allow_prompt and detected in ('welcome', 'providers')):
-                self.check_window()
+                if name == 'startup-0':
+                    self.report['window_ms'].append(captured_ms)
+                    self.report['bounds'].append(self.box)
+                    self.record('first', dict(bounds=self.box, window_ms=captured_ms, file=path.name))
                 self.report['verified'].append(path.name)
                 return image, words
+            if now() >= deadline:
+                break
             time.sleep(0.45)
-        raise RuntimeError(f'Could not verify {state} in {path.name}')
+        raise RuntimeError(f'Could not verify {state} at {name} after {attempt} captures; last state {detected}')
 
     def reach_home(self):
         attempted = set()
@@ -319,22 +405,27 @@ class Run:
 
     def launch(self):
         deadline = now()+45
+        activation_requested = False
+        previous = None
         while now() < deadline:
             pids = self.sample('launch')
             owner, box = self.desktop.foreground()
-            if owner in pids and box[2] >= 480 and box[3] >= 320:
+            if (owner, box) != previous:
+                self.record('foreground', dict(pid=owner, bounds=box, owned=owner in pids))
+                previous = owner, box
+            if MAC and owner not in pids and not activation_requested and now()-self.tree.started > 2:
+                activation_requested = self.desktop.activate_mac_window(self.tree.root.pid)
+            if owner in pids and box and box[2] >= 480 and box[3] >= 320:
                 self.owner, self.box = owner, box
                 image = self.desktop.capture(box)
-                if ImageStat.Stat(image.convert('L')).stddev[0] > 3:
-                    self.report['window_ms'].append(1000*(now()-self.tree.started))
-                    self.report['bounds'].append(box)
-                    image.save(self.args.out / f'{self.index:02}-first.png')
-                    self.record('first', dict(bounds=box, window_ms=self.report['window_ms'][-1]))
+                body = image.crop((16, 44, image.width-16, image.height-18))
+                if ImageStat.Stat(body.convert('L')).stddev[0] > 3:
+                    if self.desktop.foreground() != (owner, box):
+                        continue
                     break
             time.sleep(0.08)
         else:
             raise RuntimeError(f'No visible foreground application window, last observation {owner}, {box}')
-        time.sleep(0.6)
         self.reach_home()
         self.sample('home')
         time.sleep(1)
@@ -356,6 +447,7 @@ class Run:
                     break
                 time.sleep(0.02)
             else:
+                self.check_window()
                 frame.save(self.args.out / f'failed-{cycle}-{state}.png')
                 raise RuntimeError(f'No visible response to {state} shortcut')
             time.sleep(0.4)
@@ -400,7 +492,8 @@ class Run:
         full = self.args.suite == 'full'
         launches = 10 if full else 1
         for self.index in range(1, launches+1):
-            self.tree = Tree(self.args.bin)
+            self.tree = Tree(self.args.bin, self.args.out)
+            completed = False
             try:
                 self.launch()
                 if self.index == launches:
@@ -408,6 +501,7 @@ class Run:
                         self.interact(cycle)
                     self.check_window()
                     self.sample('finished')
+                completed = True
             except (Exception, KeyboardInterrupt):
                 try:
                     owner, box = self.desktop.foreground()
@@ -417,7 +511,14 @@ class Run:
                     self.report['failure_capture_error'] = str(exc)
                 raise
             finally:
-                self.tree.stop()
+                try:
+                    self.tree.stop()
+                except Exception:
+                    completed = False
+                    raise
+                finally:
+                    if not completed:
+                        self.tree.save_stderr(self.args.out)
 
 
 def summary(values):
@@ -437,7 +538,7 @@ def main():
     if any(args.out.iterdir()):
         parser.error('--out must be empty')
     report = dict(status='failed', suite=args.suite, platform=sys.platform, binary=str(args.bin),
-                  startup='fresh process to nonuniform foreground capture; OS caches retained',
+                  startup='fresh process to first OCR-confirmed foreground screenshot; OS caches retained',
                   timing='shortcut to first >2.5% changed pixels, followed by OCR verification',
                   samples=[], window_ms=[], bounds=[], verified=[], interactions=[], metrics={})
     def interrupt(sig, frame):

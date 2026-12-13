@@ -61,6 +61,9 @@ impl Host {
             ))))
             .with_host_actions(Arc::new(LinuxHostActions::new(None)))
             .build()?;
+        parts
+            .backend
+            .bind_restore_runtime_effects(Arc::new(crate::RestoreEffects))?;
         let hotkeys = openless_linux_host::fcitx5_available()
             .then(Fcitx5HotkeyListener::start)
             .and_then(Result::ok);

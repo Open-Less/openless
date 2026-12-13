@@ -20,6 +20,8 @@ path = "src/main.rs"
 anyhow = "1"
 async-channel = "2"
 chrono = "0.4"
+cpal = { path = "../../vendor/cpal-linux", default-features = false, features = ["pipewire", "pulseaudio"] }
+hound = "3.5"
 gpui = "=0.2.2"
 gpui-component = "=0.5.1"
 gpui-component-assets = "=0.5.1"

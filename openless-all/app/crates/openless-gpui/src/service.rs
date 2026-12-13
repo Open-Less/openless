@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
+    Guide,
+    Sync,
     Overview,
     Usage,
     History,
@@ -29,6 +31,8 @@ pub enum Page {
 impl Page {
     pub fn title(self) -> &'static str {
         match self {
+            Self::Guide => "desktopGuide.title",
+            Self::Sync => "cloudSyncE2ee.title",
             Self::Overview => "overview.title",
             Self::Usage => "shell.footer.usage",
             Self::History => "history.title",
@@ -49,6 +53,9 @@ impl Page {
 
 #[derive(Default)]
 pub struct Data {
+    pub sync: Option<openless_core::cloud_sync_e2ee::EncryptedSyncStatus>,
+    pub mic: Option<openless_core::PermissionState>,
+    pub accessibility: Option<openless_core::PermissionState>,
     pub history: Vec<DictationSession>,
     pub activity: BTreeMap<NaiveDate, ActivityDay>,
     pub apps: Vec<(String, u32)>,
@@ -72,6 +79,8 @@ impl Data {
     pub async fn load(backend: &OpenLessBackend, page: Page, query: String) -> Result<Self> {
         let mut data = Self::default();
         match page {
+            Page::Guide => {}
+            Page::Sync => data.sync = Some(backend.cloud_sync_e2ee_status()?),
             Page::Overview => {
                 data.history = backend.list_history()?;
                 let today = Local::now().date_naive();
@@ -175,11 +184,25 @@ impl Data {
                     .services()
                     .platform
                     .microphone_devices()
-                    .await?
+                    .await
+                    .unwrap_or_default()
                     .into_iter()
                     .map(|device| device.name)
                     .collect();
             }
+        }
+        if matches!(page, Page::Guide | Page::Settings) {
+            let platform = &backend.services().platform;
+            data.mic = platform
+                .microphone_permission()
+                .await
+                .ok()
+                .map(|status| status.microphone);
+            data.accessibility = platform
+                .accessibility_permission()
+                .await
+                .ok()
+                .map(|status| status.accessibility);
         }
         Ok(data)
     }

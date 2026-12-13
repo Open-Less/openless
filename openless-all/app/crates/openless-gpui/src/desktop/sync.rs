@@ -1,0 +1,456 @@
+use super::{Desktop, Message, Page};
+use gpui::{Context, Div, Entity, Window, div, prelude::*};
+use gpui_component::input::{Input, InputState};
+use openless_core::cloud_sync_e2ee::{
+    AuthState, CONSENT_VERSION, ConflictSide, ConsentScope, EnableStep, EncryptedSyncSignIn,
+    EncryptedSyncSignInResult, KeyState, RestoreMode, RestorePreview, SyncConflictChoice,
+};
+use std::{collections::BTreeMap, time::Duration};
+
+pub(crate) enum SyncEvent {
+    Login(EncryptedSyncSignIn),
+    LoginFinished,
+    Prepared(EnableStep, Option<String>),
+    Review(RestorePreview),
+    Completed,
+}
+
+pub(super) struct SyncUi {
+    epoch: u64,
+    login: Option<EncryptedSyncSignIn>,
+    prepare: Option<(EnableStep, Option<String>)>,
+    review: Option<RestorePreview>,
+    choices: BTreeMap<String, ConflictSide>,
+    mode: Option<RestoreMode>,
+    password: Entity<InputState>,
+    confirm: Entity<InputState>,
+}
+
+impl SyncUi {
+    pub fn new(window: &mut Window, cx: &mut Context<Desktop>) -> Self {
+        Self {
+            epoch: 0,
+            login: None,
+            prepare: None,
+            review: None,
+            choices: BTreeMap::new(),
+            mode: None,
+            password: cx.new(|cx| InputState::new(window, cx).masked(true)),
+            confirm: cx.new(|cx| InputState::new(window, cx).masked(true)),
+        }
+    }
+}
+
+impl Desktop {
+    pub(super) fn leave_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(flow) = self.sync.login.take() {
+            let backend = self.backend.clone();
+            tokio::spawn(async move {
+                let _ = backend
+                    .cloud_sync_e2ee_cancel_sign_in(flow.authorization_session_id)
+                    .await;
+            });
+        }
+        let epoch = self.sync.epoch + 1;
+        self.sync = SyncUi::new(window, cx);
+        self.sync.epoch = epoch;
+    }
+
+    pub(super) fn receive_sync(
+        &mut self,
+        epoch: u64,
+        event: SyncEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != Page::Sync || self.sync.epoch != epoch {
+            if let SyncEvent::Login(login) = event {
+                let backend = self.backend.clone();
+                tokio::spawn(async move {
+                    let _ = backend
+                        .cloud_sync_e2ee_cancel_sign_in(login.authorization_session_id)
+                        .await;
+                });
+            }
+            return;
+        }
+        match event {
+            SyncEvent::Login(flow) => self.sync.login = Some(flow),
+            SyncEvent::LoginFinished => self.sync.login = None,
+            SyncEvent::Prepared(step, revision) => self.sync.prepare = Some((step, revision)),
+            SyncEvent::Review(preview) => {
+                self.sync.review = Some(preview);
+                self.sync.choices.clear();
+                self.sync.mode = None;
+            }
+            SyncEvent::Completed => self.leave_sync(window, cx),
+        }
+        self.reload(cx);
+    }
+
+    fn sign_in(&mut self, cx: &mut Context<Self>) {
+        let backend = self.backend.clone();
+        let sender = self.sender.clone();
+        let epoch = self.sync.epoch;
+        self.perform(cx, async move {
+            let flow = backend.cloud_sync_e2ee_begin_sign_in().await?;
+            let id = flow.authorization_session_id.clone();
+            let mut interval = flow.interval_seconds.max(1);
+            if sender
+                .send(Message::Sync(epoch, Box::new(SyncEvent::Login(flow))))
+                .await
+                .is_err()
+            {
+                backend.cloud_sync_e2ee_cancel_sign_in(id).await?;
+                return Ok(());
+            }
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(interval)).await;
+                    match backend.cloud_sync_e2ee_poll_sign_in(id.clone()).await {
+                        Ok(EncryptedSyncSignInResult::Pending { slow_down }) => {
+                            if slow_down {
+                                interval = interval.saturating_add(5);
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+                let _ = sender
+                    .send(Message::Sync(epoch, Box::new(SyncEvent::LoginFinished)))
+                    .await;
+            });
+            Ok(())
+        });
+    }
+
+    pub(super) fn sync_page(&self, cx: &Context<Self>) -> Div {
+        let Some(status) = self.data.sync.as_ref() else {
+            return div();
+        };
+        let backend = self.backend.clone();
+        let sender = self.sender.clone();
+        let epoch = self.sync.epoch;
+        let mut panel = self
+            .card()
+            .child(self.label(self.t("cloudSyncE2ee.description")));
+        if let Some(flow) = &self.sync.login {
+            let url = flow.verification_uri.clone();
+            let code = flow.user_code.clone();
+            return panel.child(code.clone()).child(
+                self.row()
+                    .child(self.button(
+                        "copy-code",
+                        self.t("common.copy"),
+                        cx,
+                        move |view, _, cx| view.copy(code.clone(), cx),
+                    ))
+                    .child(self.button(
+                        "open-login",
+                        self.t("marketplace.oauth.openBrowserBtn"),
+                        cx,
+                        move |_, _, cx| cx.open_url(&url),
+                    ))
+                    .child(self.button(
+                        "cancel-login",
+                        self.t("common.cancel"),
+                        cx,
+                        |view, window, cx| {
+                            view.leave_sync(window, cx);
+                            view.reload(cx);
+                        },
+                    )),
+            );
+        }
+        if status.auth_state != AuthState::SignedIn {
+            return panel.child(self.button(
+                "sign-in",
+                self.t("cloudSyncE2ee.signIn"),
+                cx,
+                |view, _, cx| view.sign_in(cx),
+            ));
+        }
+        if let Some(account) = &status.account {
+            panel = panel.child(
+                self.row()
+                    .justify_between()
+                    .child(account.login.clone())
+                    .child(self.button(
+                        "sign-out",
+                        self.t("cloudSyncE2ee.signOut"),
+                        cx,
+                        |view, _, cx| {
+                            let backend = view.backend.clone();
+                            view.perform(cx, async move {
+                                backend.cloud_sync_e2ee_sign_out().await?;
+                                Ok(())
+                            });
+                        },
+                    )),
+            );
+        }
+        if let Some(error) = &status.last_error {
+            panel = panel.child(self.label(error.code.clone()));
+        }
+        if let Some(preview) = &self.sync.review {
+            return self.review(panel, preview, cx);
+        }
+        if status.consent_version.as_deref() != Some(CONSENT_VERSION)
+            || (!status.enabled && self.sync.prepare.is_none())
+        {
+            let scope = ConsentScope {
+                service_origin: status.service_origin.clone(),
+                account_id: status
+                    .account
+                    .as_ref()
+                    .map(|account| account.github_id.clone()),
+                vault_id: status.vault_id.clone(),
+            };
+            for key in [
+                "protocolTitle",
+                "protocolIntro",
+                "protocolPassword",
+                "protocolEncryption",
+                "protocolExcluded",
+                "protocolCheck",
+            ] {
+                panel = panel.child(self.t(&format!("cloudSyncE2ee.{key}")));
+            }
+            return panel.child(self.button(
+                "consent",
+                self.t("cloudSyncE2ee.protocolConfirm"),
+                cx,
+                move |view, _, cx| {
+                    let backend = backend.clone();
+                    let sender = sender.clone();
+                    let scope = scope.clone();
+                    view.perform(cx, async move {
+                        let response = backend
+                            .cloud_sync_e2ee_prepare_enable(CONSENT_VERSION.into(), Some(scope))
+                            .await?;
+                        let event = SyncEvent::Prepared(
+                            response.next_step,
+                            response.status.remote_revision,
+                        );
+                        let _ = sender.send(Message::Sync(epoch, Box::new(event))).await;
+                        Ok(())
+                    });
+                },
+            ));
+        }
+        let create = matches!(self.sync.prepare, Some((EnableStep::Create, _)));
+        if create || status.key_state == KeyState::Locked {
+            let revision = self
+                .sync
+                .prepare
+                .as_ref()
+                .and_then(|(_, revision)| revision.clone())
+                .or_else(|| status.remote_revision.clone());
+            let title = self.t(if create {
+                "cloudSyncE2ee.setPassword"
+            } else {
+                "cloudSyncE2ee.unlock"
+            });
+            return panel
+                .child(self.label(self.t("cloudSyncE2ee.password")))
+                .child(Input::new(&self.sync.password))
+                .when(create, |panel| {
+                    panel
+                        .child(self.label(self.t("cloudSyncE2ee.passwordPolicy")))
+                        .child(Input::new(&self.sync.confirm))
+                })
+                .child(self.button("unlock", title, cx, move |view, _, cx| {
+                    let password = view.sync.password.read(cx).value().to_string();
+                    let confirmation = view.sync.confirm.read(cx).value().to_string();
+                    let revision = revision.clone();
+                    let backend = backend.clone();
+                    let sender = sender.clone();
+                    view.perform(cx, async move {
+                        if create {
+                            backend
+                                .cloud_sync_e2ee_create(
+                                    password,
+                                    confirmation,
+                                    false,
+                                    CONSENT_VERSION.into(),
+                                    revision.ok_or_else(|| {
+                                        anyhow::anyhow!("Missing backup revision")
+                                    })?,
+                                )
+                                .await?;
+                        } else {
+                            backend.cloud_sync_e2ee_unlock(password, false).await?;
+                        }
+                        let _ = sender
+                            .send(Message::Sync(epoch, Box::new(SyncEvent::Completed)))
+                            .await;
+                        Ok(())
+                    });
+                }));
+        }
+        if let Some(revision) = status.remote_revision.clone() {
+            panel = panel.child(self.button(
+                "review",
+                self.t("cloudSyncE2ee.restore"),
+                cx,
+                move |view, _, cx| {
+                    let backend = view.backend.clone();
+                    let sender = view.sender.clone();
+                    let revision = revision.clone();
+                    view.perform(cx, async move {
+                        let preview = backend.cloud_sync_e2ee_preview_restore(revision).await?;
+                        let _ = sender
+                            .send(Message::Sync(epoch, Box::new(SyncEvent::Review(preview))))
+                            .await;
+                        Ok(())
+                    });
+                },
+            ));
+        }
+        if let Some(id) = status.task_id.clone() {
+            panel = panel.child(self.button(
+                "cancel-sync",
+                self.t("cloudSyncE2ee.cancelTask"),
+                cx,
+                move |view, _, cx| {
+                    if let Err(error) = view.backend.cloud_sync_e2ee_cancel(id.clone()) {
+                        view.notice = Some(error.to_string());
+                    }
+                    view.reload(cx);
+                },
+            ));
+        }
+        panel.child(
+            self.row()
+                .child(self.button(
+                    "sync-now",
+                    self.t("cloudSyncE2ee.syncNow"),
+                    cx,
+                    |view, _, cx| {
+                        let backend = view.backend.clone();
+                        view.perform(cx, async move {
+                            backend.cloud_sync_e2ee_sync_now().await?;
+                            Ok(())
+                        });
+                    },
+                ))
+                .child(
+                    self.button("lock", self.t("cloudSyncE2ee.lock"), cx, |view, _, cx| {
+                        let backend = view.backend.clone();
+                        view.perform(cx, async move {
+                            backend.cloud_sync_e2ee_lock().await?;
+                            Ok(())
+                        });
+                    }),
+                ),
+        )
+    }
+
+    fn review(&self, mut panel: Div, preview: &RestorePreview, cx: &Context<Self>) -> Div {
+        panel = panel.child(self.t("cloudSyncE2ee.restoreDescription"));
+        for (kind, count) in &preview.counts {
+            panel = panel.child(
+                self.row()
+                    .justify_between()
+                    .child(kind.clone())
+                    .child(count.to_string()),
+            );
+        }
+        for (key, mode) in [
+            ("merge", RestoreMode::Merge),
+            ("replace", RestoreMode::Replace),
+            ("keepLocal", RestoreMode::KeepLocal),
+        ] {
+            panel = panel.child(
+                self.button(
+                    key,
+                    self.t(&format!("cloudSyncE2ee.{key}")),
+                    cx,
+                    move |view, _, cx| {
+                        view.sync.mode = Some(mode);
+                        cx.notify();
+                    },
+                )
+                .when(self.sync.mode == Some(mode), |button| {
+                    button.bg(self.colors.muted)
+                }),
+            );
+        }
+        if self.sync.mode == Some(RestoreMode::Merge) {
+            panel = panel.child(self.label(self.t("cloudSyncE2ee.mergeOverwriteDirection")));
+            for (index, conflict) in preview.conflicts.iter().enumerate() {
+                let mut row = self
+                    .row()
+                    .child(div().flex_1().child(conflict.kind.clone()));
+                for (key, side) in [
+                    ("conflictLocal", ConflictSide::Local),
+                    ("conflictCloud", ConflictSide::Cloud),
+                ] {
+                    let id = conflict.id.clone();
+                    let selected = self.sync.choices.get(&id) == Some(&side);
+                    row = row.child(
+                        self.button(
+                            (key, index),
+                            self.t(&format!("cloudSyncE2ee.{key}")),
+                            cx,
+                            move |view, _, cx| {
+                                view.sync.choices.insert(id.clone(), side);
+                                cx.notify();
+                            },
+                        )
+                        .when(selected, |button| button.bg(self.colors.muted)),
+                    );
+                }
+                panel = panel.child(row);
+            }
+        } else if self.sync.mode == Some(RestoreMode::Replace) {
+            panel = panel.child(self.label(self.t("cloudSyncE2ee.replaceWarning")));
+        }
+        if let Some(mode) = self.sync.mode.filter(|mode| {
+            *mode != RestoreMode::Merge || self.sync.choices.len() == preview.conflicts.len()
+        }) {
+            let preview_id = preview.preview_id.clone();
+            panel = panel.child(self.button(
+                "apply",
+                self.t("cloudSyncE2ee.applyRestore"),
+                cx,
+                move |view, _, cx| {
+                    let choices = if mode == RestoreMode::Merge {
+                        view.sync
+                            .choices
+                            .iter()
+                            .map(|(id, side)| SyncConflictChoice {
+                                id: id.clone(),
+                                side: *side,
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let backend = view.backend.clone();
+                    let sender = view.sender.clone();
+                    let epoch = view.sync.epoch;
+                    let id = preview_id.clone();
+                    view.perform(cx, async move {
+                        backend
+                            .cloud_sync_e2ee_apply_restore(id, mode, choices)
+                            .await?;
+                        let _ = sender
+                            .send(Message::Sync(epoch, Box::new(SyncEvent::Completed)))
+                            .await;
+                        Ok(())
+                    });
+                },
+            ));
+        }
+        panel.child(self.button(
+            "cancel-review",
+            self.t("common.cancel"),
+            cx,
+            |view, _, cx| {
+                view.sync.review = None;
+                cx.notify();
+            },
+        ))
+    }
+}

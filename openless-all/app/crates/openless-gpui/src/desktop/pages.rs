@@ -11,6 +11,8 @@ impl Desktop {
             return self.history(cx).into_any_element();
         }
         let body = match self.page {
+            Page::Guide => unreachable!(),
+            Page::Sync => self.sync_page(cx),
             Page::Overview => self.dashboard(window, cx),
             Page::Usage => self.usage(),
             Page::Vocabulary | Page::Corrections => self.dictionary(cx),
@@ -127,6 +129,7 @@ impl Desktop {
                                 .child(div().truncate().child(text.clone()))
                                 .child(view.label(item.created_at.clone()).truncate())
                                 .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.player = None;
                                     view.selected = Some(id.clone());
                                     cx.notify();
                                 })),
@@ -169,6 +172,7 @@ impl Desktop {
                         .id("entry-text")
                         .flex_1()
                         .overflow_y_scroll()
+                        .child(self.history_actions(entry, cx))
                         .child(entry.final_text.clone())
                         .when(entry.raw_transcript != entry.final_text, |column| {
                             column
@@ -473,8 +477,10 @@ impl Desktop {
             .child(
                 self.row()
                     .child(self.link("services", "modal.sections.services", Page::Services, cx))
+                    .child(self.link("sync", "modal.sections.cloudServices", Page::Sync, cx))
                     .child(self.link("models", "modal.serviceViews.models", Page::Models, cx)),
             )
+            .child(self.link("guide", "desktopGuide.reopen", Page::Guide, cx))
             .child(self.label(self.t("settings.theme.label")));
         let mut themes = self.row();
         for theme in ["system", "light", "dark"] {
@@ -558,30 +564,26 @@ impl Desktop {
                 .when(selected, |button| button.bg(self.colors.muted)),
             );
         }
-        panel.child(self.label(format!("OpenLess {}", env!("CARGO_PKG_VERSION"))))
+        panel
+            .child(self.permission_controls(cx))
+            .child(self.label(format!("OpenLess {}", env!("CARGO_PKG_VERSION"))))
     }
 
     fn services(&self, cx: &Context<Self>) -> Div {
         let mut panel =
             self.card()
                 .child(self.link("models", "modal.serviceViews.models", Page::Models, cx));
-        for (kind, key, provider) in [
-            (ChannelKind::Asr, "overview.asrKind", "openai-compatible"),
-            (ChannelKind::Llm, "overview.llmKind", "custom"),
+        for (kind, key) in [
+            (ChannelKind::Asr, "overview.asrKind"),
+            (ChannelKind::Llm, "overview.llmKind"),
         ] {
             panel = panel.child(self.row().child(div().flex_1().child(self.t(key))).child(
                 self.button(
                     key,
                     self.t("settings.channels.add"),
                     cx,
-                    move |view, _, cx| {
-                        let backend = view.backend.clone();
-                        view.perform(cx, async move {
-                            backend
-                                .create_channel(kind, provider.into(), "OpenAI Compatible".into())
-                                .await?;
-                            Ok(())
-                        });
+                    move |view, window, cx| {
+                        view.present(Dialog::Channel(kind, String::new()), window, cx);
                     },
                 ),
             ));
@@ -594,10 +596,25 @@ impl Desktop {
             {
                 let target = channel.id.clone();
                 let edit = target.clone();
+                let validate = target.clone();
+                let status = match &channel.last_test {
+                    Some(test) if test.ok => "settings.channels.passed",
+                    Some(_) => "settings.channels.failedPlain",
+                    None => "settings.channels.notVerified",
+                };
                 panel = panel.child(
                     self.row()
                         .child(div().flex_1().child(channel.name.clone()))
                         .child(self.label(channel.provider_type.clone()))
+                        .child(self.label(self.t(status)))
+                        .child(self.button(
+                            ("verify", i),
+                            self.t("settings.channels.verify"),
+                            cx,
+                            move |view, _, cx| {
+                                view.validate_channel(kind, validate.clone(), cx);
+                            },
+                        ))
                         .child(self.button(
                             ("edit", i),
                             self.t("settings.channels.edit"),

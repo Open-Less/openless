@@ -23,6 +23,9 @@ enum Message {
     Resync,
     Loaded(u64, Result<Data>),
     Finished(u64, Result<()>),
+    PlaybackEnded(Arc<std::sync::atomic::AtomicBool>, Result<()>),
+    HistoryPreview(String, String),
+    Sync(u64, Box<desktop::SyncEvent>),
     Failure(String),
     Host(HostAction),
     #[cfg(not(target_os = "linux"))]
@@ -56,6 +59,8 @@ fn main() -> Result<()> {
     let backend = host.backend.clone();
     #[cfg(not(target_os = "linux"))]
     let backend = native::open(&dir)?;
+    #[cfg(not(target_os = "linux"))]
+    backend.bind_restore_runtime_effects(Arc::new(RestoreEffects))?;
     #[cfg(not(target_os = "linux"))]
     executor.block_on(backend.start())?;
     let settings = preferences::load(&dir).map_err(anyhow::Error::msg)?;
@@ -182,4 +187,19 @@ fn main() -> Result<()> {
     #[cfg(not(target_os = "linux"))]
     executor.block_on(backend.shutdown())?;
     Ok(())
+}
+
+struct RestoreEffects;
+
+impl openless_core::config::RestoreRuntimeEffects for RestoreEffects {
+    fn apply_target(
+        &self,
+        target: openless_core::UserPreferences,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), openless_core::BackendError>> + Send>>
+    {
+        Box::pin(async move {
+            openless_core::net::set_use_system_proxy(target.use_system_proxy);
+            Ok(())
+        })
+    }
 }

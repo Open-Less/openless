@@ -129,16 +129,21 @@ try {
     $windows.wix.version = $wixVersion
     Copy-Item -LiteralPath (Join-Path $source 'icons') -Destination $project -Recurse
     $resources = @{}
+    $staging = Join-Path $project 'resources'
+    [IO.Directory]::CreateDirectory($staging) | Out-Null
     foreach ($entry in $config.bundle.resources.GetEnumerator()) {
         $resource = (Get-Item -LiteralPath (Join-Path $source $entry.Key)).FullName
         if ($resource -match '\.(exe|dll)$') { throw "Unexpected desktop resource: $resource" }
-        $resources[$resource] = $entry.Value
+        $filename = [IO.Path]::GetFileName($resource)
+        [IO.File]::Copy($resource, (Join-Path $staging $filename), $false)
+        $resources["resources/$filename"] = $entry.Value
         $expected[$entry.Value] = (Get-FileHash -LiteralPath $resource).Hash
     }
     $config.bundle.resources = $resources
 
     $hook = (Get-Item -LiteralPath (Join-Path $source $windows.nsis.installerHooks)).FullName
-    $windows.nsis.installerHooks = $hook
+    Copy-Item -LiteralPath $hook -Destination $project
+    $windows.nsis.installerHooks = [IO.Path]::GetFileName($hook)
     $hookText = Get-Content -Raw -LiteralPath $hook
     $fragment = Get-Item -LiteralPath (Join-Path $source $windows.wix.fragmentPaths[0])
     $xml = (Get-Content -Raw -LiteralPath $fragment.FullName).Replace('{{version}}', $version)

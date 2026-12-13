@@ -1,9 +1,6 @@
 use super::{Desktop, Dialog, Page, UiPreferences};
 use gpui::{Context, Window};
-use openless_core::{
-    ChannelKind, CredentialKey, CredentialNamespace, SecretValue, SettingsUpdateOptions,
-    UserPreferences, settings::NoopSettingsRuntime,
-};
+use openless_core::{SettingsUpdateOptions, UserPreferences, settings::NoopSettingsRuntime};
 
 impl Desktop {
     pub(super) fn item_label(&self, page: Page, id: &str) -> String {
@@ -98,12 +95,6 @@ impl Desktop {
             .to_string();
         let backend = self.backend.clone();
         match dialog {
-            Dialog::Welcome => {
-                if self.preference(window, cx, |prefs| prefs.onboarding_completed = true) {
-                    self.dismiss(window, cx);
-                    self.navigate(Page::Services, window, cx);
-                }
-            }
             Dialog::Delete(page, id) => self.perform(cx, async move {
                 match page {
                     Page::History | Page::QuickNote => backend.delete_history(&id)?,
@@ -123,16 +114,7 @@ impl Desktop {
                 backend.update_style_pack(pack)?;
                 Ok(())
             }),
-            Dialog::Channel(kind, id) => self.perform(cx, async move {
-                anyhow::ensure!(!value.trim().is_empty(), "API key required");
-                let (namespace, account) = match kind {
-                    ChannelKind::Asr => (CredentialNamespace::Asr, "asr.api_key"),
-                    ChannelKind::Llm => (CredentialNamespace::Llm, "ark.api_key"),
-                };
-                let key = CredentialKey::new(namespace, Some(id), account)?;
-                backend.set_credential(key, SecretValue::new(value)).await?;
-                Ok(())
-            }),
+            Dialog::Channel(kind, id) => self.save_channel(kind, id, value, cx),
         }
     }
 

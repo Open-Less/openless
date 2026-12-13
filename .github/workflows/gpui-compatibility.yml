@@ -84,7 +84,14 @@ jobs:
               sudo apt-get update -q
               sudo apt-get install -y --no-install-recommends \
                 xauth xvfb openbox dbus-x11 xdotool scrot fonts-noto-cjk mesa-vulkan-drivers \
+                libxkbcommon-x11-0 libgl1-mesa-dri libvulkan1 libegl1 pulseaudio pulseaudio-utils \
                 tesseract-ocr tesseract-ocr-chi-sim "$WORK/$PACKAGE"
+              export XDG_RUNTIME_DIR="$WORK/runtime"
+              mkdir -m 700 "$XDG_RUNTIME_DIR"
+              export WGPU_BACKEND=vulkan
+              pulseaudio --start --exit-idle-time=-1
+              pactl load-module module-null-sink sink_name=OpenLessQA
+              pactl set-default-source OpenLessQA.monitor
               exe=$(command -v openless)
               ;;
             Windows)
@@ -109,7 +116,14 @@ jobs:
           esac
           run=(python scripts/qa/gpui-desktop.py --bin "$exe" --out "$WORK/report/published" --suite full)
           if [[ "$RUNNER_OS" == Linux ]]; then
-            xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -c 'openbox & exec "$@"' _ "${run[@]}"
+            xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -c '
+              openbox &
+              for attempt in {1..50}; do
+                if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id"; then break; fi
+                sleep 0.1
+              done
+              exec "$@"
+            ' _ "${run[@]}"
           else
             "${run[@]}"
           fi

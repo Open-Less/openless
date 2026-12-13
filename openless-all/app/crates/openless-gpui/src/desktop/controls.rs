@@ -52,7 +52,6 @@ impl Palette {
 
 #[derive(Clone)]
 pub(super) enum Dialog {
-    Welcome,
     Delete(Page, String),
     EditWord(String),
     EditStyle(String),
@@ -324,7 +323,7 @@ impl Desktop {
                     }
                 }
             }
-            Page::Services | Page::Settings | Page::Models => {
+            Page::Services | Page::Settings | Page::Models | Page::Sync => {
                 header = header.child(self.link("close", "common.close", self.return_page, cx));
             }
             _ => {
@@ -358,6 +357,12 @@ impl Desktop {
     }
 
     pub(super) fn present(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        if let Dialog::Channel(_, id) = &dialog {
+            self.channel = Some(super::channel::Editor::new(self, id, window, cx));
+        }
         let initial = match &dialog {
             Dialog::EditWord(id) => self
                 .data
@@ -383,7 +388,7 @@ impl Desktop {
         if let Some(value) = initial {
             field.update(cx, |state, cx| state.set_value(value, window, cx));
         }
-        if !matches!(dialog, Dialog::Welcome | Dialog::Delete(..)) {
+        if !matches!(dialog, Dialog::Delete(..)) {
             field.update(cx, |state, cx| state.focus(window, cx));
         }
         self.dialog = Some(dialog);
@@ -392,6 +397,7 @@ impl Desktop {
     }
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.channel = None;
         self.dialog = None;
         self.dialog_field = None;
         window.focus(&self.focus);
@@ -401,10 +407,10 @@ impl Desktop {
     pub(super) fn render_dialog(&self, cx: &Context<Self>) -> Stateful<Div> {
         let dialog = self.dialog.as_ref().unwrap();
         let title = self.t(match dialog {
-            Dialog::Welcome => "desktopGuide.title",
             Dialog::Delete(..) => "common.delete",
             Dialog::EditWord(_) => "vocab.editTitle",
             Dialog::EditStyle(_) => "style.customPromptTitle",
+            Dialog::Channel(_, id) if id.is_empty() => "settings.channels.add",
             Dialog::Channel(..) => "settings.channels.edit",
         });
         let mut panel = self.card().w(px(440.)).p_6().shadow_lg().gap_4().child(
@@ -414,40 +420,18 @@ impl Desktop {
                 .child(title),
         );
         match dialog {
-            Dialog::Welcome => {
-                panel = panel
-                    .child(self.t("desktopGuide.intro"))
-                    .child(self.label(self.t("desktopGuide.welcomeBody")))
-            }
             Dialog::Delete(page, id) => {
                 let summary = self.item_label(*page, id);
                 panel = panel.child(div().truncate().child(summary));
             }
-            Dialog::Channel(_, id) => {
-                let name = self
-                    .data
-                    .channels
-                    .iter()
-                    .find(|(_, channel)| channel.id == *id)
-                    .map(|(_, channel)| channel.name.clone())
-                    .unwrap_or_default();
-                panel = panel
-                    .child(format!("{name} · API Key"))
-                    .child(Input::new(self.dialog_field.as_ref().unwrap()));
-            }
+            Dialog::Channel(..) => panel = self.channel.as_ref().unwrap().render(panel, self),
             _ => panel = panel.child(Input::new(self.dialog_field.as_ref().unwrap())),
         }
-        let welcome = matches!(dialog, Dialog::Welcome);
-        let cancel = self.t(if welcome {
-            "desktopGuide.later"
-        } else {
-            "common.cancel"
-        });
-        let confirm = self.t(if welcome {
-            "desktopGuide.start"
-        } else {
-            "common.confirmAction"
-        });
+        if let Some(error) = &self.notice {
+            panel = panel.child(self.label(error.clone()));
+        }
+        let cancel = self.t("common.cancel");
+        let confirm = self.t("common.confirmAction");
         panel = panel.child(
             self.row()
                 .justify_end()

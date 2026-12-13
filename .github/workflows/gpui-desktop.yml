@@ -21,8 +21,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: gpui-packages-${{ github.ref }}-${{ inputs.suite || 'smoke' }}
-  cancel-in-progress: true
+  group: gpui-packages-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   desktop:
@@ -39,7 +39,7 @@ jobs:
       APP: openless-all/app/crates/openless-gpui
       CARGO_TERM_COLOR: never
       MACOSX_DEPLOYMENT_TARGET: '14.0'
-      SUITE: ${{ inputs.suite || 'smoke' }}
+      SUITE: ${{ inputs.suite || 'full' }}
     steps:
       - uses: actions/checkout@v6
         with:

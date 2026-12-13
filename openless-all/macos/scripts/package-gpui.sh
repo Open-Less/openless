@@ -38,5 +38,19 @@ codesign --verify --strict "$work/OpenLess.app"
 ln -s /Applications "$work/Applications"
 dmg="$output/OpenLess-GPUI-$(uname -m).dmg"
 hdiutil create -volname OpenLess -srcfolder "$work" -format UDZO "$dmg"
-hdiutil verify "$dmg"
+for attempt in 1 2 3 4 5; do
+  if hdiutil verify "$dmg" > "$RUN_ROOT/verify.log" 2>&1; then break; fi
+  if [[ "$attempt" == 5 ]] || ! grep -q 'Resource temporarily unavailable' "$RUN_ROOT/verify.log"; then
+    cat "$RUN_ROOT/verify.log" >&2
+    exit 1
+  fi
+  sleep "$attempt"
+done
+mount="$RUN_ROOT/verified-dmg"
+hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
+trap 'hdiutil detach "$mount"; rm -rf "$work"' EXIT
+codesign --verify --strict "$mount/OpenLess.app"
+cmp "$contents/MacOS/openless" "$mount/OpenLess.app/Contents/MacOS/openless"
+hdiutil detach "$mount"
+trap 'rm -rf "$work"' EXIT
 mv "$work/OpenLess.app" "$RUN_ROOT/OpenLess.app"

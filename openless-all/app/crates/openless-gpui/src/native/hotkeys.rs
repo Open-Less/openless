@@ -24,6 +24,7 @@ use std::{
     cell::RefCell,
     rc::Rc,
     sync::{mpsc, Arc, Weak},
+    time::Instant,
 };
 
 #[cfg(windows)]
@@ -45,12 +46,40 @@ pub(crate) fn status() -> HotkeyStatus {
 #[must_use = "keep this guard on the application thread while shortcuts are enabled"]
 pub struct Hotkeys {
     subscription: tokio::task::JoinHandle<()>,
+    active: Arc<Mutex<bool>>,
     #[cfg(windows)]
     _queue: queue::Queue,
     _main_thread: std::marker::PhantomData<Rc<()>>,
 }
 
+struct PhysicalPress {
+    valid_from: Instant,
+    held: Option<u64>,
+}
+
+impl PhysicalPress {
+    fn accept(&mut self, event: HotkeyEvent) -> bool {
+        match event {
+            HotkeyEvent::Pressed { at, press_id } => {
+                if at < self.valid_from || self.held.is_some() {
+                    return false;
+                }
+                self.held = Some(press_id);
+            }
+            HotkeyEvent::Released { press_id, .. } => {
+                if self.held != Some(press_id) {
+                    return false;
+                }
+                self.held = None;
+            }
+            _ => {}
+        }
+        true
+    }
+}
+
 struct Listener {
+    press: Arc<Mutex<PhysicalPress>>,
     backend: Arc<OpenLessBackend>,
     monitor: HotkeyMonitor,
     events: mpsc::Sender<HotkeyEvent>,
@@ -88,6 +117,8 @@ pub fn start_hotkeys(backend: Arc<OpenLessBackend>) -> Result<Hotkeys> {
     let listener = Listener::install(backend.clone()).inspect_err(|error| failed(error))?;
     LISTENER.with(|slot| *slot.borrow_mut() = Some(listener));
     hotkey::set_esc_exclusive(backend.dictation_cancel_target().is_some());
+    let active = Arc::new(Mutex::new(true));
+    let subscription_active = active.clone();
     let subscription = executor().spawn(async move {
         loop {
             let rebind = match events.recv().await {
@@ -100,6 +131,10 @@ pub fn start_hotkeys(backend: Arc<OpenLessBackend>) -> Result<Hotkeys> {
                 Err(EventRecvError::Closed) => break,
                 Err(EventRecvError::Empty) => continue,
             };
+            let active = subscription_active.lock();
+            if !*active {
+                break;
+            }
             hotkey::set_esc_exclusive(backend.dictation_cancel_target().is_some());
             if rebind {
                 notify();
@@ -107,6 +142,7 @@ pub fn start_hotkeys(backend: Arc<OpenLessBackend>) -> Result<Hotkeys> {
         }
     });
     Ok(Hotkeys {
+        active,
         subscription,
         #[cfg(windows)]
         _queue: queue,
@@ -116,6 +152,7 @@ pub fn start_hotkeys(backend: Arc<OpenLessBackend>) -> Result<Hotkeys> {
 
 impl Drop for Hotkeys {
     fn drop(&mut self) {
+        *self.active.lock() = false;
         self.subscription.abort();
         let listener = LISTENER.with(|slot| slot.borrow_mut().take());
         drop(listener);
@@ -137,7 +174,10 @@ fn failed(error: &anyhow::Error) {
 
 fn refresh() {
     LISTENER.with(|slot| {
-        if let Some(listener) = slot.borrow_mut().as_mut() {
+        let Ok(mut slot) = slot.try_borrow_mut() else {
+            return;
+        };
+        if let Some(listener) = slot.as_mut() {
             if let Err(error) = listener.rebind() {
                 failed(&error);
                 log::warn!("hotkey registration failed: {error}");
@@ -169,9 +209,16 @@ fn bridge<T: Send + 'static>(
 impl Listener {
     fn install(backend: Arc<OpenLessBackend>) -> Result<Self> {
         let lifetime = Arc::new(());
+        let press = Arc::new(Mutex::new(PhysicalPress {
+            valid_from: Instant::now(),
+            held: None,
+        }));
+        let physical = press.clone();
         let core = backend.clone();
         let events = bridge("key-edges", &lifetime, move |event| {
-            handle_event(&core, event)
+            if physical.lock().accept(event) {
+                handle_event(&core, event);
+            }
         })?;
         let core = backend.clone();
         let combined = bridge(
@@ -188,7 +235,16 @@ impl Listener {
             },
         )?;
         let core = backend.clone();
+        let abort = combined.clone();
+        let physical = press.clone();
         let cancel = bridge("key-cancel", &lifetime, move |()| {
+            let now = Instant::now();
+            let mut state = physical.lock();
+            state.valid_from = now;
+            if let Some(press_id) = state.held {
+                let _ = abort.send(HotkeyCombinedEdge { press_id, at: now });
+            }
+            drop(state);
             let core = core.clone();
             let session = core.dictation_cancel_target();
             executor().spawn(async move {
@@ -196,8 +252,6 @@ impl Listener {
                     if let Err(error) = core.cancel_dictation(Some(id)).await {
                         log::debug!("cancel dictation: {error}");
                     }
-                } else {
-                    let _ = core.cancel_active_voice_session(None).await;
                 }
             });
         })?;
@@ -213,6 +267,7 @@ impl Listener {
         )
         .map_err(|e| anyhow!("{e}"))?;
         let mut listener = Self {
+            press,
             backend,
             monitor,
             events,
@@ -222,7 +277,14 @@ impl Listener {
             route: Route::Modifier,
             actions: Vec::new(),
         };
-        listener.rebind()?;
+        if let Err(error) = listener.rebind() {
+            // Keep a working dictation key when only a secondary shortcut is busy.
+            if listener.binding.is_none() {
+                return Err(error);
+            }
+            failed(&error);
+            log::warn!("secondary shortcut unavailable: {error}");
+        }
         Ok(listener)
     }
 
@@ -234,7 +296,16 @@ impl Listener {
             if self.binding.as_ref().is_none_or(|old| {
                 old.dictation != target.dictation || old.dictation_mode != target.dictation_mode
             }) {
-                self.register_dictation(&target)?;
+                // A settings transaction may swap a style or translation key with dictation.
+                self.actions.retain(|key| key.binding != target.dictation);
+                if let Err(error) = self.register_dictation(&target) {
+                    if let Some(old) = self.binding.clone() {
+                        if let Err(restore) = self.register_actions(&old) {
+                            log::warn!("restore shortcuts: {restore}");
+                        }
+                    }
+                    return Err(error);
+                }
             }
             let translation = (!builtin_shift(&target.translation))
                 .then(|| legacy_modifier_trigger(&target.translation))
@@ -314,6 +385,19 @@ impl Listener {
                 }
             }
         }
+        // A replaced registration may never receive its physical key-up. Close
+        // the old press as interrupted and ignore queued edges from that binding.
+        let now = Instant::now();
+        let mut physical = self.press.lock();
+        physical.valid_from = now;
+        if let Some(press_id) = physical.held {
+            let _ = self.combined.send(HotkeyCombinedEdge { press_id, at: now });
+            let _ = self.events.send(HotkeyEvent::Released {
+                at: now,
+                press_id,
+                combined: true,
+            });
+        }
         self.monitor.update_binding(HotkeyBinding {
             trigger: trigger.unwrap_or(HotkeyTrigger::Custom),
             mode: target.dictation_mode,
@@ -325,14 +409,19 @@ impl Listener {
     fn combo_sender(&self) -> Result<mpsc::Sender<ComboHotkeyEvent>> {
         let events = self.events.clone();
         let mut held = None;
+        let physical = self.press.clone();
         bridge("combo-edges", &self.lifetime, move |event| match event {
-            ComboHotkeyEvent::Pressed { at } if held.is_none() => {
+            ComboHotkeyEvent::Pressed { at } => {
+                let valid_from = physical.lock().valid_from;
+                if at < valid_from || held.is_some_and(|(_, started)| started >= valid_from) {
+                    return;
+                }
                 let press_id = hotkey::next_press_id();
-                held = Some(press_id);
+                held = Some((press_id, at));
                 let _ = events.send(HotkeyEvent::Pressed { at, press_id });
             }
             ComboHotkeyEvent::Released { at } => {
-                if let Some(press_id) = held.take() {
+                if let Some((press_id, _)) = held.take() {
                     let _ = events.send(HotkeyEvent::Released {
                         at,
                         press_id,
@@ -432,17 +521,21 @@ fn dispatch(core: &Arc<OpenLessBackend>, edge: Edge) {
     }
     let previous = core.snapshot().dictation.session_id;
     let backend = core.clone();
-    let mut task = executor().spawn(async move {
-        if let Err(error) = backend.dispatch_dictation_hotkey_edge(edge).await {
-            log::warn!("dictation hotkey: {error}");
-        }
-    });
-    // Hold releases must reach Core while capture is arming. Toggle and Auto
-    // preserve FIFO until submission, then let processing continue independently.
-    if matches!(core.get_preferences().hotkey.mode, HotkeyMode::Hold) {
-        return;
-    }
     executor().block_on(async {
+        let mut operation = Box::pin(async move {
+            if let Err(error) = backend.dispatch_dictation_hotkey_edge(edge).await {
+                log::warn!("dictation hotkey: {error}");
+            }
+        });
+        // Admit each Hold edge in native FIFO order before the next edge can
+        // run, without waiting for the microphone or recognition to finish.
+        if futures_util::poll!(operation.as_mut()).is_ready() {
+            return;
+        }
+        let mut task = executor().spawn(operation);
+        if matches!(core.get_preferences().hotkey.mode, HotkeyMode::Hold) {
+            return;
+        }
         if let Some(id) = previous {
             tokio::select! {
                 _ = &mut task => (),
@@ -456,6 +549,7 @@ fn dispatch(core: &Arc<OpenLessBackend>, edge: Edge) {
 
 #[derive(PartialEq, Eq, Clone)]
 enum Action {
+    QuickNote,
     Translation,
     SkipStyle,
     PreviousStyle,
@@ -475,6 +569,9 @@ impl Listener {
             requested.push((Action::Translation, &target.translation));
         }
         requested.push((Action::SkipStyle, &target.skip_auto_style));
+        if let Some(binding) = target.quick_note.as_ref() {
+            requested.push((Action::QuickNote, binding));
+        }
         if let Some(binding) = target.switch_style.as_ref() {
             requested.push((Action::PreviousStyle, binding));
         }
@@ -486,6 +583,7 @@ impl Listener {
         });
         self.actions
             .retain(|key| requested.contains(&(key.action.clone(), &key.binding)));
+        let mut failure = None;
         for (action, binding) in requested {
             if self
                 .actions
@@ -504,6 +602,14 @@ impl Listener {
                 ComboHotkeyEvent::Pressed { .. } if !held => {
                     held = true;
                     match &command {
+                        Action::QuickNote => {
+                            let core = core.clone();
+                            executor().spawn(async move {
+                                if let Err(error) = quick_note(&core).await {
+                                    log::warn!("quick note: {error}");
+                                }
+                            });
+                        }
                         Action::Translation => {
                             let _ = events.send(HotkeyEvent::TranslationModifierPressed);
                         }
@@ -528,7 +634,13 @@ impl Listener {
                 }
                 _ => {}
             })?;
-            let monitor = ComboHotkeyMonitor::start(binding.clone(), tx)?;
+            let monitor = match ComboHotkeyMonitor::start(binding.clone(), tx) {
+                Ok(monitor) => monitor,
+                Err(error) => {
+                    failure.get_or_insert_with(|| anyhow!("{error}"));
+                    continue;
+                }
+            };
             self.actions.push(ActionKey {
                 action,
                 binding: binding.clone(),
@@ -536,6 +648,34 @@ impl Listener {
                 _lifetime: lifetime,
             });
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
+}
+
+async fn quick_note(core: &OpenLessBackend) -> Result<()> {
+    use openless_core::{DictationOutputTarget, DictationStartOptions, DictationStopOptions};
+    match core.snapshot().dictation.phase {
+        DictationPhase::Idle => {
+            core.start_dictation_with_options(DictationStartOptions {
+                insert_text: false,
+                output_target: DictationOutputTarget::QuickNote,
+                ..Default::default()
+            })
+            .await?;
+        }
+        DictationPhase::Starting | DictationPhase::Recording
+            if matches!(
+                core.dictation_output_target(),
+                Some(DictationOutputTarget::QuickNote | DictationOutputTarget::Undecided)
+            ) =>
+        {
+            core.stop_dictation_with_options(DictationStopOptions {
+                quick_note: Some(true),
+                ..Default::default()
+            })
+            .await?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
