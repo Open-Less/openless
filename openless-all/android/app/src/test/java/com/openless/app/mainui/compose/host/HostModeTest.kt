@@ -11,6 +11,8 @@ import com.openless.app.mainui.compose.navigation.PrimaryNavigationState
 import com.openless.app.mainui.compose.navigation.reducePrimaryNavigation
 import com.openless.app.mainui.components.StyleSection
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Locale
 

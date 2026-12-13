@@ -105,7 +105,19 @@ class ComposeMainHost(
             }
         },
     )
-    private val restorationLedger = ComposeHostRestorationLedger(normalizedInitialRestoration)
+    private val restorationLedger = ComposeHostRestorationLedger(
+        ComposeActivityRestoration.toCompose(
+            Issue14Restoration(
+                route = normalizedInitialRestoration.route.lowercase(),
+                section = normalizedInitialRestoration.section.lowercase().replace('_', '-'),
+                scrollPositions = normalizedInitialRestoration.scrollPositions.mapKeys { (key, _) ->
+                    key.lowercase().replace('_', '-')
+                },
+                backStack = normalizedInitialRestoration.backStack.map { it.lowercase().replace('_', '-') },
+                uncertainMutation = normalizedInitialRestoration.uncertainMutation,
+            ),
+        ),
+    )
     private var started = false
     private var closed = false
 
