@@ -45,6 +45,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.geometry.Offset
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
 import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.bridge.Issue14UiError
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
@@ -120,12 +121,15 @@ fun VocabularyRoute(
     val selectFilter: (VocabularyFilter) -> Unit = { candidate ->
         applyVocabularyFilterSelection(candidate, { activeFilter = it }, onIntent)
     }
+    val visibleRows = remember(state.vocabulary, activeFilter) {
+        filterVocabularyRows(state.vocabulary, activeFilter)
+    }
     val listState = rememberLazyListState()
     val scrollPosition = remember {
-        mutableIntStateOf(initialScrollPosition.value)
+        mutableIntStateOf(0)
     }
-    var restorationApplied by remember {
-        mutableStateOf(initialScrollPosition.value == 0)
+    var pendingRestoration by remember {
+        mutableIntStateOf(initialScrollPosition.value)
     }
     val scrollCallback = rememberUpdatedState(onScrollPositionChanged)
     val scrollConnection = remember {
@@ -144,15 +148,21 @@ fun VocabularyRoute(
             }
         }
     }
-    LaunchedEffect(listState, visibleRows) {
+    LaunchedEffect(visibleRows, state.vocabularyLoading) {
         // Keep the saved pixel offset pending while the async vocabulary page
-        // is still empty. Applying it to an empty/short list would consume it
-        // through clamping, and a LazyColumn index is not a pixel offset.
-        if (!restorationApplied && visibleRows.isNotEmpty()) {
-            val consumed = listState.scrollBy(scrollPosition.intValue.toFloat())
-            scrollPosition.intValue = consumed.roundToInt().coerceAtLeast(0)
-            restorationApplied = true
-            scrollCallback.value(ScrollPositionPx(scrollPosition.intValue))
+        // is empty or too short. Applying it to an empty/short list would
+        // consume it through clamping, and a LazyColumn index is not a pixel
+        // offset. Re-apply only when the rows actually change.
+        val pending = pendingRestoration
+        if (pending > 0 && !state.vocabularyLoading && visibleRows.isNotEmpty()) {
+            snapshotFlow { listState.layoutInfo.totalItemsCount }
+                .first { count -> count >= 2 + visibleRows.size }
+            val consumed = listState.scrollBy(pending.toFloat()).roundToInt().coerceAtLeast(0)
+            if (consumed > 0) {
+                scrollPosition.intValue = (scrollPosition.intValue + consumed).coerceAtLeast(0)
+                scrollCallback.value(ScrollPositionPx(scrollPosition.intValue))
+            }
+            pendingRestoration = (pending - consumed).coerceAtLeast(0)
         }
     }
     val compactTitle by remember {
@@ -160,10 +170,6 @@ fun VocabularyRoute(
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 28
         }
     }
-    val visibleRows = remember(state.vocabulary, activeFilter) {
-        filterVocabularyRows(state.vocabulary, activeFilter)
-    }
-
     Column(
         modifier = modifier
             .fillMaxSize()

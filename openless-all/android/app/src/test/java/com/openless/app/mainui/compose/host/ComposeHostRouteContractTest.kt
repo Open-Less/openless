@@ -97,4 +97,13 @@ class ComposeHostRouteContractTest {
             scrollPositionRestoreIntent(state, ScrollPositionPx(19)),
         )
     }
+
+    @Test
+    fun vocabularyRestorationUsesPixelOffsetsRatherThanItemIndexes() {
+        val restored = scrollPositionRestoreIntent(
+            Issue14UiState(route = "vocabulary", section = "my-styles"),
+            ScrollPositionPx(640),
+        )
+        assertEquals(640, restored.value.scrollPositions["vocabulary:my-styles"])
+    }
 }
