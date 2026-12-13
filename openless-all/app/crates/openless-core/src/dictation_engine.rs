@@ -1308,10 +1308,14 @@ impl PipelineDictationEngine {
                 transcript.text = commands.clean(&transcript.text);
             }
             let original_asr_text = transcript.text.clone();
-            transcript.text = crate::correction::apply_correction_rules(
-                &transcript.text,
-                &context.correction_rules,
-            );
+            transcript.text = if local_fallback_used || local_won_race
+                || crate::dictation_context::is_local_asr_provider(&context.asr.provider_type)
+            {
+                crate::offline_speech_cleaner::OfflineSpeechCleaner::default()
+                    .clean(&transcript.text, &context.correction_rules)
+            } else {
+                crate::correction::apply_correction_rules(&transcript.text, &context.correction_rules)
+            };
             log::info!(
                 "[asr-diagnostics] session_id={} asr_chars={} asr_hash={} asr_near_duplicates={} corrected_chars={} corrected_hash={} corrected_near_duplicates={}",
                 session_id,
@@ -5666,7 +5670,7 @@ mod tests {
                 assert_eq!(calls.load(Ordering::SeqCst), 1);
                 assert_eq!(
                     result.polished_text,
-                    if polish_succeeds { "Hello" } else { "你好" }
+                    if polish_succeeds { "Hello" } else { "你好。" }
                 );
                 assert_eq!(result.polish_failed, !polish_succeeds);
             }
@@ -5681,7 +5685,7 @@ mod tests {
                 "offline",
             )
             .retryable(true))],
-            vec![transcript("本地识别")],
+            vec![transcript("嗯，本地识别")],
             Err(BackendError::new(BackendErrorCode::Provider, "offline")),
         );
         let session_id = SessionId::new();
@@ -5692,8 +5696,8 @@ mod tests {
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
-        assert_eq!(result.raw_text, "本地识别");
-        assert_eq!(result.polished_text, "本地识别");
+        assert_eq!(result.raw_text, "本地识别。");
+        assert_eq!(result.polished_text, "本地识别。");
         assert!(!result.polish_failed);
         // The cloud was unreachable a moment ago: no polish request at all.
         assert_eq!(polish_calls.load(Ordering::SeqCst), 0);
@@ -5725,7 +5729,7 @@ mod tests {
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
-        assert_eq!(result.polished_text, "本地识别");
+        assert_eq!(result.polished_text, "本地识别。");
         assert!(
             result.polish_failed,
             "a rejected key must not be hidden as offline"
@@ -5751,7 +5755,7 @@ mod tests {
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
-        assert_eq!(result.polished_text, "本地识别");
+        assert_eq!(result.polished_text, "本地识别。");
         assert!(!result.polish_failed);
         assert_eq!(polish_calls.load(Ordering::SeqCst), 1);
         assert_eq!(started.lock().unwrap().as_slice(), &[LOCAL]);
@@ -5811,7 +5815,7 @@ mod tests {
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
-        assert_eq!(result.raw_text, "本地识别");
+        assert_eq!(result.raw_text, "本地识别。");
         // No cloud retry (and no backoff) before the local model runs.
         assert_eq!(started.lock().unwrap().as_slice(), &[CLOUD, LOCAL]);
     }
@@ -5833,7 +5837,7 @@ mod tests {
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
-        assert_eq!(result.raw_text, "本地识别");
+        assert_eq!(result.raw_text, "本地识别。");
         assert_eq!(started.lock().unwrap().as_slice(), &[CLOUD, LOCAL]);
     }
 
@@ -5901,7 +5905,7 @@ mod tests {
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
-        assert_eq!(result.raw_text, "本地识别");
+        assert_eq!(result.raw_text, "本地识别。");
         // Only slower, not unreachable: the transcript is still polished.
         assert_eq!(result.polished_text, "润色后");
         assert_eq!(polish_calls.load(Ordering::SeqCst), 1);
@@ -6033,7 +6037,7 @@ mod tests {
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
-        assert_eq!(result.raw_text, "本地识别");
+        assert_eq!(result.raw_text, "本地识别。");
         assert_eq!(polish_calls.load(Ordering::SeqCst), 0);
         assert_eq!(started.lock().unwrap().as_slice(), &[CLOUD, LOCAL]);
     }

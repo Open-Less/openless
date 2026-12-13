@@ -30,6 +30,7 @@ pub mod ime_eval_harness;
 pub mod ime_resources;
 pub mod ime_compact_lm;
 pub mod ime_speech;
+pub mod offline_speech_cleaner;
 pub mod ime_fifteen;
 pub mod ime_fourteen;
 pub mod ime_host_bridge;

@@ -485,6 +485,25 @@ impl ModelCatalog {
             &["zh"],
             ModelFileSelector::Pinned(files),
         );
+        // Locally reproducible derivative; no public weight release is asserted.
+        // Install via seed_bundled_model after scripts/models/paraformer-int4/build.sh.
+        add(
+            LocalAsrRuntime::SherpaOnnx,
+            "paraformer-zh-en-small-int4-b64",
+            "openless-local/paraformer-zh-en-small-int4-b64",
+            None,
+            "Paraformer INT4 b64 (zh/en, 43.16 MB)",
+            "paraformer",
+            "offline",
+            &["zh", "en"],
+            ModelFileSelector::Pinned([
+                ("model.int4-b64.onnx", 43_161_497, "6236d6b3e7a45fa11f6c5e920ef2b869d8e2b4eab0e1f0d2fe408d95baaf0660"),
+                ("tokens.txt", 75_352, "4b2d964e18b9cf139b473003b6698fb2ed9a2a5ec55b93daa677b28f578897aa"),
+            ].into_iter().map(|(path, size_bytes, sha256)| ModelFile {
+                path: path.into(), url: format!("bundle:{path}"), size_bytes,
+                sha256: Some(sha256.into()),
+            }).collect()),
+        );
         entries.extend(crate::experimental_asr::catalog_entries());
         Self { entries }
     }
@@ -972,6 +991,10 @@ impl ModelStore {
                 BackendErrorCode::Unsupported,
                 "native runtime manages this model install",
             ));
+        }
+        if matches!(&entry.selector, ModelFileSelector::Pinned(files) if files.iter().any(|f| f.url.starts_with("bundle:"))) {
+            return Err(BackendError::new(BackendErrorCode::Unsupported,
+                "build the Paraformer bundle with scripts/models/paraformer-int4/build.sh and install with seed_bundled_model"));
         }
         let (cancelled, _active_guard) = self.begin_active_download(&target)?;
         let manifest = match entry.selector.clone() {
@@ -3821,6 +3844,43 @@ mod tests {
         store.delete_model(&target).unwrap();
         assert!(!store.is_installed(&target).unwrap());
         assert!(VerifiedPackage::open(&store).is_err());
+        crate::fs_ops::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn paraformer_catalog_and_bundle_contract() {
+        let catalog = ModelCatalog::standard();
+        let id = "paraformer-zh-en-small-int4-b64";
+        let entry = catalog.find(LocalAsrRuntime::SherpaOnnx, id).unwrap();
+        assert_eq!(entry.family, "paraformer");
+        assert_eq!(entry.mode, "offline");
+        assert_eq!(entry.languages, ["zh", "en"]);
+        assert!(catalog.find(LocalAsrRuntime::SherpaOnnx, SHERPA_ZIPFORMER_ZH_14M_ID).is_some());
+        let ModelFileSelector::Pinned(files) = &entry.selector else { panic!("pinned bundle") };
+        assert_eq!(files.iter().map(|f| f.size_bytes).sum::<u64>(), 43_236_849);
+        assert_eq!(files[0].path, "model.int4-b64.onnx");
+        assert_eq!(files[0].sha256.as_deref(), Some("6236d6b3e7a45fa11f6c5e920ef2b869d8e2b4eab0e1f0d2fe408d95baaf0660"));
+        assert_eq!(files[1].path, "tokens.txt");
+        assert_eq!(files[1].sha256.as_deref(), Some("4b2d964e18b9cf139b473003b6698fb2ed9a2a5ec55b93daa677b28f578897aa"));
+        let root = std::env::temp_dir().join(format!("paraformer-bundle-{}", uuid::Uuid::new_v4()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let store = ModelStore::with_transport(ModelStoreConfig::new(root.join("models")).unwrap(), Arc::new(FakeTransport { calls: calls.clone(), body: Vec::new(), ignore_range: false }));
+        assert_eq!(store.model_dir(&entry.target).unwrap(), root.join("models/sherpa-onnx").join(id));
+        let bundle = root.join("bundle");
+        crate::fs_ops::create_dir_all(&bundle).unwrap();
+        for file in files { crate::fs_ops::write(bundle.join(&file.path), b"corrupt").unwrap(); }
+        assert!(store.seed_bundled_model(id, &bundle).is_err());
+        assert!(!store.model_dir(&entry.target).unwrap().exists());
+        let mut fixture = entry.clone();
+        let ModelFileSelector::Pinned(files) = &mut fixture.selector else { unreachable!() };
+        for file in files { file.size_bytes = 4; file.sha256 = Some(hex::encode(Sha256::digest(b"good"))); crate::fs_ops::write(bundle.join(&file.path), b"good").unwrap(); }
+        let store = store.with_test_catalog(vec![fixture]);
+        let directory = store.seed_bundled_model(id, &bundle).unwrap();
+        assert_eq!(store.verified_pinned_model_dir(&entry.target).unwrap(), directory);
+        assert_eq!(store.seed_bundled_model(id, &bundle).unwrap(), directory);
+        crate::fs_ops::write(directory.join("tokens.txt"), b"evil").unwrap();
+        assert!(store.verified_pinned_model_dir(&entry.target).is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
         crate::fs_ops::remove_dir_all(root).unwrap();
     }
 

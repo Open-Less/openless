@@ -187,7 +187,7 @@ pub(crate) const SHERPA_ZIPFORMER_ZH_14M_ID: &str = "zipformer-zh-14m-streaming"
 fn sherpa_family(model_id: &str) -> Option<SherpaModelFamily> {
     match model_id {
         "sense-voice-small-zh" => Some(SherpaModelFamily::SenseVoice),
-        "paraformer-zh" => Some(SherpaModelFamily::Paraformer),
+        "paraformer-zh" | "paraformer-zh-en-small-int4-b64" => Some(SherpaModelFamily::Paraformer),
         "whisper-small-multi" | "whisper-large-v3-multi" => Some(SherpaModelFamily::Whisper),
         "qwen3-asr-0.6b-int8" => Some(SherpaModelFamily::Qwen3Asr),
         "zipformer-bilingual-zh-en-streaming" | SHERPA_ZIPFORMER_ZH_14M_ID => {
