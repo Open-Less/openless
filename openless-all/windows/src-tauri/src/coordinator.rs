@@ -587,6 +587,7 @@ struct Inner {
     /// explicit runtime target out of order.
     settings_host_gate: Mutex<()>,
     hotkey_resume_started: AtomicBool,
+    hotkey_listener_requested: AtomicBool,
     inserter: TextInserter,
     /// Whether the suggestion card is currently occupying the capsule window.
     ///
@@ -595,7 +596,7 @@ struct Inner {
     /// `emit_capsule`'s show for the same window.
     vocab_card_visible: AtomicBool,
     vocab_card_epoch: crate::vocab_card_placement::PresentationEpoch,
-    hotkey: Mutex<Option<HotkeyMonitor>>,
+    hotkey: Mutex<Option<Arc<HotkeyMonitor>>>,
     hotkey_status: Arc<Mutex<HotkeyStatus>>,
     /// Webview fallback only: pairs one raw keydown/up edge with the same Core press id.
     window_hotkey_press_id: AtomicU64,
@@ -790,6 +791,7 @@ impl Coordinator {
             hotkey_runtime_target: Mutex::new(hotkey_runtime_target),
             settings_host_gate: Mutex::new(()),
             hotkey_resume_started: AtomicBool::new(false),
+            hotkey_listener_requested: AtomicBool::new(false),
             inserter: TextInserter::new(),
             vocab_card_visible: AtomicBool::new(false),
             vocab_card_epoch: crate::vocab_card_placement::PresentationEpoch::default(),
@@ -1094,21 +1096,30 @@ impl Coordinator {
     }
 
     pub fn start_hotkey_listener(&self) {
-        if self.inner.backend.ensure_runtime_ready().is_err() {
-            log::info!("[coord] hotkey startup waits for local recovery");
+        if self.inner.shutdown.load(Ordering::Acquire)
+            || self.inner.backend.startup_error().is_some()
+            || self.inner.hotkey_listener_requested.swap(true, Ordering::AcqRel)
+        {
             return;
         }
-        // Spawn a daemon thread that retries installing the hotkey hook, so it
-        // takes effect as soon as Accessibility is granted without requiring
-        // the user to restart OpenLess.
         let inner = Arc::clone(&self.inner);
-        std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("openless-hotkey-supervisor".into())
             .spawn(move || hotkey_supervisor_loop(inner))
-            .ok();
+        {
+            self.inner.hotkey_listener_requested.store(false, Ordering::Release);
+            *self.inner.hotkey_status.lock() = HotkeyStatus {
+                adapter: HotkeyMonitor::capability().adapter,
+                state: HotkeyStatusState::Failed,
+                message: Some(format!("全局快捷键监听线程启动失败：{error}")),
+                last_error: None,
+            };
+            log::error!("[coord] hotkey supervisor failed: {error}");
+        }
     }
 
     pub fn stop_hotkey_listener(&self) {
+        self.inner.hotkey_listener_requested.store(false, Ordering::Release);
         self.inner.hotkey.lock().take();
     }
 
@@ -1381,10 +1392,18 @@ impl Coordinator {
             Ok(monitor) => {
                 configure_shift_translation(&self.inner, &monitor);
                 let adapter = monitor.kind();
-                let inner_clone = Arc::clone(&self.inner);
+                let monitor = Arc::new(monitor);
+                let installed = Arc::downgrade(&monitor);
+                let inner = Arc::clone(&self.inner);
+                // Publish the monitor and its consumer together. A very early
+                // disconnect must see the installed slot before attempting recovery.
+                let mut slot = self.inner.hotkey.lock();
                 if let Err(error) = std::thread::Builder::new()
                     .name("openless-hotkey-bridge".into())
-                    .spawn(move || hotkey_bridge_loop(inner_clone, rx))
+                    .spawn(move || {
+                        hotkey_bridge_loop(Arc::clone(&inner), rx);
+                        recover_hotkey_listener(inner, installed);
+                    })
                 {
                     let message = format!("全局快捷键事件线程启动失败：{error}");
                     *self.inner.hotkey_status.lock() = HotkeyStatus {
@@ -1395,15 +1414,10 @@ impl Coordinator {
                     };
                     return Err(message);
                 }
-                // Permission may arrive while the shortcut editor is already open.
-                // Publish under the same lock used to change recording mode.
-                {
-                    let mut slot = self.inner.hotkey.lock();
-                    monitor.set_recording_active(
-                        self.inner.shortcut_recording_active.load(Ordering::SeqCst),
-                    );
-                    *slot = Some(monitor);
-                }
+                monitor.set_recording_active(
+                    self.inner.shortcut_recording_active.load(Ordering::SeqCst),
+                );
+                *slot = Some(monitor);
                 *self.inner.hotkey_status.lock() = HotkeyStatus {
                     adapter,
                     state: HotkeyStatusState::Installed,
@@ -1598,32 +1612,52 @@ impl Coordinator {
         switch_to_previous_style(&self.inner);
     }
 
+    fn shortcut_capture_busy(&self) -> bool {
+        matches!(
+            self.backend().snapshot().dictation.phase,
+            openless_core::DictationPhase::Starting | openless_core::DictationPhase::Recording
+        ) || self.inner.window_hotkey_press_id.load(Ordering::SeqCst) != 0
+            || crate::ask_window::hotkey::has_held_stroke()
+            || self.inner.hotkey.lock().as_ref().is_some_and(|monitor| monitor.is_trigger_held())
+    }
+
     pub fn set_shortcut_recording_active(&self, active: bool) {
-        crate::ask_window::hotkey::set_suspended(active);
-        self.inner
-            .shortcut_recording_active
-            .store(active, Ordering::SeqCst);
-        // Sync to the hotkey listeners: while recording mode is active, the
-        // CGEventTap reports Fn press edges so the frontend ShortcutRecorder
-        // can commit Fn bindings (browsers never deliver Fn keydown to web
-        // pages).
-        let sync_ok = self.inner.hotkey.lock().as_ref().map(|m| {
-            m.set_recording_active(active);
-            true
-        });
-        if let Some(monitor) = self.inner.coding_agent_modifier_hotkey.lock().as_ref() {
-            monitor.set_recording_active(active);
-            if active {
-                monitor.reset_held_state();
-            }
+        if active && self.shortcut_capture_busy() {
+            return;
         }
+        let missing = {
+            let slot = self.inner.hotkey.lock();
+            let missing = slot.is_none();
+            if self.inner.shortcut_recording_active.load(Ordering::SeqCst) != active {
+                if active && (slot.as_ref().is_some_and(|monitor| monitor.is_trigger_held())
+                    || !crate::ask_window::hotkey::try_suspend_for_shortcut())
+                {
+                    return;
+                }
+                self.inner.shortcut_recording_active.store(active, Ordering::SeqCst);
+                if let Some(monitor) = slot.as_ref() {
+                    monitor.set_recording_active(active);
+                }
+                if !active {
+                    crate::ask_window::hotkey::set_suspended(false);
+                }
+                if let Some(monitor) = self.inner.coding_agent_modifier_hotkey.lock().as_ref() {
+                    monitor.set_recording_active(active);
+                    if active {
+                        monitor.reset_held_state();
+                    }
+                }
+            } else if !missing || !active {
+                return;
+            }
+            missing
+        };
         if active {
+            if missing {
+                self.start_hotkey_listener();
+            }
             reset_shortcut_held_state(&self.inner);
         }
-        log::info!(
-            "[coord] shortcut recording active={active} (synced_to_hotkey={})",
-            sync_ok.unwrap_or(false)
-        );
     }
 
     pub async fn handle_window_hotkey_event(
@@ -1675,6 +1709,10 @@ impl openless_desktop_tauri::hooks::DesktopCoordinatorOps for Coordinator {
         Coordinator::apply_hotkey_runtime_change(self, change)
     }
 
+    fn dictation_shortcut_is_busy(&self) -> bool {
+        self.shortcut_capture_busy()
+    }
+
     fn try_update_native_dictation_binding(&self) -> Result<(), String> {
         Coordinator::try_update_native_dictation_binding(self)
     }
@@ -1683,8 +1721,9 @@ impl openless_desktop_tauri::hooks::DesktopCoordinatorOps for Coordinator {
         Coordinator::hotkey_capability(self)
     }
 
-    fn set_shortcut_recording_active(&self, active: bool) {
+    fn set_shortcut_recording_active(&self, active: bool) -> bool {
         Coordinator::set_shortcut_recording_active(self, active);
+        self.inner.shortcut_recording_active.load(Ordering::SeqCst) == active
     }
 
     fn record_backend_event(&self, event: &openless_core::BackendEvent) {

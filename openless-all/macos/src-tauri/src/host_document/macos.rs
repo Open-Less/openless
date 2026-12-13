@@ -200,7 +200,12 @@ enum GatedElement {
 /// `AXUIElementSetMessagingTimeout` is also set here; without it AX's ~6s
 /// default freezes the worker against a stuck app — the most important line
 /// in this module.
-unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement {
+unsafe fn focused_element_passing_the_gate(gate: GateInputs) -> GatedElement {
+    gated_focused_element(gate, true)
+}
+
+// Caret checks and delivery receipts also serve explicit in-app dictation.
+unsafe fn gated_focused_element(mut gate: GateInputs, external_only: bool) -> GatedElement {
     if let Some(reason) = evaluate_gate(&gate) {
         return GatedElement::Blocked(reason);
     }
@@ -210,6 +215,9 @@ unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement
     let Some(front_pid) = crate::selection::current_front_app_pid() else {
         return GatedElement::Unavailable("no foreground application");
     };
+    if external_only && openless_desktop_tauri::native::owns_process(front_pid as u32) {
+        return GatedElement::Unavailable("OpenLess is foreground");
+    }
     let application = AXUIElementCreateApplication(front_pid);
     if application.is_null() {
         return GatedElement::Unavailable("application AX element unavailable");
@@ -241,7 +249,9 @@ unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement
         CFRelease(focused as CFTypeRef);
         return GatedElement::Unavailable("could not confirm which app owns the focused element");
     };
-    if crate::selection::current_front_app_pid() != Some(pid) {
+    if (external_only && openless_desktop_tauri::native::owns_process(pid as u32))
+        || crate::selection::current_front_app_pid() != Some(pid)
+    {
         CFRelease(focused as CFTypeRef);
         return GatedElement::Unavailable("foreground application changed during AX capture");
     }
@@ -384,7 +394,7 @@ unsafe fn copy_selected_range(focused: AxUiElementRef) -> Option<CFRange> {
 /// verification without reading AXValue, selected text or surrounding text.
 pub(crate) fn focused_input_position() -> Option<(u64, u64)> {
     unsafe {
-        let GatedElement::Ready(element) = focused_element_passing_the_gate(voice_edit_gate())
+        let GatedElement::Ready(element) = gated_focused_element(voice_edit_gate(), false)
         else {
             return None;
         };
@@ -831,7 +841,7 @@ impl KeyboardDelivery {
         // SAFETY: the shared gate returns a retained AX element with a messaging
         // timeout. This thread owns it until Drop, including failed caret reads.
         unsafe {
-            let GatedElement::Ready(element) = focused_element_passing_the_gate(gate) else {
+            let GatedElement::Ready(element) = gated_focused_element(gate, false) else {
                 return None;
             };
             let mut pid: i32 = 0;
@@ -854,7 +864,7 @@ impl KeyboardDelivery {
         // AX capture can take time. Recheck the exact control before sending
         // keys so a focus change during capture does not redirect this chunk.
         unsafe {
-            let GatedElement::Ready(focused) = focused_element_passing_the_gate(voice_edit_gate())
+            let GatedElement::Ready(focused) = gated_focused_element(voice_edit_gate(), false)
             else {
                 return false;
             };
@@ -871,7 +881,7 @@ impl KeyboardDelivery {
     /// the same app and window, re-anchor to it instead of aborting the stream.
     pub(crate) fn reanchor_if_same_window(&mut self, no_user_input: bool) -> bool {
         unsafe {
-            let GatedElement::Ready(focused) = focused_element_passing_the_gate(voice_edit_gate())
+            let GatedElement::Ready(focused) = gated_focused_element(voice_edit_gate(), false)
             else {
                 return false;
             };
@@ -1477,14 +1487,14 @@ impl LiveComposition {
 
     pub(crate) fn capture() -> Result<Self, String> {
         match crate::selection::current_front_app_pid() {
-            Some(pid) if pid != std::process::id() as i32 => {}
+            Some(pid) if !openless_desktop_tauri::native::owns_process(pid as u32) => {}
             _ => return Err("liveInputTargetUnavailable".into()),
         }
         let (_, _, target) = capture_voice_edit_target()?;
         let mut owner_pid = 0;
         if unsafe { AXUIElementGetPid(target.element.as_ref(), &mut owner_pid) } != AX_ERROR_SUCCESS
             || owner_pid <= 0
-            || owner_pid == std::process::id() as i32
+            || openless_desktop_tauri::native::owns_process(owner_pid as u32)
         {
             return Err("liveInputTargetUnavailable".into());
         }

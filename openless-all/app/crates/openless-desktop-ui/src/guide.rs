@@ -59,6 +59,7 @@ pub(crate) struct Guide {
     focused: bool,
     name: String,
     video: video::Player,
+    welcome: crate::cloud::Welcome,
     logo: Option<egui::TextureHandle>,
 }
 
@@ -237,6 +238,20 @@ impl Guide {
             self.step = Step::Services;
         }
         let step = self.step;
+        // Warm one lesson ahead without holding up controls or loading decoders off-screen.
+        match step {
+            Step::Microphone
+            | Step::Accessibility
+            | Step::Pipeline
+            | Step::Services
+            | Step::Writing
+            | Step::Shortcut => {
+                video::preload(view, Step::Tutorial.key());
+            }
+            Step::Tutorial => video::preload(view, Step::Advanced.key()),
+            Step::Advanced => video::preload(view, Step::Materials.key()),
+            _ => {}
+        }
         let tutorial = matches!(step, Step::Tutorial | Step::Advanced | Step::Materials);
         let blocked = |view: &View<'_>, settings: &Settings| {
             settings.services.pending()
@@ -407,6 +422,7 @@ impl Guide {
                                     .hint_text(view.t("desktopGuide.name")),
                             );
                             settings.interface(ui, view);
+                            self.welcome.show(ui, view);
                         }
                         Step::Microphone => Settings::permission(
                             ui,

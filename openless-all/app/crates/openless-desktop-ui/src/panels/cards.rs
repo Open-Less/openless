@@ -3,10 +3,29 @@ use openless_capsule::{
     pill::DefaultCapsule, renderer::CapsuleAction, CapsuleLabels, CapsulePopupState,
 };
 
+// Tauri has already selected the display, converted its physical origin to
+// logical points and applied the platform's work-area policy. Preserve negative
+// coordinates when the measured height changes after the first paint.
+pub(super) fn placement(layout: &Value, mut size: egui::Vec2) -> Option<egui::Rect> {
+    let left = layout["x"].as_f64()? as f32;
+    let top = layout["top"].as_f64()? as f32;
+    let bottom = layout["bottom"].as_f64()? as f32;
+    size.x = layout["width"].as_f64()? as f32;
+    size.y = size.y.min(layout["height"].as_f64()? as f32);
+    Some(egui::Rect::from_min_size(
+        egui::pos2(left, (bottom - size.y).max(top)),
+        size,
+    ))
+}
+
 pub(super) struct Card {
     panel: Panel,
     data: Value,
-    positioned: Option<egui::Vec2>,
+    positioned: Option<egui::Rect>,
+    layout: Value,
+    monitor_origin: Option<egui::Pos2>,
+    sequence: Option<u64>,
+    retired: std::collections::HashSet<String>,
     created: Instant,
     copied: Option<Instant>,
     copy_failed: bool,
@@ -23,6 +42,13 @@ pub(super) struct Card {
 
 impl Card {
     pub(super) fn new(panel: Panel, data: Value) -> Self {
+        let layout = data["cardLayout"].clone();
+        let data = if panel == Panel::Vocabulary && data["items"].is_array() {
+            data["items"].clone()
+        } else {
+            data
+        };
+        let sequence = data["sequence"].as_u64();
         let transcript = data["transcript"].as_str().unwrap_or_default().to_owned();
         let jobs = data["processing"].clone();
         let transcript_enabled = data["capsuleTranscriptEnabled"] != false;
@@ -31,6 +57,10 @@ impl Card {
             panel,
             data,
             positioned: None,
+            layout,
+            monitor_origin: None,
+            sequence,
+            retired: Default::default(),
             created: Instant::now(),
             copied: None,
             copy_failed: false,
@@ -44,6 +74,37 @@ impl Card {
             hovered: false,
             retry_at: Instant::now(),
         }
+    }
+
+    pub(super) fn has_newer_presentation(&self, payload: &Value) -> bool {
+        self.data["presentationId"].as_u64() > payload["presentationId"].as_u64()
+    }
+
+    fn accept_frame(&mut self, payload: &Value) -> bool {
+        let different = self.data["sessionId"] != payload["sessionId"];
+        let incoming = payload["sequence"].as_u64();
+        if let (Some(previous), Some(next)) = (self.sequence, incoming) {
+            if next < previous || (next == previous && different) {
+                return false;
+            }
+        }
+        if different {
+            if payload["sessionId"]
+                .as_str()
+                .is_some_and(|id| self.retired.contains(id))
+            {
+                return false;
+            }
+            if let Some(id) = self.data["sessionId"].as_str() {
+                self.retired.insert(id.to_owned());
+            }
+        }
+        // Ask and selection frames may omit sequence. They must not reset the
+        // global dictation watermark or resurrect an earlier recording.
+        if incoming.is_some() {
+            self.sequence = incoming;
+        }
+        true
     }
 
     pub(super) fn event(&mut self, connection: &mut Connection, name: &str, payload: Value) {
@@ -68,12 +129,12 @@ impl Card {
                     }
                 }
                 "capsule:state" => {
-                    if let (Some(previous), Some(next)) =
-                        (self.data["sequence"].as_u64(), payload["sequence"].as_u64())
-                    {
-                        if next < previous && self.data["sessionId"] == payload["sessionId"] {
-                            return;
-                        }
+                    if !self.accept_frame(&payload) {
+                        return;
+                    }
+                    if self.data["sessionId"] != payload["sessionId"] {
+                        self.capsule = DefaultCapsule::default();
+                        connection.error = None;
                     }
                     if self.data["sessionId"] != payload["sessionId"]
                         || payload["transcript"].is_string()
@@ -154,21 +215,27 @@ impl Card {
     pub(super) fn reply(&mut self, command: &str, args: Value, data: Value) {
         match command {
             "get_capsule_snapshot" if data.is_object() => {
-                if self.data["sessionId"].is_null() || self.data["sessionId"] == data["sessionId"] {
-                    if let Some(text) = data["transcript"].as_str().filter(|_| {
-                        !matches!(
-                            self.data["state"].as_str(),
-                            Some("idle" | "cancelled" | "error" | "done")
-                        )
-                    }) {
+                // A read is tied to the session that requested it. A reply may
+                // arrive after the event stream has advanced, even after idle.
+                let bootstrap = self.data.is_null();
+                if !bootstrap && self.data["sessionId"] != data["sessionId"] {
+                    return;
+                }
+                if !self.accept_frame(&data) {
+                    return;
+                }
+                if bootstrap
+                    || (data["sequence"].is_number()
+                        && self.data["sequence"].is_number()
+                        && data["sequence"].as_u64() > self.data["sequence"].as_u64())
+                {
+                    self.update_capsule(data);
+                } else if !matches!(
+                    self.data["state"].as_str(),
+                    Some("idle" | "cancelled" | "error" | "done")
+                ) {
+                    if let Some(text) = data["transcript"].as_str() {
                         self.transcript = text.to_owned();
-                    }
-                    if self.data["sessionId"].is_null()
-                        || (data["sequence"].is_number()
-                            && self.data["sequence"].is_number()
-                            && data["sequence"].as_u64() > self.data["sequence"].as_u64())
-                    {
-                        self.update_capsule(data);
                     }
                 }
             }
@@ -214,27 +281,35 @@ impl Card {
         if connection.error.is_some() && self.panel != Panel::Capsule {
             target.y += 32.0;
         }
-        if self.positioned != Some(target) {
-            if let Some(monitor) = ui.input(|input| input.viewport().monitor_size) {
-                let left = if self.panel == Panel::Capsule {
-                    (monitor.x - target.x) * 0.5
-                } else {
-                    monitor.x - target.x - 24.0
-                };
-                let bottom = if cfg!(target_os = "macos") {
-                    72.0
-                } else {
-                    48.0
-                };
-                ui.ctx()
-                    .send_viewport_cmd(ViewportCommand::InnerSize(target));
-                ui.ctx()
-                    .send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(
-                        left.max(0.0),
-                        (monitor.y - target.y - bottom).max(0.0),
-                    )));
-                self.positioned = Some(target);
-            }
+        let rect = placement(&self.layout, target).or_else(|| {
+            // Hosts without explicit placement start centered on the selected
+            // monitor. Record its origin once, before moving the window.
+            let (monitor, outer) =
+                ui.input(|i| (i.viewport().monitor_size, i.viewport().outer_rect));
+            let monitor = monitor?;
+            let origin = *self.monitor_origin.get_or_insert_with(|| {
+                outer.map_or(egui::Pos2::ZERO, |rect| rect.center() - monitor * 0.5)
+            });
+            let size = target.min(monitor);
+            let x = if self.panel == Panel::Vocabulary {
+                monitor.x - size.x - 24.0
+            } else {
+                (monitor.x - size.x) * 0.5
+            };
+            let gap = if self.panel == Panel::InsertFallback {
+                80.0
+            } else {
+                48.0
+            };
+            let offset = vec2(x.max(0.0), (monitor.y - size.y - gap).max(0.0));
+            Some(egui::Rect::from_min_size(origin + offset, size))
+        });
+        if let Some(rect) = rect.filter(|rect| Some(*rect) != self.positioned) {
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::InnerSize(rect.size()));
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::OuterPosition(rect.min));
+            self.positioned = Some(rect);
         }
         match self.panel {
             Panel::Vocabulary => self.suggestions(ui, labels, connection, dismiss),

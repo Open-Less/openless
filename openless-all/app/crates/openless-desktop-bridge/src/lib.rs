@@ -3,9 +3,13 @@ use serde_json::Value;
 use std::io::{self, Read, Write};
 
 #[cfg(any(feature = "linux-host", feature = "tauri-host"))]
+mod cloud;
+#[cfg(any(feature = "linux-host", feature = "tauri-host"))]
 pub mod host;
 #[cfg(any(feature = "linux-host", feature = "tauri-host"))]
 mod imports;
+#[cfg(any(feature = "linux-host", feature = "tauri-host"))]
+mod media;
 #[cfg(any(feature = "linux-host", feature = "tauri-host"))]
 pub mod panels;
 #[cfg(any(feature = "linux-host", feature = "tauri-host"))]
@@ -65,6 +69,8 @@ pub enum Message {
         today: String,
     },
     Today(String),
+    DownloadProgress(Value),
+    LocalModelProgress(Value),
     FnPressed {
         owner: String,
     },

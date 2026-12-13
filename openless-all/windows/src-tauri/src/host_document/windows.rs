@@ -164,20 +164,26 @@ fn focused_uia_position() -> Option<(u64, u64)> {
 }
 
 pub(super) fn read_qa_selection() -> Option<String> {
-    read_selection_with_limit(16_000)
+    read_selection_with_limit(16_000, true)
 }
 
 /// Explicit replacement owns the complete selection; QA's separate reference
 /// budget must not become a truncation boundary for editing or validation.
 pub(super) fn read_selection_full() -> Option<String> {
-    read_selection_with_limit(-1)
+    read_selection_with_limit(-1, false)
 }
 
-fn read_selection_with_limit(max_length: i32) -> Option<String> {
+fn read_selection_with_limit(max_length: i32, external_only: bool) -> Option<String> {
     with_voice_edit_uia(|uia| unsafe {
         let element = uia
             .GetFocusedElement()
             .map_err(|_| "selectionUnavailable".to_string())?;
+        if external_only {
+            let pid = element.CurrentProcessId().map_err(|_| "selectionUnavailable".to_string())?;
+            if pid <= 0 || openless_desktop_tauri::native::owns_process(pid as u32) {
+                return Ok(None);
+            }
+        }
         if element
             .CurrentIsPassword()
             .map_err(|_| "selectionUnavailable".to_string())?
@@ -800,7 +806,7 @@ pub(crate) fn is_blocked_process_name(executable_name: &str) -> bool {
 
 unsafe fn allowed_process(element: &IUIAutomationElement) -> Result<bool> {
     let pid = element.CurrentProcessId()? as u32;
-    if pid == std::process::id() {
+    if openless_desktop_tauri::native::owns_process(pid) {
         return Ok(false);
     }
     let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;

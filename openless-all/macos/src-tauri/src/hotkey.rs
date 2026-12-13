@@ -668,6 +668,10 @@ pub(crate) mod platform {
         fn reset_held_state(&self) {
             reset_shared_held_state(&self.shared);
         }
+        fn is_trigger_held(&self) -> bool {
+            self.shared.trigger_held.load(Ordering::SeqCst)
+        }
+
         fn set_recording_active(&self, active: bool) {
             self.shared.recording_active.store(active, Ordering::SeqCst);
             self.shared.shift_gesture.lock().reset();
@@ -1001,12 +1005,17 @@ pub(crate) mod platform {
             CFRunLoopAddSource(runloop, source, kCFRunLoopCommonModes);
             CGEventTapEnable(tap, true);
 
-            log::info!("[hotkey] CGEventTap 已启动");
-            let _ = status_tx.send(Ok(handles));
-            // CFRunLoopRun blocks until CFRunLoopStop is called (triggered by
-            // MacHotkeyAdapter::shutdown). After it returns, clear shared shutdown handles
-            // before invalidating and releasing the Mach port and runloop source.
-            CFRunLoopRun();
+            // A timed-out starter cannot own this tap. Release it through
+            // the same cleanup path before the supervisor's next attempt.
+            if !CGEventTapIsEnabled(tap) {
+                let _ = status_tx.send(Err(install_error(
+                    "event_tap_disabled",
+                    "系统未启用全局快捷键监听",
+                )));
+            } else if status_tx.send(Ok(handles)).is_ok() {
+                log::info!("[hotkey] CGEventTap 已启动");
+                CFRunLoopRun();
+            }
             {
                 let ctx = &*context;
                 if let Ok(mut guard) = ctx.handles.tap.lock() {
@@ -1060,6 +1069,9 @@ pub(crate) mod platform {
                             CGEventTapEnable(tap, true);
                             if !CGEventTapIsEnabled(tap) {
                                 log::error!("[hotkey] CGEventTap 重新启用失败，权限或系统状态可能已变化");
+                                // Closing this listener's channel wakes the
+                                // coordinator and starts a fresh installation.
+                                CFRunLoopStop(CFRunLoopGetCurrent());
                             }
                         }
                     }
@@ -1443,6 +1455,12 @@ pub(crate) mod platform {
         // `FnRecordingPressed`, and the upper layer forwards it to the frontend recorder to commit
         // an Fn binding.
         if ctx.shared.recording_active.load(Ordering::SeqCst) {
+            // A press accepted just before shortcut capture still owns its
+            // release. Do not report its Fn flag as a newly recorded key.
+            if ctx.shared.trigger_held.load(Ordering::SeqCst) {
+                handle_dictation_trigger_flags_changed(ctx, keycode, flags, std::time::Instant::now());
+                return;
+            }
             if keycode != 63 {
                 return;
             }

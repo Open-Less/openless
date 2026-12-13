@@ -36,7 +36,7 @@ const pages = [
   keywords: navigation.SETTINGS_SUBPAGE_KEYWORDS[`${page.section}:${page.id}`] ?? '',
 }));
 const root = join(import.meta.dirname, 'src');
-const literals = new Set();
+const literals = new Set(['macDictationKey.Busy']);
 const direct = new Set();
 for (const item of [...sections, ...pages]) {
   literals.add(item.title);

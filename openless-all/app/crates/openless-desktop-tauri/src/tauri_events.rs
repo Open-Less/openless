@@ -640,6 +640,8 @@ fn emit_preferences(app: &AppHandle, backend: &OpenLessBackend) {
 
         coordinator.refresh_native_capsule_theme();
     }
+    let theme = serde_json::json!(preferences.theme_mode);
+    crate::native::panels::update_interface(app, None, theme.as_str());
     let _ = app.emit("prefs:changed", &preferences);
 
     let _ = app.emit_to(

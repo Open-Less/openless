@@ -2,7 +2,7 @@ import { desktopGuideDe as desktopGuide } from './desktopGuide';
 import { siwcDe as siwc } from './siwc';
 import type { zhCN } from './zh-CN';
 
-import { uiRefinementEn as uiRefinement } from './uiRefinement';
+import { uiRefinementDe as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
 import { askEntrySettingsEn as askEntrySettings } from './askEntrySettings';
 

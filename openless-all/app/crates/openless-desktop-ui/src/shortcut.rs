@@ -70,7 +70,7 @@ impl Capture {
                         .as_ref()
                         .err()
                         .cloned()
-                        .unwrap_or_else(|| "Shortcut listener timed out".into()),
+                        .unwrap_or_else(|| "settings.permissions.hotkeyFailed".into()),
                 )
             }
         }
@@ -89,7 +89,7 @@ impl Capture {
             self.pending = None;
             self.failed = true;
             self.acknowledged = None;
-            error = self.report("Shortcut listener timed out".into());
+            error = self.report("settings.permissions.hotkeyFailed".into());
         }
         if !wanted {
             self.acknowledged = None;

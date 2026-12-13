@@ -101,6 +101,15 @@ pub(super) fn initialize(host: &Arc<crate::Host>) -> bool {
         backend.clone(),
         move |command, args| {
             let host = weak_host.upgrade().ok_or("Desktop host stopped")?;
+            if command == "preview_recording_cue" {
+                openless_linux_host::play_cue_start();
+                return Ok(serde_json::Value::Null);
+            }
+            if command == "set_remote_locale" {
+                if let Some(desktop) = host.desktop.get() {
+                    desktop.panels.update_interface(args["locale"].as_str(), None);
+                }
+            }
             if let Some(result) = history::dispatch(&host, command, args) {
                 return result;
             }

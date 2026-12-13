@@ -52,14 +52,12 @@ pub(super) fn capture(expected_pid: u32) -> Option<(Option<AppMetadata>, Option<
     unsafe {
         let window = GetForegroundWindow();
         let foreground_pid = window_pid(window)?;
-        let self_pid = std::process::id();
-        if foreground_pid != expected_pid || foreground_pid == self_pid {
+        if foreground_pid != expected_pid || super::native::own_process(foreground_pid) {
             return None;
         }
         let foreground_app = metadata(foreground_pid);
         let mut scan = WindowScan {
             foreground_pid,
-            self_pid,
             checked: 0,
             owners: Vec::new(),
         };
@@ -80,7 +78,6 @@ pub(super) fn capture(expected_pid: u32) -> Option<(Option<AppMetadata>, Option<
 
 struct WindowScan {
     foreground_pid: u32,
-    self_pid: u32,
     checked: usize,
     owners: Vec<u32>,
 }
@@ -105,7 +102,7 @@ unsafe extern "system" fn collect_window(window: HWND, state: LPARAM) -> BOOL {
         return BOOL(1);
     }
     if let Some(pid) = window_pid(window) {
-        if pid != scan.self_pid && pid != scan.foreground_pid && !scan.owners.contains(&pid) {
+        if pid != scan.foreground_pid && !super::native::own_process(pid) && !scan.owners.contains(&pid) {
             scan.owners.push(pid);
         }
     }

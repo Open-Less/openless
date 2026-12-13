@@ -51,6 +51,7 @@ struct Connection {
     sender: SyncSender<Request>,
     next: u64,
     pending: HashMap<u64, (&'static str, Value)>,
+    intent_session: Option<Value>,
     error: Option<String>,
     refresh: bool,
 }
@@ -60,9 +61,17 @@ impl Connection {
         self.pending.values().any(|(name, _)| *name == command)
     }
 
-    fn send(&mut self, command: &'static str, args: Value) -> bool {
+    fn send(&mut self, command: &'static str, mut args: Value) -> bool {
         if self.busy(command) {
             return false;
+        }
+        if matches!(
+            command,
+            "confirm_selection_voice_intent_prompt" | "cancel_selection_voice_intent_prompt"
+        ) {
+            if let Some(id) = &self.intent_session {
+                args["sessionId"] = id.clone();
+            }
         }
         let id = self.next;
         self.next += 1;
@@ -121,10 +130,15 @@ fn size(panel: Panel, payload: &Value) -> egui::Vec2 {
         Panel::VoiceEdit => vec2(480.0, 620.0),
         Panel::SelectionIntent => vec2(420.0, 280.0),
         Panel::Vocabulary => vec2(
-            356.0,
-            70.0 + 40.0 * payload.as_array().map_or(1, Vec::len).clamp(1, 6) as f32,
+            320.0,
+            72.0 + 36.0
+                * payload
+                    .as_array()
+                    .or_else(|| payload["items"].as_array())
+                    .map_or(1, Vec::len)
+                    .clamp(1, 6) as f32,
         ),
-        Panel::InsertFallback => vec2(384.0, 240.0),
+        Panel::InsertFallback => vec2(360.0, 260.0),
         Panel::QuickAnswer => vec2(540.0, 520.0),
         Panel::Capsule => vec2(460.0, 108.0),
     }
@@ -165,12 +179,17 @@ pub(super) fn run(
         .with_always_on_top()
         .with_taskbar(false)
         .with_clamp_size_to_monitor_size(true);
-    options.viewport = if compact {
+    let initial = cards::placement(&payload["cardLayout"], size(panel, &payload));
+    options.viewport = if let Some(rect) = initial {
+        viewport
+            .with_position(rect.min)
+            .with_inner_size(rect.size())
+    } else if compact {
         viewport
     } else {
         viewport.with_min_inner_size([360.0, 240.0])
     };
-    options.centered = true;
+    options.centered = initial.is_none();
     eframe::run_native(
         "OpenLess",
         options,
@@ -194,6 +213,7 @@ pub(super) fn run(
                     sender,
                     next: 1,
                     pending: HashMap::new(),
+                    intent_session: None,
                     error: None,
                     refresh: true,
                 },
@@ -219,6 +239,18 @@ impl Window {
                 theme,
                 payload,
             } if panel == self.panel => {
+                // Repeated opens share the same process. Preserve the capsule's
+                // ordering fence and the current fallback card's presentation ID.
+                if let Content::Card(card) = &mut self.content {
+                    if panel == Panel::Capsule {
+                        card.event(connection, "capsule:state", payload);
+                        apply_theme(context, &theme);
+                        return;
+                    }
+                    if panel == Panel::InsertFallback && card.has_newer_presentation(&payload) {
+                        return;
+                    }
+                }
                 apply_theme(context, &theme);
                 let locale = crate::language_tag(&locale);
                 if self.labels.locale != locale {
@@ -236,13 +268,32 @@ impl Window {
                     ask.activate(connection);
                 } else {
                     connection.pending.clear();
+                    connection.intent_session = None;
                     context.send_viewport_cmd(ViewportCommand::InnerSize(size(panel, &payload)));
                     self.content = Content::new(panel, payload);
                 }
             }
+            Message::PanelEvent { name, payload } if name == "interface:changed" => {
+                if let Some(theme) = payload["theme"].as_str() {
+                    apply_theme(context, theme);
+                }
+                if let Some(tag) = payload["locale"].as_str() {
+                    let locale = crate::language_tag(tag);
+                    if self.labels.locale != locale {
+                        if let Ok(values) = crate::translations(locale) {
+                            self.labels = Labels { values, locale };
+                        }
+                    }
+                }
+            }
             Message::PanelEvent { name, payload } => match &mut self.content {
                 Content::Ask(ask) => ask.event(context, connection, &name, payload),
-                Content::Voice(voice) => voice.event(connection, &name),
+                Content::Voice(voice) => {
+                    if name == "selection-voice-intent:shown" {
+                        connection.intent_session = None;
+                    }
+                    voice.event(connection, &name)
+                }
                 Content::Card(card) => card.event(connection, &name, payload),
             },
             Message::Reply { id, result } => {
@@ -261,6 +312,10 @@ impl Window {
                         return;
                     }
                 };
+                if command == "get_selection_voice_intent_prompt" {
+                    connection.intent_session =
+                        data.get("sessionId").filter(|id| id.is_string()).cloned();
+                }
                 match &mut self.content {
                     Content::Ask(ask) => ask.reply(context, connection, command, args, data),
                     Content::Voice(voice) => voice.reply(connection, command, args, data),

@@ -385,7 +385,9 @@ impl Marketplace {
                                     self.withdraw(ui, view, item);
                                 });
                             } else {
-                                ui.horizontal_wrapped(|ui| self.actions(ui, view, item, signed_in, false));
+                                ui.horizontal_wrapped(|ui| {
+                                    self.actions(ui, view, item, signed_in, false)
+                                });
                             }
                         })
                     });
@@ -408,83 +410,83 @@ impl Marketplace {
         let id = text(item, "id");
         let label = view.t("marketplace.likeBtn");
         let like = if detail {
-            format!("{label} · {}",item["likeCount"].as_u64().unwrap_or(0))
-        } else { label.to_owned() };
-            let likes_ready = !view.loading(LIKES) && view.data(LIKES).is_array();
-            let liked = signed_in && likes_ready && array(view.data(LIKES)).contains(&item["id"]);
-            if ui
-                .add_enabled(
-                    !view.busy(LIKE)
-                        && !view.loading(AUTH)
-                        && !view.busy(LOGOUT)
-                        && !view.busy("update_setting_fields")
-                        && (!signed_in || !view.loading(LIKES)),
-                    egui::Button::new(like)
-                    .selected(liked),
-                )
-                .clicked()
-            {
-                if signed_in {
-                    view.run(LIKE, json!({"packId":id}), &[MARKET, DETAIL, MINE, LIKES]);
-                } else {
-                    view.actions.sign_in = true;
-                }
-            }
-            let downloading = self.download.as_deref() == Some(id);
-            if action(
-                ui,
-                view,
-                DOWNLOAD,
-                if downloading {
-                    "marketplace.downloadingZipBtn"
-                } else {
-                    "marketplace.downloadZipBtn"
-                },
-                true,
-            ) {
-                self.download = Some(id.to_owned());
-                view.run(
-                    DOWNLOAD,
-                    json!({"packId":id,"fileName":file_name(item)}),
-                    &[MARKET, DETAIL, MINE],
-                );
-            }
-            let installing = self
-                .install
-                .as_ref()
-                .is_some_and(|(target, _, _)| target == id);
-            let install_label = view.t(if installing {
-                "marketplace.installingBtn"
-            } else if self.install_failed.as_deref() == Some(id) {
-                "common.retry"
+            format!("{label} · {}", item["likeCount"].as_u64().unwrap_or(0))
+        } else {
+            label.to_owned()
+        };
+        let likes_ready = !view.loading(LIKES) && view.data(LIKES).is_array();
+        let liked = signed_in && likes_ready && array(view.data(LIKES)).contains(&item["id"]);
+        if ui
+            .add_enabled(
+                !view.busy(LIKE)
+                    && !view.loading(AUTH)
+                    && !view.busy(LOGOUT)
+                    && !view.busy("update_setting_fields")
+                    && (!signed_in || !view.loading(LIKES)),
+                egui::Button::new(like).selected(liked),
+            )
+            .clicked()
+        {
+            if signed_in {
+                view.run(LIKE, json!({"packId":id}), &[MARKET, DETAIL, MINE, LIKES]);
             } else {
-                "marketplace.installBtn"
-            });
-            let install =
-                egui::Button::new(RichText::new(install_label).color(egui::Color32::WHITE))
-                    .fill(egui::Color32::from_rgb(59, 130, 246))
-                    .corner_radius(15)
-                    .wrap();
-            if ui.add_enabled(!view.busy(INSTALL), install).clicked() {
-                self.install_failed = None;
-                self.install = Some((
-                    id.to_owned(),
-                    text(item, "name").to_owned(),
-                    view.success(INSTALL),
-                ));
-                view.run(
-                    INSTALL,
-                    json!({"packId":id}),
-                    &[
-                        PACKS,
-                        ROUTING,
-                        MARKET,
-                        DETAIL,
-                        MINE,
-                        "get_settings_snapshot",
-                    ],
-                );
+                view.actions.sign_in = true;
             }
+        }
+        let downloading = self.download.as_deref() == Some(id);
+        if action(
+            ui,
+            view,
+            DOWNLOAD,
+            if downloading {
+                "marketplace.downloadingZipBtn"
+            } else {
+                "marketplace.downloadZipBtn"
+            },
+            true,
+        ) {
+            self.download = Some(id.to_owned());
+            view.run(
+                DOWNLOAD,
+                json!({"packId":id,"fileName":file_name(item)}),
+                &[MARKET, DETAIL, MINE],
+            );
+        }
+        let installing = self
+            .install
+            .as_ref()
+            .is_some_and(|(target, _, _)| target == id);
+        let install_label = view.t(if installing {
+            "marketplace.installingBtn"
+        } else if self.install_failed.as_deref() == Some(id) {
+            "common.retry"
+        } else {
+            "marketplace.installBtn"
+        });
+        let install = egui::Button::new(RichText::new(install_label).color(egui::Color32::WHITE))
+            .fill(egui::Color32::from_rgb(59, 130, 246))
+            .corner_radius(15)
+            .wrap();
+        if ui.add_enabled(!view.busy(INSTALL), install).clicked() {
+            self.install_failed = None;
+            self.install = Some((
+                id.to_owned(),
+                text(item, "name").to_owned(),
+                view.success(INSTALL),
+            ));
+            view.run(
+                INSTALL,
+                json!({"packId":id}),
+                &[
+                    PACKS,
+                    ROUTING,
+                    MARKET,
+                    DETAIL,
+                    MINE,
+                    "get_settings_snapshot",
+                ],
+            );
+        }
     }
 
     fn detail(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, signed_in: bool) {
@@ -515,10 +517,15 @@ impl Marketplace {
             |ui| {
                 if !current {
                     if view.loading(DETAIL) || !view.settled(DETAIL) {
-                        ui.horizontal(|ui| { ui.spinner(); ui.weak(view.t("common.loading")); });
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.weak(view.t("common.loading"));
+                        });
                     } else {
                         ui.weak(view.t("common.operationFailed"));
-                        if ui.button(view.t("common.retry")).clicked() { self.detail_request += 1; }
+                        if ui.button(view.t("common.retry")).clicked() {
+                            self.detail_request += 1;
+                        }
                     }
                     return false;
                 }

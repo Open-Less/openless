@@ -2,7 +2,7 @@ use crate::Page;
 use openless_desktop_bridge::{Message, Request};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::{SyncSender, TrySendError};
 
 type Key = &'static str;
 
@@ -107,7 +107,10 @@ impl<'a> View<'a> {
 
     pub(crate) fn query(&mut self, key: Key, command: Key, args: Value) {
         if let Some(entry) = self.store.entries.get(key) {
-            if entry.command == command && entry.args == args && !entry.stale {
+            if entry.command == command
+                && entry.args == args
+                && (!entry.stale || entry.pending.is_some())
+            {
                 return;
             }
         }
@@ -229,7 +232,6 @@ impl Store {
             if *name != "today" && (key == "*" || *name == key || entry.command == key) {
                 entry.stale = true;
                 entry.failed = false;
-                entry.pending = None;
             }
         }
     }
@@ -247,6 +249,11 @@ impl Store {
     }
 
     pub(crate) fn set_today(&mut self, today: String) {
+        if self.data("today").as_str().is_some_and(|day| day != today) {
+            self.invalidate("get_activity_stats");
+            self.invalidate("usage_history");
+            self.invalidate("get_service_usage");
+        }
         self.entries.entry("today").or_default().data = Value::String(today);
     }
 
@@ -259,19 +266,32 @@ impl Store {
     ) -> Option<u64> {
         self.next_id += 1;
         let id = self.next_id;
-        if sender
-            .try_send(Request {
-                id,
-                command: command.into(),
-                args,
-            })
-            .is_err()
-        {
-            self.error = Some("Desktop connection unavailable".into());
-            return None;
+        let request = Request {
+            id,
+            command: command.into(),
+            args,
+        };
+        match sender.try_send(request) {
+            Ok(()) => {}
+            Err(TrySendError::Full(mut request)) if command == "update_setting_fields" => {
+                // Nothing reached the host. Merge these fields with any newer edits
+                // on the next frame, without replaying an acknowledged mutation.
+                if let Value::Object(edits) = request.args["edits"].take() {
+                    self.pending_edits.extend(edits);
+                }
+                return None;
+            }
+            Err(_) => {
+                self.error = Some("Desktop connection unavailable".into());
+                return None;
+            }
         }
         self.pending.insert(id, pending);
         Some(id)
+    }
+
+    pub(crate) fn needs_settings_retry(&self) -> bool {
+        !self.pending_edits.is_empty() && !self.busy("update_setting_fields")
     }
 
     pub(crate) fn write(&mut self, sender: &SyncSender<Request>, mutation: Mutation) {
@@ -341,7 +361,7 @@ impl Store {
             self.invalidate(key);
         }
         self.pending_edits.extend(actions.edits);
-        if !self.pending_edits.is_empty() && !self.busy("update_setting_fields") {
+        if self.needs_settings_retry() {
             let edits = std::mem::take(&mut self.pending_edits);
             self.write(
                 sender,
@@ -386,6 +406,11 @@ impl Store {
                     return;
                 };
                 entry.pending = None;
+                // The host invalidated this query during the read. Its next visible
+                // frame will request one replacement regardless of the event count.
+                if entry.stale {
+                    return;
+                }
                 match result {
                     Ok(mut data) => {
                         if append {
@@ -446,6 +471,7 @@ impl Store {
                     {
                         let entry = self.entries.entry("get_settings_snapshot").or_default();
                         if data["revision"].as_u64() >= entry.data["revision"].as_u64() {
+                            entry.pending = None;
                             entry.data = data;
                             entry.revision += 1;
                             entry.stale = false;

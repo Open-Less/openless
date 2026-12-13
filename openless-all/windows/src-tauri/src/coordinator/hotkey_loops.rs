@@ -159,11 +159,39 @@ pub(super) fn spawn_combo_abort_bridge(
     combo_tx
 }
 
+/// Only the bridge for the currently installed monitor can initiate a retry.
+/// Intentional shutdown and replacement have already removed its slot.
+pub(super) fn recover_hotkey_listener(
+    inner: Arc<Inner>,
+    installed: std::sync::Weak<HotkeyMonitor>,
+) {
+    {
+        let mut slot = inner.hotkey.lock();
+        if !slot.as_ref().is_some_and(|current| installed.as_ptr() == Arc::as_ptr(current)) {
+            return;
+        }
+        slot.take();
+        *inner.hotkey_status.lock() = HotkeyStatus::for_profile(
+            &crate::build_identity::platform_profile(),
+        );
+    }
+    if inner.shutdown.load(Ordering::Acquire)
+        || !inner.hotkey_listener_requested.load(Ordering::Acquire)
+    {
+        return;
+    }
+    crate::ask_window::hotkey::reset_physical_state();
+    log::warn!("[coord] global hotkey listener disconnected; reinstalling");
+    hotkey_supervisor_loop(inner);
+}
+
 pub(super) fn hotkey_supervisor_loop(inner: Arc<Inner>) {
     let mut attempts: u32 = 0;
     let capability = HotkeyMonitor::capability();
     loop {
-        if inner.shutdown.load(Ordering::SeqCst) {
+        if inner.shutdown.load(Ordering::SeqCst)
+            || !inner.hotkey_listener_requested.load(Ordering::Acquire)
+        {
             return;
         }
         let registration = inner.settings_host_gate.lock();
@@ -194,6 +222,12 @@ pub(super) fn hotkey_supervisor_loop(inner: Arc<Inner>) {
         let coordinator = Coordinator { inner: Arc::clone(&inner) };
         match coordinator.try_ensure_modifier_hotkey_monitor(binding) {
             Ok(()) => {
+                if inner.shutdown.load(Ordering::Acquire)
+                    || !inner.hotkey_listener_requested.load(Ordering::Acquire)
+                {
+                    inner.hotkey.lock().take();
+                    return;
+                }
                 crate::ask_window::hotkey::set_binding(&target.dictation, target.dictation_mode);
                 coordinator.update_modifier_shortcut_bindings();
                 log::info!(
@@ -1227,7 +1261,9 @@ pub(super) fn combo_hotkey_supervisor_loop(inner: Arc<Inner>) {
 pub(super) fn combo_hotkey_bridge_loop(inner: Arc<Inner>, rx: mpsc::Receiver<ComboHotkeyEvent>) {
     let mut current_press_id = 0;
     while let Ok(evt) = rx.recv() {
-        if inner.shortcut_recording_active.load(Ordering::SeqCst) {
+        if inner.shortcut_recording_active.load(Ordering::SeqCst)
+            && !(current_press_id != 0 && matches!(evt, ComboHotkeyEvent::Released { .. }))
+        {
             continue;
         }
         let inner_cloned = Arc::clone(&inner);
@@ -1995,12 +2031,11 @@ pub(super) async fn arm_translation_if_effective(inner: &Arc<Inner>) -> bool {
 
 pub(super) fn hotkey_bridge_loop(inner: Arc<Inner>, rx: mpsc::Receiver<HotkeyEvent>) {
     while let Ok(evt) = rx.recv() {
-        if inner.shortcut_recording_active.load(Ordering::SeqCst) {
-            // Recording mode: forward only the "record Fn" event to the
-            // frontend (the recorder detects Fn presses while capturing;
-            // browsers never deliver Fn keydown to web pages, so the CGEventTap
-            // reports it). All other hotkey events are skipped to avoid
-            // triggering dictation during shortcut recording.
+        // A queued release still belongs to its original press, even if
+        // the shortcut editor opened before this receiver drained the queue.
+        if inner.shortcut_recording_active.load(Ordering::SeqCst)
+            && !matches!(evt, HotkeyEvent::Released { .. })
+        {
             if matches!(evt, HotkeyEvent::FnRecordingPressed) {
                 emit_fn_recording_pressed(&inner);
             }
@@ -2116,10 +2151,7 @@ fn emit_fn_recording_pressed(inner: &Arc<Inner>) {
 }
 
 pub(super) fn reset_shortcut_held_state(inner: &Arc<Inner>) {
-    inner.window_hotkey_press_id.store(0, Ordering::SeqCst);
-    if let Some(monitor) = inner.hotkey.lock().as_ref() {
-        monitor.reset_held_state();
-    }
+    // The dictation monitor and window fallback retain their paired key-up.
     let target = hotkey_runtime_target(inner);
     if !is_builtin_translation_shift(&target.translation)
         && crate::shortcut_binding::legacy_modifier_trigger(&target.translation).is_none()
@@ -2157,7 +2189,9 @@ pub(super) async fn handle_window_hotkey_event(
     code: String,
     repeat: bool,
 ) -> Result<(), String> {
-    if inner.shortcut_recording_active.load(Ordering::SeqCst) {
+    if inner.shortcut_recording_active.load(Ordering::SeqCst)
+        && !(event_type == "keyup" && inner.window_hotkey_press_id.load(Ordering::SeqCst) != 0)
+    {
         return Ok(());
     }
     if event_type == "keydown" && key == "Escape" {
@@ -2387,6 +2421,7 @@ pub(crate) mod less_computer_test_support {
             less_computer_voice: Mutex::new(None),
             settings_host_gate: Mutex::new(()),
             hotkey_resume_started: AtomicBool::new(false),
+            hotkey_listener_requested: AtomicBool::new(false),
             inserter: TextInserter::new(),
             vocab_card_visible: AtomicBool::new(false),
             vocab_card_epoch: crate::vocab_card_placement::PresentationEpoch::default(),

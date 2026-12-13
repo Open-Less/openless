@@ -1,4 +1,5 @@
 mod cloud;
+mod downloads;
 mod guide;
 mod history;
 mod icons;
@@ -220,6 +221,8 @@ struct Workspace {
     styles: styles::Styles,
     login: styles::Login,
     updates: updates::Updates,
+    downloads: downloads::Downloads,
+    sync_prompt: cloud::SetupPrompt,
     settings: settings::Settings,
     usage: usage::Usage,
     settings_open: bool,
@@ -240,6 +243,12 @@ impl eframe::App for Desktop {
         loop {
             match self.replies.try_recv() {
                 Ok(Message::Today(day)) => self.store.set_today(day),
+                Ok(Message::DownloadProgress(progress)) => {
+                    self.workspace.downloads.general(progress)
+                }
+                Ok(Message::LocalModelProgress(progress)) => {
+                    self.workspace.downloads.local(progress)
+                }
                 Ok(Message::Focus) => {
                     context.send_viewport_cmd(ViewportCommand::Minimized(false));
                     context.send_viewport_cmd(ViewportCommand::Focus);
@@ -277,6 +286,11 @@ impl eframe::App for Desktop {
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let listener_failed = self.workspace.settings.capturing()
+            && self.store.data("get_hotkey_status")["state"] == "failed";
+        if listener_failed && self.store.error.is_none() {
+            self.store.error = Some("settings.permissions.hotkeyFailed".into());
+        }
         let cancel_capture = self.store.shortcut.failed()
             || self.confirm.is_some()
             || self.store.error.is_some()
@@ -342,9 +356,22 @@ impl eframe::App for Desktop {
                 .or_insert_with(|| self.started.elapsed().as_millis());
         }
         self.workspace.login.show(ui.ctx(), &mut view);
+        self.workspace.downloads.show(ui, &mut view);
         if self.workspace.guide.finished() {
             let blocked = self.confirm.is_some() || self.workspace.settings.capturing();
             self.workspace.updates.show(ui, &mut view, blocked);
+            let modal = blocked
+                || self.workspace.settings_visible
+                || self.workspace.settings_open
+                || self.workspace.updates.visible()
+                || !self.workspace.provider_prompt_handled
+                || (!cloud::SetupPrompt::owns_modal(ui)
+                    && !ui.memory(|memory| memory.allows_interaction(ui.layer_id())));
+            if self.workspace.sync_prompt.show(ui, &mut view, modal) {
+                self.workspace.settings.open_cloud();
+                self.workspace.settings_open = true;
+                ui.ctx().request_repaint();
+            }
         }
         if let Some(page) = actions.navigate.take() {
             match page {
@@ -365,6 +392,10 @@ impl eframe::App for Desktop {
             ui.ctx().request_repaint();
         }
         self.store.submit(&self.requests, actions);
+        if self.store.needs_settings_retry() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(40));
+        }
         let holding_keys = ui.input(|input| !input.keys_down.is_empty() || input.modifiers.any());
         let capturing = (self.workspace.settings.finish_capture_frame()
             || (self.store.shortcut.ready() && holding_keys))

@@ -1,6 +1,7 @@
 use crate::commands::{self, CoordinatorOpsState, CoreState};
 use openless_core::{rpc, OpenLessBackend};
 use openless_desktop_bridge::host::NativeWindow;
+pub use openless_desktop_bridge::host::{owns_process, track_helper, HelperLease};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -79,6 +80,10 @@ pub fn install(
             if command.starts_with("ask_") {
                 return platform(&handle, command, args);
             }
+            if command == "set_remote_locale" {
+                panels::update_interface(&handle, args["locale"].as_str(), None);
+                platform(&handle, "native_capsule_set_locale", args)?;
+            }
             runtime.block_on(dispatch(&handle, command, args))
         },
         move || {
@@ -141,6 +146,10 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
     let core: CoreState<'_> = app.state();
     let coord: CoordinatorOpsState<'_> = app.state();
     match command {
+        "preview_recording_cue" => {
+            openless_tauri_shared::native_audio_cue::play_start();
+            Ok(Value::Null)
+        }
         "desktop_about"
         | "desktop_model_catalog"
         | "desktop_model_action"
@@ -182,7 +191,12 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
             Ok(Value::Null)
         }
         "set_shortcut_recording_active" => {
-            commands::set_shortcut_recording_active(coord, argument(args, "active")?);
+            let active: bool = argument(args, "active")?;
+            if (active && coord.dictation_shortcut_is_busy())
+                || !coord.set_shortcut_recording_active(active)
+            {
+                return Err("macDictationKey.Busy".into());
+            }
             Ok(Value::Null)
         }
         "get_desktop_onboarding_state" => reply(commands::get_desktop_onboarding_state()),

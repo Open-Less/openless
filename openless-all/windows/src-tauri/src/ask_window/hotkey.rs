@@ -184,6 +184,23 @@ pub(crate) fn reset_physical_state() {
     }
 }
 
+pub(crate) fn has_held_stroke() -> bool {
+    RUNTIME.get().is_some_and(|runtime| runtime.native.lock().held.is_some())
+}
+
+/// The same lock assigns the physical press and its release in keyboard_edge.
+/// Never invalidate a live press to start a shortcut editor.
+pub(crate) fn try_suspend_for_shortcut() -> bool {
+    let Some(runtime) = RUNTIME.get() else { return true };
+    let mut native = runtime.native.lock();
+    if native.held.is_some() {
+        return false;
+    }
+    runtime.suspended.store(true, Ordering::Release);
+    native.invalidate(&runtime.tx);
+    true
+}
+
 pub(crate) fn set_suspended(suspended: bool) {
     if let Some(runtime) = RUNTIME.get() {
         runtime.suspended.store(suspended, Ordering::Release);

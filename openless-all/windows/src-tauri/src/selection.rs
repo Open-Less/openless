@@ -42,6 +42,7 @@ pub(crate) struct SelectionInsertionTarget {
     pub(crate) original_clipboard: std::sync::Arc<parking_lot::Mutex<Option<u64>>>,
     dictation_control: Option<Vec<i32>>,
     windows: Option<WindowsSelectionTarget>,
+    owned_at_capture: bool,
     windows_app: Option<openless_core::app_style_routing::InputApp>,
 }
 
@@ -53,6 +54,14 @@ struct WindowsSelectionTarget {
     foreground_thread_id: u32,
     focused_process_id: u32,
     focused_thread_id: u32,
+}
+
+impl WindowsSelectionTarget {
+    fn owned_by_openless(&self) -> bool {
+        openless_desktop_tauri::native::owns_process(self.foreground_process_id)
+            || (self.focused_process_id != self.foreground_process_id
+                && openless_desktop_tauri::native::owns_process(self.focused_process_id))
+    }
 }
 
 impl SelectionInsertionTarget {
@@ -176,7 +185,7 @@ static PREFETCHED_SELECTION_WORKSPACE: std::sync::Mutex<Option<PrefetchedSelecti
 /// Snapshot the selection early, on the modifier hotkey edge, before the target app can lose its
 /// selection as a side effect (e.g. an Alt menu opening).
 pub(crate) fn prefetch_selection_workspace_capture() {
-    let insertion_target = capture_selection_insertion_target();
+    let insertion_target = capture_external_selection_target();
     let (capture, reason) = capture_selection_for_target(&insertion_target);
     let mut guard = PREFETCHED_SELECTION_WORKSPACE
         .lock()
@@ -242,7 +251,7 @@ pub(crate) fn resolve_selection_workspace_capture_with_diag() -> (
         log::info!("[selection] resolve used prefetch {}", diag.summary());
         return (Some(selection), insertion_target, diag);
     }
-    let insertion_target = capture_selection_insertion_target();
+    let insertion_target = capture_external_selection_target();
     let (capture, reason) = capture_selection_for_target(&insertion_target);
     let target_captured = selection_insertion_target_is_captured(&insertion_target);
     let (front_app, char_count) = match &capture.selection {
@@ -312,17 +321,36 @@ fn capture_selection_for_target(
 /// it can prove (by app + selection-text fingerprint) that the target did not
 /// change before inserting.
 pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
+    capture_input_target(false)
+}
+
+/// External selection capture must not read the app's own focused input.
+/// Ordinary dictation still keeps the active HWND for direct in-app input.
+pub(crate) fn capture_external_selection_target() -> SelectionInsertionTarget {
+    capture_input_target(true)
+}
+
+fn capture_input_target(external_only: bool) -> SelectionInsertionTarget {
     {
         use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
         let foreground = unsafe { GetForegroundWindow() };
         let windows = capture_windows_selection_target_for_window(foreground);
-        let windows_app = windows.map_or_else(
-            || windows_app_for_window(foreground),
-            |target| crate::activity_app_icons::app_for_pid(target.focused_process_id),
-        );
+        let owned_at_capture = windows.as_ref().is_some_and(WindowsSelectionTarget::owned_by_openless);
+        if external_only && (owned_at_capture || windows.is_none()) {
+            return SelectionInsertionTarget::default();
+        }
+        let windows_app = if owned_at_capture {
+            None
+        } else {
+            windows.map_or_else(
+                || windows_app_for_window(foreground),
+                |target| crate::activity_app_icons::app_for_pid(target.focused_process_id),
+            )
+        };
         return SelectionInsertionTarget {
             windows,
+            owned_at_capture,
             windows_app,
             dictation_control: crate::host_document::focused_input_identity(),
             dictation_position: std::sync::Arc::new(parking_lot::Mutex::new(crate::host_document::focused_input_position())),
@@ -488,6 +516,9 @@ pub(crate) fn target_identity(
     };
     {
         let captured = target.windows.as_ref()?;
+        if target.owned_at_capture || captured.owned_by_openless() {
+            return None;
+        }
         Some(HostTargetIdentity {
             process_id: captured.focused_process_id,
             window_token: opaque_target_token("window", captured.foreground_window),
@@ -712,7 +743,8 @@ fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control
     {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{
-            BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+            BringWindowToTop, GetWindowThreadProcessId, IsIconic, SetForegroundWindow, ShowWindow,
+            SW_RESTORE,
         };
 
         let Some(captured) = target.windows else {
@@ -734,11 +766,16 @@ fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control
         }) {
             return true;
         }
-        if captured.foreground_process_id == std::process::id() {
+        if target.owned_at_capture || captured.owned_by_openless() {
             return false;
         }
         unsafe {
             let foreground = HWND(captured.foreground_window as *mut _);
+            let mut pid = 0;
+            let thread = GetWindowThreadProcessId(foreground, Some(&mut pid));
+            if pid != captured.foreground_process_id || thread != captured.foreground_thread_id {
+                return false;
+            }
             if IsIconic(foreground).as_bool() {
                 let _ = ShowWindow(foreground, SW_RESTORE);
             }
@@ -766,14 +803,20 @@ fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control
 /// entire editor line with no selection, so they are not evidence for this path.
 pub(crate) fn capture_explicit_qa_selection() -> (Option<SelectionContext>, SelectionInsertionTarget)
 {
-    let target = capture_selection_insertion_target();
+    let target = capture_external_selection_target();
+    let Some(captured) = target.windows else {
+        return (None, target);
+    };
     let text = crate::host_document::read_qa_selection();
+    if capture_windows_selection_target() != Some(captured) || captured.owned_by_openless() {
+        return (None, SelectionInsertionTarget::default());
+    }
     let selection = text.filter(|text| !text.trim().is_empty()).map(|text| {
         let (text, omits_middle) = stored_selection_text(&text);
         SelectionContext {
             text,
             omits_middle,
-            source_app: current_front_app(),
+            source_app: front_app_for_target(&target),
         }
     });
     (selection, target)
@@ -785,6 +828,9 @@ pub fn capture_selection_with_status() -> SelectionCaptureOutcome {
 }
 
 fn capture_selection_with_status_diag() -> (SelectionCaptureOutcome, SelectionCaptureMissReason) {
+    if capture_windows_selection_target().is_some_and(|target| target.owned_by_openless()) {
+        return (SelectionCaptureOutcome { selection: None }, SelectionCaptureMissReason::TargetChanged);
+    }
     let source_app = current_front_app();
 
     if let Some(text) = crate::host_document::read_selection_full() {
@@ -1155,6 +1201,9 @@ mod windows_paste {
 // ─────────────────────────── front-app label ───────────────────────────
 
 pub(crate) fn front_app_for_target(target: &SelectionInsertionTarget) -> Option<String> {
+    if target.owned_at_capture || target.windows.as_ref().is_some_and(WindowsSelectionTarget::owned_by_openless) {
+        return None;
+    }
     target.windows_app.as_ref().map(|app| app.name.clone())
 }
 
@@ -1162,7 +1211,7 @@ pub(crate) fn front_app_for_target(target: &SelectionInsertionTarget) -> Option<
 pub(crate) fn input_app_for_target(target: &SelectionInsertionTarget) -> Option<openless_core::app_style_routing::InputApp> {
     {
         let captured = target.windows?;
-        if captured.focused_process_id == std::process::id() {
+        if target.owned_at_capture || captured.owned_by_openless() {
             return None;
         }
         target.windows_app.clone()
@@ -1188,6 +1237,9 @@ fn windows_app_for_window(hwnd: windows::Win32::Foundation::HWND) -> Option<open
     }
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if openless_desktop_tauri::native::owns_process(pid) {
+        return None;
+    }
     crate::activity_app_icons::app_for_pid(pid)
 }
 

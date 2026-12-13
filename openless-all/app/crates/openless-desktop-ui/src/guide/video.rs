@@ -1,4 +1,5 @@
 use crate::{icons, View};
+use base64::Engine;
 use egui::{vec2, Color32, ColorImage, Context, Sense, TextureHandle, TextureOptions, Ui};
 use openh264::decoder::{Decoder, DecoderConfig, Flush};
 use openh264::formats::YUVSource;
@@ -17,6 +18,8 @@ const ASPECT: f32 = 3420.0 / 2224.0;
 pub(super) struct Player {
     worker: Option<Worker>,
     texture: Option<TextureHandle>,
+    poster: Option<TextureHandle>,
+    poster_loaded: bool,
     retry: bool,
     failed: bool,
     playing: Option<Instant>,
@@ -25,13 +28,51 @@ pub(super) struct Player {
     last_request: Option<(u32, usize)>,
 }
 
+pub(super) fn preload(view: &mut View<'_>, id: &'static str) {
+    view.query(id, MEDIA, json!({"id": id, "retry": false}));
+}
+
 impl Player {
     pub(super) fn show(&mut self, ui: &mut Ui, view: &mut View<'_>, id: &'static str) {
         view.query(id, MEDIA, json!({"id": id, "retry": self.retry}));
+        if self.texture.is_none() && !self.poster_loaded && !self.failed {
+            const POSTER: &str = "desktop_tutorial_poster";
+            view.query(POSTER, POSTER, json!({"id":id}));
+            if view.settled(POSTER) && !view.loading(POSTER) {
+                self.poster_loaded = true;
+                self.poster = view
+                    .data(POSTER)
+                    .as_str()
+                    .and_then(|encoded| {
+                        base64::engine::general_purpose::STANDARD
+                            .decode(encoded)
+                            .ok()
+                    })
+                    .and_then(|png| eframe::icon_data::from_png_bytes(&png).ok())
+                    .map(|image| {
+                        ui.ctx().load_texture(
+                            "guide-poster",
+                            ColorImage::from_rgba_unmultiplied(
+                                [image.width as usize, image.height as usize],
+                                &image.rgba,
+                            ),
+                            TextureOptions::LINEAR,
+                        )
+                    });
+            }
+        }
         let width = ui.available_width().max(1.0);
         let (rect, response) = ui.allocate_exact_size(vec2(width, width / ASPECT), Sense::click());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 16, Color32::BLACK);
+        if let Some(poster) = &self.poster {
+            painter.image(
+                poster.id(),
+                rect,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
         if self.worker.is_none() && !self.failed && view.settled(id) && !view.loading(id) {
             self.worker = view
                 .data(id)
@@ -42,6 +83,7 @@ impl Player {
         if let Some(worker) = &mut self.worker {
             match worker.frames.try_recv() {
                 Ok(frame) => {
+                    self.poster = None;
                     worker.pending = false;
                     self.duration = frame.duration;
                     if let Some(texture) = &mut self.texture {

@@ -866,6 +866,11 @@ fn run_desktop() {
             ask_window::chat::AskHost::bind_feed(app.handle().clone());
             if let Some(path) = native_main {
                 openless_desktop_tauri::native::install(app.handle(), core_backend.clone(), path, |handle, command, args| {
+                    if command == "native_capsule_set_locale" {
+                        let locale = args["locale"].as_str().ok_or("missing locale")?;
+                        native_capsule::native_capsule_set_locale(handle.clone(), locale.to_owned());
+                        return Ok(serde_json::Value::Null);
+                    }
                     if command == "restart_app" {
                         restart_app(handle.clone());
                         return Ok(serde_json::Value::Null);

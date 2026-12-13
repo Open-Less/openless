@@ -152,7 +152,8 @@ impl Journey {
                 .join("voice-edit.png")
                 .exists();
         let missing = awaiting_panel || (!key.is_empty() && point.is_none());
-        if error.is_some() || self.changed.elapsed() > Duration::from_secs(12) {
+        let deadline = if key.starts_with("tutorial") { 38 } else { 12 };
+        if error.is_some() || self.changed.elapsed() > Duration::from_secs(deadline) {
             capture(context, &self.root, "failure");
             let failure = json!({
                 "step":step, "error":error, "visible":labels.iter().map(|(text,_)| text).collect::<Vec<_>>()

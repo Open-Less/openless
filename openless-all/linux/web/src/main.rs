@@ -1394,15 +1394,17 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
         | "set_selection_polish_hotkey" | "set_translation_hotkey"
         | "set_switch_style_hotkey" | "set_skip_auto_style_hotkey" | "set_open_app_hotkey" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            // Only dictation is mandatory. Null clears every other shortcut,
-            // including translation, exactly as the desktop command contract does.
-            let optional = command != "set_dictation_hotkey";
-            let binding = shortcut_arg(_args, optional)?;
+            // The desktop recorder explicitly sends {"binding": null} to clear.
+            // A malformed dictation request must never erase the current key.
+            if command == "set_dictation_hotkey" && _args.get("binding").is_none() {
+                return Err("缺少参数 binding".into());
+            }
+            let binding = shortcut_arg(_args, true)?;
             persist_preferences(host, backend, |prefs| match command {
                 "set_dictation_hotkey" => {
-                    if let Some(binding) = binding.clone() {
-                        prefs.dictation_hotkey = binding;
-                    }
+                    prefs.dictation_hotkey = binding.clone().unwrap_or_else(
+                        openless_core::shared_types::ShortcutBinding::unassigned,
+                    );
                 }
                 "set_qa_hotkey" => prefs.qa_hotkey = binding.clone(),
                 "set_quick_note_hotkey" => prefs.quick_note_hotkey = binding.clone(),

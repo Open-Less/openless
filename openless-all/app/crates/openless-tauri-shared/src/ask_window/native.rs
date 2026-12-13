@@ -11,7 +11,7 @@ use std::sync::{
 use tauri::{AppHandle, Emitter, EventTarget, Manager};
 
 // The platform focus observers run outside Tauri, including inside OS callbacks.
-// Keep these reads lock-free. Serialize publication with the helper's first request.
+// Keep Ask's panel identity separate from the set of all live application windows.
 static PID: AtomicU32 = AtomicU32::new(0);
 struct Presentation {
     sequence: u64,
@@ -31,7 +31,7 @@ pub(super) fn active() -> bool {
 }
 
 pub(super) fn own_process(pid: u32) -> bool {
-    pid == std::process::id() || (pid != 0 && PID.load(Ordering::Acquire) == pid)
+    openless_desktop_tauri::native::owns_process(pid)
 }
 
 pub(super) fn is_panel(pid: u32) -> bool {

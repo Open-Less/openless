@@ -219,12 +219,42 @@ impl Settings {
                     "settings.recording.muteDuringRecordingLabel",
                     Some("settings.recording.muteDuringRecordingDesc"),
                 );
-                self.toggle(
+                row(
                     ui,
-                    view,
-                    "/audioCueOnRecord",
-                    "settings.recording.audioCueLabel",
-                    Some("settings.recording.audioCueDesc"),
+                    view.t("settings.recording.audioCueLabel"),
+                    Some(view.t("settings.recording.audioCueDesc")),
+                    |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            let mut enabled = view.prefs()["audioCueOnRecord"] == true;
+                            let changed = ui
+                                .add_enabled_ui(!view.busy("update_setting_fields"), |ui| {
+                                    switch(
+                                        ui,
+                                        view.t("settings.recording.audioCueLabel"),
+                                        &mut enabled,
+                                    )
+                                })
+                                .inner;
+                            if changed {
+                                view.edit("/audioCueOnRecord", json!(enabled));
+                            }
+                            let preview = ui.add_enabled(
+                                !view.busy("preview_recording_cue"),
+                                egui::Button::new(view.t("settings.recording.audioCuePreview"))
+                                    .wrap(),
+                            );
+                            #[cfg(feature = "desktop-qa")]
+                            crate::qa::button(
+                                ui.ctx(),
+                                view.t("settings.recording.audioCuePreview"),
+                                &preview,
+                            );
+                            if preview.clicked() {
+                                view.run("preview_recording_cue", json!({}), &[]);
+                            }
+                        });
+                    },
                 );
             },
         );

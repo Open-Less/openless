@@ -239,6 +239,9 @@ impl Platform {
     }
 
     pub(super) fn bind(&mut self, window: Window) -> Option<Identity> {
+        if crate::ask_window::native::own_process(window.pid) {
+            return None;
+        }
         unsafe {
             let process = Arc::new(Process::open(window.pid)?);
             let root = self.uia.ElementFromHandle(window.handle).ok()?;
@@ -379,6 +382,9 @@ impl Platform {
     }
 
     fn verify(&self, target: &Identity) -> Option<()> {
+        if crate::ask_window::native::own_process(target.window.pid) {
+            return None;
+        }
         unsafe {
             let kind = target.element.CurrentControlType().ok()?;
             if !target.process.alive()
@@ -539,6 +545,9 @@ impl Window {
     }
 
     fn restore_front(self) -> bool {
+        if crate::ask_window::native::own_process(self.pid) {
+            return false;
+        }
         let is_front = || Self::new(unsafe { GetForegroundWindow() }) == Some(self);
         if !is_front() {
             if Self::new(self.handle) != Some(self)

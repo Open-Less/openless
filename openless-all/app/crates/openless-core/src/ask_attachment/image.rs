@@ -57,7 +57,7 @@ impl VerifiedImage {
         }
     }
 
-    pub(super) fn preview(&self) -> AttachmentPreview {
+    pub fn preview(&self) -> AttachmentPreview {
         AttachmentPreview::Image {
             mime_type: "image/png",
             data_base64: self.thumbnail_base64.clone(),

@@ -20,6 +20,16 @@ impl CapsuleSupervisor {
         on_action: Arc<dyn Fn(String, Action) + Send + Sync>,
         on_health_change: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
+        Self::spawn_tracked(handle, executable, on_action, on_health_change, |_| ())
+    }
+
+    pub fn spawn_tracked<Lease: Send + 'static>(
+        handle: &tokio::runtime::Handle,
+        executable: std::path::PathBuf,
+        on_action: Arc<dyn Fn(String, Action) + Send + Sync>,
+        on_health_change: Arc<dyn Fn() + Send + Sync>,
+        track: fn(u32) -> Lease,
+    ) -> Self {
         let (frames, receiver) = watch::channel(None);
         let (status, error) = watch::channel(None);
         let ready = Arc::new(AtomicBool::new(false));
@@ -36,7 +46,7 @@ impl CapsuleSupervisor {
                 on_health_change();
             }
         });
-        handle.spawn(supervise(executable, receiver, on_action, on_health, ready.clone()));
+        handle.spawn(supervise(executable, receiver, on_action, on_health, ready.clone(), track));
         Self { frames, error, ready }
     }
     pub fn is_ready(&self) -> bool {
@@ -131,6 +141,7 @@ async fn send_latest(
     Ok(true)
 }
 
+#[cfg(test)]
 async fn run_instance(
     command: &mut Command,
     frames: &mut watch::Receiver<Option<Display>>,
@@ -143,16 +154,18 @@ async fn run_instance(
         on_action,
         on_health,
         Duration::from_secs(5),
+        |_| (),
     )
     .await
 }
 
-async fn run_instance_with_handshake_timeout(
+async fn run_instance_with_handshake_timeout<Lease: Send>(
     command: &mut Command,
     frames: &mut watch::Receiver<Option<Display>>,
     on_action: &Arc<dyn Fn(String, Action) + Send + Sync>,
     on_health: &HealthCallback,
     handshake_timeout: Duration,
+    track: fn(u32) -> Lease,
 ) -> io::Result<()> {
     command
         .stdin(std::process::Stdio::piped())
@@ -162,6 +175,9 @@ async fn run_instance_with_handshake_timeout(
     #[cfg(windows)]
     command.creation_flags(0x08000000);
     let mut child = command.spawn()?;
+    // One lease per actual process, including a mirror or a restarted helper.
+    // Register before the first frame and release after the child is reaped.
+    let _lease = child.id().map(track);
     let mut input = child
         .stdin
         .take()
@@ -234,12 +250,13 @@ async fn run_instance_with_handshake_timeout(
     result
 }
 
-async fn supervise(
+async fn supervise<Lease: Send>(
     executable: std::path::PathBuf,
     mut frames: watch::Receiver<Option<Display>>,
     on_action: Arc<dyn Fn(String, Action) + Send + Sync>,
     on_health: HealthCallback,
     ready: Arc<AtomicBool>,
+    track: fn(u32) -> Lease,
 ) {
     loop {
         while frames.borrow().is_none() {
@@ -257,11 +274,13 @@ async fn supervise(
         let mut failed = true;
         loop {
             let started_at = std::time::Instant::now();
-            let result = run_instance(
+            let result = run_instance_with_handshake_timeout(
                 &mut Command::new(&executable),
                 &mut frames,
                 &on_action,
                 &on_health,
+                Duration::from_secs(5),
+                track,
             )
             .await;
             ready.store(false, Ordering::Release);
@@ -538,6 +557,7 @@ mod health_tests {
                 &action,
                 &notify,
                 Duration::from_secs(15),
+                |_| (),
             )
             .await
         });

@@ -23,7 +23,7 @@ const comparisonPages = [
   ['usage', '用量', 'shell.footer.usage', 'desktopUsage.description', '.ol-usage-controls'],
 ];
 const comparisonSettings = [
-  ['shortcuts', '快捷键'],
+  ...(process.platform === 'linux' ? [] : [['shortcuts', '快捷键']]),
   ['appearance', '外观与语言'],
   ['services', 'AI 与模型'],
   ['cloudServices', '云服务'],
@@ -174,22 +174,22 @@ const restart = [
   click('vocab.removeAria'),
   click('common.confirmAction'),
   capture('emptyStates.firstUse.vocabTitle', '20-deleted'),
-  ...(process.platform !== 'linux' ? [
-    { width: 931, height: 616 },
-    ...comparisonPages.flatMap(([name, , key, content, , group]) => [
-      ...(group ? [click(group === '风格' ? 'nav.group.style' : 'nav.group.tools')] : []),
-      click(key),
-      capture(content, `native-${name}`),
-    ]),
-    click('shell.footer.settings'),
-    click('settings.generalPages.recordingTitle'),
-    capture('settings.recording.microphoneLabel', 'native-recording'),
-    { key: 'Escape' },
-    ...comparisonSettings.flatMap(([name]) => [
-      click(`modal.sections.${name}`),
-      capture(`modal.descriptions.${name}`, `native-${name}`),
-    ]),
-  ] : []),
+  { width: 931, height: 616 },
+  ...comparisonPages.flatMap(([name, , key, content, , group]) => [
+    ...(group ? [click(group === '风格' ? 'nav.group.style' : 'nav.group.tools')] : []),
+    click(key),
+    capture(content, `native-${name}`),
+  ]),
+  click('shell.footer.settings'),
+  click('settings.generalPages.recordingTitle'),
+  capture('settings.recording.microphoneLabel', 'native-recording'),
+  { key: 'Escape' },
+  ...comparisonSettings.flatMap(([name]) => [
+    click(`modal.sections.${name}`),
+    capture(`modal.descriptions.${name}`, `native-${name}`),
+  ]),
+  click('uiRefinement.back'),
+  { target: 'desktopUsage.description' },
 ];
 
 async function runJourney(app, name, steps) {
@@ -299,14 +299,7 @@ export async function runDesktop(app, runNativeCapsuleProbe, dictation) {
       summary.capsule = await runNativeCapsuleProbe(app.opts.capsuleBin, app.dirs.root, app);
       assert.equal(summary.capsule.exitCode, 0);
     }
-    if (app.opts.platform === 'linux') {
-      await app.start();
-      await dictation.configureLoopbackDictation(app, dictation.mock);
-      await app.invoke('update_setting_fields', { edits: { '/hotkey/mode': 'hold' } });
-      await app.stop();
-    } else {
-      await compareWebView(app, dictation);
-    }
+    await compareWebView(app, dictation);
     journeys.push(await exerciseDictation(app, dictation));
     writeFileSync(join(app.dataDir, 'desktop-guide-progress.json'), JSON.stringify({
       version: 1, step: 'tutorialShortcut', finished: false, name: '', answers: { shortcut: 'done' },

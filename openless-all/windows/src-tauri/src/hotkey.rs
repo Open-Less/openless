@@ -923,6 +923,12 @@ mod platform {
         // dictation/Agent hooks must not swallow keys.
         if ctx.shared.recording_active.load(Ordering::SeqCst) {
             let trigger = ctx.shared.binding.read().trigger;
+            if matches!(message, WM_KEYUP | WM_SYSKEYUP)
+                && trigger != HotkeyTrigger::Custom
+                && vk_code == trigger_to_vk_code(trigger)
+            {
+                release_trigger(ctx, vk_code);
+            }
             if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN)
                 && trigger != HotkeyTrigger::Custom
                 && vk_code == trigger_to_vk_code(trigger)
@@ -1058,25 +1064,26 @@ mod platform {
                     );
                 }
             }
-            WM_KEYUP | WM_SYSKEYUP => {
-                let was_held = ctx.shared.trigger_held.swap(false, Ordering::SeqCst);
-                if was_held {
-                    let press_id = ctx.shared.trigger_press_id.swap(0, Ordering::SeqCst);
-                    log::info!("[hotkey] Windows trigger released vk={vk_code}");
-                    send_or_log(
-                        &ctx.tx,
-                        HotkeyEvent::Released {
-                            at: std::time::Instant::now(),
-                            press_id,
-                            combined: ctx.shared.trigger_companion_seen.load(Ordering::SeqCst)
-                                == press_id,
-                        },
-                    );
-                }
-            }
+            WM_KEYUP | WM_SYSKEYUP => release_trigger(ctx, vk_code),
             _ => {}
         }
         true
+    }
+
+    fn release_trigger(ctx: &CallbackContext, vk_code: u32) {
+        if !ctx.shared.trigger_held.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let press_id = ctx.shared.trigger_press_id.swap(0, Ordering::SeqCst);
+        log::info!("[hotkey] Windows trigger released vk={vk_code}");
+        send_or_log(
+            &ctx.tx,
+            HotkeyEvent::Released {
+                at: std::time::Instant::now(),
+                press_id,
+                combined: ctx.shared.trigger_companion_seen.load(Ordering::SeqCst) == press_id,
+            },
+        );
     }
 
     /// A non-modifier key pressed while the trigger is held = the user is typing a combo

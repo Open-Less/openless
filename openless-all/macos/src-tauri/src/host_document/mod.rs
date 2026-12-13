@@ -72,7 +72,7 @@ pub(crate) fn capture_voice_edit_target() -> Result<
     String,
 > {
     {
-        let insertion_target = crate::selection::capture_selection_insertion_target();
+        let insertion_target = crate::selection::capture_external_selection_target();
         if !crate::selection::selection_insertion_target_is_captured(&insertion_target) {
             return Err("voiceEditTargetUnavailable".into());
         }

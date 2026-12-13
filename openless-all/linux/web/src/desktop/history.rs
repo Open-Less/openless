@@ -181,7 +181,7 @@ fn read_image(core: &OpenLessBackend, id: &str, name: &str) -> Result<Value, Str
 
 fn image_url(mime: &str, bytes: Vec<u8>) -> Result<Value, String> {
     use openless_core::ask_attachment::{
-        decode_image, AttachmentContent, AttachmentPreview, AttachmentRegistry, FileKind, ImageMime,
+        decode_image, AttachmentPreview, FileKind, ImageMime,
     };
     let kind = match mime {
         "image/png" => FileKind::Png,
@@ -198,21 +198,8 @@ fn image_url(mime: &str, bytes: Vec<u8>) -> Result<Value, String> {
             encode_base64_standard(image.bytes())
         )));
     }
-    // The desktop icon decoder accepts PNG. Use Core's PNG preview in an isolated,
-    // memory-only scope without registering anything with the user's Ask session.
-    let registry = AttachmentRegistry::default();
-    let scope = registry.open_conversation("history-preview");
-    let pending = scope
-        .begin_file("image.jpg".into(), FileKind::Jpeg)
-        .map_err(|e| e.to_string())?;
-    let metadata = pending
-        .finish(Ok(AttachmentContent::Image(image)))
-        .ok_or("Image preview unavailable")?;
-    match scope
-        .preview(&metadata.attachment_id)
-        .map_err(|e| e.to_string())?
-    {
-        Some(AttachmentPreview::Image { data_base64, .. }) => Ok(Value::String(format!(
+    match image.preview() {
+        AttachmentPreview::Image { data_base64, .. } => Ok(Value::String(format!(
             "data:image/png;base64,{data_base64}"
         ))),
         _ => Ok(Value::Null),

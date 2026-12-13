@@ -1,18 +1,50 @@
 use crate::{checked_size, Message, Request, VERSION};
 use openless_core::{BackendEventKind, EventRecvError, OpenLessBackend};
 use serde_json::Value;
+use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 type Dispatch = dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync;
+
+static HELPERS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// A renderer is part of the application for the lifetime of its private pipe.
+/// The process name alone cannot distinguish a different OpenLess installation.
+#[must_use]
+pub struct HelperLease(u32);
+
+pub fn track_helper(pid: u32) -> HelperLease {
+    HELPERS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push(pid);
+    HelperLease(pid)
+}
+
+impl Drop for HelperLease {
+    fn drop(&mut self) {
+        let mut helpers = HELPERS.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(index) = helpers.iter().position(|pid| *pid == self.0) {
+            helpers.swap_remove(index);
+        }
+    }
+}
+
+pub fn owns_process(pid: u32) -> bool {
+    pid == std::process::id()
+        || HELPERS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(&pid)
+}
 
 fn allowed(command: &str) -> bool {
     matches!(
@@ -20,6 +52,7 @@ fn allowed(command: &str) -> bool {
         "get_desktop_onboarding_state"
             | "save_desktop_guide_progress"
             | "desktop_tutorial_video"
+            | "desktop_tutorial_poster"
             | "desktop_about"
             | "desktop_set_typography"
             | "desktop_check_update"
@@ -63,6 +96,7 @@ fn allowed(command: &str) -> bool {
             | "get_remote_input_status"
             | "regenerate_remote_pin"
             | "list_microphone_devices"
+            | "preview_recording_cue"
             | "check_accessibility_permission"
             | "check_microphone_permission"
             | "request_accessibility_permission"
@@ -164,6 +198,7 @@ fn allowed(command: &str) -> bool {
             | "siwc_models"
             | "siwc_status"
             | "cloud_sync_e2ee_status"
+            | "cloud_sync_e2ee_claim_setup_prompt"
             | "cloud_sync_e2ee_refresh_backup_metadata"
             | "cloud_sync_e2ee_get_ui_preferences_snapshot"
             | "cloud_sync_e2ee_set_ui_preferences_checked"
@@ -185,14 +220,21 @@ fn allowed(command: &str) -> bool {
     )
 }
 
+#[derive(Default)]
+struct WindowSlot {
+    generation: u64,
+    signals: Option<mpsc::UnboundedSender<Message>>,
+    stop: Option<oneshot::Sender<()>>,
+    failed: bool,
+}
+
 pub struct NativeWindow {
     runtime: Handle,
     executable: PathBuf,
     locale: String,
     backend: Arc<OpenLessBackend>,
     dispatch: Arc<Dispatch>,
-    signals: Mutex<Option<mpsc::Sender<Message>>>,
-    failed: Arc<AtomicBool>,
+    slot: Arc<Mutex<WindowSlot>>,
     fallback: Arc<dyn Fn() + Send + Sync>,
     shortcut_owner: Arc<Mutex<Option<String>>>,
 }
@@ -212,30 +254,25 @@ impl NativeWindow {
             locale,
             backend,
             dispatch: Arc::new(dispatch),
-            signals: Mutex::default(),
-            failed: Arc::default(),
+            slot: Arc::default(),
             fallback: Arc::new(fallback),
             shortcut_owner: Arc::default(),
         }
     }
 
     pub fn show(&self) -> io::Result<()> {
-        let mut current = self
-            .signals
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if self.failed.load(Ordering::Acquire) {
+        let mut slot = self.slot.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.failed {
             return Err(io::Error::other(
                 "desktop helper unavailable for this session",
             ));
         }
-        if let Some(sender) = current.as_ref() {
-            if !matches!(
-                sender.try_send(Message::Focus),
-                Err(mpsc::error::TrySendError::Closed(_))
-            ) {
-                return Ok(());
-            }
+        if slot
+            .signals
+            .as_ref()
+            .is_some_and(|sender| sender.send(Message::Focus).is_ok())
+        {
+            return Ok(());
         }
         let _guard = self.runtime.enter();
         let mut command = Command::new(&self.executable);
@@ -249,21 +286,39 @@ impl NativeWindow {
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .inspect_err(|_| self.failed.store(true, Ordering::Release))?;
-        let (sender, receiver) = mpsc::channel(8);
-        *current = Some(sender);
+            .inspect_err(|_| slot.failed = true)?;
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let (stop, stopped) = oneshot::channel();
+        let helper = child.id().map(track_helper);
+        slot.generation += 1;
+        let generation = slot.generation;
+        slot.signals = Some(sender);
+        slot.stop = Some(stop);
+        let owner = Arc::downgrade(&self.slot);
         let backend = self.backend.clone();
         let dispatch = self.dispatch.clone();
         let locale = self.locale.clone();
-        let failed = self.failed.clone();
         let fallback = self.fallback.clone();
         let shortcut_owner = self.shortcut_owner.clone();
         self.runtime.spawn(async move {
-            if let Err(error) =
-                serve(child, receiver, backend, dispatch, locale, shortcut_owner).await
+            // Dropping the sender on stop/replacement cancels even startup and
+            // blocked pipe waits. Do not keep the owning NativeWindow alive here.
+            let result = tokio::select! {
+                biased;
+                _ = stopped => Ok(()),
+                result = serve(child, receiver, backend, dispatch, locale, shortcut_owner) => result,
+            };
+            drop(helper);
+            let Some(owner) = owner.upgrade() else { return };
             {
+                let mut slot = owner.lock().unwrap_or_else(|error| error.into_inner());
+                if slot.generation != generation { return; }
+                slot.signals = None;
+                slot.stop = None;
+                slot.failed = result.is_err();
+            }
+            if let Err(error) = result {
                 log::warn!("desktop window closed: {error}");
-                failed.store(true, Ordering::Release);
                 fallback();
             }
         });
@@ -277,20 +332,17 @@ impl NativeWindow {
             .unwrap_or_else(|error| error.into_inner())
             .clone();
         let Some(owner) = owner else { return };
-        let signals = self
-            .signals
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(sender) = signals.as_ref() {
-            let _ = sender.try_send(Message::FnPressed { owner });
+        let slot = self.slot.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(sender) = &slot.signals {
+            let _ = sender.send(Message::FnPressed { owner });
         }
     }
 
     pub fn stop(&self) {
-        self.signals
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take();
+        let mut slot = self.slot.lock().unwrap_or_else(|error| error.into_inner());
+        slot.generation += 1;
+        slot.stop = None;
+        slot.signals = None;
     }
 }
 
@@ -391,25 +443,6 @@ fn invalidations(event: &BackendEventKind) -> &'static [&'static str] {
     }
 }
 
-fn deletion_matches(core: &OpenLessBackend, args: &Value) -> bool {
-    let Ok(status) = core.cloud_sync_e2ee_status() else {
-        return false;
-    };
-    let (Some(account), Some(vault), Some(revision)) =
-        (status.account, status.vault_id, status.remote_revision)
-    else {
-        return false;
-    };
-    !status.recovery_required
-        && status.pending_operation_id.is_none()
-        && status.has_cloud_snapshot == Some(true)
-        && args["confirmed"] == true
-        && args["expectedOrigin"] == status.service_origin
-        && args["expectedAccountId"] == account.github_id
-        && args["expectedVaultId"] == vault
-        && args["observedRevision"] == revision
-}
-
 pub(super) async fn receive(input: &mut ChildStdout) -> io::Result<Request> {
     let mut body = vec![0; checked_size(input.read_u32().await? as usize)?];
     input.read_exact(&mut body).await?;
@@ -440,9 +473,21 @@ fn until_midnight() -> Duration {
         .unwrap_or(Duration::from_secs(3600))
 }
 
+async fn read_request(mut input: ChildStdout) -> (ChildStdout, io::Result<Request>) {
+    let result = receive(&mut input).await;
+    (input, result)
+}
+
+async fn enqueue(output: &mpsc::Sender<Message>, message: Message) -> io::Result<()> {
+    tokio::time::timeout(Duration::from_secs(12), output.send(message))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "desktop output queue stalled"))?
+        .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "desktop writer closed"))
+}
+
 async fn serve(
     mut child: Child,
-    mut signals: mpsc::Receiver<Message>,
+    mut signals: mpsc::UnboundedReceiver<Message>,
     backend: Arc<OpenLessBackend>,
     dispatch: Arc<Dispatch>,
     locale: String,
@@ -454,11 +499,11 @@ async fn serve(
         owner: None,
     }));
     let mut events = backend.subscribe();
-    let mut input = child
+    let input = child
         .stdout
         .take()
         .ok_or_else(|| io::Error::other("missing desktop stdout"))?;
-    let mut output = child
+    let mut pipe = child
         .stdin
         .take()
         .ok_or_else(|| io::Error::other("missing desktop stdin"))?;
@@ -479,9 +524,23 @@ async fn serve(
             return Err(io::Error::other("desktop backend startup did not complete"));
         }
     }
+    // One ordered writer. A stalled child cannot suspend the reactor forever,
+    // and a partial frame timeout ends the connection rather than retrying bytes.
+    let (output, mut outgoing) = mpsc::channel::<Message>(16);
+    let mut writer = tokio::task::JoinSet::new();
+    writer.spawn(async move {
+        while let Some(message) = outgoing.recv().await {
+            tokio::time::timeout(Duration::from_secs(12), send(&mut pipe, message))
+                .await
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::TimedOut, "desktop stopped reading")
+                })??;
+        }
+        Ok::<(), io::Error>(())
+    });
     let mut today = chrono::Local::now().date_naive();
-    send(
-        &mut output,
+    enqueue(
+        &output,
         Message::Welcome {
             version: VERSION,
             locale,
@@ -489,27 +548,80 @@ async fn serve(
         },
     )
     .await?;
-    let mut jobs = tokio::task::JoinSet::new();
+    let mut jobs = tokio::task::JoinSet::<Message>::new();
+    let mut controls = tokio::task::JoinSet::<Message>::new();
+    let mut guide = tokio::task::JoinSet::<Message>::new();
+    let mut pending = VecDeque::<Request>::new();
+    let mut pending_controls = VecDeque::<Request>::new();
+    let mut pending_guide = VecDeque::<Request>::new();
+    let mut media = crate::media::Queue::new(backend.data_dir().join("desktop-guide-media"));
     let playback = crate::playback::Playback::default();
     let mut ready = false;
     let startup = tokio::time::sleep(Duration::from_secs(12));
     let midnight = tokio::time::sleep(until_midnight());
     tokio::pin!(startup, midnight);
+    // Keep a partially read frame pinned across dispatch of queued work.
+    let reading = read_request(input);
+    tokio::pin!(reading);
     loop {
-        let request = receive(&mut input);
-        tokio::pin!(request);
         let request = loop {
+            if controls.is_empty() {
+                if let Some(request) = pending_controls.pop_front() {
+                    break request;
+                }
+            }
+            if guide.is_empty() {
+                if let Some(request) = pending_guide.pop_front() {
+                    break request;
+                }
+            }
+            if jobs.len() < 4 {
+                if let Some(request) = pending.pop_front() {
+                    break request;
+                }
+            }
             tokio::select! {
+                done = writer.join_next() => {
+                    if let Some(result) = done { result.map_err(io::Error::other)??; }
+                    return Err(io::Error::other("desktop writer stopped"));
+                }
+                replies = media.replies(), if !media.is_empty() => {
+                    for reply in replies { enqueue(&output, reply).await?; }
+                }
+                reply = controls.join_next(), if !controls.is_empty() => {
+                    if let Some(result) = reply { enqueue(&output, result.map_err(io::Error::other)?).await?; }
+                }
+                reply = guide.join_next(), if !guide.is_empty() => {
+                    if let Some(result) = reply { enqueue(&output, result.map_err(io::Error::other)?).await?; }
+                }
                 _ = &mut startup, if !ready => return Err(io::Error::new(io::ErrorKind::TimedOut, "desktop did not render its first frame")),
                 _ = &mut midnight => {
                     midnight.as_mut().reset(tokio::time::Instant::now() + until_midnight());
                     today = chrono::Local::now().date_naive();
-                    send(&mut output, Message::Today(today.to_string())).await?;
+                    enqueue(&output, Message::Today(today.to_string())).await?;
                 }
-                received = &mut request, if jobs.len() < 4 => match received {
-                    Ok(request) => break request,
+                (input, received) = &mut reading, if pending.len() + pending_controls.len() + pending_guide.len() < 32 => match received {
+                    Ok(request) => {
+                        reading.set(read_request(input));
+                        match request.command.as_str() {
+                            "frame_ready" => break request,
+                            "desktop_tutorial_video" | "desktop_tutorial_poster" => media.request(request),
+                            "set_shortcut_recording_active" => pending_controls.push_back(request),
+                            "get_desktop_onboarding_state" | "save_desktop_guide_progress" | "set_desktop_onboarding_finished" => {
+                                if request.command == "set_desktop_onboarding_finished" {
+                                    media.step("finish");
+                                } else if let Some(step) = request.args["progress"]["step"].as_str() {
+                                    media.step(step);
+                                }
+                                pending_guide.push_back(request);
+                            }
+                            _ => pending.push_back(request),
+                        }
+                    }
                     Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
                         signals.close();
+                        writer.abort_all();
+                        drop(media);
                         drop(output);
                         let exited = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
                         return if ready && matches!(exited, Ok(Ok(status)) if status.success()) {
@@ -522,22 +634,34 @@ async fn serve(
                 },
                 signal = signals.recv() => {
                     let Some(message) = signal else { return Ok(()) };
-                    send(&mut output, message).await?;
+                    enqueue(&output, message).await?;
                 }
                 reply = jobs.join_next(), if !jobs.is_empty() => {
                     if let Some(result) = reply {
-                        send(&mut output, result.map_err(io::Error::other)?).await?;
+                        enqueue(&output, result.map_err(io::Error::other)?).await?;
                     }
                 }
                 event = events.recv() => {
                     let keys = match event {
+                        Ok(openless_core::BackendEvent { kind: BackendEventKind::DownloadProgress(progress), .. }) => {
+                            enqueue(&output, Message::DownloadProgress(serde_json::to_value(progress)?)).await?;
+                            continue;
+                        }
+                        Ok(openless_core::BackendEvent { kind: BackendEventKind::LocalAsrDownloadProgress(progress), .. }) => {
+                            enqueue(&output, Message::LocalModelProgress(serde_json::to_value(progress)?)).await?;
+                            continue;
+                        }
+                        Ok(openless_core::BackendEvent { kind: BackendEventKind::LocalAsrPrepareProgress(progress), .. }) => {
+                            enqueue(&output, Message::LocalModelProgress(serde_json::to_value(progress)?)).await?;
+                            continue;
+                        }
                         Ok(event) => invalidations(&event.kind),
                         Err(EventRecvError::Lagged(_)) => &["*"][..],
                         Err(EventRecvError::Closed) => return Ok(()),
                         Err(EventRecvError::Empty) => continue,
                     };
                     if !keys.is_empty() {
-                        send(&mut output, Message::Invalidate(keys.iter().copied().map(String::from).collect())).await?;
+                        enqueue(&output, Message::Invalidate(keys.iter().copied().map(String::from).collect())).await?;
                     }
                 }
             }
@@ -549,7 +673,7 @@ async fn serve(
         let current_date = chrono::Local::now().date_naive();
         if current_date != today {
             today = current_date;
-            send(&mut output, Message::Today(today.to_string())).await?;
+            enqueue(&output, Message::Today(today.to_string())).await?;
         }
         let handler = dispatch.clone();
         let core = backend.clone();
@@ -562,19 +686,22 @@ async fn serve(
                 | "set_desktop_onboarding_finished"
         ) {
             let id = request.id;
-            let result = tokio::task::spawn_blocking(move || {
-                guide_progress(&core, &handler, &request.command, &request.args)
-            })
-            .await
-            .map_err(io::Error::other)?;
-            send(&mut output, Message::Reply { id, result }).await?;
+            guide.spawn_blocking(move || {
+                let result = guide_progress(&core, &handler, &request.command, &request.args);
+                Message::Reply { id, result }
+            });
             continue;
         }
         let player = playback.clone();
         let capture = (request.command == "set_shortcut_recording_active")
             .then(|| shortcut.clone().try_lock_owned().ok())
             .flatten();
-        jobs.spawn_blocking(move || {
+        let lane = if request.command == "set_shortcut_recording_active" {
+            &mut controls
+        } else {
+            &mut jobs
+        };
+        lane.spawn_blocking(move || {
             let result = match request.command.as_str() {
                 command if !allowed(command) => Err("Unsupported main window request".into()),
                 "set_shortcut_recording_active" => capture
@@ -587,7 +714,7 @@ async fn serve(
                     info
                 }),
                 "desktop_set_typography" => save_typography(&core, &handler, &request.args),
-                "desktop_tutorial_video" => tutorial_video(&core, &request.args),
+
                 "desktop_deepseek_status" | "desktop_deepseek_save" => Handle::current().block_on(
                     openless_core::deepseek_suite::dispatch_desktop(&core, &request.command, &request.args),
                 ),
@@ -641,8 +768,8 @@ async fn serve(
                         (request.command == "save_search_settings").then_some(&request.args);
                     Handle::current().block_on(crate::search::settings(&core, update))
                 }
-                "cloud_sync_e2ee_delete_remote" if !deletion_matches(&core, &request.args) => {
-                    Err("revision_conflict".into())
+                command if command.starts_with("cloud_sync_e2ee_") => {
+                    crate::cloud::dispatch(&core, command, &request.args, handler.as_ref())
                 }
                 "list_pending_corrections" => serde_json::to_value(core.pending_corrections())
                     .map_err(|error| error.to_string()),
@@ -709,57 +836,6 @@ fn usage_history(core: &OpenLessBackend) -> Result<Value, String> {
         }));
     }
     Ok(Value::Array(rows))
-}
-
-fn tutorial_video(core: &OpenLessBackend, args: &Value) -> Result<Value, String> {
-    let name = match args["id"].as_str() {
-        Some("tutorialShortcut") => "shortcut-polish",
-        Some("tutorialAdvanced") => "easier-dictation",
-        Some("tutorialMaterials") => "continuous-dictation-assets",
-        _ => return Err("Unknown guide video".into()),
-    };
-    let cache = core
-        .data_dir()
-        .join("desktop-guide-media")
-        .join(format!("{name}.mp4"));
-    const LIMIT: usize = 24 * 1024 * 1024;
-    if args["retry"] != true
-        && std::fs::metadata(&cache)
-            .is_ok_and(|file| file.is_file() && (1..=LIMIT as u64).contains(&file.len()))
-    {
-        return serde_json::to_value(cache).map_err(|error| error.to_string());
-    }
-    let downloaded = Handle::current().block_on(async {
-        let url = format!("https://openless.top/assets/docs/media/{name}.mp4");
-        let mut response = openless_core::net::anonymous_no_redirect_http()
-            .get(url)
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await
-            .ok()?
-            .error_for_status()
-            .ok()?;
-        let size = response.content_length().unwrap_or_default();
-        if !response.status().is_success() || size > LIMIT as u64 {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity(size as usize);
-        while let Some(chunk) = response.chunk().await.ok()? {
-            if bytes.len() + chunk.len() > LIMIT {
-                return None;
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        (bytes.get(4..8) == Some(b"ftyp")).then_some(bytes)
-    });
-    let Some(bytes) = downloaded else {
-        return Ok(Value::Null);
-    };
-    // Optional guide media must never block the user from completing onboarding.
-    if openless_core::fs_ops::write_private_atomic(&cache, &bytes).is_err() {
-        return Ok(Value::Null);
-    }
-    serde_json::to_value(cache).map_err(|error| error.to_string())
 }
 
 fn save_rule(core: &OpenLessBackend, args: &Value) -> Result<Value, String> {

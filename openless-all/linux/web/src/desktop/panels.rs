@@ -225,6 +225,8 @@ impl Listener<'_> {
             }
             BackendEventKind::PreferencesChanged(_) => {
                 let prefs = self.core.get_preferences();
+                let theme = json!(prefs.theme_mode);
+                windows.update_interface(None, theme.as_str());
                 if !prefs.show_capsule {
                     self.hide_capsule();
                 } else {
@@ -438,23 +440,55 @@ pub(super) fn dispatch(
         }
         (Panel::Capsule, "stop_dictation" | "cancel_dictation") => {
             let id = crate::parse_session_arg(args, "sessionId")?;
-            if let Ok(voice) = runtime.block_on(core.services().selection_voice.snapshot()) {
-                if voice.session_id == Some(id) && command == "cancel_dictation" {
+            let cancel = command == "cancel_dictation";
+            // Ask owns its own capture and tracks recently closed session IDs.
+            if host.ask.as_ref().is_some_and(|ask| {
+                ask.desktop.capsule_action(Some(&id.to_string()), cancel)
+            }) {
+                return Ok(Value::Null);
+            }
+            let services = core.services();
+            let voice = runtime.block_on(services.selection_voice.snapshot());
+            if let Some(voice) = voice.as_ref().ok().filter(|v| v.session_id == Some(id)) {
+                if cancel {
                     runtime
-                        .block_on(core.services().selection_voice.cancel(Some(id)))
-                        .map_err(|e| e.to_string())?;
+                        .block_on(services.selection_voice.cancel(Some(id)))
+                        .map_err(|error| error.to_string())?;
                     return Ok(Value::Null);
                 }
-            }
-            if command == "cancel_dictation" {
-                if let Ok(selection) = runtime.block_on(core.services().selection.snapshot()) {
-                    if selection.session_id == Some(id) {
-                        runtime
-                            .block_on(core.services().selection.cancel(Some(id)))
-                            .map_err(|e| e.to_string())?;
-                        return Ok(Value::Null);
-                    }
+                if voice.phase != SelectionVoicePhase::Recording {
+                    return Err("Selection voice is no longer recording".into());
                 }
+                // Linux owns selection audio through QA. A preview's conversation
+                // or a different turn cannot authorize finishing that recording.
+                let qa = runtime
+                    .block_on(services.qa.snapshot())
+                    .map_err(|error| error.to_string())?;
+                if qa.phase != QaPhase::Recording || qa.session_id != Some(id) {
+                    return Err("No matching selection voice recording".into());
+                }
+                runtime
+                    .block_on(services.qa.stop_recording(id))
+                    .map_err(|error| error.to_string())?;
+                return Ok(Value::Null);
+            }
+            let selection = runtime.block_on(services.selection.snapshot());
+            if selection.as_ref().is_ok_and(|s| s.session_id == Some(id)) {
+                if !cancel {
+                    return Err("Selection polish has no recording to stop".into());
+                }
+                runtime
+                    .block_on(services.selection.cancel(Some(id)))
+                    .map_err(|error| error.to_string())?;
+                return Ok(Value::Null);
+            }
+            // A background dictation can still be cancelled by ID. Only the
+            // current recording may be confirmed, even after a delayed click.
+            if !cancel && core.snapshot().dictation.session_id != Some(id) {
+                if let Some(error) = voice.err().or_else(|| selection.err()) {
+                    return Err(error.to_string());
+                }
+                return Err("Recording session is no longer active".into());
             }
             invoke(command, args)
         }

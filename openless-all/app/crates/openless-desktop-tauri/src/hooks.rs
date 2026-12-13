@@ -79,7 +79,7 @@ pub trait DesktopCoordinatorOps: Send + Sync + 'static {
     }
     fn try_update_native_dictation_binding(&self) -> Result<(), String>;
     fn hotkey_capability(&self) -> openless_core::shared_types::HotkeyCapability;
-    fn set_shortcut_recording_active(&self, active: bool);
+    fn set_shortcut_recording_active(&self, active: bool) -> bool;
 
     fn record_backend_event(&self, event: &BackendEvent);
     fn present_core_capsule(&self, payload: CapsulePayload);

@@ -167,11 +167,12 @@ impl NativeCapsule {
         let on_health_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let _ = health_app.emit("native-capsule:health-changed", ());
         });
-        let supervisor = CapsuleSupervisor::spawn(
+        let supervisor = CapsuleSupervisor::spawn_tracked(
             &handle,
             path.clone(),
             Arc::clone(&action),
             Arc::clone(&on_health_change),
+            openless_desktop_tauri::native::track_helper,
         );
         let saved_locale = app
             .path()
@@ -749,11 +750,12 @@ impl NativeCapsule {
             (self.on_health_change)();
         }
         while supervisors.len() < presentation.bounds.len() {
-            supervisors.push(CapsuleSupervisor::spawn(
+            supervisors.push(CapsuleSupervisor::spawn_tracked(
                 tauri::async_runtime::handle().inner(),
                 self.executable.clone(),
                 Arc::clone(&self.on_action),
                 Arc::clone(&self.on_health_change),
+                openless_desktop_tauri::native::track_helper,
             ));
         }
         for (supervisor, bounds) in supervisors.iter().zip(&presentation.bounds) {

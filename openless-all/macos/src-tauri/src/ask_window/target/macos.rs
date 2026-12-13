@@ -375,6 +375,9 @@ impl Platform {
     }
 
     pub(super) fn bind(&mut self, expected_pid: i32) -> Option<Identity> {
+        if expected_pid <= 0 || crate::ask_window::native::own_process(expected_pid as u32) {
+            return None;
+        }
         autoreleasepool(|_| unsafe {
             if self
                 .watch
@@ -546,7 +549,7 @@ impl Platform {
         if !eligible_browser || !current() {
             return false;
         }
-        let frozen = crate::selection::capture_selection_insertion_target();
+        let frozen = crate::selection::capture_external_selection_target();
         if !current() {
             return false;
         }
@@ -732,6 +735,9 @@ impl Identity {
     }
 
     fn verify_control(&self) -> Option<()> {
+        if crate::ask_window::native::own_process(self.pid as u32) {
+            return None;
+        }
         let terminated: Bool = unsafe { msg_send![&*self.application, isTerminated] };
         if terminated.as_bool() || secure_input() || !unsafe { AXIsProcessTrusted() } {
             return None;
@@ -808,6 +814,9 @@ impl Identity {
     }
 
     fn restore_front(&self) -> bool {
+        if crate::ask_window::native::own_process(self.pid as u32) {
+            return false;
+        }
         let is_front = || frontmost().is_some_and(|app| pid(&app) == self.pid);
         if !is_front() {
             let activated: Bool =

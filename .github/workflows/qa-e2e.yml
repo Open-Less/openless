@@ -76,7 +76,6 @@ jobs:
           workspaces: openless-all/app -> target
 
       - name: Install Playwright Chromium for real-app E2E
-        if: inputs.suite != 'egui'
         run: |
           set -euo pipefail
           cd openless-all/app

@@ -61,6 +61,8 @@ pub(crate) struct SelectionInsertionTarget {
 
 #[derive(Debug, Clone)]
 struct MacosSelectionTarget {
+    // Keep the capture-time classification even if the helper exits before delivery.
+    owned: bool,
     /// Foreground app at capture time (NSWorkspace frontmostApplication, `name (bundle)` form).
     front_app: Option<String>,
     name: Option<String>,
@@ -176,7 +178,7 @@ static PREFETCHED_SELECTION_WORKSPACE: std::sync::Mutex<Option<PrefetchedSelecti
 /// selection as a side effect (e.g. an Alt menu opening).
 
 pub(crate) fn prefetch_selection_workspace_capture() {
-    let insertion_target = capture_selection_insertion_target();
+    let insertion_target = capture_external_selection_target();
     let (capture, reason) = capture_selection_for_target(&insertion_target);
     let mut guard = PREFETCHED_SELECTION_WORKSPACE
         .lock()
@@ -243,7 +245,7 @@ pub(crate) fn resolve_selection_workspace_capture_with_diag() -> (
         log::info!("[selection] resolve used prefetch {}", diag.summary());
         return (Some(selection), insertion_target, diag);
     }
-    let insertion_target = capture_selection_insertion_target();
+    let insertion_target = capture_external_selection_target();
     let (capture, reason) = capture_selection_for_target(&insertion_target);
     let target_captured = selection_insertion_target_is_captured(&insertion_target);
     let (front_app, char_count) = match &capture.selection {
@@ -271,6 +273,22 @@ pub(crate) fn resolve_selection_workspace_capture_with_diag() -> (
 
 fn capture_selection_source_app_hint() -> Option<String> {
     current_front_app()
+}
+
+fn owns_process(pid: i32) -> bool {
+    pid > 0 && openless_desktop_tauri::native::owns_process(pid as u32)
+}
+
+fn external_app(target: &SelectionInsertionTarget) -> Option<&MacosSelectionTarget> {
+    target.macos.as_ref().filter(|app| {
+        !app.owned && !app.front_app_pid.is_some_and(owns_process)
+    })
+}
+
+/// Ordinary dictation can use an already focused OpenLess field. External
+/// selection, Ask and voice editing must never capture that field as a source.
+pub(crate) fn capture_external_selection_target() -> SelectionInsertionTarget {
+    capture_input_target(true)
 }
 
 fn capture_selection_for_target(
@@ -321,8 +339,16 @@ fn capture_selection_for_target(
 /// it can prove (by app + selection-text fingerprint) that the target did not
 /// change before inserting.
 pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
+    capture_input_target(false)
+}
+
+fn capture_input_target(external_only: bool) -> SelectionInsertionTarget {
     {
         let (front_app_name, bundle_id, front_app_pid) = current_front_app_snapshot();
+        let owned = front_app_pid.is_some_and(owns_process);
+        if external_only && (owned || front_app_pid.is_none()) {
+            return SelectionInsertionTarget::default();
+        }
         let front_app = match (front_app_name.as_deref(), bundle_id.as_deref()) {
             (Some(name), Some(bundle)) => Some(format!("{name} ({bundle})")),
             (Some(name), None) => Some(name.to_string()),
@@ -330,12 +356,18 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
             (None, None) => None,
         };
         let element = macos_ax::capture_focused_element();
+        if external_only && (current_front_app_pid() != front_app_pid
+            || element.as_ref().is_some_and(|element| element.owned_by_openless()))
+        {
+            return SelectionInsertionTarget::default();
+        }
         let ax_window = element.as_ref().and_then(|element| element.window());
         return SelectionInsertionTarget {
             dictation_position: std::sync::Arc::new(parking_lot::Mutex::new(
                 crate::host_document::focused_input_position(),
             )),
             macos: Some(MacosSelectionTarget {
+                owned,
                 front_app,
                 name: front_app_name,
                 bundle_id,
@@ -533,7 +565,7 @@ pub(crate) fn target_identity(
     };
 
     {
-        let captured = target.macos.as_ref()?;
+        let captured = external_app(target)?;
         Some(HostTargetIdentity {
             process_id: u32::try_from(captured.front_app_pid?).ok()?,
             window_token: opaque_target_token("window", captured.dictation_window?),
@@ -667,10 +699,7 @@ pub(crate) fn borrow_frozen_macos_target<R>(
     target: &SelectionInsertionTarget,
     operation: impl for<'a> FnOnce(&FrozenMacosTarget<'a>) -> Result<R, String>,
 ) -> Result<R, String> {
-    let captured = target
-        .macos
-        .as_ref()
-        .ok_or("selectionPolishTargetUnavailable")?;
+    let captured = external_app(target).ok_or("selectionPolishTargetUnavailable")?;
     let lease = FrozenMacosTarget {
         owner: target,
         control: captured
@@ -750,10 +779,10 @@ pub(crate) fn selection_insertion_target_is_cancelled(target: &SelectionInsertio
 fn macos_material_target_is_usable(
     captured_pid: Option<i32>,
     has_window_or_element: bool,
-    self_pid: i32,
+    owned_at_capture: bool,
 ) -> bool {
     match captured_pid {
-        Some(pid) if pid == self_pid => has_window_or_element,
+        Some(pid) if owned_at_capture || owns_process(pid) => has_window_or_element,
         Some(_) => true,
         None => false,
     }
@@ -762,9 +791,9 @@ fn macos_material_target_is_usable(
 fn macos_should_reactivate_target(
     captured_pid: i32,
     current_pid: Option<i32>,
-    self_pid: i32,
+    owned_at_capture: bool,
 ) -> bool {
-    current_pid != Some(captured_pid) && captured_pid != self_pid
+    current_pid != Some(captured_pid) && !owned_at_capture && !owns_process(captured_pid)
 }
 
 fn macos_material_window_matches(
@@ -797,7 +826,7 @@ pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTa
             if !macos_material_target_is_usable(
                 captured.front_app_pid,
                 has_window_or_element,
-                std::process::id() as i32,
+                captured.owned,
             ) {
                 return false;
             }
@@ -903,10 +932,9 @@ fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control
         let Some(pid) = captured.front_app_pid else {
             return false;
         };
-        let self_pid = std::process::id() as i32;
         let has_window_or_element =
             captured.dictation_window.is_some() || captured.dictation_element.is_some();
-        if !macos_material_target_is_usable(Some(pid), has_window_or_element, self_pid) {
+        if !macos_material_target_is_usable(Some(pid), has_window_or_element, captured.owned) {
             return false;
         }
         // Streaming writes usually already own the foreground application.
@@ -917,7 +945,7 @@ fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control
             return !strict_control || macos_target_is_current(captured, pid);
         }
         // Never yank focus away from another app back to OpenLess's own process.
-        if !macos_should_reactivate_target(pid, current_pid, self_pid) {
+        if !macos_should_reactivate_target(pid, current_pid, captured.owned) {
             return false;
         }
         // The preview window is OpenLess's own window; after confirm, focus must go back to the
@@ -929,6 +957,9 @@ fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control
         // AXFrontmost/AXRaise and poll briefly (at most ~480ms) for Space/Electron
         // activation transitions to settle.
         for _attempt in 0..8 {
+            if owns_process(pid) {
+                return false;
+            }
             activate_app_by_pid_with_window(pid, captured.dictation_ax_window.as_deref());
             std::thread::sleep(Duration::from_millis(60));
             if current_front_app_pid() == Some(pid)
@@ -993,16 +1024,21 @@ pub(crate) fn selection_target_still_front(target: &SelectionInsertionTarget) ->
 /// entire editor line with no selection, so they are not evidence for this path.
 pub(crate) fn capture_explicit_qa_selection() -> (Option<SelectionContext>, SelectionInsertionTarget)
 {
-    let target = capture_selection_insertion_target();
-
+    let target = capture_external_selection_target();
+    let Some(pid) = target.macos.as_ref().and_then(|app| app.front_app_pid) else {
+        return (None, target);
+    };
     let text = macos_ax::read_explicit_qa_text();
+    if current_front_app_pid() != Some(pid) || owns_process(pid) {
+        return (None, SelectionInsertionTarget::default());
+    }
 
     let selection = text.filter(|text| !text.trim().is_empty()).map(|text| {
         let (text, omits_middle) = stored_selection_text(&text);
         SelectionContext {
             text,
             omits_middle,
-            source_app: current_front_app(),
+            source_app: front_app_for_target(&target),
         }
     });
     (selection, target)
@@ -1014,6 +1050,9 @@ pub fn capture_selection_with_status() -> SelectionCaptureOutcome {
 }
 
 fn capture_selection_with_status_diag() -> (SelectionCaptureOutcome, SelectionCaptureMissReason) {
+    if current_front_app_pid().is_some_and(owns_process) {
+        return (SelectionCaptureOutcome { selection: None }, SelectionCaptureMissReason::TargetChanged);
+    }
     let source_app = current_front_app();
 
     // 1. macOS AX direct read
@@ -1308,6 +1347,12 @@ mod macos_ax {
         }
     }
     impl FocusedElement {
+        pub(super) fn owned_by_openless(&self) -> bool {
+            let mut pid = 0;
+            let result = unsafe { AXUIElementGetPid(self.0 as AxUiElementRef, &mut pid) };
+            result == AX_ERROR_SUCCESS && super::owns_process(pid)
+        }
+
         pub(super) fn raw(&self) -> *mut c_void {
             self.0 as *mut c_void
         }
@@ -1552,10 +1597,10 @@ mod macos_ax {
                 return Ok(None);
             };
             let mut pid = 0;
-            if expected_pid.is_some_and(|expected| {
-                AXUIElementGetPid(focused as AxUiElementRef, &mut pid) != AX_ERROR_SUCCESS
-                    || pid != expected
-            }) || string_attribute(focused as AxUiElementRef, b"AXSubrole\0").as_deref()
+            if AXUIElementGetPid(focused as AxUiElementRef, &mut pid) != AX_ERROR_SUCCESS
+                || super::owns_process(pid)
+                || expected_pid.is_some_and(|expected| pid != expected)
+                || string_attribute(focused as AxUiElementRef, b"AXSubrole\0").as_deref()
                 == Some("AXSecureTextField")
                 || string_attribute(focused as AxUiElementRef, b"AXRole\0").as_deref()
                     == Some("AXSecureTextField")
@@ -1570,10 +1615,10 @@ mod macos_ax {
             let mut current = focused;
             let mut result = Ok(None);
             for _ in 0..8 {
-                if expected_pid.is_some_and(|expected| {
-                    AXUIElementGetPid(current as AxUiElementRef, &mut pid) != AX_ERROR_SUCCESS
-                        || pid != expected
-                }) {
+                if AXUIElementGetPid(current as AxUiElementRef, &mut pid) != AX_ERROR_SUCCESS
+                    || super::owns_process(pid)
+                    || expected_pid.is_some_and(|expected| pid != expected)
+                {
                     break;
                 }
                 let _ = AXUIElementSetMessagingTimeout(current as AxUiElementRef, 0.12);
@@ -1787,7 +1832,10 @@ fn current_front_app_snapshot() -> (Option<String>, Option<String>, Option<i32>)
 /// used to carry a near-verbatim duplicate and now calls this function.
 
 pub(crate) fn current_front_app_parts() -> (Option<String>, Option<String>) {
-    let (name, bundle, _) = current_front_app_snapshot();
+    let (name, bundle, pid) = current_front_app_snapshot();
+    if pid.is_some_and(owns_process) {
+        return (None, None);
+    }
     (name, bundle)
 }
 
@@ -1820,17 +1868,11 @@ pub(crate) fn bundle_id_for_pid(pid: i32) -> Option<String> {
 }
 
 pub(crate) fn front_app_for_target(target: &SelectionInsertionTarget) -> Option<String> {
-    target
-        .macos
-        .as_ref()
-        .and_then(|captured| captured.front_app.clone())
+    external_app(target)?.front_app.clone()
 }
 
 pub(crate) fn bundle_id_for_target(target: &SelectionInsertionTarget) -> Option<String> {
-    target
-        .macos
-        .as_ref()
-        .and_then(|captured| captured.bundle_id.clone())
+    external_app(target)?.bundle_id.clone()
 }
 
 /// Identity comes from the same native target as the insertion adapter.
@@ -1838,11 +1880,8 @@ pub(crate) fn input_app_for_target(
     target: &SelectionInsertionTarget,
 ) -> Option<openless_core::app_style_routing::InputApp> {
     {
-        let captured = target.macos.as_ref()?;
-        let pid = captured.front_app_pid?;
-        if pid as u32 == std::process::id() {
-            return None;
-        }
+        let captured = external_app(target)?;
+        captured.front_app_pid?;
         openless_core::app_style_routing::InputApp::macos(
             captured.bundle_id.as_deref()?,
             captured.name.as_deref(),
@@ -2025,17 +2064,25 @@ mod tests {
 
     #[test]
     fn macos_self_process_guard_prevents_focus_steal_and_windowless_paste() {
-        let self_pid = 5813;
+        let self_pid = std::process::id() as i32;
+        let helper = i32::MAX - 1;
+        let external = i32::MAX;
+        let lease = openless_desktop_tauri::native::track_helper(helper as u32);
         // Hidden/windowless OpenLess process (e.g. right after start_minimized launch)
         // must never be treated as a usable paste target.
-        assert!(!macos_material_target_is_usable(Some(self_pid), false, self_pid));
+        assert!(!macos_material_target_is_usable(Some(self_pid), false, false));
+        assert!(!macos_material_target_is_usable(Some(helper), false, false));
         // An explicit visible OpenLess window/input stays usable when already foreground.
-        assert!(macos_material_target_is_usable(Some(self_pid), true, self_pid));
+        assert!(macos_material_target_is_usable(Some(self_pid), true, true));
+        assert!(macos_material_target_is_usable(Some(helper), true, true));
         // External apps remain usable even if window metadata was unavailable.
-        assert!(macos_material_target_is_usable(Some(1156), false, self_pid));
+        assert!(macos_material_target_is_usable(Some(external), false, false));
         // Never steal focus away from another app (e.g. Orca) back to OpenLess itself.
-        assert!(!macos_should_reactivate_target(self_pid, Some(1156), self_pid));
+        assert!(!macos_should_reactivate_target(self_pid, Some(external), false));
+        assert!(!macos_should_reactivate_target(helper, Some(external), false));
+        drop(lease);
+        assert!(!macos_should_reactivate_target(helper, Some(external), true));
         // Reactivating an external app (e.g. Orca) after switching away stays allowed.
-        assert!(macos_should_reactivate_target(1156, Some(9999), self_pid));
+        assert!(macos_should_reactivate_target(external, Some(self_pid), false));
     }
 }

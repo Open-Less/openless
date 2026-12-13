@@ -304,7 +304,10 @@ class RealAppHarness {
     if (this.opts.platform === 'linux') {
       const pw = await loadPlaywright();
       this.browser = await pw.chromium.launch({ headless: true });
-      const context = await this.browser.newContext({ viewport: { width: 1280, height: 820 } });
+      const viewport = this.opts.suite === 'desktop-comparison'
+        ? { width: 1024, height: 678 }
+        : { width: 1280, height: 820 };
+      const context = await this.browser.newContext({ viewport });
       await context.addInitScript((tok) => {
         window.__openlessToken = tok;
       }, this.token);

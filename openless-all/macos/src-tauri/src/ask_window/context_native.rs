@@ -55,8 +55,7 @@ mod native {
                 msg_send_id![&*workspace, frontmostApplication];
             let front = front?;
             let foreground_pid: i32 = msg_send![&*front, processIdentifier];
-            let self_pid = std::process::id() as i32;
-            if foreground_pid <= 0 || foreground_pid == self_pid {
+            if foreground_pid <= 0 || super::super::native::own_process(foreground_pid as u32) {
                 return None;
             }
             let foreground_app = metadata(&front);
@@ -66,7 +65,8 @@ mod native {
                 let app: Retained<AnyObject> = msg_send_id![&*running, objectAtIndex: index];
                 let pid: i32 = msg_send![&*app, processIdentifier];
                 let policy: isize = msg_send![&*app, activationPolicy];
-                (pid > 0 && pid != self_pid && pid != foreground_pid && policy == 0)
+                (pid > 0 && pid != foreground_pid && policy == 0
+                    && !super::super::native::own_process(pid as u32))
                     .then(|| metadata(&app))
                     .flatten()
             });
