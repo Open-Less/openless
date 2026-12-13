@@ -29,6 +29,9 @@ pub fn capsule_payload(state: &DictationStateSnapshot, style: CapsuleStyle) -> s
         "elapsedMs": state.elapsed_ms,
         "message": state.message,
         "translation": state.translation_active,
+        "skipAutoStyle": state.skip_auto_style,
+        "stylePackId": state.style_pack_id,
+        "stylePackName": state.style_pack_name,
         "warming": state.phase == Starting || (state.phase == Recording && !state.recording_ready),
         "capsuleStyle": style,
     })

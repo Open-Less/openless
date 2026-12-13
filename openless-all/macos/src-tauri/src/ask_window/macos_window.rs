@@ -71,10 +71,33 @@ pub(super) fn position(
         .ns_window()
         .map_err(|error| error.to_string())?
         .cast::<AnyObject>();
+    let (ask, _) = frame_at(at, expanded)?;
+    unsafe {
+        let _: () = msg_send![native, setFrame: ask, display: Bool::NO];
+    }
+    Ok(())
+}
+
+pub(super) fn panel_bounds(at: ScreenPoint, expanded: bool) -> Option<[f64; 4]> {
+    let (frame, primary_top) = frame_at(at, expanded).ok()?;
+    Some([
+        frame.origin.x,
+        primary_top - frame.origin.y - frame.size.height,
+        frame.size.width,
+        frame.size.height,
+    ])
+}
+
+fn frame_at(at: ScreenPoint, expanded: bool) -> Result<(NSRect, f64), String> {
     let class = AnyClass::get("NSScreen").ok_or("NSScreen unavailable")?;
     unsafe {
         let screens: *mut AnyObject = msg_send![class, screens];
         let count: usize = msg_send![screens, count];
+        if count == 0 {
+            return Err("No screen available for Ask.".into());
+        }
+        let primary: *mut AnyObject = msg_send![screens, objectAtIndex: 0usize];
+        let primary_frame: NSRect = msg_send![primary, frame];
         let mut selected: *mut AnyObject = msg_send![class, mainScreen];
         if let Some(point) = at.point {
             for index in 0..count {
@@ -120,9 +143,8 @@ pub(super) fn position(
             NSPoint::new(work.origin.x + (work.size.width - width) / 2.0, bottom),
             NSSize::new(width, height),
         );
-        let _: () = msg_send![native, setFrame: ask, display: Bool::NO];
+        Ok((ask, primary_frame.origin.y + primary_frame.size.height))
     }
-    Ok(())
 }
 
 pub(super) fn focus(window: &WebviewWindow) -> Result<(), String> {

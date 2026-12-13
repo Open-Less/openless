@@ -120,6 +120,11 @@ const firstLaunch = [
   capture('settings.recording.microphoneLabel', '12-recording'),
   { key: 'Escape' },
   capture('settings.generalPages.phoneTitle', '12-return'),
+  click('settings.generalPages.textInputTitle'),
+  click('voiceEdit.openPanel'),
+  { waitForVoiceEdit: true },
+  { key: 'Escape' },
+  { target: 'settings.generalPages.phoneTitle' },
   { ...click('modal.sections.shortcuts'), optional: process.platform === 'linux' },
   { ...capture('settings.shortcuts.title', '13-shortcuts'), optional: process.platform === 'linux' },
   click('modal.sections.services'),
@@ -157,7 +162,7 @@ const restart = [
   click('vocab.removeAria'),
   click('common.confirmAction'),
   capture('vocab.empty', '20-deleted'),
-  ...(process.platform === 'darwin' ? [
+  ...(process.platform !== 'linux' ? [
     { width: 931, height: 616 },
     ...comparisonPages.flatMap(([name, , key, content, , group]) => [
       ...(group ? [click(group === '风格' ? 'nav.group.style' : 'nav.group.tools')] : []),
@@ -177,7 +182,15 @@ const restart = [
 
 async function runJourney(app, name, steps) {
   const root = join(app.dataDir, 'native-qa');
+  const panelRoot = join(app.dataDir, 'native-qa-VoiceEdit');
   mkdirSync(root);
+  if (name === 'first-launch') {
+    mkdirSync(panelRoot);
+    writeFileSync(join(panelRoot, 'steps.json'), JSON.stringify([
+      capture('emptyStates.firstUse.voiceEditTitle', 'voice-edit'),
+      { key: 'Escape' },
+    ]));
+  }
   writeFileSync(join(root, 'steps.json'), JSON.stringify(steps));
   const report = join(root, 'result.json');
   const started = Date.now();
@@ -209,6 +222,8 @@ async function runJourney(app, name, steps) {
       assert.ok(image.length > 2048 && image.readUInt32BE(0) === 0x89504e47, `empty image ${screenshot}`);
     }
     if (name === 'first-launch') {
+      const voice = readFileSync(join(panelRoot, 'voice-edit.png'));
+      assert.ok(voice.length > 2048 && voice.readUInt32BE(0) === 0x89504e47, 'missing Voice Edit panel');
       assert.ok(result.completed.find(({ step }) => step.capture === '16-compact').width < 760, 'compact navigation did not activate');
       assert.equal(result.navigation.length, 10, 'incomplete page transitions');
       for (const sample of result.navigation) {
@@ -219,6 +234,7 @@ async function runJourney(app, name, steps) {
         const labels = state.extra.windows.map(window => window.label);
         writeFileSync(join(app.dirs.dumps, 'native-webviews.json'), JSON.stringify(labels));
         assert.equal(state.historyCount, 65);
+        assert.equal(state.extra.voiceEditPid, null, 'Voice Edit stayed open after Escape');
         assert.ok(!labels.some(label => ['main', 'capsule', 'capsule-rail', 'voice-edit', 'selection-voice-intent', 'ask', 'qa'].includes(label)), `unexpected WebViews ${labels.join(', ')}`);
       }
       if (app.opts.platform === 'macos') {
@@ -242,6 +258,13 @@ async function runJourney(app, name, steps) {
     return { name, steps: steps.length, durationMs: Date.now() - started };
   } finally {
     await app.stop();
+    if (existsSync(panelRoot)) {
+      for (const file of readdirSync(panelRoot)) {
+        if (file.endsWith('.png')) copyFileSync(join(panelRoot, file), join(app.dirs.screenshots, `panel-${file}`));
+        if (file === 'result.json') copyFileSync(join(panelRoot, file), join(app.dirs.dumps, 'voice-edit.json'));
+      }
+      rmSync(panelRoot, { recursive: true });
+    }
     for (const file of readdirSync(root)) {
       if (file.endsWith('.png')) copyFileSync(join(root, file), join(app.dirs.screenshots, file));
       if (file === 'progress.json') copyFileSync(join(root, file), join(app.dirs.dumps, `${name}-progress.json`));
@@ -250,7 +273,7 @@ async function runJourney(app, name, steps) {
   }
 }
 
-export async function runDesktop(app, runNativeCapsuleProbe) {
+export async function runDesktop(app, runNativeCapsuleProbe, dictation) {
   const journeys = [];
   const summary = { platform: app.opts.platform, suite: 'egui', journeys, passed: false };
   try {
@@ -261,7 +284,15 @@ export async function runDesktop(app, runNativeCapsuleProbe) {
       summary.capsule = await runNativeCapsuleProbe(app.opts.capsuleBin, app.dirs.root, app);
       assert.equal(summary.capsule.exitCode, 0);
     }
-    if (app.opts.platform === 'macos') await compareWebView(app);
+    if (app.opts.platform === 'linux') {
+      await app.start();
+      await dictation.configureLoopbackDictation(app, dictation.mock);
+      await app.invoke('update_setting_fields', { edits: { '/hotkey/mode': 'hold' } });
+      await app.stop();
+    } else {
+      await compareWebView(app, dictation);
+    }
+    journeys.push(await exerciseDictation(app, dictation));
     assert.equal(app.rustPanics.length, 0, app.rustPanics.join('\n'));
     summary.passed = true;
   } catch (error) {
@@ -280,7 +311,62 @@ function measure(pid, renderer) {
   return JSON.parse(execFileSync('python3', args, { encoding: 'utf8', timeout: 35000 }));
 }
 
-async function compareWebView(app) {
+async function exerciseDictation(app, { mock, waitForDictationIdle }) {
+  const turns = ['OpenLess first voice turn', 'OpenLess second voice turn', 'OpenLess third voice turn'];
+  const results = [];
+  mock.setControl({ asrQueue: [...turns] });
+  try {
+    await app.start();
+    const linux = app.opts.platform === 'linux';
+    const initial = await app.qaGet('/qa/state');
+    assert.equal(initial.preferences.hotkey.mode, 'hold');
+    for (const [index, text] of turns.entries()) {
+      const pressId = 101 + index;
+      await app.qaPost('/qa/inject/audio', { label: `native-${pressId}`, durationMs: 1400 });
+      const started = Date.now();
+      if (linux) await app.invoke('start_dictation');
+      else await app.qaPost('/qa/inject/hotkey', { pressId, pressed: true });
+      let recording;
+      do {
+        recording = await app.qaGet('/qa/state');
+        if (recording.snapshot.dictation.phase.toLowerCase() === 'recording') break;
+        await delay(40);
+      } while (Date.now() - started < 6000);
+      assert.equal(recording.snapshot.dictation.phase.toLowerCase(), 'recording');
+      const startMs = Date.now() - started;
+      await delay(index ? 160 : 620);
+      if (!index) {
+        if (linux) {
+          execFileSync('import', ['-window', 'root', join(app.dirs.screenshots, 'native-recording-desktop.png')], { timeout: 5000 });
+        } else {
+          assert.ok(await app.screenshot('native-recording-desktop'));
+          assert.deepEqual(recording.extra.windows.filter(win => win.visible), []);
+        }
+      }
+      const released = Date.now();
+      if (linux) await app.invoke('stop_dictation');
+      else await app.qaPost('/qa/inject/hotkey', { pressId, pressed: false });
+      const state = await waitForDictationIdle(app);
+      assert.equal(state.historyCount, initial.historyCount + index + 1);
+      assert.ok(state.historyLatest.rawTranscript.includes(text), JSON.stringify(state.historyLatest));
+      assert.equal(state.insertions.filter(event => event.event === 'finish' && event.outcome === 'Inserted').length, index + 1);
+      results.push({ startMs, finishMs: Date.now() - released, history: state.historyLatest });
+    }
+    const requests = mock.getState().requests;
+    assert.equal(requests.filter(req => req.kind === 'asr' && req.wav.hasRiffWave && req.wav.totalBytes > 500).length, turns.length);
+    assert.ok(requests.filter(req => req.kind === 'llm').length >= turns.length);
+    await app.restart({ hardKill: true });
+    const recovered = await app.qaGet('/qa/state');
+    assert.equal(recovered.historyCount, initial.historyCount + turns.length);
+    assert.equal(recovered.historyLatest.id, results.at(-1).history.id);
+    return { name: 'native-continuous-dictation', turns: results.length, recovered: recovered.historyCount };
+  } finally {
+    writeFileSync(join(app.dirs.dumps, 'native-dictation.json'), JSON.stringify(results, null, 2));
+    await app.stop();
+  }
+}
+
+async function compareWebView(app, { mock, configureLoopbackDictation }) {
   app.opts.suite = 'desktop-comparison';
   try {
     await app.start();
@@ -318,8 +404,10 @@ async function compareWebView(app) {
     `);
     await delay(600);
     await app.screenshot('web-overview');
-    const web = measure(app.proc.pid);
-    writeFileSync(join(app.dirs.dumps, 'web-idle.json'), JSON.stringify(web, null, 2));
+    if (app.opts.platform === 'macos') {
+      const web = measure(app.proc.pid);
+      writeFileSync(join(app.dirs.dumps, 'web-idle.json'), JSON.stringify(web, null, 2));
+    }
     const timings = await app.webviewEval(`
       const samples = [];
       const open = async (name, selector) => {
@@ -394,6 +482,8 @@ async function compareWebView(app) {
       await app.screenshot(`web-${name}`);
     }
     assert.deepEqual(failures, []);
+    await configureLoopbackDictation(app, mock);
+    await app.invoke('update_setting_fields', { edits: { '/hotkey/mode': 'hold' } });
   } finally {
     await app.stop();
     app.opts.suite = 'egui';

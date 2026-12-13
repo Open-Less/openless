@@ -799,6 +799,40 @@ async function runLinuxQtProbe(qtBin, hostBin, distDir, outDir) {
   }
 }
 
+async function configureLoopbackDictation(app, mock) {
+  // Configure real OpenAI-compatible ASR & custom LLM pointing to loopback mock server
+  const asrChannel = await app.invoke('create_channel', {
+    kind: 'asr',
+    providerType: 'openai-compatible',
+    name: 'QA Loopback ASR',
+  });
+  const asrId = typeof asrChannel === 'string' ? asrChannel : (asrChannel?.id || asrChannel?.channel?.id);
+  assert.ok(asrId, `create_channel(asr) must return channel id (got ${JSON.stringify(asrChannel)})`);
+
+  await app.invoke('set_credential', { account: 'asr.api_key', value: 'qa-asr-secret-token', provider: asrId });
+  await app.invoke('set_credential', { account: 'asr.endpoint', value: mock.baseUrl, provider: asrId });
+  await app.invoke('set_credential', { account: 'asr.model', value: 'qa-asr-model', provider: asrId });
+  await app.invoke('set_active_asr_provider', { provider: asrId });
+
+  const llmChannel = await app.invoke('create_channel', {
+    kind: 'llm',
+    providerType: 'custom',
+    name: 'QA Loopback LLM',
+  });
+  const llmId = typeof llmChannel === 'string' ? llmChannel : (llmChannel?.id || llmChannel?.channel?.id);
+  assert.ok(llmId, `create_channel(llm) must return channel id (got ${JSON.stringify(llmChannel)})`);
+
+  await app.invoke('set_credential', { account: 'ark.api_key', value: 'qa-llm-secret-token', provider: llmId });
+  await app.invoke('set_credential', { account: 'ark.endpoint', value: mock.v1Url, provider: llmId });
+  await app.invoke('set_credential', { account: 'ark.model_id', value: 'qa-llm-model', provider: llmId });
+  await app.invoke('set_active_llm_provider', { provider: llmId });
+
+  // Ensure traditional pipeline + active light polish mode
+  await app.invoke('update_setting_fields', {
+    edits: { '/pipelineMode': 'traditional', '/multimodalPipelineEnabled': false },
+  });
+}
+
 async function waitForDictationIdle(app, timeoutMs = 20_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -832,7 +866,14 @@ async function main() {
 
   if (opts.suite === 'egui') {
     const { runDesktop } = await import('./desktop.mjs');
-    return runDesktop(new RealAppHarness(opts, dirs), runNativeCapsuleProbe);
+    const mock = await startMockCloudServer();
+    try {
+      return await runDesktop(new RealAppHarness(opts, dirs), runNativeCapsuleProbe, {
+        mock, configureLoopbackDictation, waitForDictationIdle,
+      });
+    } finally {
+      await mock.close();
+    }
   }
 
   const mock = await startMockCloudServer();
@@ -923,37 +964,7 @@ async function main() {
 
     // 3. Credentials (sandboxed vault), Vocabulary, 3x Continuous Dictations, and Hard-Kill WAL Recovery
     await runJourney('03-dictation-continuous-and-wal-recovery', async () => {
-      // Configure real OpenAI-compatible ASR & custom LLM pointing to loopback mock server
-      const asrChannel = await app.invoke('create_channel', {
-        kind: 'asr',
-        providerType: 'openai-compatible',
-        name: 'QA Loopback ASR',
-      });
-      const asrId = typeof asrChannel === 'string' ? asrChannel : (asrChannel?.id || asrChannel?.channel?.id);
-      assert.ok(asrId, `create_channel(asr) must return channel id (got ${JSON.stringify(asrChannel)})`);
-
-      await app.invoke('set_credential', { account: 'asr.api_key', value: 'qa-asr-secret-token', provider: asrId });
-      await app.invoke('set_credential', { account: 'asr.endpoint', value: mock.baseUrl, provider: asrId });
-      await app.invoke('set_credential', { account: 'asr.model', value: 'qa-asr-model', provider: asrId });
-      await app.invoke('set_active_asr_provider', { provider: asrId });
-
-      const llmChannel = await app.invoke('create_channel', {
-        kind: 'llm',
-        providerType: 'custom',
-        name: 'QA Loopback LLM',
-      });
-      const llmId = typeof llmChannel === 'string' ? llmChannel : (llmChannel?.id || llmChannel?.channel?.id);
-      assert.ok(llmId, `create_channel(llm) must return channel id (got ${JSON.stringify(llmChannel)})`);
-
-      await app.invoke('set_credential', { account: 'ark.api_key', value: 'qa-llm-secret-token', provider: llmId });
-      await app.invoke('set_credential', { account: 'ark.endpoint', value: mock.v1Url, provider: llmId });
-      await app.invoke('set_credential', { account: 'ark.model_id', value: 'qa-llm-model', provider: llmId });
-      await app.invoke('set_active_llm_provider', { provider: llmId });
-
-      // Ensure traditional pipeline + active light polish mode
-      await app.invoke('update_setting_fields', {
-        edits: { '/pipelineMode': 'traditional', '/multimodalPipelineEnabled': false },
-      });
+      await configureLoopbackDictation(app, mock);
 
       // Add custom vocabulary word to verify real prompt compilation carries it to LLM
       const vocabWord = QA_VOCAB_WORD;

@@ -3,6 +3,28 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use openless_desktop_bridge::host::NativeWindow;
+use openless_desktop_bridge::panels::Panels;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+mod panels;
+
+pub(super) struct Desktop {
+    main: NativeWindow,
+    panels: Panels,
+    stopped: AtomicBool,
+    stop_events: tokio::sync::Notify,
+    intent: std::sync::Mutex<Option<openless_core::SessionId>>,
+}
+
+impl Desktop {
+    pub(super) fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.stop_events.notify_one();
+        self.panels.stop();
+        self.main.stop();
+    }
+}
+
 
 pub(super) fn initialize(host: &Arc<crate::Host>) -> bool {
     if !requested(
@@ -32,6 +54,12 @@ pub(super) fn initialize(host: &Arc<crate::Host>) -> bool {
         .resolve()
         .tag()
         .to_owned();
+    let panel_host = Arc::downgrade(host);
+    let panels = Panels::new(runtime.handle().clone(), executable.clone(), locale.clone(), move |panel, command, args| {
+        let host = panel_host.upgrade().ok_or("Desktop host stopped")?;
+        panels::dispatch(&host, panel, command, args)
+    });
+    let fallback_host = Arc::downgrade(host);
     let window = NativeWindow::new(
         runtime.handle().clone(),
         executable,
@@ -41,15 +69,25 @@ pub(super) fn initialize(host: &Arc<crate::Host>) -> bool {
             let host = weak_host.upgrade().ok_or("Desktop host stopped")?;
             crate::dispatch_control(&host, command, args).map_err(|error| error.to_string())
         },
-        fallback,
+        move || {
+            if let Some(host) = fallback_host.upgrade() { fallback(&host); }
+        },
     );
-    if host.desktop.set(window).is_err() {
+    let desktop = Desktop {
+        main: window,
+        panels,
+        stopped: AtomicBool::new(false),
+        stop_events: Default::default(),
+        intent: Default::default(),
+    };
+    if host.desktop.set(desktop).is_err() {
         return false;
     }
-    let host = host.clone();
-    std::thread::Builder::new()
+    let control_host = host.clone();
+    let control = std::thread::Builder::new()
         .name("openless-desktop-control".into())
         .spawn(move || {
+            let host = control_host;
             let mut input = std::io::stdin().lock();
             loop {
                 let mut line = Vec::new();
@@ -63,7 +101,7 @@ pub(super) fn initialize(host: &Arc<crate::Host>) -> bool {
                             break;
                         }
                         let shown = host.desktop.get().is_some_and(|window| {
-                            window
+                            window.main
                                 .show()
                                 .map_err(|error| {
                                     log::warn!("[linux-desktop] helper spawn failed: {error}");
@@ -71,7 +109,7 @@ pub(super) fn initialize(host: &Arc<crate::Host>) -> bool {
                                 .is_ok()
                         });
                         if !shown {
-                            fallback();
+                            fallback(&host);
                             break;
                         }
                         if host.shutdown.is_requested() {
@@ -85,10 +123,20 @@ pub(super) fn initialize(host: &Arc<crate::Host>) -> bool {
                 window.stop();
             }
         })
-        .is_ok()
+        .is_ok();
+    if control {
+        panels::listen(host.clone(), backend.clone(), runtime.handle());
+    } else if let Some(desktop) = host.desktop.get() {
+        desktop.stop();
+    }
+    control
 }
 
-fn fallback() {
+fn fallback(host: &crate::Host) {
+    if let Some(desktop) = host.desktop.get() {
+        if desktop.stopped.load(Ordering::Acquire) { return; }
+        desktop.stop();
+    }
     println!("OPENLESS_DESKTOP_FALLBACK");
     let _ = std::io::stdout().flush();
 }

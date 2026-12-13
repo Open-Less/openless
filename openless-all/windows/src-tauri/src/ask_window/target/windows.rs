@@ -107,7 +107,7 @@ unsafe extern "system" fn foreground_changed(
     _: u32,
     _: u32,
 ) {
-    if Window::new(GetAncestor(window, GA_ROOT)).is_some_and(|root| root.pid == std::process::id())
+    if Window::new(GetAncestor(window, GA_ROOT)).is_some_and(|root| crate::ask_window::native::own_process(root.pid))
     {
         return;
     }
@@ -150,12 +150,12 @@ struct FocusChanged {
 impl IUIAutomationFocusChangedEventHandler_Impl for FocusChanged_Impl {
     fn HandleFocusChangedEvent(&self, element: Option<&IUIAutomationElement>) -> WinResult<()> {
         if Window::new(unsafe { GetForegroundWindow() })
-            .is_some_and(|window| window.pid == std::process::id())
+            .is_some_and(|window| crate::ask_window::native::own_process(window.pid))
         {
             return Ok(());
         }
         let pid = element.and_then(|element| unsafe { element.CachedProcessId().ok() });
-        if pid != Some(std::process::id() as i32) {
+        if pid.is_none_or(|pid| !crate::ask_window::native::own_process(pid as u32)) {
             self.epoch.fetch_add(1, Ordering::AcqRel);
             self.waker.wake();
         }
@@ -232,7 +232,7 @@ impl Platform {
 
     pub(super) fn foreground(&self) -> Foreground<Window> {
         match Window::new(unsafe { GetForegroundWindow() }) {
-            Some(window) if window.pid == std::process::id() => Foreground::Own,
+            Some(window) if crate::ask_window::native::own_process(window.pid) => Foreground::Own,
             Some(window) => Foreground::External(window),
             None => Foreground::Unknown,
         }

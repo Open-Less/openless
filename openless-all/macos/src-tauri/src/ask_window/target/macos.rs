@@ -303,7 +303,7 @@ impl Platform {
                 let app: *mut AnyObject = msg_send![info, objectForKey: NSWorkspaceApplicationKey];
                 if app
                     .as_ref()
-                    .is_none_or(|app| pid(app) as u32 != std::process::id())
+                    .is_none_or(|app| !crate::ask_window::native::own_process(pid(app) as u32))
                 {
                     external_epoch.fetch_add(1, Ordering::AcqRel);
                     crate::browser_scene::observation::transition(&external_reads);
@@ -368,7 +368,7 @@ impl Platform {
 
     pub(super) fn foreground(&self) -> Foreground<i32> {
         autoreleasepool(|_| match frontmost().map(|app| pid(&app)) {
-            Some(pid) if pid as u32 == std::process::id() => Foreground::Own,
+            Some(pid) if crate::ask_window::native::own_process(pid as u32) => Foreground::Own,
             Some(pid) if pid > 0 => Foreground::External(pid),
             _ => Foreground::Unknown,
         })

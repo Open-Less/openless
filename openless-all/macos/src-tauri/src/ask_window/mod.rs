@@ -7,6 +7,8 @@ pub(crate) use openless_tauri_shared::ask_window::context;
 mod context_native;
 pub(crate) use openless_tauri_shared::ask_window::entry_settings;
 pub(crate) mod hotkey;
+#[path = "../../../../app/crates/openless-tauri-shared/src/ask_window/native.rs"]
+mod native;
 use openless_tauri_shared::ask_window::session;
 
 mod macos_window;
@@ -31,7 +33,7 @@ use openless_core::{CapsulePayload, DictationHotkeyEdge, OpenLessBackend};
 use parking_lot::Mutex;
 
 use tauri::{
-    webview::PageLoadEvent, AppHandle, Emitter, EventTarget, Manager, WebviewUrl, WebviewWindow,
+    webview::PageLoadEvent, AppHandle, Manager, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 
@@ -202,8 +204,8 @@ impl Desktop {
             self.revoke_target();
         }
         let (focus_epoch, focus_request) = self.composer_focus();
-        let _ = self.app.emit_to(
-            EventTarget::webview_window(LABEL),
+        native::emit(
+            &self.app,
             "ask:window",
             serde_json::json!({
                 "type": "sessionChanged", "conversationId": conversation_id,
@@ -312,7 +314,9 @@ impl Desktop {
         crate::build_identity::ask_anything_available()
             && self.focused.load(Ordering::Acquire)
             && foreground.is_some_and(|foreground| {
-                if foreground.pid != std::process::id() {
+                if native::active() {
+                    if !native::is_panel(foreground.pid) { return false; }
+                } else if foreground.pid != std::process::id() {
                     return false;
                 }
 
@@ -382,36 +386,11 @@ impl Desktop {
 
             _ => return,
         };
-        let _ = self
-            .app
-            .emit_to(EventTarget::webview_window(LABEL), "ask:window", payload);
+        native::emit(&self.app, "ask:window", payload);
     }
 
     pub(crate) fn hide(&self, window: &WebviewWindow) -> Result<(), String> {
-        if window.label() != LABEL {
-            return Err("Not an Ask window.".into());
-        }
-        self.invocation_epoch.fetch_add(1, Ordering::AcqRel);
-        self.pending_open.store(0, Ordering::Release);
-        self.external_target_epoch.store(0, Ordering::Release);
-        self.ports.revoke_requests();
-        let hidden = window.hide().map_err(|error| error.to_string());
-        if self
-            .app
-            .try_state::<Arc<chat::AskHost>>()
-            .is_some_and(|host| host.clear_on_hide())
-        {
-            self.set_conversation(None);
-        }
-        hidden?;
-        self.expanded.store(false, Ordering::Release);
-        self.mark_unfocused();
-        let _ = self.app.emit_to(
-            EventTarget::webview_window(LABEL),
-            "ask:window",
-            serde_json::json!({"type":"hidden"}),
-        );
-        Ok(())
+        self.hide_webview(window)
     }
 
     fn dismiss_composer_from_escape(self: &Arc<Self>) {
@@ -420,9 +399,7 @@ impl Desktop {
         let desktop = self.clone();
         let _ = self.app.run_on_main_thread(move || {
             if desktop.composer_focus() == focus && desktop.is_focused() {
-                if let Some(window) = desktop.app.get_webview_window(LABEL) {
-                    let _ = desktop.hide(&window);
-                }
+                let _ = desktop.hide_current();
             }
         });
     }
@@ -448,12 +425,11 @@ impl Desktop {
         if let Some(text) = text {
             payload[if event == "failed" { "stage" } else { "text" }] = serde_json::json!(text);
         }
-        let _ = self
-            .app
-            .emit_to(EventTarget::webview_window(LABEL), "ask:voice", payload);
+        native::emit(&self.app, "ask:voice", payload);
     }
 
     fn on_window_event(self: &Arc<Self>, event: &WindowEvent) {
+        if native::active() { return; }
         match event {
             WindowEvent::Focused(true) => {
                 self.focused.store(true, Ordering::Release);
@@ -511,6 +487,10 @@ impl Desktop {
             {
                 return;
             }
+            if native::active() {
+                native::emit(&desktop.app, "ask:window", serde_json::json!({"type":"activated"}));
+                return;
+            }
             if let Some(window) = desktop
                 .app
                 .get_webview_window(LABEL)
@@ -526,6 +506,17 @@ impl Desktop {
         tauri::async_runtime::spawn(async move {
             backend.warm_dictation_provider().await;
         });
+    }
+
+    fn valid_open(&self, generation: u64, original: Option<u32>, placement: Option<&Placement>) -> bool {
+        if self.invocation_epoch.load(Ordering::Acquire) != generation { return false; }
+        if placement.is_some_and(|place| !place.0.is_current()) || original.is_some_and(|pid| {
+            capture::foreground().map(|foreground| foreground.pid) != Some(pid)
+        }) {
+            let _ = self.external_target_epoch.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
+            return false;
+        }
+        true
     }
 
     async fn open_with(
@@ -576,7 +567,7 @@ impl Desktop {
                     _ => {
                         let mut invocation = Invocation::empty(captured_at);
                         invocation.foreground_pid =
-                            captured_pid.filter(|pid| *pid != std::process::id());
+                            captured_pid.filter(|pid| !native::own_process(*pid));
                         invocation
                     }
                 }
@@ -592,24 +583,13 @@ impl Desktop {
             return Ok(());
         }
         let chord = chord.map(|start| start && self.ports.auto_voice_on_open());
+        if self.present_panel(placement.clone(), original_foreground, generation, chord).await? {
+            return Ok(());
+        }
         let window = ensure_window(&self.app, self)?;
         let desktop = self.clone();
         on_ui_thread(window, move |window| {
-            if desktop.invocation_epoch.load(Ordering::Acquire) != generation {
-                return Ok(());
-            }
-
-            if placement
-                .as_ref()
-                .is_some_and(|place| !place.0.is_current())
-            {
-                desktop.external_target_epoch.store(0, Ordering::Release);
-                return Ok(());
-            }
-            if original_foreground.is_some_and(|pid| {
-                capture::foreground().map(|foreground| foreground.pid) != Some(pid)
-            }) {
-                desktop.external_target_epoch.store(0, Ordering::Release);
+            if !desktop.valid_open(generation, original_foreground, placement.as_ref()) {
                 return Ok(());
             }
             let was_visible = window.is_visible().map_err(|error| error.to_string())?;
@@ -686,6 +666,10 @@ struct Placement(macos_window::ScreenPoint);
 impl Placement {
     fn at_cursor(_app: &AppHandle) -> Self {
         Self(macos_window::ScreenPoint::capture())
+    }
+
+    fn panel_bounds(&self, expanded: bool) -> Option<[f64; 4]> {
+        macos_window::panel_bounds(self.0, expanded)
     }
 
     fn position(&self, window: &WebviewWindow, expanded: bool) -> Result<(), String> {

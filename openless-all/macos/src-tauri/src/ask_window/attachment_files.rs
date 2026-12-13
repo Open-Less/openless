@@ -52,17 +52,20 @@ pub(super) fn decode_dropped_image(
 }
 
 pub(crate) async fn pick_attachment_file(
-    window: &tauri::WebviewWindow,
+    app: &tauri::AppHandle,
+    parent: Option<&tauri::WebviewWindow>,
 ) -> Result<Option<NativeAttachmentFile>, AttachmentError> {
-    if window.label() != super::LABEL {
+    if parent.is_some_and(|window| window.label() != super::LABEL) {
         return Err(AttachmentError::PickerUnavailable);
     }
     let guard = PICKER.try_lock().map_err(|_| AttachmentError::PickerBusy)?;
     let (sender, receiver) = oneshot::channel();
-    window
-        .dialog()
-        .file()
-        .set_parent(window)
+    let picker = app.dialog().file();
+    let picker = match parent {
+        Some(window) => picker.set_parent(window),
+        None => picker,
+    };
+    picker
         .set_title("Attach to Ask")
         .add_filter("PNG, JPEG, or PDF", &["png", "jpg", "jpeg", "pdf"])
         .pick_file(move |file| {

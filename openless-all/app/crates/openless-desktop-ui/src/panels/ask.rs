@@ -21,6 +21,7 @@ pub(super) struct Ask {
     read_current: bool,
     next_read: Instant,
     expanded: bool,
+    presentation: Option<u64>,
     expanding: Option<String>,
     composer: Composer,
     materials: Materials,
@@ -46,6 +47,7 @@ impl Ask {
             read_current: panel == Panel::Ask,
             next_read: Instant::now(),
             expanded: false,
+            presentation: None,
             expanding: None,
             composer: Composer::new(),
             materials: Materials::default(),
@@ -278,6 +280,7 @@ impl Ask {
                 connection.refresh = true;
             }
             "ask_current" => {
+                self.apply_layout(context, &data["layout"]);
                 self.composer.focus_packet(&data);
                 if let Some(mode) = data["themeMode"].as_str() {
                     apply_theme(context, mode);
@@ -362,7 +365,13 @@ impl Ask {
                 }
                 connection.refresh = true;
             }
-            "ask_expand_chat" => self.expand(context),
+            "ask_expand_chat" => {
+                if data["generation"].is_number() {
+                    self.apply_layout(context, &data);
+                } else {
+                    self.expand(context);
+                }
+            }
             "get_selection_voice_preview" if args["qaSessionId"] == self.snapshot["sessionId"] => {
                 if data["text"].is_string() && self.snapshot["editApplyAvailable"] == true {
                     self.qa_preview = Some(data);
@@ -391,6 +400,28 @@ impl Ask {
             "ask_open_source" => {}
             _ => connection.refresh = true,
         }
+    }
+
+    fn apply_layout(&mut self, context: &Context, layout: &Value) {
+        let Some(generation) = layout["generation"].as_u64() else { return };
+        let expanded = layout["expanded"] == true;
+        if self.presentation.is_some_and(|old| old > generation || (old == generation && (!expanded || self.expanded))) {
+            return;
+        }
+        self.presentation = Some(generation);
+        self.expanding = None;
+        let bounds = rows(&layout["bounds"]);
+        if let [x, y, width, height] = bounds {
+            if let (Some(x), Some(y), Some(width), Some(height)) =
+                (x.as_f64(), y.as_f64(), width.as_f64(), height.as_f64())
+            {
+                self.expanded = expanded;
+                context.send_viewport_cmd(ViewportCommand::InnerSize(vec2(width as f32, height as f32)));
+                context.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(x as f32, y as f32)));
+                return;
+            }
+        }
+        if expanded { self.expand(context); }
     }
 
     fn expand(&mut self, context: &Context) {

@@ -47,7 +47,7 @@ impl Trigger {
         let mut invocation = Invocation::empty(self.captured_at);
         let Some(foreground) = self
             .foreground
-            .filter(|foreground| foreground.pid != std::process::id())
+            .filter(|foreground| !super::native::own_process(foreground.pid))
         else {
             return invocation;
         };

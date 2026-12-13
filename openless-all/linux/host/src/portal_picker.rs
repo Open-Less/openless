@@ -71,8 +71,8 @@ fn token() -> String {
 
 fn filter_option(label: &str, glob: &str) -> Variant<Box<dyn RefArg>> {
     // Portal FileChooser filters type: a(sa(us)) where u=0 means glob pattern.
-    let filters: Vec<(String, Vec<(u32, String)>)> =
-        vec![(label.to_string(), vec![(0u32, glob.to_string())])];
+    let patterns = glob.split_ascii_whitespace().map(|pattern| (0u32, pattern.to_owned())).collect::<Vec<_>>();
+    let filters = vec![(label.to_owned(), patterns)];
     Variant(Box::new(filters))
 }
 

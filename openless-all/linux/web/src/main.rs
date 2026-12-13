@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 
 struct Host {
     headless: bool,
-    desktop: std::sync::OnceLock<openless_desktop_bridge::host::NativeWindow>,
+    desktop: std::sync::OnceLock<desktop::Desktop>,
     shutdown: std::sync::Arc<lifecycle::Shutdown>,
     backend: Option<std::sync::Arc<openless_core::OpenLessBackend>>,
     runtime: Option<std::sync::Arc<tokio::runtime::Runtime>>,
@@ -988,6 +988,18 @@ fn dispatch_control(host: &Host, command: &str, args: &Value) -> Result<Value, o
     let backend = || host.backend.as_deref().ok_or_else(|| invalid("Backend unavailable"));
     let runtime = || host.runtime.as_ref().ok_or_else(|| invalid("Runtime unavailable"));
     match command {
+        "pick_quick_note_directory" | "pick_vocab_file" | "pick_style_pack_icon" => {
+            let picker = match command {
+                "pick_quick_note_directory" => system::Picker::Directory { title: "OpenLess" },
+                "pick_vocab_file" => system::Picker::Open {
+                    label: "CSV / XLSX", patterns: "*.csv *.xlsx *.CSV *.XLSX",
+                },
+                _ => system::Picker::Open { label: "SVG", patterns: "*.svg *.SVG" },
+            };
+            let path = system::pick(picker)
+                .map_err(|message| BackendError::new(BackendErrorCode::Platform, message))?;
+            serde_json::to_value(path).map_err(|_| invalid("Invalid file picker path"))
+        }
         "copy_text_to_clipboard" => {
             let text = args.get("text").and_then(Value::as_str).unwrap_or_default();
             if !text.is_empty() {
@@ -1029,6 +1041,11 @@ fn dispatch_control(host: &Host, command: &str, args: &Value) -> Result<Value, o
             let snapshot = runtime.block_on(host.voice_edit.snapshot());
             let _ = host.host_events.send(("voice-edit:state".into(), json_value(snapshot).to_string()));
             result.map(json_value)
+        }
+        "revert_selection_voice_preview" if args["qaSessionId"].is_string() => {
+            let turn = parse_session_arg(args, "qaSessionId").map_err(|message| invalid(&message))?;
+            runtime()?.block_on(backend()?.services().qa.revert_edit_preview(turn))?;
+            Ok(Value::Null)
         }
         "confirm_selection_polish_preview" | "revert_selection_voice_preview" => {
             let runtime = runtime()?;
@@ -1179,6 +1196,9 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             let snapshot = runtime
                 .block_on(backend.services().selection_voice.snapshot())
                 .map_err(|error| error.to_string())?;
+            if _args.get("expectedSessionId").is_some() && snapshot.intent_prompt.as_ref().map(|prompt| prompt.session_id) != Some(parse_session_arg(_args, "expectedSessionId")?) {
+                return Err("selectionVoiceIntentPromptUnavailable".into());
+            }
             Ok(snapshot.intent_prompt.map_or(Value::Null, |prompt| {
                 json!({ "instruction": prompt.instruction, "sourceText": prompt.source_text })
             }))
@@ -1195,6 +1215,9 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 .intent_prompt
                 .map(|prompt| prompt.session_id)
                 .ok_or_else(|| "selectionVoiceIntentPromptUnavailable".to_string())?;
+            if _args.get("expectedSessionId").is_some() && session_id != parse_session_arg(_args, "expectedSessionId")? {
+                return Err("selectionVoiceIntentPromptUnavailable".into());
+            }
             let disposition = runtime
                 .block_on(service.confirm_intent(session_id, intent))
                 .map_err(|error| error.message)?;
@@ -1239,7 +1262,10 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             let session_id = runtime
                 .block_on(service.snapshot())
                 .map_err(|error| error.to_string())?
-                .session_id;
+                .intent_prompt.map(|prompt| prompt.session_id);
+            if _args.get("expectedSessionId").is_some() && session_id != Some(parse_session_arg(_args, "expectedSessionId")?) {
+                return Err("selectionVoiceIntentPromptUnavailable".into());
+            }
             if let Some(session_id) = session_id {
                 runtime
                     .block_on(service.cancel(Some(session_id)))
@@ -1384,7 +1410,9 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             Ok(json!({ "saved": true }))
         }
         // ── 原生文件选择（kdialog，KDE 桌面自带）─────────────────────
-        "pick_style_pack_zip" => Ok(json!(system::pick(system::Picker::OpenZip)?)),
+        "pick_style_pack_zip" => Ok(json!(system::pick(system::Picker::Open {
+            label: "Style Pack ZIP", patterns: "*.zip",
+        })?)),
         "pick_style_pack_zip_target" => {
             let file_name = _args
                 .get("fileName")

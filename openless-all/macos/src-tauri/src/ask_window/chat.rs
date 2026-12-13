@@ -14,7 +14,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_shell::ShellExt;
 use uuid::Uuid;
 
@@ -141,9 +141,7 @@ impl AskHost {
         if self.service.current_is_transient() {
             let id = self.current();
             self.clear_session();
-            let _ = app.emit_to(
-                LABEL,
-                "ask-reference-invalidated",
+            super::native::emit(app, "ask-reference-invalidated",
                 json!({"conversationId":id,"reason":"askReferenceUnavailable"}),
             );
         }
@@ -179,11 +177,8 @@ impl AskHost {
                     };
                     let next = host.backend.get_preferences().qa_save_history;
                     if host.keep_history.swap(next, Ordering::AcqRel) && !next {
-                        if let (Some(window), Some(desktop)) = (
-                            ui.get_webview_window(LABEL),
-                            ui.try_state::<Arc<super::Desktop>>(),
-                        ) {
-                            let _ = desktop.hide(&window);
+                        if let Some(desktop) = ui.try_state::<Arc<super::Desktop>>() {
+                            let _ = desktop.hide_current();
                         } else {
                             host.clear_on_hide();
                         }
@@ -334,11 +329,7 @@ impl AskHost {
                             return;
                         };
                         if host.current() == Some(event.conversation_id) {
-                            let _ = app.emit_to(
-                                EventTarget::webview_window(LABEL),
-                                "ask:event",
-                                wire::event(&event),
-                            );
+                            super::native::emit(&app, "ask:event", wire::event(&event));
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -581,7 +572,7 @@ fn authorize(window: &WebviewWindow) -> Result<(), Value> {
             super::UNAVAILABLE,
         )));
     }
-    if window.label() == LABEL {
+    if window.label() == LABEL && !super::native::active() {
         Ok(())
     } else {
         Err(
@@ -593,40 +584,19 @@ fn authorize(window: &WebviewWindow) -> Result<(), Value> {
 type AskState<'a> = State<'a, Arc<AskHost>>;
 type IpcResult = Result<Value, Value>;
 
+// Compiled in both platform hosts so these operations use the local AskHost and target tracker.
+include!("../../../../app/crates/openless-tauri-shared/src/ask_window/operations.rs");
+
 #[tauri::command]
 pub fn ask_current(window: WebviewWindow, host: AskState<'_>) -> IpcResult {
     authorize(&window)?;
-    let mut status = json!({
-        "conversationId": host.current(),
-        "themeMode": host.backend.get_preferences().theme_mode,
-        "platform": std::env::consts::OS,
-    });
-    if window.label() == LABEL {
-        if let Some(desktop) = window.try_state::<Arc<super::Desktop>>() {
-            let (epoch, request) = desktop.composer_focus();
-            status["focusEpoch"] = json!(epoch);
-            status["focusRequest"] = json!(request);
-        }
-    }
-    Ok(status)
+    current(window.app_handle(), host)
 }
 
 #[tauri::command]
 pub fn ask_new_conversation(window: WebviewWindow, host: AskState<'_>) -> IpcResult {
     authorize(&window)?;
-    host.backend.ensure_runtime_ready().map_err(wire::error)?;
-    let _guard = host.attachment_gate.lock();
-    let conversation_id = if host.backend.get_preferences().qa_save_history {
-        super::session::new_persistent_conversation(&host.service, &host.fence)
-    } else {
-        host.clear_session();
-        host.service.open_transient()
-    };
-    host.initialize_scope(conversation_id);
-    if let Some(desktop) = window.try_state::<Arc<super::Desktop>>() {
-        desktop.set_conversation(Some(conversation_id.to_string()));
-    }
-    Ok(json!({"conversationId": conversation_id}))
+    new_conversation(window.app_handle(), host)
 }
 
 #[tauri::command]
@@ -651,25 +621,7 @@ pub fn ask_end_conversation(
 #[tauri::command]
 pub fn ask_snapshot(window: WebviewWindow, host: AskState<'_>, conversation_id: Uuid) -> IpcResult {
     authorize(&window)?;
-    host.require_current(conversation_id).map_err(wire::error)?;
-    let mut snapshot = host
-        .service
-        .snapshot(conversation_id)
-        .map(wire::snapshot)
-        .map_err(wire::error)?;
-    let valid = host.context.submission_guard(conversation_id)();
-    if !valid && host.service.current_is_transient() {
-        host.invalidate_reference(window.app_handle());
-        return Err(wire::error(BackendError::new(
-            BackendErrorCode::Cancelled,
-            "askReferenceUnavailable",
-        )));
-    }
-    snapshot["turnReference"] = host
-        .context
-        .reference_snapshot(conversation_id)
-        .unwrap_or(Value::Null);
-    Ok(snapshot)
+    snapshot(window.app_handle(), host, conversation_id)
 }
 
 #[tauri::command]
@@ -680,30 +632,7 @@ pub fn ask_set_turn_reference(
     text: String,
 ) -> IpcResult {
     authorize(&window)?;
-    if text.trim().is_empty() {
-        return Err(wire::error(BackendError::new(
-            BackendErrorCode::InvalidArgument,
-            "askReferenceEmpty",
-        )));
-    }
-    if !openless_core::browser_scene::valid_reference_text(&text) {
-        return Err(wire::error(BackendError::new(
-            BackendErrorCode::InvalidArgument,
-            "askReferenceLimit",
-        )));
-    }
-    let _guard = host.attachment_gate.lock();
-    host.require_current(conversation_id).map_err(wire::error)?;
-    host.clear_session();
-    let id = host.service.open_transient();
-    host.initialize_scope(id);
-    host.context.set_manual_reference(id, text.clone());
-    if let Some(desktop) = window.try_state::<Arc<super::Desktop>>() {
-        desktop.set_conversation(Some(id.to_string()));
-    }
-    Ok(
-        json!({"conversationId":id,"source":"userProvided","characters":text.chars().count(),"temporary":true}),
-    )
+    set_turn_reference(window.app_handle(), host, conversation_id, text)
 }
 
 #[tauri::command]
@@ -713,14 +642,7 @@ pub fn ask_revoke_turn_reference(
     conversation_id: Uuid,
 ) -> IpcResult {
     authorize(&window)?;
-    let _guard = host.attachment_gate.lock();
-    if host.current() == Some(conversation_id) && host.service.current_is_transient() {
-        host.clear_session();
-        if let Some(desktop) = window.try_state::<Arc<super::Desktop>>() {
-            desktop.set_conversation(None);
-        }
-    }
-    Ok(Value::Null)
+    revoke_turn_reference(window.app_handle(), host, conversation_id)
 }
 
 #[tauri::command]
@@ -755,50 +677,7 @@ pub async fn ask_submit(
     request: ask::AskSubmit,
 ) -> IpcResult {
     authorize(&window)?;
-    let desktop = window.try_state::<Arc<super::Desktop>>();
-    let conversation_id = request.conversation_id;
-    let active_desktop = desktop.as_ref().map(|desktop| Arc::clone(&**desktop));
-    let (transient, cancellation, generation) = {
-        // Bind the permit to the checked conversation atomically with session
-        // changes and permission revocation. Never hold this gate across await.
-        let _guard = host.attachment_gate.lock();
-        host.require_current(conversation_id).map_err(wire::error)?;
-        if !host.context.reference_submission_allowed(conversation_id) {
-            return Err(wire::error(BackendError::new(
-                BackendErrorCode::InvalidState,
-                "askReferenceNewConversationRequired",
-            )));
-        }
-        if !host.accepts_submission(conversation_id, active_desktop.as_deref()) {
-            return Err(wire::error(BackendError::new(
-                BackendErrorCode::Cancelled,
-                "askSessionChanged",
-            )));
-        }
-        let transient = host.service.current_is_transient();
-        let backend = host.backend.clone();
-        let reference_guard = host.context.submission_guard(conversation_id);
-        let cancellation = host.fence.issue().requiring(move || {
-            (transient || backend.get_preferences().qa_save_history) && reference_guard()
-        });
-        let generation = desktop
-            .as_ref()
-            .and_then(|desktop| desktop.external_target_generation());
-        (transient, cancellation, generation)
-    };
-    let current = || host.accepts_policy(transient, active_desktop.as_deref());
-    let desktop = desktop.as_ref().map(|desktop| Arc::downgrade(&**desktop));
-    let turn_id = host
-        .service
-        .submit_prepared_guarded(
-            request,
-            || host.prepare_submission(desktop, generation),
-            current,
-            cancellation,
-        )
-        .await
-        .map_err(wire::error)?;
-    Ok(json!({"turnId":turn_id}))
+    submit(window.app_handle(), host, request).await
 }
 
 #[tauri::command]
@@ -809,14 +688,7 @@ pub fn ask_cancel(
     turn_id: Uuid,
 ) -> IpcResult {
     authorize(&window)?;
-    host.require_current(conversation_id).map_err(wire::error)?;
-    host.service
-        .cancel(AskTurnKey {
-            conversation_id,
-            turn_id,
-        })
-        .map_err(wire::error)?;
-    Ok(Value::Null)
+    cancel(host, conversation_id, turn_id)
 }
 
 #[tauri::command]
@@ -826,18 +698,7 @@ pub async fn ask_add_attachment(
     conversation_id: Uuid,
 ) -> IpcResult {
     authorize(&window)?;
-    host.require_current(conversation_id).map_err(wire::error)?;
-    let Some(file) = pick_attachment_file(&window)
-        .await
-        .map_err(attachment_error)
-        .map_err(wire::error)?
-    else {
-        return Ok(Value::Null);
-    };
-    Ok(json!(host
-        .inner()
-        .add_file(conversation_id, file)
-        .map_err(wire::error)?))
+    add_attachment(window.app_handle(), Some(&window), host, conversation_id).await
 }
 
 #[tauri::command]
@@ -849,14 +710,7 @@ pub async fn ask_add_dropped_image(
     data_base64: String,
 ) -> IpcResult {
     authorize(&window)?;
-    host.require_current(conversation_id).map_err(wire::error)?;
-    let file = decode_dropped_image(&display_name, &data_base64)
-        .map_err(attachment_error)
-        .map_err(wire::error)?;
-    Ok(json!(host
-        .inner()
-        .add_file(conversation_id, file)
-        .map_err(wire::error)?))
+    add_dropped_image(host, conversation_id, display_name, data_base64).await
 }
 
 #[tauri::command]
@@ -867,14 +721,7 @@ pub fn ask_remove_attachment(
     attachment_id: Uuid,
 ) -> IpcResult {
     authorize(&window)?;
-    let _guard = host.attachment_gate.lock();
-    let scope = host.scope(conversation_id).map_err(wire::error)?;
-    if scope.remove(&attachment_id.to_string()) {
-        host.service
-            .publish_attachment_removed(conversation_id, attachment_id)
-            .map_err(wire::error)?;
-    }
-    Ok(Value::Null)
+    remove_attachment(host, conversation_id, attachment_id)
 }
 
 #[tauri::command]
@@ -885,11 +732,7 @@ pub fn ask_get_attachment_preview(
     attachment_id: Uuid,
 ) -> IpcResult {
     authorize(&window)?;
-    let scope = host.scope(conversation_id).map_err(wire::error)?;
-    Ok(json!(scope
-        .preview(&attachment_id.to_string())
-        .map_err(attachment_error)
-        .map_err(wire::error)?))
+    get_attachment_preview(host, conversation_id, attachment_id)
 }
 
 #[tauri::command]
@@ -901,23 +744,7 @@ pub fn ask_open_source(
     source_id: String,
 ) -> IpcResult {
     authorize(&window)?;
-    host.require_current(conversation_id).map_err(wire::error)?;
-    let url = host
-        .service
-        .source_url(
-            AskTurnKey {
-                conversation_id,
-                turn_id,
-            },
-            &source_id,
-        )
-        .map_err(wire::error)?;
-    #[allow(deprecated)]
-    window
-        .shell()
-        .open(url, None)
-        .map_err(|_| json!({"code":"platform", "message":"Could not open this source."}))?;
-    Ok(Value::Null)
+    open_source(window.app_handle(), host, conversation_id, turn_id, source_id)
 }
 
 pub(crate) struct DesktopPorts {
@@ -1057,22 +884,7 @@ pub async fn ask_expand_chat(
     turn_id: Uuid,
 ) -> IpcResult {
     authorize(&window)?;
-    host.require_current(conversation_id).map_err(wire::error)?;
-    let snapshot = host
-        .service
-        .snapshot(conversation_id)
-        .map_err(wire::error)?;
-    if !snapshot.submission.is_some_and(|submission| {
-        submission.current_turn_id == turn_id
-            && matches!(
-                submission.route,
-                Some(ask::AskRoute::Answer | ask::AskRoute::SelectionAnswer)
-            )
-    }) {
-        return Err(
-            json!({"code":"invalid_state","message":"This request is not an Ask conversation."}),
-        );
-    }
+    check_expansion(host, conversation_id, turn_id)?;
     desktop
         .inner()
         .expand_chat(window, conversation_id)
@@ -1102,14 +914,7 @@ pub fn ask_sync_editor(
     editor: super::voice::Editor,
 ) -> IpcResult {
     authorize(&window)?;
-    if editor.mount_id.len() > 128 || editor.editor_id.len() > 128 {
-        return Err(json!({"code":"invalid_argument","message":"Invalid Ask editor state."}));
-    }
-    Ok(json!(desktop.update_composer(
-        focus_epoch,
-        focus_request,
-        editor
-    )))
+    sync_editor(desktop, focus_epoch, focus_request, editor)
 }
 
 #[tauri::command]
@@ -1119,7 +924,7 @@ pub fn ask_ack_voice(
     recording_id: openless_core::SessionId,
 ) -> IpcResult {
     authorize(&window)?;
-    Ok(json!(desktop.acknowledge_voice_delivery(recording_id)))
+    ack_voice(desktop, recording_id)
 }
 
 #[tauri::command]
@@ -1292,6 +1097,11 @@ pub(crate) fn native_settings(
     command: &str,
     args: &Value,
 ) -> Result<Value, String> {
+    if command == "ask_panel_disconnected" || command == "ask_focused"
+        || openless_tauri_shared::ask_window::allowlist::restricted_command_allowed(command)
+    {
+        return native_ask(app, command, args);
+    }
     let host = app
         .try_state::<Arc<AskHost>>()
         .ok_or_else(|| "Ask settings are unavailable.".to_owned())?;

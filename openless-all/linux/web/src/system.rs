@@ -9,7 +9,7 @@ use crate::{required_str, Host};
 
 pub(crate) enum Picker<'a> {
     Directory { title: &'a str },
-    OpenZip,
+    Open { label: &'a str, patterns: &'a str },
     Save { file_name: &'a str, filter: &'a str },
 }
 
@@ -36,10 +36,10 @@ fn selection(status: i32, output: &[u8]) -> Result<Option<PathBuf>, String> {
 pub(crate) fn pick(picker: Picker<'_>) -> Result<Option<PathBuf>, String> {
     let portal_mode = match picker {
         Picker::Directory { title } => openless_linux_host::PortalPickerMode::Directory { title },
-        Picker::OpenZip => openless_linux_host::PortalPickerMode::OpenFile {
+        Picker::Open { label, patterns } => openless_linux_host::PortalPickerMode::OpenFile {
             title: "OpenLess",
-            filter_label: "Style Pack ZIP",
-            glob: "*.zip",
+            filter_label: label,
+            glob: patterns,
         },
         Picker::Save { file_name, filter } => {
             let safe_name = file_name.replace(['/', '\\', '\n', '\r'], "_");
@@ -88,15 +88,15 @@ fn pick_via_cli_dialog(picker: Picker<'_>) -> Result<Option<PathBuf>, String> {
                 format!("--filename={home}/"),
             ],
         ),
-        Picker::OpenZip => (
+        Picker::Open { label, patterns } => (
             vec![
                 "--getopenfilename".into(),
                 home.clone(),
-                "Style Pack ZIP (*.zip)".into(),
+                format!("{label} ({patterns})"),
             ],
             vec![
                 "--file-selection".into(),
-                "--file-filter=Style Pack ZIP | *.zip".into(),
+                format!("--file-filter={label} | {patterns}"),
                 format!("--filename={home}/"),
             ],
         ),

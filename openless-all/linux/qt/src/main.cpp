@@ -752,7 +752,21 @@ int main(int argc, char **argv) {
 
     // ── 2. 三个窗口 ─────────────────────────────────────────────────────────
     std::unique_ptr<SurfaceWindow> mainWindow;
+    SurfaceWindow capsule(Surface::Capsule, baseUrl, sessionToken, &app);
+    SurfaceWindow qa(Surface::Qa, baseUrl, sessionToken, &app);
+    SurfaceWindow voiceEdit(Surface::VoiceEdit, baseUrl, sessionToken, &app);
+    SurfaceWindow ask(Surface::Ask, baseUrl, sessionToken, &app);
+    bool webPanelsLoaded = false;
+    auto loadWebPanels = [&]() {
+        if (webPanelsLoaded) return;
+        webPanelsLoaded = true;
+        voiceEdit.load();
+        ask.load();
+        capsule.load();
+        qa.load();
+    };
     auto showQtMain = [&]() {
+        loadWebPanels();
         if (!mainWindow) {
             mainWindow = std::make_unique<SurfaceWindow>(Surface::Main, baseUrl, sessionToken, &app);
             mainWindow->load();
@@ -768,17 +782,10 @@ int main(int argc, char **argv) {
         showQtMain();
     };
     if (!desktopMain) {
+        loadWebPanels();
         mainWindow = std::make_unique<SurfaceWindow>(Surface::Main, baseUrl, sessionToken, &app);
         mainWindow->load();
     }
-    SurfaceWindow capsule(Surface::Capsule, baseUrl, sessionToken, &app);
-    SurfaceWindow qa(Surface::Qa, baseUrl, sessionToken, &app);
-    SurfaceWindow voiceEdit(Surface::VoiceEdit, baseUrl, sessionToken, &app);
-    SurfaceWindow ask(Surface::Ask, baseUrl, sessionToken, &app);
-    voiceEdit.load();
-    ask.load();
-    capsule.load();
-    qa.load();
     // Only the login entry passes --minimized. A manual launch always shows the
     // window: "start minimized" must never make clicking the icon look broken.
     if (qEnvironmentVariableIsSet("OPENLESS_QT_SHOW_MAIN") ||
@@ -800,8 +807,8 @@ int main(int argc, char **argv) {
         QObject::connect(backend, &QProcess::readyRead, &app, consumeBackendOutput);
         consumeBackendOutput();
     }
-    if (qEnvironmentVariableIsSet("OPENLESS_QT_SHOW_CAPSULE")) capsule.setVisible(true);
-    if (qEnvironmentVariableIsSet("OPENLESS_QT_SHOW_QA")) qa.setVisible(true);
+    if (!desktopMain && qEnvironmentVariableIsSet("OPENLESS_QT_SHOW_CAPSULE")) capsule.setVisible(true);
+    if (!desktopMain && qEnvironmentVariableIsSet("OPENLESS_QT_SHOW_QA")) qa.setVisible(true);
 
     // 后续实例点图标 → 这里抬起已有窗口。事件循环在窗口建好之后才跑，
     // 所以启动期间到达的连接也会在 exec() 之后由这个 handler 收下。
@@ -887,7 +894,7 @@ int main(int argc, char **argv) {
     QObject::connect(capsuleHideTimer, &QTimer::timeout, [&capsule]() {
         capsule.setVisible(false);
     });
-    auto handleEventFrame = [showMain, &capsule, &qa, &voiceEdit, &ask, capsuleHideTimer](const QByteArray &frame) {
+    auto handleEventFrame = [showMain, &desktopMain, &capsule, &qa, &voiceEdit, &ask, capsuleHideTimer](const QByteArray &frame) {
         for (const QByteArray &line : frame.split('\n')) {
             if (!line.startsWith("data: ")) continue;
             QJsonParseError error{};
@@ -898,6 +905,9 @@ int main(int argc, char **argv) {
             const QString payload = object.value("payload").toString();
             if (qEnvironmentVariableIsSet("OPENLESS_INPUT_REGION_TRACE"))
                 qInfo("host event=%s", qPrintable(name));
+            // The backend owns auxiliary windows while the native renderer is active.
+            // Keep the tray, external links, restarts and main-window activation in Qt.
+            if (desktopMain && name != "host:action" && name != "tray:command") continue;
             const auto inner = QJsonDocument::fromJson(payload.toUtf8()).object();
             if (name == "dictation:state") {
                 const QString phase = inner.value("phase").toString();
@@ -910,6 +920,7 @@ int main(int argc, char **argv) {
                 capsule.setVisible(active);
             } else if (name == "host:action") {
                 const QString action = inner.value("action").toString();
+                if (desktopMain && (action == "showQa" || action == "hideQa")) continue;
                 if (action == "showQa") {
                     qa.setVisible(true);
                 } else if (action == "hideQa") {

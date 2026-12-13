@@ -7,6 +7,8 @@ pub(crate) use openless_tauri_shared::ask_window::context;
 mod context_native;
 pub(crate) use openless_tauri_shared::ask_window::entry_settings;
 pub(crate) mod hotkey;
+#[path = "../../../../app/crates/openless-tauri-shared/src/ask_window/native.rs"]
+mod native;
 use openless_tauri_shared::ask_window::session;
 pub(crate) mod target;
 pub(crate) mod voice;
@@ -28,7 +30,7 @@ use openless_core::{CapsulePayload, DictationHotkeyEdge, OpenLessBackend};
 use parking_lot::Mutex;
 use tauri::{LogicalSize, Monitor, PhysicalPosition, PhysicalSize};
 use tauri::{
-    webview::PageLoadEvent, AppHandle, Emitter, EventTarget, Manager, WebviewUrl, WebviewWindow,
+    webview::PageLoadEvent, AppHandle, Manager, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 
@@ -189,8 +191,8 @@ impl Desktop {
             self.revoke_target();
         }
         let (focus_epoch, focus_request) = self.composer_focus();
-        let _ = self.app.emit_to(
-            EventTarget::webview_window(LABEL),
+        native::emit(
+            &self.app,
             "ask:window",
             serde_json::json!({
                 "type": "sessionChanged", "conversationId": conversation_id,
@@ -302,7 +304,9 @@ impl Desktop {
         crate::build_identity::ask_anything_available()
             && self.focused.load(Ordering::Acquire)
             && foreground.is_some_and(|foreground| {
-                if foreground.pid != std::process::id() {
+                if native::active() {
+                    if !native::is_panel(foreground.pid) { return false; }
+                } else if foreground.pid != std::process::id() {
                     return false;
                 }
                 if self.native_window.load(Ordering::Acquire) != foreground.window {
@@ -375,32 +379,11 @@ impl Desktop {
             }}),
             _ => return,
         };
-        let _ = self
-            .app
-            .emit_to(EventTarget::webview_window(LABEL), "ask:window", payload);
+        native::emit(&self.app, "ask:window", payload);
     }
 
     pub(crate) fn hide(&self, window: &WebviewWindow) -> Result<(), String> {
-        if window.label() != LABEL {
-            return Err("Not an Ask window.".into());
-        }
-        self.invocation_epoch.fetch_add(1, Ordering::AcqRel);
-        self.pending_open.store(0, Ordering::Release);
-        self.external_target_epoch.store(0, Ordering::Release);
-        self.ports.revoke_requests();
-        let hidden = window.hide().map_err(|error| error.to_string());
-        if self.app.try_state::<Arc<chat::AskHost>>().is_some_and(|host| host.clear_on_hide()) {
-            self.set_conversation(None);
-        }
-        hidden?;
-        self.expanded.store(false, Ordering::Release);
-        self.mark_unfocused();
-        let _ = self.app.emit_to(
-            EventTarget::webview_window(LABEL),
-            "ask:window",
-            serde_json::json!({"type":"hidden"}),
-        );
-        Ok(())
+        self.hide_webview(window)
     }
 
     fn dismiss_composer_from_escape(self: &Arc<Self>) {
@@ -409,9 +392,7 @@ impl Desktop {
         let desktop = self.clone();
         let _ = self.app.run_on_main_thread(move || {
             if desktop.composer_focus() == focus && desktop.is_focused() {
-                if let Some(window) = desktop.app.get_webview_window(LABEL) {
-                    let _ = desktop.hide(&window);
-                }
+                let _ = desktop.hide_current();
             }
         });
     }
@@ -437,12 +418,11 @@ impl Desktop {
         if let Some(text) = text {
             payload[if event == "failed" { "stage" } else { "text" }] = serde_json::json!(text);
         }
-        let _ = self
-            .app
-            .emit_to(EventTarget::webview_window(LABEL), "ask:voice", payload);
+        native::emit(&self.app, "ask:voice", payload);
     }
 
     fn on_window_event(self: &Arc<Self>, event: &WindowEvent) {
+        if native::active() { return; }
         match event {
             WindowEvent::Focused(true) => {
                 self.focused.store(true, Ordering::Release);
@@ -488,6 +468,17 @@ impl Desktop {
         Some(self.external_target_epoch.load(Ordering::Acquire)).filter(|epoch| *epoch != 0)
     }
 
+    fn valid_open(&self, generation: u64, original: Option<u32>, _placement: Option<&Placement>) -> bool {
+        if self.invocation_epoch.load(Ordering::Acquire) != generation { return false; }
+        if original.is_some_and(|pid| {
+            capture::foreground().map(|foreground| foreground.pid) != Some(pid)
+        }) {
+            let _ = self.external_target_epoch.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
+            return false;
+        }
+        true
+    }
+
     async fn open_with(
         self: &Arc<Self>,
         trigger: Option<Trigger>,
@@ -523,7 +514,7 @@ impl Desktop {
                     _ => {
                         let mut invocation = Invocation::empty(captured_at);
                         invocation.foreground_pid = captured_pid
-                            .filter(|pid| *pid != std::process::id());
+                            .filter(|pid| !native::own_process(*pid));
                         invocation
                     }
                 }
@@ -539,16 +530,13 @@ impl Desktop {
             return Ok(());
         }
         let chord = chord.map(|start| start && self.ports.auto_voice_on_open());
+        if self.present_panel(placement.clone(), original_foreground, generation, chord).await? {
+            return Ok(());
+        }
         let window = ensure_window(&self.app, self)?;
         let desktop = self.clone();
         on_ui_thread(window, move |window| {
-            if desktop.invocation_epoch.load(Ordering::Acquire) != generation {
-                return Ok(());
-            }
-            if original_foreground.is_some_and(|pid| {
-                capture::foreground().map(|foreground| foreground.pid) != Some(pid)
-            }) {
-                desktop.external_target_epoch.store(0, Ordering::Release);
+            if !desktop.valid_open(generation, original_foreground, placement.as_ref()) {
                 return Ok(());
             }
             let was_visible = window.is_visible().map_err(|error| error.to_string())?;
@@ -631,17 +619,13 @@ impl Placement {
         )
     }
 
-    fn position(&self, window: &WebviewWindow, expanded: bool) -> Result<(), String> {
+    fn panel_bounds(&self, expanded: bool) -> Option<[f64; 4]> {
         let (nominal_width, nominal_height) = if expanded {
             (CONVERSATION_WIDTH, CONVERSATION_HEIGHT)
         } else {
             (COMPOSER_WIDTH, COMPOSER_HEIGHT)
         };
-        let Some(monitor) = &self.0 else {
-            return window
-                .set_size(LogicalSize::new(nominal_width, nominal_height))
-                .map_err(|error| error.to_string());
-        };
+        let monitor = self.0.as_ref()?;
         let work = monitor.work_area();
         let scale = monitor.scale_factor();
         let size: LogicalSize<f64> = work.size.to_logical(scale);
@@ -651,10 +635,24 @@ impl Placement {
             .clamp(0.01, 1.0);
         let width = nominal_width * fit;
         let height = nominal_height * fit;
+        Some([
+            f64::from(work.position.x) / scale + (size.width - width) / 2.0,
+            f64::from(work.position.y) / scale + size.height - gap - height,
+            width, height,
+        ])
+    }
+
+    fn position(&self, window: &WebviewWindow, expanded: bool) -> Result<(), String> {
+        let Some([x, y, width, height]) = self.panel_bounds(expanded) else {
+            let (width, height) = if expanded { (CONVERSATION_WIDTH, CONVERSATION_HEIGHT) }
+                else { (COMPOSER_WIDTH, COMPOSER_HEIGHT) };
+            return window.set_size(LogicalSize::new(width, height)).map_err(|error| error.to_string());
+        };
+        let scale = self.0.as_ref().map_or(1.0, Monitor::scale_factor);
         window
             .set_position(PhysicalPosition::new(
-                work.position.x + ((size.width - width) * scale / 2.0).round() as i32,
-                work.position.y + ((size.height - gap - height) * scale).round() as i32,
+                (x * scale).round() as i32,
+                (y * scale).round() as i32,
             ))
             .and_then(|()| {
                 window.set_size(PhysicalSize::new(

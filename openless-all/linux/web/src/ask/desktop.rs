@@ -24,6 +24,7 @@ struct State {
     visible: bool,
     focused: bool,
     native_sequence: u64,
+    panel_sequence: Option<(u32, u64)>,
     heartbeat: Option<Instant>,
     conversation: Option<Uuid>,
     epoch: u64,
@@ -182,11 +183,22 @@ impl Desktop {
     /// A sequenced native Qt focus/heartbeat report, not a renderer DOM focus
     /// claim. Out-of-order HTTP replies cannot resurrect a blurred editor.
     pub fn native_focus(&self, sequence: u64, focused: bool) -> bool {
+        self.report_focus(None, sequence, focused)
+    }
+    pub fn panel_focus(&self, pid: u32, sequence: u64, focused: bool) -> bool {
+        self.report_focus(Some(pid), sequence, focused)
+    }
+    fn report_focus(&self, pid: Option<u32>, sequence: u64, focused: bool) -> bool {
         let mut state = self.state.lock().unwrap();
-        if sequence <= state.native_sequence {
-            return false;
+        if let Some(pid) = pid {
+            if state.panel_sequence.is_some_and(|(owner, last)| owner == pid && sequence <= last) {
+                return false;
+            }
+            state.panel_sequence = Some((pid, sequence));
+        } else {
+            if sequence <= state.native_sequence { return false; }
+            state.native_sequence = sequence;
         }
-        state.native_sequence = sequence;
         state.heartbeat = Some(Instant::now());
         let focused = focused && state.visible;
         let changed = state.focused != focused;
@@ -196,7 +208,7 @@ impl Desktop {
         } else {
             None
         };
-        if changed && focused {
+        if changed && focused && pid.is_none() {
             self.emit("ask:window", Self::focus_packet(&state, "activated"));
         }
         drop(state);

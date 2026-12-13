@@ -114,9 +114,43 @@ async fn handle_state(State(state): State<ServerState>, headers: HeaderMap) -> R
         json!({
             "platform": state.platform,
             "windows": windows,
+            "voiceEditPid": crate::native::panels::pid(&state.app, crate::native::panels::Panel::VoiceEdit),
+            "fallbackPid": crate::native::panels::pid(&state.app, crate::native::panels::Panel::InsertFallback),
         }),
     );
     json_response(StatusCode::OK, json!({ "ok": true, "value": snapshot }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HotkeyInput {
+    press_id: u64,
+    pressed: bool,
+}
+
+async fn handle_hotkey(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use openless_core::DictationHotkeyEdge;
+
+    if !authorized(&headers, &state.token) {
+        return json_response(StatusCode::UNAUTHORIZED, json!({"ok":false, "error":"unauthorized"}));
+    }
+    let Ok(HotkeyInput { press_id, pressed }) = serde_json::from_slice(&body) else {
+        return json_response(StatusCode::BAD_REQUEST, json!({"ok":false, "error":"invalid hotkey edge"}));
+    };
+    let at = std::time::Instant::now();
+    let edge = if pressed {
+        DictationHotkeyEdge::Pressed { press_id, at }
+    } else {
+        DictationHotkeyEdge::Released { press_id, at }
+    };
+    match state.core.dispatch_dictation_hotkey_edge(edge).await {
+        Ok(_) => json_response(StatusCode::OK, json!({"ok":true,"value":{"pressId":press_id}})),
+        Err(error) => json_response(StatusCode::BAD_REQUEST, json!({"ok":false,"error":error.message})),
+    }
 }
 
 async fn handle_inject_audio(
@@ -337,6 +371,7 @@ pub fn start(
         let router = Router::new()
             .route("/qa/state", get(handle_state))
             .route("/qa/inject/audio", post(handle_inject_audio))
+            .route("/qa/inject/hotkey", post(handle_hotkey))
             .route("/qa/inject/fault", post(handle_inject_fault))
             .route("/qa/reset", post(handle_reset))
             .route("/qa/show_window", post(handle_show_window))
