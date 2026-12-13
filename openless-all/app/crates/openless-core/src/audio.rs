@@ -189,9 +189,13 @@ impl std::fmt::Debug for AudioProcessor {
 
 impl AudioProcessor {
     pub fn new(mut config: AudioProcessingConfig) -> Self {
+        if config.dsp.android_aec_enabled {
+            config.echo_cancellation_enabled = false;
+        }
         if config.echo_cancellation_enabled {
             config.dsp.aec_mode = crate::audio_dsp::AecMode::Off;
         }
+        config.dsp = config.dsp.normalized();
         Self {
             config,
             normalizer: Default::default(),
@@ -996,6 +1000,24 @@ mod tests {
         assert_eq!(output[0] - output[1], input[0] - input[1]);
         assert_eq!(output[2] - output[3], input[2] - input[3]);
         assert!(output[0] < input[0]);
+    }
+
+    #[test]
+    fn system_echo_owner_disables_both_software_echo_paths() {
+        for aec_mode in [crate::AecMode::Light, crate::AecMode::Model] {
+            let processor = AudioProcessor::new(AudioProcessingConfig {
+                echo_cancellation_enabled: true,
+                dsp: crate::AudioDspConfig {
+                    android_aec_enabled: true,
+                    aec_mode,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            assert!(processor.echo.is_none());
+            assert!(processor.light_aec.is_none());
+            assert_eq!(processor.config.dsp.aec_mode, crate::AecMode::Off);
+        }
     }
 
     #[test]

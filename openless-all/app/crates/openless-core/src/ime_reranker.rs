@@ -465,7 +465,7 @@ impl WeightedReranker {
                             Source::Dictionary => 4,
                             Source::Learned => 3,
                             Source::Contacts => 2,
-                            Source::Calendar => 1,
+                            Source::Calendar | Source::Subscription => 1,
                         };
                         push(
                             Feature::ContextLexicon,

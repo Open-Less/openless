@@ -19,6 +19,8 @@ pub mod ask_search;
 pub mod asr;
 pub mod audio;
 pub mod audio_dsp;
+#[cfg(test)]
+mod audio_dsp_tests;
 pub mod browser_scene;
 pub mod ime_actor_registry;
 pub mod ime_asr;

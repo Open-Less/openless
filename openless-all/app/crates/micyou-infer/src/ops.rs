@@ -69,7 +69,7 @@ fn broadcast_strides(ish: &[u32], osh: &[u32]) -> [usize; MAX_NDIM] {
 pub fn fast_exp(x: f32) -> f32 {
     const LN2_HI: f32 = 0.6931457519531250;
     const LN2_LO: f32 = 1.4286068203094172e-6;
-    const LOG2E: f32 = 1.4426950408889634;
+    const LOG2E: f32 = std::f32::consts::LOG2_E;
     let xc = x.clamp(-87.3, 88.0);
     let t = xc * LOG2E;
     let k = (t + 0.5f32.copysign(t)) as i32;

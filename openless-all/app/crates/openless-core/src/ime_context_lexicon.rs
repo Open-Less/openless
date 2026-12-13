@@ -12,6 +12,9 @@ mod polish_tests;
 #[cfg(test)]
 mod tests;
 
+mod subscription;
+pub use subscription::{HotwordSubscriptionCache, MAX_SUBSCRIPTION_BYTES, MAX_SUBSCRIPTION_TTL};
+
 pub const CALENDAR_WINDOW_SECS: u64 = 7 * 86_400;
 pub const MAX_ROWS: usize = 2048;
 pub const MAX_VOICE_WORDS: usize = 128;
@@ -64,6 +67,7 @@ pub enum Source {
     Learned,
     Contacts,
     Calendar,
+    Subscription,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -238,6 +242,8 @@ impl PolishLexiconContext {
 #[derive(Default)]
 pub struct LexiconHub {
     dictionary: Layer,
+    subscription: Layer,
+    subscription_cache: HotwordSubscriptionCache,
     contacts: Layer,
     calendar: Layer,
     next_expiry: Option<u64>,
@@ -318,6 +324,9 @@ impl LexiconHub {
     }
 
     pub fn clear_external_context(&mut self, layer: ExternalContext) {
+        if matches!(layer, ExternalContext::All) {
+            self.clear_hotword_subscription();
+        }
         if matches!(layer, ExternalContext::Contacts | ExternalContext::All) {
             self.contacts = Layer::default();
         }
@@ -328,17 +337,18 @@ impl LexiconHub {
     }
 
     pub(crate) fn has_calendar(&self) -> bool {
-        self.next_expiry.is_some()
+        self.next_expiry.is_some() || self.subscription_cache.expires_at != 0
     }
 
     /// Drop expired rows AND index keys; called by the actor before using an exposed snapshot.
     pub(crate) fn expire_calendar(&mut self, now: u64) -> bool {
+        let subscription_expired = self.expire_hotword_subscription(now);
         let previous = std::mem::replace(&mut self.calendar_clock, now);
         if self
             .next_expiry
             .is_none_or(|end| now >= previous && now < end)
         {
-            return false;
+            return subscription_expired;
         }
         let mut expiry = None;
         let mut removed = false;
@@ -355,7 +365,7 @@ impl LexiconHub {
             !row.times.is_empty()
         });
         if !removed {
-            return false;
+            return subscription_expired;
         }
         self.calendar.index.clear();
         for (key, row) in &self.calendar.terms {
@@ -518,6 +528,11 @@ impl LexiconHub {
             return Vec::new();
         }
         let mut keys = BTreeSet::new();
+        let subscribed =
+            now < self.subscription_cache.expires_at && policy.permits(DataUse::Context);
+        if subscribed {
+            collect_keys(&self.subscription, reading, &mut keys);
+        }
         let personal = policy.permits(DataUse::Learning);
         collect_keys(&self.dictionary, reading, &mut keys);
         if !self.dictionary.terms.is_empty() {
@@ -583,6 +598,17 @@ impl LexiconHub {
                     (Source::Learned, learned),
                     (Source::Contacts, contacts),
                     (Source::Calendar, calendar),
+                    (
+                        Source::Subscription,
+                        subscribed
+                            .then(|| {
+                                self.subscription
+                                    .terms
+                                    .get(key)
+                                    .map(|r| (&r.text, r.strength))
+                            })
+                            .flatten(),
+                    ),
                 ]
                 .into_iter()
                 .filter_map(|(source, row)| row.map(|row| (source, row)));
