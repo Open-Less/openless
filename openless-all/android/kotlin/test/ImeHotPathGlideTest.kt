@@ -155,6 +155,9 @@ class ImeHotPathGlideTest {
                 val command = JSONObject(payload).getJSONObject("command").getString("command")
                 val event = when (command) {
                     "plan_pro" -> JSONObject().put("event", "pro_planned").put("queries", JSONArray()).put("ticket", "1")
+                    "edit_composition" -> JSONObject(state.toString()).apply {
+                        getJSONObject("snapshot").put("candidates", JSONArray())
+                    }
                     "publish_pro" -> state
                     "candidate_page" -> when (pages.incrementAndGet()) {
                         1 -> JSONObject().put("event", "rejected")
