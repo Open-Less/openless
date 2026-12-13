@@ -3,8 +3,7 @@ use chrono::{DateTime, Datelike, Local, NaiveDate};
 use openless_core::{
     ActivityDay, ChannelKind, ChannelSummary, CorrectionRule, CredentialsStatus, DictationSession,
     DictionaryEntry, HistorySource, LocalAsrModel, LocalAsrRuntime, MarketplaceListItem,
-    MarketplaceQuery, OpenLessBackend, QaSnapshot, app_style_routing::AppStyleRouting,
-    style_packs::StylePack,
+    MarketplaceQuery, OpenLessBackend, app_style_routing::AppStyleRouting, style_packs::StylePack,
 };
 use std::collections::BTreeMap;
 
@@ -71,7 +70,6 @@ pub struct Data {
     pub credentials: Option<CredentialsStatus>,
     pub channels: Vec<(ChannelKind, ChannelSummary)>,
     pub models: Vec<LocalAsrModel>,
-    pub conversation: Option<QaSnapshot>,
     pub microphones: Vec<String>,
 }
 
@@ -146,7 +144,7 @@ impl Data {
                     })
                     .await?;
             }
-            Page::Ask => data.conversation = Some(backend.services().qa.snapshot().await?),
+            Page::Ask => {}
             Page::Translation => {
                 (data.languages, data.selected_language) = backend.list_translation_targets();
             }

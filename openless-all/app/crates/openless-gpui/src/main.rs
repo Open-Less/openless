@@ -1,6 +1,10 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+#[path = "../../../hosts/ask_attachments.rs"]
+mod attachments;
 mod desktop;
+#[path = "../../../hosts/filesystem.rs"]
+mod filesystem;
 #[cfg(target_os = "linux")]
 mod linux;
 mod locale;
@@ -19,6 +23,8 @@ use service::Data;
 use std::sync::Arc;
 
 enum Message {
+    AskChanged,
+    AskVoice(openless_core::SessionId, String),
     Core(Box<BackendEvent>),
     Resync,
     Loaded(u64, Result<Data>),
@@ -37,6 +43,10 @@ enum Message {
 }
 
 fn main() -> Result<()> {
+    filesystem::install();
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ask-pdf-worker")) {
+        std::process::exit(attachments::pdf_worker());
+    }
     let executor = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("openless")

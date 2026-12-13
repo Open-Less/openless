@@ -21,8 +21,6 @@ use tokio::{
 };
 
 const PDF_WORKER_FLAG: &str = "--openless-ask-pdf-worker";
-const PDF_WORKER_MEMORY: usize = 512 * 1024 * 1024;
-const PDF_WORKER_CPU_SECONDS: u64 = 5;
 const PDF_WORKER_TIMEOUT: Duration = Duration::from_secs(8);
 static PICKER: Mutex<()> = Mutex::const_new(());
 
@@ -342,46 +340,9 @@ pub(crate) fn run_pdf_worker_if_requested() -> Option<i32> {
     Some(if result.is_ok() { 0 } else { 1 })
 }
 
-fn install_pdf_worker_limits() -> io::Result<()> {
-    use windows::{
-        core::PCWSTR,
-        Win32::{
-            Foundation::CloseHandle,
-            System::{
-                JobObjects::{
-                    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-                    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-                    JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
-                    JOB_OBJECT_LIMIT_PROCESS_TIME,
-                },
-                Threading::GetCurrentProcess,
-            },
-        },
-    };
-
-    let result = unsafe {
-        CreateJobObjectW(None, PCWSTR::null()).and_then(|job| {
-            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY
-                | JOB_OBJECT_LIMIT_PROCESS_TIME
-                | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-            limits.ProcessMemoryLimit = PDF_WORKER_MEMORY;
-            limits.BasicLimitInformation.ActiveProcessLimit = 1;
-            limits.BasicLimitInformation.PerProcessUserTimeLimit =
-                PDF_WORKER_CPU_SECONDS as i64 * 10_000_000;
-            let result = SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                std::mem::size_of_val(&limits) as u32,
-            )
-            .and_then(|()| AssignProcessToJobObject(job, GetCurrentProcess()));
-            let _ = CloseHandle(job);
-            result
-        })
-    };
-    result.map_err(io::Error::other)
-}
+#[path = "pdf_limits.rs"]
+mod pdf_limits;
+use pdf_limits::install_pdf_worker_limits;
 
 #[cfg(test)]
 mod tests {

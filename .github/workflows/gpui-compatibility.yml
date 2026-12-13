@@ -85,6 +85,7 @@ jobs:
               sudo apt-get install -y --no-install-recommends \
                 xauth xvfb openbox dbus-x11 xdotool scrot fonts-noto-cjk mesa-vulkan-drivers \
                 libxkbcommon-x11-0 libgl1-mesa-dri libvulkan1 libegl1 pulseaudio pulseaudio-utils \
+                fcitx5 fcitx5-module-dbus dbus-bin x11-utils \
                 tesseract-ocr tesseract-ocr-chi-sim "$WORK/$PACKAGE"
               export XDG_RUNTIME_DIR="$WORK/runtime"
               mkdir -m 700 "$XDG_RUNTIME_DIR"
@@ -122,7 +123,16 @@ jobs:
                 if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id"; then break; fi
                 sleep 0.1
               done
-              exec "$@"
+              fcitx5 -d
+              for attempt in {1..50}; do
+                if dbus-send --session --print-reply --dest=org.freedesktop.DBus \
+                  /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.fcitx.Fcitx5 | grep -q true; then
+                  exec "$@"
+                fi
+                sleep 0.2
+              done
+              echo "Fcitx5 did not acquire its session bus name" >&2
+              exit 1
             ' _ "${run[@]}"
           else
             "${run[@]}"

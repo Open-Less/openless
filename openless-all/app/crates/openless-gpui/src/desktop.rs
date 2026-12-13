@@ -1,4 +1,5 @@
 mod actions;
+mod ask;
 mod capsule;
 mod channel;
 mod controls;
@@ -55,6 +56,7 @@ pub struct Desktop {
     dialog_field: Option<Entity<InputState>>,
     channel: Option<channel::Editor>,
     sync: sync::SyncUi,
+    ask: Option<ask::Conversation>,
     selected: Option<String>,
     player: Option<history::Playback>,
     preview: Option<(String, String)>,
@@ -134,6 +136,7 @@ impl Desktop {
             dialog_field: None,
             channel: None,
             sync: sync::SyncUi::new(window, cx),
+            ask: None,
             selected: None,
             player: None,
             preview: None,
@@ -183,7 +186,15 @@ impl Desktop {
     }
 
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if page == Page::Ask && self.ask.is_none() {
+            self.ask = Some(ask::Conversation::new(&self.backend, self.sender.clone()));
+        }
         if self.page != page {
+            if self.page == Page::Ask {
+                if let Some(ask) = self.ask.as_mut() {
+                    ask.cancel_voice(&self.backend);
+                }
+            }
             if self.page == Page::Sync {
                 self.leave_sync(window, cx);
             }
@@ -258,6 +269,24 @@ impl Desktop {
 
     fn receive(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
         match message {
+            Message::AskChanged => {
+                if self.page != Page::Ask {
+                    return;
+                }
+            }
+            Message::AskVoice(id, text) => {
+                if self.page == Page::Ask
+                    && self.ask.as_ref().is_some_and(|ask| ask.voice == Some(id))
+                {
+                    if let Some(ask) = self.ask.as_mut() {
+                        ask.voice = None;
+                    }
+                    let mut draft = self.input.read(cx).value().to_string();
+                    draft.push_str(&text);
+                    self.input
+                        .update(cx, |state, cx| state.set_value(draft, window, cx));
+                }
+            }
             Message::Sync(token, event) => self.receive_sync(token, *event, window, cx),
             Message::Loaded(request, result) if request == self.request => {
                 self.loading = false;

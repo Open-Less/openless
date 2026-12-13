@@ -49,11 +49,10 @@ impl Desktop {
         }
         let backend = self.backend.clone();
         let page = self.page;
-        let session = self
-            .data
-            .conversation
-            .as_ref()
-            .and_then(|snapshot| snapshot.session_id);
+        if page == Page::Ask {
+            self.submit_ask(raw, cx);
+            return;
+        }
         self.clear_on_success = Some((page, raw, secondary.clone()));
         self.perform(cx, async move {
             match page {
@@ -65,13 +64,6 @@ impl Desktop {
                 }
                 Page::Translation => {
                     backend.add_translation_target(text)?;
-                }
-                Page::Ask => {
-                    backend
-                        .services()
-                        .qa
-                        .submit_text_in_context(text, session)
-                        .await?;
                 }
                 _ => unreachable!(),
             }

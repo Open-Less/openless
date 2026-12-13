@@ -6,7 +6,7 @@ use super::{Desktop, Dialog, Page};
 use crate::locale::LANGUAGES;
 
 impl Desktop {
-    pub(super) fn body(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if matches!(self.page, Page::History | Page::QuickNote) {
             return self.history(cx).into_any_element();
         }
@@ -18,7 +18,7 @@ impl Desktop {
             Page::Vocabulary | Page::Corrections => self.dictionary(cx),
             Page::Translation => self.languages(cx),
             Page::Styles | Page::AppStyles | Page::Marketplace => self.styles(cx),
-            Page::Ask => self.ask(cx),
+            Page::Ask => self.ask_page(window, cx),
             Page::Settings => self.settings_page(cx),
             Page::Services => self.services(cx),
             Page::Models => self.models(cx),
@@ -198,7 +198,7 @@ impl Desktop {
             .child(self.row().flex_1().min_h_0().child(list).child(detail))
     }
 
-    fn form(&self, label: &str, cx: &Context<Self>) -> Div {
+    pub(super) fn form(&self, label: &str, cx: &Context<Self>) -> Div {
         self.row()
             .child(div().min_w_0().flex_1().child(Input::new(&self.input)))
             .when(self.page == Page::Corrections, |row| {
@@ -429,46 +429,6 @@ impl Desktop {
             );
         }
         column
-    }
-
-    fn ask(&self, cx: &Context<Self>) -> Div {
-        let mut panel = div().flex().flex_col().gap_3();
-        if let Some(qa) = &self.data.conversation {
-            if qa.messages.is_empty() {
-                panel = panel.child(div().p_6().child(self.t("qa.emptyTitle")));
-            }
-            for (i, message) in qa.messages.iter().enumerate() {
-                let content = message.content.clone();
-                panel = panel.child(
-                    self.card()
-                        .when(message.role == "user", |card| card.bg(self.colors.muted))
-                        .child(content.clone())
-                        .child(
-                            self.button(
-                                ("copy-answer", i),
-                                self.t("common.copy"),
-                                cx,
-                                move |view, _, cx| view.copy(content.clone(), cx),
-                            )
-                            .justify_end(),
-                        ),
-                );
-            }
-        }
-        panel
-            .child(self.form("qa.composerSend", cx))
-            .child(self.button(
-                "voice-turn",
-                self.t("qa.mobileRecordStart"),
-                cx,
-                |view, _, cx| {
-                    let backend = view.backend.clone();
-                    view.perform(cx, async move {
-                        backend.services().qa.toggle_recording().await?;
-                        Ok(())
-                    });
-                },
-            ))
     }
 
     fn settings_page(&self, cx: &Context<Self>) -> Div {

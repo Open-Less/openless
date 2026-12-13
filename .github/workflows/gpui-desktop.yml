@@ -165,7 +165,7 @@ jobs:
             python -m pip install pyobjc-framework-Quartz
           fi
           export OPENLESS_DATA_DIR="$RUN_ROOT/profile"
-          exercise=(python scripts/qa/gpui-desktop.py --bin "$exe" --out "$RUN_ROOT/report/desktop" --suite "$SUITE")
+          exercise=(python scripts/qa/gpui-desktop.py --bin "$exe" --out "$RUN_ROOT/report/desktop" --suite "$SUITE" --journeys)
           if [[ "$RUNNER_OS" == Linux ]]; then
             pulseaudio --start --exit-idle-time=-1
             pactl load-module module-null-sink sink_name=OpenLessQA

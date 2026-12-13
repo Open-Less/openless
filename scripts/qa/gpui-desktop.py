@@ -3,6 +3,7 @@
 Requires psutil, Pillow and Tesseract (eng, optionally chi_sim). Linux needs an
 X11 WM and xdotool. macOS needs pyobjc-framework-Quartz, Screen Recording and
 Accessibility. Use a fresh or onboarded English or simplified Chinese profile.
+--journeys is for the GPUI build on a fresh GitHub-hosted runner only.
 """
 import argparse
 import ctypes
@@ -13,6 +14,7 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import signal
 import statistics
 import subprocess
@@ -145,6 +147,49 @@ class Desktop:
         else:
             command('xdotool', 'mousemove', str(x), str(y), 'click', '1')
 
+    def type_word(self, text):
+        if MAC:
+            q = self.q
+            for letter in text:
+                for down in (True, False):
+                    event = q.CGEventCreateKeyboardEvent(None, 0, down)
+                    q.CGEventKeyboardSetUnicodeString(event, 1, letter)
+                    q.CGEventPost(q.kCGHIDEventTap, event)
+                time.sleep(0.03)
+        elif WIN:
+            for letter in text:
+                key = ord(letter.upper())
+                self.user.keybd_event(key, 0, 0, 0)
+                self.user.keybd_event(key, 0, 2, 0)
+                time.sleep(0.03)
+        else:
+            command('xdotool', 'type', '--clearmodifiers', '--delay', '30', text)
+
+
+def journey_environment():
+    if os.getenv('GITHUB_ACTIONS') != 'true' or os.getenv('RUNNER_ENVIRONMENT') != 'github-hosted':
+        raise RuntimeError('--journeys requires a disposable GitHub-hosted runner')
+    root = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+    directory = Path(os.environ['OPENLESS_DATA_DIR'])
+    profile = directory.resolve()
+    if (not directory.is_absolute() or directory.is_symlink() or root not in profile.parents
+            or (profile.exists() and any(profile.iterdir()))):
+        raise RuntimeError('OPENLESS_DATA_DIR must be a fresh directory under RUNNER_TEMP')
+    profile.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    if WIN:
+        env['APPDATA'] = str(profile)
+    if MAC:
+        # Native builds may use Application Support even with OPENLESS_DATA_DIR.
+        support = Path.home() / 'Library/Application Support'
+        if any('openless' in p.name.lower() for p in support.iterdir()):
+            raise RuntimeError('Existing OpenLess profile in macOS Application Support')
+    # The marketplace reads its catalog on entry. Keep proxy-aware clients offline.
+    for key in ('http_proxy', 'https_proxy', 'all_proxy'):
+        env[key] = env[key.upper()] = 'http://127.0.0.1:1'
+    env['no_proxy'] = env['NO_PROXY'] = 'localhost,127.0.0.1,::1'
+    return env
+
 
 def sanitized_tail(data):
     text = data.decode('utf8', 'replace')
@@ -161,10 +206,10 @@ def sanitized_tail(data):
 
 
 class Tree:
-    def __init__(self, binary, output):
+    def __init__(self, binary, output, env=None):
         self.started = now()
         self.child = subprocess.Popen([str(binary)], cwd=binary.parent, stdin=subprocess.DEVNULL,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
         self.stderr = bytearray()
         self.reader = threading.Thread(target=self.drain_stderr, daemon=True)
         self.reader.start()
@@ -291,6 +336,178 @@ def matches(words, state):
 def delta(first, second):
     diff = ImageChops.difference(first, second).convert('L')
     return sum(diff.histogram()[24:]) / (diff.width * diff.height)
+
+
+def normalized(text):
+    return re.sub(r'[\W_]', '', text.lower())
+
+
+def locate(words, labels):
+    """Match adjacent words on one line, retaining the actual click location."""
+    for index, (_, x, y) in enumerate(words):
+        phrase = ''
+        for word, right, row in words[index:index+6]:
+            if abs(row-y) > 0.017 or right < x:
+                break
+            phrase += normalized(word)
+            if phrase in labels:
+                return (x+right)/2, (y+row)/2
+    return None
+
+
+class Journeys:
+    """Only drive navigation and a local dictionary entry in the disposable profile."""
+
+    def __init__(self, run):
+        self.run = run
+        self.desktop = run.desktop
+        self.results = run.report['journeys']
+        self.out = run.args.out
+        self.word = 'cedar' + ''.join(secrets.choice('abcdefghkmnprstuvwxz') for _ in range(6))
+
+    def snapshot(self, suffix=''):
+        self.run.check_window()
+        image = self.desktop.capture(self.run.box)
+        self.run.check_window()
+        path = self.out / f'journey-{self.name}{suffix}.png'
+        image.save(path)
+        self.files.append(path.name)
+        return image
+
+    def click(self, point):
+        self.run.check_window()
+        x, y, w, h = self.run.box
+        self.desktop.click(round(x+point[0]*w), round(y+point[1]*h))
+        time.sleep(0.45)
+
+    def read(self, image, region, psm):
+        # Region coordinates are in screenshot pixels. Return normalized window points.
+        left, top, right, bottom = region
+        words = ocr(image.crop(region), self.run.lang, psm)
+        return [(word, (left+x*(right-left))/image.width, (top+y*(bottom-top))/image.height)
+                for word, x, y in words]
+
+    def find(self, image, labels, region):
+        for psm in (11, 6):
+            point = locate(self.read(image, region, psm), labels)
+            if point:
+                return point
+        raise RuntimeError(f'Control not found: {labels[0]}')
+
+    def sidebar(self, image, labels):
+        return self.find(image, labels, (0, 0, self.divider, image.height))
+
+    def title(self, image, labels):
+        # Exclude the sidebar so a visible link cannot validate its own destination.
+        region = (self.divider, 0, min(image.width, self.divider+550), min(105, image.height))
+        for psm in (11, 6):
+            words = self.read(image, region, psm)
+            if locate(words, labels):
+                return
+        raise RuntimeError(f'Main heading not found: {labels[0]}')
+
+    def destination(self, labels):
+        for attempt in range(1, 4):
+            image = self.snapshot(f'-target-{attempt}')
+            try:
+                self.title(image, labels)
+                return image
+            except RuntimeError:
+                if attempt == 3:
+                    raise
+                time.sleep(0.5)
+
+    def page(self, link, heading=None):
+        image = self.snapshot('-before')
+        self.click(self.sidebar(image, link))
+        return self.destination(heading or link)
+
+    def settings(self, link, heading):
+        image = self.page(('settings', '设置'))
+        self.click(self.find(image, link, (self.divider, 55, image.width, min(image.height, 300))))
+        if heading:
+            self.destination(heading)
+        else:
+            guide = self.snapshot('-guide')
+            if prompt(ocr(guide, self.run.lang)) != 'welcome':
+                raise RuntimeError('Reopened guide did not display welcome')
+            self.run.check_window()
+            self.desktop.key(False)
+            time.sleep(0.55)
+            self.destination(('overview', '概览', 'settings', '设置'))
+
+    def group(self, group, child):
+        image = self.snapshot('-before')
+        try:
+            self.sidebar(image, child)
+        except RuntimeError:
+            self.click(self.sidebar(image, group))
+            image = self.snapshot('-expanded')
+            self.sidebar(image, child)
+
+    def add_word(self):
+        image = self.page(('dictionary', '词典'))
+        region = (self.divider, 55, image.width, min(image.height, 220))
+        add = self.find(image, ('add', '添加'), region)
+        if add[0] < 0.65:
+            raise RuntimeError('Cannot locate the right-aligned dictionary Add button')
+        self.click((0.5, add[1]))
+        self.run.check_window()
+        self.desktop.type_word(self.word)
+        time.sleep(0.35)
+        typed = self.snapshot('-typed')
+        self.title(typed, ('dictionary', '词典'))
+        self.find(typed, (self.word,), region)
+        self.click(self.find(typed, ('add', '添加'), region))
+        self.snapshot('-submitted')
+        # Reopen to distinguish a saved row from text still in the editor.
+        self.page(('history', '历史'))
+        saved = self.page(('dictionary', '词典'))
+        self.find(saved, (self.word,), (self.divider, int(add[1]*image.height)+18,
+                                       image.width, image.height))
+
+    def step(self, name, action, *args):
+        self.name = f'{len(self.results)+1:02}-{name}'
+        self.files = []
+        result = dict(name=name, status='failed', screenshots=self.files)
+        try:
+            action(*args)
+            result['status'] = 'passed'
+        except InterruptedError:
+            raise
+        except Exception as exc:
+            result['error'] = f'{type(exc).__name__}: {exc}'
+            try:
+                self.snapshot('-failure')
+            except Exception as capture_error:
+                result['capture_error'] = str(capture_error)
+        self.results.append(result)
+        self.run.record('journey', result)
+        print(self.name, result['status'], result.get('error', ''), flush=True)
+
+    def execute(self):
+        self.divider = 248
+        self.step('services', self.settings, ('aimodels', 'ai与模型'), ('aimodels', 'ai与模型'))
+        self.step('models', self.settings, ('localmodels', '本地模型'), ('localmodels', '本地模型'))
+        self.step('sync', self.settings, ('cloudservices', '云服务'), ('encryptedcloudsync', '加密云同步'))
+        self.step('history', self.page, ('history', '历史'))
+        self.step('dictionary', self.page, ('dictionary', '词典'))
+        self.step('dictionary-add', self.add_word)
+        self.step('style-group', self.group, ('style', '风格'), ('marketplace', '风格市场'))
+        self.step('styles', self.page, ('style', '风格', 'polishmode', '润色模式'), ('outputstyle', '输出风格', 'stylepacks', '风格包'))
+        self.step('automatic-styles', self.page, ('automaticstyles', '自动风格'))
+        self.step('marketplace', self.page, ('marketplace', '风格市场'), ('stylepackmarketplace', '风格包市场'))
+        self.step('tools-group', self.group, ('tools', '工具'), ('translation', '翻译'))
+        self.step('ask', self.page, ('ask', '随便问'))
+        self.step('corrections', self.page, ('corrections', '纠正规则'))
+        self.step('translation', self.page, ('translation', '翻译'))
+        self.step('quick-notes', self.page, ('quicknotes', '速记'))
+        self.step('usage', self.page, ('usage', '用量'))
+        self.step('overview', self.page, ('overview', '概览'))
+        self.step('guide', self.settings, ('gettingstartedguide', '重新打开入门引导'), None)
+        failed = [entry['name'] for entry in self.results if entry['status'] != 'passed']
+        if failed:
+            raise RuntimeError('Failed journeys: ' + ', '.join(failed))
 
 
 class Run:
@@ -491,8 +708,9 @@ class Run:
     def execute(self):
         full = self.args.suite == 'full'
         launches = 10 if full else 1
+        env = journey_environment() if self.args.journeys else None
         for self.index in range(1, launches+1):
-            self.tree = Tree(self.args.bin, self.args.out)
+            self.tree = Tree(self.args.bin, self.args.out, env)
             completed = False
             try:
                 self.launch()
@@ -501,6 +719,8 @@ class Run:
                         self.interact(cycle)
                     self.check_window()
                     self.sample('finished')
+                    if self.args.journeys:
+                        Journeys(self).execute()
                 completed = True
             except (Exception, KeyboardInterrupt):
                 try:
@@ -531,6 +751,7 @@ def main():
     parser.add_argument('--bin', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--suite', choices=('smoke', 'full'), required=True)
+    parser.add_argument('--journeys', action='store_true', help='GPUI only: exercise UI in a fresh cloud profile')
     args = parser.parse_args()
     if not args.bin.is_absolute() or not args.bin.is_file() or not os.access(args.bin, os.X_OK):
         parser.error('--bin must be an absolute executable file')
@@ -540,7 +761,7 @@ def main():
     report = dict(status='failed', suite=args.suite, platform=sys.platform, binary=str(args.bin),
                   startup='fresh process to first OCR-confirmed foreground screenshot; OS caches retained',
                   timing='shortcut to first >2.5% changed pixels, followed by OCR verification',
-                  samples=[], window_ms=[], bounds=[], verified=[], interactions=[], metrics={})
+                  samples=[], window_ms=[], bounds=[], verified=[], interactions=[], metrics={}, journeys=[])
     def interrupt(sig, frame):
         raise InterruptedError(f'signal {sig}')
     signal.signal(signal.SIGTERM, interrupt)
