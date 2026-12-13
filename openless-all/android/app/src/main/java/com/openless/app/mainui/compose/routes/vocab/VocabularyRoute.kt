@@ -126,12 +126,13 @@ fun VocabularyRoute(
     }
     val listState = rememberLazyListState()
     val scrollPosition = remember {
-        mutableIntStateOf(0)
+        mutableIntStateOf(initialScrollPosition.value)
     }
     var pendingRestoration by remember {
         mutableIntStateOf(initialScrollPosition.value)
     }
     val scrollCallback = rememberUpdatedState(onScrollPositionChanged)
+    val restorationInProgress = remember { mutableStateOf(false) }
     val scrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPostScroll(
@@ -139,7 +140,8 @@ fun VocabularyRoute(
                 available: Offset,
                 source: NestedScrollSource,
             ): Offset {
-                val next = (scrollPosition.intValue - consumed.y.roundToInt()).coerceAtLeast(0)
+                if (restorationInProgress.value) return Offset.Zero
+                val next = (scrollPosition.intValue + consumed.y.roundToInt()).coerceAtLeast(0)
                 if (next != scrollPosition.intValue) {
                     scrollPosition.intValue = next
                     scrollCallback.value(ScrollPositionPx(next))
@@ -148,7 +150,7 @@ fun VocabularyRoute(
             }
         }
     }
-    LaunchedEffect(visibleRows, state.vocabularyLoading) {
+    LaunchedEffect(visibleRows, state.vocabularyLoading, pendingRestoration) {
         // Keep the saved pixel offset pending while the async vocabulary page
         // is empty or too short. Applying it to an empty/short list would
         // consume it through clamping, and a LazyColumn index is not a pixel
@@ -157,10 +159,16 @@ fun VocabularyRoute(
         if (pending > 0 && !state.vocabularyLoading && visibleRows.isNotEmpty()) {
             snapshotFlow { listState.layoutInfo.totalItemsCount }
                 .first { count -> count >= 2 + visibleRows.size }
-            val consumed = listState.scrollBy(pending.toFloat()).roundToInt().coerceAtLeast(0)
-            if (consumed > 0) {
-                scrollPosition.intValue = (scrollPosition.intValue + consumed).coerceAtLeast(0)
-                scrollCallback.value(ScrollPositionPx(scrollPosition.intValue))
+            restorationInProgress.value = true
+            val consumed = try {
+                listState.scrollBy(pending.toFloat()).roundToInt().coerceAtLeast(0)
+            } finally {
+                restorationInProgress.value = false
+            }
+            val restoredPosition = (scrollPosition.intValue + consumed).coerceAtLeast(0)
+            if (restoredPosition != scrollPosition.intValue) {
+                scrollPosition.intValue = restoredPosition
+                scrollCallback.value(ScrollPositionPx(restoredPosition))
             }
             pendingRestoration = (pending - consumed).coerceAtLeast(0)
         }

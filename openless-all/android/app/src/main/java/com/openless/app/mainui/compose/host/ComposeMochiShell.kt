@@ -191,7 +191,7 @@ private fun ComposeMochiShellContent(
                             style = tokens.typography.headline,
                         )
                         BasicText(
-                            text = state.hostError ?: connectionCopy,
+                            text = connectionCopy,
                             style = tokens.typography.body,
                         )
                         BasicText(
@@ -200,45 +200,10 @@ private fun ComposeMochiShellContent(
                         )
                     }
                 }
-                state.migrationNotice?.let { notice ->
-                    OpenLessGlassSurface(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentDescription = "Migration notice",
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(tokens.spacing.card),
-                            verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
-                        ) {
-                            BasicText(notice, style = tokens.typography.body)
-                            OpenLessSemanticButton(
-                                label = "OK",
-                                state = OpenLessComponentState(),
-                                onClick = { onIntent(ComposeHostIntent.DismissMigrationNotice) },
-                            )
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
-                ) {
-                    OpenLessSemanticButton(
-                        label = "Return to Views",
-                        state = OpenLessComponentState(),
-                        modifier = Modifier.weight(1f),
-                        onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
-                    )
-                    if (state.hostError != null || state.bridge.error != null) {
-                        OpenLessSemanticButton(
-                            label = "Retry",
-                            state = OpenLessComponentState(),
-                            modifier = Modifier.weight(1f),
-                            onClick = { onIntent(ComposeHostIntent.Retry) },
-                        )
-                    }
-                }
                 Spacer(modifier = Modifier.weight(1f))
             }
+
+            ComposeHostChrome(state = state, onIntent = onIntent)
         }
 
         OpenLessDock(
@@ -256,6 +221,65 @@ private fun ComposeMochiShellContent(
                     end = tokens.spacing.page,
                     bottom = tokens.spacing.page,
                 ),
+        )
+    }
+}
+
+@Composable
+private fun ComposeHostChrome(
+    state: ComposeHostState,
+    onIntent: (ComposeHostIntent) -> Unit,
+) {
+    val tokens = OpenLessTheme.tokens
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = tokens.spacing.page),
+        verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+    ) {
+        state.hostError?.let { error ->
+            OpenLessGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                contentDescription = "Compose host error",
+            ) {
+                BasicText(
+                    text = error,
+                    modifier = Modifier.padding(tokens.spacing.card),
+                    style = tokens.typography.body,
+                )
+            }
+        }
+        state.migrationNotice?.let { notice ->
+            OpenLessGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                contentDescription = "Migration notice",
+            ) {
+                Column(
+                    modifier = Modifier.padding(tokens.spacing.card),
+                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+                ) {
+                    BasicText(notice, style = tokens.typography.body)
+                    OpenLessSemanticButton(
+                        label = "OK",
+                        state = OpenLessComponentState(),
+                        onClick = { onIntent(ComposeHostIntent.DismissMigrationNotice) },
+                    )
+                }
+            }
+        }
+        if (state.hostError != null || state.bridge.error != null) {
+            OpenLessSemanticButton(
+                label = "Retry",
+                state = OpenLessComponentState(),
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { onIntent(ComposeHostIntent.Retry) },
+            )
+        }
+        OpenLessSemanticButton(
+            label = "Return to Views",
+            state = OpenLessComponentState(),
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
         )
     }
 }

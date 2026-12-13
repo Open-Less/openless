@@ -9,9 +9,12 @@ import com.openless.app.mainui.compose.navigation.ScrollPositionPx
 import com.openless.app.mainui.compose.routes.vocab.VocabularyFilter
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
 import com.openless.app.mainui.screens.NativeVocabulary
+import java.nio.file.Files
+import java.nio.file.Path
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import kotlin.io.path.readText
 import org.junit.Test
 
 class ComposeHostRouteContractTest {
@@ -105,5 +108,34 @@ class ComposeHostRouteContractTest {
             ScrollPositionPx(640),
         )
         assertEquals(640, restored.value.scrollPositions["vocabulary:my-styles"])
+    }
+
+    @Test
+    fun hostChromeRemainsVisibleForRegisteredRoutes() {
+        val source = locateComposeRoot().resolve("host/ComposeMochiShell.kt").readText()
+        val routeBlock = source.substringAfter(
+            "when (ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id)",
+        ).substringBefore("ComposeHostChrome(state = state, onIntent = onIntent)")
+        assertTrue(routeBlock.contains("PrimaryRouteId.HOME"))
+        assertTrue(routeBlock.contains("PrimaryRouteId.VOCABULARY"))
+        assertTrue(!routeBlock.contains("ComposeHostIntent.ReturnToViews"))
+        assertTrue(!routeBlock.contains("ComposeHostIntent.DismissMigrationNotice"))
+        assertTrue(source.indexOf("ComposeHostChrome(state = state, onIntent = onIntent)") < source.indexOf("OpenLessDock("))
+    }
+
+    @Test
+    fun vocabularyScrollTrackingUsesSavedOffsetAndForwardConsumption() {
+        val source = locateComposeRoot().resolve("routes/vocab/VocabularyRoute.kt").readText()
+        assertTrue(source.contains("mutableIntStateOf(initialScrollPosition.value)"))
+        assertTrue(source.contains("scrollPosition.intValue + consumed.y.roundToInt()"))
+        assertTrue(source.contains("scrollPosition.intValue + consumed"))
+    }
+
+    private fun locateComposeRoot(): Path {
+        val cwd = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
+        return generateSequence(cwd) { it.parent }
+            .map { it.resolve("app/src/main/java/com/openless/app/mainui/compose") }
+            .firstOrNull { Files.isDirectory(it) }
+            ?: error("Cannot locate Compose source root from $cwd")
     }
 }
