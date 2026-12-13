@@ -160,7 +160,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .w(px(if compact { 66. } else { 192. }))
+            .w(px(if compact { 66. } else { 248. }))
             .h_full()
             .px(px(12.))
             .py(px(18.))
@@ -175,7 +175,21 @@ impl Desktop {
                     .mb_4()
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(18.))
-                    .child(if compact { "O" } else { "OpenLess" }),
+                    .child(if compact { "O" } else { "OpenLess" })
+                    .when(
+                        !compact && env!("CARGO_PKG_VERSION").contains("Beta"),
+                        |row| {
+                            row.child(
+                                self.label("BETA")
+                                    .text_size(px(10.))
+                                    .px_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(self.colors.line)
+                                    .text_color(self.colors.accent),
+                            )
+                        },
+                    ),
             )
             .child(self.nav(
                 "nav.overview",
@@ -260,20 +274,32 @@ impl Desktop {
                 side = side.child(group);
             }
         }
-        side.child(div().flex_1()).child(self.nav(
-            "settings.title",
-            Page::Settings,
-            IconName::Settings,
-            compact,
-            cx,
-        ))
+        side.child(div().flex_1()).child(
+            self.row()
+                .justify_between()
+                .when(compact, |row| row.flex_col())
+                .child(self.nav(
+                    "settings.title",
+                    Page::Settings,
+                    IconName::Settings,
+                    compact,
+                    cx,
+                ))
+                .child(self.nav(
+                    "shell.footer.usage",
+                    Page::Usage,
+                    IconName::ChartPie,
+                    compact,
+                    cx,
+                )),
+        )
     }
 
     pub(super) fn header(&self, cx: &Context<Self>) -> Div {
         let mut header = self.row().child(
             div()
                 .flex_1()
-                .text_size(px(22.))
+                .text_size(px(28.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(self.t(self.page.title())),
         );

@@ -19,7 +19,7 @@ futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "signal"] }
 openless-core = { path = "../../app/crates/openless-core", features = ["ask-attachments"] }
-openless-linux-host = { path = "../host", default-features = false }
+openless-linux-host = { path = "../host", default-features = false, features = ["portal-tokio"] }
 
 [dev-dependencies]
 openless-core = { path = "../../app/crates/openless-core", features = ["test-filesystem"] }

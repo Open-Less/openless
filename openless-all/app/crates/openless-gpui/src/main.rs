@@ -75,15 +75,28 @@ fn main() -> Result<()> {
         .with_assets(gpui_component_assets::Assets)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
-            let bounds = Bounds::centered(None, size(px(1060.), px(740.)), cx);
+            let mut dimensions = if cfg!(target_os = "macos") {
+                size(px(1400.), px(900.))
+            } else {
+                size(px(1240.), px(800.))
+            };
+            if let Some(display) = cx.primary_display() {
+                let available = display.bounds().size;
+                dimensions.width = dimensions.width.min(available.width);
+                dimensions.height = dimensions.height.min(available.height - px(68.));
+            }
+            let bounds = Bounds::centered(None, dimensions, cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(640.), px(480.))),
+                window_min_size: Some(size(
+                    px(980.).min(dimensions.width),
+                    px(640.).min(dimensions.height),
+                )),
                 titlebar: Some(TitlebarOptions {
                     title: Some("OpenLess".into()),
                     ..Default::default()
                 }),
-                app_id: Some("openless".into()),
+                app_id: Some("com.openless.app".into()),
                 ..Default::default()
             };
             if let Err(error) = cx.open_window(options, move |window, cx| {

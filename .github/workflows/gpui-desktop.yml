@@ -5,6 +5,9 @@ on:
     branches: [Baiqing/desktop-gpui-migration]
     paths:
       - openless-all/app/crates/openless-gpui/**
+      - openless-all/linux/scripts/package-linux-qt.sh
+      - openless-all/macos/scripts/package-gpui.sh
+      - openless-all/windows/scripts/package-gpui.ps1
       - scripts/qa/gpui-desktop.py
       - .github/workflows/gpui-desktop.yml
   workflow_dispatch:
@@ -18,8 +21,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: gpui-${{ github.ref }}-${{ inputs.suite || 'smoke' }}
-  cancel-in-progress: true
+  group: gpui-packages-${{ github.ref }}-${{ inputs.suite || 'smoke' }}
+  cancel-in-progress: false
 
 jobs:
   desktop:
@@ -35,6 +38,7 @@ jobs:
     env:
       APP: openless-all/app/crates/openless-gpui
       CARGO_TERM_COLOR: never
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
       SUITE: ${{ inputs.suite || 'smoke' }}
     steps:
       - uses: actions/checkout@v6
@@ -49,7 +53,7 @@ jobs:
           echo "RUN_ROOT=$root" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_DIR=$root/target" >> "$GITHUB_ENV"
           if [[ "$RUNNER_OS" != Linux ]]; then echo "APP=$APP/apple-windows" >> "$GITHUB_ENV"; fi
-          mkdir "$root/report"
+          mkdir "$root/report" "$root/packages"
           git rev-parse HEAD > "$root/report/commit.txt"
       - uses: ./.github/actions/setup-linux-deps
         if: runner.os == 'Linux'
@@ -61,7 +65,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends libxcb-shape0-dev libxcb-xfixes0-dev \
             libxkbcommon-x11-dev libfontconfig-dev libvulkan-dev mesa-vulkan-drivers \
             vulkan-tools xvfb xauth openbox xdotool dbus-x11 fonts-noto-cjk \
-            pulseaudio pulseaudio-utils scrot python3-tk weston rpm tesseract-ocr tesseract-ocr-chi-sim
+            pulseaudio pulseaudio-utils scrot python3-tk weston rpm tesseract-ocr tesseract-ocr-chi-sim \
+            libfcitx5config-dev libfcitx5core-dev libfcitx5utils-dev fcitx5-modules-dev
       - name: Check graphics and audio
         run: |
           case "$RUNNER_OS" in
@@ -82,12 +87,62 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install Windows packaging tools
+        if: runner.os == 'Windows'
+        working-directory: openless-all/app
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Build native desktop
         run: |
           set -euo pipefail
           cd "$APP"
           cargo +stable build --release --locked --bin openless
           cargo +stable test --release --locked --bin openless preferences::
+      - name: Build and inspect Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("openless-all/app/crates/openless-gpui/Cargo.toml","rb"))["package"]["version"])')
+          export OPENLESS_LINUX_VERSION="$version-$(cat openless-all/linux/host/package-revision)"
+          export OPENLESS_GPUI_BINARY="$CARGO_TARGET_DIR/release/openless"
+          export OPENLESS_FCITX5_PLUGIN_ROOT="$RUN_ROOT/fcitx"
+          export OPENLESS_PACKAGE_OUTPUT="$RUN_ROOT/linux"
+          bash openless-all/linux/scripts/package-linux-qt.sh --edition ui --formats all
+          cp "$RUN_ROOT/linux/"*.{deb,rpm} "$RUN_ROOT/packages/"
+          dpkg-deb -x "$RUN_ROOT/packages/"*.deb "$RUN_ROOT/deb"
+          cmp "$OPENLESS_GPUI_BINARY" "$RUN_ROOT/deb/usr/bin/openless"
+          rpm -qpl "$RUN_ROOT/packages/"*.rpm > "$RUN_ROOT/report/rpm-files.txt"
+          grep -Fx /usr/lib/openless/openless "$RUN_ROOT/report/rpm-files.txt"
+      - name: Create and verify macOS disk image
+        if: runner.os == 'macOS'
+        run: bash openless-all/macos/scripts/package-gpui.sh "$CARGO_TARGET_DIR/release/openless" "$RUN_ROOT/packages"
+      - name: Build Windows installers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./openless-all/windows/scripts/package-gpui.ps1 -Binary "$env:CARGO_TARGET_DIR/release/openless.exe" -OutputDirectory "$env:RUN_ROOT/packages"
+      - name: Record exact package hashes
+        run: |
+          cd "$RUN_ROOT/packages"
+          python3 - <<'PY'
+          import hashlib, pathlib
+          files = sorted(p for p in pathlib.Path().iterdir() if p.suffix in ('.dmg', '.rpm', '.deb', '.exe', '.msi'))
+          if not files:
+              raise SystemExit("No desktop packages produced")
+          with open("SHA256SUMS", "w", encoding="utf8") as sums:
+              for file in files:
+                  with file.open("rb") as binary:
+                      print(hashlib.file_digest(binary, "sha256").hexdigest(), file.name, sep="  ", file=sums)
+          PY
+          cp "$RUN_ROOT/report/commit.txt" .
+      - uses: actions/upload-artifact@v6
+        with:
+          name: openless-gpui-${{ matrix.runner }}
+          path: ${{ env.RUN_ROOT }}/packages
+          if-no-files-found: error
+          retention-days: 7
       - name: Exercise native windows
         run: |
           set -euo pipefail
@@ -97,9 +152,12 @@ jobs:
             export PATH="/c/Program Files/Tesseract-OCR:$PATH"
             source "$RUN_ROOT/venv/Scripts/activate"
             exe="$CARGO_TARGET_DIR/release/openless.exe"
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            source "$RUN_ROOT/venv/bin/activate"
+            exe="$RUN_ROOT/OpenLess.app/Contents/MacOS/openless"
           else
             source "$RUN_ROOT/venv/bin/activate"
-            exe="$CARGO_TARGET_DIR/release/openless"
+            exe="$RUN_ROOT/deb/usr/lib/openless/openless"
           fi
           python -m pip install pillow psutil
           if [[ "$RUNNER_OS" == macOS ]]; then

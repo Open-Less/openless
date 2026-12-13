@@ -1,14 +1,17 @@
 use anyhow::Result;
+use chrono::{DateTime, Datelike, Local, NaiveDate};
 use openless_core::{
     ActivityDay, ChannelKind, ChannelSummary, CorrectionRule, CredentialsStatus, DictationSession,
     DictionaryEntry, HistorySource, LocalAsrModel, LocalAsrRuntime, MarketplaceListItem,
     MarketplaceQuery, OpenLessBackend, QaSnapshot, app_style_routing::AppStyleRouting,
     style_packs::StylePack,
 };
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Overview,
+    Usage,
     History,
     Vocabulary,
     Styles,
@@ -27,6 +30,7 @@ impl Page {
     pub fn title(self) -> &'static str {
         match self {
             Self::Overview => "overview.title",
+            Self::Usage => "shell.footer.usage",
             Self::History => "history.title",
             Self::Vocabulary => "vocab.title",
             Self::Styles => "style.title",
@@ -46,7 +50,10 @@ impl Page {
 #[derive(Default)]
 pub struct Data {
     pub history: Vec<DictationSession>,
-    pub activity: Vec<ActivityDay>,
+    pub activity: BTreeMap<NaiveDate, ActivityDay>,
+    pub apps: Vec<(String, u32)>,
+    pub usage: Vec<openless_core::usage_ledger::UsageRecord>,
+    pub today: (usize, usize, u64),
     pub words: Vec<DictionaryEntry>,
     pub rules: Vec<CorrectionRule>,
     pub packs: Vec<StylePack>,
@@ -67,8 +74,41 @@ impl Data {
         match page {
             Page::Overview => {
                 data.history = backend.list_history()?;
-                data.activity = backend.list_activity()?;
+                let today = Local::now().date_naive();
+                for session in &data.history {
+                    let Ok(date) = DateTime::parse_from_rfc3339(&session.created_at) else {
+                        continue;
+                    };
+                    if date.with_timezone(&Local).date_naive() == today {
+                        data.today.0 += 1;
+                        data.today.1 += session.final_text.chars().count();
+                        data.today.2 += session.duration_ms.unwrap_or_default();
+                    }
+                }
+                data.activity = backend
+                    .list_activity()?
+                    .into_iter()
+                    .filter_map(|day| {
+                        let date = day.date.parse().ok()?;
+                        Some((date, day))
+                    })
+                    .collect();
+                data.apps = backend
+                    .list_activity_apps(today.year() as u32)
+                    .unwrap_or_default();
                 data.credentials = backend.get_credentials_status().await.ok();
+            }
+            Page::Usage => {
+                if let Some(recorder) = backend.services().usage_recorder.as_ref() {
+                    data.usage = recorder.snapshot()?.0;
+                } else {
+                    data.usage = openless_core::usage_ledger::UsageLedger::at_data_dir(
+                        &backend.config().data_dir,
+                    )?
+                    .list()?;
+                }
+                data.usage
+                    .sort_unstable_by_key(|row| std::cmp::Reverse(row.occurred_at_ms));
             }
             Page::History | Page::QuickNote => {
                 data.history = backend.list_history()?;

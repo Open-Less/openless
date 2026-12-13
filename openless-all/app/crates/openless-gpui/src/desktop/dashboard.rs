@@ -5,36 +5,61 @@ use openless_core::ActivityDay;
 use super::{Desktop, Page};
 
 impl Desktop {
+    fn duration(&self, millis: u64) -> String {
+        match millis {
+            0 => "—".into(),
+            1..60000 => self
+                .t("common.durationSeconds")
+                .replace("{{value}}", &format!("{:.1}", millis as f64 / 1000.)),
+            _ => format!("{}:{:02}", millis / 60000, millis / 1000 % 60),
+        }
+    }
+
     pub(super) fn dashboard(&self, window: &Window, cx: &Context<Self>) -> Div {
         let today = Local::now().date_naive();
-        let current = self.activity_on(today);
-        let count = current.map_or(0, |day| day.count);
-        let duration = current.map_or(0, |day| day.duration_ms) / 1000;
-        let chars = current.map_or(0, |day| day.chars);
+        let (count, chars, duration) = self.data.today;
         let mut metrics = self.row().gap_3();
-        for (key, value) in [
-            ("overview.metricChars", chars.to_string()),
+        for (key, value, caption) in [
+            (
+                "overview.metricChars",
+                chars.to_string(),
+                self.t("overview.metricSegments")
+                    .replace("{{count}}", &count.to_string()),
+            ),
             (
                 "overview.metricDuration",
-                format!("{}:{:02}", duration / 60, duration % 60),
+                self.duration(duration),
+                String::new(),
             ),
             (
                 "overview.metricAvg",
-                (chars / u64::from(count.max(1))).to_string(),
+                self.duration(duration / count.max(1) as u64),
+                self.t(if count == 0 {
+                    "overview.metricNoData"
+                } else {
+                    "overview.metricAvgTrend"
+                }),
             ),
-            ("overview.metricTotal", self.data.history.len().to_string()),
+            (
+                "overview.metricTotal",
+                self.data.history.len().to_string(),
+                self.t("overview.metricTotalTrend"),
+            ),
         ] {
             metrics = metrics.child(
                 self.card()
                     .flex_1()
-                    .gap_2()
+                    .gap_1()
+                    .py_2()
+                    .px_3()
                     .child(self.label(self.t(key)))
                     .child(
                         div()
                             .text_size(px(24.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(value),
-                    ),
+                    )
+                    .child(self.label(caption).truncate()),
             );
         }
         let narrow = window.viewport_size().width < px(930.);
@@ -96,19 +121,34 @@ impl Desktop {
             .get_preferences()
             .show_overview_activity_heatmap
         {
-            screen = screen.child(self.heatmap(today));
+            screen = screen.child(self.heatmap(today, cx));
         }
         screen
     }
 
     fn activity_on(&self, date: NaiveDate) -> Option<&ActivityDay> {
-        let date = date.to_string();
-        self.data.activity.iter().find(|day| day.date == date)
+        self.data.activity.get(&date)
     }
 
     fn period_chart(&self, today: NaiveDate, cx: &Context<Self>) -> Div {
         let colors = self.colors;
-        let mut tabs = self.row().gap_1();
+        let mut tabs = self.row().gap_1().flex_wrap();
+        for period in [7, 30] {
+            tabs = tabs.child(
+                self.button(
+                    ("period", period),
+                    self.t(&format!("overview.period.last{period}Days")),
+                    cx,
+                    move |view, _, cx| {
+                        view.period = period;
+                        cx.notify();
+                    },
+                )
+                .px_2()
+                .when(period == self.period, |button| button.bg(colors.muted)),
+            );
+        }
+        tabs = tabs.child(div().flex_1());
         for (i, key) in ["count", "chars", "duration"].iter().enumerate() {
             tabs = tabs.child(
                 self.button(
@@ -120,20 +160,10 @@ impl Desktop {
                         cx.notify();
                     },
                 )
+                .px_2()
                 .when(self.metric == i, |tab| tab.bg(colors.muted)),
             );
         }
-        let period = self.t(if self.period == 7 {
-            "overview.period.last7Days"
-        } else {
-            "overview.period.last30Days"
-        });
-        tabs =
-            tabs.child(div().flex_1())
-                .child(self.button("period", period, cx, |view, _, cx| {
-                    view.period = if view.period == 7 { 30 } else { 7 };
-                    cx.notify();
-                }));
         let values = (0..self.period)
             .rev()
             .map(|n| {
@@ -152,9 +182,10 @@ impl Desktop {
             .max()
             .unwrap_or(0)
             .max(1);
-        let mut graph = div().flex().items_end().gap_1().h(px(154.));
+        let total: u64 = values.iter().map(|(_, value)| *value).sum();
+        let mut graph = div().flex().items_end().gap_1().h(px(216.));
         for (date, value) in values {
-            let height = (value as f32 / high as f32 * 120.).max(2.);
+            let height = (value as f32 / high as f32 * 168.).max(2.);
             graph = graph.child(
                 div()
                     .flex_1()
@@ -182,10 +213,22 @@ impl Desktop {
                     }),
             );
         }
-        self.card().flex_1().child(tabs).child(graph)
+        self.card()
+            .flex_1()
+            .flex_grow()
+            .child(tabs)
+            .child(
+                self.row().child(total.to_string()).child(
+                    self.label(
+                        self.t("overview.period.dailyAverage")
+                            .replace("{{value}}", &(total / self.period as u64).to_string()),
+                    ),
+                ),
+            )
+            .child(graph)
     }
 
-    fn heatmap(&self, today: NaiveDate) -> Div {
+    fn heatmap(&self, today: NaiveDate, cx: &Context<Self>) -> Div {
         let year = today.year();
         let first = NaiveDate::from_ymd_opt(year, 1, 1).unwrap();
         let start = first - Days::new(first.weekday().num_days_from_sunday().into());
@@ -215,17 +258,56 @@ impl Desktop {
             }
             grid = grid.child(column);
         }
-        self.card()
-            .child(
-                self.row()
-                    .justify_between()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.t("overview.activityTitle")),
-                    )
-                    .child(self.label(year.to_string())),
+        let (count, active, peak) = self.data.activity.range(first..=today).fold(
+            (0u64, 0usize, 0u32),
+            |(count, active, peak), (_, day)| {
+                (
+                    count + u64::from(day.count),
+                    active + usize::from(day.count > 0),
+                    peak.max(day.count),
+                )
+            },
+        );
+        let title = self
+            .t("overview.activityCount")
+            .replace("{{count}}", &count.to_string());
+        let mut row = self
+            .row()
+            .gap_4()
+            .child(div().flex_1().child(format!("{title} · {year}")));
+        for (label, value) in [
+            ("overview.activityActiveDays", active.to_string()),
+            ("overview.activityPeakDay", peak.to_string()),
+            (
+                "overview.activityDailyAverage",
+                format!("{:.1}", count as f64 / today.ordinal() as f64),
+            ),
+        ] {
+            row = row.child(div().child(value).child(self.label(self.t(label))));
+        }
+        let mut panel = self.card().child(row).child(grid).child(
+            self.button(
+                "rankings",
+                self.t("overview.activityAppsLabel"),
+                cx,
+                |view, _, cx| {
+                    view.show_apps ^= true;
+                    cx.notify();
+                },
             )
-            .child(grid)
+            .justify_start()
+            .bg(self.colors.muted),
+        );
+        if self.show_apps {
+            for (name, total) in self.data.apps.iter().take(10) {
+                panel = panel.child(
+                    self.row()
+                        .justify_between()
+                        .child(name.clone())
+                        .child(total.to_string()),
+                );
+            }
+        }
+        panel
     }
 }

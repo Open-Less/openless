@@ -12,6 +12,7 @@ impl Desktop {
         }
         let body = match self.page {
             Page::Overview => self.dashboard(window, cx),
+            Page::Usage => self.usage(),
             Page::Vocabulary | Page::Corrections => self.dictionary(cx),
             Page::Translation => self.languages(cx),
             Page::Styles | Page::AppStyles | Page::Marketplace => self.styles(cx),
@@ -31,6 +32,37 @@ impl Desktop {
                 column.child(self.label(self.t("common.loading")))
             })
             .into_any_element()
+    }
+
+    fn usage(&self) -> Div {
+        let mut card = self.card();
+        if self.data.usage.is_empty() {
+            card = card.child(self.label(self.t("overview.metricNoData")));
+        }
+        for item in &self.data.usage {
+            let time = chrono::DateTime::from_timestamp_millis(item.occurred_at_ms)
+                .map(|time| {
+                    time.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            let model = item
+                .model
+                .clone()
+                .or_else(|| item.provider.clone())
+                .unwrap_or_default();
+            let total = item.input_tokens.unwrap_or(0) + item.output_tokens.unwrap_or(0);
+            card = card.child(
+                self.row()
+                    .child(self.label(time))
+                    .child(div().flex_1().truncate().child(model))
+                    .child(format!("{:?}", item.kind))
+                    .child(self.label(format!("{total} tokens")))
+                    .child(self.label(format!("{:?}", item.outcome))),
+            );
+        }
+        card
     }
 
     fn history(&self, cx: &Context<Self>) -> Div {
@@ -469,7 +501,7 @@ impl Desktop {
         {
             locales = locales.child(
                 self.button(
-                    format!("lang-{code}"),
+                    gpui::SharedString::from(format!("lang-{code}")),
                     label,
                     cx,
                     move |view, window, cx| {

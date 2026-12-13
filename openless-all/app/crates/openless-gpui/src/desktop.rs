@@ -53,6 +53,7 @@ pub struct Desktop {
     expanded_tools: bool,
     period: usize,
     metric: usize,
+    show_apps: bool,
     capsule: Option<gpui::WindowHandle<Capsule>>,
     transcript: TranscriptAccumulator,
     session: Option<openless_core::SessionId>,
@@ -69,6 +70,12 @@ impl Desktop {
     ) -> Self {
         let catalog = Catalog::new(&settings.locale);
         let focus = cx.focus_handle();
+        cx.observe_window_appearance(window, |view, window, cx| {
+            if view.settings.theme == "system" {
+                view.apply_theme(window, cx);
+            }
+        })
+        .detach();
         window.focus(&focus);
         let input = cx.new(|cx| InputState::new(window, cx));
         let secondary = cx.new(|cx| InputState::new(window, cx));
@@ -121,6 +128,7 @@ impl Desktop {
             expanded_style: false,
             period: 7,
             metric: 0,
+            show_apps: false,
             capsule: None,
             transcript: TranscriptAccumulator::default(),
             session: None,

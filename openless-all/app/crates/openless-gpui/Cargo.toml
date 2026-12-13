@@ -28,7 +28,7 @@ sys-locale = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-openless-linux-host = { path = "../../../linux/host" }
+openless-linux-host = { path = "../../../linux/host", default-features = false, features = ["x11-clipboard", "local-asr", "portal-async-std"] }
 rusty-leveldb = "=3.0.3"
 snap = "1"
 zstd = "0.13"

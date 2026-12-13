@@ -2,7 +2,7 @@
 
 Requires psutil, Pillow and Tesseract (eng, optionally chi_sim). Linux needs an
 X11 WM and xdotool. macOS needs pyobjc-framework-Quartz, Screen Recording and
-Accessibility. Use an onboarded English or simplified Chinese profile.
+Accessibility. Use a fresh or onboarded English or simplified Chinese profile.
 """
 import argparse
 import ctypes
@@ -18,6 +18,7 @@ import statistics
 import subprocess
 import sys
 import time
+import traceback
 
 try:
     import psutil
@@ -187,7 +188,24 @@ def ocr(image, lang):
     return words
 
 
+def prompt(words):
+    text = re.sub(r'[^\w]', '', ''.join(word for word, _, _ in words))
+    if re.search(r'setupspeechproviders|设置语音提供商|noasrorllm|还没有配置asr', text):
+        return 'providers'
+    if re.search(r'explorefirst|先去看看|这里是openless|hithisisopenless|welcometoopenless|setuplater|稍后配置', text):
+        return 'welcome'
+    return None
+
+
+def inline_settings(words):
+    text = ''.join(word for word, u, _ in words if u > 0.16)
+    return all(re.search(pattern, text) for pattern in
+               ('theme|主题', 'light|浅色', 'dark|深色', 'language|语言|followsystem|跟随系统'))
+
+
 def matches(words, state):
+    if prompt(words):
+        return False
     text = ''.join(word for word, _, _ in words)
     labels = {
         'home': ('overview|概览', 'history|历史', 'dictionary|词库', 'tools|工具'),
@@ -197,7 +215,9 @@ def matches(words, state):
     def count(group):
         return sum(bool(re.search(pattern, text)) for pattern in labels[group])
     if state == 'home':
-        return count('home') >= 2 and count('settings') < 3
+        return count('home') >= 2 and count('settings') < 3 and not inline_settings(words)
+    if state == 'settings' and inline_settings(words):
+        return True
     return count('settings') >= 3 and (state == 'settings' or count('appearance') >= 2)
 
 
@@ -222,31 +242,80 @@ class Run:
         sample = self.tree.sample()
         sample.update(launch=self.index, phase=phase, since_start_s=now()-self.tree.started)
         self.report['samples'].append(sample)
+        self.record('sample', sample)
         return sample['pids']
+
+    def record(self, kind, data):
+        entry = dict(kind=kind, launch=self.index, since_start_s=now()-self.tree.started, data=data)
+        with (self.args.out / 'raw.jsonl').open('a', encoding='utf8') as stream:
+            print(json.dumps(entry), file=stream)
 
     def check_window(self):
         owner, box = self.desktop.foreground()
         if owner != self.owner or box != self.box or not self.tree.root.is_running():
             raise RuntimeError(f'Foreground changed: {owner}, {box}')
 
-    def verify(self, name, state):
-        for attempt in range(3):
+    def verify(self, name, state, allow_prompt=False):
+        for attempt in range(1, 4):
             self.check_window()
             image = self.desktop.capture(self.box)
-            path = self.args.out / f'{self.index:02}-{name}.png'
+            path = self.args.out / f'{self.index:02}-{name}-{attempt}.png'
             image.save(path)
+            self.report['last_capture'] = path.name
             words = ocr(image, self.lang)
-            if self.chinese and self.lang == 'eng' and not matches(words, state):
+            if self.chinese and self.lang == 'eng' and not prompt(words) and not matches(words, state):
                 bilingual = ocr(image, 'eng+chi_sim')
-                if matches(bilingual, state):
+                if prompt(bilingual) or matches(bilingual, state):
                     self.lang = self.report['ocr'] = 'eng+chi_sim'
                     words = bilingual
-            if matches(words, state):
+            detected = prompt(words) or (state if matches(words, state) else 'unknown')
+            self.record('capture', dict(file=path.name, expected=state, detected=detected))
+            if detected == state or (allow_prompt and detected in ('welcome', 'providers')):
                 self.check_window()
                 self.report['verified'].append(path.name)
                 return image, words
             time.sleep(0.45)
         raise RuntimeError(f'Could not verify {state} in {path.name}')
+
+    def reach_home(self):
+        attempted = set()
+        for step in range(5):
+            _, words = self.verify(f'startup-{step}', 'home', allow_prompt=True)
+            screen = prompt(words)
+            if not screen:
+                return
+            # A welcome paragraph can also contain “later”. Only click the
+            # actual skip control, never the explanatory sentence.
+            action = 'escape'
+            target = None
+            for i, (word, u, v) in enumerate(words):
+                if screen == 'providers' and word.strip('.,') in ('later', '稍后', '稍'):
+                    target = (u, v)
+                    action = 'later'
+                    break
+                if screen == 'welcome' and u > 0.6 and v < 0.3 and word in ('explore', '先去看看', '先'):
+                    target = (u, v)
+                    action = 'explore'
+                    break
+                if screen == 'welcome' and ('welcome', 'escape') in attempted:
+                    phrase = ''.join(w for w, _, y in words[i:i+4] if abs(y-v) < 0.02)
+                    if phrase.startswith(('setuplater', '稍后配置')):
+                        action, target = 'set-up-later', (u, v)
+                        break
+            if (screen, action) in attempted:
+                action, target = 'escape', None
+            if (screen, action) in attempted:
+                raise RuntimeError(f'{screen} still visible after dismissal')
+            attempted.add((screen, action))
+            self.record('dismiss', dict(screen=screen, action=action))
+            self.check_window()
+            if target:
+                x, y, w, h = self.box
+                self.desktop.click(round(x+target[0]*w), round(y+target[1]*h))
+            else:
+                self.desktop.key(False)
+            time.sleep(0.65)
+        raise RuntimeError('Startup did not settle on the home screen')
 
     def launch(self):
         deadline = now()+45
@@ -260,17 +329,19 @@ class Run:
                     self.report['window_ms'].append(1000*(now()-self.tree.started))
                     self.report['bounds'].append(box)
                     image.save(self.args.out / f'{self.index:02}-first.png')
+                    self.record('first', dict(bounds=box, window_ms=self.report['window_ms'][-1]))
                     break
             time.sleep(0.08)
         else:
             raise RuntimeError(f'No visible foreground application window, last observation {owner}, {box}')
         time.sleep(0.6)
-        self.verify('home', 'home')
+        self.reach_home()
         self.sample('home')
         time.sleep(1)
         self.sample('idle')
 
     def interact(self, cycle):
+        inline = False
         for opening, state in ((True, 'settings'), (False, 'home')):
             self.check_window()
             before = self.desktop.capture(self.box)
@@ -291,7 +362,12 @@ class Run:
             self.sample('transition_'+state)
             image, words = self.verify(f'{cycle:02}-{state}', state)
             self.report['interactions'].append(dict(cycle=cycle, action=state, first_change_ms=1000*(observed-start)))
+            self.record('interaction', self.report['interactions'][-1])
             if opening and cycle == 1:
+                inline = inline_settings(words)
+                if inline:
+                    self.record('settings_layout', 'inline theme controls')
+                    continue
                 for word, u, v in words:
                     if ('appearance' in word or word.startswith('外')) and u < 0.5:
                         x, y, w, h = self.box
@@ -304,6 +380,21 @@ class Run:
                         break
                 else:
                     raise RuntimeError('Appearance navigation label not located')
+            elif not opening and inline:
+                for word, u, v in words:
+                    if u < 0.32 and v > 0.5 and word in ('settings', '设置', '设'):
+                        self.check_window()
+                        x, y, w, h = self.box
+                        self.desktop.click(round(x+u*w), round(y+v*h))
+                        time.sleep(0.45)
+                        self.verify('mouse-settings', 'settings')
+                        self.check_window()
+                        self.desktop.key(False)
+                        time.sleep(0.45)
+                        self.verify('mouse-return', 'home')
+                        break
+                else:
+                    raise RuntimeError('Settings sidebar button not located')
 
     def execute(self):
         full = self.args.suite == 'full'
@@ -317,6 +408,14 @@ class Run:
                         self.interact(cycle)
                     self.check_window()
                     self.sample('finished')
+            except (Exception, KeyboardInterrupt):
+                try:
+                    owner, box = self.desktop.foreground()
+                    if box and owner in {p.pid for p in self.tree.known if p.is_running()}:
+                        self.desktop.capture(box).save(self.args.out / 'failure.png')
+                except Exception as exc:
+                    self.report['failure_capture_error'] = str(exc)
+                raise
             finally:
                 self.tree.stop()
 
@@ -356,6 +455,7 @@ def main():
         report['status'] = 'passed'
     except (Exception, KeyboardInterrupt) as exc:
         report['error'] = f'{type(exc).__name__}: {exc}'
+        (args.out / 'failure.txt').write_text(traceback.format_exc(), encoding='utf8')
     finally:
         series = {'window_ms': report['window_ms']}
         for action in ('settings', 'home'):

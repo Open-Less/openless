@@ -55,9 +55,14 @@ fi
 
 TARGET_DIR=${CARGO_TARGET_DIR:-$APP_ROOT/target}/release
 HOST_BIN=${OPENLESS_HOST_BINARY:-$TARGET_DIR/openless-linux-web}
+GPUI_BIN=${OPENLESS_GPUI_BINARY:-}
+if [[ -n "$GPUI_BIN" && "$EDITION" != ui ]]; then
+  echo "OPENLESS_GPUI_BINARY requires --edition ui" >&2
+  exit 2
+fi
 # Rebuild here as well as in CI: a cached release binary must never be packaged
 # after Linux host changes. Providing a binary skips only this explicit override.
-if [ -z "${OPENLESS_HOST_BINARY:-}" ]; then
+if [[ -z "${OPENLESS_HOST_BINARY:-}" && -z "$GPUI_BIN" ]]; then
   echo "Building the Rust backend"
   cargo build --locked --release -p openless-linux-host -p openless-linux-web
 fi
@@ -72,8 +77,9 @@ require_file() {
   [ -s "$1" ] || { echo "missing or empty $1" >&2; exit 1; }
 }
 
-require_file "$HOST_BIN"
+require_file "${GPUI_BIN:-$HOST_BIN}"
 if [ "$EDITION" != cli ]; then
+if [[ -z "$GPUI_BIN" ]]; then
 # Always compile for the current distro/toolchain, regardless of checkout mtimes.
 # OPENLESS_QT_BINARY is the only explicit opt-in to packaging a prebuilt host.
 if [ -z "${OPENLESS_QT_BINARY:-}" ]; then
@@ -110,6 +116,7 @@ if [ "${OPENLESS_SKIP_DIST_CHECK:-0}" != "1" ]; then
     exit 1
   fi
 fi
+fi # Qt/GTK inputs
 require_file "$PACKAGING/openless.desktop"
 
 # fcitx5 插件必须现编：仓库里的 build/ 产物可能是旧的。
@@ -139,12 +146,19 @@ chmod 0755 "$POST_INSTALL"
 
 stage_common() {
   local root=$1
-  install -Dm755 "$HOST_BIN" "$root/usr/lib/openless/openless-linux-web"
-  install -Dm755 "$APP_ROOT/../linux/scripts/openless" "$root/usr/bin/openless"
+  if [[ -n "$GPUI_BIN" ]]; then
+    install -Dm755 "$GPUI_BIN" "$root/usr/lib/openless/openless"
+    install -d "$root/usr/bin"
+    ln -s ../lib/openless/openless "$root/usr/bin/openless"
+  else
+    install -Dm755 "$HOST_BIN" "$root/usr/lib/openless/openless-linux-web"
+    install -Dm755 "$APP_ROOT/../linux/scripts/openless" "$root/usr/bin/openless"
+  fi
   install -d "$root/usr/share/openless"
   printf 'OpenLess %s\n' "$VERSION" > "$root/usr/share/openless/version"
   printf '%s\n' "$edition" > "$root/usr/share/openless/edition"
   [ "$edition" != cli ] || return 0
+  if [[ -z "$GPUI_BIN" ]]; then
   install -Dm755 "$QT_BIN" "$root/usr/lib/openless/openless-qt"
   install -Dm755 "$GTK_BIN" "$root/usr/lib/openless/openless-gtk"
   # Do not silently regress to the legacy 127.0.0.1:PORT handshake: it leaves
@@ -155,6 +169,7 @@ stage_common() {
   }
   mkdir -p "$root/usr/lib/openless/web/dist"
   cp -a "$DIST_DIR/." "$root/usr/lib/openless/web/dist/"
+  fi
   install -Dm644 "$PACKAGING/openless.desktop" "$root/usr/share/applications/openless.desktop"
   [ -f "$PACKAGING/top.openless.OpenLess.metainfo.xml" ] && \
     install -Dm644 "$PACKAGING/top.openless.OpenLess.metainfo.xml" \
@@ -164,6 +179,11 @@ stage_common() {
     install -Dm644 "$ICON_DIR/${spec#*:}" \
       "$root/usr/share/icons/hicolor/${spec%%:*}/apps/openless.png"
   done
+  if [[ -n "$GPUI_BIN" ]]; then
+    install -d "$root/usr/share/doc/openless"
+    cp "$APP_ROOT"/crates/micyou-dsp/LICENSE* "$root/usr/share/doc/openless/"
+    return
+  fi
   # LGPLv3 合规：随包附带 Qt / QtWebEngine / LayerShellQt 的许可证与声明。
   install -Dm644 "$APP_ROOT/../linux/qt/THIRD-PARTY.md" \
     "$root/usr/share/doc/openless/THIRD-PARTY.md"
@@ -183,7 +203,7 @@ ARTIFACT_NAME=OpenLess-Linux
 CONFLICTS=openless-cli
 DEB_DEPENDS='fcitx5, fcitx5-module-dbus, fcitx5-frontend-qt6, libc6, libgcc-s1, libstdc++6, libasound2t64 | libasound2, libdbus-1-3, libpipewire-0.3-0, libqt6core6, libqt6gui6, libqt6widgets6, libqt6network6, libqt6webenginecore6, libqt6webenginewidgets6, qt6-wayland, libfcitx5core7, libfcitx5config6, libfcitx5utils2'
 DEB_RECOMMENDS='Recommends: python3-gi, gir1.2-ibus-1.0, pavucontrol, mesa-vulkan-drivers, libgtk-4-1 (>= 4.12), libwebkitgtk-6.0-4, libgtk4-layer-shell0, libsoup-3.0-0'
-if [ "$edition" = ui ]; then
+if [[ "$edition" = ui && -z "$GPUI_BIN" ]]; then
   qt_needed=$(readelf -d "$QT_BIN")
   if grep -Eq 'libQt5|libLayerShellQtInterface\.so\.5' <<< "$qt_needed"; then
     echo 'Refusing to package a Qt 6 shell linked against Qt 5' >&2; exit 1
@@ -194,6 +214,12 @@ if [ "$edition" = ui ]; then
 fi
 RPM_DEPENDS='fcitx5, fcitx5-qt6, qt6-qtwebengine, qt6-qtwayland, layer-shell-qt, alsa-lib, dbus-libs, pipewire-libs'
 RPM_RECOMMENDS='Recommends: python3-gobject, ibus-libs, gtk4, webkitgtk6.0, gtk4-layer-shell, libsoup3'
+if [[ -n "$GPUI_BIN" ]]; then
+  DEB_DEPENDS='fcitx5, fcitx5-module-dbus, libc6, libgcc-s1, libstdc++6, libdbus-1-3, libpipewire-0.3-0, libpulse0, libasound2t64 | libasound2, libfontconfig1, libxcb1, libxkbcommon-x11-0, libvulkan1, libwayland-client0, libfcitx5core7, libfcitx5config6, libfcitx5utils2'
+  DEB_RECOMMENDS='Recommends: python3-gi, gir1.2-ibus-1.0, mesa-vulkan-drivers'
+  RPM_DEPENDS='fcitx5, alsa-lib, dbus-libs, pipewire-libs, pulseaudio-libs, fontconfig, libxcb, libxkbcommon-x11, vulkan-loader, wayland-libs'
+  RPM_RECOMMENDS='Recommends: python3-gobject, ibus-libs, mesa-vulkan-drivers'
+fi
 if [ "$edition" = cli ]; then
   PKG_NAME=openless-cli
   ARTIFACT_NAME=OpenLess-CLI-Linux

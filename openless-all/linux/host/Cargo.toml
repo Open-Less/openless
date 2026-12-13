@@ -28,7 +28,10 @@ anyhow = "1"
 openless-sherpa-engine = { path = "../../app/crates/openless-sherpa-engine", optional = true }
 
 [features]
-default = ["x11-clipboard", "local-asr"]
+default = ["x11-clipboard", "local-asr", "portal-tokio"]
+# GPUI uses oo7's async-std backend. ashpd requires exactly one executor.
+portal-tokio = ["oo7/tokio"]
+portal-async-std = ["oo7/async-std"]
 # Dynamic CPU inference; no GUI, GPU SDK or link-time ONNX dependency.
 local-asr = ["dep:openless-sherpa-engine"]
 x11-clipboard = ["dep:x11rb"]
@@ -50,7 +53,7 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 x11rb = { version = "0.14.0", optional = true, features = ["randr", "xfixes"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
-oo7 = { version = "0.5", default-features = false, features = ["tokio", "native_crypto"] }
+oo7 = { version = "0.5", default-features = false, features = ["native_crypto"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 axum = { version = "0.8.9", default-features = false, features = ["ws", "http1", "tokio"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server", "http1"] }
