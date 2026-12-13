@@ -58,6 +58,11 @@ pub struct Data {
     pub history: Vec<DictationSession>,
     pub activity: BTreeMap<NaiveDate, ActivityDay>,
     pub apps: Vec<(String, u32)>,
+    pub apps_failed: bool,
+    pub groups: Vec<openless_core::VocabPreset>,
+    pub active_group: Option<String>,
+    pub templates: Vec<openless_core::VocabPreset>,
+    pub suggestions: Vec<(String, String, String)> ,
     pub usage: Vec<openless_core::usage_ledger::UsageRecord>,
     pub today: (usize, usize, u64),
     pub words: Vec<DictionaryEntry>,
@@ -74,7 +79,7 @@ pub struct Data {
 }
 
 impl Data {
-    pub async fn load(backend: &OpenLessBackend, page: Page, query: String) -> Result<Self> {
+    pub async fn load(backend: &OpenLessBackend, page: Page, query: String, newest:bool) -> Result<Self> {
         let mut data = Self::default();
         match page {
             Page::Guide => {}
@@ -86,7 +91,7 @@ impl Data {
                     let Ok(date) = DateTime::parse_from_rfc3339(&session.created_at) else {
                         continue;
                     };
-                    if date.with_timezone(&Local).date_naive() == today {
+                    if date.with_timezone(&Local).date_naive() >= today {
                         data.today.0 += 1;
                         data.today.1 += session.final_text.chars().count();
                         data.today.2 += session.duration_ms.unwrap_or_default();
@@ -100,9 +105,14 @@ impl Data {
                         Some((date, day))
                     })
                     .collect();
-                data.apps = backend
-                    .list_activity_apps(today.year() as u32)
-                    .unwrap_or_default();
+                match backend.list_activity_apps(today.year() as u32) {
+                    Ok(mut apps) => {
+                        apps.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+                        apps.truncate(5);
+                        data.apps = apps;
+                    }
+                    Err(_) => data.apps_failed = true,
+                }
                 data.credentials = backend.get_credentials_status().await.ok();
             }
             Page::Usage => {
@@ -119,13 +129,31 @@ impl Data {
             }
             Page::History | Page::QuickNote => {
                 data.history = backend.list_history()?;
+                data.packs = backend.list_style_packs(&backend.get_preferences().active_style_pack_id)
+                    .unwrap_or_default();
                 if page == Page::QuickNote {
                     data.history
                         .retain(|entry| entry.source == HistorySource::QuickNote);
                 }
             }
-            Page::Vocabulary => data.words = backend.list_vocabulary()?,
-            Page::Corrections => data.rules = backend.list_correction_rules()?,
+            Page::Vocabulary => {
+                data.words = backend.list_vocabulary()?;
+                (data.active_group, data.groups) = backend.vocabulary_groups()?;
+                if let Some(group) = data.groups.iter().find(|group| Some(&group.id) == data.active_group.as_ref()) {
+                    data.words = group.phrases.iter().map(|phrase| DictionaryEntry {
+                        id: phrase.clone(), phrase: phrase.clone(), enabled: true, hits: 0,
+                        note: None, created_at: String::new(),
+                    }).collect();
+                }
+                let presets = backend.list_vocabulary_presets()?;
+                data.templates = openless_core::vocabulary::resolve_vocab_presets(&presets);
+                data.templates.retain(|template| !data.groups.iter().any(|g| g.id == template.id));
+            }
+            Page::Corrections => {
+                data.rules = backend.list_correction_rules()?;
+                data.suggestions = backend.pending_corrections().into_iter()
+                    .map(|item| (item.id, item.pattern, item.replacement)).collect();
+            }
             Page::Styles | Page::AppStyles => {
                 data.packs =
                     backend.list_style_packs(&backend.get_preferences().active_style_pack_id)?;
@@ -139,13 +167,14 @@ impl Data {
                     .marketplace
                     .list(MarketplaceQuery {
                         query: (!query.is_empty()).then_some(query),
-                        sort: None,
-                        limit: None,
+                        sort: Some(if newest { "new" } else { "popular" }.into()),
+                        limit: Some(50),
                     })
                     .await?;
             }
             Page::Ask => {}
             Page::Translation => {
+                data.packs = backend.list_style_packs(&backend.get_preferences().active_style_pack_id)?;
                 (data.languages, data.selected_language) = backend.list_translation_targets();
             }
             Page::Services => {

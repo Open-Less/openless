@@ -23,7 +23,7 @@ impl Catalog {
         let language = language.to_lowercase().replace('_', "-");
         macro_rules! catalog {
             ($name:literal) => {
-                include_str!(concat!(env!("OUT_DIR"), "/", $name, ".json"))
+                include_str!(concat!("../resources/", $name, ".json"))
             };
         }
         let source = match language.split('-').next().unwrap_or_default() {

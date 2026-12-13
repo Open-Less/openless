@@ -15,6 +15,9 @@ resolver = "3"
 name = "openless"
 path = "../src/main.rs"
 
+[build-dependencies]
+serde_json = "1"
+
 [dependencies]
 anyhow = "1"
 async-channel = "2"
@@ -27,6 +30,7 @@ gpui-component-assets = "=0.5.1"
 openless-core = { path = "../../openless-core", features = ["ask-attachments"] }
 openless-gpui-native = { path = "../src/native" }
 tray-icon = "0.21"
+raw-window-handle = "0.6"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 fs2 = "0.4"
 rusqlite = { version = "0.37", features = ["bundled"] }

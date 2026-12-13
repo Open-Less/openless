@@ -1,3 +1,5 @@
+mod overlay;
+
 use std::{path::PathBuf, sync::Arc, thread, time::Duration};
 
 use anyhow::{Context, Result};
@@ -21,7 +23,12 @@ pub fn data_dir() -> Result<PathBuf> {
         Some(dir) => PathBuf::from(dir),
         None => PathBuf::from(std::env::var_os("HOME").context("HOME")?).join(".local/share"),
     };
-    Ok(base.join(openless_linux_host::INSTALL_DIRECTORY))
+    anyhow::ensure!(
+        openless_linux_host::INSTALL_DIRECTORY == env!("OPENLESS_DATA_DIR_NAME")
+            && openless_linux_host::INSTALL_ID == env!("OPENLESS_APP_ID"),
+        "Linux host and GPUI build identities differ"
+    );
+    Ok(base.join(env!("OPENLESS_DATA_DIR_NAME")))
 }
 
 pub struct Host {
@@ -104,6 +111,7 @@ impl Host {
         sender: Sender<Message>,
         executor: tokio::runtime::Handle,
     ) -> thread::JoinHandle<()> {
+        let overlay = overlay::start(self.backend.clone(), sender.clone(), executor.clone());
         thread::spawn(move || {
             let _ownership = self._instance;
             let thread = thread::current();
@@ -211,6 +219,7 @@ impl Host {
             }
             drop(x11);
             watcher.abort();
+            let _ = overlay.join();
             drop(self.control);
             if let Err(error) = executor.block_on(self.runtime.shutdown()) {
                 eprintln!("OpenLess shutdown failed: {error}");

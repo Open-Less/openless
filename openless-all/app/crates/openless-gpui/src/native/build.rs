@@ -7,7 +7,17 @@ fn main() {
         Ok("windows") => windows(),
         _ => return,
     }
-    build_namespace::emit("com.openless.app", true);
+    if std::env::var_os("OPENLESS_BUNDLE_ID").is_none()
+        && std::env::var_os("OPENLESS_APP_DIR_NAME").is_none()
+    {
+        println!("cargo:rerun-if-env-changed=OPENLESS_BUNDLE_ID");
+        println!("cargo:rerun-if-env-changed=OPENLESS_APP_DIR_NAME");
+        println!("cargo:rustc-env=OPENLESS_BUILD_BUNDLE_ID=com.openless.app.gpui.dev");
+        println!("cargo:rustc-env=OPENLESS_BUILD_DIRECTORY=OpenLess GPUI Dev");
+        println!("cargo:rustc-env=OPENLESS_BUILD_LEGACY_DIR=.OpenLess GPUI Dev.com.openless.app.gpui.dev");
+    } else {
+        build_namespace::emit("com.openless.app", true);
+    }
 }
 
 fn windows() {
@@ -25,6 +35,11 @@ fn windows() {
 }
 
 fn macos() {
+    println!("cargo:rerun-if-changed=macos/panel.m");
+    cc::Build::new()
+        .file("macos/panel.m")
+        .flag("-fobjc-arc")
+        .compile("openless_gpui_panel");
     println!("cargo:rustc-link-lib=framework=Speech");
     link_macos_compiler_runtime();
     println!(

@@ -5880,6 +5880,7 @@ dependencies = [
  "image",
  "openless-core",
  "openless-gpui-native",
+ "raw-window-handle",
  "rusqlite",
  "rusty-leveldb",
  "serde",

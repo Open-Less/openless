@@ -10,6 +10,12 @@ use super::{Desktop, Page};
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
     pub surface: Hsla,
+    pub card: Hsla,
+    pub secondary: Hsla,
+    pub faint: Hsla,
+    pub inactive: Hsla,
+    pub bar: Hsla,
+    pub heat: [u32; 5],
     pub ink: Hsla,
     pub subtle: Hsla,
     pub line: Hsla,
@@ -23,6 +29,12 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             surface: rgb(0xffffff).into(),
+            card: rgb(0xf9f9fa).into(),
+            secondary: rgb(0x3f3f46).into(),
+            faint: rgb(0x71717a).into(),
+            inactive: rgb(0x71717a).into(),
+            bar: rgb(0xa1a1aa).into(),
+            heat: [0xe9e9eb, 0xc5dafa, 0x91baff, 0x5995ef, 0x2563eb],
             ink: rgb(0x09090b).into(),
             subtle: rgb(0x52525b).into(),
             line: rgb(0xe4e4e7).into(),
@@ -36,13 +48,19 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             surface: rgb(0x1c1c1f).into(),
+            card: rgb(0x232325).into(),
+            secondary: rgb(0xd4d4d8).into(),
+            faint: rgb(0x71717a).into(),
+            inactive: rgb(0x7d7d86).into(),
+            bar: rgb(0x65656c).into(),
+            heat: [0x343436, 0x384a6b, 0x395d99, 0x396fc7, 0x3b82f6],
             ink: rgb(0xfafafa).into(),
             subtle: rgb(0xa1a1aa).into(),
             line: rgb(0x27272a).into(),
             muted: rgb(0x27272a).into(),
-            sidebar: rgb(0x18181b).into(),
-            active: rgb(0x3f3f46).into(),
-            accent: rgb(0x60a5fa).into(),
+            sidebar: rgb(0x141417).into(),
+            active: rgb(0x2c2c2e).into(),
+            accent: rgb(0x74b7ff).into(),
         }
     }
 }
@@ -51,14 +69,18 @@ impl Palette {
 pub(super) enum Dialog {
     Selection(openless_core::SessionId, String),
     Delete(Page, String),
-    EditWord(String),
+    ClearHistory,
+    EditRecord(openless_core::DictationSession),
+    DeleteImage(String, u32, String),
+    Learn,
+    Dictionary(super::vocabulary::Editor),
     EditStyle(String),
     Channel(ChannelKind, String),
 }
 
 impl Desktop {
     pub(super) fn row(&self) -> Div {
-        div().flex().items_center().gap_2().min_w_0()
+        div().flex().items_center().gap(px(8. * self.scale())).min_w_0()
     }
 
     pub(super) fn card(&self) -> Div {
@@ -66,17 +88,15 @@ impl Desktop {
             .flex()
             .flex_col()
             .min_w_0()
-            .p_4()
-            .gap_3()
-            .border_1()
-            .border_color(self.colors.line)
-            .bg(self.colors.surface)
-            .rounded(px(16.))
+            .p(px(16. * self.scale()))
+            .gap(px(12. * self.scale()))
+            .bg(self.colors.card)
+            .rounded(px(24. * self.scale()))
     }
 
     pub(super) fn label(&self, text: impl Into<SharedString>) -> Div {
         div()
-            .text_size(px(12.))
+            .text_size(px(12. * self.scale()))
             .text_color(self.colors.subtle)
             .child(text.into())
     }
@@ -94,16 +114,16 @@ impl Desktop {
             .tab_stop(true)
             .justify_center()
             .flex_shrink_0()
-            .rounded(px(9.))
-            .px_3()
-            .py_1()
-            .min_h(px(30.))
+            .rounded(px(9. * self.scale()))
+            .px(px(12. * self.scale()))
+            .py(px(4. * self.scale()))
+            .min_h(px(30. * self.scale()))
             .cursor_pointer()
-            .text_size(px(13.))
+            .text_size(px(13. * self.scale()))
             .font_weight(FontWeight::MEDIUM)
             .hover(move |style| style.bg(colors.active))
             .active(move |style| style.bg(colors.line))
-            .focus(move |style| style.border_1().border_color(colors.accent))
+            .focus(move |style| style.bg(colors.active).text_color(colors.accent))
             .child(text.into())
             .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -123,6 +143,30 @@ impl Desktop {
         })
     }
 
+    pub(super) fn icon_button(
+        &self,
+        id: impl Into<ElementId>,
+        icon: &'static str,
+        hint: String,
+        cx: &Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let colors = self.colors;
+        let scale = self.scale();
+        self.row().id(id).tab_stop(true).justify_center().flex_shrink_0()
+            .size(px(28. * scale)).rounded(px(8. * scale)).cursor_pointer()
+            .text_color(colors.subtle)
+            .hover(move |s| s.bg(colors.active).text_color(colors.ink))
+            .active(move |s| s.bg(colors.line))
+            .focus(move |s| s.text_color(colors.accent))
+            .child(crate::assets::icon(icon).size(px(15. * scale)))
+            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(hint.clone()).build(window, cx))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                action(view, window, cx);
+            }))
+    }
+
     fn nav(
         &self,
         key: &'static str,
@@ -131,58 +175,67 @@ impl Desktop {
         compact: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let scale = self.scale();
         let active = self.page == page;
         let colors = self.colors;
         self.row()
             .id(key)
             .tab_stop(true)
-            .px_3()
-            .h(px(36.))
-            .rounded(px(10.))
+            .px(px(10. * scale))
+            .h(px(33. * scale)).flex_shrink_0()
+            .gap(px(10. * scale))
+            .text_size(px(15. * scale))
+            .text_color(colors.inactive)
+            .rounded(px(6. * scale))
             .when(compact, |row| row.justify_center())
             .when(active, |row| {
-                row.bg(colors.active).font_weight(FontWeight::SEMIBOLD)
+                row.bg(colors.active).text_color(colors.ink).font_weight(FontWeight::MEDIUM)
             })
             .cursor_pointer()
-            .hover(move |row| row.bg(colors.active))
-            .child(crate::assets::icon(icon))
+            .hover(move |row| row.bg(colors.active).text_color(colors.ink))
+            .child(crate::assets::icon(icon).size(px(16. * scale)))
             .when(!compact, |row| row.child(self.t(key)))
             .on_click(cx.listener(move |view, _, window, cx| view.navigate(page, window, cx)))
     }
 
     pub(super) fn sidebar(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
-        let compact = window.viewport_size().width < px(800.);
+        let scale = self.scale();
+        let compact = window.viewport_size().width < px(800. * scale);
         let mut side = div()
             .id("navigation")
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .w(px(if compact { 66. } else { 248. }))
+            .w(px(scale * if compact { 60. } else { 226. }))
             .h_full()
-            .px(px(12.))
-            .py(px(18.))
-            .gap_1()
+            .px(px(10. * scale))
+            .pt(px(if cfg!(target_os = "macos") { 38. * scale } else { 18. * scale }))
+            .pb(px(10. * scale))
+            .gap(px(scale))
             .bg(self.colors.sidebar)
             .border_r_1()
             .border_color(self.colors.line)
             .overflow_y_scroll()
             .child(
                 self.row()
-                    .px_3()
-                    .mb_4()
+                    .px(px(10. * scale))
+                    .h(px(29. * scale)).flex_shrink_0()
+                    .mb(px(5. * scale))
                     .font_weight(FontWeight::BOLD)
-                    .text_size(px(18.))
+                    .text_size(px(15. * scale))
                     .child(if compact { "O" } else { "OpenLess" })
                     .when(
                         !compact && env!("CARGO_PKG_VERSION").contains("Beta"),
                         |row| {
                             row.child(
                                 self.label("BETA")
-                                    .text_size(px(10.))
-                                    .px_2()
+                                    .text_size(px(10. * scale)).line_height(px(16. * scale))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .px(px(6. * scale))
+                                    .bg(self.colors.accent.opacity(0.15))
                                     .rounded_md()
                                     .border_1()
-                                    .border_color(self.colors.line)
+                                    .border_color(self.colors.accent.opacity(0.3))
                                     .text_color(self.colors.accent),
                             )
                         },
@@ -205,19 +258,21 @@ impl Desktop {
                 self.row()
                     .id(key)
                     .tab_stop(true)
-                    .px_3()
-                    .h(px(36.))
-                    .rounded(px(10.))
+                    .px(px(10. * scale))
+                    .h(px(33. * scale)).flex_shrink_0()
+                    .gap(px(10. * scale))
+                    .text_color(colors.inactive).text_size(px(15. * scale))
+                    .rounded(px(6. * scale))
                     .cursor_pointer()
-                    .hover(move |row| row.bg(colors.active))
-                    .child(crate::assets::icon(icon))
+                    .hover(move |row| row.bg(colors.active).text_color(colors.ink))
+                    .child(crate::assets::icon(icon).size(px(16. * scale)))
                     .when(!compact, |row| {
                         row.child(div().flex_1().child(self.t(key)))
                             .child(crate::assets::icon(if expanded {
                                 "chevDown"
                             } else {
                                 "chevRight"
-                            }))
+                            }).size(px(12. * scale)))
                     })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if styles {
@@ -264,49 +319,40 @@ impl Desktop {
     }
 
     pub(super) fn header(&self, cx: &Context<Self>) -> Div {
-        let mut header = self.row().child(
-            div()
-                .flex_1()
-                .text_size(px(28.))
+        let scale = self.scale();
+        let mut header = self.row().h(px(32.5 * scale)).flex_shrink_0().child(
+            div().flex_1().min_w_0().truncate()
+                .text_size(px(25. * scale)).line_height(px(32.5 * scale))
                 .font_weight(FontWeight::SEMIBOLD)
-                .when_some(self.font_family("title"), |title, family| {
-                    title.font_family(family)
-                })
+                .when_some(self.font_family("title"), |title, family| title.font_family(family))
                 .child(self.t(self.page.title())),
         );
         match self.page {
             Page::Overview => {
-                if let Some(status) = &self.data.credentials {
-                    for (id, label, configured) in [
-                        ("asr", "overview.asrKind", status.asr_configured),
-                        ("llm", "overview.llmKind", status.llm_configured),
-                    ] {
-                        header = header.child(
-                            self.button(id, self.t(label), cx, |view, window, cx| {
-                                view.navigate(Page::Services, window, cx);
-                            })
-                            .child(
-                                div().size(px(7.)).rounded_full().bg(rgb(if configured {
-                                    0x16a34a
-                                } else {
-                                    0xd97706
-                                })),
-                            ),
-                        );
-                    }
+                for (id, icon, key, configured) in [
+                    ("asr", "mic", "overview.serviceHint.asr", self.data.credentials.as_ref().map(|s| s.asr_configured)),
+                    ("llm", "text", "overview.serviceHint.llm", self.data.credentials.as_ref().map(|s| s.llm_configured)),
+                ] {
+                    let color = match configured {
+                        Some(true) => rgb(0x4ade80).into(),
+                        Some(false) => rgb(0xf59e0b).into(),
+                        None => self.colors.subtle,
+                    };
+                    header = header.child(self.icon_button(id, icon, self.t(key), cx, |view, window, cx| {
+                        view.navigate(Page::Services, window, cx);
+                    }).relative().size(px(32. * scale)).text_color(color)
+                        .child(div().absolute().top(px(5. * scale)).right(px(5. * scale))
+                            .size(px(7. * scale)).rounded_full().bg(color)));
                 }
             }
-            _ => {
-                header = header.child(self.button(
-                    "refresh",
-                    self.t("common.refresh"),
-                    cx,
-                    |view, _, cx| {
-                        view.notice = None;
-                        view.reload(cx);
-                    },
-                ))
+            Page::History if self.data.history.iter().any(|e| e.source != openless_core::HistorySource::QuickNote) => {
+                header = header.child(self.button("clear-history", self.t("common.clear"), cx, |view, window, cx| {
+                    view.present(Dialog::ClearHistory, window, cx);
+                }).text_color(self.colors.subtle).child(crate::assets::icon("trash").size(px(14. * scale))));
             }
+            Page::QuickNote => header = header.child(self.record_button(true, cx)),
+            Page::Vocabulary => header = header.child(self.group_header(cx)),
+            _ => {}
         }
         header
     }
@@ -347,6 +393,7 @@ impl Desktop {
             }
             return receiver;
         }
+        self.notice = None;
         self.dialog_focus = window.focused(cx);
         self.dialog_result = Some(sender);
         if let Dialog::Channel(_, id) = &dialog {
@@ -354,12 +401,9 @@ impl Desktop {
         }
         let initial = match &dialog {
             Dialog::Selection(_, text) => Some(text.clone()),
-            Dialog::EditWord(id) => self
-                .data
-                .words
-                .iter()
-                .find(|word| word.id == *id)
-                .map(|word| word.phrase.clone()),
+            Dialog::EditRecord(entry) => Some(entry.final_text.clone()),
+            Dialog::Learn => self.records.learning.as_ref().map(|state| state.original.clone()),
+            Dialog::Dictionary(editor) => self.prepare_dictionary(editor, window, cx),
             Dialog::EditStyle(id) => self
                 .data
                 .packs
@@ -368,7 +412,8 @@ impl Desktop {
                 .map(|pack| pack.prompt.clone()),
             _ => None,
         };
-        let multiline = matches!(dialog, Dialog::EditStyle(_) | Dialog::Selection(..));
+        let multiline = matches!(dialog, Dialog::EditStyle(_) | Dialog::Selection(..) | Dialog::Learn | Dialog::EditRecord(_))
+            || matches!(&dialog, Dialog::Dictionary(editor) if editor.multiline());
         let secret = matches!(dialog, Dialog::Channel(..));
         let field = cx.new(|cx| {
             InputState::new(window, cx)
@@ -378,9 +423,19 @@ impl Desktop {
         if let Some(value) = initial {
             field.update(cx, |state, cx| state.set_value(value, window, cx));
         }
-        if !matches!(dialog, Dialog::Delete(..)) {
+        if !matches!(dialog, Dialog::Delete(..) | Dialog::ClearHistory | Dialog::DeleteImage(..))
+            && !matches!(&dialog, Dialog::Dictionary(editor) if editor.deleting()) {
             field.update(cx, |state, cx| state.focus(window, cx));
         }
+        self.dialog_events = Some(cx.subscribe_in(&field, window, move |view, _, event, window, cx| {
+            match event {
+                gpui_component::input::InputEvent::Change => cx.notify(),
+                gpui_component::input::InputEvent::PressEnter { secondary } if !multiline || *secondary => {
+                    if view.dialog.is_some() { view.confirm(window, cx); }
+                }
+                _ => {}
+            }
+        }));
         self.dialog = Some(dialog);
         self.dialog_field = Some(field);
         cx.notify();
@@ -404,6 +459,11 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(state) = self.records.learning.take() {
+            self.backend.cancel_history_learning(&state.token);
+        }
+        self.vocab.finish_editor();
+        self.dialog_events = None;
         self.channel = None;
         self.dialog = None;
         self.dialog_field = None;
@@ -419,12 +479,16 @@ impl Desktop {
         let title = self.t(match dialog {
             Dialog::Selection(..) => "qa.editApplyReplace",
             Dialog::Delete(..) => "common.delete",
-            Dialog::EditWord(_) => "vocab.editTitle",
+            Dialog::ClearHistory => "common.clear",
+            Dialog::DeleteImage(..) => "history.deleteCopiedImage",
+            Dialog::Learn => "historyLearning.title",
+            Dialog::EditRecord(_) => "vocab.edit",
+            Dialog::Dictionary(editor) => editor.title(),
             Dialog::EditStyle(_) => "style.customPromptTitle",
             Dialog::Channel(_, id) if id.is_empty() => "settings.channels.add",
             Dialog::Channel(..) => "settings.channels.edit",
         });
-        let mut panel = self.card().w(px(440.)).p_6().shadow_lg().gap_4().child(
+        let mut panel = self.card().w(px(480. * self.scale())).max_w(gpui::relative(0.92)).p_6().shadow_lg().gap_4().child(
             div()
                 .text_size(px(20.))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -435,6 +499,14 @@ impl Desktop {
                 let summary = self.item_label(*page, id);
                 panel = panel.child(div().truncate().child(summary));
             }
+            Dialog::ClearHistory => {
+                let count = self.data.history.iter().filter(|e| e.source != openless_core::HistorySource::QuickNote).count();
+                panel = panel.child(self.t("history.confirmClear").replace("{{count}}", &count.to_string()));
+            }
+            Dialog::DeleteImage(_, _, label) => panel = panel.child(self.t("history.confirmDeleteCopiedImage").replace("{{label}}", label)),
+            Dialog::Learn => panel = self.learning_panel(panel, cx),
+            Dialog::EditRecord(_) => panel = panel.child(Input::new(self.dialog_field.as_ref().unwrap()).h(px(200. * self.scale()))),
+            Dialog::Dictionary(editor) => panel = self.dictionary_panel(editor, panel, cx),
             Dialog::Channel(..) => panel = self.channel.as_ref().unwrap().render(panel, self),
             _ => panel = panel.child(Input::new(self.dialog_field.as_ref().unwrap())),
         }
@@ -442,7 +514,14 @@ impl Desktop {
             panel = panel.child(self.label(error.clone()));
         }
         let cancel = self.t("common.cancel");
-        let confirm = self.t("common.confirmAction");
+        let confirm = self.t(match dialog {
+            Dialog::ClearHistory | Dialog::Delete(..) | Dialog::DeleteImage(..) => "common.delete",
+            Dialog::Dictionary(editor) if editor.deleting() => "common.delete",
+            Dialog::Dictionary(super::vocabulary::Editor::Import(_)) => "vocabGroups.confirmImport",
+            Dialog::Dictionary(_) | Dialog::EditRecord(_) => "vocab.editSave",
+            Dialog::Learn if self.records.learning.as_ref().is_some_and(|state| state.candidates.is_none()) => "historyLearning.review",
+            _ => "common.confirmAction",
+        });
         panel = panel.child(
             self.row()
                 .justify_end()
@@ -466,6 +545,6 @@ impl Desktop {
             .items_center()
             .justify_center()
             .bg(rgba(0x00000055))
-            .child(panel)
+            .child(div().id("modal-scroll").max_h(gpui::relative(0.9)).max_w(gpui::relative(0.96)).overflow_y_scroll().child(panel))
     }
 }

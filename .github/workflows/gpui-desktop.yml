@@ -2,7 +2,7 @@ name: GPUI desktop
 
 on:
   push:
-    branches: [Baiqing/desktop-gpui-migration]
+    branches: [Baiqing/desktop-gpui-migration, Baiqing/gpui-macos-preview]
     paths:
       - openless-all/app/crates/openless-gpui/**
       - openless-all/linux/scripts/package-linux-qt.sh
@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, windows-latest, macos-latest, macos-15-intel]
+        runner: ${{ fromJSON(github.ref_name == 'Baiqing/gpui-macos-preview' && '["macos-latest"]' || '["ubuntu-24.04", "windows-latest", "macos-latest", "macos-15-intel"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     defaults:
@@ -39,6 +39,8 @@ jobs:
     env:
       APP: openless-all/app/crates/openless-gpui
       CARGO_TERM_COLOR: never
+      OPENLESS_BUNDLE_ID: com.openless.app.gpui.dev
+      OPENLESS_APP_DIR_NAME: OpenLess GPUI Dev
       MACOSX_DEPLOYMENT_TARGET: '14.0'
       SUITE: ${{ inputs.suite || 'full' }}
     steps:
@@ -84,21 +86,18 @@ jobs:
           cp Cargo.lock "$RUN_ROOT/report/"
           cargo +stable tree --locked --edges normal --prefix none > "$RUN_ROOT/report/runtime.txt"
           if grep -E '^(tauri|wry|webkit2gtk|webview2-com) v' "$RUN_ROOT/report/runtime.txt"; then exit 1; fi
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Install locked catalog and icon exporters
-        working-directory: openless-all/app
-        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Build native desktop
         run: |
           set -euo pipefail
           cd "$APP"
           cargo +stable build --release --locked --bin openless
-          cargo +stable test --release --locked --bin openless preferences::
+      - name: Check preference migration
+        if: github.ref_name != 'Baiqing/gpui-macos-preview'
+        working-directory: ${{ env.APP }}
+        run: cargo +stable test --release --locked --bin openless preferences::
       - name: Verify the headless control socket
         if: runner.os == 'Linux'
         run: |
@@ -170,6 +169,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Exercise native windows
+        if: github.ref_name != 'Baiqing/gpui-macos-preview'
         run: |
           set -euo pipefail
           python3 -m venv "$RUN_ROOT/venv"

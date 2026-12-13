@@ -11,6 +11,7 @@ mod linux;
 mod locale;
 #[cfg(not(target_os = "linux"))]
 mod native;
+mod platform_capsule;
 mod preferences;
 mod service;
 
@@ -24,6 +25,7 @@ use service::Data;
 use std::sync::Arc;
 
 enum Message {
+    StyleSaved(gpui::EntityId),
     AskChanged,
     AskVoice(openless_core::SessionId, String),
     Core(Box<BackendEvent>),
@@ -162,10 +164,12 @@ fn main() -> Result<()> {
                     px(640.).min(dimensions.height),
                 )),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("OpenLess".into()),
-                    ..Default::default()
+                    title: Some(env!("OPENLESS_DATA_DIR_NAME").into()),
+                    appears_transparent: cfg!(target_os = "macos"),
+                    traffic_light_position: cfg!(target_os = "macos")
+                        .then(|| gpui::point(px(16.), px(16.))),
                 }),
-                app_id: Some("com.openless.app".into()),
+                app_id: Some(env!("OPENLESS_APP_ID").into()),
                 ..Default::default()
             };
             if let Err(error) = cx.open_window(options, move |window, cx| {

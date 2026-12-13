@@ -34,10 +34,14 @@ pub struct InstanceGuard {
 }
 
 pub fn runtime_socket_path(runtime: Option<&std::ffi::OsStr>, uid: u32) -> PathBuf {
+    let namespace = match openless_linux_host::INSTALL_ID {
+        "top.openless.linux" => "openless",
+        id => id,
+    };
     runtime
         .filter(|value| !value.is_empty())
-        .map(|value| PathBuf::from(value).join("openless"))
-        .unwrap_or_else(|| std::env::temp_dir().join(format!("openless-{uid}")))
+        .map(|value| PathBuf::from(value).join(namespace))
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("{namespace}-{uid}")))
         .join("openless-web.sock")
 }
 

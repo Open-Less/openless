@@ -42,7 +42,7 @@ impl Desktop {
         if text.is_empty()
             || !matches!(
                 self.page,
-                Page::Vocabulary | Page::Corrections | Page::Translation | Page::Ask
+                Page::Corrections | Page::Translation | Page::Ask
             )
         {
             return;
@@ -56,9 +56,6 @@ impl Desktop {
         self.clear_on_success = Some((page, raw, secondary.clone()));
         self.perform(cx, async move {
             match page {
-                Page::Vocabulary => {
-                    backend.add_vocabulary(text, None)?;
-                }
                 Page::Corrections => {
                     backend.add_correction_rule(text, secondary)?;
                 }
@@ -97,17 +94,39 @@ impl Desktop {
             }),
             Dialog::Delete(page, id) => self.perform(cx, async move {
                 match page {
-                    Page::History | Page::QuickNote => backend.delete_history(&id)?,
+                    Page::History | Page::QuickNote => {
+                        backend.delete_history(&id)?;
+                        openless_core::history_retranscription::remove_recording_files(backend.data_dir(), &id)?;
+                    }
                     Page::Vocabulary => backend.remove_vocabulary(&id)?,
                     Page::Corrections => backend.remove_correction_rule(&id)?,
                     _ => anyhow::bail!("Unsupported deletion"),
                 }
                 Ok(())
             }),
-            Dialog::EditWord(id) => self.perform(cx, async move {
-                backend.update_vocabulary_phrase(&id, value)?;
+            Dialog::ClearHistory => self.perform(cx, async move {
+                for id in backend.clear_history_with_removed_ids()? {
+                    openless_core::history_retranscription::remove_recording_files(backend.data_dir(), &id)?;
+                }
                 Ok(())
             }),
+            Dialog::DeleteImage(id, sequence, _) => self.perform(cx, async move {
+                backend.delete_history_reference_image(&id, sequence)?;
+                Ok(())
+            }),
+            Dialog::Learn => self.review_learning(value, window, cx),
+            Dialog::Dictionary(editor) => self.save_dictionary(editor, value, cx),
+            Dialog::EditRecord(original) => {
+                let changed = self.t("common.operationFailed");
+                self.perform(cx, async move {
+                    let current = backend.list_history()?.into_iter().find(|e| e.id == original.id);
+                    anyhow::ensure!(current.as_ref() == Some(&original) && !value.trim().is_empty(), "{changed}");
+                    let mut entry = original;
+                    entry.final_text = value;
+                    anyhow::ensure!(backend.update_history_entry(entry)?, "{changed}");
+                    Ok(())
+                });
+            }
             Dialog::EditStyle(id) => self.perform(cx, async move {
                 let mut pack = backend.get_style_pack(&id)?;
                 pack.prompt = value;

@@ -24,15 +24,9 @@ pub fn ctl_socket_path() -> PathBuf {
             return PathBuf::from(explicit);
         }
     }
-    let dir = std::env::var("XDG_RUNTIME_DIR")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .map(|value| PathBuf::from(value).join("openless"))
-        .unwrap_or_else(|| {
-            let uid = unsafe { libc::geteuid() };
-            std::env::temp_dir().join(format!("openless-{uid}"))
-        });
-    dir.join("openless-ctl.sock")
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    crate::host::runtime_socket_path(runtime.as_deref(), unsafe { libc::geteuid() })
+        .with_file_name("openless-ctl.sock")
 }
 
 /// Starts the local control socket listener (`0600`, current user only).

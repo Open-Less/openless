@@ -5400,6 +5400,7 @@ dependencies = [
  "anyhow",
  "async-channel 2.5.0",
  "chrono",
+ "cosmic-text",
  "cpal",
  "gpui",
  "gpui-component",
@@ -5415,8 +5416,13 @@ dependencies = [
  "serde_json",
  "snap",
  "sys-locale",
+ "tempfile",
+ "tiny-skia",
  "tokio",
  "uuid",
+ "wayland-client",
+ "wayland-protocols-wlr",
+ "x11rb 0.13.2",
  "zstd 0.13.6",
 ]
 

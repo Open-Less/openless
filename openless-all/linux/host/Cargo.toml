@@ -28,6 +28,7 @@ anyhow = "1"
 openless-sherpa-engine = { path = "../../app/crates/openless-sherpa-engine", optional = true }
 
 [features]
+gpui-dev = []
 default = ["x11-clipboard", "local-asr", "portal-tokio"]
 # GPUI uses oo7's async-std backend. ashpd requires exactly one executor.
 portal-tokio = ["oo7/tokio"]

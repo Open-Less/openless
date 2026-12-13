@@ -66,6 +66,9 @@ impl openless_core::TaskSpawner for DesktopTaskSpawner {
     }
 }
 
+pub const INSTALL_ID: &str = env!("OPENLESS_BUILD_BUNDLE_ID");
+pub const INSTALL_DIRECTORY: &str = env!("OPENLESS_BUILD_DIRECTORY");
+
 pub fn data_dir() -> anyhow::Result<PathBuf> {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(persistence::init_platform_hooks);

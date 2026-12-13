@@ -1,4 +1,13 @@
-pub use openless_gpui_native::{data_dir, open};
+pub use openless_gpui_native::open;
+
+pub fn data_dir() -> anyhow::Result<std::path::PathBuf> {
+    anyhow::ensure!(
+        openless_gpui_native::INSTALL_ID == env!("OPENLESS_APP_ID")
+            && openless_gpui_native::INSTALL_DIRECTORY == env!("OPENLESS_DATA_DIR_NAME"),
+        "Native host and GPUI build identities differ"
+    );
+    openless_gpui_native::data_dir()
+}
 
 use crate::{Message, locale::Catalog};
 

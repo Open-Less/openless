@@ -11,7 +11,17 @@ use std::path::PathBuf;
 mod build_namespace;
 
 fn main() {
-    build_namespace::emit("top.openless.linux", true);
+    if cfg!(feature = "gpui-dev") && std::env::var_os("OPENLESS_BUNDLE_ID").is_none()
+        && std::env::var_os("OPENLESS_APP_DIR_NAME").is_none()
+    {
+        println!("cargo:rerun-if-env-changed=OPENLESS_BUNDLE_ID");
+        println!("cargo:rerun-if-env-changed=OPENLESS_APP_DIR_NAME");
+        println!("cargo:rustc-env=OPENLESS_BUILD_BUNDLE_ID=com.openless.app.gpui.dev");
+        println!("cargo:rustc-env=OPENLESS_BUILD_DIRECTORY=OpenLess GPUI Dev");
+        println!("cargo:rustc-env=OPENLESS_BUILD_LEGACY_DIR=.OpenLess GPUI Dev.com.openless.app.gpui.dev");
+    } else {
+        build_namespace::emit("top.openless.linux", true);
+    }
     println!("cargo:rerun-if-changed=../../app/package.json");
     println!("cargo:rerun-if-changed=package-revision");
     println!("cargo:rerun-if-env-changed=OPENLESS_LINUX_VERSION");

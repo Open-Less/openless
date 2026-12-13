@@ -4,6 +4,7 @@
 //! `openless-linux-web`）负责，本 crate 只提供后端装配与平台能力。
 
 /// Installation data directory chosen at build time.
+pub const INSTALL_ID: &str = env!("OPENLESS_BUILD_BUNDLE_ID");
 pub const INSTALL_DIRECTORY: &str = env!("OPENLESS_BUILD_DIRECTORY");
 
 pub use openless_core::{

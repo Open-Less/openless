@@ -208,8 +208,15 @@ async fn attach(
     Ok(())
 }
 
+// Mirrors the product hold in the shared Ask API and both native hosts.
+pub(super) const AVAILABLE: bool = false;
+
 impl Desktop {
     pub(super) fn open_ask_panel(&mut self, cx: &mut Context<Self>) {
+        if !AVAILABLE {
+            self.notice = Some(self.t("common.comingSoon"));
+            return;
+        }
         use gpui::{
             AppContext, Bounds, TitlebarOptions, WindowBounds, WindowKind, WindowOptions, px, size,
         };
@@ -260,6 +267,9 @@ impl Desktop {
     }
 
     pub(super) fn submit_ask(&mut self, text: String, cx: &mut Context<Self>) {
+        if !AVAILABLE {
+            return;
+        }
         let Some(chat) = self.ask.as_ref() else {
             return;
         };
@@ -322,6 +332,9 @@ impl Desktop {
     }
 
     pub(super) fn ask_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if !AVAILABLE {
+            return self.card().child(self.label(self.t("common.comingSoon")));
+        }
         let Some(chat) = self.ask.as_ref() else {
             return div();
         };
