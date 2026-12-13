@@ -124,6 +124,7 @@ check_ui() {
     check_elf "$root/usr/lib/openless/openless-egui" egui
     grep -aq 'OPENLESS_DESKTOP_UI=egui' "$root/usr/lib/openless/openless-linux-web"
     grep -aq 'OPENLESS_DESKTOP_SHOW' "$root/usr/lib/openless/openless-qt"
+    grep -aq 'OPENLESS_DESKTOP_SHOW' "$root/usr/lib/openless/openless-gtk"
   else
     test ! -e "$root/usr/lib/openless/openless-egui"
   fi

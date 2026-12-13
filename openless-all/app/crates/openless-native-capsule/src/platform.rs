@@ -35,8 +35,8 @@ pub use macos::{
 mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{
-    configure_early, configure_event_loop, configure_native, fallback_fonts, font_slots, reduce_motion,
-    update_input_regions,
+    configure_early, configure_event_loop, configure_native, desktop_viewport, fallback_fonts,
+    font_slots, reduce_motion, update_input_regions,
 };
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

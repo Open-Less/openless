@@ -10,7 +10,9 @@ pub fn configure_early() -> Result<(), Box<dyn std::error::Error + Send + Sync>>
 pub fn desktop_viewport() -> egui::ViewportBuilder {
     use windows::Win32::{
         Foundation::RECT,
-        UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS},
+        UI::WindowsAndMessaging::{
+            SystemParametersInfoW, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        },
     };
     let viewport = egui::ViewportBuilder::default();
     let mut area = RECT::default();
@@ -29,7 +31,10 @@ pub fn desktop_viewport() -> egui::ViewportBuilder {
     }
     let width = (area.right - area.left) as f32;
     let height = (area.bottom - area.top) as f32;
-    let inner = egui::vec2((width - 40.0).clamp(540.0, 1240.0), (height - 72.0).clamp(420.0, 800.0));
+    let inner = egui::vec2(
+        (width - 40.0).clamp(540.0, 1240.0),
+        (height - 72.0).clamp(420.0, 800.0),
+    );
     let origin = egui::pos2(
         area.left as f32 + ((width - inner.x - 16.0) * 0.5).max(0.0),
         area.top as f32 + ((height - inner.y - 40.0) * 0.5).max(0.0),
@@ -147,8 +152,7 @@ pub fn update_input_regions(
 }
 
 fn font_directory() -> PathBuf {
-    PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
-        .join("Fonts")
+    PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts")
 }
 
 pub fn fallback_fonts(character: char) -> Vec<PathBuf> {

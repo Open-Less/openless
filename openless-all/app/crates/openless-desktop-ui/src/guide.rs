@@ -514,7 +514,14 @@ impl Guide {
                     });
                 });
             });
-        ui.horizontal_wrapped(|ui| {
+        // A long translated lesson can enlarge its scroll content. The footer
+        // must follow the viewport width, independently of the content bounds.
+        let footer = egui::Rect::from_min_max(
+            area.left_top() + egui::vec2(0.0, height + 8.0),
+            area.right_bottom(),
+        );
+        let mut footer = design::child(ui, footer, "onboarding-footer");
+        footer.horizontal(|ui| {
             if let Some(previous) = steps[..index].last().copied() {
                 if ui
                     .add_enabled(
@@ -643,7 +650,7 @@ impl Guide {
         body: &str,
         shortcut_label: &str,
     ) {
-        ui.label(RichText::new(heading).font(design::semibold(24.0)));
+        ui.add(egui::Label::new(RichText::new(heading).font(design::semibold(24.0))).wrap());
         ui.add_space(16.0);
         let selection = crate::settings::keycap(&view.prefs()["selectionPolishHotkey"], view);
         let usage = match view.prefs()["hotkey"]["mode"].as_str() {
@@ -683,7 +690,7 @@ impl Guide {
         for (icon, text) in points.into_iter().filter(|(_, text)| !text.is_empty()) {
             ui.horizontal_top(|ui| {
                 icons::icon(ui, icon, 17.0, ui.visuals().weak_text_color());
-                ui.label(RichText::new(text).size(14.0).line_height(Some(23.0)));
+                ui.add(egui::Label::new(RichText::new(text).size(14.0).line_height(Some(23.0))).wrap());
             });
         }
     }

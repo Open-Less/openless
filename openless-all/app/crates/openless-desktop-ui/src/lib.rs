@@ -74,8 +74,12 @@ pub fn run_window(
         ));
     };
     let handshake_ms = started.elapsed().as_millis();
-    let size = options.viewport.inner_size.unwrap_or(egui::vec2(1400.0, 900.0));
-    let viewport = options.viewport
+    let size = options
+        .viewport
+        .inner_size
+        .unwrap_or(egui::vec2(1400.0, 900.0));
+    let viewport = options
+        .viewport
         .with_title("OpenLess")
         .with_app_id("com.openless.app")
         .with_inner_size(size)

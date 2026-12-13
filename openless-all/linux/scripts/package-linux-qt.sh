@@ -164,9 +164,12 @@ stage_common() {
     grep -aq 'OPENLESS_DESKTOP_UI=egui' "$HOST_BIN" || {
       echo 'The packaged backend does not support the egui main window' >&2; exit 1;
     }
-    grep -aq 'OPENLESS_DESKTOP_SHOW' "$QT_BIN" || {
-      echo 'The packaged Qt shell does not support the egui main window' >&2; exit 1;
-    }
+    for shell in "$QT_BIN" "$GTK_BIN"; do
+      grep -aq 'OPENLESS_DESKTOP_SHOW' "$shell" || {
+        echo "Missing native desktop control in $shell" >&2
+        exit 1
+      }
+    done
   fi
   # Do not silently regress to the legacy 127.0.0.1:PORT handshake: it leaves
   # the Qt host waiting forever (and can therefore hide a stale binary in a new deb).

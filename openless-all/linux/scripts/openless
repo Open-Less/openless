@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# One launcher, one backend instance. Qt is the default; GTK is explicitly opt-in,
-# and headless/CLI modes run directly on openless-linux-web with no GUI required.
+# Qt and GTK share the renderer and single-instance endpoint.
+# Headless/CLI modes run directly on openless-linux-web.
 set -euo pipefail
 # Resolve relative symlinks without GNU-only readlink -f (BSD/macOS lacks it).
 launcher=$0
@@ -16,7 +16,7 @@ if (($# >= 1)) && [[ "$1" == "ctl" || "$1" == "cli" ]]; then
   shift
   exec "$lib/openless-linux-web" --ctl "$@"
 fi
-frontend=qt
+frontend=auto
 headless=0
 args=()
 while (($#)); do
@@ -28,7 +28,7 @@ while (($#)); do
     --headless) headless=1; shift ;;
     --version) cat "$share/version"; exit 0 ;;
     --help|-h)
-      printf 'OpenLess\nUsage: openless [--frontend=qt|gtk|auto] [--minimized]\n       openless --headless\n       openless ctl <daemon|status|events|dictate|config|wallet|toggle|styles|style|mics|mic|history|init|quit>\nDefault frontend: qt with an egui main window. GTK is an optional WebKitGTK shell.\nSet OPENLESS_DESKTOP_UI=web to use the Qt WebView main window.\nCLI-only edition (no UI shells): defaults to foreground headless mode.\n'
+      printf 'OpenLess\nUsage: openless [--frontend=qt|gtk|auto] [--minimized]\n       openless --headless\n       openless ctl <daemon|status|events|dictate|config|wallet|toggle|styles|style|mics|mic|history|init|quit>\nDefault frontend: qt when installed, otherwise gtk. Both use egui by default.\nSet OPENLESS_DESKTOP_UI=web at launch to use Qt WebEngine or WebKitGTK.\nThe CLI-only edition defaults to foreground headless mode.\n'
       exit 0 ;;
     --minimized) args+=("$1"); shift ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;

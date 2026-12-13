@@ -100,7 +100,7 @@ impl eframe::App for CapsuleApp {
             surfaces.extend_from_slice(self.capsule.surfaces());
             regions = self.capsule.input_regions(frame);
             if let Some(chip) = self.capsule.language_button() {
-                let id = ui.id().with(("language", &frame.session_id));
+                let id = ui.scope_id().with(("language", &frame.session_id));
                 if ui.interact(chip, id, egui::Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
                 {

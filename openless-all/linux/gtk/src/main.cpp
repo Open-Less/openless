@@ -1,4 +1,4 @@
-// Optional GTK4/WebKitGTK shell. All application commands stay in linux/web.
+// GTK4 shell for the shared native desktop, with a WebKitGTK fallback.
 // Supports native gtk4-layer-shell overlays on wlroots/KWin Wayland and falls
 // back cleanly to undecorated tool windows on GNOME Wayland and X11.
 #include <gtk/gtk.h>
@@ -58,7 +58,9 @@ struct Host {
     std::string base, pending, executable, backendBin, sessionToken,nativeToken;
     guint64 portalSequence=0;
     bool minimized = false, stopping = false, windowsReady = false, showRequested = false;
-    bool overlaysAvailable = false, retriedAfterStaleSocket = false;
+    bool overlaysAvailable = false;
+    bool desktopRequested = false, desktopActive = false;
+    bool nativeMainRequested = false, showInFlight = false;
     guint startupTimer = 0, hideTimer = 0;
 };
 std::string env(const char *name, const char *fallback = "") {
@@ -80,6 +82,7 @@ void show(Surface &surface, bool visible, bool focus = false) {
     if (visible && focus) gtk_window_present(surface.window);
     else gtk_widget_set_visible(GTK_WIDGET(surface.window), visible);
 }
+void showMain(Host *host);
 void openUrl(const std::string &url) {
     GUri *uri = g_uri_parse(url.c_str(), G_URI_FLAGS_NONE, nullptr);
     if (!uri) return;
@@ -225,12 +228,23 @@ void createSurface(Host *host, Kind kind) {
     webkit_web_view_load_uri(s.view, s.url.c_str());
 }
 void hostEvent(Host *host, const std::string &wire) {
+    // Avoid creating JavaScript contexts for high-frequency meter and transcript
+    // events when the native panels already receive them over their own pipes.
+    if (host->desktopActive && wire.find("\"tray:command\"") == std::string::npos &&
+        wire.find("\"host:action\"") == std::string::npos) return;
     auto *context = jsc_context_new();
     auto *event = jsc_value_new_from_json(context, wire.c_str());
     if (!event) { g_object_unref(context); return; }
     const auto name = field(event, "name"), payload = field(event, "payload");
+    // The Rust host owns all panels in native mode. GTK still handles the
+    // single-instance endpoint, tray commands, URLs and application restarts.
+    if (host->desktopActive && name != "tray:command" && name != "host:action") {
+        g_object_unref(event);
+        g_object_unref(context);
+        return;
+    }
     auto *inner = jsc_value_new_from_json(context, payload.c_str());
-    auto &main = host->surfaces[Main]; auto &capsule = host->surfaces[Capsule];
+    auto &capsule = host->surfaces[Capsule];
     auto &qa = host->surfaces[Qa]; auto &voice = host->surfaces[VoiceEdit];
     if (name == "dictation:state") {
         const auto phase = field(inner, "phase");
@@ -239,15 +253,15 @@ void hostEvent(Host *host, const std::string &wire) {
         show(capsule, active);
     } else if (name == "tray:command") {
         if (payload == "\"quit\"") g_application_quit(G_APPLICATION(host->app));
-        else if (payload == "\"show\"") show(main, true, true);
+        else if (payload == "\"show\"") showMain(host);
     } else if (name == "voice-edit:show") show(voice, true);
     else if (name == "voice-edit:hide") show(voice, false);
     else if (name == "selection-polish-preview:shown") show(qa, true, true);
     else if (name == "host:action") {
         const auto action = field(inner, "action");
-        if (action == "showMain") show(main, true, true);
-        else if (action == "showQa") show(qa, true, true);
-        else if (action == "hideQa") show(qa, false);
+        if (action == "showMain") showMain(host);
+        else if (!host->desktopActive && action == "showQa") show(qa, true, true);
+        else if (!host->desktopActive && action == "hideQa") show(qa, false);
         else if (action == "openUrl") openUrl(field(inner, "url"));
         else if (action == "restart") {
             // Release the shared lock and stop our backend before exec; otherwise
@@ -362,16 +376,68 @@ gboolean reportPortalParent(gpointer data) {
     soup_session_send_and_read_async(host->http,message,G_PRIORITY_DEFAULT,host->cancel,+[](GObject *source,GAsyncResult *result,gpointer){GError *error=nullptr;auto *bytes=soup_session_send_and_read_finish(SOUP_SESSION(source),result,&error);if(bytes)g_bytes_unref(bytes);g_clear_error(&error);},nullptr);
     g_object_unref(message);return G_SOURCE_CONTINUE;
 }
+void loadWebSurfaces(Host *host) {
+    if (host->surfaces[Main].window) return;
+    for (int i = 0; i < Count; ++i) createSurface(host, static_cast<Kind>(i));
+    if (!host->nativeToken.empty()) g_timeout_add(1000, reportPortalParent, host);
+}
+
+void desktopFallback(Host *host) {
+    if (!host->desktopActive || host->stopping) return;
+    host->desktopActive = false;
+    // EOF also stops the backend's native panels if writing the request failed.
+    auto *control = g_subprocess_get_stdin_pipe(host->backend);
+    if (!host->showInFlight) g_output_stream_close(control, nullptr, nullptr);
+    if (!host->windowsReady) return;
+    loadWebSurfaces(host);
+    if (host->nativeMainRequested || host->showRequested) showMain(host);
+}
+
+void showMain(Host *host) {
+    if (host->stopping) return;
+    if (!host->windowsReady || (host->desktopActive && host->showInFlight)) {
+        host->showRequested = true;
+        return;
+    }
+    host->showRequested = false;
+    if (!host->desktopActive) {
+        show(host->surfaces[Main], true, true);
+        return;
+    }
+    static constexpr char request[] = "OPENLESS_DESKTOP_SHOW\n";
+    auto *control = g_subprocess_get_stdin_pipe(host->backend);
+    host->nativeMainRequested = true;
+    host->showInFlight = true;
+    g_output_stream_write_all_async(control, request, sizeof(request) - 1, G_PRIORITY_DEFAULT,
+        host->cancel, +[](GObject *source, GAsyncResult *result, gpointer data) {
+            auto *h = static_cast<Host *>(data);
+            auto *output = G_OUTPUT_STREAM(source);
+            gsize written = 0;
+            GError *error = nullptr;
+            const bool sent = g_output_stream_write_all_finish(output, result, &written, &error);
+            g_clear_error(&error);
+            h->showInFlight = false;
+            if (h->stopping) return;
+            if (!h->desktopActive) {
+                g_output_stream_close(output, nullptr, nullptr);
+            } else if (!sent || written != sizeof(request) - 1) {
+                desktopFallback(h);
+                return;
+            }
+            if (h->showRequested) showMain(h);
+        }, host);
+}
+
 void ready(Host *host) {
     if (host->windowsReady) return;
     host->windowsReady = true;
     if (host->startupTimer) { g_source_remove(host->startupTimer); host->startupTimer = 0; }
-    for (int i = 0; i < Count; ++i) createSurface(host, static_cast<Kind>(i));
-    const bool showMain = g_getenv("OPENLESS_GTK_SHOW_MAIN") != nullptr ||
-                          ((!host->minimized || host->showRequested) && g_getenv("OPENLESS_GTK_HIDE_MAIN") == nullptr);
-    if (showMain) show(host->surfaces[Main], true, true);
+    if (!host->desktopActive) loadWebSurfaces(host);
+    if (host->showRequested || g_getenv("OPENLESS_GTK_SHOW_MAIN") ||
+        (!host->minimized && !g_getenv("OPENLESS_GTK_HIDE_MAIN"))) {
+        showMain(host);
+    }
     connectEvents(host);
-    g_timeout_add(1000,reportPortalParent,host);
 }
 bool spawnBackend(Host *host);
 void readBackend(Host *host) {
@@ -387,11 +453,15 @@ void readBackend(Host *host) {
                 const auto sock = runtime.empty()
                     ? "/tmp/openless-" + std::to_string(getuid()) + "/openless-web.sock"
                     : runtime + "/openless-web.sock";
-                g_warning("Backend stopped before readiness at %s; no other process or socket was modified. Use openless ctl daemon stop for the owning session.", sock.c_str());
+                g_warning("Backend stopped %s at %s", h->windowsReady ? "after startup" : "before readiness", sock.c_str());
                 g_application_quit(G_APPLICATION(h->app));
                 return;
             }
-            if (g_str_has_prefix(line, "OPENLESS_READY=")) {
+            if (strcmp(line, "OPENLESS_DESKTOP_UI=egui") == 0) {
+                if (h->desktopRequested && !h->windowsReady) h->desktopActive = true;
+            } else if (strcmp(line, "OPENLESS_DESKTOP_FALLBACK") == 0) {
+                desktopFallback(h);
+            } else if (g_str_has_prefix(line, "OPENLESS_READY=")) {
                 char *end = nullptr; const long port = strtol(line + 15, &end, 10);
                 if (port > 0 && port < 65536 && end && *end == ' ' &&
                     strlen(end + 1) == 64 && strspn(end + 1, "0123456789abcdef") == 64) {
@@ -405,9 +475,15 @@ void readBackend(Host *host) {
 bool spawnBackend(Host *host) {
     if (host->output) { g_object_unref(host->output); host->output = nullptr; }
     if (host->backend) { g_object_unref(host->backend); host->backend = nullptr; }
-    auto *launcher = g_subprocess_launcher_new(GSubprocessFlags(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE));
+    host->desktopRequested = env("OPENLESS_DESKTOP_UI", "egui") == "egui";
+    // Only stdout carries the backend protocol. Diagnostics inherit stderr.
+    auto flags = G_SUBPROCESS_FLAGS_STDOUT_PIPE;
+    if (host->desktopRequested)
+        flags = GSubprocessFlags(flags | G_SUBPROCESS_FLAGS_STDIN_PIPE);
+    auto *launcher = g_subprocess_launcher_new(flags);
     g_subprocess_launcher_setenv(launcher, "OPENLESS_HEADLESS", "1", TRUE);
-    g_subprocess_launcher_unsetenv(launcher, "OPENLESS_QT_DESKTOP_CONTROL");
+    g_subprocess_launcher_setenv(launcher, "OPENLESS_QT_DESKTOP_CONTROL",
+                                 host->desktopRequested ? "1" : "0", TRUE);
     if (host->nativeToken.empty()) {char *token=g_uuid_string_random();host->nativeToken=token;g_free(token);}
     g_subprocess_launcher_setenv(launcher,"OPENLESS_QT_NATIVE_TOKEN",host->nativeToken.c_str(),TRUE);
     g_subprocess_launcher_setenv(launcher, "OPENLESS_GUI_EXECUTABLE", env("OPENLESS_LAUNCHER", host->executable.c_str()).c_str(), TRUE);
@@ -424,12 +500,18 @@ bool spawnBackend(Host *host) {
         g_printerr("Cannot start backend: %s\n", error->message); g_clear_error(&error);
         return false;
     }
+    // A renderer fallback can close the reader while a wake-up is queued.
+    if (host->desktopRequested) std::signal(SIGPIPE, SIG_IGN);
     host->output = g_data_input_stream_new(g_subprocess_get_stdout_pipe(host->backend));
     readBackend(host);
     return true;
 }
 void activate(GtkApplication *app, gpointer data) {
     auto *host = static_cast<Host *>(data); host->app = app;
+    if (host->backend || host->windowsReady) {
+        showMain(host);
+        return;
+    }
 #ifdef OPENLESS_GTK_LAYER_SHELL
     host->overlaysAvailable = gtk_layer_is_supported();
 #endif
@@ -530,10 +612,8 @@ int main(int argc, char **argv) {
                 auto *bytes = g_input_stream_read_bytes_finish(G_INPUT_STREAM(source), result, &error);
                 if (bytes) {
                     gsize size; const auto *text = static_cast<const char *>(g_bytes_get_data(bytes, &size));
-                    if (!h->stopping && std::string(text, size).find("show") != std::string::npos) {
-                        h->showRequested = true;
-                        if (h->windowsReady) show(h->surfaces[Main], true, true);
-                    }
+                    if (size && std::string(text, size).find("show") != std::string::npos)
+                        showMain(h);
                     g_bytes_unref(bytes);
                 }
                 g_clear_error(&error);

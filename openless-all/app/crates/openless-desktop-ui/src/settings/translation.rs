@@ -357,31 +357,51 @@ fn language_tile(ui: &mut Ui, language: &Language<'_>, width: f32, checked: bool
         ui.painter()
             .rect_stroke(area, 16, stroke, egui::StrokeKind::Inside);
     }
-    let center = area.right_center() - vec2(18.0, 0.0);
+    let compact = width < 100.0;
+    let two_lines = language.label != language.display;
+    let center = if compact {
+        area.right_top() + vec2(-13.0, if two_lines { 18.0 } else { 27.0 })
+    } else {
+        area.right_center() - vec2(18.0, 0.0)
+    };
+    let radius = if compact { 7.0 } else { 8.5 };
     if checked {
-        ui.painter().circle_filled(center, 8.5, ink);
+        ui.painter().circle_filled(center, radius, ink);
         icons::paint(ui, "check", center, 13.0, ui.visuals().window_fill());
     } else {
-        ui.painter().circle_stroke(center, 8.0, outline);
+        ui.painter().circle_stroke(center, radius - 0.5, outline);
     }
-    let text_width = (width - 43.0).max(1.0);
-    let two_lines = language.label != language.display;
-    let line = |offset| Rect::from_min_size(area.min + vec2(10.0, offset), vec2(text_width, 18.0));
-    design::line(
-        ui,
-        line(if two_lines { 9.0 } else { 18.0 }),
-        language.display,
-        design::medium(12.0),
-        if checked {
-            ui.visuals().text_color()
-        } else {
-            ink
-        },
-    );
+    let inset = if compact { 7.0 } else { 10.0 };
+    let text_width = (center.x - area.left() - radius - inset - 3.0).max(1.0);
+    let title_height = if two_lines { 30.0 } else { 44.0 };
+    let title = Rect::from_min_size(area.min + vec2(inset, 5.0), vec2(text_width, title_height));
+    let font = design::medium(if compact { 11.5 } else { 12.0 });
+    let color = if checked {
+        ui.visuals().text_color()
+    } else {
+        ink
+    };
+    let text = ui
+        .painter()
+        .layout(language.display.to_owned(), font.clone(), color, text_width);
+    if text.size().y <= title_height {
+        let origin = title.left_center() - vec2(0.0, text.size().y * 0.5);
+        ui.painter_at(title).galley(origin, text, color);
+    } else {
+        design::line(ui, title, language.display, font, color);
+    }
     if two_lines {
+        let subtitle = if compact {
+            Rect::from_min_size(
+                area.min + vec2(inset, 33.0),
+                vec2(width - inset * 2.0, 16.0),
+            )
+        } else {
+            Rect::from_min_size(area.min + vec2(inset, 30.0), vec2(text_width, 18.0))
+        };
         design::line(
             ui,
-            line(27.0),
+            subtitle,
             language.native,
             FontId::proportional(11.0),
             design::dim(ui),
@@ -407,12 +427,12 @@ fn working_card(
             .iter()
             .filter(|language| language.matches)
             .collect();
-        let gap = if ui.available_width() >= 480.0 {
+        let gap = if ui.available_width() >= 338.0 {
             16.0
         } else {
             10.0
         };
-        let columns = (((ui.available_width() + gap) / 113.0).floor() as usize).clamp(1, 4);
+        let columns = (((ui.available_width() + gap) / 88.0).floor() as usize).clamp(1, 4);
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("translation-languages")
             .auto_shrink([false, true])
