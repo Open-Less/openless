@@ -9,6 +9,9 @@ use std::{
 };
 #[path = "asr/blocking_decode.rs"]
 mod blocking_decode;
+#[cfg(any(test, all(target_os = "android", target_arch = "aarch64")))]
+#[path = "asr/inference_threads.rs"]
+mod inference_threads;
 #[path = "asr/models.rs"]
 mod models;
 #[path = "asr/sherpa.rs"]

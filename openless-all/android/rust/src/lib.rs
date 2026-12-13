@@ -125,6 +125,10 @@ fn build_with_credentials_and_models(
     let runtime = Arc::new(
         tokio::runtime::Runtime::new().map_err(|_| "native executor initialization failed")?,
     );
+    let bundle_enabled = local.is_some() && capabilities().supports_local_asr;
+    let fresh_install = bundle_enabled
+        && !data.join("preferences.json").exists()
+        && !data.join("credentials.enc.json").exists();
     let graph = {
         let _entered = runtime.enter();
         host_graph::construct(
@@ -144,9 +148,48 @@ fn build_with_credentials_and_models(
             .bind_local_models(graph.models.clone(), graph.model_runtime.clone())
             .map_err(|e| e.to_string())?;
     }
+    let bundled = if bundle_enabled {
+        match seed_bundled_asr(&graph.models) {
+            Ok(target) => Some(target),
+            Err(error) => {
+                log::warn!("Bundled ASR pre-seed failed: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     runtime
         .block_on(graph.backend.start())
         .map_err(|e| e.to_string())?;
+    if let Some(target) = bundled {
+        if fresh_install {
+            if let Err(error) = runtime.block_on(graph.backend.activate_local_asr(
+                openless_core::domains::LocalAsrActivationRequest {
+                    target,
+                    provider_id: asr::sherpa::PROVIDER_ID.into(),
+                },
+            )) {
+                log::warn!("Bundled ASR channel activation failed: {error}");
+            }
+        }
+        // The service verifies the selected, enabled channel. Its recognizer is
+        // shared with dictation; each recording still gets its own stream.
+        let backend = graph.backend.clone();
+        runtime.spawn(async move {
+            if backend.get_preferences().sherpa_onnx_model == openless_core::SHERPA_ZIPFORMER_ZH_14M_ID
+            {
+                if let Err(error) = backend
+                    .services()
+                    .local_asr
+                    .preload(openless_core::LocalAsrRuntime::SherpaOnnx)
+                    .await
+                {
+                    log::debug!("Bundled ASR preload skipped: {error}");
+                }
+            }
+        });
+    }
     Ok(Arc::new(Host {
         runtime,
         backend: graph.backend,
@@ -158,6 +201,24 @@ fn build_with_credentials_and_models(
         preferences_command_gate: Mutex::new(()),
     }))
 }
+fn seed_bundled_asr(
+    store: &openless_core::ModelStore,
+) -> Result<openless_core::LocalAsrTarget, String> {
+    let target = openless_core::LocalAsrTarget::parse(
+        openless_core::LocalAsrRuntime::SherpaOnnx,
+        openless_core::SHERPA_ZIPFORMER_ZH_14M_ID,
+    )
+    .map_err(|e| e.to_string())?;
+    if !store.is_installed(&target).map_err(|e| e.to_string())? {
+        let directory = store.model_dir(&target).map_err(|e| e.to_string())?;
+        context::install_bundled_asr(&directory)?;
+        if !store.is_installed(&target).map_err(|e| e.to_string())? {
+            return Err("Bundled ASR not recognized by ModelStore".into());
+        }
+    }
+    Ok(target)
+}
+
 #[path = "../../../app/hosts/filesystem.rs"]
 mod filesystem;
 

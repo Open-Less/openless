@@ -116,7 +116,7 @@ impl ModelRuntimeAdapter for NativeModels {
     fn preload(
         &self,
         target: LocalAsrTarget,
-        _: PathBuf,
+        model_dir: PathBuf,
         provider: String,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let valid = Self::check(&target);
@@ -126,6 +126,13 @@ impl ModelRuntimeAdapter for NativeModels {
             valid?;
             if !matches!(provider.as_str(), "sherpa-onnx-local" | "sherpa-onnx") {
                 return Err(unsupported());
+            }
+            if target.model_id() == SHERPA_ZIPFORMER_ZH_14M_ID {
+                return native
+                    .ensure_loaded(target.model_id(), &model_dir)
+                    .await
+                    .map(|_| ())
+                    .map_err(native_error);
             }
             let status = native.status_snapshot(target.model_id()).await;
             if status.runtime_ready && status.loaded_model_id.as_deref() == Some(target.model_id())

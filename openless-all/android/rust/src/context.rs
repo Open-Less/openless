@@ -121,6 +121,22 @@ pub fn files_dir() -> Result<std::path::PathBuf, String> {
     })
 }
 
+pub fn install_bundled_asr(directory: &std::path::Path) -> Result<(), String> {
+    let directory = directory.to_str().ok_or("ModelStore path is not UTF-8")?;
+    with(|env, app, loader| {
+        let cls = class(env, loader, "com.openless.app.BundledAsrModel")?;
+        let path = env.new_string(directory).map_err(|e| e.to_string())?;
+        env.call_static_method(
+            cls,
+            "install",
+            "(Landroid/content/Context;Ljava/lang/String;)V",
+            &[JValue::Object(app), JValue::Object(path.as_ref())],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
 pub fn reject_main_thread() -> Result<(), String> {
     with(|env, _, _| {
         let looper = env

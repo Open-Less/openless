@@ -1,6 +1,11 @@
 import java.io.File
 import java.io.InputStream
 import java.io.ByteArrayOutputStream
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.security.MessageDigest
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -31,6 +36,58 @@ val verifyNativeSourceIsolation by tasks.registering {
 
 tasks.matching { it.name.startsWith("compile") && it.name.contains("Kotlin") }.configureEach {
     dependsOn(verifyNativeSourceIsolation)
+}
+
+val modelManifest = rootProject.file("../app/crates/openless-core/src/zipformer-zh-14m.tsv")
+val modelCache = providers.environmentVariable("OPENLESS_ANDROID_ASR_MODEL_CACHE")
+    .orElse("/data-win/openless-cache/agent/scratch/asr-ab/zh")
+val bundledModelAssets = layout.buildDirectory.dir("generated/bundledModelAssets")
+val stageBundledAsr by tasks.registering {
+    inputs.file(modelManifest)
+    inputs.files(modelCache.map { fileTree(it) { include("*.onnx", "tokens.txt") } })
+    outputs.dir(bundledModelAssets)
+    doLast {
+        val output = bundledModelAssets.get().asFile.resolve("models/sherpa-onnx/zipformer-zh-14m-streaming")
+        output.mkdirs()
+        val lines = modelManifest.readLines()
+        for (line in lines.drop(1)) {
+            val (name, bytes, sha) = line.split('\t')
+            val target = output.resolve(name)
+            fun verified(file: File): Boolean {
+                if (!file.isFile || file.length() != bytes.toLong()) return false
+                val digest = MessageDigest.getInstance("SHA-256")
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        digest.update(buffer, 0, count)
+                    }
+                }
+                return digest.digest().joinToString("") { "%02x".format(it) } == sha
+            }
+            if (verified(target)) continue
+            val cache = File(modelCache.get())
+            // Also accept the short names used by the Android benchmark cache.
+            val shortName = if (name.endsWith(".onnx")) name.substringBefore('-') + ".onnx" else name
+            val local = listOf(cache.resolve(name), cache.resolve(shortName)).firstOrNull(::verified)
+            val temporary = File.createTempFile(".stage-", ".tmp", output)
+            try {
+                if (local != null) local.copyTo(temporary, overwrite = true)
+                else URI("${lines.first()}/$name").toURL().openConnection().apply {
+                    connectTimeout = 20_000
+                    readTimeout = 60_000
+                }.getInputStream().use { input ->
+                    temporary.outputStream().use { input.copyTo(it) }
+                }
+                check(verified(temporary)) { "Bundled ASR checksum/size mismatch: $name" }
+                Files.move(temporary.toPath(), target.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+            } finally {
+                temporary.delete()
+            }
+        }
+        modelManifest.copyTo(output.resolve("manifest.tsv"), overwrite = true)
+    }
 }
 
 val nativeStagePath = providers.gradleProperty("openlessNativeStage")
@@ -91,6 +148,7 @@ android {
             java.srcDir(stagedKotlin.get().asFile)
             aidl.srcDir(rootProject.file("aidl"))
             assets.srcDir(rootProject.file("assets"))
+            assets.srcDir(bundledModelAssets.get().asFile)
             assets.srcDir(nativeStage.orNull?.resolve("generatedAssets")
                 ?: layout.buildDirectory.dir("emptyNativeAssets").get().asFile)
             jniLibs.srcDir(nativeStage.orNull?.resolve("jniLibs")
@@ -159,7 +217,7 @@ tasks.register("exportRuntimeDependencies") {
     }
 }
 
-tasks.named("preBuild").configure { dependsOn(stageSharedKotlin) }
+tasks.named("preBuild").configure { dependsOn(stageSharedKotlin, stageBundledAsr) }
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     dependsOn(stageSharedKotlin)
 }

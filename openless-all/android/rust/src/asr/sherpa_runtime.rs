@@ -510,14 +510,8 @@ async fn load_model(alias: &str, _dir: &Path) -> Result<LoadedModel> {
 #[cfg(all(target_os = "android", target_arch = "aarch64"))]
 fn create_offline_recognizer(alias: &str, dir: &Path) -> Result<OfflineRecognizer> {
     let mut config = OfflineRecognizerConfig::default();
-    let default_num_threads = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(1, 4) as i32)
-        .unwrap_or(2);
-    config.model_config.num_threads = default_num_threads;
-    #[cfg(target_os = "windows")]
-    {
-        config.model_config.num_threads = 1;
-    }
+    config.model_config.num_threads =
+        super::inference_threads::configured_threads(option_env!("OPENLESS_ANDROID_ASR_THREADS"));
     config.model_config.provider = Some("cpu".into());
     match sherpa_target(alias)?.sherpa_family() {
         Some(openless_core::SherpaModelFamily::SenseVoice) => {
@@ -555,14 +549,6 @@ fn create_offline_recognizer(alias: &str, dir: &Path) -> Result<OfflineRecognize
                 max_new_tokens: QWEN3_ASR_MAX_NEW_TOKENS,
                 ..Default::default()
             };
-            #[cfg(target_os = "windows")]
-            {
-                config.model_config.num_threads = 1;
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                config.model_config.num_threads = 3;
-            }
         }
         Some(openless_core::SherpaModelFamily::Zipformer) => {
             anyhow::bail!("zipformer is not supported by offline batch M2")
@@ -581,9 +567,8 @@ fn create_offline_recognizer(alias: &str, dir: &Path) -> Result<OfflineRecognize
 #[cfg(all(target_os = "android", target_arch = "aarch64"))]
 fn create_online_recognizer(alias: &str, dir: &Path) -> Result<OnlineRecognizer> {
     let mut config = OnlineRecognizerConfig::default();
-    config.model_config.num_threads = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(1, 4) as i32)
-        .unwrap_or(2);
+    config.model_config.num_threads =
+        super::inference_threads::configured_threads(option_env!("OPENLESS_ANDROID_ASR_THREADS"));
     config.model_config.provider = Some("cpu".into());
     config.enable_endpoint = true;
     config.rule1_min_trailing_silence = 2.4;

@@ -439,6 +439,35 @@ impl ModelCatalog {
                 ],
             },
         );
+        // Same pinned Apache-2.0 artifacts as the PR #1544 ModelCatalog.
+        #[cfg(any(target_os = "android", test))]
+        {
+            let mut bundle = include_str!("zipformer-zh-14m.tsv").lines();
+            let base = bundle.next().expect("built-in Zipformer URL");
+            let files = bundle
+                .map(|line| {
+                    let mut columns = line.split('\t');
+                    let path = columns.next().expect("built-in Zipformer file");
+                    ModelFile {
+                        path: path.into(),
+                        url: format!("{base}/{path}"),
+                        size_bytes: columns.next().unwrap().parse().unwrap(),
+                        sha256: Some(columns.next().unwrap().into()),
+                    }
+                })
+                .collect();
+            add(
+                LocalAsrRuntime::SherpaOnnx,
+                crate::SHERPA_ZIPFORMER_ZH_14M_ID,
+                "csukuangfj/sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23",
+                None,
+                "Zipformer 14M Streaming (zh)",
+                "zipformer",
+                "online",
+                &["zh"],
+                ModelFileSelector::Pinned(files),
+            );
+        }
         entries.extend(crate::experimental_asr::catalog_entries());
         Self { entries }
     }
@@ -3169,6 +3198,31 @@ async fn wait_until_cancelled(cancelled: Arc<AtomicBool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_bundled_zipformer_matches_model_store_layout() {
+        let target = LocalAsrTarget::parse(
+            LocalAsrRuntime::SherpaOnnx,
+            crate::SHERPA_ZIPFORMER_ZH_14M_ID,
+        )
+        .unwrap();
+        assert_eq!(
+            target.sherpa_execution_mode(),
+            Some(crate::LocalAsrExecutionMode::Online)
+        );
+        let root = std::env::temp_dir().join("OpenLess/models");
+        let store = ModelStore::new(ModelStoreConfig::new(root.clone()).unwrap()).unwrap();
+        assert_eq!(
+            store.model_dir(&target).unwrap(),
+            root.join("sherpa-onnx/zipformer-zh-14m-streaming")
+        );
+        let entry = store.catalog().find(target.runtime, target.model_id()).unwrap();
+        let ModelFileSelector::Pinned(files) = &entry.selector else {
+            panic!("expected pinned files")
+        };
+        assert_eq!(files.len(), 4);
+        assert_eq!(files.iter().map(|file| file.size_bytes).sum::<u64>(), 30_975_688);
+    }
 
     #[test]
     fn experimental_ranges_are_bounded_without_changing_windows_transfers() {

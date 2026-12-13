@@ -303,7 +303,7 @@ pub use less_computer::LessComputerService;
 pub use local_asr_catalog::{
     normalize_foundry_language_hint, normalize_sherpa_language_hint, FoundryRuntimeSource,
     LocalAsrExecutionMode, LocalAsrMirror, LocalAsrModelId, LocalAsrRuntime, LocalAsrTarget,
-    SherpaModelFamily,
+    SherpaModelFamily, SHERPA_ZIPFORMER_ZH_14M_ID,
 };
 pub use local_asr_service::{
     LocalAsrRuntimeLease, ModelPrepareProgressSink, ModelRuntimeAdapter, NativeModelState,
