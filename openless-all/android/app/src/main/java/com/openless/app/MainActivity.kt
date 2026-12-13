@@ -88,6 +88,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private var composeHost: ComposeMainHost? = null
     private var composeHistoryRestoration = HistoryRestoration("history", 0L, null)
     private var composeHistorySecondaryRestoration: HistorySecondaryRestoration? = null
+    private var composePrimaryFabMenuOpen = false
+    private var composeHistorySecondaryMenuOpen = false
+    private var composeHistorySecondaryLiftedRecordId: String? = null
+    private var composeHistorySecondarySelectionMode = false
     private var noticeDialog: android.app.AlertDialog? = null
     private val scrollPositions = mutableMapOf<String, Int>()
     private val backStack = ArrayDeque<String>()
@@ -275,6 +279,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                 outState.putString("compose.history.routeKey", hostRestoration.history.routeKey)
                 outState.putLong("compose.history.routeInstance", hostRestoration.history.routeInstance)
                 outState.putString("compose.history.selectedDetailId", hostRestoration.history.selectedDetailId)
+                outState.putBoolean("compose.primary.fabMenuOpen", hostRestoration.primaryFabMenuOpen)
+                outState.putBoolean("compose.history.secondary.menuOpen", hostRestoration.historySecondaryMenuOpen)
+                outState.putString("compose.history.secondary.liftedRecordId", hostRestoration.historySecondaryLiftedRecordId)
+                outState.putBoolean("compose.history.secondary.selectionMode", hostRestoration.historySecondarySelectionMode)
                 writeComposeHistorySecondary(outState, hostRestoration.historySecondary)
             }
             super.onSaveInstanceState(outState)
@@ -304,6 +312,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             initialRestoration = ComposeActivityRestoration.toCompose(restoration),
             initialHistoryRestoration = composeHistoryRestoration,
             initialHistorySecondaryRestoration = composeHistorySecondaryRestoration,
+            initialPrimaryFabMenuOpen = composePrimaryFabMenuOpen,
+            initialHistorySecondaryMenuOpen = composeHistorySecondaryMenuOpen,
+            initialHistorySecondaryLiftedRecordId = composeHistorySecondaryLiftedRecordId,
+            initialHistorySecondarySelectionMode = composeHistorySecondarySelectionMode,
             initialMigrationNotice = if (voiceEditNotice) {
                 voiceEditNotice = false
                 "Voice edit is being migrated. No external text will be read, replaced, or written."
@@ -413,6 +425,11 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             routeInstance = saved.getLong("compose.history.routeInstance", 0L),
             selectedDetailId = saved.getString("compose.history.selectedDetailId"),
         )
+        composePrimaryFabMenuOpen = saved.getBoolean("compose.primary.fabMenuOpen", false)
+        composeHistorySecondaryMenuOpen = saved.getBoolean("compose.history.secondary.menuOpen", false)
+        composeHistorySecondaryLiftedRecordId = saved.getString("compose.history.secondary.liftedRecordId")
+            ?.takeIf(String::isNotBlank)
+        composeHistorySecondarySelectionMode = saved.getBoolean("compose.history.secondary.selectionMode", false)
         if (!saved.getBoolean("compose.history.secondary.present", false)) return
         val entry = saved.getString("compose.history.secondary.entry")
             ?.let { value -> HistorySecondaryEntry.values().firstOrNull { it.name == value } }

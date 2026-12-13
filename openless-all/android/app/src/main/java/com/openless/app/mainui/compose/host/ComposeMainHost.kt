@@ -109,6 +109,10 @@ class ComposeMainHost(
     private val initialRestoration: Issue14Restoration,
     private val initialHistoryRestoration: HistoryRestoration = HistoryRestoration("history", 0L, null),
     private val initialHistorySecondaryRestoration: HistorySecondaryRestoration? = null,
+    private val initialPrimaryFabMenuOpen: Boolean = false,
+    private val initialHistorySecondaryMenuOpen: Boolean = false,
+    private val initialHistorySecondaryLiftedRecordId: String? = null,
+    private val initialHistorySecondarySelectionMode: Boolean = false,
     initialMigrationNotice: String? = null,
     private val onReturnToViews: (String) -> Unit,
     private val onHistoryEffect: (ComposeHostHistoryEffect) -> Unit = {},
@@ -119,6 +123,10 @@ class ComposeMainHost(
             normalizedInitialRestoration,
             initialMigrationNotice,
             initialHistorySecondaryRestoration,
+            initialPrimaryFabMenuOpen,
+            initialHistorySecondaryMenuOpen,
+            initialHistorySecondaryLiftedRecordId,
+            initialHistorySecondarySelectionMode,
         ),
     )
     private val adapter = Issue14LifecycleAdapter(
@@ -147,6 +155,10 @@ class ComposeMainHost(
         initial = normalizedInitialRestoration,
         initialHistory = initialHistoryRestoration,
         initialHistorySecondary = initialHistorySecondaryRestoration,
+        initialPrimaryFabMenuOpen = initialPrimaryFabMenuOpen,
+        initialHistorySecondaryMenuOpen = initialHistorySecondaryMenuOpen,
+        initialHistorySecondaryLiftedRecordId = initialHistorySecondaryLiftedRecordId,
+        initialHistorySecondarySelectionMode = initialHistorySecondarySelectionMode,
     )
     private var started = false
     private var closed = false
@@ -468,6 +480,10 @@ class ComposeMainHost(
         bridge = snapshot(),
         history = historyHolder.saveRestoration(),
         historySecondary = state.historySecondary?.toHistorySecondaryRestoration(),
+        primaryFabMenuOpen = state.primaryNavigation.fabMenuOpen,
+        historySecondaryMenuOpen = state.historySecondary?.menuOpen == true,
+        historySecondaryLiftedRecordId = state.historySecondary?.liftedRecordId,
+        historySecondarySelectionMode = state.historySecondary?.selection?.isSelecting == true,
     )
 
     private fun openHistorySecondary(entry: HistorySecondaryEntry) {
@@ -531,6 +547,10 @@ internal fun composeHostStateForInitialFrame(
     restoration: Issue14Restoration,
     migrationNotice: String?,
     historySecondaryRestoration: HistorySecondaryRestoration? = null,
+    primaryFabMenuOpen: Boolean = false,
+    historySecondaryMenuOpen: Boolean = false,
+    historySecondaryLiftedRecordId: String? = null,
+    historySecondarySelectionMode: Boolean = false,
 ): ComposeHostState {
     val normalized = ComposeActivityRestoration.toCompose(restoration)
     return ComposeHostState(
@@ -549,9 +569,15 @@ internal fun composeHostStateForInitialFrame(
                 section = normalized.section,
                 backStack = normalized.backStack,
             ),
-            com.openless.app.mainui.compose.navigation.PrimaryNavigationState.initial(),
+            com.openless.app.mainui.compose.navigation.PrimaryNavigationState.initial().copy(
+                fabMenuOpen = primaryFabMenuOpen,
+            ),
         ),
-        historySecondary = historySecondaryRestoration?.toHistorySecondaryUiState(),
+        historySecondary = historySecondaryRestoration?.toHistorySecondaryUiState(
+            menuOpen = historySecondaryMenuOpen,
+            liftedRecordId = historySecondaryLiftedRecordId,
+            selectionMode = historySecondarySelectionMode,
+        ),
         migrationNotice = migrationNotice,
     )
 }
@@ -597,14 +623,20 @@ internal fun secondaryBackIntent(
     else -> null
 }
 
-internal fun HistorySecondaryRestoration.toHistorySecondaryUiState(): HistorySecondaryUiState =
+internal fun HistorySecondaryRestoration.toHistorySecondaryUiState(
+    menuOpen: Boolean = false,
+    liftedRecordId: String? = null,
+    selectionMode: Boolean = false,
+): HistorySecondaryUiState =
     HistorySecondaryUiState(
         route = route,
         query = truncateHistoryQuery(query),
+        menuOpen = menuOpen,
         selection = HistorySelectionState(
             selectedIds = selectedIds,
-            isSelecting = selectedIds.isNotEmpty(),
+            isSelecting = selectionMode || selectedIds.isNotEmpty(),
         ),
+        liftedRecordId = liftedRecordId,
         detailOpen = route is HistorySecondaryRoute.Detail,
     )
 
@@ -620,11 +652,19 @@ internal class ComposeHostRestorationLedger(
     initial: Issue14Restoration,
     initialHistory: HistoryRestoration = HistoryRestoration("history", 0L, null),
     initialHistorySecondary: HistorySecondaryRestoration? = null,
+    initialPrimaryFabMenuOpen: Boolean = false,
+    initialHistorySecondaryMenuOpen: Boolean = false,
+    initialHistorySecondaryLiftedRecordId: String? = null,
+    initialHistorySecondarySelectionMode: Boolean = false,
 ) {
     var current: Issue14Restoration = initial
         private set
     private var history: HistoryRestoration = initialHistory
     private var historySecondary: HistorySecondaryRestoration? = initialHistorySecondary
+    private var primaryFabMenuOpen: Boolean = initialPrimaryFabMenuOpen
+    private var historySecondaryMenuOpen: Boolean = initialHistorySecondaryMenuOpen
+    private var historySecondaryLiftedRecordId: String? = initialHistorySecondaryLiftedRecordId
+    private var historySecondarySelectionMode: Boolean = initialHistorySecondarySelectionMode
 
     fun capture(value: Issue14Restoration) {
         current = value
@@ -634,9 +674,21 @@ internal class ComposeHostRestorationLedger(
         current = value.bridge
         history = value.history
         historySecondary = value.historySecondary
+        primaryFabMenuOpen = value.primaryFabMenuOpen
+        historySecondaryMenuOpen = value.historySecondaryMenuOpen
+        historySecondaryLiftedRecordId = value.historySecondaryLiftedRecordId
+        historySecondarySelectionMode = value.historySecondarySelectionMode
     }
 
     fun forStart(): Issue14Restoration = current
 
-    fun hostCurrent(): ComposeHostRestoration = ComposeHostRestoration(current, history, historySecondary)
+    fun hostCurrent(): ComposeHostRestoration = ComposeHostRestoration(
+        bridge = current,
+        history = history,
+        historySecondary = historySecondary,
+        primaryFabMenuOpen = primaryFabMenuOpen,
+        historySecondaryMenuOpen = historySecondaryMenuOpen,
+        historySecondaryLiftedRecordId = historySecondaryLiftedRecordId,
+        historySecondarySelectionMode = historySecondarySelectionMode,
+    )
 }

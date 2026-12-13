@@ -278,6 +278,29 @@ class HostModeTest {
         )
     }
 
+    @Test fun hostRestorationProjectsTransientHistoryAndFabState() {
+        val secondary = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRestoration(
+            route = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute.List(
+                HistorySecondaryEntry.GLOBAL_FAB,
+            ),
+            query = "needle",
+            selectedIds = emptySet(),
+        )
+        val projected = composeHostStateForInitialFrame(
+            Issue14Restoration("overview", "my-styles", emptyMap(), emptyList(), false),
+            migrationNotice = null,
+            historySecondaryRestoration = secondary,
+            primaryFabMenuOpen = true,
+            historySecondaryMenuOpen = true,
+            historySecondaryLiftedRecordId = "lifted",
+            historySecondarySelectionMode = true,
+        )
+        assertTrue(projected.primaryNavigation.fabMenuOpen)
+        assertTrue(projected.historySecondary?.menuOpen == true)
+        assertEquals("lifted", projected.historySecondary?.liftedRecordId)
+        assertTrue(projected.historySecondary?.selection?.isSelecting == true)
+    }
+
     @Test fun secondaryBackConsumesSubmodesInFixedPrecedence() {
         assertEquals(
             com.openless.app.mainui.compose.secondary.history.HistorySecondaryIntent.DismissPeel,

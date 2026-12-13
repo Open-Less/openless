@@ -9,6 +9,10 @@ data class ComposeHostRestoration(
     val bridge: Issue14Restoration,
     val history: HistoryRestoration = HistoryRestoration("history", 0L, null),
     val historySecondary: HistorySecondaryRestoration? = null,
+    val primaryFabMenuOpen: Boolean = false,
+    val historySecondaryMenuOpen: Boolean = false,
+    val historySecondaryLiftedRecordId: String? = null,
+    val historySecondarySelectionMode: Boolean = false,
 )
 
 /** Exact conversion to the existing Activity/View restoration representation. */
