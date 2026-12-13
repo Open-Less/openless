@@ -515,7 +515,7 @@ impl Styles {
                 egui::Button::new(caption)
             } else {
                 egui::Button::new(caption.color(egui::Color32::WHITE))
-                    .fill(egui::Color32::from_rgb(59, 130, 246))
+                    .fill(crate::ui::primary_fill(ui))
             };
             if ui
                 .add_enabled(enabled, button.corner_radius(15).wrap())
@@ -683,12 +683,13 @@ fn icon_label_button(
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     if primary {
-        let blue = if enabled && response.hovered() {
-            egui::Color32::from_rgb(37, 99, 235)
+        let base = crate::ui::primary_fill(ui);
+        let fill = if enabled && response.hovered() {
+            base.lerp_to_gamma(ink, 0.12)
         } else {
-            egui::Color32::from_rgb(59, 130, 246)
+            base
         };
-        ui.painter().rect_filled(rect, 20, blue);
+        ui.painter().rect_filled(rect, 20, fill);
         if response.has_focus() {
             ui.painter().rect_stroke(
                 rect,

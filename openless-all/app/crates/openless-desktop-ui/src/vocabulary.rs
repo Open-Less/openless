@@ -188,7 +188,7 @@ impl Vocabulary {
                     |ui| {
                         let primary =
                             egui::Button::new(RichText::new(add).color(egui::Color32::WHITE))
-                                .fill(egui::Color32::from_rgb(59, 130, 246))
+                                .fill(crate::ui::primary_fill(ui))
                                 .corner_radius(15);
                         if ui.add(primary).clicked() {
                             self.editor = Some(Editor::new(None, ""));

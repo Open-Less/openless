@@ -106,9 +106,7 @@ fn add_button(ui: &mut Ui, label: &str, primary: bool, enabled: bool, width: f32
         .wrap()
         .min_size(vec2(width, if primary { 40.0 } else { 26.0 }));
     if primary {
-        button = button
-            .fill(Color32::from_rgb(55, 126, 244))
-            .corner_radius(20);
+        button = button.fill(design::primary_fill(ui)).corner_radius(20);
     } else {
         button = button.frame(false);
     }

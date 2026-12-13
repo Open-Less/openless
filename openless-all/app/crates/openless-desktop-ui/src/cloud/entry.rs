@@ -66,7 +66,31 @@ pub(crate) struct Welcome {
 
 impl Welcome {
     pub(crate) fn show(&mut self, ui: &mut Ui, view: &mut View<'_>) -> bool {
-        if ui.button(view.t("cloudSync.restore")).clicked() {
+        let ink = ui.visuals().text_color();
+        let border = if ui.visuals().dark_mode {
+            egui::Color32::from_rgb(63, 63, 70)
+        } else {
+            egui::Color32::from_rgb(212, 212, 216)
+        };
+        let icon = egui::Atom::paint(egui::Vec2::splat(16.0), move |ui, args| {
+            crate::icons::paint(ui, "cloud", args.rect.center(), 16.0, ink);
+        });
+        let label = egui::RichText::new(view.t("cloudSync.restore"))
+            .font(crate::ui::semibold(14.0))
+            .color(ink);
+        let restore = ui.scope(|ui| {
+            ui.spacing_mut().button_padding.x = 18.0;
+            ui.visuals_mut().widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+            ui.add(
+                egui::Button::new((icon, label))
+                    .gap(4.0)
+                    .wrap()
+                    .min_size(egui::vec2(0.0, 40.0))
+                    .corner_radius(20)
+                    .stroke(egui::Stroke::new(1.0, border)),
+            )
+        });
+        if restore.inner.clicked() {
             self.dialog = Some(Cloud::default());
             view.actions
                 .invalidate

@@ -99,7 +99,7 @@ impl Draft {
                 .is_none_or(|rule| word(rule) != pattern || rule["replacement"] != replacement);
             let ready = valid && changed && !pattern.is_empty() && !stale && duplicate.is_none();
             let add = egui::Button::new(RichText::new(label).color(egui::Color32::WHITE))
-                .fill(egui::Color32::from_rgb(59, 130, 246))
+                .fill(crate::ui::primary_fill(ui))
                 .corner_radius(15);
             if (ui.add_enabled(ready, add).clicked() || (enter && last.lost_focus()))
                 && ready

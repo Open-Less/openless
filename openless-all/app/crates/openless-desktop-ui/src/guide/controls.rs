@@ -8,9 +8,11 @@ pub(super) fn action(ui: &mut Ui, label: &str, icon: &str, primary: bool, enable
     } else {
         ui.visuals().weak_text_color()
     };
-    let text = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), design::medium(13.0), ink);
+    let text = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        design::semibold(if primary { 14.0 } else { 13.0 }),
+        ink,
+    );
     let icon_width = if icon.is_empty() { 0.0 } else { 21.0 };
     let padding = if primary { 18.0 } else { 10.0 };
     let size = vec2(
@@ -22,11 +24,15 @@ pub(super) fn action(ui: &mut Ui, label: &str, icon: &str, primary: bool, enable
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
         if primary {
-            let blue = Color32::from_rgb(55, 125, 245);
+            let base = design::primary_fill(ui);
             let hover = ui
                 .ctx()
                 .animate_bool(response.id.with("hover"), response.hovered());
-            let fill = blue.lerp_to_gamma(Color32::from_rgb(37, 99, 235), hover);
+            let fill = if response.is_pointer_button_down_on() {
+                base.lerp_to_gamma(Color32::BLACK, 0.20)
+            } else {
+                base.lerp_to_gamma(ink, 0.12 * hover)
+            };
             ui.painter().rect_filled(rect, 15, fill);
         }
         if response.has_focus() && !response.hovered() {

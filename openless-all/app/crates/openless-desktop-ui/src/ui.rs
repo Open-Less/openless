@@ -20,6 +20,14 @@ pub(crate) fn sidebar(ui: &Ui) -> Color32 {
     }
 }
 
+pub(crate) fn primary_fill(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(59, 130, 246)
+    } else {
+        ui.visuals().text_color()
+    }
+}
+
 pub(crate) fn secondary(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
         Color32::from_rgb(212, 212, 216)
@@ -154,8 +162,7 @@ pub(crate) fn round_button(ui: &mut Ui, name: &str, label: &str, primary: bool) 
         18.0
     };
     let color = if primary {
-        ui.painter()
-            .circle_filled(center, radius, ui.visuals().hyperlink_color);
+        ui.painter().circle_filled(center, radius, primary_fill(ui));
         Color32::WHITE
     } else {
         if response.hovered() || response.has_focus() {

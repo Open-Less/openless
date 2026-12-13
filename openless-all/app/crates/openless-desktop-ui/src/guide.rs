@@ -442,7 +442,7 @@ impl Guide {
         let height = if split {
             max_height.min(420.0)
         } else {
-            (ui.ctx().content_rect().height() - 340.0)
+            (ui.ctx().content_rect().height() * ui.ctx().zoom_factor() - 340.0)
                 .clamp(160.0, 370.0)
                 .min(max_height)
         };
@@ -510,6 +510,7 @@ impl Guide {
                             {
                                 advance = Some("done");
                             }
+                            ui.add_space(14.0);
                             self.welcome.show(ui, view);
                         }
                         Step::Microphone | Step::Accessibility => {
