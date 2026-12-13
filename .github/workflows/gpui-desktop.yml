@@ -61,7 +61,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libxcb-shape0-dev libxcb-xfixes0-dev \
             libxkbcommon-x11-dev libfontconfig-dev libvulkan-dev mesa-vulkan-drivers \
             vulkan-tools xvfb xauth openbox xdotool dbus-x11 fonts-noto-cjk \
-            pulseaudio pulseaudio-utils scrot python3-tk weston rpm
+            pulseaudio pulseaudio-utils scrot python3-tk weston rpm tesseract-ocr tesseract-ocr-chi-sim
       - name: Check graphics and audio
         run: |
           case "$RUNNER_OS" in
@@ -83,24 +83,29 @@ jobs:
         with:
           node-version: 24
       - name: Build native desktop
-        if: hashFiles('openless-all/app/crates/openless-gpui/src/main.rs') != ''
         run: |
           set -euo pipefail
           cd "$APP"
           cargo +stable build --release --locked --bin openless
+          cargo +stable test --release --locked --bin openless preferences::
       - name: Exercise native windows
-        if: hashFiles('openless-all/app/crates/openless-gpui/src/main.rs') != ''
         run: |
           set -euo pipefail
-          python -m venv "$RUN_ROOT/venv"
+          python3 -m venv "$RUN_ROOT/venv"
           if [[ "$RUNNER_OS" == Windows ]]; then
+            choco install tesseract -y --no-progress
+            export PATH="/c/Program Files/Tesseract-OCR:$PATH"
             source "$RUN_ROOT/venv/Scripts/activate"
             exe="$CARGO_TARGET_DIR/release/openless.exe"
           else
             source "$RUN_ROOT/venv/bin/activate"
             exe="$CARGO_TARGET_DIR/release/openless"
           fi
-          python -m pip install pillow psutil pyautogui
+          python -m pip install pillow psutil
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            command -v tesseract || brew install tesseract
+            python -m pip install pyobjc-framework-Quartz
+          fi
           export OPENLESS_DATA_DIR="$RUN_ROOT/profile"
           exercise=(python scripts/qa/gpui-desktop.py --bin "$exe" --out "$RUN_ROOT/report/desktop" --suite "$SUITE")
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -120,7 +125,7 @@ jobs:
       - name: Clean up this job
         if: always() && env.RUN_ROOT != ''
         run: |
-          python - <<'PY'
+          python3 - <<'PY'
           import os, pathlib, shutil
           root = pathlib.Path(os.environ["RUN_ROOT"]).resolve()
           if root.parent == pathlib.Path(os.environ["RUNNER_TEMP"]).resolve() and root.name.startswith("gpui."):

@@ -1,0 +1,119 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+mod desktop;
+#[cfg(target_os = "linux")]
+mod linux;
+mod locale;
+#[cfg(not(target_os = "linux"))]
+mod native;
+mod preferences;
+mod service;
+
+use anyhow::Result;
+use gpui::{
+    App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+};
+use gpui_component::Root;
+use openless_core::{BackendEvent, ports::HostAction};
+use service::Data;
+use std::sync::Arc;
+
+enum Message {
+    Core(Box<BackendEvent>),
+    Resync,
+    Loaded(u64, Result<Data>),
+    Finished(u64, Result<()>),
+    Failure(String),
+    Host(HostAction),
+    ActivateStyle(String),
+    PreviousStyle,
+    Quit,
+}
+
+fn main() -> Result<()> {
+    let executor = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("openless")
+        .build()?;
+    let _entered = executor.enter();
+    let (send, receive) = async_channel::bounded(128);
+    #[cfg(target_os = "linux")]
+    let dir = linux::data_dir()?;
+    #[cfg(not(target_os = "linux"))]
+    let dir = native::data_dir()?;
+    #[cfg(target_os = "linux")]
+    let Some(host) = linux::Host::open(&dir, &executor)? else {
+        return Ok(());
+    };
+    #[cfg(target_os = "linux")]
+    let backend = host.backend.clone();
+    #[cfg(not(target_os = "linux"))]
+    let backend = native::open(&dir)?;
+    #[cfg(not(target_os = "linux"))]
+    executor.block_on(backend.start())?;
+    let settings = preferences::load(&dir).map_err(anyhow::Error::msg)?;
+    let mut events = backend.subscribe();
+    let updates = send.clone();
+    let listener = executor.spawn(async move {
+        loop {
+            let message = match events.recv().await {
+                Ok(event) => Message::Core(Box::new(event)),
+                Err(openless_core::EventRecvError::Lagged(_)) => Message::Resync,
+                Err(openless_core::EventRecvError::Closed) => break,
+                Err(openless_core::EventRecvError::Empty) => continue,
+            };
+            if updates.send(message).await.is_err() {
+                break;
+            }
+        }
+    });
+    #[cfg(target_os = "linux")]
+    let worker = host.serve(send.clone(), executor.handle().clone());
+    let app_backend = Arc::clone(&backend);
+    let notify = send.clone();
+    Application::new()
+        .with_assets(gpui_component_assets::Assets)
+        .run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            let bounds = Bounds::centered(None, size(px(1060.), px(740.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(640.), px(480.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("OpenLess".into()),
+                    ..Default::default()
+                }),
+                app_id: Some("openless".into()),
+                ..Default::default()
+            };
+            if let Err(error) = cx.open_window(options, move |window, cx| {
+                let view = cx.new(|cx| {
+                    desktop::Desktop::new(app_backend, settings, notify, receive, window, cx)
+                });
+                cx.new(|cx| Root::new(view, window, cx))
+            }) {
+                eprintln!("OpenLess window: {error}");
+                cx.quit();
+                return;
+            }
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
+    send.close();
+    listener.abort();
+    #[cfg(target_os = "linux")]
+    {
+        worker.thread().unpark();
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("Linux desktop worker panicked"))?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    executor.block_on(backend.shutdown())?;
+    Ok(())
+}

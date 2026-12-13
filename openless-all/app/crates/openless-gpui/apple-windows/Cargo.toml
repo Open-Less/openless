@@ -23,7 +23,7 @@ gpui = "=0.2.2"
 gpui-component = "=0.5.1"
 gpui-component-assets = "=0.5.1"
 openless-core = { path = "../../openless-core", features = ["ask-attachments"] }
-openless-tauri-shared = { path = "../../openless-tauri-shared" }
+openless-gpui-native = { path = "../src/native" }
 global-hotkey = "0.6"
 tray-icon = "0.21"
 rusqlite = { version = "0.37", features = ["bundled"] }
@@ -31,6 +31,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sys-locale = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+rusty-leveldb = "=3.0.3"
+snap = "1"
+zstd = "0.13"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+sha2 = "0.10"
+base64 = "0.22"
 
 [profile.release]
 strip = "symbols"

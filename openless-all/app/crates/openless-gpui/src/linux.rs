@@ -1,0 +1,109 @@
+use std::{path::PathBuf, sync::Arc, thread, time::Duration};
+
+use anyhow::{Context, Result};
+use async_channel::Sender;
+use openless_core::{BackendConfig, OpenLessBackend, ports::HostAction};
+use openless_linux_host::{
+    Fcitx5HotkeyListener, LinuxBackendBuilder, LinuxCapabilitySnapshot, LinuxHostActions,
+    LinuxLaunchIntent, LinuxNativeRuntime, LinuxTextInserter, LinuxTray, SingleInstanceBroker,
+    SingleInstanceRole, TextAccess, TrayCommand,
+};
+
+use crate::Message;
+
+pub fn data_dir() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("OPENLESS_DATA_DIR") {
+        return Ok(dir.into());
+    }
+    let base = match std::env::var_os("XDG_DATA_HOME") {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os("HOME").context("HOME")?).join(".local/share"),
+    };
+    Ok(base.join(openless_linux_host::INSTALL_DIRECTORY))
+}
+
+pub struct Host {
+    pub backend: Arc<OpenLessBackend>,
+    runtime: LinuxNativeRuntime,
+    tray: Option<LinuxTray>,
+}
+
+impl Host {
+    pub fn open(dir: &std::path::Path, executor: &tokio::runtime::Runtime) -> Result<Option<Self>> {
+        std::fs::create_dir_all(dir)?;
+        let args: Vec<_> = std::env::args().collect();
+        let intent = LinuxLaunchIntent::from_args(&args);
+        let broker = match SingleInstanceBroker::acquire_or_forward(
+            &dir.join("desktop.lock"),
+            &dir.join("desktop.sock"),
+            intent.clone(),
+        )? {
+            SingleInstanceRole::Primary(broker) => Arc::new(broker),
+            SingleInstanceRole::Forwarded => return Ok(None),
+        };
+        let profile = openless_linux_host::linux_platform_profile(
+            LinuxCapabilitySnapshot::detect(true).capabilities,
+        );
+        let config = BackendConfig {
+            data_dir: dir.to_owned(),
+            cache_dir: dir.join("cache"),
+            home_dir: std::env::var_os("HOME").map(PathBuf::from),
+            locale: sys_locale::get_locale().unwrap_or_else(|| "en-US".into()),
+            ..BackendConfig::for_profile(profile)
+        };
+        let parts = LinuxBackendBuilder::from_shared_providers(config)?
+            .with_text_inserter(Arc::new(LinuxTextInserter::new(Arc::new(
+                TextAccess::default(),
+            ))))
+            .with_host_actions(Arc::new(LinuxHostActions::new(None)))
+            .build()?;
+        let hotkeys = openless_linux_host::fcitx5_available()
+            .then(Fcitx5HotkeyListener::start)
+            .and_then(Result::ok);
+        let runtime = executor.block_on(LinuxNativeRuntime::start(parts, Some(broker), hotkeys))?;
+        if let LinuxLaunchIntent::Cli(_) = &intent {
+            executor.block_on(runtime.host().dispatch_launch_intent(intent))?;
+        }
+        Ok(Some(Self {
+            backend: runtime.host().backend().clone(),
+            runtime,
+            tray: LinuxTray::start().ok(),
+        }))
+    }
+
+    pub fn serve(
+        self,
+        sender: Sender<Message>,
+        executor: tokio::runtime::Handle,
+    ) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            self.runtime.set_hotkey_waker(thread::current());
+            while !sender.is_closed() {
+                let result = executor.block_on(self.runtime.pump());
+                for error in result.errors {
+                    let _ = sender.send_blocking(Message::Failure(error.to_string()));
+                }
+                self.runtime.host_actions().drain(|action| {
+                    let _ = sender.send_blocking(Message::Host(action));
+                });
+                if let Some(tray) = &self.tray {
+                    tray.drain(|command| {
+                        let message = match command {
+                            TrayCommand::Quit => Message::Quit,
+                            TrayCommand::ShowMain => Message::Host(HostAction::ShowMain),
+                            TrayCommand::SelectStyle(id) => Message::ActivateStyle(id),
+                            TrayCommand::ActivatePreviousStyle => Message::PreviousStyle,
+                            TrayCommand::SelectMicrophone(_) => return,
+                        };
+                        let _ = sender.send_blocking(message);
+                    });
+                }
+                // Fcitx wakes this thread directly. The tray and launcher only expose drain().
+                thread::park_timeout(Duration::from_millis(200));
+            }
+            if let Err(error) = executor.block_on(self.runtime.shutdown()) {
+                eprintln!("OpenLess shutdown failed: {error}");
+            }
+        })
+    }
+}

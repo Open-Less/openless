@@ -27,7 +27,12 @@ impl Catalog {
             };
         }
         let source = match language.split('-').next().unwrap_or_default() {
-            "zh" if ["hant", "tw", "hk", "mo"].iter().any(|s| language.contains(s)) => catalog!("zh-TW"),
+            "zh" if ["hant", "tw", "hk", "mo"]
+                .iter()
+                .any(|s| language.contains(s)) =>
+            {
+                catalog!("zh-TW")
+            }
             "zh" => catalog!("zh-CN"),
             "ja" => catalog!("ja"),
             "ko" => catalog!("ko"),
@@ -40,7 +45,9 @@ impl Catalog {
     }
 
     pub fn text(&self, key: &str) -> String {
-        let value = key.split('.').try_fold(&self.0, |node, field| node.get(field));
+        let value = key
+            .split('.')
+            .try_fold(&self.0, |node, field| node.get(field));
         value.and_then(Value::as_str).unwrap_or(key).to_owned()
     }
 }

@@ -1,0 +1,146 @@
+use anyhow::Result;
+use openless_core::{
+    ActivityDay, ChannelKind, ChannelSummary, CorrectionRule, CredentialsStatus, DictationSession,
+    DictionaryEntry, HistorySource, LocalAsrModel, LocalAsrRuntime, MarketplaceListItem,
+    MarketplaceQuery, OpenLessBackend, QaSnapshot, app_style_routing::AppStyleRouting,
+    style_packs::StylePack,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Overview,
+    History,
+    Vocabulary,
+    Styles,
+    Marketplace,
+    AppStyles,
+    Ask,
+    Corrections,
+    Translation,
+    QuickNote,
+    Services,
+    Models,
+    Settings,
+}
+
+impl Page {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Overview => "overview.title",
+            Self::History => "history.title",
+            Self::Vocabulary => "vocab.title",
+            Self::Styles => "style.title",
+            Self::Marketplace => "marketplace.title",
+            Self::AppStyles => "appStyles.title",
+            Self::Ask => "nav.selectionAsk",
+            Self::Corrections => "nav.corrections",
+            Self::Translation => "translation.title",
+            Self::QuickNote => "quickNote.title",
+            Self::Services => "modal.sections.services",
+            Self::Models => "modal.serviceViews.models",
+            Self::Settings => "settings.title",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Data {
+    pub history: Vec<DictationSession>,
+    pub activity: Vec<ActivityDay>,
+    pub words: Vec<DictionaryEntry>,
+    pub rules: Vec<CorrectionRule>,
+    pub packs: Vec<StylePack>,
+    pub routing: Option<AppStyleRouting>,
+    pub marketplace: Vec<MarketplaceListItem>,
+    pub languages: Vec<String>,
+    pub selected_language: String,
+    pub credentials: Option<CredentialsStatus>,
+    pub channels: Vec<(ChannelKind, ChannelSummary)>,
+    pub models: Vec<LocalAsrModel>,
+    pub conversation: Option<QaSnapshot>,
+    pub microphones: Vec<String>,
+}
+
+impl Data {
+    pub async fn load(backend: &OpenLessBackend, page: Page, query: String) -> Result<Self> {
+        let mut data = Self::default();
+        match page {
+            Page::Overview => {
+                data.history = backend.list_history()?;
+                data.activity = backend.list_activity()?;
+                data.credentials = backend.get_credentials_status().await.ok();
+            }
+            Page::History | Page::QuickNote => {
+                data.history = backend.list_history()?;
+                if page == Page::QuickNote {
+                    data.history
+                        .retain(|entry| entry.source == HistorySource::QuickNote);
+                }
+            }
+            Page::Vocabulary => data.words = backend.list_vocabulary()?,
+            Page::Corrections => data.rules = backend.list_correction_rules()?,
+            Page::Styles | Page::AppStyles => {
+                data.packs =
+                    backend.list_style_packs(&backend.get_preferences().active_style_pack_id)?;
+                if page == Page::AppStyles {
+                    data.routing = Some(backend.app_style_routing()?);
+                }
+            }
+            Page::Marketplace => {
+                data.marketplace = backend
+                    .services()
+                    .marketplace
+                    .list(MarketplaceQuery {
+                        query: (!query.is_empty()).then_some(query),
+                        sort: None,
+                        limit: None,
+                    })
+                    .await?;
+            }
+            Page::Ask => data.conversation = Some(backend.services().qa.snapshot().await?),
+            Page::Translation => {
+                (data.languages, data.selected_language) = backend.list_translation_targets();
+            }
+            Page::Services => {
+                data.credentials = Some(backend.get_credentials_status().await?);
+                for kind in [ChannelKind::Asr, ChannelKind::Llm] {
+                    let channels = backend.list_channels(kind).await?;
+                    data.channels
+                        .extend(channels.into_iter().map(|channel| (kind, channel)));
+                }
+            }
+            Page::Models => {
+                let engine = &backend.services().local_asr;
+                #[cfg(target_os = "windows")]
+                let runtimes = [LocalAsrRuntime::Foundry, LocalAsrRuntime::SherpaOnnx];
+                #[cfg(target_os = "macos")]
+                let runtimes = [LocalAsrRuntime::Generic, LocalAsrRuntime::SherpaOnnx];
+                #[cfg(target_os = "linux")]
+                let runtimes = [LocalAsrRuntime::SherpaOnnx];
+                let mut failure = None;
+                for runtime in runtimes {
+                    match engine.list_models(runtime).await {
+                        Ok(models) => data.models.extend(models),
+                        Err(error) => failure = Some(error),
+                    }
+                }
+                if data.models.is_empty() {
+                    if let Some(error) = failure {
+                        return Err(error.into());
+                    }
+                }
+            }
+            Page::Settings => {
+                data.microphones = backend
+                    .services()
+                    .platform
+                    .microphone_devices()
+                    .await?
+                    .into_iter()
+                    .map(|device| device.name)
+                    .collect();
+            }
+        }
+        Ok(data)
+    }
+}

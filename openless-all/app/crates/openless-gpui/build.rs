@@ -2,8 +2,14 @@ use std::process::Command;
 
 fn main() {
     let root = std::path::Path::new(file!()).parent().unwrap();
-    println!("cargo:rerun-if-changed={}", root.join("../../src/i18n").display());
-    println!("cargo:rerun-if-changed={}", root.join("catalogs.mjs").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("../../src/i18n").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("catalogs.mjs").display()
+    );
     let status = Command::new("node")
         .arg(root.join("catalogs.mjs"))
         .status()

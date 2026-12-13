@@ -1,0 +1,57 @@
+[package]
+name = "openless-gpui-native"
+version = "2.0.5-Beta.1"
+edition = "2021"
+rust-version = "1.99"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[build-dependencies]
+cc = "1.1"
+
+[dependencies]
+openless-sherpa-engine = { path = "../../../openless-sherpa-engine" }
+openless-core = { path = "../../../openless-core", features = ["ask-attachments"] }
+openless-tauri-shared = { path = "../../../openless-tauri-shared" }
+cpal = { version = "=0.15.3", path = "../../../../vendor/cpal" }
+anyhow = "1"
+arboard = "3"
+futures-util = "0.3"
+log = "0.4"
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "1"
+tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+zip = "9.0.0"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+enigo = "0.3"
+foundry-local-sdk = { version = "=1.2.1", features = ["winml"] }
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
+windows-core = "0.58"
+windows = { version = "0.58", features = ["implement", "Win32_UI_Accessibility", "Win32_System_Variant", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging"] }
+winreg = "0.52"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+base64 = "0.22"
+zeroize = "1"
+block2 = "0.5"
+core-foundation = "0.10"
+core-graphics = "0.24"
+coreaudio-sys = "0.2"
+dispatch2 = "0.3"
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
+libc = "0.2"
+objc2 = { version = "0.5", features = ["exception"] }
+objc2-foundation = "0.2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream", "system-proxy", "native-tls"] }
+security-framework = "=3.7.0"
+url = "2"

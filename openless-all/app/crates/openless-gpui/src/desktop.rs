@@ -1,0 +1,439 @@
+mod actions;
+mod capsule;
+mod controls;
+mod dashboard;
+mod pages;
+
+use crate::{
+    Message,
+    locale::Catalog,
+    preferences::UiPreferences,
+    service::{Data, Page},
+};
+use async_channel::{Receiver, Sender};
+use capsule::Capsule;
+use controls::{Dialog, Palette};
+use gpui::{
+    AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent,
+    Render, Subscription, Window, WindowAppearance, div, prelude::*, px,
+};
+use gpui_component::{
+    Theme, ThemeMode,
+    input::{InputEvent, InputState},
+};
+use openless_core::{
+    BackendEventKind, DictationOutputTarget, DictationPhase, DictationStartOptions, HostAction,
+    OpenLessBackend, TranscriptAccumulator,
+};
+use std::{future::Future, sync::Arc};
+
+pub struct Desktop {
+    backend: Arc<OpenLessBackend>,
+    sender: Sender<Message>,
+    settings: UiPreferences,
+    catalog: Catalog,
+    colors: Palette,
+    focus: FocusHandle,
+    page: Page,
+    return_page: Page,
+    data: Data,
+    request: u64,
+    operation: u64,
+    clear_on_success: Option<(Page, String, String)>,
+    loading: bool,
+    pending: bool,
+    notice: Option<String>,
+    input: Entity<InputState>,
+    secondary: Entity<InputState>,
+    _input_events: Subscription,
+    dialog: Option<Dialog>,
+    dialog_field: Option<Entity<InputState>>,
+    selected: Option<String>,
+    expanded_style: bool,
+    expanded_tools: bool,
+    period: usize,
+    metric: usize,
+    capsule: Option<gpui::WindowHandle<Capsule>>,
+    transcript: TranscriptAccumulator,
+    session: Option<openless_core::SessionId>,
+}
+
+impl Desktop {
+    pub fn new(
+        backend: Arc<OpenLessBackend>,
+        settings: UiPreferences,
+        sender: Sender<Message>,
+        receiver: Receiver<Message>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let catalog = Catalog::new(&settings.locale);
+        let focus = cx.focus_handle();
+        window.focus(&focus);
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let secondary = cx.new(|cx| InputState::new(window, cx));
+        let input_events = cx.subscribe_in(&input, window, |view, _, event, window, cx| {
+            if view.dialog.is_some() {
+                return;
+            }
+            match event {
+                InputEvent::PressEnter { secondary: false } => view.submit(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            while let Ok(message) = receiver.recv().await {
+                if view
+                    .update_in(cx, |view, window, cx| {
+                        view.receive(message, window, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let mut view = Self {
+            backend,
+            sender,
+            settings,
+            catalog,
+            focus,
+            input,
+            secondary,
+            _input_events: input_events,
+            colors: Palette::light(),
+            page: Page::Overview,
+            return_page: Page::Overview,
+            data: Data::default(),
+            request: 0,
+            operation: 0,
+            clear_on_success: None,
+            loading: false,
+            pending: false,
+            notice: None,
+            dialog: None,
+            dialog_field: None,
+            selected: None,
+            expanded_tools: false,
+            expanded_style: false,
+            period: 7,
+            metric: 0,
+            capsule: None,
+            transcript: TranscriptAccumulator::default(),
+            session: None,
+        };
+        view.apply_theme(window, cx);
+        if !view.settings.onboarding_completed {
+            view.present(Dialog::Welcome, window, cx);
+        }
+        view.reload(cx);
+        view
+    }
+
+    fn t(&self, key: &str) -> String {
+        self.catalog.text(key)
+    }
+
+    fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dark = match self.settings.theme.as_str() {
+            "dark" => true,
+            "light" => false,
+            _ => matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
+        };
+        self.colors = if dark {
+            Palette::dark()
+        } else {
+            Palette::light()
+        };
+        let mode = if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        Theme::change(mode, Some(window), cx);
+        cx.notify();
+    }
+
+    fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != page {
+            if !matches!(self.page, Page::Settings | Page::Services | Page::Models) {
+                self.return_page = self.page;
+            }
+            self.page = page;
+            self.data = Data::default();
+            self.selected = None;
+            self.notice = None;
+            self.dialog = None;
+            self.clear_fields(window, cx);
+            window.focus(&self.focus);
+            self.expanded_style |=
+                matches!(page, Page::Styles | Page::AppStyles | Page::Marketplace);
+            self.expanded_tools |= matches!(
+                page,
+                Page::Ask | Page::Corrections | Page::Translation | Page::QuickNote
+            );
+        }
+        self.reload(cx);
+    }
+
+    fn clear_fields(&self, window: &mut Window, cx: &mut Context<Self>) {
+        for field in [&self.input, &self.secondary] {
+            field.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.request += 1;
+        self.loading = true;
+        let request = self.request;
+        let page = self.page;
+        let query = self.input.read(cx).value().trim().to_owned();
+        let backend = self.backend.clone();
+        let sender = self.sender.clone();
+        tokio::spawn(async move {
+            let data = Data::load(&backend, page, query).await;
+            let _ = sender.send(Message::Loaded(request, data)).await;
+        });
+        cx.notify();
+    }
+
+    fn perform<F>(&mut self, cx: &mut Context<Self>, task: F)
+    where
+        F: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        if self.pending {
+            return;
+        }
+        self.pending = true;
+        self.notice = None;
+        self.operation += 1;
+        let token = self.operation;
+        let sender = self.sender.clone();
+        tokio::spawn(async move {
+            let _ = sender.send(Message::Finished(token, task.await)).await;
+        });
+        cx.notify();
+    }
+
+    fn receive(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
+        match message {
+            Message::Loaded(request, result) if request == self.request => {
+                self.loading = false;
+                match result {
+                    Ok(data) => self.data = data,
+                    Err(error) => self.notice = Some(error.to_string()),
+                }
+            }
+            Message::Finished(token, result) if token == self.operation => {
+                self.pending = false;
+                match result {
+                    Ok(()) => {
+                        if let Some((page, input, secondary)) = self.clear_on_success.take() {
+                            if page == self.page
+                                && self.input.read(cx).value().as_ref() == input
+                                && self.secondary.read(cx).value().as_ref() == secondary
+                            {
+                                self.clear_fields(window, cx);
+                            }
+                        }
+                        if self.dialog.is_some() {
+                            self.dismiss(window, cx);
+                        }
+                        self.reload(cx);
+                    }
+                    Err(error) => {
+                        self.clear_on_success = None;
+                        self.notice = Some(error.to_string());
+                    }
+                }
+            }
+            Message::Loaded(..) | Message::Finished(..) => return,
+            Message::Failure(error) => self.notice = Some(error),
+            Message::Core(event) => match event.kind {
+                BackendEventKind::DictationStateChanged(_) => self.sync_capsule(window, cx),
+                BackendEventKind::TranscriptDelta(delta) if self.session == event.session_id => {
+                    if self.transcript.apply(&delta).is_ok() {
+                        self.sync_capsule(window, cx);
+                    }
+                }
+                BackendEventKind::HistoryChanged(_) | BackendEventKind::DictationCompleted(_)
+                    if matches!(self.page, Page::History | Page::QuickNote | Page::Overview) =>
+                {
+                    self.reload(cx)
+                }
+                BackendEventKind::VocabularyChanged(_)
+                    if matches!(self.page, Page::Vocabulary | Page::Corrections) =>
+                {
+                    self.reload(cx)
+                }
+                BackendEventKind::StylePacksChanged(_)
+                    if matches!(self.page, Page::Styles | Page::AppStyles) =>
+                {
+                    self.reload(cx)
+                }
+                BackendEventKind::CredentialsChanged(status) => {
+                    self.data.credentials = Some(status)
+                }
+                BackendEventKind::QaState(_) if self.page == Page::Ask => self.reload(cx),
+                BackendEventKind::PreferencesChanged(_) => self.reload(cx),
+                _ => return,
+            },
+            Message::Host(HostAction::ShowMain | HostAction::FocusMain) => window.activate_window(),
+            Message::Host(HostAction::ShowQa) => {
+                window.activate_window();
+                self.navigate(Page::Ask, window, cx);
+            }
+            Message::Host(HostAction::OpenExternalUrl(url)) => cx.open_url(&url),
+            Message::Host(HostAction::Notify(text)) => self.notice = Some(text),
+            Message::Host(_) => return,
+            Message::ActivateStyle(id) => {
+                let backend = self.backend.clone();
+                self.perform(cx, async move {
+                    backend.activate_style_pack(&id)?;
+                    Ok(())
+                });
+            }
+            Message::PreviousStyle => {
+                let backend = self.backend.clone();
+                self.perform(cx, async move {
+                    backend.activate_previous_style_pack()?;
+                    Ok(())
+                });
+            }
+            Message::Quit => cx.quit(),
+            Message::Resync => {
+                self.sync_capsule(window, cx);
+                self.reload(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn record(&self, quick_note: bool) {
+        let backend = self.backend.clone();
+        let sender = self.sender.clone();
+        let state = backend.snapshot().dictation;
+        tokio::spawn(async move {
+            let result = match (state.phase, state.session_id) {
+                (DictationPhase::Recording, Some(id)) => {
+                    backend.stop_dictation_session(id).await.map(|_| ())
+                }
+                (
+                    DictationPhase::Idle
+                    | DictationPhase::Cancelled
+                    | DictationPhase::Completed
+                    | DictationPhase::Failed,
+                    _,
+                ) => {
+                    let options = DictationStartOptions {
+                        output_target: if quick_note {
+                            DictationOutputTarget::QuickNote
+                        } else {
+                            DictationOutputTarget::ForegroundApp
+                        },
+                        insert_text: false,
+                        ..Default::default()
+                    };
+                    backend
+                        .start_dictation_with_options(options)
+                        .await
+                        .map(|_| ())
+                }
+                _ => return,
+            };
+            if let Err(error) = result {
+                let _ = sender.send(Message::Failure(error.to_string())).await;
+            }
+        });
+    }
+
+    fn copy(&mut self, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.notice = Some(self.t("common.copied"));
+        cx.notify();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let command = if cfg!(target_os = "macos") {
+            key.modifiers.platform
+        } else {
+            key.modifiers.control
+        };
+        match key.key.as_str() {
+            "escape" if self.dialog.is_some() => self.dismiss(window, cx),
+            "escape" if matches!(self.page, Page::Settings | Page::Services | Page::Models) => {
+                self.navigate(self.return_page, window, cx);
+            }
+            "escape" if self.selected.is_some() => {
+                self.selected = None;
+                cx.notify();
+            }
+            "," if command && self.dialog.is_none() => self.navigate(Page::Settings, window, cx),
+            "r" if command => self.reload(cx),
+            "k" if command && self.dialog.is_none() => {
+                self.navigate(Page::History, window, cx);
+                self.input.update(cx, |input, cx| input.focus(window, cx));
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+}
+
+impl Render for Desktop {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.colors;
+        let font_size = match self.settings.font_scale.as_str() {
+            "small" => 12.,
+            "medium" => 13.,
+            _ => 14.,
+        };
+        let mut content = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .px(px(24.))
+            .py(px(20.))
+            .gap(px(16.))
+            .child(self.header(cx));
+        if let Some(notice) = self.notice.clone() {
+            content = content.child(
+                self.row()
+                    .bg(palette.muted)
+                    .rounded_md()
+                    .px_3()
+                    .py_2()
+                    .child(div().flex_1().child(notice))
+                    .child(self.button("dismiss-notice", "×", cx, |view, _, cx| {
+                        view.notice = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        content = content.child(self.body(window, cx));
+        let mut root = div()
+            .size_full()
+            .relative()
+            .flex()
+            .overflow_hidden()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .text_size(px(font_size))
+            .text_color(palette.ink)
+            .bg(palette.surface)
+            .child(self.sidebar(window, cx))
+            .child(content);
+        if self.dialog.is_some() {
+            root = root.child(self.render_dialog(cx));
+        }
+        root
+    }
+}
