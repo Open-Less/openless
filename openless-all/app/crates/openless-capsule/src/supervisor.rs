@@ -1,13 +1,16 @@
-use crate::{Action, Frame, HostMessage, UiMessage, MAX_LINE_BYTES, PROTOCOL_VERSION};
-use std::{io, sync::Arc, time::Duration};
+use crate::{Action, Frame, HostMessage, Picker, UiMessage, MAX_LINE_BYTES, PROTOCOL_VERSION};
+use std::{io, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Duration};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
     sync::watch,
 };
 
+type Display = (Frame, Option<Picker>);
+
 pub struct CapsuleSupervisor {
-    frames: watch::Sender<Option<Frame>>,
+    ready: Arc<AtomicBool>,
+    frames: watch::Sender<Option<Display>>,
     error: watch::Receiver<Option<String>>,
 }
 impl CapsuleSupervisor {
@@ -19,7 +22,10 @@ impl CapsuleSupervisor {
     ) -> Self {
         let (frames, receiver) = watch::channel(None);
         let (status, error) = watch::channel(None);
+        let ready = Arc::new(AtomicBool::new(false));
+        let handshake = ready.clone();
         let on_health: HealthCallback = Arc::new(move |error| {
+            handshake.store(error.is_none(), Ordering::Release);
             if status.send_if_modified(|current| {
                 if *current == error {
                     return false;
@@ -30,14 +36,27 @@ impl CapsuleSupervisor {
                 on_health_change();
             }
         });
-        handle.spawn(supervise(executable, receiver, on_action, on_health));
-        Self { frames, error }
+        handle.spawn(supervise(executable, receiver, on_action, on_health, ready.clone()));
+        Self { frames, error, ready }
+    }
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
     }
     pub fn last_error(&self) -> Option<String> {
         self.error.borrow().clone()
     }
     pub fn present(&self, frame: Frame) {
-        self.frames.send_replace(frame.visible().then_some(frame));
+        self.present_with_picker(frame, None);
+    }
+    pub fn present_with_picker(&self, mut frame: Frame, picker: Option<Picker>) {
+        // Send only the readable tail, even when the recording lasts hours.
+        if let Some((start, _)) = frame.transcript.char_indices().rev().nth(255) {
+            frame.transcript.drain(..start);
+        }
+        if frame.transcript.contains(['\n', '\r']) {
+            frame.transcript = frame.transcript.replace(['\n', '\r'], " ");
+        }
+        self.frames.send_replace(frame.visible().then_some((frame, picker)));
     }
     pub fn stop(&self) {
         self.frames.send_replace(None);
@@ -96,9 +115,25 @@ async fn send(writer: &mut tokio::process::ChildStdin, message: HostMessage) -> 
     Ok(())
 }
 
+async fn send_latest(
+    input: &mut tokio::process::ChildStdin,
+    frames: &mut watch::Receiver<Option<Display>>,
+) -> io::Result<bool> {
+    let Some((frame, picker)) = frames.borrow_and_update().clone() else {
+        return Ok(false);
+    };
+    let message = HostMessage::Frame {
+        version: PROTOCOL_VERSION,
+        frame: Box::new(frame),
+        picker,
+    };
+    send(input, message).await?;
+    Ok(true)
+}
+
 async fn run_instance(
     command: &mut Command,
-    frames: &mut watch::Receiver<Option<Frame>>,
+    frames: &mut watch::Receiver<Option<Display>>,
     on_action: &Arc<dyn Fn(String, Action) + Send + Sync>,
     on_health: &HealthCallback,
 ) -> io::Result<()> {
@@ -114,7 +149,7 @@ async fn run_instance(
 
 async fn run_instance_with_handshake_timeout(
     command: &mut Command,
-    frames: &mut watch::Receiver<Option<Frame>>,
+    frames: &mut watch::Receiver<Option<Display>>,
     on_action: &Arc<dyn Fn(String, Action) + Send + Sync>,
     on_health: &HealthCallback,
     handshake_timeout: Duration,
@@ -147,22 +182,30 @@ async fn run_instance_with_handshake_timeout(
                 biased;
                 changed = frames.changed() => {
                     if changed.is_err() || frames.borrow().is_none() { return Ok(()); }
-                    if ready {
-                        let frame = frames.borrow_and_update().clone();
-                        if let Some(frame) = frame { send(&mut input, HostMessage::Frame { version: PROTOCOL_VERSION, frame: Box::new(frame) }).await?; }
+                    if ready && !send_latest(&mut input, frames).await? {
+                        return Ok(());
                     }
                 }
                 message = read_ui(&mut output, &mut message_bytes) => {
                     match message? {
                         Some(UiMessage::Ready { version }) if version == PROTOCOL_VERSION && !ready => {
+                            if !send_latest(&mut input, frames).await? {
+                                return Ok(());
+                            }
                             ready = true;
                             on_health(None);
-                            let frame = frames.borrow_and_update().clone();
-                            if let Some(frame) = frame { send(&mut input, HostMessage::Frame { version: PROTOCOL_VERSION, frame: Box::new(frame) }).await?; }
-                            else { return Ok(()); }
                         }
                         Some(UiMessage::Action { version, session_id, sequence, action }) if version == PROTOCOL_VERSION && ready => {
-                            let accepted = frames.borrow().as_ref().is_some_and(|frame| frame.accepts(&session_id, sequence, action));
+                            let accepted = frames.borrow().as_ref().is_some_and(|(frame, picker)| {
+                                frame.accepts(&session_id, sequence, action) && match action {
+                                    Action::Pick { token, index } => picker.as_ref()
+                                        .is_some_and(|menu| menu.token == token && index < menu.labels.len()),
+                                    Action::Dismiss { token } => picker.as_ref()
+                                        .is_some_and(|menu| menu.token == token),
+                                    Action::OpenLanguage => picker.is_none(),
+                                    _ => true,
+                                }
+                            });
                             if accepted { on_action(session_id, action); }
                         }
                         None => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "capsule helper exited")),
@@ -193,9 +236,10 @@ async fn run_instance_with_handshake_timeout(
 
 async fn supervise(
     executable: std::path::PathBuf,
-    mut frames: watch::Receiver<Option<Frame>>,
+    mut frames: watch::Receiver<Option<Display>>,
     on_action: Arc<dyn Fn(String, Action) + Send + Sync>,
     on_health: HealthCallback,
+    ready: Arc<AtomicBool>,
 ) {
     loop {
         while frames.borrow().is_none() {
@@ -206,21 +250,22 @@ async fn supervise(
         let session = frames
             .borrow_and_update()
             .as_ref()
-            .map(|frame| frame.session_id.clone());
+            .map(|(frame, _)| frame.session_id.clone());
         const HEALTHY_RESET_AFTER: Duration = Duration::from_secs(10);
         const MAX_RAPID_FAILURES: u32 = 2;
         let mut rapid_failures: u32 = 0;
         let mut failed = true;
         loop {
             let started_at = std::time::Instant::now();
-            match run_instance(
+            let result = run_instance(
                 &mut Command::new(&executable),
                 &mut frames,
                 &on_action,
                 &on_health,
             )
-            .await
-            {
+            .await;
+            ready.store(false, Ordering::Release);
+            match result {
                 Ok(()) => {
                     failed = false;
                     break;
@@ -242,7 +287,7 @@ async fn supervise(
                 }
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
-            if frames.borrow().as_ref().map(|frame| &frame.session_id) != session.as_ref() {
+            if frames.borrow().as_ref().map(|(frame, _)| &frame.session_id) != session.as_ref() {
                 failed = false;
                 break;
             }
@@ -251,7 +296,7 @@ async fn supervise(
             return;
         }
         if failed {
-            while frames.borrow().as_ref().map(|frame| &frame.session_id) == session.as_ref() {
+            while frames.borrow().as_ref().map(|(frame, _)| &frame.session_id) == session.as_ref() {
                 if frames.changed().await.is_err() {
                     return;
                 }
@@ -314,11 +359,11 @@ while IFS= read -r frame; do
 done
 "#).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let (tx, mut rx) = watch::channel(Some(recording("old", 1)));
+        let (tx, mut rx) = watch::channel(Some((recording("old", 1), None)));
         let mut current = recording("current", 7);
         current.state.phase = phase.into();
         current.processing_session_id = Some("background".into());
-        tx.send_replace(Some(current));
+        tx.send_replace(Some((current, None)));
         let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
         let callback: Arc<dyn Fn(String, Action) + Send + Sync> =
             Arc::new(move |session, action| {
@@ -361,7 +406,7 @@ done
 
     #[tokio::test]
     async fn idle_cancels_a_helper_before_the_ready_handshake() {
-        let (tx, mut rx) = watch::channel(Some(Frame {
+        let (tx, mut rx) = watch::channel(Some((Frame {
             session_id: "one".into(),
             sequence: 1,
             state: crate::CapsulePopupState {
@@ -379,7 +424,7 @@ done
             leaving: false,
             bounds: None,
             interactive: false,
-        }));
+        }, None)));
         let action: Arc<dyn Fn(String, Action) + Send + Sync> =
             Arc::new(|_, _| panic!("no UI action expected"));
         let task = tokio::spawn(async move {
@@ -479,7 +524,7 @@ mod health_tests {
 
     #[tokio::test]
     async fn successful_handshake_clears_failure_and_idle_reaps_the_child() {
-        let (frames, mut receiver) = watch::channel(Some(recording()));
+        let (frames, mut receiver) = watch::channel(Some((recording(), None)));
         let (status, mut health) = watch::channel(Some("previous startup failed".to_string()));
         let notify: HealthCallback = Arc::new(move |error| {
             status.send_replace(error);
@@ -512,7 +557,7 @@ mod health_tests {
 
     #[tokio::test]
     async fn unresponsive_helper_times_out_without_reporting_healthy() {
-        let (_frames, mut receiver) = watch::channel(Some(recording()));
+        let (_frames, mut receiver) = watch::channel(Some((recording(), None)));
         let notify: HealthCallback = Arc::new(|_| panic!("no Ready means no healthy status"));
         let action: Arc<dyn Fn(String, Action) + Send + Sync> =
             Arc::new(|_, _| panic!("unexpected action"));

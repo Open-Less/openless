@@ -6,7 +6,7 @@ use eframe::egui;
 use openless_capsule::pill::{self, DefaultCapsule};
 use openless_capsule::renderer::CapsuleAction;
 use openless_capsule::{
-    read_message, write_message, Action, Frame, HostMessage, ThemeMode, UiMessage, PROTOCOL_VERSION,
+    read_message, write_message, Action, Frame, HostMessage, Picker, ThemeMode, UiMessage, PROTOCOL_VERSION,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -17,7 +17,7 @@ mod platform;
 
 #[derive(Default)]
 struct IncomingSlot {
-    latest_frame: Option<Box<Frame>>,
+    latest_frame: Option<(Box<Frame>, Option<Picker>)>,
     closed: bool,
 }
 
@@ -25,6 +25,8 @@ struct CapsuleApp {
     incoming: Arc<Mutex<IncomingSlot>>,
     outgoing: std::io::Stdout,
     frame: Option<Frame>,
+    picker: Option<Picker>,
+    last_highlight: Option<(u64, usize)>,
     shown: bool,
     window: Arc<winit::window::Window>,
     capsule: DefaultCapsule,
@@ -45,7 +47,7 @@ impl eframe::App for CapsuleApp {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        if let Some(frame) = latest_frame {
+        if let Some((frame, picker)) = latest_frame {
             if !frame.visible() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
@@ -61,6 +63,7 @@ impl eframe::App for CapsuleApp {
                 }) {
                     platform::place(&self.window, bounds);
                 }
+                self.picker = picker;
                 self.frame = Some(*frame);
                 if !self.shown {
                     ui.ctx()
@@ -72,41 +75,69 @@ impl eframe::App for CapsuleApp {
         let Some(frame) = &self.frame else {
             return;
         };
+        let dark = match frame.theme {
+            ThemeMode::Light => false,
+            ThemeMode::Dark => true,
+            ThemeMode::System => ui.ctx().system_theme() == Some(egui::Theme::Dark),
+        };
+        let scale = ui.ctx().pixels_per_point();
+        let mut surfaces = Vec::new();
+        let mut regions = Vec::new();
+        let mut choice = None;
         let action = if frame.state.style == "siri" && !frame.state.selection_polish {
-            self.frost
-                .update(&self.window, None, false, ui.ctx().pixels_per_point());
-            siri_transcript(ui, frame);
-            openless_capsule::renderer::dictation_capsule(ui, &frame.state, &frame.labels)
+            #[cfg(target_os = "macos")]
+            self.frost.update(&self.window, None, false, scale);
+            if let Some(rect) = siri_transcript(ui, frame) {
+                surfaces.push((rect, 12.0));
+            }
+            openless_capsule::renderer::paint_siri(
+                ui, &frame.state, &frame.labels, self.reduce_motion, &mut surfaces,
+            )
         } else {
-            let dark = match frame.theme {
-                ThemeMode::Light => false,
-                ThemeMode::Dark => true,
-                ThemeMode::System => ui.ctx().system_theme() == Some(egui::Theme::Dark),
-            };
             let action = self.capsule.show(ui, frame, dark, self.reduce_motion);
-            self.frost.update(
-                &self.window,
-                self.capsule.glass_surface(),
-                dark,
-                ui.ctx().pixels_per_point(),
-            );
+            #[cfg(target_os = "macos")]
+            self.frost.update(&self.window, self.capsule.glass_surface(), dark, scale);
+            surfaces.extend_from_slice(self.capsule.surfaces());
+            regions = self.capsule.input_regions(frame);
+            if let Some(chip) = self.capsule.language_button() {
+                let id = ui.id().with(("language", &frame.session_id));
+                if ui.interact(chip, id, egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                {
+                    choice = Some(match &self.picker {
+                        Some(menu) => Action::Dismiss { token: menu.token },
+                        None => Action::OpenLanguage,
+                    });
+                }
+            }
             action
         };
-        platform::update_input_regions(
-            &self.window,
-            &self.capsule.input_regions(frame),
-            ui.ctx().pixels_per_point(),
-        );
-        // The process exits at idle; while visible this also detects entry from a click-through area.
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(16));
+        if let Some(menu) = &self.picker {
+            let highlight = (menu.token, menu.highlighted);
+            let reveal = self.last_highlight != Some(highlight);
+            let (bounds, picked) = picker_list(ui, menu, dark, reveal, self.reduce_motion);
+            self.last_highlight = Some(highlight);
+            regions.push(bounds);
+            surfaces.push((bounds, 12.0));
+            choice = picked.or(choice);
+        } else {
+            self.last_highlight = None;
+        }
+        #[cfg(target_os = "windows")]
+        self.frost.clip(&self.window, &surfaces, scale);
+        platform::update_input_regions(&self.window, &regions, scale);
+        if !regions.is_empty() {
+            // Detect entry from a click-through part of this non-activating window.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+        }
         let (action_session, action) = match action {
-            CapsuleAction::None => return,
+            CapsuleAction::None => {
+                let Some(choice) = choice else { return };
+                (frame.session_id.as_str(), choice)
+            }
             CapsuleAction::Cancel => (frame.session_id.as_str(), Action::Cancel),
             CapsuleAction::CancelProcessing => {
-                let Some(job) = frame.processing_session_id.as_deref() else {
-                    return;
-                };
+                let Some(job) = frame.processing_session_id.as_deref() else { return };
                 (job, Action::Cancel)
             }
             CapsuleAction::Confirm => (frame.session_id.as_str(), Action::Confirm),
@@ -125,32 +156,75 @@ impl eframe::App for CapsuleApp {
     }
 }
 
-/// The spectral style keeps a compact transcript strip above the orb.
-fn siri_transcript(ui: &egui::Ui, frame: &Frame) {
-    if !frame.show_transcript || frame.transcript.is_empty() {
-        return;
+fn picker_list(
+    ui: &mut egui::Ui,
+    menu: &Picker,
+    dark: bool,
+    reveal: bool,
+    reduced: bool,
+) -> (egui::Rect, Option<Action>) {
+    use egui::{pos2, vec2, Align, Button, Layout, Rect, ScrollArea, UiBuilder};
+    let stage = ui.max_rect();
+    let bottom = stage.bottom() - 164.0;
+    let height = (menu.labels.len() as f32 * 30.0 + 38.0).min(206.0);
+    let rect = Rect::from_min_size(pos2(stage.center().x - 120.0, bottom - height), vec2(240.0, height));
+    let mut child = ui.new_child(UiBuilder::new()
+        .id_salt(("capsule-picker", menu.token))
+        .max_rect(rect.shrink(6.0))
+        .layout(Layout::top_down(Align::Min)));
+    let visuals = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    child.painter().rect_filled(rect, 12, visuals.window_fill);
+    child.painter().rect_stroke(rect, 12, visuals.window_stroke, egui::StrokeKind::Inside);
+    child.style_mut().visuals = visuals;
+    if reduced {
+        child.style_mut().animation_time = 0.0;
     }
-    let area = egui::Rect::from_min_size(egui::pos2(12.0, 4.0), egui::vec2(436.0, 40.0));
-    ui.painter()
-        .rect_filled(area, 12, egui::Color32::from_black_alpha(205));
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = 420.0;
-    job.wrap.max_rows = 1;
-    job.append(
-        &frame.transcript,
-        0.0,
-        egui::text::TextFormat {
-            font_id: egui::FontId::proportional(frame.transcript_font_size.clamp(11.0, 24.0)),
-            color: egui::Color32::WHITE,
-            ..Default::default()
-        },
+    let token = menu.token;
+    let mut action = None;
+    child.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.set_height(22.0);
+        if ui.small_button("×").clicked() {
+            action = Some(Action::Dismiss { token });
+        }
+    });
+    ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
+        for (index, label) in menu.labels.iter().enumerate() {
+            let label = if menu.selected == Some(index) { format!("✓  {label}") } else { label.clone() };
+            let button = Button::selectable(menu.highlighted == index, label).truncate();
+            let response = ui.add_sized([ui.available_width(), 26.0], button);
+            if reveal && index == menu.highlighted {
+                response.scroll_to_me(Some(Align::Center));
+            }
+            if response.clicked() {
+                action = Some(Action::Pick { token, index });
+            }
+        }
+    });
+    (rect, action)
+}
+
+/// Keep the latest words in view even when the transcript exceeds the strip.
+fn siri_transcript(ui: &egui::Ui, frame: &Frame) -> Option<egui::Rect> {
+    let transcript = frame.transcript.trim();
+    if !frame.show_transcript || transcript.is_empty() || frame.leaving {
+        return None;
+    }
+    let stage = ui.max_rect();
+    let area = egui::Rect::from_center_size(
+        egui::pos2(stage.center().x, stage.bottom() - 134.0), egui::vec2(436.0, 40.0),
     );
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    ui.painter().galley(
-        area.center() - galley.size() * 0.5,
-        galley,
+    let start = transcript.char_indices().rev().nth(159).map_or(0, |(index, _)| index);
+    let tail = transcript[start..].replace(['\r', '\n'], " ");
+    let painter = ui.painter().with_clip_rect(area.shrink(6.0));
+    ui.painter().rect_filled(area, 12, egui::Color32::from_black_alpha(205));
+    let galley = painter.layout_no_wrap(tail,
+        egui::FontId::proportional(frame.transcript_font_size.clamp(12.0, 20.0)),
         egui::Color32::WHITE,
     );
+    let mut position = area.center() - galley.size() * 0.5;
+    position.x = position.x.min(area.right() - 8.0 - galley.size().x);
+    painter.galley(position, galley, egui::Color32::WHITE);
+    Some(area)
 }
 
 /// Installs the regular family plus the medium and semibold families the
@@ -307,7 +381,7 @@ fn main() -> eframe::Result<()> {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 match message {
-                    Some(HostMessage::Frame { version, frame }) if version == PROTOCOL_VERSION => {
+                    Some(HostMessage::Frame { version, frame, picker }) if version == PROTOCOL_VERSION => {
                         if !frame.visible() {
                             slot.closed = true;
                             true
@@ -315,9 +389,9 @@ fn main() -> eframe::Result<()> {
                             if slot
                                 .latest_frame
                                 .as_ref()
-                                .is_none_or(|current| frame.sequence >= current.sequence)
+                                .is_none_or(|(current, _)| frame.sequence >= current.sequence)
                             {
-                                slot.latest_frame = Some(frame);
+                                slot.latest_frame = Some((frame, picker));
                             }
                             false
                         }
@@ -378,11 +452,14 @@ fn main() -> eframe::Result<()> {
                 incoming,
                 outgoing: std::io::stdout(),
                 frame: None,
+                picker: None,
+                last_highlight: None,
                 shown: false,
                 frost: frost::Backdrop::new(&window),
                 window,
                 capsule: DefaultCapsule::default(),
-                reduce_motion: platform::reduce_motion(),
+                reduce_motion: platform::reduce_motion()
+                    || std::env::var("OPENLESS_NO_TRANSITION").as_deref() == Ok("1"),
             }))
         }),
     )

@@ -3,6 +3,7 @@ mod advanced;
 mod controls;
 mod preferences;
 mod shortcuts;
+pub(crate) use shortcuts::keycap;
 mod translation;
 mod workspace;
 

@@ -196,116 +196,174 @@ impl Styles {
         };
         ui.spacing_mut().item_spacing = egui::Vec2::splat(gap);
         for row in 0..(packs.len() + 1).div_ceil(columns) {
+            let first = row * columns;
             ui.columns(columns, |panels| {
-                for (column, ui) in panels.iter_mut().enumerate() {
-                    let index = row * columns + column;
-                    if index == packs.len() {
-                        let (rect, button) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), 204.0),
-                            egui::Sense::click(),
-                        );
-                        ui.painter().rect_stroke(
-                            rect,
-                            23,
-                            ui.visuals().window_stroke,
-                            egui::StrokeKind::Inside,
-                        );
-                        crate::ui::hover(ui, &button, false, 23);
-                        crate::icons::paint(
-                            ui,
-                            "plus",
-                            rect.center() - egui::vec2(0.0, 22.0),
-                            22.0,
-                            crate::ui::secondary(ui),
-                        );
-                        ui.painter().text(
-                            rect.center() + egui::vec2(0.0, 12.0),
-                            egui::Align2::CENTER_CENTER,
-                            view.t("style.pack.addPackTileTitle"),
-                            crate::ui::semibold(14.0),
-                            ui.visuals().text_color(),
-                        );
-                        if button.clicked() {
-                            self.editor = Some(editor::Editor::new(view));
-                        }
-                        continue;
-                    }
-                    let Some(&pack) = packs.get(index) else {
-                        continue;
-                    };
-                    ui.push_id(text(pack, "id"), |ui| {
-                        self.pack_card(ui, view, pack, selection_id)
-                    });
-                }
+                self.pack_row(panels, view, &packs[first..], selection_id);
             });
         }
     }
 
-    fn pack_card(
+    fn pack_row(
+        &mut self,
+        panels: &mut [egui::Ui],
+        view: &mut crate::View<'_>,
+        packs: &[&Value],
+        selection_id: &str,
+    ) {
+        const INSET: i8 = 15;
+        const MIN_CONTENT_HEIGHT: f32 = 174.0;
+        // Leave the frames open while laying out the row. Each band starts below
+        // the tallest sibling, including when translations or actions wrap.
+        let mut cards = Vec::with_capacity(panels.len());
+        let mut tags_y = f32::NEG_INFINITY;
+        for (column, &pack) in panels.iter_mut().zip(packs) {
+            let active = if self.selection {
+                text(pack, "id") == selection_id
+            } else {
+                flag(pack, "active")
+            };
+            let fill = match (active, column.visuals().dark_mode) {
+                (true, true) => egui::Color32::from_rgb(47, 57, 72),
+                (true, false) => column.visuals().selection.bg_fill,
+                _ => column.visuals().panel_fill,
+            };
+            let mut frame = egui::Frame::new()
+                .inner_margin(INSET)
+                .corner_radius(17)
+                .fill(fill)
+                .begin(column);
+            let ui = &mut frame.content_ui;
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 8.0);
+            let start = ui.next_widget_position().y;
+            ui.push_id((text(pack, "id"), "heading"), |ui| {
+                self.pack_heading(ui, view, pack, active);
+            });
+            tags_y = tags_y.max(start + 98.0).max(ui.next_widget_position().y);
+            cards.push((pack, active, frame));
+        }
+        let mut actions_y = tags_y;
+        for (pack, _, frame) in &mut cards {
+            let ui = &mut frame.content_ui;
+            ui.add_space((tags_y - ui.next_widget_position().y).max(0.0));
+            self.pack_tags(ui, view, pack);
+            actions_y = actions_y.max(ui.next_widget_position().y);
+        }
+        let mut height = MIN_CONTENT_HEIGHT;
+        for (pack, active, frame) in &mut cards {
+            let ui = &mut frame.content_ui;
+            ui.add_space((actions_y - ui.next_widget_position().y).max(0.0));
+            ui.push_id((text(pack, "id"), "actions"), |ui| {
+                self.pack_actions(ui, view, pack, selection_id, *active);
+            });
+            height = height.max(ui.min_size().y);
+        }
+        for (column, (_, _, mut frame)) in panels.iter_mut().zip(cards) {
+            frame.content_ui.set_min_height(height);
+            frame.end(column);
+        }
+        if let Some(column) = panels.get_mut(packs.len()) {
+            self.add_tile(column, view, height + 2.0 * f32::from(INSET));
+        }
+    }
+
+    fn add_tile(&mut self, ui: &mut egui::Ui, view: &crate::View<'_>, height: f32) {
+        let (rect, button) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), height),
+            egui::Sense::click(),
+        );
+        ui.painter().rect_stroke(
+            rect,
+            17,
+            ui.visuals().window_stroke,
+            egui::StrokeKind::Inside,
+        );
+        crate::ui::hover(ui, &button, false, 17);
+        crate::icons::paint(
+            ui,
+            "plus",
+            rect.center() - egui::vec2(0.0, 22.0),
+            22.0,
+            crate::ui::secondary(ui),
+        );
+        ui.painter().text(
+            rect.center() + egui::vec2(0.0, 12.0),
+            egui::Align2::CENTER_CENTER,
+            view.t("style.pack.addPackTileTitle"),
+            crate::ui::semibold(14.0),
+            ui.visuals().text_color(),
+        );
+        if button.clicked() {
+            self.editor = Some(editor::Editor::new(view));
+        }
+    }
+
+    fn pack_heading(
         &mut self,
         ui: &mut egui::Ui,
         view: &mut crate::View<'_>,
         pack: &Value,
-        selection_id: &str,
+        active: bool,
     ) {
-        let active = if self.selection {
-            text(pack, "id") == selection_id
-        } else {
-            flag(pack, "active")
-        };
-        let fill = if active {
-            if ui.visuals().dark_mode {
-                egui::Color32::from_rgb(47, 57, 72)
-            } else {
-                ui.visuals().selection.bg_fill
-            }
-        } else {
-            ui.visuals().panel_fill
-        };
-        let width = ui.available_width();
-        let inset = 15_i8;
-        egui::Frame::new()
-            .inner_margin(inset)
-            .corner_radius(17)
-            .fill(fill)
-            .show(ui, |ui| {
-                ui.set_width((width - 2.0 * inset as f32).max(1.0));
-                ui.set_min_height(174.0);
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 8.0);
-                let start = ui.next_widget_position().y;
-                ui.horizontal_wrapped(|ui| {
-                    self.images.pack(ui, view, pack);
-                    ui.label(RichText::new(pack_name(pack, view)).font(crate::ui::semibold(14.0)));
-                    pack_badge(
-                        ui,
-                        view.t(if text(pack, "kind") == "builtin" {
-                            "style.pack.builtin"
-                        } else {
-                            "style.pack.imported"
-                        }),
-                    );
-                    if active {
-                        crate::icons::icon(ui, "check", 14.0, ui.visuals().hyperlink_color);
-                        pack_badge(ui, view.t("style.pack.active"));
-                    }
-                });
-                ui.label(
-                    RichText::new(presentation::description(pack, view))
-                        .size(13.0)
-                        .line_height(Some(19.0))
-                        .weak(),
+        let name = pack_name(pack, view);
+        ui.horizontal_wrapped(|ui| {
+            self.images.pack(ui, view, pack);
+            ui.label(RichText::new(&name).font(crate::ui::semibold(14.0)));
+            pack_badge(
+                ui,
+                view.t(if text(pack, "kind") == "builtin" {
+                    "style.pack.builtin"
+                } else {
+                    "style.pack.imported"
+                }),
+            );
+            let origin = text(pack, "originAuthorLogin");
+            if !origin.is_empty() && origin != text(view.prefs(), "marketplaceDevLogin") {
+                pack_badge(
+                    ui,
+                    &view
+                        .t("style.pack.derivativeBadge")
+                        .replace("{{login}}", origin),
                 );
-                ui.add_space((start + 98.0 - ui.next_widget_position().y).max(0.0));
-                ui.horizontal_wrapped(|ui| {
-                    for tag in array(&pack["tags"]) {
-                        pack_badge(
-                            ui,
-                            presentation::tag(pack, tag.as_str().unwrap_or_default(), view),
-                        );
-                    }
-                });
-                self.pack_actions(ui, view, pack, selection_id, active);
-            });
+            }
+            if active {
+                crate::icons::icon(ui, "check", 14.0, ui.visuals().hyperlink_color);
+                pack_badge(ui, view.t("style.pack.current"));
+            }
+        });
+        let description = presentation::description(pack, view);
+        ui.label(
+            RichText::new(if description.is_empty() {
+                &name
+            } else {
+                description
+            })
+            .size(13.0)
+            .line_height(Some(19.0))
+            .weak(),
+        );
+    }
+
+    fn pack_tags(&self, ui: &mut egui::Ui, view: &crate::View<'_>, pack: &Value) {
+        let mode = if self.selection {
+            view.t("style.pack.writtenPolish")
+        } else {
+            mode_name(pack, view)
+        };
+        let name = pack_name(pack, view);
+        let tag = array(&pack["tags"])
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|tag| presentation::tag(pack, tag, view))
+            .find(|tag| !tag.is_empty() && *tag != mode && *tag != name.as_str());
+        ui.horizontal_wrapped(|ui| {
+            if !mode.is_empty() {
+                pack_badge(ui, mode);
+            }
+            if let Some(tag) = tag {
+                pack_badge(ui, tag);
+            }
+        });
     }
 
     fn pack_actions(
@@ -426,6 +484,53 @@ impl Styles {
             }
         });
     }
+}
+
+fn mode_name<'a>(pack: &'a Value, view: &'a crate::View<'_>) -> &'a str {
+    match text(pack, "baseMode") {
+        "raw" => view.t("style.modes.raw.name"),
+        "light" => view.t("style.modes.light.name"),
+        "structured" => view.t("style.modes.structured.name"),
+        "formal" => view.t("style.modes.formal.name"),
+        other => other,
+    }
+}
+
+fn dialog(
+    ui: &egui::Ui,
+    key: &'static str,
+    title: &str,
+    width: f32,
+    close_label: &str,
+    can_close: bool,
+    content: impl FnOnce(&mut egui::Ui) -> bool,
+) -> bool {
+    let modal = egui::Modal::new(egui::Id::unique(key))
+        .frame(crate::ui::panel(ui).inner_margin(20))
+        .show(ui.ctx(), |ui| {
+            let viewport = ui.ctx().content_rect();
+            ui.set_width(width.min((viewport.width() - 72.0).max(180.0)));
+            ui.spacing_mut().item_spacing = egui::vec2(10.0, 12.0);
+            let close = ui
+                .horizontal(|ui| {
+                    let width = (ui.available_width() - 40.0).max(1.0);
+                    ui.add_sized(
+                        [width, 30.0],
+                        egui::Label::new(RichText::new(title).font(crate::ui::semibold(18.0)))
+                            .truncate(),
+                    )
+                    .on_hover_text(title);
+                    crate::ui::icon_button(ui, "close", close_label, 30.0, can_close).clicked()
+                })
+                .inner;
+            let done = egui::ScrollArea::vertical()
+                .id_salt("dialog-body")
+                .max_height((viewport.height() - 128.0).max(100.0))
+                .show(ui, content)
+                .inner;
+            close || done
+        });
+    can_close && (modal.inner || modal.should_close())
 }
 
 fn text_width(ui: &egui::Ui, text: &str) -> f32 {

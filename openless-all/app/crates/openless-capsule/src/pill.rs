@@ -568,7 +568,7 @@ impl DefaultCapsule {
         let cancel_x = if recording { center.x - BUTTON_OFFSET } else { shell.left() + 16.0 };
         for x in [Some(cancel_x), recording.then_some(center.x + BUTTON_OFFSET)].into_iter().flatten() {
             let button = Rect::from_center_size(pos2(x, center.y), vec2(BUTTON_RADIUS * 2.0, BUTTON_RADIUS * 2.0));
-            if shell.contains(button.center()) {
+            if !(recording && frame.state.warming) && shell.contains(button.center()) {
                 regions.push(button.intersect(shell));
             }
         }
@@ -687,13 +687,10 @@ impl DefaultCapsule {
             time(if layer_visible { 0.0 } else { 0.12 }),
             LINEAR,
         );
-        let badge_visible = ((state.translation_active || state.reference_count > 0 || reference_notice.is_some()) && matches!(phase, "recording" | "transcribing" | "polishing")
-            || state.qa
-                && matches!(
-                    state.phase.as_str(),
-                    "recording" | "transcribing" | "polishing"
-                ))
-            && !leaving;
+        let badge_visible = !leaving
+            && (recording || processing)
+            && (state.translation_active || state.qa || state.reference_count > 0
+                || reference_notice.is_some() || output_style(frame).is_some());
         let (badge_duration, badge_delay) = if badge_visible { (0.2, 0.04) } else { (0.12, 0.0) };
         for (tween, target) in [
             (&mut self.badge_opacity, if badge_visible { 1.0 } else { 0.0 }),
@@ -715,7 +712,7 @@ impl DefaultCapsule {
             pos2(center_x + width / 2.0, body_bottom + lift),
         );
         self.glass = Some((shell, opacity));
-        if opacity > 0.001 {
+        if !leaving || opacity > 0.001 {
             self.surfaces.push((shell, HEIGHT / 2.0));
         }
         let rear_visible = (recording || processing) && !leaving && frame.processing_count > 0;
@@ -814,7 +811,7 @@ impl DefaultCapsule {
             && !leaving
             && matches!(phase, "recording" | "transcribing" | "polishing")
             && !rail_text.is_empty();
-        let rail_bottom = body_top - if rear_visible { 24.0 } else { STACK_GAP };
+        let rail_bottom = body_top - if rear_visible { 22.0 } else { STACK_GAP };
         if let Some(rear) = self.rear {
             self.surfaces.push((rear, rear.height() / 2.0));
             painter.rect_filled(rear, 20, tokens.pill.fill);
@@ -841,7 +838,7 @@ impl DefaultCapsule {
         }
         let badge_bottom = rail_bottom
             - if rail_visible {
-                RAIL_HEIGHT + 8.0
+                RAIL_HEIGHT + 6.0
             } else {
                 0.0
             };
@@ -1023,6 +1020,14 @@ fn lerp_color(from: Color32, to: Color32, t: f32) -> Color32 {
     from.lerp_to_gamma(to, t.clamp(0.0, 1.0))
 }
 
+fn output_style(frame: &Frame) -> Option<&str> {
+    let state = &frame.state;
+    if !state.skip_auto_style || state.qa || state.selection_polish || state.operating {
+        return None;
+    }
+    state.style_pack_name.as_deref().map(str::trim).filter(|name| !name.is_empty())
+}
+
 fn badge(
     painter: &Painter,
     frame: &Frame,
@@ -1031,7 +1036,13 @@ fn badge(
     opacity: f32,
     pixels_per_point: f32,
 ) -> (Vec<Shape>, Rect, Option<Rect>) {
-    let material = frame.labels.reference_label(frame.state.reference_count, crate::reference_notice_for_paint(painter.ctx(), &frame.state));
+    let mut material = frame.labels.reference_label(frame.state.reference_count, crate::reference_notice_for_paint(painter.ctx(), &frame.state));
+    if let Some(style) = output_style(frame) {
+        if !material.is_empty() {
+            material.push_str(" · ");
+        }
+        material.push_str(style);
+    }
     let max_width = (painter.clip_rect().width() - 32.0).max(160.0);
     if frame.state.qa || frame.state.phase != "recording" || !frame.state.translation_active {
         let context = if frame.state.qa { frame.labels.asking.as_str() } else if frame.state.translation_active { frame.labels.translating.as_str() } else { "" };

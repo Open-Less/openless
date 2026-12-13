@@ -19,6 +19,8 @@ pub(super) struct Marketplace {
     extra: usize,
     refresh: u64,
     selected: Option<String>,
+    detail_request: u64,
+    install_failed: Option<String>,
     owner: Option<String>,
     upload: Option<Upload>,
     install: Option<(String, String, u64)>,
@@ -83,8 +85,10 @@ impl Marketplace {
         let signed_in = !auth_pending && flag(view.data(AUTH), "signedIn");
         if !auth_pending && self.owner.as_deref() != signed_in.then_some(login) {
             self.owner = signed_in.then(|| login.to_owned());
+            if self.mine {
+                self.selected = None;
+            }
             self.mine = false;
-            self.selected = None;
             self.upload = None;
             self.withdrawal = None;
             self.notice = None;
@@ -94,10 +98,14 @@ impl Marketplace {
         }
         if let Some((id, name, before)) = &self.install {
             if !view.busy(INSTALL) {
-                if view.success(INSTALL) > *before
-                    && self.selected.as_ref().is_none_or(|selected| selected == id)
-                {
-                    self.notice = Some(view.t("marketplace.installed").replace("{{name}}", name));
+                if view.success(INSTALL) > *before {
+                    if self.selected.as_ref().is_none_or(|selected| selected == id) {
+                        self.selected = None;
+                        self.notice =
+                            Some(view.t("marketplace.installed").replace("{{name}}", name));
+                    }
+                } else if self.selected.as_ref() == Some(id) {
+                    self.install_failed = Some(id.clone());
                 }
                 self.install = None;
             }
@@ -116,10 +124,7 @@ impl Marketplace {
         }
         ui.horizontal_wrapped(|ui| {
             if ui
-                .selectable_label(
-                    !self.mine && self.selected.is_none(),
-                    view.t("marketplace.title"),
-                )
+                .selectable_label(!self.mine, view.t("marketplace.title"))
                 .clicked()
             {
                 self.switch(false);
@@ -211,11 +216,10 @@ impl Marketplace {
                 }
             }
         }
+        self.list(ui, view, signed_in);
         if self.selected.is_some() {
             self.detail(ui, view, signed_in);
-            return;
         }
-        self.list(ui, view, signed_in);
     }
 
     fn switch(&mut self, mine: bool) {
@@ -340,14 +344,32 @@ impl Marketplace {
                 for (panel, &item) in panels.iter_mut().zip(row) {
                     panel.push_id(text(item, "id"), |ui| {
                         card(ui, |ui| {
-                            let name = RichText::new(text(item, "name")).strong().size(16.0);
-                            if ui.add(egui::Button::new(name).wrap()).clicked() {
+                            let preview = ui
+                                .scope_builder(
+                                    egui::UiBuilder::new().sense(egui::Sense::click()),
+                                    |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(
+                                            RichText::new(text(item, "name")).strong().size(16.0),
+                                        );
+                                        summary(ui, item, view);
+                                    },
+                                )
+                                .response
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            preview.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Button,
+                                    true,
+                                    text(item, "name"),
+                                )
+                            });
+                            if preview.clicked() {
                                 self.selected = Some(text(item, "id").to_owned());
+                                self.detail_request += 1;
+                                self.install_failed = None;
                                 self.notice = None;
-                                view.actions.invalidate.push(DETAIL);
-                                ui.ctx().request_repaint();
                             }
-                            summary(ui, item, view);
                             if self.mine {
                                 ui.horizontal_wrapped(|ui| {
                                     if action(
@@ -363,7 +385,7 @@ impl Marketplace {
                                     self.withdraw(ui, view, item);
                                 });
                             } else {
-                                self.actions(ui, view, item, signed_in);
+                                ui.horizontal_wrapped(|ui| self.actions(ui, view, item, signed_in, false));
                             }
                         })
                     });
@@ -381,9 +403,13 @@ impl Marketplace {
         view: &mut crate::View<'_>,
         item: &Value,
         signed_in: bool,
+        detail: bool,
     ) {
         let id = text(item, "id");
-        ui.horizontal_wrapped(|ui| {
+        let label = view.t("marketplace.likeBtn");
+        let like = if detail {
+            format!("{label} · {}",item["likeCount"].as_u64().unwrap_or(0))
+        } else { label.to_owned() };
             let likes_ready = !view.loading(LIKES) && view.data(LIKES).is_array();
             let liked = signed_in && likes_ready && array(view.data(LIKES)).contains(&item["id"]);
             if ui
@@ -393,7 +419,8 @@ impl Marketplace {
                         && !view.busy(LOGOUT)
                         && !view.busy("update_setting_fields")
                         && (!signed_in || !view.loading(LIKES)),
-                    egui::Button::new(view.t("marketplace.likeBtn")).selected(liked),
+                    egui::Button::new(like)
+                    .selected(liked),
                 )
                 .clicked()
             {
@@ -426,17 +453,20 @@ impl Marketplace {
                 .install
                 .as_ref()
                 .is_some_and(|(target, _, _)| target == id);
-            if action(
-                ui,
-                view,
-                INSTALL,
-                if installing {
-                    "marketplace.installingBtn"
-                } else {
-                    "marketplace.installBtn"
-                },
-                true,
-            ) {
+            let install_label = view.t(if installing {
+                "marketplace.installingBtn"
+            } else if self.install_failed.as_deref() == Some(id) {
+                "common.retry"
+            } else {
+                "marketplace.installBtn"
+            });
+            let install =
+                egui::Button::new(RichText::new(install_label).color(egui::Color32::WHITE))
+                    .fill(egui::Color32::from_rgb(59, 130, 246))
+                    .corner_radius(15)
+                    .wrap();
+            if ui.add_enabled(!view.busy(INSTALL), install).clicked() {
+                self.install_failed = None;
                 self.install = Some((
                     id.to_owned(),
                     text(item, "name").to_owned(),
@@ -455,55 +485,133 @@ impl Marketplace {
                     ],
                 );
             }
-        });
     }
 
     fn detail(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, signed_in: bool) {
-        if ui.button(view.t("common.close")).clicked() {
-            self.selected = None;
-            return;
-        }
-        let Some(id) = self.selected.as_deref() else {
+        let Some(id) = self.selected.clone() else {
             return;
         };
         view.query(
             DETAIL,
             "marketplace_detail",
-            json!({"packId":id,"refresh":self.refresh,"owner":self.owner}),
+            json!({
+                "packId":id, "request":self.detail_request, "owner":self.owner
+            }),
         );
-        if !ready(ui, view, DETAIL) {
-            return;
-        }
         let item = view.data(DETAIL);
-        if text(item, "id") != id {
-            if ui.button(view.t("common.retry")).clicked() {
-                view.actions.invalidate.push(DETAIL);
-            }
-            return;
-        }
-        card(ui, |ui| {
-            ui.heading(text(item, "name"));
-            summary(ui, item, view);
-            ui.label(format!(
-                "{} · {}",
-                view.t("style.pack.metaBaseMode"),
-                text(item, "baseMode")
-            ));
-            if text(item, "state") == "approved" {
-                self.actions(ui, view, item, signed_in);
-            }
-            if signed_in {
-                self.withdraw(ui, view, item);
-            }
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(view.t("style.pack.fullPromptTitle"));
-                if ui.button(view.t("common.copy")).clicked() {
-                    ui.ctx().copy_text(text(item, "prompt").to_owned());
+        let current = !view.loading(DETAIL) && view.settled(DETAIL) && text(item, "id") == id;
+        let title = if current {
+            text(item, "name")
+        } else {
+            view.t("marketplace.title")
+        };
+        let close = dialog(
+            ui,
+            "marketplace-detail",
+            title,
+            620.0,
+            view.t("common.close"),
+            true,
+            |ui| {
+                if !current {
+                    if view.loading(DETAIL) || !view.settled(DETAIL) {
+                        ui.horizontal(|ui| { ui.spinner(); ui.weak(view.t("common.loading")); });
+                    } else {
+                        ui.weak(view.t("common.operationFailed"));
+                        if ui.button(view.t("common.retry")).clicked() { self.detail_request += 1; }
+                    }
+                    return false;
                 }
-            });
-            ui.label(text(item, "prompt"));
-        });
+                ui.horizontal_wrapped(|ui| {
+                    pack_badge(ui, mode_name(item, view));
+                    derivative(ui, item, view);
+                    ui.weak(format!("v{}", text(item, "version")));
+                    ui.weak(format!(
+                        "@{} · ↓ {}",
+                        text(item, "authorLogin"),
+                        item["downloadCount"].as_u64().unwrap_or(0)
+                    ));
+                    if text(item, "state") != "approved" {
+                        badge(ui, view.t(state_key(text(item, "state"))));
+                    }
+                });
+                let description = text(item, "description").trim();
+                if !description.is_empty() {
+                    ui.label(description);
+                }
+                let prompt = text(item, "prompt");
+                let height = (ui.ctx().content_rect().height() * 0.4).clamp(88.0, 280.0);
+                egui::Frame::new()
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(12)
+                    .corner_radius(12)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::ScrollArea::vertical()
+                            .id_salt(("market-prompt", self.detail_request))
+                            .max_height(height)
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(prompt).monospace().size(12.0))
+                                        .selectable(true)
+                                        .wrap(),
+                                );
+                            });
+                    });
+                if self.install_failed.as_deref() == Some(id.as_str()) {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        view.t("marketplace.errors.install")
+                            .replace("{{err}}", view.t("common.operationFailed")),
+                    );
+                }
+                ui.separator();
+                let mut close = false;
+                ui.horizontal_wrapped(|ui| {
+                    if signed_in {
+                        self.withdraw(ui, view, item);
+                    }
+                    if crate::ui::icon_button(
+                        ui,
+                        "copy",
+                        view.t("common.copy"),
+                        30.0,
+                        !prompt.is_empty(),
+                    )
+                    .clicked()
+                    {
+                        ui.ctx().copy_text(prompt.to_owned());
+                    }
+                    close = ui
+                        .button(view.t(if view.busy(INSTALL) {
+                            "common.close"
+                        } else {
+                            "common.cancel"
+                        }))
+                        .clicked();
+                    if text(item, "state") == "approved" {
+                        self.actions(ui, view, item, signed_in, true);
+                    }
+                });
+                close
+            },
+        );
+        if close {
+            self.selected = None;
+            self.install_failed = None;
+        }
+    }
+}
+
+fn derivative(ui: &mut egui::Ui, item: &Value, view: &crate::View<'_>) {
+    let login = text(item, "originAuthorLogin");
+    if !login.is_empty() && login != text(view.prefs(), "marketplaceDevLogin") {
+        pack_badge(
+            ui,
+            &view
+                .t("marketplace.derivativeBadge")
+                .replace("{{login}}", login),
+        );
     }
 }
 
@@ -520,15 +628,9 @@ fn summary(ui: &mut egui::Ui, item: &Value, view: &crate::View<'_>) {
         description
     });
     ui.horizontal_wrapped(|ui| {
-        for tag in array(&item["tags"]) {
-            badge(ui, tag.as_str().unwrap_or_default());
-        }
-        let origin = text(item, "originAuthorLogin");
-        if !origin.is_empty() && origin != text(item, "authorLogin") {
-            ui.weak(
-                view.t("marketplace.derivativeBadge")
-                    .replace("{{login}}", origin),
-            );
+        derivative(ui, item, view);
+        for tag in array(&item["tags"]).iter().take(2) {
+            pack_badge(ui, tag.as_str().unwrap_or_default());
         }
     });
     ui.horizontal_wrapped(|ui| {

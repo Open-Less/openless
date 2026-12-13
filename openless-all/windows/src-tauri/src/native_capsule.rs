@@ -1,5 +1,8 @@
 //! Adapter from the existing coherent capsule snapshot to a disposable egui UI.
 use crate::capsule_mirrors::{self, MonitorRect};
+use crate::capsule_style_menu as menu;
+use openless_capsule::Picker;
+use openless_core::SessionId;
 use crate::types::{CapsuleDisplayMode, CapsulePayload, CapsuleState, CapsuleStyle, ThemeMode};
 use openless_capsule::{
     supervisor::CapsuleSupervisor, Action, CapsuleLabels, CapsulePopupState, Frame,
@@ -10,8 +13,16 @@ use std::sync::{
 };
 use tauri::{Emitter, Manager};
 
+struct ActivePicker {
+    session: SessionId,
+    owner: Option<menu::Owner>,
+    values: Vec<String>,
+    view: Picker,
+}
+
 #[derive(Default)]
 struct Presentation {
+    picker: Option<ActivePicker>,
     last_sequence: u64,
     frame: Option<Frame>,
     mode: CapsuleDisplayMode,
@@ -51,6 +62,7 @@ pub(crate) struct NativeCapsule {
     app: tauri::AppHandle,
     locale: parking_lot::Mutex<String>,
     latest: parking_lot::Mutex<Presentation>,
+    pending_style_request: AtomicBool,
     position_pending: AtomicBool,
     layout_epoch: AtomicU64,
     /// Bumped by every presentation and stop; a pending exit only reaps the
@@ -80,6 +92,13 @@ impl NativeCapsule {
             Arc::new(move |session_id: String, action: Action| {
                 let app = app_for_action.clone();
                 tauri::async_runtime::spawn(async move {
+                    if !matches!(action, Action::Cancel | Action::Confirm) {
+                        let coordinator = app.state::<Arc<crate::coordinator::Coordinator>>();
+                        if let Some(native) = coordinator.tauri_host().native_capsule() {
+                            native.picker_action(&session_id, action);
+                        }
+                        return;
+                    }
                     if let Some(ask) = app.try_state::<Arc<crate::ask_window::Desktop>>() {
                         if (match action {
                             Action::Cancel => ask.capsule_cancel(&session_id),
@@ -138,6 +157,7 @@ impl NativeCapsule {
                                 let _ = backend.submit_dictation_session(id, Default::default()).await;
                             }
                         }
+                        _ => {}
                     }
                 });
             });
@@ -168,12 +188,176 @@ impl NativeCapsule {
             app,
             locale: parking_lot::Mutex::new(locale),
             latest: parking_lot::Mutex::new(Presentation::default()),
+            pending_style_request: AtomicBool::new(false),
             position_pending: AtomicBool::new(false),
             layout_epoch: AtomicU64::new(0),
             exit_epoch: AtomicU64::new(0),
             translation_name: parking_lot::Mutex::new(None),
         })
     }
+    pub(crate) fn can_pick(&self, session: SessionId) -> bool {
+        let latest = self.latest.lock();
+        latest.frame.as_ref().is_some_and(|frame| {
+            frame.accepts(&session.to_string(), frame.sequence, Action::Confirm)
+                && !frame.state.qa && !frame.state.selection_polish
+        }) && !latest.bounds.is_empty()
+            && self.supervisors.lock().iter().any(CapsuleSupervisor::is_ready)
+    }
+
+    fn open_picker(
+        &self,
+        session: SessionId,
+        owner: Option<menu::Owner>,
+        choices: Vec<(String, String)>,
+        selected_value: &str,
+    ) {
+        static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+        let mut latest = self.latest.lock();
+        let valid = latest.frame.as_ref().is_some_and(|frame| {
+            frame.accepts(&session.to_string(), frame.sequence, Action::Confirm)
+                && !frame.state.qa && !frame.state.selection_polish
+                && (owner.is_some() || frame.state.translation_active)
+        });
+        if !valid || choices.is_empty() {
+            drop(latest);
+            if let Some(owner) = owner {
+                menu::close("capsule", session, &owner.menu_id);
+            }
+            return;
+        }
+        let (values, labels): (Vec<_>, Vec<_>) = choices.into_iter().unzip();
+        let selected = values.iter().position(|value| value == selected_value);
+        let previous = latest.picker.replace(ActivePicker {
+            session,
+            owner,
+            values,
+            view: Picker {
+                token: NEXT_TOKEN.fetch_add(1, Ordering::Relaxed),
+                labels,
+                selected,
+                highlighted: selected.unwrap_or(0),
+            },
+        });
+        self.send_frames(&latest);
+        drop(latest);
+        if let Some(owner) = previous.and_then(|picker| picker.owner) {
+            menu::close("capsule", owner.session_id, &owner.menu_id);
+        }
+    }
+
+    fn picker_action(&self, session: &str, action: Action) {
+        let Ok(id) = uuid::Uuid::parse_str(session) else { return };
+        let session = SessionId::from_uuid(id);
+        let backend = self.app.state::<Arc<crate::coordinator::Coordinator>>().backend();
+        let (token, index) = match action {
+            Action::OpenLanguage => {
+                let Some(target) = backend.dictation_translation_target()
+                    .filter(|target| target.mutable && target.session_id == session)
+                else { return };
+                let locale = self.locale.lock().clone();
+                let choices = openless_core::language_catalog::catalog_entries().into_iter()
+                    .filter(|(_, name)| openless_core::shared_types::translation_effective(
+                        true, name, &target.working_languages,
+                    ))
+                    .map(|(code, name)| {
+                        let label = localized_language_name(&code, &locale).unwrap_or_else(|| name.clone());
+                        (name, label)
+                    })
+                    .collect();
+                self.open_picker(session, None, choices, &target.target_language);
+                return;
+            }
+            Action::Pick { token, index } => (token, Some(index)),
+            Action::Dismiss { token } => (token, None),
+            _ => return,
+        };
+        let mut latest = self.latest.lock();
+        let Some(picker) = latest.picker.as_ref() else { return };
+        if picker.session != session || picker.view.token != token {
+            return;
+        }
+        let value = index.and_then(|index| picker.values.get(index)).cloned();
+        let owner = latest.picker.take().and_then(|picker| picker.owner);
+        self.send_frames(&latest);
+        drop(latest);
+        // Checking native focus can synchronously deliver Closed. Never hold
+        // the presentation lock while calling the shared menu controller.
+        if let Some(owner) = owner {
+            if !menu::owner_current(&owner) || !menu::close("capsule", session, &owner.menu_id) {
+                return;
+            }
+            if let Some(style_pack_id) = value {
+                let selection = openless_core::DictationStyleSelection::StylePack { style_pack_id };
+                if let Err(error) = backend.update_dictation_style(session, selection) {
+                    log::warn!("[native-capsule] style selection failed: {error}");
+                }
+            }
+        } else if let Some(language) = value {
+            if let Err(error) = backend.select_dictation_translation_target(session, language) {
+                log::warn!("[native-capsule] translation selection failed: {error}");
+            }
+        }
+    }
+
+    pub(crate) fn style_event(&self, event: menu::Event) {
+        match event {
+            menu::Event::Request(request) => {
+                // A hotkey can beat the first frame or the helper handshake.
+                // Replay only the controller's still-current request after Ready.
+                if !self.can_pick(request.session_id) {
+                    self.pending_style_request.store(true, Ordering::Release);
+                    return;
+                }
+                let backend = self.app.state::<Arc<crate::coordinator::Coordinator>>().backend();
+                let Some(target) = backend.dictation_style_target().filter(|target| {
+                    target.mutable && target.session_id == request.session_id
+                        && !target.available_styles.is_empty()
+                }) else { return };
+                let request_id = Some(request.request_id.as_str());
+                let Ok(owner) = menu::reservation("capsule", target.session_id, request_id) else { return };
+                if menu::commit(owner.clone(), request_id).is_err() {
+                    return;
+                }
+                let choices = target.available_styles.into_iter().map(|pack| (pack.id, pack.name)).collect();
+                self.open_picker(target.session_id, Some(owner), choices, target.style_pack_id.as_deref().unwrap_or_default());
+            }
+            menu::Event::Closed(closed) => {
+                let mut latest = self.latest.lock();
+                if latest.picker.as_ref().and_then(|p| p.owner.as_ref()).is_some_and(|owner| {
+                    owner.session_id == closed.session_id && owner.menu_id == closed.menu_id
+                }) {
+                    latest.picker = None;
+                    self.send_frames(&latest);
+                }
+            }
+            menu::Event::Validate(_) => menu::refresh(),
+            menu::Event::Key(key) => {
+                if !menu::is_owner(&key) { return; }
+                let mut latest = self.latest.lock();
+                let Some(picker) = latest.picker.as_mut() else { return };
+                if !picker.owner.as_ref().is_some_and(|owner| owner.menu_id == key.menu_id) {
+                    return;
+                }
+                let view = &mut picker.view;
+                let token = view.token;
+                let count = view.labels.len();
+                let action = match key.key {
+                    menu::Key::Escape => Action::Dismiss { token },
+                    menu::Key::Enter if !key.repeat => Action::Pick { token, index: view.highlighted },
+                    menu::Key::Enter => return,
+                    menu::Key::ArrowDown | menu::Key::ArrowUp => {
+                        let step = if key.key == menu::Key::ArrowDown { 1 } else { count - 1 };
+                        view.highlighted = (view.highlighted + step) % count;
+                        self.send_frames(&latest);
+                        return;
+                    }
+                };
+                drop(latest);
+                self.picker_action(&key.session_id.to_string(), action);
+            }
+        }
+    }
+
     pub(crate) fn set_locale(&self, locale: String) {
         *self.locale.lock() = locale;
     }
@@ -228,6 +412,7 @@ impl NativeCapsule {
         self.stop_locked(&mut latest);
     }
     fn stop_locked(&self, latest: &mut Presentation) {
+        self.pending_style_request.store(false, Ordering::Release);
         *latest = Presentation {
             last_sequence: latest.last_sequence,
             ..Default::default()
@@ -245,6 +430,7 @@ impl NativeCapsule {
         if !latest.accept_sequence(sequence) {
             return;
         }
+        latest.picker = None;
         let exiting = latest.frame.as_ref().is_some_and(|frame| frame.leaving);
         let animated = latest
             .frame
@@ -414,6 +600,13 @@ impl NativeCapsule {
             latest.foreground = None;
             latest.foreground_captured = false;
         }
+        if latest.picker.as_ref().is_some_and(|picker| {
+            !frame.interactive || frame.state.phase != "recording"
+                || frame.session_id != picker.session.to_string()
+                || (picker.owner.is_none() && !frame.state.translation_active)
+        }) {
+            latest.picker = None;
+        }
         latest.mode = mode;
         latest.frame = Some(frame);
         if !latest.bounds.is_empty() {
@@ -431,6 +624,14 @@ impl NativeCapsule {
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                     if native.layout_epoch.load(Ordering::Relaxed) != epoch {
                         break;
+                    }
+                    if native.pending_style_request.swap(false, Ordering::AcqRel) {
+                        if let Some(request) = menu::pending("capsule") {
+                            native.style_event(menu::Event::Request(request));
+                        }
+                    }
+                    if native.latest.lock().picker.is_some() {
+                        menu::refresh();
                     }
                     native.request_layout();
                 }
@@ -540,7 +741,15 @@ impl NativeCapsule {
         for (supervisor, bounds) in supervisors.iter().zip(&presentation.bounds) {
             let mut frame = frame.clone();
             frame.bounds = *bounds;
-            supervisor.present(frame);
+            let picker = presentation.picker.as_ref().map(|picker| picker.view.clone());
+            if picker.is_some() {
+                if let Some([_, top, _, height]) = &mut frame.bounds {
+                    let extra = *height * 220 / 158;
+                    *top -= extra;
+                    *height += extra;
+                }
+            }
+            supervisor.present_with_picker(frame, picker);
         }
     }
 }

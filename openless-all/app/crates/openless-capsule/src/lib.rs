@@ -380,6 +380,11 @@ impl Frame {
             && sequence <= self.sequence
             && match action {
                 Action::Confirm => self.state.phase == "recording",
+                Action::OpenLanguage => self.state.phase == "recording"
+                    && self.state.translation_active && !self.state.qa && !self.state.warming,
+                Action::Pick { .. } | Action::Dismiss { .. } => {
+                    self.state.phase == "recording" && !self.state.qa
+                }
                 Action::Cancel => matches!(
                     self.state.phase.as_str(),
                     "recording" | "transcribing" | "polishing" | "inserting"
@@ -401,12 +406,29 @@ impl Frame {
 pub enum Action {
     Cancel,
     Confirm,
+    OpenLanguage,
+    Pick { token: u64, index: usize },
+    Dismiss { token: u64 },
+}
+
+/// Only display names cross the pipe. The host owns the actual session choices.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Picker {
+    pub token: u64,
+    pub labels: Vec<String>,
+    pub selected: Option<usize>,
+    pub highlighted: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostMessage {
-    Frame { version: u16, frame: Box<Frame> },
+    Frame {
+        version: u16,
+        frame: Box<Frame>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picker: Option<Picker>,
+    },
     Shutdown { version: u16 },
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]

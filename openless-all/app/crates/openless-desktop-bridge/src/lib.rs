@@ -12,6 +12,8 @@ pub mod panels;
 mod playback;
 #[cfg(any(feature = "linux-host", feature = "tauri-host"))]
 mod search;
+#[cfg(any(feature = "linux-host", feature = "tauri-host"))]
+pub mod typography;
 
 pub const VERSION: u32 = 1;
 const MAX_FRAME: usize = 16 * 1024 * 1024;

@@ -16,42 +16,50 @@ struct Entry {
 
 include!(concat!(env!("OUT_DIR"), "/settings.rs"));
 
-type Route=(&'static str,Option<&'static str>);
+type Route = (&'static str, Option<&'static str>);
 
 #[derive(Default)]
 struct Transition {
-    painted:Option<Route>,
-    target:Option<Route>,
-    started:Option<f64>,
+    painted: Option<Route>,
+    target: Option<Route>,
+    started: Option<f64>,
 }
 
 impl Transition {
-    fn frame(&mut self,ui:&Ui,target:Route,searching:bool)->(Route,f32) {
-        let now=ui.ctx().time();
-        if searching || ui.style().animation_time==0.0 || self.painted.is_none() {
-            self.painted=(!searching).then_some(target);
-            self.target=self.painted;
-            self.started=None;
-            return (target,0.0);
+    fn frame(&mut self, ui: &Ui, target: Route, searching: bool) -> (Route, f32) {
+        let now = ui.ctx().time();
+        if searching || ui.style().animation_time == 0.0 || self.painted.is_none() {
+            self.painted = (!searching).then_some(target);
+            self.target = self.painted;
+            self.started = None;
+            return (target, 0.0);
         }
-        if self.target!=Some(target) {
-            self.target=Some(target);
-            self.started=(self.painted!=Some(target)).then_some(now);
+        if self.target != Some(target) {
+            self.target = Some(target);
+            self.started = (self.painted != Some(target)).then_some(now);
         }
-        let Some(start)=self.started else {return (target,0.0)};
+        let Some(start) = self.started else {
+            return (target, 0.0);
+        };
         // Only one page owns input, focus and draft updates at any point in the transition.
-        let elapsed=((now-start)/0.035) as f32;
-        if elapsed>=2.0 {
-            self.started=None;
-            self.painted=Some(target);
-            return (target,0.0);
+        let elapsed = ((now - start) / 0.035) as f32;
+        if elapsed >= 2.0 {
+            self.started = None;
+            self.painted = Some(target);
+            return (target, 0.0);
         }
         ui.ctx().request_repaint();
-        if elapsed<1.0 {
-            (self.painted.unwrap_or(target),-crate::motion::bezier(elapsed,[0.32,0.0,0.67,0.0]))
+        if elapsed < 1.0 {
+            (
+                self.painted.unwrap_or(target),
+                -crate::motion::bezier(elapsed, [0.32, 0.0, 0.67, 0.0]),
+            )
         } else {
-            self.painted=Some(target);
-            (target,1.0-crate::motion::bezier(elapsed-1.0,[0.2,1.32,0.36,1.0]))
+            self.painted = Some(target);
+            (
+                target,
+                1.0 - crate::motion::bezier(elapsed - 1.0, [0.2, 1.32, 0.36, 1.0]),
+            )
         }
     }
 }
@@ -112,11 +120,13 @@ impl Navigation {
                 ui.horizontal_wrapped(|ui| {
                     close = ui.button(view.t("uiRefinement.back")).clicked();
                     ui.menu_button(view.t("modal.categoriesLabel"), |ui| {
-                        ui.set_width(218.0_f32.min(ui.ctx().content_rect().width()-48.0));
-                        egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height()-150.0).max(100.0)).show(ui,|ui| {
-                            self.sections(ui, view, true);
-                            Self::links(ui,view);
-                        });
+                        ui.set_width(218.0_f32.min(ui.ctx().content_rect().width() - 48.0));
+                        egui::ScrollArea::vertical()
+                            .max_height((ui.ctx().content_rect().height() - 150.0).max(100.0))
+                            .show(ui, |ui| {
+                                self.sections(ui, view, None);
+                                Self::links(ui, view);
+                            });
                     });
                 });
                 self.search_box(ui, view);
@@ -146,14 +156,14 @@ impl Navigation {
                     self.search_box(ui, view);
                     ui.add_space(12.0);
                     // Reserve both external links even when the categories need scrolling.
-                    let remaining=ui.available_height();
-                    let list_height=(remaining-94.0).max(38.0);
+                    let remaining = ui.available_height();
+                    let list_height = (remaining - 94.0).max(38.0);
                     egui::ScrollArea::vertical()
-                        .auto_shrink([false,false])
+                        .auto_shrink([false, false])
                         .max_height(list_height)
                         .id_salt("settings-links")
                         .show(ui, |ui| {
-                            self.sections(ui, view, false);
+                            self.sections(ui, view, Some(list_height));
                         });
                     Self::links(ui, view);
                 });
@@ -161,10 +171,15 @@ impl Navigation {
         close
     }
 
-    fn sections(&mut self, ui: &mut Ui, view: &View<'_>, menu: bool) {
+    fn sections(&mut self, ui: &mut Ui, view: &View<'_>, height_limit: Option<f32>) {
         ui.spacing_mut().item_spacing.y = 4.0;
-        let entries:Vec<_> = SECTIONS.iter().filter(|entry| available(entry,view)).collect();
-        let height=if menu {36.0} else {(ui.available_height()/entries.len().max(1) as f32-4.0).clamp(36.0,44.0)};
+        let entries: Vec<_> = SECTIONS
+            .iter()
+            .filter(|entry| available(entry, view))
+            .collect();
+        let height = height_limit.map_or(36.0, |height| {
+            (height / entries.len().max(1) as f32 - 4.0).clamp(36.0, 44.0)
+        });
         for entry in entries {
             let selected = self.section == entry.id && self.query.trim().is_empty();
             if rail_row(ui, view.t(entry.title), entry.icon, selected, false, height).clicked() {
@@ -172,15 +187,15 @@ impl Navigation {
                 self.page = None;
                 self.return_to = None;
                 self.query.clear();
-                if menu {
+                if height_limit.is_none() {
                     ui.close();
                 }
             }
         }
     }
 
-    fn links(ui:&mut Ui,view:&View<'_>) {
-        ui.spacing_mut().item_spacing.y=2.0;
+    fn links(ui: &mut Ui, view: &View<'_>) {
+        ui.spacing_mut().item_spacing.y = 2.0;
         ui.add_space(5.0);
         ui.separator();
         ui.add_space(5.0);
@@ -342,7 +357,9 @@ impl Settings {
     pub(crate) fn show_workspace(&mut self, ui: &mut Ui, view: &mut View<'_>) -> bool {
         view.read("get_platform_capabilities");
         let compact = ui.available_width() < 760.0 || ui.available_height() < 325.0;
-        let locked = self.navigation.selection_open || self.capturing() || (self.navigation.section == "services" && self.services.pending());
+        let locked = self.navigation.selection_open
+            || self.capturing()
+            || (self.navigation.section == "services" && self.services.pending());
         let accept_keys = !locked
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.memory(|memory| memory.allows_interaction(ui.layer_id()));
@@ -362,18 +379,16 @@ impl Settings {
             return true;
         }
         let searching = !self.navigation.query.trim().is_empty();
-        let requested=(self.navigation.section,self.navigation.page);
-        let ((section,page),offset)=self.navigation.transition.frame(ui,requested,searching);
-        let leaving=(section,page)!=requested;
+        let requested = (self.navigation.section, self.navigation.page);
+        let ((section, page), offset) = self.navigation.transition.frame(ui, requested, searching);
+        let leaving = (section, page) != requested;
         if (section != "shortcuts" && page != Some("recording")) || searching {
             self.capture = None;
         }
         if section != "services" || searching {
             self.services.clear_sensitive();
         }
-        if (section != "cloudServices" && page != Some("customSyncServer"))
-            || searching
-        {
+        if (section != "cloudServices" && page != Some("customSyncServer")) || searching {
             self.cloud.clear_sensitive();
         }
         if page != Some("webSearch") || searching {
@@ -423,16 +438,25 @@ impl Settings {
             .inner_margin(margin);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             let mut area = ui.available_rect_before_wrap();
-            if area.width() > 1000.0 {
+            let max_width = Self::reading_width(ui.ctx());
+            if area.width() > max_width {
                 let center = area.center().x;
-                area.min.x = center - 500.0;
-                area.max.x = center + 500.0;
+                area.min.x = center - max_width / 2.0;
+                area.max.x = center + max_width / 2.0;
             }
-            let ui = &mut design::child(ui, area, ("settings-page",section,page,searching));
-            if leaving { ui.disable(); }
-            let layer=ui.layer_id();
-            let first = ui.ctx().graphics_mut(|graphics| graphics.entry(layer).next_idx());
-            if offset!=0.0 {ui.multiply_opacity((1.0-offset.abs()).max(0.0));}
+            let ui = &mut design::child(ui, area, ("settings-page", section, page, searching));
+            ui.spacing_mut().item_spacing.y = 6.0;
+            if leaving {
+                ui.disable();
+            }
+            let layer = ui.layer_id();
+            let first = (offset != 0.0).then(|| {
+                ui.ctx()
+                    .graphics_mut(|graphics| graphics.entry(layer).next_idx())
+            });
+            if offset != 0.0 {
+                ui.multiply_opacity((1.0 - offset.abs()).max(0.0));
+            }
             let title = if searching {
                 view.t("modal.searchResults")
             } else {
@@ -454,7 +478,11 @@ impl Settings {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if !entries.is_empty() {
-                        let focus = if leaving || searching {None} else {self.navigation.return_to.take()};
+                        let focus = if leaving || searching {
+                            None
+                        } else {
+                            self.navigation.return_to.take()
+                        };
                         Frame::new()
                             .fill(ui.visuals().window_fill())
                             .corner_radius(23)
@@ -483,13 +511,21 @@ impl Settings {
                         self.content(ui, view, active.id);
                     }
                 });
-            if offset!=0.0 {
-                let scaling=1.0-offset.abs()*0.008;
-                let translation=area.center().to_vec2()*(1.0-scaling)+vec2(0.0,5.0*offset);
+            if let Some(first) = first {
+                let scaling = 1.0 - offset.abs() * 0.008;
+                let translation =
+                    area.center().to_vec2() * (1.0 - scaling) + vec2(0.0, 5.0 * offset);
                 ui.ctx().graphics_mut(|graphics| {
-                    let list=graphics.entry(layer);
-                    let end=list.next_idx();
-                    list.transform_after_rounding_range(first,end,egui::emath::TSTransform{scaling,translation});
+                    let list = graphics.entry(layer);
+                    let end = list.next_idx();
+                    list.transform_after_rounding_range(
+                        first,
+                        end,
+                        egui::emath::TSTransform {
+                            scaling,
+                            translation,
+                        },
+                    );
                 });
             }
         });
@@ -594,7 +630,11 @@ fn heading(ui: &mut Ui, view: &View<'_>, title: &str, description: &str, back: b
     ui.horizontal_wrapped(|ui| {
         if back {
             let (rect, button) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
-            ui.painter().circle_filled(rect.center(),15.0,ui.visuals().widgets.inactive.weak_bg_fill);
+            ui.painter().circle_filled(
+                rect.center(),
+                15.0,
+                ui.visuals().widgets.inactive.weak_bg_fill,
+            );
             design::hover(ui, &button, false, 15);
             icons::paint(
                 ui,

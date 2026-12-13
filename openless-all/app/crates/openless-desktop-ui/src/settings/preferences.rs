@@ -1,175 +1,327 @@
+#[path = "appearance.rs"]
+mod appearance;
 use serde_json::{json, Value};
 
-use super::{controls::{card,group,row,switch}, Settings};
-use crate::ui as design;
+use super::{
+    controls::{card, group, row, switch},
+    Settings,
+};
 
 impl Settings {
     pub(super) fn recording(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
-        let desktop=view.data("get_platform_capabilities")["supportsDesktopHotkey"]==true;
-        group(ui,view.t("settings.recording.captureGroupTitle"),true,|ui| {
-            if desktop {
-                let label=view.t("settings.recording.hotkeyLabel");
-                let width=ui.available_width();
-                let text_width=ui.painter().layout_no_wrap(label.to_owned(),egui::FontId::proportional(14.0),ui.visuals().text_color()).size().x;
-                ui.add_space(12.0);
-                if width>=432.0 && text_width<width-220.0 {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x=((width*0.34).clamp(190.0,280.0)+16.0-text_width).max(12.0);
-                        self.dictation_shortcut(ui,view);
-                    });
-                } else {self.dictation_shortcut(ui,view);}
-                ui.add_space(12.0);
-                self.choice(ui,view,"/hotkey/mode","settings.recording.modeLabel",&[
-                    ("toggle","settings.recording.modeToggle"),("hold","settings.recording.modeHold"),("auto","settings.recording.modeAuto")]);
-                if view.prefs()["hotkey"]["mode"]=="toggle" {
-                    self.toggle(ui,view,"/silenceAutoStopEnabled","settings.recording.silenceAutoStopLabel",Some("settings.recording.silenceAutoStopDesc"));
-                    if view.prefs()["silenceAutoStopEnabled"]==true {
-                        row(ui,view.t("settings.recording.silenceAutoStopSecondsLabel"),None,|ui| {
-                            let current=view.prefs()["silenceAutoStopSeconds"].as_f64().unwrap_or(3.0);
-                            let label=|value:f64| view.t("settings.recording.silenceAutoStopSecondsValue").replace("{{value}}",&value.to_string());
-                            let mut selected=current;
-                            egui::ComboBox::from_id_salt("silence-delay").width(ui.available_width().min(200.0)).truncate().selected_text(label(current)).show_ui(ui,|ui|{
-                                for value in [1.0,1.5,2.0,3.0,4.0,5.0]{ui.selectable_value(&mut selected,value,label(value));}
-                            });
-                            if selected!=current {view.edit("/silenceAutoStopSeconds",json!(selected));}
+        let desktop = view.data("get_platform_capabilities")["supportsDesktopHotkey"] == true;
+        group(
+            ui,
+            view.t("settings.recording.captureGroupTitle"),
+            true,
+            |ui| {
+                if desktop {
+                    let label = view.t("settings.recording.hotkeyLabel");
+                    let width = ui.available_width();
+                    let text_width = ui
+                        .painter()
+                        .layout_no_wrap(
+                            label.to_owned(),
+                            egui::FontId::proportional(14.0),
+                            ui.visuals().text_color(),
+                        )
+                        .size()
+                        .x;
+                    ui.add_space(12.0);
+                    if width >= 432.0 && text_width < width - 220.0 {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x =
+                                ((width * 0.34).clamp(190.0, 280.0) + 16.0 - text_width).max(12.0);
+                            self.dictation_shortcut(ui, view);
                         });
+                    } else {
+                        self.dictation_shortcut(ui, view);
                     }
-                }
-            }
-            row(ui,view.t("settings.recording.microphoneLabel"),Some(view.t("settings.recording.microphoneDesc")),|ui|self.microphone(ui,view));
-        });
-        group(ui,view.t("settings.recording.recognitionGroupTitle"),true,|ui| {
-            self.toggle(ui,view,"/stableTranscriptionEnabled","settings.recording.stableTranscriptionLabel",Some("settings.recording.stableTranscriptionDesc"));
-            if desktop && cfg!(any(windows,target_os="linux")) {
-                self.toggle(ui,view,"/lowLatencyDictationEnabled","settings.recording.lowLatencyDictationLabel",Some(if cfg!(windows){"settings.recording.lowLatencyDictationDesc"}else{"settings.recording.linuxEarlyCaptureDesc"}));
-                if cfg!(windows) {
-                    self.toggle(ui,view,"/voiceActivationEnabled","settings.recording.voiceActivationLabel",Some("settings.recording.voiceActivationDesc"));
-                    if view.prefs()["voiceActivationEnabled"]==true {
-                        if crate::services::models_available(view)
-                            && ui
-                                .button(view.t("settings.providers.localAsrManage"))
-                                .clicked()
-                        {
-                            self.open(Some(crate::services::MODELS));
-                            ui.ctx().request_repaint();
+                    ui.add_space(12.0);
+                    self.choice(
+                        ui,
+                        view,
+                        "/hotkey/mode",
+                        "settings.recording.modeLabel",
+                        &[
+                            ("toggle", "settings.recording.modeToggle"),
+                            ("hold", "settings.recording.modeHold"),
+                            ("auto", "settings.recording.modeAuto"),
+                        ],
+                    );
+                    if view.prefs()["hotkey"]["mode"] == "toggle" {
+                        self.toggle(
+                            ui,
+                            view,
+                            "/silenceAutoStopEnabled",
+                            "settings.recording.silenceAutoStopLabel",
+                            Some("settings.recording.silenceAutoStopDesc"),
+                        );
+                        if view.prefs()["silenceAutoStopEnabled"] == true {
+                            row(
+                                ui,
+                                view.t("settings.recording.silenceAutoStopSecondsLabel"),
+                                None,
+                                |ui| {
+                                    let current = view.prefs()["silenceAutoStopSeconds"]
+                                        .as_f64()
+                                        .unwrap_or(3.0);
+                                    let label = |value: f64| {
+                                        view.t("settings.recording.silenceAutoStopSecondsValue")
+                                            .replace("{{value}}", &value.to_string())
+                                    };
+                                    let mut selected = current;
+                                    egui::ComboBox::from_id_salt("silence-delay")
+                                        .width(ui.available_width().min(200.0))
+                                        .truncate()
+                                        .selected_text(label(current))
+                                        .show_ui(ui, |ui| {
+                                            for value in [1.0, 1.5, 2.0, 3.0, 4.0, 5.0] {
+                                                ui.selectable_value(
+                                                    &mut selected,
+                                                    value,
+                                                    label(value),
+                                                );
+                                            }
+                                        });
+                                    if selected != current {
+                                        view.edit("/silenceAutoStopSeconds", json!(selected));
+                                    }
+                                },
+                            );
                         }
-                        self.toggle(
-                            ui,
-                            view,
-                            "/voiceActivationHotkeyLinked",
-                            "settings.recording.voiceActivationHotkeyLinked",
-                            Some("settings.recording.voiceActivationHotkeyLinkedDesc"),
-                        );
-                        self.toggle(
-                            ui,
-                            view,
-                            "/voiceActivationWakeEnabled",
-                            "settings.recording.voiceActivationWakeEnabled",
-                            None,
-                        );
-if view.prefs()["voiceActivationWakeEnabled"]==true {
-                        self.text(
-                            ui,
-                            view,
-                            "/voiceActivationWakePhrase",
-                            "settings.recording.voiceActivationWakePhrase",
-                            false,
-                        );
-}
-
-                        self.toggle(
-                            ui,
-                            view,
-                            "/voiceActivationFinishEnabled",
-                            "settings.recording.voiceActivationFinishEnabled",
-                            None,
-                        );
-if view.prefs()["voiceActivationFinishEnabled"]==true {
-                        self.text(
-                            ui,
-                            view,
-                            "/voiceActivationFinishPhrase",
-                            "settings.recording.voiceActivationFinishPhrase",
-                            false,
-                        );
-}
-
-                        self.toggle(
-                            ui,
-                            view,
-                            "/voiceActivationTimeoutEnabled",
-                            "settings.recording.voiceActivationTimeoutEnabled",
-                            None,
-                        );
-if view.prefs()["voiceActivationTimeoutEnabled"]==true {
-                        self.number(
-                            ui,
-                            view,
-                            "/voiceActivationTimeoutSeconds",
-                            "settings.recording.voiceActivationTimeoutSeconds",
-                            5.0,
-                            300.0,
-                            true,
-                        );
-}
-
                     }
-                } else {
-                    row(ui,view.t("settings.recording.voiceActivationLabel"),Some(view.t("settings.recording.voiceActivationDesc")),|ui|{ui.weak(view.t("common.comingSoon"));});
                 }
-            }
-            self.toggle(ui,view,"/muteDuringRecording","settings.recording.muteDuringRecordingLabel",Some("settings.recording.muteDuringRecordingDesc"));
-            self.toggle(ui,view,"/audioCueOnRecord","settings.recording.audioCueLabel",Some("settings.recording.audioCueDesc"));
-        });
+                row(
+                    ui,
+                    view.t("settings.recording.microphoneLabel"),
+                    Some(view.t("settings.recording.microphoneDesc")),
+                    |ui| self.microphone(ui, view),
+                );
+            },
+        );
+        group(
+            ui,
+            view.t("settings.recording.recognitionGroupTitle"),
+            true,
+            |ui| {
+                self.toggle(
+                    ui,
+                    view,
+                    "/stableTranscriptionEnabled",
+                    "settings.recording.stableTranscriptionLabel",
+                    Some("settings.recording.stableTranscriptionDesc"),
+                );
+                if desktop && cfg!(any(windows, target_os = "linux")) {
+                    self.toggle(
+                        ui,
+                        view,
+                        "/lowLatencyDictationEnabled",
+                        "settings.recording.lowLatencyDictationLabel",
+                        Some(if cfg!(windows) {
+                            "settings.recording.lowLatencyDictationDesc"
+                        } else {
+                            "settings.recording.linuxEarlyCaptureDesc"
+                        }),
+                    );
+                    if cfg!(windows) {
+                        self.toggle(
+                            ui,
+                            view,
+                            "/voiceActivationEnabled",
+                            "settings.recording.voiceActivationLabel",
+                            Some("settings.recording.voiceActivationDesc"),
+                        );
+                        if view.prefs()["voiceActivationEnabled"] == true {
+                            if crate::services::models_available(view)
+                                && ui
+                                    .button(view.t("settings.providers.localAsrManage"))
+                                    .clicked()
+                            {
+                                self.open(Some(crate::services::MODELS));
+                                ui.ctx().request_repaint();
+                            }
+                            self.toggle(
+                                ui,
+                                view,
+                                "/voiceActivationHotkeyLinked",
+                                "settings.recording.voiceActivationHotkeyLinked",
+                                Some("settings.recording.voiceActivationHotkeyLinkedDesc"),
+                            );
+                            self.toggle(
+                                ui,
+                                view,
+                                "/voiceActivationWakeEnabled",
+                                "settings.recording.voiceActivationWakeEnabled",
+                                None,
+                            );
+                            if view.prefs()["voiceActivationWakeEnabled"] == true {
+                                self.text(
+                                    ui,
+                                    view,
+                                    "/voiceActivationWakePhrase",
+                                    "settings.recording.voiceActivationWakePhrase",
+                                    false,
+                                );
+                            }
+
+                            self.toggle(
+                                ui,
+                                view,
+                                "/voiceActivationFinishEnabled",
+                                "settings.recording.voiceActivationFinishEnabled",
+                                None,
+                            );
+                            if view.prefs()["voiceActivationFinishEnabled"] == true {
+                                self.text(
+                                    ui,
+                                    view,
+                                    "/voiceActivationFinishPhrase",
+                                    "settings.recording.voiceActivationFinishPhrase",
+                                    false,
+                                );
+                            }
+
+                            self.toggle(
+                                ui,
+                                view,
+                                "/voiceActivationTimeoutEnabled",
+                                "settings.recording.voiceActivationTimeoutEnabled",
+                                None,
+                            );
+                            if view.prefs()["voiceActivationTimeoutEnabled"] == true {
+                                self.number(
+                                    ui,
+                                    view,
+                                    "/voiceActivationTimeoutSeconds",
+                                    "settings.recording.voiceActivationTimeoutSeconds",
+                                    5.0,
+                                    300.0,
+                                    true,
+                                );
+                            }
+                        }
+                    } else {
+                        row(
+                            ui,
+                            view.t("settings.recording.voiceActivationLabel"),
+                            Some(view.t("settings.recording.voiceActivationDesc")),
+                            |ui| {
+                                ui.weak(view.t("common.comingSoon"));
+                            },
+                        );
+                    }
+                }
+                self.toggle(
+                    ui,
+                    view,
+                    "/muteDuringRecording",
+                    "settings.recording.muteDuringRecordingLabel",
+                    Some("settings.recording.muteDuringRecordingDesc"),
+                );
+                self.toggle(
+                    ui,
+                    view,
+                    "/audioCueOnRecord",
+                    "settings.recording.audioCueLabel",
+                    Some("settings.recording.audioCueDesc"),
+                );
+            },
+        );
     }
 
-    fn microphone(&mut self,ui:&mut egui::Ui,view:&mut crate::View<'_>) {
-        const PERMISSION:&str="check_microphone_permission";
-        const DEVICES:&str="list_microphone_devices";
-        const REQUEST:&str="request_microphone_permission";
+    fn microphone(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
+        const PERMISSION: &str = "check_microphone_permission";
+        const DEVICES: &str = "list_microphone_devices";
+        const REQUEST: &str = "request_microphone_permission";
         view.read(PERMISSION);
-        let focused=ui.input(|input|input.focused);
-        let focus_id=ui.make_persistent_id("microphone-focus");
-        let resumed=ui.ctx().data_mut(|data| {
-            let previous=data.get_temp::<bool>(focus_id);
-            data.insert_temp(focus_id,focused);
-            previous==Some(false) && focused
+        let focused = ui.input(|input| input.focused);
+        let focus_id = ui.make_persistent_id("microphone-focus");
+        let resumed = ui.ctx().data_mut(|data| {
+            let previous = data.get_temp::<bool>(focus_id);
+            data.insert_temp(focus_id, focused);
+            previous == Some(false) && focused
         });
-        if resumed {view.actions.invalidate.extend([PERMISSION,DEVICES]);ui.ctx().request_repaint();}
-        let status=view.data(PERMISSION).as_str();
-        if !matches!(status,Some("granted"|"notApplicable")) {
-            if view.loading(PERMISSION)||view.busy(REQUEST) {ui.spinner(); return;}
-            let denied=matches!(status,Some("denied"|"restricted"));
-            let retry=status.is_none() || status==Some("noDevice");
-            if status==Some("noDevice"){ui.weak(view.t("emptyStates.noAccess.micMissingTitle"));}
-            let label=if retry {"emptyStates.tryAgain"} else if denied {"settings.permissions.openSystem"} else {"settings.permissions.grant"};
+        if resumed {
+            view.actions.invalidate.extend([PERMISSION, DEVICES]);
+            ui.ctx().request_repaint();
+        }
+        let status = view.data(PERMISSION).as_str();
+        if !matches!(status, Some("granted" | "notApplicable")) {
+            if view.loading(PERMISSION) || view.busy(REQUEST) {
+                ui.spinner();
+                return;
+            }
+            let denied = matches!(status, Some("denied" | "restricted"));
+            let retry = status.is_none() || status == Some("noDevice");
+            if status == Some("noDevice") {
+                ui.weak(view.t("emptyStates.noAccess.micMissingTitle"));
+            }
+            let label = if retry {
+                "emptyStates.tryAgain"
+            } else if denied {
+                "settings.permissions.openSystem"
+            } else {
+                "settings.permissions.grant"
+            };
             if ui.button(view.t(label)).clicked() {
-                if retry {view.actions.invalidate.extend([PERMISSION,DEVICES]);ui.ctx().request_repaint();}
-                else if denied {view.run("open_system_settings",json!({"pane":"microphone"}),&[PERMISSION,DEVICES]);}
-                else {view.run(REQUEST,json!({}),&[PERMISSION,DEVICES]);}
+                if retry {
+                    view.actions.invalidate.extend([PERMISSION, DEVICES]);
+                    ui.ctx().request_repaint();
+                } else if denied {
+                    view.run(
+                        "open_system_settings",
+                        json!({"pane":"microphone"}),
+                        &[PERMISSION, DEVICES],
+                    );
+                } else {
+                    view.run(REQUEST, json!({}), &[PERMISSION, DEVICES]);
+                }
             }
             return;
         }
         view.read(DEVICES);
-        let Some(devices)=view.data(DEVICES).as_array() else {
-            if view.loading(DEVICES){ui.spinner();}
-            else if ui.button(view.t("emptyStates.tryAgain")).clicked(){view.actions.invalidate.push(DEVICES);ui.ctx().request_repaint();}
+        let Some(devices) = view.data(DEVICES).as_array() else {
+            if view.loading(DEVICES) {
+                ui.spinner();
+            } else if ui.button(view.t("emptyStates.tryAgain")).clicked() {
+                view.actions.invalidate.push(DEVICES);
+                ui.ctx().request_repaint();
+            }
             return;
         };
-        let previous=view.prefs()["microphoneDeviceName"].as_str().unwrap_or_default();
-        let default=view.t("settings.recording.microphoneDefault");
-        let names=devices.iter().filter_map(|item|item["name"].as_str()).filter(|name|!name.is_empty()).collect::<Vec<_>>();
-        let selected=if names.contains(&previous) {previous} else {default};
-        let mut next=previous;
-        let result=egui::ComboBox::from_id_salt("microphone").width(ui.available_width().min(200.0)).truncate().selected_text(selected).show_ui(ui,|ui| {
-            ui.selectable_value(&mut next,"",default);
-            for name in names {ui.selectable_value(&mut next,name,name);}
-        });
+        let previous = view.prefs()["microphoneDeviceName"]
+            .as_str()
+            .unwrap_or_default();
+        let default = view.t("settings.recording.microphoneDefault");
+        let names = devices
+            .iter()
+            .filter_map(|item| item["name"].as_str())
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>();
+        let selected = if names.contains(&previous) {
+            previous
+        } else {
+            default
+        };
+        let mut next = previous;
+        let result = egui::ComboBox::from_id_salt("microphone")
+            .width(ui.available_width().min(200.0))
+            .truncate()
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut next, "", default);
+                for name in names {
+                    ui.selectable_value(&mut next, name, name);
+                }
+            });
         if result.response.clicked() && result.inner.is_some() && !view.loading(DEVICES) {
             view.actions.invalidate.push(DEVICES);
             ui.ctx().request_repaint();
         }
-        if next!=previous {view.edit("/microphoneDeviceName",Value::from(next));}
+        if next != previous {
+            view.edit("/microphoneDeviceName", Value::from(next));
+        }
     }
 
     pub(super) fn capsule(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
@@ -182,13 +334,31 @@ if view.prefs()["voiceActivationTimeoutEnabled"]==true {
                 Some("settings.recording.capsuleDesc"),
             );
             ui.add_enabled_ui(view.prefs()["showCapsule"] == true, |ui| {
-                if cfg!(any(windows,target_os="macos")) {
-                    let mut choices=vec![("cursorScreen","settings.recording.capsuleDisplayCursorScreen")];
+                if cfg!(any(windows, target_os = "macos")) {
+                    let mut choices = vec![(
+                        "cursorScreen",
+                        "settings.recording.capsuleDisplayCursorScreen",
+                    )];
                     if cfg!(windows) {
-                        choices.extend([("primaryScreen","settings.recording.capsuleDisplayPrimaryScreen"),("foregroundWindowScreen","settings.recording.capsuleDisplayForegroundWindowScreen")]);
+                        choices.extend([
+                            (
+                                "primaryScreen",
+                                "settings.recording.capsuleDisplayPrimaryScreen",
+                            ),
+                            (
+                                "foregroundWindowScreen",
+                                "settings.recording.capsuleDisplayForegroundWindowScreen",
+                            ),
+                        ]);
                     }
-                    choices.push(("allScreens","settings.recording.capsuleDisplayAllScreens"));
-                    self.choice(ui,view,"/capsuleDisplayMode","settings.recording.capsuleDisplayModeLabel",&choices);
+                    choices.push(("allScreens", "settings.recording.capsuleDisplayAllScreens"));
+                    self.choice(
+                        ui,
+                        view,
+                        "/capsuleDisplayMode",
+                        "settings.recording.capsuleDisplayModeLabel",
+                        &choices,
+                    );
                 }
                 self.choice(
                     ui,
@@ -257,34 +427,73 @@ if view.prefs()["voiceActivationTimeoutEnabled"]==true {
     }
 
     pub(super) fn text_input(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
-        let caps=view.data("get_platform_capabilities");
-        if caps["supportsVoiceEdit"]==true {
-            group(ui,view.t("settings.selectionWorkspace.title"),true,|ui| {
-                row(ui,view.t("voiceEdit.title"),Some(view.t("voiceEdit.description")),|ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let mut enabled=view.prefs()["voiceEditEnabled"]==true;
-                        if switch(ui,view.t("voiceEdit.title"),&mut enabled) {
-                            view.edit("/voiceEditEnabled",json!(enabled));
-                        }
-                        let can_open=view.prefs()["voiceEditEnabled"]==true && enabled && !view.busy("voice_edit_window_open");
-                        let open=ui.add_enabled(can_open,egui::Button::new(view.t("voiceEdit.openPanel")).wrap());
-                        #[cfg(feature="desktop-qa")]
-                        crate::qa::button(ui.ctx(),view.t("voiceEdit.openPanel"),&open);
-                        if open.clicked() {view.run("voice_edit_window_open",json!({}),&[]);}
-                    });
-                });
-                self.toggle(ui,view,"/selectionVoiceEnabled","settings.selectionWorkspace.voiceEnable",Some("settings.selectionWorkspace.hint"));
-                if view.prefs()["selectionVoiceEnabled"]==true {
-                    row(ui,view.t("settings.selectionWorkspace.extraControls"),Some(view.t("settings.selectionWorkspace.extraControlsDesc")),|ui| {
-                        if ui.button(view.t("settings.selectionWorkspace.openExtraControls")).clicked() {
-                            self.open_selection_controls();
-                        }
-                    });
-                } else {self.navigation.selection_open=false;}
-            });
-            if self.navigation.selection_open {self.selection_controls(ui,view);}
-        } else {self.navigation.selection_open=false;}
-        if caps["supportsDesktopHotkey"]==false {return;}
+        let caps = view.data("get_platform_capabilities");
+        if caps["supportsVoiceEdit"] == true {
+            group(
+                ui,
+                view.t("settings.selectionWorkspace.title"),
+                true,
+                |ui| {
+                    row(
+                        ui,
+                        view.t("voiceEdit.title"),
+                        Some(view.t("voiceEdit.description")),
+                        |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                let mut enabled = view.prefs()["voiceEditEnabled"] == true;
+                                if switch(ui, view.t("voiceEdit.title"), &mut enabled) {
+                                    view.edit("/voiceEditEnabled", json!(enabled));
+                                }
+                                let can_open = view.prefs()["voiceEditEnabled"] == true
+                                    && enabled
+                                    && !view.busy("voice_edit_window_open");
+                                let open = ui.add_enabled(
+                                    can_open,
+                                    egui::Button::new(view.t("voiceEdit.openPanel")).wrap(),
+                                );
+                                #[cfg(feature = "desktop-qa")]
+                                crate::qa::button(ui.ctx(), view.t("voiceEdit.openPanel"), &open);
+                                if open.clicked() {
+                                    view.run("voice_edit_window_open", json!({}), &[]);
+                                }
+                            });
+                        },
+                    );
+                    self.toggle(
+                        ui,
+                        view,
+                        "/selectionVoiceEnabled",
+                        "settings.selectionWorkspace.voiceEnable",
+                        Some("settings.selectionWorkspace.hint"),
+                    );
+                    if view.prefs()["selectionVoiceEnabled"] == true {
+                        row(
+                            ui,
+                            view.t("settings.selectionWorkspace.extraControls"),
+                            Some(view.t("settings.selectionWorkspace.extraControlsDesc")),
+                            |ui| {
+                                if ui
+                                    .button(view.t("settings.selectionWorkspace.openExtraControls"))
+                                    .clicked()
+                                {
+                                    self.open_selection_controls();
+                                }
+                            },
+                        );
+                    } else {
+                        self.navigation.selection_open = false;
+                    }
+                },
+            );
+            if self.navigation.selection_open {
+                self.selection_controls(ui, view);
+            }
+        } else {
+            self.navigation.selection_open = false;
+        }
+        if caps["supportsDesktopHotkey"] == false {
+            return;
+        }
         card(ui, view.t("settings.recording.insertGroupTitle"), |ui| {
             self.insertion(ui, view)
         });
@@ -342,21 +551,59 @@ if view.prefs()["voiceActivationTimeoutEnabled"]==true {
             "settings.recording.insertAtCurrentCursorLabel",
             Some("settings.recording.insertAtCurrentCursorDesc"),
         );
-        let clipboard=view.data("get_platform_capabilities")["supportsClipboardPasteInsertion"]!=false;
-        ui.add_enabled_ui(clipboard,|ui| {
-            self.toggle(ui,view,"/restoreClipboardAfterPaste","settings.recording.restoreClipboardLabel",Some("settings.recording.restoreClipboardDesc"));
-            if !cfg!(target_os="macos") {
-                let mut plain=cfg!(windows) && view.prefs()["pasteShortcut"]=="shiftInsert";
-                ui.add_enabled_ui(!plain,|ui| {
-                    let normal=[("ctrlV","settings.recording.pasteShortcutCtrlV"),("ctrlShiftV","settings.recording.pasteShortcutCtrlShiftV")];
-                    self.choice(ui,view,"/pasteShortcut","settings.recording.pasteShortcutLabel",if plain {&[("shiftInsert","settings.recording.pasteShortcutShiftInsert")]} else {&normal});
+        let clipboard =
+            view.data("get_platform_capabilities")["supportsClipboardPasteInsertion"] != false;
+        ui.add_enabled_ui(clipboard, |ui| {
+            self.toggle(
+                ui,
+                view,
+                "/restoreClipboardAfterPaste",
+                "settings.recording.restoreClipboardLabel",
+                Some("settings.recording.restoreClipboardDesc"),
+            );
+            if !cfg!(target_os = "macos") {
+                let mut plain = cfg!(windows) && view.prefs()["pasteShortcut"] == "shiftInsert";
+                ui.add_enabled_ui(!plain, |ui| {
+                    let normal = [
+                        ("ctrlV", "settings.recording.pasteShortcutCtrlV"),
+                        ("ctrlShiftV", "settings.recording.pasteShortcutCtrlShiftV"),
+                    ];
+                    self.choice(
+                        ui,
+                        view,
+                        "/pasteShortcut",
+                        "settings.recording.pasteShortcutLabel",
+                        if plain {
+                            &[("shiftInsert", "settings.recording.pasteShortcutShiftInsert")]
+                        } else {
+                            &normal
+                        },
+                    );
                 });
-                if cfg!(windows) && row(ui,view.t("settings.recording.plainTextInsertionLabel"),Some(view.t("settings.recording.plainTextInsertionDesc")),|ui|switch(ui,view.t("settings.recording.plainTextInsertionLabel"),&mut plain)) {
-                    view.edit("/pasteShortcut",json!(if plain {"shiftInsert"}else{"ctrlV"}));
+                if cfg!(windows)
+                    && row(
+                        ui,
+                        view.t("settings.recording.plainTextInsertionLabel"),
+                        Some(view.t("settings.recording.plainTextInsertionDesc")),
+                        |ui| {
+                            switch(
+                                ui,
+                                view.t("settings.recording.plainTextInsertionLabel"),
+                                &mut plain,
+                            )
+                        },
+                    )
+                {
+                    view.edit(
+                        "/pasteShortcut",
+                        json!(if plain { "shiftInsert" } else { "ctrlV" }),
+                    );
                 }
             }
         });
-        if !clipboard {ui.weak(view.t("common.comingSoon"));}
+        if !clipboard {
+            ui.weak(view.t("common.comingSoon"));
+        }
         if cfg!(target_os = "windows") {
             self.choice(
                 ui,
@@ -372,7 +619,10 @@ if view.prefs()["voiceActivationTimeoutEnabled"]==true {
                     ("paste", "settings.recording.windowsInsertionModePaste"),
                 ],
             );
-            if view.prefs()["windowsInsertionMode"] == "sendInput" || (view.prefs()["windowsInsertionMode"].is_null() && view.prefs()["windowsSendInputInsertionOnly"]==true) {
+            if view.prefs()["windowsInsertionMode"] == "sendInput"
+                || (view.prefs()["windowsInsertionMode"].is_null()
+                    && view.prefs()["windowsSendInputInsertionOnly"] == true)
+            {
                 self.choice(
                     ui,
                     view,
@@ -399,7 +649,7 @@ if view.prefs()["voiceActivationTimeoutEnabled"]==true {
                 Some("settings.recording.allowNonTsfFallbackDesc"),
             );
         }
-        if cfg!(target_os="macos") && view.prefs()["streamingInsert"]==true {
+        if cfg!(target_os = "macos") && view.prefs()["streamingInsert"] == true {
             self.choice(
                 ui,
                 view,
@@ -551,100 +801,6 @@ if view.prefs()["voiceActivationTimeoutEnabled"]==true {
                 );
             }
             ui.small(view.t("settings.remoteInput.securityHint"));
-        });
-    }
-
-    pub(crate) fn interface(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
-        let snapshot = view.data(crate::INTERFACE);
-        let prefs = &snapshot["preferences"];
-        let current = prefs["locale"].as_str().unwrap_or("system");
-        let scale = prefs["fontScale"].as_str().unwrap_or("large");
-        let mut next = current;
-        let mut next_scale = scale;
-        let languages = [
-            ("system", "settings.language.followSystem"),
-            ("zh-CN", "settings.language.zh"),
-            ("zh-TW", "settings.language.zhTW"),
-            ("en", "settings.language.en"),
-            ("ja", "settings.language.ja"),
-            ("ko", "settings.language.ko"),
-            ("es", "settings.language.es"),
-            ("fr", "settings.language.fr"),
-            ("de", "settings.language.de"),
-        ];
-        ui.add_enabled_ui(
-            snapshot.is_object()
-                && !view.busy(crate::SAVE_INTERFACE)
-                && !view.loading(crate::INTERFACE),
-            |ui| {
-                card(ui, view.t("settings.language.title"), |ui| {
-                    let label = languages
-                        .iter()
-                        .find(|(tag, _)| *tag == current)
-                        .map_or("settings.language.followSystem", |(_, key)| *key);
-                    egui::ComboBox::from_id_salt("interface-language")
-                        .selected_text(view.t(label))
-                        .show_ui(ui, |ui| {
-                            for (tag, key) in languages {
-                                ui.selectable_value(&mut next, tag, view.t(key));
-                            }
-                        });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(view.t("uiRefinement.fontSize"));
-                        for (key, text) in [("small", "90%"), ("medium", "100%"), ("large", "110%")]
-                        {
-                            ui.selectable_value(&mut next_scale, key, text);
-                        }
-                    });
-                });
-            },
-        );
-        if current != next || scale != next_scale {
-            view.run(
-                crate::SAVE_INTERFACE,
-                json!({
-                    "locale":next, "fontScale":next_scale, "expectedRevision":snapshot["revision"]
-                }),
-                &[crate::INTERFACE],
-            );
-        }
-    }
-
-    pub(super) fn appearance(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
-        self.interface(ui, view);
-        card(ui, view.t("settings.theme.title"), |ui| {
-            self.choice(
-                ui,
-                view,
-                "/themeMode",
-                "settings.theme.label",
-                &[
-                    ("system", "settings.theme.system"),
-                    ("light", "settings.theme.light"),
-                    ("dark", "settings.theme.dark"),
-                ],
-            );
-            self.toggle(
-                ui,
-                view,
-                "/showOverviewActivityHeatmap",
-                "settings.theme.activityHeatmapLabel",
-                None,
-            );
-            self.toggle(
-                ui,
-                view,
-                "/stackedRowLayout",
-                "settings.theme.stackedRowLayoutLabel",
-                Some("settings.theme.stackedRowLayoutDesc"),
-            );
-            self.toggle(
-                ui,
-                view,
-                "/conservativeLayout",
-                "settings.theme.conservativeLayoutLabel",
-                Some("settings.theme.conservativeLayoutDesc"),
-            );
         });
     }
 

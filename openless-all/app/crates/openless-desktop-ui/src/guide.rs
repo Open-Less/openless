@@ -62,18 +62,6 @@ pub(crate) struct Guide {
     logo: Option<egui::TextureHandle>,
 }
 
-fn shortcut(binding: &Value) -> String {
-    binding["modifiers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .chain(binding["primary"].as_str())
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join(" + ")
-}
-
 pub(crate) fn configured(status: &Value) -> bool {
     if status["pipelineMode"] == "multimodal" {
         status["omniConfigured"] == true
@@ -341,7 +329,10 @@ impl Guide {
             ),
             Step::Loading | Step::Done => return,
         };
-        let key = shortcut(&view.prefs()["dictationHotkey"]);
+        let mut key = crate::settings::keycap(&view.prefs()["dictationHotkey"], view);
+        if key.is_empty() {
+            key = "Fn".into();
+        }
         let name = if self.name.trim().is_empty() {
             String::new()
         } else {
@@ -373,7 +364,14 @@ impl Guide {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.vertical(|ui| {
-                    let copy = view.t(body).replace("{{path}}", view.t("appStyles.title"));
+                    let copy = view.t(body).replace(
+                        "{{path}}",
+                        &format!(
+                            "{} → {}",
+                            view.t("nav.group.style"),
+                            view.t("appStyles.title")
+                        ),
+                    );
                     if tutorial && ui.available_width() > 740.0 {
                         ui.columns(2, |panels| {
                             panels[0].add_space(40.0);
@@ -631,7 +629,12 @@ impl Guide {
     ) {
         ui.label(RichText::new(heading).font(design::semibold(24.0)));
         ui.add_space(16.0);
-        let selection = shortcut(&view.prefs()["selectionPolishHotkey"]);
+        let selection = crate::settings::keycap(&view.prefs()["selectionPolishHotkey"], view);
+        let usage = match view.prefs()["hotkey"]["mode"].as_str() {
+            Some("hold") => "hotkey.usageHold",
+            Some("auto") => "hotkey.usageAuto",
+            _ => "hotkey.usageToggle",
+        };
         let points = match self.step {
             Step::Advanced => vec![
                 (
@@ -654,7 +657,10 @@ impl Guide {
                 ),
             ],
             _ => vec![
-                ("keyboard", shortcut_label.to_owned()),
+                (
+                    "keyboard",
+                    view.t(usage).replace("{{trigger}}", shortcut_label),
+                ),
                 ("sparkle", body.to_owned()),
             ],
         };

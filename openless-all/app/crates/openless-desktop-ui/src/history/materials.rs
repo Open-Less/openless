@@ -108,8 +108,14 @@ impl Materials {
                 && !view.busy(DELETE)
                 && !view.loading("history")
             {
-                view.query(slot, READ, json!({"sessionId":id,"fileName":file}));
-                self.pending = Some(file.to_owned());
+                // A new selection or retry must revalidate the archive, even if the
+                // previous read had identical arguments. Invalidation runs after submit.
+                if view.settled(slot) {
+                    view.actions.invalidate.push(slot);
+                } else {
+                    view.query(slot, READ, json!({"sessionId":id,"fileName":file}));
+                    self.pending = Some(file.to_owned());
+                }
                 ui.ctx().request_repaint();
             }
             match self.images.get(file) {
@@ -133,20 +139,16 @@ impl Materials {
                     ui.spinner();
                     continue;
                 }
-                Some(None) => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.weak(label.as_str());
-                        if ui.small_button(view.t("emptyStates.tryAgain")).clicked() {
-                            self.images.remove(file);
-                            view.actions.invalidate.push(slot);
-                            ui.ctx().request_repaint();
-                        }
-                    });
-                    continue;
-                }
+                Some(None) => {}
             }
             ui.horizontal_wrapped(|ui| {
                 ui.weak(label.as_str());
+                if self.images.get(file).is_some_and(Option::is_none)
+                    && ui.small_button(view.t("emptyStates.tryAgain")).clicked()
+                {
+                    self.images.remove(file);
+                    ui.ctx().request_repaint();
+                }
                 if ui
                     .add_enabled(
                         !view.busy(DELETE) && !view.loading("history"),

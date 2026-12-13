@@ -1,7 +1,7 @@
 use crate::host::{receive, send};
 use crate::{Message, Panel, VERSION};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -11,11 +11,80 @@ use tokio::process::{Child, Command};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
-type Dispatch = dyn Fn(Panel, &str, &Value) -> Result<Value, String> + Send + Sync;
+type Dispatch = dyn Fn(Panel, u64, &str, &Value) -> Result<Value, String> + Send + Sync;
 
+// One ordered mailbox per child. The bounded channel is only a wake-up signal:
+// a full signal slot means the reader will already inspect the pending queue.
+type Queue = Arc<Mutex<VecDeque<Message>>>;
 struct Live {
     pid: u32,
-    messages: mpsc::Sender<Message>,
+    generation: u64,
+    queue: Queue,
+    wake: mpsc::Sender<()>,
+}
+
+struct Inbox {
+    queue: Queue,
+    wake: mpsc::Receiver<()>,
+}
+
+impl Inbox {
+    async fn recv(&mut self) -> Option<Message> {
+        while !self.wake.is_closed() {
+            if let Some(item) = self.queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front() {
+                return Some(item);
+            }
+            self.wake.recv().await?;
+        }
+        None
+    }
+}
+
+impl Live {
+    fn enqueue(&self, mut message: Message) -> Result<(), Message> {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if self.wake.is_closed() { return Err(message); }
+        if let Message::PanelEvent {name, payload} = &message {
+            // Once behind, recover Ask from its authoritative snapshot. Do not
+            // reorder activation, speech, or reference revocation around it.
+            if name == "ask:event" && queue.len() >= 32 {
+                if matches!(queue.back(), Some(Message::PanelEvent {name, ..}) if name == "refresh") {
+                    return Ok(());
+                }
+                message = Message::PanelEvent { name: "refresh".into(), payload: Value::Null };
+            } else if let Some(Message::PanelEvent {name: last, payload: previous}) = queue.back_mut() {
+                if last == name {
+                    let replace = match name.as_str() {
+                        "capsule:state" => previous["sessionId"] == payload["sessionId"]
+                            && previous["state"] == payload["state"]
+                            && previous["sequence"].as_u64() <= payload["sequence"].as_u64()
+                            && (!previous["transcript"].is_string() || payload["transcript"].is_string()),
+                        "dictation:transcript" => previous["sessionId"] == payload["sessionId"],
+                        "refresh" | "vocab:suggested" | "dictation:jobs" | "prefs:changed" => true,
+                        _ => false,
+                    };
+                    if replace {
+                        if let Message::PanelEvent { payload, .. } = message { *previous = payload; }
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        queue.push_back(message);
+        match self.wake.try_send(()) {
+            Ok(()) | Err(mpsc::error::TrySendError::Full(())) => Ok(()),
+            Err(mpsc::error::TrySendError::Closed(())) => Err(queue.pop_back().expect("just queued")),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Windows {
+    live: HashMap<Panel, Live>,
+    // Kept until cleanup completes so a delayed callback cannot claim a replacement.
+    owners: HashMap<Panel, u64>,
+    next: u64,
+    reconnect: HashMap<Panel, Arc<Mutex<()>>>,
 }
 
 #[derive(Clone)]
@@ -24,76 +93,67 @@ pub struct Panels {
     executable: PathBuf,
     locale: String,
     dispatch: Arc<Dispatch>,
-    windows: Arc<Mutex<HashMap<Panel, Live>>>,
+    windows: Arc<Mutex<Windows>>,
+    serialize_disconnect: bool,
 }
 
 impl Panels {
     pub fn new(
-        runtime: Handle,
-        executable: PathBuf,
-        locale: String,
+        runtime: Handle, executable: PathBuf, locale: String,
         dispatch: impl Fn(Panel, &str, &Value) -> Result<Value, String> + Send + Sync + 'static,
     ) -> Self {
-        Self {
-            runtime,
-            executable,
-            locale,
-            dispatch: Arc::new(dispatch),
-            windows: Arc::default(),
-        }
+        let mut panels = Self::new_scoped(runtime, executable, locale, move |panel, _, name, args| dispatch(panel, name, args));
+        panels.serialize_disconnect = true;
+        panels
+    }
+
+    pub fn new_scoped(
+        runtime: Handle, executable: PathBuf, locale: String,
+        dispatch: impl Fn(Panel, u64, &str, &Value) -> Result<Value, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self { runtime, executable, locale, dispatch: Arc::new(dispatch), windows: Arc::default(), serialize_disconnect: false }
+    }
+
+    fn registry(&self) -> std::sync::MutexGuard<'_, Windows> {
+        self.windows.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     pub fn pid(&self, panel: Panel) -> Option<u32> {
-        self.windows.lock().ok()?.get(&panel).map(|live| live.pid)
+        self.registry().live.get(&panel).map(|live| live.pid)
+    }
+
+    pub fn owns(&self, panel: Panel, generation: u64) -> bool {
+        self.registry().owners.get(&panel) == Some(&generation)
+    }
+
+    pub fn generation(&self, panel: Panel) -> Option<u64> {
+        self.registry().live.get(&panel).map(|live| live.generation)
     }
 
     pub fn hide(&self, panel: Panel) -> bool {
-        self.windows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&panel)
-            .is_some()
+        let mut windows = self.registry();
+        windows.live.remove(&panel);
+        windows.owners.remove(&panel).is_some()
     }
 
     pub fn stop(&self) {
-        self.windows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clear();
+        let mut windows = self.registry();
+        windows.live.clear();
+        windows.owners.clear();
     }
 
     pub fn event(&self, panel: Panel, name: &str, payload: Value) -> bool {
-        let windows = self
-            .windows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let Some(live) = windows.get(&panel) else {
-            return false;
-        };
-        let event = Message::PanelEvent {
-            name: name.to_owned(),
-            payload,
-        };
-        match live.messages.try_send(event) {
-            Ok(()) => true,
-            Err(mpsc::error::TrySendError::Full(event)) => {
-                if !matches!(name, "refresh" | "ask:event" | "capsule:state") {
-                    let sender = live.messages.clone();
-                    self.runtime.spawn(async move {
-                        let _ = sender.send(event).await;
-                    });
-                }
-                true
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => false,
-        }
+        self.registry().live.get(&panel).is_some_and(|live| live.enqueue(Message::PanelEvent {name: name.to_owned(), payload}).is_ok())
+    }
+
+    fn reconnect_guard(&self, panel: Panel) -> Option<Arc<Mutex<()>>> {
+        self.serialize_disconnect.then(|| self.registry().reconnect.entry(panel).or_default().clone())
     }
 
     pub fn show(&self, panel: Panel, theme: String, payload: Value) -> io::Result<u32> {
-        let mut windows = self
-            .windows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let gate = self.reconnect_guard(panel);
+        let _guard = gate.as_ref().map(|gate| gate.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut windows = self.registry();
         let mut initial = Message::OpenPanel {
             version: VERSION,
             panel,
@@ -101,17 +161,10 @@ impl Panels {
             theme,
             payload,
         };
-        if let Some(live) = windows.get(&panel) {
-            match live.messages.try_send(initial) {
+        if let Some(live) = windows.live.get(&panel) {
+            match live.enqueue(initial) {
                 Ok(()) => return Ok(live.pid),
-                Err(mpsc::error::TrySendError::Full(message)) => {
-                    let sender = live.messages.clone();
-                    self.runtime.spawn(async move {
-                        let _ = sender.send(message).await;
-                    });
-                    return Ok(live.pid);
-                }
-                Err(mpsc::error::TrySendError::Closed(message)) => initial = message,
+                Err(message) => initial = message,
             }
         }
         let _runtime = self.runtime.enter();
@@ -133,48 +186,38 @@ impl Panels {
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("panel exited before startup"))?;
-        let (sender, receiver) = mpsc::channel(32);
-        windows.insert(
-            panel,
-            Live {
-                pid,
-                messages: sender,
-            },
-        );
+        let (wake, receiver) = mpsc::channel(1);
+        let queue = Queue::default();
+        windows.next += 1;
+        let generation = windows.next;
+        windows.owners.insert(panel, generation);
+        windows.live.insert(panel, Live { pid, generation, queue: queue.clone(), wake });
         let owner = self.clone();
         self.runtime.spawn(async move {
-            let result = owner.serve(child, panel, pid, initial, receiver).await;
-            let removed = {
-                let mut live = owner
-                    .windows
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                if live.get(&panel).is_some_and(|entry| entry.pid == pid) {
-                    live.remove(&panel);
-                    true
-                } else {
-                    false
-                }
-            };
-            if removed {
-                if let Err(error) = result {
-                    log::warn!("native {panel:?} exited: {error}");
-                }
-                tokio::task::spawn_blocking(move || {
-                    let _ = (owner.dispatch)(panel, "panel_disconnected", &Value::from(pid));
-                });
+            let inbox = Inbox { queue, wake: receiver };
+            let result = owner.serve(child, panel, generation, initial, inbox).await;
+            {
+                let mut windows = owner.registry();
+                if windows.owners.get(&panel) != Some(&generation) { return; }
+                windows.live.remove(&panel);
             }
+            if let Err(error) = result { log::warn!("native {panel:?} exited: {error}"); }
+            tokio::task::spawn_blocking(move || {
+                // Legacy callbacks inspect the current session. Serialize replacement of
+                // that panel only, and never hold the registry across host calls.
+                let gate = owner.reconnect_guard(panel);
+                let _guard = gate.as_ref().map(|gate| gate.lock().unwrap_or_else(|e| e.into_inner()));
+                if !owner.owns(panel, generation) { return; }
+                let _ = (owner.dispatch)(panel, generation, "panel_disconnected", &Value::from(pid));
+                let mut windows = owner.registry();
+                if windows.owners.get(&panel) == Some(&generation) { windows.owners.remove(&panel); }
+            });
         });
         Ok(pid)
     }
 
     async fn serve(
-        &self,
-        mut child: Child,
-        panel: Panel,
-        pid: u32,
-        initial: Message,
-        mut messages: mpsc::Receiver<Message>,
+        &self, mut child: Child, panel: Panel, generation: u64, initial: Message, mut messages: Inbox,
     ) -> io::Result<()> {
         let mut input = child
             .stdout
@@ -215,15 +258,15 @@ impl Panels {
                 ready = true;
                 continue;
             }
-            if self.pid(panel) != Some(pid) {
+            if self.generation(panel) != Some(generation) {
                 return Ok(());
             }
             let owner = self.clone();
             jobs.spawn_blocking(move || {
-                let result = if !allowed(panel, &request.command) || owner.pid(panel) != Some(pid) {
+                let result = if !allowed(panel, &request.command) || owner.generation(panel) != Some(generation) {
                     Err("Invalid panel request".into())
                 } else {
-                    (owner.dispatch)(panel, &request.command, &request.args)
+                    (owner.dispatch)(panel, generation, &request.command, &request.args)
                 };
                 Message::Reply {
                     id: request.id,

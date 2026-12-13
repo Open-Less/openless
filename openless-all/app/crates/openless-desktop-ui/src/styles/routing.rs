@@ -72,6 +72,7 @@ impl Styles {
             json!({"revision":view.revision(ROUTING)}),
         );
         let categories = array(&routing["catalog"]["categories"]);
+        let opening = self.member_category.is_none();
         // Each column needs room for a category, its picker and the panel margins.
         let gap = 18.0;
         if ui.available_width() >= 2.0 * 260.0 + gap {
@@ -83,6 +84,41 @@ impl Styles {
         } else {
             self.categories(ui, view, routing, packs, categories);
             self.apps(ui, view, routing, packs, categories);
+        }
+        if let Some(id) = self.member_category.as_deref() {
+            let Some(category) = categories.iter().find(|item| text(item, "id") == id) else {
+                self.member_category = None;
+                return;
+            };
+            let title = format!(
+                "{} · {}",
+                view.t("appStyles.chooseApps"),
+                category_name(category, view)
+            );
+            let busy = assignment_pending(view);
+            let close = dialog(
+                ui,
+                "app-style-members",
+                &title,
+                700.0,
+                view.t("common.close"),
+                !busy,
+                |ui| {
+                    crate::ui::search(
+                        ui,
+                        &mut self.member_search,
+                        view.t("appStyles.searchApps"),
+                        view.t("modal.clearSearch"),
+                        opening,
+                    );
+                    membership_grid(ui, view, routing, id, &self.member_search);
+                    false
+                },
+            );
+            if close && !assignment_pending(view) {
+                self.member_category = None;
+                self.member_search.clear();
+            }
         }
     }
 
@@ -103,7 +139,6 @@ impl Styles {
                 ui.push_id(("category", id), |ui| {
                     let label = category_name(category, view);
                     let current = routing["categories"][id].as_str().unwrap_or_default();
-                    let expanded = self.member_category.as_deref() == Some(id);
                     let width = ui.available_width();
                     let inline = width >= 215.0;
                     let title_width = if inline {
@@ -118,16 +153,19 @@ impl Styles {
                     };
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().button_padding.x = 3.0;
-                        let arrow = if expanded { "⌄" } else { "›" };
-                        let button = egui::Button::new(format!("{label}  {arrow}"))
+                        let button = egui::Button::new(format!("{label}  ›"))
                             .frame(false)
                             .truncate();
+                        let hint = view.t("appStyles.appsFor").replace("{{name}}", &label);
                         if ui
-                            .add_sized([title_width, 36.0], button)
-                            .on_hover_text(format!("{label} · {}", view.t("appStyles.chooseApps")))
+                            .add_enabled_ui(!assignment_pending(view), |ui| {
+                                ui.add_sized([title_width, 36.0], button)
+                            })
+                            .inner
+                            .on_hover_text(hint)
                             .clicked()
                         {
-                            self.member_category = (!expanded).then(|| id.to_owned());
+                            self.member_category = Some(id.to_owned());
                             self.member_search.clear();
                         }
                         let selected = ui
@@ -155,57 +193,6 @@ impl Styles {
                             );
                         }
                     });
-                    if self.member_category.as_deref() == Some(id) {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.member_search)
-                                .hint_text(view.t("appStyles.searchApps"))
-                                .desired_width(f32::INFINITY),
-                        );
-                        let search = self.member_search.trim().to_lowercase();
-                        for client in array(&routing["catalog"]["clients"]) {
-                            if !text(client, "canonicalClientId").is_empty()
-                                || !identifiable(client)
-                            {
-                                continue;
-                            }
-                            let member_id = format!("catalog:{}", text(client, "id"));
-                            if array(&routing["apps"])
-                                .iter()
-                                .any(|entry| text(entry, "memberId") == member_id)
-                            {
-                                continue;
-                            }
-                            let membership = routing["memberships"]
-                                .get(&member_id)
-                                .unwrap_or(&client["category"]);
-                            member(
-                                ui,
-                                view,
-                                routing,
-                                categories,
-                                packs,
-                                &member_id,
-                                text(client, "name"),
-                                membership.as_str().unwrap_or_default(),
-                                id,
-                                &search,
-                            );
-                        }
-                        for entry in array(&routing["apps"]) {
-                            member(
-                                ui,
-                                view,
-                                routing,
-                                categories,
-                                packs,
-                                text(entry, "memberId"),
-                                text(&entry["app"], "name"),
-                                text(entry, "category"),
-                                id,
-                                &search,
-                            );
-                        }
-                    }
                     ui.separator();
                 });
             }
@@ -305,7 +292,7 @@ fn pack_picker(
         view.t("appStyles.missingPack").to_owned()
     };
     let mut selected = None;
-    ui.add_enabled_ui(!view.busy("set_app_style_assignment"), |ui| {
+    ui.add_enabled_ui(!assignment_pending(view), |ui| {
         egui::ComboBox::from_id_salt("pack")
             .width(ui.available_width().max(1.0))
             .truncate()
@@ -361,73 +348,222 @@ fn identifiable(client: &Value) -> bool {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn member(
+fn assignment_pending(view: &crate::View<'_>) -> bool {
+    view.busy("set_app_style_assignment") || view.loading(ROUTING)
+}
+
+struct Member<'a> {
+    name: &'a str,
+    category: &'a str,
+}
+
+fn memberships(routing: &Value) -> std::collections::BTreeMap<String, Member<'_>> {
+    let mut options = std::collections::BTreeMap::new();
+    for client in array(&routing["catalog"]["clients"]) {
+        if !text(client, "canonicalClientId").is_empty() || !identifiable(client) {
+            continue;
+        }
+        let id = format!("catalog:{}", text(client, "id"));
+        let category = routing["memberships"]
+            .get(&id)
+            .unwrap_or(&client["category"]);
+        options.insert(
+            id,
+            Member {
+                name: text(client, "name"),
+                category: category.as_str().unwrap_or_default(),
+            },
+        );
+    }
+    // The observed app may have a localized name or an explicit membership override.
+    for entry in array(&routing["apps"]) {
+        options.insert(
+            text(entry, "memberId").to_owned(),
+            Member {
+                name: text(&entry["app"], "name"),
+                category: text(entry, "category"),
+            },
+        );
+    }
+    options
+}
+
+fn membership_grid(
     ui: &mut egui::Ui,
     view: &mut crate::View<'_>,
     routing: &Value,
-    categories: &[Value],
-    packs: &[Value],
-    member_id: &str,
-    name: &str,
-    current: &str,
     target: &str,
-    search: &str,
+    query: &str,
 ) {
-    if !name.to_lowercase().contains(search) && !member_id.to_lowercase().contains(search) {
+    let options = memberships(routing);
+    let selected = options
+        .values()
+        .filter(|item| item.category == target)
+        .count();
+    let search = query.trim().to_lowercase();
+    let mut visible: Vec<_> = options
+        .iter()
+        .filter(|(id, item)| {
+            search.is_empty()
+                || item.name.to_lowercase().contains(&search)
+                || id.to_lowercase().contains(&search)
+        })
+        .collect();
+    visible.sort_by_cached_key(|(_, item)| (item.category != target, item.name.to_lowercase()));
+    let columns = ((ui.available_width() + 10.0) / 206.0)
+        .floor()
+        .clamp(1.0, 3.0) as usize;
+    let height = (ui.ctx().content_rect().height() - 262.0).clamp(96.0, 420.0);
+    if visible.is_empty() {
+        if search.is_empty() {
+            ui.weak(view.t("emptyStates.firstUse.appRoutingTitle"));
+        } else {
+            ui.weak(
+                view.t("emptyStates.noResults.appsTitle")
+                    .replace("{{query}}", query.trim()),
+            );
+        }
+    } else {
+        egui::ScrollArea::vertical()
+            .id_salt(("members", target, &search))
+            .max_height(height)
+            .show_rows(ui, 38.0, visible.len().div_ceil(columns), |ui, range| {
+                for row in range {
+                    ui.columns(columns, |cells| {
+                        for (cell, &(id, member)) in cells.iter_mut().zip(&visible[row * columns..])
+                        {
+                            cell.push_id(id, |ui| {
+                                if member_button(ui, view, routing, member, target) {
+                                    assign(view, routing, id, member, target);
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+    }
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        ui.weak(
+            view.t("appStyles.selectedApps")
+                .replace("{{count}}", &selected.to_string()),
+        );
+        if assignment_pending(view) {
+            ui.spinner();
+        }
+    });
+}
+
+fn member_button(
+    ui: &mut egui::Ui,
+    view: &crate::View<'_>,
+    routing: &Value,
+    member: &Member<'_>,
+    target: &str,
+) -> bool {
+    let checked = member.category == target;
+    let conflict = !checked && !member.category.is_empty();
+    let enabled = !assignment_pending(view);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), sense);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, checked, member.name)
+    });
+    let visuals = ui.visuals();
+    let fill = if checked {
+        visuals.selection.bg_fill
+    } else if enabled && response.hovered() {
+        visuals.faint_bg_color
+    } else {
+        visuals.panel_fill
+    };
+    ui.painter().rect_filled(rect, 10, fill);
+    let box_rect = egui::Rect::from_center_size(
+        rect.left_center() + egui::vec2(18.0, 0.0),
+        egui::Vec2::splat(17.0),
+    );
+    let border = if response.has_focus() {
+        visuals.selection.stroke
+    } else {
+        visuals.widgets.hovered.bg_stroke
+    };
+    ui.painter()
+        .rect_stroke(box_rect, 5, border, egui::StrokeKind::Inside);
+    if checked || conflict {
+        let (icon, color) = if checked {
+            ("check", visuals.hyperlink_color)
+        } else {
+            ("close", visuals.error_fg_color)
+        };
+        crate::icons::paint(ui, icon, box_rect.center(), 13.0, color);
+    }
+    let mut bounds = rect;
+    bounds.min.x += 35.0;
+    bounds.max.x -= 8.0;
+    let clipped = crate::ui::line(
+        ui,
+        bounds,
+        member.name,
+        crate::ui::medium(13.0),
+        visuals.text_color(),
+    );
+    let clicked = enabled && response.clicked();
+    if conflict {
+        response.on_hover_text(format!(
+            "{} · {}",
+            member.name,
+            category_label(routing, member.category)
+        ));
+    } else if clipped {
+        response.on_hover_text(member.name);
+    }
+    clicked
+}
+
+fn category_label<'a>(routing: &'a Value, id: &'a str) -> &'a str {
+    array(&routing["catalog"]["categories"])
+        .iter()
+        .find(|item| text(item, "id") == id)
+        .map(|category| text(category, "name"))
+        .unwrap_or(id)
+}
+
+fn assign(
+    view: &mut crate::View<'_>,
+    routing: &Value,
+    id: &str,
+    member: &Member<'_>,
+    target: &str,
+) {
+    let current = member.category;
+    let assignment = json!({"assignment":{
+        "target":"membership", "memberId":id, "category":(current != target).then_some(target)
+    }});
+    if current.is_empty() || current == target {
+        view.run("set_app_style_assignment", assignment, &[ROUTING]);
         return;
     }
-    let mut checked = current == target;
-    let label = if !checked && !current.is_empty() {
-        let name_of_category = categories
-            .iter()
-            .find(|item| text(item, "id") == current)
-            .map(|item| text(item, "name"))
-            .unwrap_or(current);
-        format!("{name} · {name_of_category}")
-    } else {
-        name.to_owned()
-    };
-    if ui
-        .add_enabled(
-            !view.busy("set_app_style_assignment"),
-            egui::Checkbox::new(&mut checked, label),
-        )
-        .changed()
-    {
-        let assignment = json!({"assignment":{"target":"membership","memberId":member_id,"category":if checked { Some(target) } else { None }}});
-        if checked && !current.is_empty() && current != target {
-            let old_name = categories
-                .iter()
-                .find(|item| text(item, "id") == current)
-                .map(|item| category_name(item, view))
-                .unwrap_or_else(|| current.to_owned());
-            let new_name = categories
-                .iter()
-                .find(|item| text(item, "id") == target)
-                .map(|item| category_name(item, view))
-                .unwrap_or_else(|| target.to_owned());
-            let old_pack = packs
-                .iter()
-                .find(|pack| pack["id"] == routing["categories"][current])
-                .map(|pack| pack_name(pack, view))
-                .unwrap_or_else(|| view.t("appStyles.useCurrent").to_owned());
-            view.confirm(
-                interpolate(
-                    view.t("appStyles.moveConfirm"),
-                    &[
-                        ("app", name),
-                        ("category", &old_name),
-                        ("pack", &old_pack),
-                        ("target", &new_name),
-                    ],
-                ),
-                "set_app_style_assignment",
-                assignment,
-                &[ROUTING],
-            );
-        } else {
-            view.run("set_app_style_assignment", assignment, &[ROUTING]);
-        }
-    }
+    let old_pack = array(view.data(PACKS))
+        .iter()
+        .find(|pack| pack["id"] == routing["categories"][current])
+        .map(|pack| pack_name(pack, view))
+        .unwrap_or_else(|| view.t("appStyles.useCurrent").to_owned());
+    view.confirm(
+        interpolate(
+            view.t("appStyles.moveConfirm"),
+            &[
+                ("app", member.name),
+                ("category", category_label(routing, current)),
+                ("pack", &old_pack),
+                ("target", category_label(routing, target)),
+            ],
+        ),
+        "set_app_style_assignment",
+        assignment,
+        &[ROUTING],
+    );
 }

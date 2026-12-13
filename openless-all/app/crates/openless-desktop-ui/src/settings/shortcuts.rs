@@ -79,7 +79,7 @@ fn binding_name(binding: &Value) -> String {
         .join(" + ")
 }
 
-fn keycap(binding: &Value, view: &View<'_>) -> String {
+pub(crate) fn keycap(binding: &Value, view: &View<'_>) -> String {
     let mac = cfg!(target_os = "macos");
     let label = |key: &str| match key {
         "cmd" | "Command" if mac => "⌘".to_owned(),
@@ -100,7 +100,10 @@ fn keycap(binding: &Value, view: &View<'_>) -> String {
             .replace("Command", "⌘"),
         "LeftControl" | "ctrl-left" => view.t("hotkey.triggers.leftControl").to_owned(),
         "RightControl" | "ctrl-right" => view.t("hotkey.triggers.rightControl").to_owned(),
-        "RightAlt" => view.t("hotkey.triggers.rightAlt").to_owned(),
+        "LeftOption" | "LeftAlt" | "alt-left" => view
+            .t("hotkey.triggers.leftOption")
+            .replace("Option", "Alt"),
+        "RightAlt" | "RightOption" | "alt-right" => view.t("hotkey.triggers.rightAlt").to_owned(),
         "LeftShift" | "shift-left" => view.t("hotkey.triggers.leftShift").to_owned(),
         "RightShift" | "shift-right" => view.t("hotkey.triggers.rightShift").to_owned(),
         "ctrl" => "Ctrl".to_owned(),
@@ -118,7 +121,7 @@ fn keycap(binding: &Value, view: &View<'_>) -> String {
         .filter(|key| !key.is_empty() && *key != "ModifierChord")
         .map(label)
         .collect::<Vec<_>>()
-        .join(if mac { " " } else { "+" })
+        .join(if mac { "" } else { "+" })
 }
 
 fn default_binding(command: &str) -> Option<Value> {
@@ -535,12 +538,24 @@ impl Settings {
                     ui.push_id(field, |ui| {
                         ui.separator();
                         let width = ui.available_width();
-                        let key_width = ui.painter().layout_no_wrap(
-                            keycap(binding, view), design::medium(12.0), ui.visuals().text_color()
-                        ).size().x;
+                        let key_width = ui
+                            .painter()
+                            .layout_no_wrap(
+                                keycap(binding, view),
+                                design::medium(12.0),
+                                ui.visuals().text_color(),
+                            )
+                            .size()
+                            .x;
                         let reset = default_binding(command).is_some();
-                        let controls_width = (key_width + 26.0).max(28.0) + 36.0 + if reset { 35.0 } else { 0.0 };
-                        let single_line = width - controls_width > 152.0 && !self.capturing();
+                        let controls_width =
+                            (key_width + 26.0).max(28.0) + 36.0 + if reset { 35.0 } else { 0.0 };
+                        let controls_width = if self.capturing() {
+                            controls_width.max(224.0)
+                        } else {
+                            controls_width
+                        };
+                        let single_line = width - controls_width > 152.0;
                         let row = if single_line {
                             Layout::left_to_right(Align::Center)
                         } else {

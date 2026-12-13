@@ -21,6 +21,7 @@ fn allowed(command: &str) -> bool {
             | "save_desktop_guide_progress"
             | "desktop_tutorial_video"
             | "desktop_about"
+            | "desktop_set_typography"
             | "desktop_check_update"
             | "desktop_update_status"
             | "desktop_update_action"
@@ -580,6 +581,12 @@ async fn serve(
                     .ok_or_else(|| "Shortcut listener busy".to_owned())
                     .and_then(|mut session| session.set(&request.args)),
                 "recording_playback" => player.execute(&core, &request.args),
+                "desktop_about" => handler("desktop_about", &request.args).map(|mut info| {
+                    // Corrupt legacy settings must not prevent the main window from opening.
+                    info["typography"] = serde_json::json!(crate::typography::get(core.data_dir()).unwrap_or_default());
+                    info
+                }),
+                "desktop_set_typography" => save_typography(&core, &handler, &request.args),
                 "desktop_tutorial_video" => tutorial_video(&core, &request.args),
                 "desktop_deepseek_status" | "desktop_deepseek_save" => Handle::current().block_on(
                     openless_core::deepseek_suite::dispatch_desktop(&core, &request.command, &request.args),
@@ -835,4 +842,20 @@ fn history_learning(core: &OpenLessBackend, command: &str, args: &Value) -> Resu
         _ => return Err("Unsupported learning command".into()),
     }
     .map_err(|error| error.to_string())
+}
+
+fn save_typography(
+    core: &OpenLessBackend,
+    handler: &Arc<Dispatch>,
+    args: &Value,
+) -> Result<Value, String> {
+    if cfg!(target_os = "linux") {
+        return handler("set_linux_typography", args);
+    }
+    let bytes = serde_json::to_vec(&args["typography"]).map_err(|error| error.to_string())?;
+    let value = crate::typography::parse(&bytes)?;
+    let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
+    openless_core::fs_ops::write_private_atomic(&core.data_dir().join("typography.json"), &bytes)
+        .map_err(|error| error.to_string())?;
+    Ok(Value::Null)
 }

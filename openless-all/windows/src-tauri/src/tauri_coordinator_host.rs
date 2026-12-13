@@ -2186,9 +2186,17 @@ pub(crate) struct TauriCoordinatorHost {
 }
 
 impl TauriCoordinatorHost {
+    pub(crate) fn native_capsule(&self) -> Option<Arc<crate::native_capsule::NativeCapsule>> {
+        self.native.lock().clone()
+    }
+
     pub(crate) fn style_menu_surface_available(&self, session: openless_core::SessionId) -> bool {
-        !crate::desktop_resources::active()
-            && self.capsule.capsule_visible.load(Ordering::SeqCst)
+        if crate::desktop_resources::active() {
+            return !self.capsule.fallback_card_visible.load(Ordering::SeqCst)
+                && self.capsule.hit_test_mode.load(Ordering::SeqCst) != HIT_TEST_MODE_CARD
+                && self.native_capsule().is_some_and(|native| native.can_pick(session));
+        }
+        self.capsule.capsule_visible.load(Ordering::SeqCst)
             && !self.capsule.qa_voice_active.load(Ordering::SeqCst)
             && !self.capsule.fallback_card_visible.load(Ordering::SeqCst)
             && self.capsule.hit_test_mode.load(Ordering::SeqCst) != HIT_TEST_MODE_CARD
@@ -2212,6 +2220,10 @@ impl TauriCoordinatorHost {
     }
 
     fn deliver_style_menu_event(&self, event: crate::capsule_style_menu::Event) {
+        if let Some(native) = self.native_capsule() {
+            native.style_event(event);
+            return;
+        }
         use crate::capsule_style_menu::{self as menu, Event};
         let Some(app) = self.app() else { return; };
         match event {
