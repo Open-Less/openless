@@ -919,7 +919,7 @@ fn shared_pro_recalls_full_mixed_and_long_candidates_in_top_twenty() {
             ("dakaigithub", "打开", "打开GitHub"),
             ("fayigeemail", "发", "发一个email"),
             ("yongpythonnihao", "用", "用python你好"),
-            ("yongAPIzhongguoSDK", "用", "用API中国SDK"),
+            ("yongapizhongguosdk", "用", "用API中国SDK"),
             ("dakaiq", "打开", "打开Q"),
             (
                 "mingtianzaoshangyiqiqugongyuansanburanhouyiqigongzuohuijiaxiuxi",

@@ -870,6 +870,7 @@ impl ModelStore {
                             .saturating_add(self.partial_downloaded_bytes(&entry.target, None)?)
                     },
                     size_bytes: match &entry.selector {
+                        ModelFileSelector::Archive { size_bytes, .. } => Some(*size_bytes),
                         ModelFileSelector::Pinned(files) => {
                             Some(files.iter().map(|file| file.size_bytes).sum())
                         }

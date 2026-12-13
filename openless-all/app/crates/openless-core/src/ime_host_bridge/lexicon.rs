@@ -511,6 +511,7 @@ impl Lexicon {
                     // On a non-pinyin input, allow a short uncovered Latin island (e.g.
                     // a building letter or initialism), but do not eat valid syllables.
                     let island = key.len() <= 4
+                        && (key.len() == 1 || !key.bytes().all(|b| b == key.as_bytes()[0]))
                         && !syllables.contains(key)
                         && !has_zh(key)
                         && !self.singles.contains_key(key);

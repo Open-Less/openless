@@ -19,6 +19,8 @@ Set `OPENLESS_TEST_COMPACT_LM=/path/to/openless-compact-zh.bin` to repeat with O
 | Mixed Chinese/English | 0/83 | 22/83 | 22/83 |
 | At least 20 characters | 4/220 | 7/220 | 24/220 |
 
+The subsequent depth optimization raises frequency + OLZHNG1 recall to **37/83 mixed (44.58%)** and **45/220 long (20.45%)** on the same replay. See [the detailed analysis, latency and verification report](ime-pr1544-recall-depth.md).
+
 ## Mobile packager contract
 
 Before starting the Android or Harmony native host, an installer can unpack the catalog-pinned default Zipformer model into `<private_data>/bundled-models/<model_id>/`. For a package without weights, leave this directory absent. The startup worker registers it via `ModelStore::seed_bundled_model`; the app does not treat raw package resources as an installed model. Files must match the catalog revision, lengths and SHA-256 checksums. No weights are added to the repository.
