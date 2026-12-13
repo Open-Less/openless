@@ -7,6 +7,36 @@ pub fn configure_early() -> Result<(), Box<dyn std::error::Error + Send + Sync>>
     Ok(())
 }
 
+pub fn desktop_viewport() -> egui::ViewportBuilder {
+    use windows::Win32::{
+        Foundation::RECT,
+        UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS},
+    };
+    let viewport = egui::ViewportBuilder::default();
+    let mut area = RECT::default();
+    // The work area excludes the taskbar. Leave room for the system caption
+    // and resize borders in addition to the content area requested by egui.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(std::ptr::addr_of_mut!(area).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    if read.is_err() {
+        return viewport.with_inner_size([1240.0, 800.0]);
+    }
+    let width = (area.right - area.left) as f32;
+    let height = (area.bottom - area.top) as f32;
+    let inner = egui::vec2((width - 40.0).clamp(540.0, 1240.0), (height - 72.0).clamp(420.0, 800.0));
+    let origin = egui::pos2(
+        area.left as f32 + ((width - inner.x - 16.0) * 0.5).max(0.0),
+        area.top as f32 + ((height - inner.y - 40.0) * 0.5).max(0.0),
+    );
+    viewport.with_inner_size(inner).with_position(origin)
+}
+
 pub fn configure_event_loop(builder: &mut winit::event_loop::EventLoopBuilder<eframe::UserEvent>) {
     let _ = builder;
 }

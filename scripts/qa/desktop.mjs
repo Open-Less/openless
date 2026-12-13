@@ -419,6 +419,7 @@ async function compareWebView(app, { mock, configureLoopbackDictation }) {
       return null;
     `);
     assert.ok(initial, 'WebView dashboard not available');
+    assert.equal(initial.language.toLowerCase(), 'zh-cn', 'Comparison requires the same locale on both renderers');
     writeFileSync(join(app.dirs.dumps, 'web-viewport.json'), JSON.stringify(initial, null, 2));
     await delay(1200);
     await app.webviewEval(`

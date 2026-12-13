@@ -307,7 +307,17 @@ class RealAppHarness {
       const viewport = this.opts.suite === 'desktop-comparison'
         ? { width: 1024, height: 678 }
         : { width: 1280, height: 820 };
-      const context = await this.browser.newContext({ viewport });
+      const comparison = this.opts.suite === 'desktop-comparison';
+      const context = await this.browser.newContext({
+        viewport,
+        ...(comparison ? { locale: 'zh-CN', colorScheme: 'dark' } : {}),
+      });
+      if (comparison) {
+        await context.addInitScript(() => {
+          localStorage.setItem('ol.locale', 'zh-CN');
+          localStorage.setItem('ol-font-scale', 'large');
+        });
+      }
       await context.addInitScript((tok) => {
         window.__openlessToken = tok;
       }, this.token);

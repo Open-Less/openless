@@ -25,7 +25,9 @@ pub(super) struct Player {
     playing: Option<Instant>,
     position: f32,
     duration: f32,
-    last_request: Option<(u32, usize)>,
+    displayed: u32,
+    timestamps: Arc<[f32]>,
+    player_id: Option<String>,
 }
 
 pub(super) fn preload(view: &mut View<'_>, id: &'static str) {
@@ -34,10 +36,17 @@ pub(super) fn preload(view: &mut View<'_>, id: &'static str) {
 
 impl Player {
     pub(super) fn show(&mut self, ui: &mut Ui, view: &mut View<'_>, id: &'static str) {
-        view.query(id, MEDIA, json!({"id": id, "retry": self.retry}));
+        let player = self
+            .player_id
+            .get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+        view.query(
+            id,
+            MEDIA,
+            json!({"id": id, "retry": self.retry, "player":player}),
+        );
         if self.texture.is_none() && !self.poster_loaded && !self.failed {
             const POSTER: &str = "desktop_tutorial_poster";
-            view.query(POSTER, POSTER, json!({"id":id}));
+            view.query(POSTER, POSTER, json!({"id":id,"player":player}));
             if view.settled(POSTER) && !view.loading(POSTER) {
                 self.poster_loaded = true;
                 self.poster = view
@@ -82,20 +91,28 @@ impl Player {
         }
         if let Some(worker) = &mut self.worker {
             match worker.frames.try_recv() {
-                Ok(frame) => {
-                    self.poster = None;
-                    worker.pending = false;
-                    self.duration = frame.duration;
-                    if let Some(texture) = &mut self.texture {
-                        texture.set(frame.image, TextureOptions::LINEAR);
-                    } else {
-                        self.texture = Some(ui.ctx().load_texture(
-                            "guide-video",
-                            frame.image,
-                            TextureOptions::LINEAR,
-                        ));
-                        if ui.style().animation_time > 0.0 {
-                            self.playing = Some(Instant::now());
+                Ok(result) => {
+                    worker.pending = None;
+                    if worker.cancel.load(Ordering::Acquire) {
+                        // A seek may have cancelled a picture already in the result slot.
+                        // Keep it until the next request in case the pointer returns to it.
+                        worker.skipped = result;
+                    } else if let Some(frame) = result {
+                        self.poster = None;
+                        self.duration = frame.duration;
+                        self.timestamps = frame.timestamps;
+                        self.displayed = frame.index;
+                        if let Some(texture) = &mut self.texture {
+                            texture.set(frame.image, TextureOptions::LINEAR);
+                        } else {
+                            self.texture = Some(ui.ctx().load_texture(
+                                "guide-video",
+                                frame.image,
+                                TextureOptions::LINEAR,
+                            ));
+                            if ui.style().animation_time > 0.0 {
+                                self.playing = Some(Instant::now());
+                            }
                         }
                     }
                 }
@@ -117,6 +134,7 @@ impl Player {
             }
             return;
         }
+        let mut seeking = false;
         let mut time = self.position;
         if let Some(started) = self.playing {
             time = (time + started.elapsed().as_secs_f32()) % self.duration.max(0.001);
@@ -159,6 +177,7 @@ impl Player {
                     if let Some(point) = seek.interact_pointer_pos() {
                         time = ((point.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0)
                             * self.duration;
+                        seeking = true;
                         self.position = time;
                         self.playing = self.playing.map(|_| Instant::now());
                     }
@@ -179,14 +198,38 @@ impl Player {
         }
         if let Some(worker) = &mut self.worker {
             let pixels = ((width * ui.ctx().pixels_per_point()).round() as usize).clamp(2, 1600);
-            let request = ((time * 60.0) as u32, pixels);
-            if !worker.pending && self.last_request != Some(request) {
-                worker.pending = worker.requests.try_send(request).is_ok();
-                self.last_request = Some(request);
-            }
-            if self.playing.is_some() && !worker.pending {
-                ui.ctx()
-                    .request_repaint_after(Duration::from_secs_f32(1.0 / 60.0));
+            // Textures are already scaled by the painter. A resize alone does not
+            // require decoding the same sample again, even while paused.
+            let target = self
+                .timestamps
+                .partition_point(|stamp| *stamp <= time)
+                .max(1) as u32;
+            if let Some(pending) = worker.pending {
+                if (seeking || self.playing.is_none()) && pending != target {
+                    worker.cancel.store(true, Ordering::Release);
+                }
+            } else if target != self.displayed {
+                worker.cancel.store(false, Ordering::Release);
+                if let Some(frame) = worker.skipped.take().filter(|frame| frame.index == target) {
+                    if let Some(texture) = &mut self.texture {
+                        texture.set(frame.image, TextureOptions::LINEAR);
+                        self.displayed = target;
+                    }
+                    ui.ctx().request_repaint();
+                } else if worker.requests.try_send((target, pixels)).is_ok() {
+                    worker.pending = Some(target);
+                } else {
+                    ui.ctx().request_repaint();
+                }
+            } else if self.playing.is_some() {
+                let next = self
+                    .timestamps
+                    .get(target as usize)
+                    .copied()
+                    .unwrap_or(self.duration);
+                ui.ctx().request_repaint_after(Duration::from_secs_f32(
+                    (next - time).clamp(0.001, 1.0),
+                ));
             }
         }
     }
@@ -195,18 +238,32 @@ impl Player {
 struct Frame {
     image: ColorImage,
     duration: f32,
+    timestamps: Arc<[f32]>,
+    index: u32,
 }
 
 struct Worker {
     requests: SyncSender<(u32, usize)>,
-    frames: Receiver<Frame>,
-    stopped: Arc<AtomicBool>,
-    pending: bool,
+    frames: Receiver<Option<Frame>>,
+    cancel: Arc<AtomicBool>,
+    pending: Option<u32>,
+    skipped: Option<Frame>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.stopped.store(true, Ordering::Release);
+        self.cancel.store(true, Ordering::Release);
+        // The request sender drops immediately after this method, waking recv.
+        // Joining on the paint thread would stall navigation during an H.264 call.
+        if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
+            let _ = std::thread::Builder::new()
+                .name("guide-video-cleanup".into())
+                .spawn(move || {
+                    let _ = thread.join();
+                });
+        }
     }
 }
 
@@ -214,22 +271,41 @@ impl Worker {
     fn start(ctx: &Context, path: &str) -> Option<Self> {
         let (requests, requested) = mpsc::sync_channel(1);
         let (decoded, frames) = mpsc::sync_channel(1);
-        let stopped = Arc::new(AtomicBool::new(false));
-        let cancel = stopped.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stopped = cancel.clone();
         let path = path.to_owned();
         let context = ctx.clone();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("guide-video".into())
             .spawn(move || {
-                let _ = decode(&path, requested, decoded, &cancel, &context);
-                context.request_repaint();
+                // The guide owns a single player. Give a departing decoder time
+                // to release the previous full-resolution reference pictures.
+                static DECODER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                let _guard = loop {
+                    if stopped.load(Ordering::Acquire) {
+                        return;
+                    }
+                    match DECODER.try_lock() {
+                        Ok(guard) => break guard,
+                        Err(std::sync::TryLockError::Poisoned(error)) => break error.into_inner(),
+                        Err(std::sync::TryLockError::WouldBlock) => {
+                            std::thread::park_timeout(Duration::from_millis(10))
+                        }
+                    }
+                };
+                if !stopped.load(Ordering::Acquire) {
+                    let _ = decode(&path, requested, decoded, &stopped, &context);
+                    context.request_repaint();
+                }
             })
             .ok()?;
         Some(Self {
             requests,
             frames,
-            stopped,
-            pending: false,
+            cancel,
+            pending: None,
+            skipped: None,
+            thread: Some(thread),
         })
     }
 }
@@ -242,7 +318,7 @@ fn decoder() -> Option<Decoder> {
 fn decode(
     path: &str,
     requests: Receiver<(u32, usize)>,
-    frames: SyncSender<Frame>,
+    frames: SyncSender<Option<Frame>>,
     stopped: &AtomicBool,
     ctx: &Context,
 ) -> Option<()> {
@@ -260,6 +336,41 @@ fn decode(
         return None;
     }
     let table = &track.trak.mdia.minf.stbl;
+    // Expand decoding times once, then apply composition offsets and sort into
+    // the presentation order emitted by OpenH264 (including reordered B frames).
+    let mut starts = Vec::with_capacity(count as usize);
+    let mut ticks = 0_i64;
+    for entry in &table.stts.entries {
+        if stopped.load(Ordering::Acquire)
+            || entry.sample_count as usize > count as usize - starts.len()
+        {
+            return None;
+        }
+        for _ in 0..entry.sample_count {
+            starts.push(ticks);
+            ticks += i64::from(entry.sample_delta);
+        }
+    }
+    if starts.len() != count as usize || ticks == 0 {
+        return None;
+    }
+    if let Some(offsets) = &table.ctts {
+        let mut cursor = 0;
+        for entry in &offsets.entries {
+            let end = cursor + entry.sample_count as usize;
+            for start in starts.get_mut(cursor..end)? {
+                *start += i64::from(entry.sample_offset);
+            }
+            cursor = end;
+        }
+        starts.sort_unstable();
+    }
+    let origin = starts[0];
+    let timestamps: Arc<[f32]> = starts
+        .into_iter()
+        .map(|stamp| ((stamp - origin) as f64 * f64::from(duration) / ticks as f64) as f32)
+        .collect::<Vec<_>>()
+        .into();
     let keyframes = table
         .stss
         .as_ref()
@@ -278,23 +389,43 @@ fn decode(
     let mut next = 1;
     let mut displayed = 0;
     let mut packet = Vec::new();
-    while let Ok((tick, width)) = requests.recv() {
-        let target = ((tick as f32 * count as f32 / (60.0 * duration)) as u32 + 1).min(count);
-        let key = keyframes
-            .iter()
-            .rev()
-            .copied()
-            .find(|frame| *frame <= target)
-            .unwrap_or(1);
-        if target <= displayed || key > next {
+    let mut reset = false;
+    let mut tail = std::collections::VecDeque::new();
+    while let Ok((target, width)) = requests.recv() {
+        let key = keyframes.partition_point(|frame| *frame <= target);
+        let key = keyframes[..key].last().copied().unwrap_or(1);
+        if key == 0 || target == 0 || target > count {
+            return None;
+        }
+        if reset || target < displayed || key > next {
             codec = decoder()?;
             next = key;
             displayed = key - 1;
+            tail.clear();
+            reset = false;
         }
         let mut result = None;
-        while displayed < target && next <= count {
-            if stopped.load(Ordering::Acquire) {
-                return None;
+        while displayed < target && !stopped.load(Ordering::Acquire) {
+            if let Some(image) = tail.pop_front() {
+                displayed += 1;
+                if displayed == target {
+                    result = Some(image);
+                }
+                continue;
+            }
+            if next > count {
+                // A flush consumes all remaining pictures. Keep the small delayed
+                // tail so the next forward request does not replay the last GOP.
+                for frame in codec.flush_remaining().ok()? {
+                    let Some(image) = scaled(&frame, width, stopped) else {
+                        break;
+                    };
+                    tail.push_back(image);
+                }
+                if tail.is_empty() && !stopped.load(Ordering::Acquire) {
+                    return None;
+                }
+                continue;
             }
             let sample = movie.read_sample(id, next).ok()??;
             packet.clear();
@@ -302,7 +433,7 @@ fn decode(
                 packet.extend_from_slice(&header);
             }
             let mut bytes = sample.bytes.as_ref();
-            while !bytes.is_empty() {
+            while !bytes.is_empty() && !stopped.load(Ordering::Acquire) {
                 let size = bytes
                     .get(..length_size)?
                     .iter()
@@ -312,30 +443,29 @@ fn decode(
                 packet.extend_from_slice(bytes.get(..size)?);
                 bytes = bytes.get(size..)?;
             }
+            if stopped.load(Ordering::Acquire) {
+                break;
+            }
             next += 1;
             if let Some(frame) = codec.decode(&packet).ok()? {
                 displayed += 1;
                 if displayed == target {
-                    result = Some(scaled(&frame, width));
+                    result = scaled(&frame, width, stopped);
                 }
             }
         }
-        if result.is_none() {
-            for frame in codec.flush_remaining().ok()? {
-                displayed += 1;
-                if displayed == target || result.is_none() {
-                    result = Some(scaled(&frame, width));
-                }
-            }
-            next = count + 1;
-            displayed = count;
-        }
-        frames
-            .send(Frame {
+        let reply = if stopped.load(Ordering::Acquire) {
+            reset = true;
+            None
+        } else {
+            Some(Frame {
                 image: result?,
                 duration,
+                timestamps: timestamps.clone(),
+                index: target,
             })
-            .ok()?;
+        };
+        frames.try_send(reply).ok()?;
         ctx.request_repaint();
     }
     Some(())
@@ -343,14 +473,20 @@ fn decode(
 
 // Convert only the pixels needed by the viewport. The original 3420 × 2224
 // screencasts would require a 29 MiB RGBA allocation per unscaled frame.
-fn scaled(frame: &impl YUVSource, width: usize) -> ColorImage {
+fn scaled(frame: &impl YUVSource, width: usize, stopped: &AtomicBool) -> Option<ColorImage> {
     let (w, h) = frame.dimensions();
+    if w == 0 || h == 0 || stopped.load(Ordering::Acquire) {
+        return None;
+    }
     let height = (width * h / w).max(1);
     let (sy, su, sv) = frame.strides();
     let (y, u, v) = (frame.y(), frame.u(), frame.v());
     let mut pixels = Vec::with_capacity(width * height);
     let component = |value: i32| ((value + 128) >> 8).clamp(0, 255) as u8;
     for row in 0..height {
+        if stopped.load(Ordering::Acquire) {
+            return None;
+        }
         let source_y = (2 * row + 1) * h / (2 * height);
         for col in 0..width {
             let x = (2 * col + 1) * w / (2 * width);
@@ -364,5 +500,5 @@ fn scaled(frame: &impl YUVSource, width: usize) -> ColorImage {
             ));
         }
     }
-    ColorImage::new([width, height], pixels)
+    Some(ColorImage::new([width, height], pixels))
 }

@@ -2,7 +2,9 @@ use crate::{Message, Request};
 use openless_core::ask_attachment::{decode_image, AttachmentPreview, FileKind};
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{AbortHandle, JoinSet};
 
 struct Transfer {
@@ -19,8 +21,8 @@ pub(super) struct Queue {
     directory: PathBuf,
     tasks: JoinSet<Value>,
     active: Vec<Transfer>,
-    videos: std::sync::Arc<tokio::sync::Semaphore>,
-    posters: std::sync::Arc<tokio::sync::Semaphore>,
+    videos: Arc<Semaphore>,
+    posters: Arc<Semaphore>,
 }
 
 impl Queue {
@@ -29,8 +31,8 @@ impl Queue {
             directory,
             tasks: JoinSet::new(),
             active: Vec::new(),
-            videos: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
-            posters: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            videos: Arc::new(Semaphore::new(2)),
+            posters: Arc::new(Semaphore::new(1)),
         }
     }
 
@@ -77,10 +79,10 @@ impl Queue {
         };
         let id = request.id;
         let handle = self.tasks.spawn(async move {
-            let Ok(_permit) = permits.acquire_owned().await else {
+            let Ok(permit) = permits.acquire_owned().await else {
                 return Value::Null;
             };
-            fetch(directory, &request.command, &request.args)
+            fetch(directory, &request.command, &request.args, permit)
                 .await
                 .unwrap_or(Value::Null)
         });
@@ -114,7 +116,12 @@ impl Queue {
     }
 }
 
-async fn fetch(directory: PathBuf, command: &str, args: &Value) -> Result<Value, String> {
+async fn fetch(
+    directory: PathBuf,
+    command: &str,
+    args: &Value,
+    permit: OwnedSemaphorePermit,
+) -> Result<Value, String> {
     let name = match args["id"].as_str() {
         Some("tutorialShortcut") => "shortcut-polish",
         Some("tutorialAdvanced") => "easier-dictation",
@@ -145,8 +152,15 @@ async fn fetch(directory: PathBuf, command: &str, args: &Value) -> Result<Value,
         log::warn!("Guide media unavailable: {filename}");
         return Ok(Value::Null);
     };
-    // A media failure only affects this lesson. Keep Back, Next and Retry available.
-    tokio::task::spawn_blocking(move || {
+    // Blocking work outlives an aborted Tokio task. Hold its permit until it
+    // actually finishes and skip queued work when the requester has left.
+    let owner = Arc::new(());
+    let interested = Arc::downgrade(&owner);
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if interested.strong_count() == 0 {
+            return Ok(Value::Null);
+        }
         if poster {
             if let Ok(image) = decode_image(FileKind::Jpeg, bytes) {
                 if let AttachmentPreview::Image { data_base64, .. } = image.preview() {
@@ -158,6 +172,11 @@ async fn fetch(directory: PathBuf, command: &str, args: &Value) -> Result<Value,
         if bytes.get(4..8) != Some(b"ftyp") {
             return Ok(Value::Null);
         }
+        static CACHE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = CACHE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        if interested.strong_count() == 0 {
+            return Ok(Value::Null);
+        }
         if let Err(error) = openless_core::fs_ops::write_private_atomic(&path, &bytes) {
             log::warn!("Could not cache guide media: {}", error.kind());
             return Ok(Value::Null);
@@ -166,7 +185,9 @@ async fn fetch(directory: PathBuf, command: &str, args: &Value) -> Result<Value,
         serde_json::to_value(path).map_err(|error| error.to_string())
     })
     .await
-    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())?;
+    drop(owner);
+    result
 }
 
 async fn download(filename: &str, limit: usize) -> Option<Vec<u8>> {

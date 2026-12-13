@@ -74,10 +74,12 @@ pub fn run_window(
         ));
     };
     let handshake_ms = started.elapsed().as_millis();
-    let viewport = egui::ViewportBuilder::default()
+    let size = options.viewport.inner_size.unwrap_or(egui::vec2(1400.0, 900.0));
+    let viewport = options.viewport
         .with_title("OpenLess")
         .with_app_id("com.openless.app")
-        .with_inner_size([1400.0, 900.0])
+        .with_inner_size(size)
+        .with_clamp_size_to_monitor_size(true)
         .with_min_inner_size([540.0, 420.0]);
     #[cfg(target_os = "macos")]
     let viewport = viewport
@@ -92,7 +94,7 @@ pub fn run_window(
         };
     let options = eframe::NativeOptions {
         viewport,
-        ..Default::default()
+        ..options
     };
     eframe::run_native(
         "OpenLess",
