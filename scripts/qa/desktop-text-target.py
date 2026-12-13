@@ -35,7 +35,13 @@ with tempfile.TemporaryDirectory(prefix="openless-gtk-") as directory:
     field.set_position(-1)
     record(field)
     env = {**os.environ, "OPENLESS_QA_FIELD": str(changes)}
-    with subprocess.Popen(sys.argv[1:], env=env) as runner:
-        GLib.timeout_add(100, check_runner)
-        Gtk.main()
-        sys.exit(runner.wait())
+    # A bare Xvfb server displays transparent ARGB surfaces as black rectangles.
+    with subprocess.Popen(["xcompmgr", "-n"]) as compositor:
+        try:
+            with subprocess.Popen(sys.argv[1:], env=env) as runner:
+                GLib.timeout_add(100, check_runner)
+                Gtk.main()
+                assert compositor.poll() is None, "X11 compositor exited during the journey"
+                sys.exit(runner.wait())
+        finally:
+            compositor.terminate()
