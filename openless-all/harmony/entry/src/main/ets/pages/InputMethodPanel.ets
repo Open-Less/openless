@@ -1248,7 +1248,7 @@ struct InputMethodPanel {
               Text(candidate.text).fontSize(this.candidateFont()).fontColor(index === 0 ? ACCENT : INK).maxLines(2)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             }.height(54).width('100%').backgroundColor(KEY).keySurface()
-              .padding({ left: 8, right: 8 }).pressMotion().focusable(false).accessibilityText(candidate)
+              .padding({ left: 8, right: 8 }).pressMotion().focusable(false).accessibilityText(candidate.text)
               .enabled(this.connected && !this.pendingCommit && !this.candidatesLoading && (!this.chinese || this.rimeReady))
               .onClick(() => { inputSession.selectCandidate(candidate); this.expanded = false; this.utility = 0; })
           }
