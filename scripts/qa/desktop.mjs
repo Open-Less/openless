@@ -127,6 +127,11 @@ const firstLaunch = [
   { target: 'settings.generalPages.phoneTitle' },
   { ...click('modal.sections.shortcuts'), optional: process.platform === 'linux' },
   { ...capture('uiRefinement.shortcutsSearch', '13-shortcuts'), optional: process.platform === 'linux' },
+  ...(process.platform === 'darwin' ? [
+    click('Fn'),
+    capture('dictation-key-ready', '13-capture-fn'),
+    capture('Fn', '13-restored-fn'),
+  ] : []),
   click('modal.sections.services'),
   capture('settings.providers.pipelineModeLabel', '14-services'),
   click('settings.channels.add'),
@@ -214,6 +219,9 @@ async function runJourney(app, name, steps) {
         if (current && current !== progress) {
           progress = current;
           advanced = Date.now();
+          if (current.endsWith('}') && JSON.parse(current).step?.target === 'dictation-key-ready') {
+            await app.qaPost('/qa/inject/hotkey', { capture: 'Fn' });
+          }
         }
       }
       assert.ok(Date.now() - advanced < 45_000, `renderer stalled during ${name} after ${progress || 'launch'}`);
@@ -250,7 +258,7 @@ async function runJourney(app, name, steps) {
         writeFileSync(join(app.dirs.dumps, 'native-idle.json'), JSON.stringify(native, null, 2));
       }
     }
-    if (app.opts.platform === 'linux') {
+    if (app.opts.platform === 'linux' && name !== 'tutorial') {
       const words = await app.invoke('list_vocab');
       assert.equal(words.some((entry) => entry.phrase === word), name === 'first-launch');
       const onboarding = await app.invoke('get_desktop_onboarding_state');
@@ -300,6 +308,22 @@ export async function runDesktop(app, runNativeCapsuleProbe, dictation) {
       await compareWebView(app, dictation);
     }
     journeys.push(await exerciseDictation(app, dictation));
+    writeFileSync(join(app.dataDir, 'desktop-guide-progress.json'), JSON.stringify({
+      version: 1, step: 'tutorialShortcut', finished: false, name: '', answers: { shortcut: 'done' },
+    }));
+    journeys.push(await runJourney(app, 'tutorial', [
+      capture('tutorialShortcut', 'guide-shortcut'),
+      click('tutorialShortcut'),
+      capture('tutorialShortcut', 'guide-paused'),
+      click('tutorialShortcut'),
+      click('desktopGuide.next'),
+      capture('tutorialAdvanced', 'guide-advanced'),
+      click('desktopGuide.next'),
+      capture('tutorialMaterials', 'guide-materials'),
+      click('desktopGuide.next'),
+      click('desktopGuide.enter'),
+      { target: 'overview.metricTotal' },
+    ]));
     assert.equal(app.rustPanics.length, 0, app.rustPanics.join('\n'));
     summary.passed = true;
   } catch (error) {

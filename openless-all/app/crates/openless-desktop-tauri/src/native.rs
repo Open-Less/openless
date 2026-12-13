@@ -9,8 +9,8 @@ use tauri::{AppHandle, Listener, Manager, Runtime};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 
-pub mod panels;
 mod models;
+pub mod panels;
 mod updates;
 
 type PlatformCommand = fn(&AppHandle, &str, &Value) -> Result<Value, String>;
@@ -141,8 +141,11 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
     let core: CoreState<'_> = app.state();
     let coord: CoordinatorOpsState<'_> = app.state();
     match command {
-        "desktop_about" | "desktop_model_catalog" | "desktop_model_action"
-        | "desktop_model_download" | "desktop_model_cancel" => models::dispatch(app, command, args).await,
+        "desktop_about"
+        | "desktop_model_catalog"
+        | "desktop_model_action"
+        | "desktop_model_download"
+        | "desktop_model_cancel" => models::dispatch(app, command, args).await,
         "voice_edit_window_open" => reply(coord.show_voice_edit()),
         "get_voice_edit_state" => reply(Ok(coord.voice_edit_session_snapshot())),
         "start_voice_edit_session" => reply(coord.start_voice_edit_session().await),

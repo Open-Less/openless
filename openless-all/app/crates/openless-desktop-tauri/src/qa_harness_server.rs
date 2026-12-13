@@ -138,6 +138,11 @@ async fn handle_hotkey(
     if !authorized(&headers, &state.token) {
         return json_response(StatusCode::UNAUTHORIZED, json!({"ok":false, "error":"unauthorized"}));
     }
+    if state.platform == "macos" && serde_json::from_slice::<Value>(&body).ok().as_ref() == Some(&json!({"capture":"Fn"})) {
+        use tauri::Emitter;
+        let result = state.app.emit("fn-shortcut-pressed", ());
+        return json_response(StatusCode::OK, json!({"ok": result.is_ok(), "value": "Fn"}));
+    }
     let Ok(HotkeyInput { press_id, pressed }) = serde_json::from_slice(&body) else {
         return json_response(StatusCode::BAD_REQUEST, json!({"ok":false, "error":"invalid hotkey edge"}));
     };

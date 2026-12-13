@@ -146,8 +146,27 @@ impl History {
         }
         let mut right = card(ui, detail, 16.0, "detail");
         if narrow {
-            let back = right.add(
-                egui::Button::new(format!("‹  {}", view.t("history.backToList"))).frame(false),
+            let label = view.t("history.backToList");
+            let (area, back) = right.allocate_exact_size(
+                egui::vec2(right.available_width(), 30.0),
+                egui::Sense::click(),
+            );
+            back.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            design::hover(&right, &back, false, 8);
+            let color = right.visuals().weak_text_color();
+            icons::paint(
+                &right,
+                "chevLeft",
+                area.left_center() + egui::vec2(11.0, 0.0),
+                16.0,
+                color,
+            );
+            right.painter().text(
+                area.left_center() + egui::vec2(24.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                label,
+                design::medium(13.0),
+                color,
             );
             if back.clicked() {
                 self.narrow_list_requested = true;

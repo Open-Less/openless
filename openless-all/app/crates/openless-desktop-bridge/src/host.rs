@@ -580,6 +580,7 @@ async fn serve(
                     .ok_or_else(|| "Shortcut listener busy".to_owned())
                     .and_then(|mut session| session.set(&request.args)),
                 "recording_playback" => player.execute(&core, &request.args),
+                "desktop_tutorial_video" => tutorial_video(&core, &request.args),
                 "desktop_deepseek_status" | "desktop_deepseek_save" => Handle::current().block_on(
                     openless_core::deepseek_suite::dispatch_desktop(&core, &request.command, &request.args),
                 ),
@@ -701,6 +702,57 @@ fn usage_history(core: &OpenLessBackend) -> Result<Value, String> {
         }));
     }
     Ok(Value::Array(rows))
+}
+
+fn tutorial_video(core: &OpenLessBackend, args: &Value) -> Result<Value, String> {
+    let name = match args["id"].as_str() {
+        Some("tutorialShortcut") => "shortcut-polish",
+        Some("tutorialAdvanced") => "easier-dictation",
+        Some("tutorialMaterials") => "continuous-dictation-assets",
+        _ => return Err("Unknown guide video".into()),
+    };
+    let cache = core
+        .data_dir()
+        .join("desktop-guide-media")
+        .join(format!("{name}.mp4"));
+    const LIMIT: usize = 24 * 1024 * 1024;
+    if args["retry"] != true
+        && std::fs::metadata(&cache)
+            .is_ok_and(|file| file.is_file() && (1..=LIMIT as u64).contains(&file.len()))
+    {
+        return serde_json::to_value(cache).map_err(|error| error.to_string());
+    }
+    let downloaded = Handle::current().block_on(async {
+        let url = format!("https://openless.top/assets/docs/media/{name}.mp4");
+        let mut response = openless_core::net::anonymous_no_redirect_http()
+            .get(url)
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?;
+        let size = response.content_length().unwrap_or_default();
+        if !response.status().is_success() || size > LIMIT as u64 {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(size as usize);
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if bytes.len() + chunk.len() > LIMIT {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        (bytes.get(4..8) == Some(b"ftyp")).then_some(bytes)
+    });
+    let Some(bytes) = downloaded else {
+        return Ok(Value::Null);
+    };
+    // Optional guide media must never block the user from completing onboarding.
+    if openless_core::fs_ops::write_private_atomic(&cache, &bytes).is_err() {
+        return Ok(Value::Null);
+    }
+    serde_json::to_value(cache).map_err(|error| error.to_string())
 }
 
 fn save_rule(core: &OpenLessBackend, args: &Value) -> Result<Value, String> {

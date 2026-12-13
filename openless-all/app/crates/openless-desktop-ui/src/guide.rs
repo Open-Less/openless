@@ -1,3 +1,5 @@
+mod video;
+
 use crate::{icons, settings::Settings, ui as design, View};
 use egui::{Align, Layout, RichText, ScrollArea, Ui};
 use serde_json::{json, Value};
@@ -56,7 +58,7 @@ pub(crate) struct Guide {
     polls: u8,
     focused: bool,
     name: String,
-    preview_started: Option<f64>,
+    video: video::Player,
     logo: Option<egui::TextureHandle>,
 }
 
@@ -376,13 +378,13 @@ impl Guide {
                         ui.columns(2, |panels| {
                             panels[0].add_space(40.0);
                             self.lesson(&mut panels[0], view, &heading, &copy, &key);
-                            self.preview(&mut panels[1], view, &key);
+                            self.video.show(&mut panels[1], view, step.key());
                         });
                         return;
                     }
                     if tutorial {
                         self.lesson(ui, view, &heading, &copy, &key);
-                        self.preview(ui, view, &key);
+                        self.video.show(ui, view, step.key());
                         return;
                     }
                     ui.add_space(12.0);
@@ -402,7 +404,7 @@ impl Guide {
                                 egui::TextEdit::singleline(&mut self.name)
                                     .char_limit(40)
                                     .min_size(egui::vec2(0.0, 42.0))
-                                    .vertical_align(Align::Center)
+                                    .align(egui::Align2::LEFT_CENTER)
                                     .desired_width(f32::INFINITY)
                                     .hint_text(view.t("desktopGuide.name")),
                             );
@@ -603,7 +605,7 @@ impl Guide {
         }
         if self.step != step || finish.is_some() {
             settings.close();
-            self.preview_started = None;
+            self.video = video::Player::default();
             match self.step {
                 Step::Services => {
                     view.actions.invalidate.push("get_credentials");
@@ -661,72 +663,6 @@ impl Guide {
                 icons::icon(ui, icon, 17.0, ui.visuals().weak_text_color());
                 ui.label(RichText::new(text).size(14.0).line_height(Some(23.0)));
             });
-        }
-    }
-
-    fn preview(&mut self, ui: &mut Ui, view: &View<'_>, shortcut_label: &str) {
-        let now = ui.ctx().time();
-        let started = *self.preview_started.get_or_insert(now);
-        let elapsed = if ui.style().animation_time == 0.0 {
-            4.0
-        } else {
-            (now - started) as f32
-        };
-        let (rect, play) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), 220.0),
-            egui::Sense::click(),
-        );
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 20, ui.visuals().window_fill());
-        let ink = ui.visuals().text_color();
-        let accent = ui.visuals().hyperlink_color;
-        let center = rect.center();
-        let caption = match self.step {
-            Step::Advanced => view.t("appStyles.title"),
-            Step::Materials => view.t("history.copiedContent"),
-            _ => view.t("desktopGuide.tutorialShortcutBody"),
-        };
-        let fraction = ((elapsed - 0.6) / 2.2).clamp(0.0, 1.0);
-        let length = (caption.chars().count() as f32 * fraction).round() as usize;
-        let text: String = caption.chars().take(length).collect();
-        let sheet = rect.shrink2(egui::vec2(24.0, 22.0));
-        painter.rect_filled(sheet, 14, ui.visuals().panel_fill);
-        let position = sheet.left_top() + egui::vec2(14.0, 16.0);
-        let galley = painter.layout(text, design::medium(14.0), ink, sheet.width() - 28.0);
-        painter.galley(position, galley, ink);
-        let key =
-            egui::Rect::from_center_size(center + egui::vec2(0.0, 48.0), egui::vec2(142.0, 34.0));
-        painter.rect_filled(key, 17, ui.visuals().faint_bg_color);
-        if elapsed < 3.1 {
-            for index in 0..17 {
-                let height = 2.0 + 8.0 * ((elapsed * 7.0 + index as f32 * 0.9).sin()).abs();
-                let point = key.center() + egui::vec2((index as f32 - 8.0) * 6.0, 0.0);
-                painter.vline(
-                    point.x,
-                    point.y - height..=point.y + height,
-                    egui::Stroke::new(2.4, accent),
-                );
-            }
-            ui.ctx().request_repaint_after_secs(1.0 / 30.0);
-        } else {
-            design::line(
-                ui,
-                key.shrink2(egui::vec2(20.0, 0.0)),
-                shortcut_label,
-                design::medium(13.0),
-                ink,
-            );
-            icons::paint(
-                ui,
-                "refresh",
-                key.right_center() - egui::vec2(16.0, 0.0),
-                14.0,
-                accent,
-            );
-        }
-        if play.clicked() {
-            self.preview_started = Some(now);
-            ui.ctx().request_repaint();
         }
     }
 }

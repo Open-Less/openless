@@ -2,6 +2,7 @@ mod cloud;
 mod guide;
 mod history;
 mod icons;
+mod motion;
 mod navigation;
 mod overview;
 mod panels;
@@ -223,7 +224,8 @@ struct Workspace {
     usage: usage::Usage,
     settings_open: bool,
     provider_prompt_handled: bool,
-    entered_at: Option<f64>,
+    transition: motion::PageTransition,
+    settings_visible: bool,
 }
 
 impl eframe::App for Desktop {
@@ -347,7 +349,6 @@ impl eframe::App for Desktop {
                 _ => {
                     if self.workspace.navigation.page != page {
                         self.workspace.navigation.page = page;
-                        self.workspace.entered_at = Some(ui.input(|input| input.time));
                         if page == Page::Ask {
                             self.store.write(&self.requests, Mutation::open_ask());
                         }
@@ -528,19 +529,43 @@ impl Workspace {
     fn show(&mut self, ui: &mut Ui, view: &mut View<'_>, reduce_motion: bool) {
         ui::title_bar(ui);
         let guiding = self.guide.active(view);
-        if self.settings_open && !guiding {
+        let opening = self.settings_open && !guiding;
+        let amount = if reduce_motion {
+            if opening {
+                1.0
+            } else {
+                0.0
+            }
+        } else {
+            ui.ctx().animate_bool_with_time_and_easing(
+                Id::unique("settings-workspace"),
+                opening,
+                if opening { 0.24 } else { 0.15 },
+                if opening {
+                    |p| motion::bezier(p, [0.22, 1.0, 0.36, 1.0])
+                } else {
+                    |p| motion::bezier(p, [0.42, 0.0, 1.0, 1.0])
+                },
+            )
+        };
+        if opening || (amount > 0.0 && !guiding) {
+            self.settings_visible = true;
+            ui.multiply_opacity(amount);
             let close = self.settings.show_workspace(ui, view);
             let reopen = self.settings.take_reopen_guide();
             if close || reopen {
-                self.settings.close();
                 self.settings_open = false;
-                self.navigation.restore_focus = !reopen;
                 if reopen {
                     self.guide.reopen();
                 }
                 ui.ctx().request_repaint();
             }
             return;
+        }
+        if self.settings_visible {
+            self.settings.close();
+            self.settings_visible = false;
+            self.navigation.restore_focus = !guiding;
         }
         if !guiding {
             self.navigation.show(ui, view);
@@ -549,7 +574,6 @@ impl Workspace {
                     view.actions.navigate = None;
                     if self.navigation.page != page {
                         self.navigation.page = page;
-                        self.entered_at = Some(ui.ctx().time());
                         ui.ctx().request_repaint();
                     }
                 }
@@ -568,50 +592,46 @@ impl Workspace {
                 self.guide.show(ui, view, &mut self.settings);
                 return;
             }
-            if let Some(start) = self.entered_at {
-                let elapsed =
-                    ui.input(|input| input.time + f64::from(input.predicted_dt) * 0.5) - start;
-                if !reduce_motion && elapsed < 0.035 {
-                    let remaining = (1.0 - elapsed / 0.035).clamp(0.0, 1.0) as f32;
-                    ui.set_opacity(1.0 - remaining.powi(4));
-                    ui.ctx().request_repaint();
-                } else {
-                    self.entered_at = None;
-                }
-            }
-            let page = self.navigation.page;
+            let (page, pose) = self
+                .transition
+                .frame(ui, self.navigation.page, reduce_motion);
             if matches!(page, Page::History | Page::QuickNote | Page::Overview) {
                 view.read("history");
             }
-            ui.push_id(page, |ui| match page {
-                Page::Overview => self.overview.show(ui, view),
-                Page::History => self.history.show(ui, view, false),
-                Page::QuickNote => self.notes.show(ui, view, true),
-                Page::Vocab => self.vocabulary.show(ui, view, false),
-                Page::Corrections => self.corrections.show(ui, view, true),
-                Page::Style | Page::AppStyles | Page::Marketplace => {
-                    self.styles.show(ui, view, page)
-                }
-                Page::Translation => self.settings.translation(ui, view),
-                Page::Usage => self.usage.show(ui, view),
-                Page::Ask => {
-                    let title = view.t("selectionAsk.title");
-                    ui.heading(title);
-                    ui.add_space(12.0);
-                    ui::panel(ui).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        if ui
-                            .add_enabled(!view.busy("ask_window_open"), egui::Button::new(title))
-                            .clicked()
-                        {
-                            view.run("ask_window_open", Value::Null, &[]);
-                        }
-                        if let Some(error) = view.data("ask_window_open").as_str() {
-                            ui.colored_label(ui.visuals().error_fg_color, error);
-                        }
-                    });
-                }
-                Page::Settings => {}
+            pose.paint(ui, |ui| {
+                ui.push_id(page, |ui| match page {
+                    Page::Overview => self.overview.show(ui, view),
+                    Page::History => self.history.show(ui, view, false),
+                    Page::QuickNote => self.notes.show(ui, view, true),
+                    Page::Vocab => self.vocabulary.show(ui, view, false),
+                    Page::Corrections => self.corrections.show(ui, view, true),
+                    Page::Style | Page::AppStyles | Page::Marketplace => {
+                        self.styles.show(ui, view, page)
+                    }
+                    Page::Translation => self.settings.translation(ui, view),
+                    Page::Usage => self.usage.show(ui, view),
+                    Page::Ask => {
+                        let title = view.t("selectionAsk.title");
+                        ui.heading(title);
+                        ui.add_space(12.0);
+                        ui::panel(ui).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            if ui
+                                .add_enabled(
+                                    !view.busy("ask_window_open"),
+                                    egui::Button::new(title),
+                                )
+                                .clicked()
+                            {
+                                view.run("ask_window_open", Value::Null, &[]);
+                            }
+                            if let Some(error) = view.data("ask_window_open").as_str() {
+                                ui.colored_label(ui.visuals().error_fg_color, error);
+                            }
+                        });
+                    }
+                    Page::Settings => {}
+                });
             });
         });
         if !guiding {

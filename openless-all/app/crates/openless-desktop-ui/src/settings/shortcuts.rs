@@ -225,6 +225,10 @@ impl Settings {
                 crate::qa::button(ui.ctx(), hint, &response);
                 response
             };
+            #[cfg(feature = "desktop-qa")]
+            if command == DICTATION && recording && listener.ready() {
+                crate::qa::button(ui.ctx(), "dictation-key-ready", &button);
+            }
             if !recording && button.clicked() {
                 self.capture = Some(id);
                 self.capture_visible = true;

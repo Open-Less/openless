@@ -137,7 +137,10 @@ impl History {
                 } else {
                     ui.visuals().weak_text_color()
                 };
-                let button = ui.selectable_label(self.tab == tab, RichText::new(label).size(12.0).color(color));
+                let button = ui.selectable_label(
+                    self.tab == tab,
+                    RichText::new(label).size(12.0).color(color),
+                );
                 #[cfg(feature = "desktop-qa")]
                 crate::qa::button(ui.ctx(), label, &button);
                 if button.clicked() {

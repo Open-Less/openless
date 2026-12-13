@@ -192,6 +192,12 @@ fn brand(ui: &mut Ui, view: &View<'_>) -> Response {
         let rect = Rect::from_min_size(start - vec2(6.0, 8.5), vec2(galley.size().x + 12.0, 17.0));
         ui.painter()
             .rect_filled(rect, 5, color.gamma_multiply(0.15));
+        ui.painter().rect_stroke(
+            rect,
+            5,
+            egui::Stroke::new(0.7, color.gamma_multiply(0.5)),
+            egui::StrokeKind::Inside,
+        );
         ui.painter()
             .galley(start - vec2(0.0, galley.size().y / 2.0), galley, color);
     }
@@ -234,7 +240,7 @@ fn transition(ui: &Ui, id: egui::Id, expanded: bool, duration: f32) -> f32 {
     }
     ui.ctx()
         .animate_bool_with_time_and_easing(id, expanded, duration, |progress| {
-            progress * progress * (3.0 - 2.0 * progress)
+            crate::motion::bezier(progress, [0.42, 0.0, 0.58, 1.0])
         })
 }
 

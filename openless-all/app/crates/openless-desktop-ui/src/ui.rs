@@ -332,7 +332,7 @@ pub(crate) fn search(
         egui::TextEdit::singleline(value)
             .id(id.with("input"))
             .frame(Frame::new())
-            .vertical_align(egui::Align::Center)
+            .align(egui::Align2::LEFT_CENTER)
             .min_size(field.size())
             .hint_text(hint.to_owned())
             .font(FontId::proportional(13.0))
