@@ -439,16 +439,18 @@ function measure(pid, renderer) {
   return JSON.parse(execFileSync('python3', args, { encoding: 'utf8', timeout: 35000 }));
 }
 
-function clickCapsule(platform, confirm) {
+async function clickCapsule(app, confirm) {
   // Classic recording pill: the two button centres are 42 points from the middle,
   // 16 points above the lower inset. Use the OS window, including its DPI.
   const offset = confirm ? 42 : -42;
-  if (platform === 'windows') {
+  if (app.opts.platform === 'windows') {
     execFileSync('python', ['-B', 'scripts/qa/windows-capsule-click.py', String(offset)], { timeout: 6000 });
     return;
   }
   const options = { encoding: 'utf8', timeout: 6000 };
-  const id = execFileSync('xdotool', ['search', '--sync', '--onlyvisible', '--name', '^OpenLess · Capsule$'], options).trim().split('\n').at(-1);
+  const { extra: { capsulePid } } = await app.qaGet('/qa/state');
+  assert.ok(capsulePid, 'The native capsule did not open');
+  const id = execFileSync('xdotool', ['search', '--sync', '--onlyvisible', '--pid', String(capsulePid)], options).trim().split('\n').at(-1);
   const bounds = execFileSync('xdotool', ['getwindowgeometry', '--shell', id], options);
   const width = Number(bounds.match(/^WIDTH=(\d+)$/m)?.[1]);
   const height = Number(bounds.match(/^HEIGHT=(\d+)$/m)?.[1]);
@@ -483,6 +485,7 @@ async function exerciseDictation(app, { mock, waitForDictationIdle }) {
       assert.equal(recording.snapshot.dictation.phase.toLowerCase(), 'recording');
       const startMs = Date.now() - started;
       await delay(index <= 0 ? 750 : 160);
+      if (index === -1 && linux) execFileSync('import', ['-window', 'root', join(app.dirs.screenshots, 'capsule-cancel.png')], { timeout: 5000 });
       if (!index) {
         if (linux) {
           execFileSync('import', ['-window', 'root', join(app.dirs.screenshots, 'native-recording-desktop.png')], { timeout: 5000 });
@@ -492,7 +495,7 @@ async function exerciseDictation(app, { mock, waitForDictationIdle }) {
         }
       }
       const released = Date.now();
-      if (pointer && index <= 0) clickCapsule(app.opts.platform, index === 0);
+      if (pointer && index <= 0) await clickCapsule(app, index === 0);
       else if (linux) await app.invoke('stop_dictation');
       else await app.qaPost('/qa/inject/hotkey', { pressId, pressed: false });
       const state = await waitForDictationIdle(app);

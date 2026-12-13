@@ -211,6 +211,23 @@ impl<'a> View<'a> {
 }
 
 impl Store {
+    pub(crate) fn with_settings(settings: Value) -> Self {
+        let mut store = Self::default();
+        if settings["preferences"].is_object() && settings["revision"].is_u64() {
+            let command = "get_settings_snapshot";
+            store.entries.insert(
+                command,
+                Entry {
+                    command,
+                    data: settings,
+                    revision: 1,
+                    ..Default::default()
+                },
+            );
+        }
+        store
+    }
+
     pub(crate) fn revision(&self, key: &str) -> u64 {
         self.entries.get(key).map_or(0, |entry| entry.revision)
     }

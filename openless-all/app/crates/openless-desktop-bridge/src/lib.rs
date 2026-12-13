@@ -67,6 +67,8 @@ pub enum Message {
         version: u32,
         locale: String,
         today: String,
+        #[serde(default)]
+        settings: Value,
     },
     Today(String),
     DownloadProgress(Value),

@@ -97,21 +97,27 @@ impl Images {
         let ready = self.picking.is_none() && !view.busy(SET) && !view.loading(PACKS);
         ui.add_enabled_ui(ready, |ui| {
             let (rect, response) =
-                ui.allocate_exact_size(egui::Vec2::splat(32.0), egui::Sense::click());
-            crate::ui::hover(ui, &response, false, 8);
+                ui.allocate_exact_size(egui::Vec2::splat(40.0), egui::Sense::click());
+            let ink = ui.visuals().text_color();
+            let border = egui::Stroke::new(1.0, ui.visuals().widgets.hovered.weak_bg_fill);
+            ui.painter().circle_filled(rect.center(), 20.0, ui.visuals().faint_bg_color);
+            ui.painter().circle_stroke(rect.center(), 19.5, border);
+            crate::ui::hover(ui, &response, false, 20);
             if let Some(Some(icon)) = self.packs.get(id) {
-                egui::Image::from_texture(icon).paint_at(ui, rect.shrink(3.0));
+                egui::Image::from_texture(icon).paint_at(ui, rect.shrink(8.0));
             } else {
                 let icon = match text(pack, "baseMode") {
                     "structured" => "layout",
                     "formal" => "doc",
                     _ => "feather",
                 };
-                ui.painter()
-                    .circle_filled(rect.center(), 16.0, ui.visuals().faint_bg_color);
-                crate::icons::paint(ui, icon, rect.center(), 18.0, crate::ui::secondary(ui));
+                crate::icons::paint(ui, icon, rect.center(), 21.0, ink);
             }
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &hint));
+            let pencil = rect.right_bottom() - egui::vec2(6.0, 6.0);
+            ui.painter().circle_filled(pencil, 7.0, ui.visuals().panel_fill);
+            ui.painter().circle_stroke(pencil, 7.0, border);
+            crate::icons::paint(ui, "pencil", pencil, 9.0, ink);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, &hint));
             if response.on_hover_text(&hint).clicked() {
                 self.invalid = None;
                 self.picking = Some((id.to_owned(), view.revision(PICK)));
@@ -122,13 +128,16 @@ impl Images {
                 );
             }
             if !text(pack, "iconPath").is_empty()
-                && ui.small_button(view.t("style.pack.resetIcon")).clicked()
+                && crate::ui::icon_button(ui, "refresh", view.t("style.pack.resetIcon"), 28.0, ready).clicked()
             {
                 self.invalid = None;
                 view.run(SET, json!({"id":id,"png":null}), &[PACKS]);
             }
         });
-        if self.invalid.as_deref() == Some(id) {
+    }
+
+    pub(super) fn pack_error(&self, ui: &mut egui::Ui, view: &crate::View<'_>, pack: &Value) {
+        if self.invalid.as_deref() == Some(text(pack, "id")) {
             ui.colored_label(
                 ui.visuals().error_fg_color,
                 view.t("style.pack.iconInvalid"),

@@ -71,33 +71,40 @@ impl Styles {
     }
 
     fn local(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
+        let importing = view.busy("import_style_pack_from_zip");
+        let label = view.t(if importing { "common.loading" } else { "style.pack.importZip" });
+        let market = view.t("style.pack.marketplaceBtn");
+        let width = ui.available_width();
+        let actions = (text_width(ui, label) + 58.0).max(112.0) + text_width(ui, market) + 36.0;
+        let stacked = view.prefs()["stackedRowLayout"] == true || width < actions + 180.0;
+        let kicker = view.t("style.pack.kicker");
+        let title = view.t("style.pack.title");
+        let description = view.t("style.pack.desc");
+        let heading = |ui: &mut egui::Ui| {
+            ui.label(RichText::new(kicker).size(11.0).weak());
+            header(ui, title, description);
+        };
+        if stacked {
+            heading(ui);
+        }
         ui.horizontal_top(|ui| {
-            let width = (ui.available_width() - 160.0).max(160.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(width, 0.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.label(RichText::new(view.t("style.pack.kicker")).size(11.0).weak());
-                    header(ui, view.t("style.pack.title"), view.t("style.pack.desc"));
-                },
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                let import = egui::Button::new(
-                    RichText::new(view.t("style.pack.importZip")).color(egui::Color32::WHITE),
-                )
-                .fill(egui::Color32::from_rgb(59, 130, 246))
-                .corner_radius(18)
-                .min_size(egui::vec2(106.0, 38.0))
-                .wrap();
-                if ui
-                    .add_enabled(
-                        self.editor.is_none() && !view.busy("import_style_pack_from_zip"),
-                        import,
-                    )
-                    .clicked()
-                {
-                    view.run("import_style_pack_from_zip", Value::Null, LOCAL_INVALIDATE);
-                }
+            if !stacked {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width - actions - 10.0, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    heading,
+                );
+            }
+            ui.vertical(|ui| {
+                if !stacked { ui.add_space(40.0); }
+                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 40.0), egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true), |ui| {
+                    if icon_label_button(ui, "archive", label, self.editor.is_none() && !importing, true) {
+                        view.run("import_style_pack_from_zip", Value::Null, LOCAL_INVALIDATE);
+                    }
+                    if ui.add(egui::Button::new(RichText::new(market).size(12.0)).frame(false)).clicked() {
+                        view.navigate(crate::Page::Marketplace);
+                    }
+                });
             });
         });
         if let Some(editor) = &mut self.editor {
@@ -106,73 +113,78 @@ impl Styles {
             }
             return;
         }
-        card(ui, |ui| self.pack_list(ui, view));
+        crate::ui::panel(ui).inner_margin(18).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            self.pack_list(ui, view);
+        });
     }
 
     fn pack_list(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         let available = ui.available_width();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(view.t(if self.selection {
-                    "style.pack.selectionListTitle"
-                } else {
-                    "style.pack.listTitle"
-                }))
-                .font(crate::ui::semibold(15.0)),
-            );
-            if !self.selection
-                && ui
-                    .selectable_label(
-                        view.prefs()["activeStylePackId"] == "builtin.raw",
-                        view.t("style.modes.raw.name"),
-                    )
-                    .clicked()
-            {
-                view.run(
-                    "set_active_style_pack",
-                    json!({"id":"builtin.raw"}),
-                    LOCAL_INVALIDATE,
-                );
-            }
-            let tab_width = ["style.pack.dictationTab", "style.pack.selectionTab"]
-                .iter()
-                .map(|key| text_width(ui, view.t(key)) + 20.0)
-                .sum::<f32>()
-                + 10.0;
-            ui.allocate_ui_with_layout(
-                egui::vec2(tab_width.min(available), 34.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    crate::ui::segments(ui, |ui| {
-                        crate::ui::segment_value(
-                            ui,
-                            &mut self.selection,
-                            false,
-                            view.t("style.pack.dictationTab"),
-                        );
-                        crate::ui::segment_value(
-                            ui,
-                            &mut self.selection,
-                            true,
-                            view.t("style.pack.selectionTab"),
-                        );
-                    });
-                },
-            );
-            if ui
-                .add(egui::Button::new(view.t("style.pack.marketplaceBtn")).frame(false))
-                .clicked()
-            {
-                view.navigate(crate::Page::Marketplace);
-            }
-        });
-        ui.weak(view.t(if self.selection {
-            "style.pack.selectionListDesc"
-        } else {
-            "style.pack.listDesc"
-        }));
-        ui.separator();
         let packs = array(view.data(PACKS));
+        let count = view.t("style.pack.listCount").replace("{{count}}", &packs.len().to_string());
+        let tab_width = ["style.pack.dictationTab", "style.pack.selectionTab"]
+            .iter().map(|key| text_width(ui, view.t(key)) + 20.0).sum::<f32>() + 6.0;
+        let controls_width = tab_width + text_width(ui, &count) + 32.0;
+        let stacked = view.prefs()["stackedRowLayout"] == true || available < controls_width + 230.0;
+        let selection = self.selection;
+        let dictation = view.t("style.pack.dictationTab");
+        let written = view.t("style.pack.selectionTab");
+        let mut heading = |ui: &mut egui::Ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let raw = view.t("style.modes.raw.name");
+                let current = view.prefs()["activeStylePackId"] == "builtin.raw";
+                let raw = if current { format!("{raw} · {}", view.t("style.pack.active")) } else { raw.to_owned() };
+                let title = view.t(if selection { "style.pack.selectionListTitle" } else { "style.pack.listTitle" });
+                let desc = view.t(if selection { "style.pack.selectionListDesc" } else { "style.pack.listDesc" });
+                let reserve = if selection { 0.0 } else { text_width(ui, &raw) + 38.0 };
+                let natural = text_width(ui, desc).max(text_width(ui, title) * 1.25);
+                let room = ui.available_width();
+                let text_area = if room > reserve + 100.0 { room - reserve } else { room };
+                ui.allocate_ui_with_layout(egui::vec2(natural.min(text_area), 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.label(RichText::new(title).font(crate::ui::semibold(15.0)).line_height(Some(22.0)));
+                    ui.label(RichText::new(desc).size(12.0).line_height(Some(18.0)).weak());
+                });
+                if !selection {
+                    let button = egui::Button::new(RichText::new(raw).font(crate::ui::medium(12.5)))
+                        .fill(ui.visuals().faint_bg_color)
+                        .stroke(egui::Stroke::new(1.0, ui.visuals().widgets.hovered.weak_bg_fill))
+                        .corner_radius(14).min_size(egui::vec2(50.0, 26.0));
+                    if ui.add_enabled(!current && !view.busy("set_active_style_pack"), button).clicked() {
+                        view.run("set_active_style_pack", json!({"id":"builtin.raw"}), LOCAL_INVALIDATE);
+                    }
+                }
+            });
+        };
+        let mut controls = |ui: &mut egui::Ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.allocate_ui_with_layout(egui::vec2(tab_width.min(available), 34.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    crate::ui::segments(ui, |ui| {
+                        crate::ui::segment_value(ui, &mut self.selection, false, dictation);
+                        crate::ui::segment_value(ui, &mut self.selection, true, written);
+                    });
+                });
+                pack_badge(ui, &count);
+            });
+        };
+        if stacked {
+            heading(ui);
+            controls(ui);
+        } else {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let layout = egui::Layout::top_down(egui::Align::Min);
+                ui.allocate_ui_with_layout(egui::vec2(available - controls_width - 12.0, 0.0), layout, |ui| {
+                    ui.set_width(available - controls_width - 12.0);
+                    heading(ui);
+                });
+                controls(ui);
+            });
+        }
+        ui.separator();
         if packs.is_empty() {
             pending(ui, view, PACKS, "style.pack.summaryCurrentEmpty");
         }
@@ -214,10 +226,9 @@ impl Styles {
     ) {
         const INSET: i8 = 16;
         const MIN_CONTENT_HEIGHT: f32 = 204.0 - 2.0 * INSET as f32;
-        // Leave the frames open while laying out the row. Each band starts below
-        // the tallest sibling, including when translations or actions wrap.
+        // Tags follow their own description. Align the actions below the tallest card.
         let mut cards = Vec::with_capacity(panels.len());
-        let mut tags_y = f32::NEG_INFINITY;
+        let mut actions_y = f32::NEG_INFINITY;
         for (column, &pack) in panels.iter_mut().zip(packs) {
             let active = if self.selection {
                 text(pack, "id") == selection_id
@@ -236,20 +247,16 @@ impl Styles {
                 .begin(column);
             let ui = &mut frame.content_ui;
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 8.0);
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             let start = ui.next_widget_position().y;
             ui.push_id((text(pack, "id"), "heading"), |ui| {
                 self.pack_heading(ui, view, pack, active);
             });
-            tags_y = tags_y.max(start + 98.0).max(ui.next_widget_position().y);
-            cards.push((pack, active, frame));
-        }
-        let mut actions_y = tags_y;
-        for (pack, _, frame) in &mut cards {
-            let ui = &mut frame.content_ui;
-            ui.add_space((tags_y - ui.next_widget_position().y).max(0.0));
+            ui.add_space(2.0);
             self.pack_tags(ui, view, pack);
-            actions_y = actions_y.max(ui.next_widget_position().y);
+            actions_y = actions_y.max(start + MIN_CONTENT_HEIGHT - 28.0)
+                .max(ui.next_widget_position().y + 4.0);
+            cards.push((pack, active, frame));
         }
         let mut height = MIN_CONTENT_HEIGHT;
         for (pack, active, frame) in &mut cards {
@@ -311,42 +318,50 @@ impl Styles {
         active: bool,
     ) {
         let name = pack_name(pack, view);
-        ui.horizontal_wrapped(|ui| {
-            self.images.pack(ui, view, pack);
-            ui.label(RichText::new(&name).font(crate::ui::semibold(14.0)));
-            pack_badge(
-                ui,
-                view.t(if text(pack, "kind") == "builtin" {
-                    "style.pack.builtin"
-                } else {
-                    "style.pack.imported"
-                }),
-            );
-            let origin = text(pack, "originAuthorLogin");
-            if !origin.is_empty() && origin != text(view.prefs(), "marketplaceDevLogin") {
-                pack_badge(
-                    ui,
-                    &view
-                        .t("style.pack.derivativeBadge")
-                        .replace("{{login}}", origin),
-                );
-            }
-            if active {
-                crate::icons::icon(ui, "check", 14.0, ui.visuals().hyperlink_color);
-                pack_badge(ui, view.t("style.pack.current"));
-            }
+        let width = (ui.available_width() - 50.0).max(1.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let layout = egui::Layout::top_down(egui::Align::Min);
+            ui.allocate_ui_with_layout(egui::vec2(width, 0.0), layout, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().interact_size.y = 23.0;
+                    ui.label(RichText::new(&name).font(crate::ui::semibold(15.0)));
+                    pack_badge(ui, view.t(if text(pack, "kind") == "builtin" {
+                        "style.pack.builtin"
+                    } else {
+                        "style.pack.imported"
+                    }));
+                    let origin = text(pack, "originAuthorLogin");
+                    if !origin.is_empty() && origin != text(view.prefs(), "marketplaceDevLogin") {
+                        let label = view.t("style.pack.derivativeBadge").replace("{{login}}", origin);
+                        ui.scope(|ui| {
+                            let green = if ui.visuals().dark_mode {
+                                egui::Color32::from_rgb(74, 222, 128)
+                            } else {
+                                egui::Color32::from_rgb(21, 128, 61)
+                            };
+                            ui.visuals_mut().weak_text_color = Some(green);
+                            ui.visuals_mut().faint_bg_color = green.gamma_multiply(0.14);
+                            pack_badge(ui, &label);
+                        });
+                    }
+                    if active {
+                        crate::icons::icon(ui, "check", 14.0, ui.visuals().hyperlink_color);
+                        pack_badge(ui, view.t("style.pack.current"));
+                    }
+                });
+                let description = presentation::description(pack, view);
+                ui.label(RichText::new(if description.is_empty() { &name } else { description })
+                    .size(12.0).line_height(Some(19.0)).weak());
+            });
+            ui.allocate_ui_with_layout(egui::vec2(40.0, 40.0), layout, |ui| {
+                ui.set_width(40.0);
+                self.images.pack(ui, view, pack);
+            });
         });
-        let description = presentation::description(pack, view);
-        ui.label(
-            RichText::new(if description.is_empty() {
-                &name
-            } else {
-                description
-            })
-            .size(13.0)
-            .line_height(Some(19.0))
-            .weak(),
-        );
+        self.images.pack_error(ui, view, pack);
     }
 
     fn pack_tags(&self, ui: &mut egui::Ui, view: &crate::View<'_>, pack: &Value) {
@@ -362,6 +377,7 @@ impl Styles {
             .map(|tag| presentation::tag(pack, tag, view))
             .find(|tag| !tag.is_empty() && *tag != mode && *tag != name.as_str());
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 24.0;
             if !mode.is_empty() {
                 pack_badge(ui, mode);
             }
@@ -393,22 +409,24 @@ impl Styles {
         };
         let imported = text(pack, "kind") != "builtin";
         let width = ui.available_width();
-        let label_width = text_width(ui, label) + 20.0;
-        let extra = if imported { 32.0 } else { 0.0 };
+        let label_width = text_width(ui, label) + 24.0;
+        let extra = if imported { 36.0 } else { 0.0 };
         let show_labels = label_width
             + text_width(ui, view.t("style.pack.exportShort"))
             + text_width(ui, view.t("style.pack.edit"))
-            + 124.0
+            + 166.0
             + extra
             <= width;
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().button_padding = egui::vec2(7.0, 4.0);
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().button_padding = egui::vec2(12.0, 4.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.spacing_mut().interact_size.y = 28.0;
             let enabled = !active && flag(pack, "enabled") && !view.busy(command);
+            let caption = RichText::new(label).font(crate::ui::medium(12.5));
             let button = if active {
-                egui::Button::new(label)
+                egui::Button::new(caption)
             } else {
-                egui::Button::new(RichText::new(label).color(egui::Color32::WHITE))
+                egui::Button::new(caption.color(egui::Color32::WHITE))
                     .fill(egui::Color32::from_rgb(59, 130, 246))
             };
             if ui
@@ -466,20 +484,13 @@ impl Styles {
                 && text(pack, "id") != selection_id
                 && !view.busy("set_style_pack_enabled");
             let mut enabled = flag(pack, "enabled");
-            // Reserve the switch before placing it so a wrapped row cannot widen its column.
-            let changed = ui
-                .allocate_ui_with_layout(
-                    egui::vec2(40.0, 40.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_width(40.0);
-                        ui.add_enabled_ui(can_toggle, |ui| {
-                            crate::ui::toggle(ui, "", None, &mut enabled)
-                        })
-                        .inner
-                    },
-                )
-                .inner;
+            // Center the shared 40-point switch in the compact row, keeping its hit box inside the card.
+            let (_, slot) = ui.allocate_space(egui::vec2(40.0, 28.0));
+            let mut switch = crate::ui::child(ui, slot.expand2(egui::vec2(0.0, 6.0)), "enabled");
+            switch.set_clip_rect(ui.clip_rect().intersect(slot));
+            let changed = switch.add_enabled_ui(can_toggle, |ui| {
+                crate::ui::toggle(ui, "", None, &mut enabled)
+            }).inner;
             if changed {
                 view.run(
                     "set_style_pack_enabled",
@@ -542,12 +553,47 @@ fn text_width(ui: &egui::Ui, text: &str) -> f32 {
     ui.painter()
         .layout_no_wrap(
             text.to_owned(),
-            crate::ui::medium(14.0),
+            crate::ui::medium(12.0),
             ui.visuals().text_color(),
         )
         .size()
         .x
         .ceil()
+}
+
+fn icon_label_button(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    enabled: bool,
+    primary: bool,
+) -> bool {
+    let (font, height, icon_size, padding) = if primary {
+        (crate::ui::medium(14.0), 40.0, 16.0, 20.0)
+    } else {
+        (crate::ui::medium(12.5), 28.0, 14.0, 6.0)
+    };
+    let ink = if !enabled { crate::ui::dim(ui) } else if primary {
+        egui::Color32::WHITE
+    } else { crate::ui::secondary(ui) };
+    let text = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), ink);
+    let content = text.size().x.ceil() + icon_size + 5.0;
+    let width = (content + padding * 2.0).min(ui.max_rect().width());
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if primary {
+        ui.painter().rect_filled(rect, 20, egui::Color32::from_rgb(59, 130, 246));
+    }
+    if enabled { crate::ui::hover(ui, &response, false, if primary { 20 } else { 14 }); }
+    let center = rect.left_center() + egui::vec2(padding + icon_size / 2.0, 0.0);
+    crate::icons::paint(ui, icon, center, icon_size, ink);
+    let mut title = rect;
+    title.min.x += padding + icon_size + 5.0;
+    crate::ui::line(ui, title, label, font, ink);
+    #[cfg(feature = "desktop-qa")]
+    crate::qa::button(ui.ctx(), label, &response);
+    response.on_hover_text(label).clicked() && enabled
 }
 
 fn pack_action(
@@ -558,8 +604,7 @@ fn pack_action(
     enabled: bool,
 ) -> bool {
     if with_label {
-        ui.add_enabled(enabled, egui::Button::new(label).frame(false))
-            .clicked()
+        icon_label_button(ui, icon, label, enabled, false)
     } else {
         crate::ui::icon_button(ui, icon, label, 28.0, enabled).clicked()
     }

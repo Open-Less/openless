@@ -67,6 +67,7 @@ pub fn run_window(
         version: VERSION,
         locale,
         today,
+        settings,
     } = welcome
     else {
         return Err(eframe::Error::AppCreation(
@@ -108,11 +109,12 @@ pub fn run_window(
         options,
         Box::new(move |creation| {
             let context = &creation.egui_ctx;
+            let mut store = Store::with_settings(settings);
+            apply_theme(context, &store);
             install_fonts(context);
             ui::install_style(context, reduce_motion);
             context.set_zoom_factor(1.1);
             let (requests, replies) = connect(context.clone())?;
-            let mut store = Store::default();
             store.set_today(today);
             let language = language_tag(&locale).to_owned();
             let mut workspace = Workspace::default();
@@ -240,6 +242,17 @@ struct Workspace {
     settings_visible: bool,
 }
 
+fn apply_theme(context: &Context, store: &Store) {
+    let theme = match store.data("get_settings_snapshot")["preferences"]["themeMode"].as_str() {
+        Some("dark") => egui::ThemePreference::Dark,
+        Some("light") => egui::ThemePreference::Light,
+        _ => egui::ThemePreference::System,
+    };
+    if context.options(|options| options.theme_preference) != theme {
+        context.set_theme(theme);
+    }
+}
+
 impl eframe::App for Desktop {
     #[cfg(feature = "desktop-qa")]
     fn raw_input_hook(&mut self, context: &Context, input: &mut egui::RawInput) {
@@ -270,15 +283,7 @@ impl eframe::App for Desktop {
                 }
             }
         }
-        let theme =
-            match self.store.data("get_settings_snapshot")["preferences"]["themeMode"].as_str() {
-                Some("dark") => egui::ThemePreference::Dark,
-                Some("light") => egui::ThemePreference::Light,
-                _ => egui::ThemePreference::System,
-            };
-        if context.options(|options| options.theme_preference) != theme {
-            context.set_theme(theme);
-        }
+        apply_theme(context, &self.store);
         if self.confirm.is_none()
             && self.store.error.is_none()
             && !self.workspace.settings.capturing()

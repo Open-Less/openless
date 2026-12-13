@@ -2,8 +2,8 @@ use super::Desktop;
 use crate::{events, Host};
 use openless_core::{
     BackendEvent, BackendEventKind, BackendSnapshot, DictationPhase, DictationStateSnapshot,
-    EventRecvError, OpenLessBackend, QaPhase, QaStateKind,
-    SelectionPhase, SelectionVoicePhase, SelectionVoiceSnapshot,
+    EventRecvError, OpenLessBackend, QaPhase, QaStateKind, SelectionPhase, SelectionVoicePhase,
+    SelectionVoiceSnapshot,
 };
 use openless_desktop_bridge::Panel;
 use serde_json::{json, Value};
@@ -82,8 +82,14 @@ fn dictation_owner(snapshot: &BackendSnapshot) -> Option<&DictationStateSnapshot
 }
 
 fn is_live(phase: DictationPhase) -> bool {
-    matches!(phase, DictationPhase::Starting | DictationPhase::Recording
-        | DictationPhase::Transcribing | DictationPhase::Polishing | DictationPhase::Inserting)
+    matches!(
+        phase,
+        DictationPhase::Starting
+            | DictationPhase::Recording
+            | DictationPhase::Transcribing
+            | DictationPhase::Polishing
+            | DictationPhase::Inserting
+    )
 }
 
 fn accepts_dictation(
@@ -148,7 +154,9 @@ impl Listener<'_> {
             if let Some((previous, last)) = &self.capsule {
                 let same_session = last["sessionId"] == payload["sessionId"];
                 if *previous != source
-                    || (payload["sessionId"].is_string() && !same_session && payload["projected"] != true)
+                    || (payload["sessionId"].is_string()
+                        && !same_session
+                        && payload["projected"] != true)
                 {
                     return;
                 }
@@ -169,7 +177,11 @@ impl Listener<'_> {
                 }
                 return;
             }
-            let delay = if source == Source::Dictation { 2000 } else { 2500 };
+            let delay = if source == Source::Dictation {
+                2000
+            } else {
+                2500
+            };
             self.hide_at = Some(Instant::now() + Duration::from_millis(delay));
         } else {
             self.hide_at = None;
@@ -192,7 +204,12 @@ impl Listener<'_> {
         self.present(Panel::Capsule, "capsule:state", payload);
     }
 
-    fn dictation(&mut self, snapshot: &BackendSnapshot, event: Option<&DictationStateSnapshot>, sequence: u64) {
+    fn dictation(
+        &mut self,
+        snapshot: &BackendSnapshot,
+        event: Option<&DictationStateSnapshot>,
+        sequence: u64,
+    ) {
         if self.dictation_sequence.is_some_and(|seen| sequence <= seen) {
             return;
         }
@@ -202,14 +219,20 @@ impl Listener<'_> {
             if !accepts_dictation(snapshot, update.session_id) {
                 return;
             }
-            if matches!(update.phase, DictationPhase::Starting | DictationPhase::Recording) {
+            if matches!(
+                update.phase,
+                DictationPhase::Starting | DictationPhase::Recording
+            ) {
                 // A rapid start/failure may have been reset before either event
                 // reaches us. Remember its identity without replaying the capture.
                 self.last_capture = update.session_id;
             }
         }
         if snapshot.dictation.session_id.is_none()
-            && self.capsule.as_ref().is_some_and(|(source, _)| *source != Source::Dictation)
+            && self
+                .capsule
+                .as_ref()
+                .is_some_and(|(source, _)| *source != Source::Dictation)
         {
             return;
         }
@@ -228,10 +251,15 @@ impl Listener<'_> {
         };
         // DictationCompleted carries the actual delivery outcome. A generic
         // Completed state has no insert count and could claim a false insertion.
-        if state.phase == DictationPhase::Completed { return; }
+        if state.phase == DictationPhase::Completed {
+            return;
+        }
         let mut data = events::capsule_payload(state, self.core.get_preferences().capsule_style);
         data["sequence"] = json!(sequence);
-        data["projected"] = json!(owner.is_some() || (state.session_id.is_some() && self.last_capture == state.session_id));
+        data["projected"] = json!(
+            owner.is_some()
+                || (state.session_id.is_some() && self.last_capture == state.session_id)
+        );
         self.frame(Source::Dictation, data);
     }
 
@@ -286,15 +314,22 @@ impl Listener<'_> {
             }
             BackendEventKind::DictationJobsChanged(_) => {
                 let current = self.core.snapshot();
-                windows.event(Panel::Capsule, "dictation:jobs", json!(current.processing_dictations));
+                windows.event(
+                    Panel::Capsule,
+                    "dictation:jobs",
+                    json!(current.processing_dictations),
+                );
                 if current.dictation.session_id.is_none() {
                     self.dictation(&current, None, event.sequence);
                 }
             }
             BackendEventKind::DictationCompleted(result) => {
                 let current = self.core.snapshot();
-                if self.dictation_sequence.is_some_and(|seen| event.sequence <= seen)
-                    || !accepts_dictation(&current, Some(result.session_id)) {
+                if self
+                    .dictation_sequence
+                    .is_some_and(|seen| event.sequence <= seen)
+                    || !accepts_dictation(&current, Some(result.session_id))
+                {
                     return;
                 }
                 self.dictation_sequence = Some(event.sequence);
@@ -393,7 +428,8 @@ impl Listener<'_> {
                 self.present(Panel::VoiceEdit, "refresh", Value::Null);
             }
             "voice-edit:error" => {
-                let message = serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.to_owned());
+                let message =
+                    serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.to_owned());
                 self.desktop.voice_edit_finished_waiting(Some(message));
             }
             "voice-edit:hide" => {
@@ -453,7 +489,11 @@ impl Listener<'_> {
             let sequence = self.core.replay_events_after(0).latest_sequence;
             let current = self.core.snapshot();
             self.dictation(&current, None, sequence);
-            self.desktop.panels.event(Panel::Capsule, "dictation:jobs", json!(current.processing_dictations));
+            self.desktop.panels.event(
+                Panel::Capsule,
+                "dictation:jobs",
+                json!(current.processing_dictations),
+            );
         }
         self.suggestions(json!(self.core.pending_corrections()));
         for panel in [Panel::VoiceEdit, Panel::Capsule] {
@@ -510,7 +550,8 @@ pub(super) fn dispatch(
             // released, only the projected head job may recover its own text.
             if snapshot.dictation.session_id.is_none() {
                 if let Some(job) = dictation_owner(&snapshot).filter(|job| {
-                    job.session_id.is_some() && args["sessionId"] == json!(job.session_id)
+                    job.session_id.is_some()
+                        && args["sessionId"] == json!(job.session_id)
                         && is_live(job.phase)
                 }) {
                     let replay = core.replay_events_after(0);
@@ -562,9 +603,11 @@ pub(super) fn dispatch(
             let id = crate::parse_session_arg(args, "sessionId")?;
             let cancel = command == "cancel_dictation";
             // Ask owns its own capture and tracks recently closed session IDs.
-            if host.ask.as_ref().is_some_and(|ask| {
-                ask.desktop.capsule_action(Some(&id.to_string()), cancel)
-            }) {
+            if host
+                .ask
+                .as_ref()
+                .is_some_and(|ask| ask.desktop.capsule_action(Some(&id.to_string()), cancel))
+            {
                 return Ok(Value::Null);
             }
             let services = core.services();
@@ -636,7 +679,8 @@ mod tests {
         snapshot.dictation.session_id = Some(current);
         snapshot.dictation.phase = DictationPhase::Recording;
         snapshot.processing_dictations.push(DictationStateSnapshot {
-            session_id: Some(previous), phase: DictationPhase::Inserting,
+            session_id: Some(previous),
+            phase: DictationPhase::Inserting,
             ..Default::default()
         });
         assert!(!accepts_dictation(&snapshot, Some(previous)));

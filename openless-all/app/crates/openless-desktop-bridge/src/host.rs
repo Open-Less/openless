@@ -560,12 +560,16 @@ async fn serve(
         Ok::<(), io::Error>(())
     });
     let mut today = chrono::Local::now().date_naive();
+    // Subscribe before reading the first snapshot so changes during startup
+    // follow it on the same pipe, just like later settings invalidations.
+    let (preferences, revision) = backend.settings_snapshot();
     enqueue(
         &output,
         Message::Welcome {
             version: VERSION,
             locale,
             today: today.to_string(),
+            settings: serde_json::json!({ "preferences": preferences, "revision": revision }),
         },
     )
     .await?;
@@ -688,6 +692,12 @@ async fn serve(
             }
         };
         if request.id == 0 && request.command == "frame_ready" && request.args == VERSION {
+            // AppKit can leave a newly spawned helper behind the active app.
+            // Present a requested main window once, after its first drawable exists.
+            #[cfg(target_os = "macos")]
+            if !ready && backend.snapshot().dictation.phase == openless_core::DictationPhase::Idle {
+                enqueue(&output, Message::Focus).await?;
+            }
             ready = true;
             continue;
         }
