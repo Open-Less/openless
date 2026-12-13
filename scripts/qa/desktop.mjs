@@ -372,8 +372,12 @@ async function exerciseDictation(app, { mock, waitForDictationIdle }) {
       else await app.qaPost('/qa/inject/hotkey', { pressId, pressed: false });
       const state = await waitForDictationIdle(app);
       assert.equal(state.historyCount, initial.historyCount + index + 1);
-      assert.ok(state.historyLatest.rawTranscript.includes(text), JSON.stringify(state.historyLatest));
-      assert.equal(state.insertions.filter(event => event.event === 'finish' && event.outcome === 'Inserted').length, index + 1);
+      assert.equal(state.historyLatest.rawTranscript, text);
+      const expected = `Polished: ${text}`;
+      assert.equal(state.historyLatest.finalText, expected);
+      const insertions = state.insertions.filter(event => event.event === 'finish' && event.outcome === 'Inserted');
+      assert.equal(insertions.length, index + 1);
+      assert.equal(insertions[index].text, expected);
       results.push({ startMs, finishMs: Date.now() - released, history: state.historyLatest });
     }
     const requests = mock.getState().requests;
@@ -383,6 +387,7 @@ async function exerciseDictation(app, { mock, waitForDictationIdle }) {
     const recovered = await app.qaGet('/qa/state');
     assert.equal(recovered.historyCount, initial.historyCount + turns.length);
     assert.equal(recovered.historyLatest.id, results.at(-1).history.id);
+    assert.equal(recovered.historyLatest.finalText, `Polished: ${turns.at(-1)}`);
     return { name: 'native-continuous-dictation', turns: results.length, recovered: recovered.historyCount };
   } finally {
     writeFileSync(join(app.dirs.dumps, 'native-dictation.json'), JSON.stringify(results, null, 2));

@@ -197,6 +197,16 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
             {
                 return Err("macDictationKey.Busy".into());
             }
+            // Fn is delivered exclusively by the event tap. A suspended
+            // interpreter alone cannot acknowledge a working recorder.
+            if cfg!(target_os = "macos") && active {
+                use openless_core::shared_types::HotkeyStatusState;
+                let status = core.services().platform.hotkey_status().await;
+                if !status.is_ok_and(|status| matches!(status.state, HotkeyStatusState::Installed)) {
+                    coord.set_shortcut_recording_active(false);
+                    return Err("settings.permissions.hotkeyFailed".into());
+                }
+            }
             Ok(Value::Null)
         }
         "get_desktop_onboarding_state" => reply(commands::get_desktop_onboarding_state()),

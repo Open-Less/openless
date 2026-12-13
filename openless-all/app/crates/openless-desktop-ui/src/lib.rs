@@ -292,11 +292,6 @@ impl eframe::App for Desktop {
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        let listener_failed = self.workspace.settings.capturing()
-            && self.store.data("get_hotkey_status")["state"] == "failed";
-        if listener_failed && self.store.error.is_none() {
-            self.store.error = Some("settings.permissions.hotkeyFailed".into());
-        }
         let cancel_capture = self.store.shortcut.failed()
             || self.confirm.is_some()
             || self.store.error.is_some()

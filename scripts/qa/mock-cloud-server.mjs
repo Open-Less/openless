@@ -281,9 +281,12 @@ export async function startMockCloudServer() {
 }
 
 function deriveDeterministicReply(userText, index) {
-  // Extract dictated transcript inside XML tags if present (OpenLess prompt convention)
-  const tagMatch = userText.match(/<(?:transcript|raw_transcript|speech|input)>([\s\S]*?)<\/(?:transcript|raw_transcript|speech|input)>/i);
-  const raw = (tagMatch ? tagMatch[1] : userText).trim();
+  // The instructions mention <speech> inline. Core puts the actual utterance
+  // between matching delimiters on separate lines after those instructions.
+  const envelopes = userText.matchAll(/^<(speech|transcript|raw_transcript|input)>\r?\n([\s\S]*?)\r?\n<\/\1>[ \t]*\r?$/gim);
+  const utterance = Array.from(envelopes).at(-1)?.[2];
+  const inline = userText.match(/^\s*<(speech|transcript|raw_transcript|input)>([\s\S]*?)<\/\1>\s*$/i);
+  const raw = (utterance ?? inline?.[2] ?? userText).trim();
   const singleLine = raw.replace(/\s+/g, ' ').trim();
   if (!singleLine) return `Polished QA turn ${index}.`;
   return `Polished: ${singleLine}`;
