@@ -15,7 +15,10 @@ const SYLLABLES = new Set<string>((
 
 export function displayPinyin(raw: string): string {
   if (!/^[a-zA-Z'’\s]+$/.test(raw) || raw.length > 128) return raw;
-  if (/['’\s]/.test(raw)) return raw.replace(/['’\s]+/g, "'");
+  return raw.split(/['’\s]+/).map((part: string) => segmentPinyin(part)).join("'");
+}
+
+function segmentPinyin(raw: string): string {
   const code = raw.toLowerCase();
   const next: number[] = [];
   const cost: number[] = [];

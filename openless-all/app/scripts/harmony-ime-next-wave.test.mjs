@@ -16,7 +16,7 @@ vm.runInNewContext(ts.transpileModule(readFileSync(new URL('ets/inputmethod/Pane
 
 test('pinyin label follows decoder boundaries, incomplete input and ambiguous syllables without mutating raw commits', () => {
   for (const [raw, expected] of [['nihao', "ni'hao"], ['nihaom', "ni'hao'm"], ['zhongguo', "zhong'guo"],
-    ['xian', 'xian'], ['xi an', "xi'an"], ["xi'an", "xi'an"], ['ni3', 'ni3'], ['你好', '你好']]) {
+    ["nihao'zhongguo", "ni'hao'zhong'guo"], ['nihao’  xi an', "ni'hao'xi'an"], ['xian', 'xian'], ['xi an', "xi'an"], ["xi'an", "xi'an"], ['ni3', 'ni3'], ['你好', '你好']]) {
     assert.equal(display.displayPinyin(raw), expected);
   }
   assert.ok(panel.includes('inputSession.commitRawPreedit(this.preedit)'));
@@ -43,6 +43,49 @@ function member(source, name, prefix = 'private ') {
   for (; depth; end++) { if (source[end] === '{') depth++; if (source[end] === '}') depth--; }
   return source.slice(start, end);
 }
+function regressionProbe(code, globals = {}) {
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(`export class Probe { ${code} }`, {
+    compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS}
+  }).outputText, {exports, ...globals});
+  return new exports.Probe();
+}
+
+test('empty active candidate source or cleared preedit resets expansion before retyping', () => {
+  for (const actorActive of [false, true]) {
+    const view = regressionProbe(member(panel,'collapseEmptyCandidates') + member(panel,'resetCandidateScroll'));
+    const scroll = {scrollTo() {}};
+    Object.assign(view, {actorActive, candidateScroller:scroll, expandedScroller:scroll, preedit:'ni',
+      candidates:['你'], actorRows:[{}], expanded:true, singles:true, candidatePage:2});
+    view[actorActive ? 'actorRows' : 'candidates'] = [];
+    view.collapseEmptyCandidates();
+    assert.deepEqual([view.expanded, view.singles, view.candidatePage], [false,false,0]);
+    Object.assign(view, {expanded:true, preedit:'', candidates:['你'], actorRows:[{}]});
+    view.resetCandidateScroll(); view.preedit='hao'; view.resetCandidateScroll();
+    assert.equal(view.expanded,false);
+  }
+  for (const key of ['actorRows','candidates']) assert.ok(panel.includes(`@LocalStorageLink('${key}') @Watch('collapseEmptyCandidates')`));
+});
+
+test('transformed voice reviews drop word offsets and revision, ordinary review retains them', async () => {
+  for (const voiceIntent of ['polish','translate','']) {
+    const state = {voicePhase:'recording',speechWords:['旧'],speechWordRevision:'old'};
+    const view = regressionProbe(member(session,'stopVoice','async '), {imeStorage:{get:k=>state[k],setOrCreate:(k,v)=>state[k]=v}});
+    Object.assign(view,{voiceIntent, voiceStreaming:true, voiceAllowed:()=>true, requireFullAccess:()=>true,
+      canInsertVoice:()=>true, voice:{stop:async()=>({polishedText:'新'}), revokeDraft(){}}});
+    await view.stopVoice();
+    assert.equal(state.voicePhase,'review');
+    assert.equal(state.speechWords.length,voiceIntent ? 0 : 1);
+    assert.equal(state.speechWordRevision,voiceIntent ? '' : 'old');
+  }
+});
+
+test('detached toast context leaves accessible header notice visible', () => {
+  const view = regressionProbe(member(panel,'onHeaderNoticeChanged'));
+  view.status='语音提示：失败'; view.getUIContext=()=>{throw Error('detached');};
+  view.onHeaderNoticeChanged(); assert.equal(view.dismissedHeaderNotice,'');
+});
+
 function suggestionProbe() {
   const exports = {}; const state = new Map([['editorVerified',true],['password',false]]); const timers = []; const writes = [];
   const code = `export class Probe {
@@ -132,6 +175,34 @@ test('number pad sends an ASCII decimal through both writers, never the localize
   assert.deepEqual(calls, [['.'], ['.', true]]);
   assert.match(panel, /Button\('\.'[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*inputSession\.insertDecimal\(\)/);
 });
+test('decimal goes through actor claim and host write, not just a draft edit', async () => {
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(readFileSync(new URL('ets/imeactor/ImeLiveController.ts',root),'utf8'), {
+    compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
+  }).outputText, {exports,require:()=>p,clearTimeout,setTimeout});
+  for (const digits of ['', '12']) {
+    let pending, composition, host = '';
+    const snapshot = {state:{document_revision:'1',selection:{start:0,end:0}},before:'',after:''};
+    const native = async (op,handle,payload) => {
+      if (op==='dispatch') {
+        const cmd=JSON.parse(payload).command;
+        if (cmd.command==='refresh_context') composition=cmd.composition;
+        if (cmd.command==='lock_and_commit' && cmd.candidate==='0') pending={kind:'commit',token:'1',text:composition,consume_end:composition.length};
+      }
+      return JSON.stringify({ok:true,write:op==='take'?pending:undefined,response:'{"events":[]}'});
+    };
+    const port = {capture:async()=>snapshot,execute:async(grant,claim)=>{
+      if (await claim(snapshot)) host+=grant.text;
+      return {outcome:'applied',snapshot,replaced:''};
+    }};
+    const live=new exports.ImeLiveController(native,port,async()=>[],()=>{},()=>{});
+    live.raw=digits;
+    const probe=regressionProbe(member(session,'insertDecimal',''));
+    Object.assign(probe,{live,playKeySound(){}}); probe.insertDecimal(); await live.tail;
+    assert.equal(host,digits+'.'); assert.equal(live.raw,'');
+  }
+});
+
 test('OTP is contextual, bounded, ephemeral and never saved even from legacy history', () => {
   assert.equal(p.containsOtp('订单 123456'),false);
   assert.equal(p.containsOtp('验证码：001234，勿泄露'),true);

@@ -1998,6 +1998,11 @@ class InputSession {
         return;
       }
       if(!this.voiceAllowed()){this.cancelVoice();return;}
+      if (this.voiceIntent) {
+        this.voice.revokeDraft();
+        imeStorage.setOrCreate('speechWords', []);
+        imeStorage.setOrCreate('speechWordRevision', '');
+      }
       const text = result.polishedText || result.rawText;
       imeStorage.setOrCreate('voiceText', text);
       if (text && !this.canInsertVoice(text)) { this.previewVoice(); return; }

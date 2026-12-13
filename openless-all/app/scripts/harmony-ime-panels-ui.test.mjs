@@ -371,7 +371,13 @@ test('expanded candidate cards preserve selection/loading/voice safety and pagin
 
 test('first expanded candidate uses INK on panel surface with WCAG AA contrast in both themes', t => {
   const expanded = member('expandedCandidates');
-  assert.ok(expanded.includes("Text(handle.text).fontSize(this.candidateFont()).fontColor(this.highContrast ? '#000000' : INK)"));
+  for (const label of ['handle.text', 'inputSession.actorCandidateLabel(row)']) {
+    assert.ok(expanded.includes(`Text(${label}).fontSize(this.candidateFont()).fontFamily(this.actorFont).fontColor(this.highContrast ? '#000000' : INK)`));
+  }
+  const grid = expanded.slice(expanded.indexOf('Grid(this.expandedScroller)'));
+  assert.equal(grid.split('.maxLines(2)').length - 1, 2);
+  assert.equal(grid.split('.textOverflow({ overflow: TextOverflow.Ellipsis })').length - 1, 2);
+  assert.equal(source.split('.width(120).labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })').length - 1, 2);
   assert.ok(expanded.includes('.fontWeight(index === 0 ? FontWeight.Medium : FontWeight.Regular)'));
   assert.equal(expanded.match(/\.backgroundColor\(Color.Transparent\)/g)?.length, 2);
   assert.ok(expanded.includes('.backgroundColor(PANEL_SURFACE)'));

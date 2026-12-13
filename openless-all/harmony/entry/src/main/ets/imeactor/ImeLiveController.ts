@@ -135,8 +135,19 @@ export class ImeLiveController {
     const sequence=++this.sequence;
     this.enqueue(async()=>{const snapshot=await this.capture();if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}
       const dual=!this.english&&!this.literalDraft&&/^[a-z;]+$/.test(this.raw)&&(this.proConfig.scheme==='microsoft'||this.proConfig.scheme==='sogou'||this.proConfig.scheme==='ziguang')&&this.raw.length%2===1&&(value===';'||value==='；');const text=dual?';':this.formulaDraft(this.raw)?value.replace(/。/g,'.').replace(/（/g,'(').replace(/）/g,')').replace(/×/g,'*').replace(/÷/g,'/').replace(/—/g,'-'):value;
-      // The number pad's decimal is literal even before the first digit.
-    if(!(decimal && text === '.')&&!this.proConfig.translation&&!dual&&!this.formulaDraft(this.raw+text)&&Array.from(text).length===1&&',.。，:;?!？！：；()[]{}（）【】\"\''.includes(text)){await this.punctuationNow(text);return;}
+      if (decimal && text === '.') {
+        // Commit pending digits and the separator in one actor transaction.
+        if (this.raw && !/^[0-9]+$/.test(this.raw)) { this.render(this.raw,this.rows,'请先确认草稿'); return; }
+        this.lastSpaceAt = 0;
+        this.literalDraft = true;
+        this.raw += '.';
+        this.draftCursor = -1;
+        await this.refresh(snapshot);
+        await this.command({command:'lock_and_commit',revision:this.revision,candidate:'0',learning:null},true);
+        await this.drain(this.focus);
+        return;
+      }
+      if(!this.proConfig.translation&&!dual&&!this.formulaDraft(this.raw+text)&&Array.from(text).length===1&&',.。，:;?!？！：；()[]{}（）【】\"\''.includes(text)){await this.punctuationNow(text);return;}
       if(!this.raw)this.literalDraft=false;const last=this.raw||snapshot.before;const literal=!this.english&&text==='。'&&/[0-9]$/.test(last)?'.':text;this.ink=[];this.lastSpaceAt=0;await this.editDraft(snapshot,literal);await this.query(sequence);});
   }
   private repeatDeletePending: boolean = false;

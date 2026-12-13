@@ -250,7 +250,7 @@ struct InputMethodPanel {
   @LocalStorageLink('actorPro') actorPro: string = '{}';
   private proConfig():LiveProConfig{try{return JSON.parse(this.actorPro) as LiveProConfig;}catch(_){return {};}}
   private proScheme():string{const values:string[]=['full','flypy','natural','microsoft','sogou','wubi86','wubi98','abc','pyjj','ziguang'];const names:string[]=['全拼','小鹤双拼','自然码','微软双拼（ing=;）','搜狗双拼（ing=;）','五笔86（四码后显式选择）','五笔98（四码后显式选择）','智能 ABC 双拼','拼音加加双拼','紫光双拼（ing=;）'];return names[Math.max(0,values.indexOf(this.proConfig().scheme||'full'))];}
-  @LocalStorageLink('actorRows') actorRows: LiveRow[] = [];
+  @LocalStorageLink('actorRows') @Watch('collapseEmptyCandidates') actorRows: LiveRow[] = [];
   @LocalStorageLink('actorStudio') @Watch('studioChanged') actorStudio:LiveStudio={raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]};
   private inkContext?: CanvasRenderingContext2D;
   private handwritingContext(): CanvasRenderingContext2D {
@@ -314,7 +314,7 @@ struct InputMethodPanel {
   @LocalStorageLink('enterLabel') enterLabel: string = '换行';
   @LocalStorageLink('chinese') @Watch('onKeyHoldContextChanged') chinese: boolean = true;
   @LocalStorageLink('preedit') @Watch('resetCandidateScroll') preedit: string = '';
-  @LocalStorageLink('candidates') candidates: string[] = [];
+  @LocalStorageLink('candidates') @Watch('collapseEmptyCandidates') candidates: string[] = [];
   @LocalStorageLink('candidateHandles') candidateHandles: CandidateHandle[] = [];
   @LocalStorageLink('clipboardSuggestions') clipboardSuggestions: ClipboardSuggestion[] = [];
   @LocalStorageLink('imeReducedMotion') reducedMotion: boolean = false;
@@ -601,9 +601,17 @@ struct InputMethodPanel {
   private candidateScroller: Scroller = new Scroller();
   private expandedScroller: Scroller = new Scroller();
 
-  private resetActorTouch():void{this.refreshSymbolLayouts();this.popupId='';this.popupText='';this.actorTouch=undefined;this.actorTouchId='';this.glidePoints=[];this.glideOverflow=false;if(!this.actorActive){this.sidebarSymbols=['，','。','？','！','、','；','：','…'];this.pageSymbols=this.sidebarSymbols.slice();this.pendingSidebar=[];this.pendingPage=[];this.symbolHolding=false;this.inkDrawing=false;this.inkStrokes=[];this.inkDisplay=[];this.drawInk();if(this.utility===11||this.utility===12||this.utility===13||this.utility===14)this.utility=0;}}
+  private resetActorTouch():void{this.collapseEmptyCandidates();this.refreshSymbolLayouts();this.popupId='';this.popupText='';this.actorTouch=undefined;this.actorTouchId='';this.glidePoints=[];this.glideOverflow=false;if(!this.actorActive){this.sidebarSymbols=['，','。','？','！','、','；','：','…'];this.pageSymbols=this.sidebarSymbols.slice();this.pendingSidebar=[];this.pendingPage=[];this.symbolHolding=false;this.inkDrawing=false;this.inkStrokes=[];this.inkDisplay=[];this.drawInk();if(this.utility===11||this.utility===12||this.utility===13||this.utility===14)this.utility=0;}}
+  private collapseEmptyCandidates(): void {
+    if (!this.preedit || (this.actorActive ? this.actorRows.length : this.candidates.length) === 0) {
+      this.expanded = false;
+      this.singles = false;
+      this.editingDraft = false;
+      this.candidatePage = 0;
+    }
+  }
   private resetCandidateScroll(): void {
-    if (!this.preedit) { this.singles = false; this.editingDraft = false; }
+    this.collapseEmptyCandidates();
     this.candidatePage = 0;
     this.candidateScroller.scrollTo({ xOffset: 0, yOffset: 0 });
     this.expandedScroller.scrollTo({ xOffset: 0, yOffset: 0 });
@@ -1865,8 +1873,11 @@ struct InputMethodPanel {
           if(this.actorActive && this.preeditCandidates && this.preedit){ this.draftEditor() }
           if(this.actorActive){
             ForEach(this.visibleActorRows(false),(row:LiveRow,index:number)=>{
-              Button(inputSession.actorCandidateLabel(row),{type:ButtonType.Normal}).height(CANDIDATE_HEIGHT).fontSize(this.candidateFont()).fontFamily(this.actorFont).fontColor(index===0?ACCENT:INK).backgroundColor(Color.Transparent)
-                .padding({left:12,right:12}).pressMotion().focusable(false).enabled(this.connected&&!this.actorBlocked)
+              Button(inputSession.actorCandidateLabel(row),{type:ButtonType.Normal}).height(CANDIDATE_HEIGHT).fontSize(this.candidateFont()).fontFamily(this.actorFont)
+                .fontWeight(index === 0 ? FontWeight.Medium : FontWeight.Regular)
+                .fontColor(this.highContrast ? '#000000' : index === 0 ? ACCENT : INK).backgroundColor(this.highContrast ? '#FFFFFF' : Color.Transparent)
+                .width(120).labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
+                .padding({ left: 12, right: 12, top: 0, bottom: 0 }).pressMotion().focusable(false).enabled(this.connected&&!this.actorBlocked)
                 .onTouch((event: TouchEvent) => { this.actorCandidateTouch(row, event); })
                 .onAccessibilityActionIntercept((action: AccessibilityAction) => this.actorCandidateAccessibility(row, action))
                 .onClick(()=>{this.chooseActorCandidate(row);})
@@ -1878,7 +1889,7 @@ struct InputMethodPanel {
               .fontSize(14).fontColor(MUTED).padding({ left: 12, right: 12 })
           }
           ForEach(this.visibleHandles(false), (handle: CandidateHandle, index: number) => {
-            Button(handle.text, { type: ButtonType.Normal }).height(CANDIDATE_HEIGHT).fontSize(this.candidateFont())
+            Button(handle.text, { type: ButtonType.Normal }).height(CANDIDATE_HEIGHT).fontSize(this.candidateFont()).fontFamily(this.actorFont)
               .fontWeight(index === 0 ? FontWeight.Medium : FontWeight.Regular)
               .fontColor(this.highContrast ? '#000000' : index === 0 ? ACCENT : INK).backgroundColor(this.highContrast ? '#FFFFFF' : Color.Transparent)
               .width(120).labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
@@ -2281,7 +2292,13 @@ struct InputMethodPanel {
       Grid(this.expandedScroller) {
         if(this.actorActive){
           ForEach(this.visibleActorRows(true),(row:LiveRow,index:number)=>{
-            GridItem(){Button(inputSession.actorCandidateLabel(row),{type:ButtonType.Normal}).height(46).width('100%').padding(2).fontSize(this.candidateFont()).fontFamily(this.actorFont).fontColor(index===0?ACCENT:INK).backgroundColor(Color.Transparent).pressMotion().focusable(false)
+            GridItem(){Button({ type: ButtonType.Normal }) {
+              Text(inputSession.actorCandidateLabel(row)).fontSize(this.candidateFont()).fontFamily(this.actorFont).fontColor(this.highContrast ? '#000000' : INK)
+                .fontWeight(index === 0 ? FontWeight.Medium : FontWeight.Regular).maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }.height(46).width('100%').backgroundColor(Color.Transparent)
+              .padding({ left: 2, right: 2 }).pressMotion().focusable(false)
+              .accessibilityText(inputSession.actorCandidateLabel(row))
               .enabled(this.connected && !this.actorBlocked && !this.pendingCommit && !this.candidatesLoading && this.voicePhase === 'idle' && !this.voiceHolding).onClick(()=>{this.chooseActorCandidate(row);})
               .onTouch((event: TouchEvent) => { this.actorCandidateTouch(row, event); })
               .onAccessibilityActionIntercept((action: AccessibilityAction) => this.actorCandidateAccessibility(row, action))
@@ -2291,7 +2308,7 @@ struct InputMethodPanel {
         ForEach(this.visibleHandles(true), (handle: CandidateHandle, index: number) => {
           GridItem() {
             Button({ type: ButtonType.Normal }) {
-              Text(handle.text).fontSize(this.candidateFont()).fontColor(this.highContrast ? '#000000' : INK)
+              Text(handle.text).fontSize(this.candidateFont()).fontFamily(this.actorFont).fontColor(this.highContrast ? '#000000' : INK)
                 .fontWeight(index === 0 ? FontWeight.Medium : FontWeight.Regular).maxLines(2)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             }.height(46).width('100%').backgroundColor(Color.Transparent)
@@ -2560,8 +2577,8 @@ struct InputMethodPanel {
   private onHeaderNoticeChanged(): void {
     this.dismissedHeaderNotice = '';
     if (this.status.startsWith('语音提示：')) {
-      const promptAction = this.getUIContext().getPromptAction();
       try {
+        const promptAction = this.getUIContext().getPromptAction();
         promptAction.showToast({ message: this.status.slice(5), duration: 2000, bottom: '85%' });
         this.dismissedHeaderNotice = this.headerNoticeIdentity();
       } catch (_) { /* Keep the accessible notice when the system toast is unavailable. */ }
