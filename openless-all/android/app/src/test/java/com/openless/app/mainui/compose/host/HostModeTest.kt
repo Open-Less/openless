@@ -5,6 +5,7 @@ import com.openless.app.mainui.compose.bridge.Issue14Restoration
 import com.openless.app.mainui.compose.bridge.Issue14UiState
 import com.openless.app.mainui.compose.navigation.FabRoute
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationState
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEntry
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEffect
@@ -240,6 +241,28 @@ class HostModeTest {
             closed.route,
         )
         assertFalse(closed.detailOpen)
+    }
+
+    @Test fun bridgeProjectionKeepsFabMenuOpenOnTheSameRoute() {
+        val state = PrimaryNavigationState.initial().copy(fabMenuOpen = true)
+        assertTrue(
+            primaryNavigationStateForBridge(Issue14UiState(route = "overview"), state).fabMenuOpen,
+        )
+    }
+
+    @Test fun secondaryBackConsumesSubmodesInFixedPrecedence() {
+        assertEquals(
+            com.openless.app.mainui.compose.secondary.history.HistorySecondaryIntent.DismissPeel,
+            secondaryBackIntent(HistorySecondaryUiState(liftedRecordId = "record", menuOpen = true)),
+        )
+        assertEquals(
+            com.openless.app.mainui.compose.secondary.history.HistorySecondaryIntent.ToggleMenu,
+            secondaryBackIntent(HistorySecondaryUiState(menuOpen = true)),
+        )
+        assertEquals(
+            com.openless.app.mainui.compose.secondary.history.HistorySecondaryIntent.ExitSelection,
+            secondaryBackIntent(HistorySecondaryUiState(selection = HistorySelectionState(isSelecting = true))),
+        )
     }
 
     @Test fun restoredPresentationIsReadyForTheFirstComposeFrame() {

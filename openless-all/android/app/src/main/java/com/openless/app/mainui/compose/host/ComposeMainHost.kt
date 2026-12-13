@@ -135,14 +135,7 @@ class ComposeMainHost(
         port = GatewayHistoryPort(gateway),
         stateSink = { next ->
             val currentSecondary = stateHolder.value.historySecondary
-            val reconciledSecondary = if (
-                currentSecondary != null &&
-                (next.listPhase == HistoryListPhase.Ready || next.listPhase == HistoryListPhase.Empty)
-            ) {
-                constrainHistorySecondaryToVisibleRecords(currentSecondary, next.items)
-            } else {
-                currentSecondary
-            }
+            val reconciledSecondary = reconcileHistorySecondaryForHistoryState(currentSecondary, next)
             stateHolder.value = stateHolder.value.copy(
                 history = next,
                 historySecondary = reconciledSecondary,
@@ -171,14 +164,6 @@ class ComposeMainHost(
                 historyHolder.dispatch(HistoryIntent.Restore(restored.history))
             }
             historyHolder.dispatch(HistoryIntent.Start)
-            restored.historySecondary?.let { restoredSecondary ->
-                stateHolder.value = stateHolder.value.copy(
-                    historySecondary = constrainHistorySecondaryToVisibleRecords(
-                        restoredSecondary.toHistorySecondaryUiState(),
-                        state.history.items,
-                    ),
-                )
-            }
             adapter.dispatch(Issue14UiIntent.Restore(restored.bridge))
             stateHolder.value = stateHolder.value.afterSuccessfulStart()
         } catch (error: Throwable) {
@@ -351,6 +336,10 @@ class ComposeMainHost(
     fun handleBack(): Boolean {
         val secondary = state.historySecondary
         if (secondary != null) {
+            secondaryBackIntent(secondary)?.let {
+                dispatch(ComposeHostIntent.HistorySecondary(it))
+                return true
+            }
             if (secondary.detailOpen) {
                 stateHolder.value = stateHolder.value.copy(historySecondary = secondary.copy(
                     route = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute.List(secondary.route.entry),
@@ -364,6 +353,12 @@ class ComposeMainHost(
         }
         val current = state.bridge
         if (current.mutation == MutationState.IN_FLIGHT) return true
+        if (current.route.equals("history", ignoreCase = true) &&
+            state.history.detail != com.openless.app.mainui.compose.history.HistoryDetailPhase.Closed
+        ) {
+            historyHolder.dispatch(HistoryIntent.CloseDetail)
+            return true
+        }
         val previous = current.backStack.lastOrNull()
         if (previous != null) {
             val parts = previous.split(':', limit = 2)
@@ -577,6 +572,26 @@ internal fun constrainHistorySecondaryToVisibleRecords(
         liftedRecordId = state.liftedRecordId?.takeIf { it in visibleIds },
         detailOpen = state.detailOpen && visibleRoute is HistorySecondaryRoute.Detail,
     )
+}
+
+internal fun reconcileHistorySecondaryForHistoryState(
+    secondary: HistorySecondaryUiState?,
+    history: HistoryUiState,
+): HistorySecondaryUiState? = if (
+    secondary != null && (history.listPhase == HistoryListPhase.Ready || history.listPhase == HistoryListPhase.Empty)
+) {
+    constrainHistorySecondaryToVisibleRecords(secondary, history.items)
+} else {
+    secondary
+}
+
+internal fun secondaryBackIntent(
+    state: HistorySecondaryUiState,
+): com.openless.app.mainui.compose.secondary.history.HistorySecondaryIntent? = when {
+    state.liftedRecordId != null -> com.openless.app.mainui.compose.secondary.history.HistorySecondaryIntent.DismissPeel
+    state.menuOpen -> com.openless.app.mainui.compose.secondary.history.HistorySecondaryIntent.ToggleMenu
+    state.selection.isSelecting -> com.openless.app.mainui.compose.secondary.history.HistorySecondaryIntent.ExitSelection
+    else -> null
 }
 
 internal fun HistorySecondaryRestoration.toHistorySecondaryUiState(): HistorySecondaryUiState =

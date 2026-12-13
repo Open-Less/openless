@@ -117,7 +117,7 @@ internal fun primaryNavigationStateForBridge(
     return current.copy(
         route = route,
         activeFabRoute = route.toFabRouteOrNull(),
-        fabMenuOpen = false,
+        fabMenuOpen = if (current.route == route) current.fabMenuOpen else false,
         backStack = bridge.backStack.mapNotNull(::primaryNavigationRouteForBridgeKey),
     )
 }
