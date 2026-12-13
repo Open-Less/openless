@@ -8,11 +8,11 @@ Android 与鸿蒙的 Pro Actor 都使用同一套按 SHA-256 锁定的 Rime Ice 
 
 ## 默认端侧语音包
 
-`openless-core/src/ime_offline_asr.rs` 将 `zipformer-zh-14m-streaming` 注册到现有 Local ASR/ModelStore 目录；锁定的清单为 `ime-offline-asr-manifest.json`。上游模型卡标注 Apache-2.0，中文、共 30,975,688 字节，encoder/joiner INT8、decoder FP32（与现有 Android/桌面 Sherpa transducer 文件布局一致）。没有提交权重，也没有替换桌面语音唤醒的中英模型。Sherpa 的 `Online` 指流式模式，不表示联网。
+`zipformer-zh-14m-streaming` 与其他 Sherpa 模型同在 Core 的 `ModelCatalog::standard()`，由通用 Local ASR API 枚举和管理，安装到 `<models_root>/sherpa-onnx/zipformer-zh-14m-streaming/`。固定版本、文件大小和 SHA-256 直接由统一目录维护，不再有 IME 专用清单。上游模型卡标注 Apache-2.0，中文、共 30,975,688 字节，encoder/joiner INT8、decoder FP32（与现有 Android/桌面 Sherpa transducer 文件布局一致）。没有提交权重，也没有替换桌面语音唤醒的中英模型。Sherpa 的 `Online` 指流式模式，不表示联网。
 
-宿主显式调用 ModelStore 下载，复用暂存、逐文件哈希校验和原子发布；准备 worker 用 `VerifiedPackage::open` 验证 ready 标记、文件类型、大小、摘要，再持有不可变安装代际。`OfflineImeBackend` / `OfflineImeStream` 接收 16 kHz 单声道 PCM16，返回草稿快照而非直接写入宿主。回包沿用语音 scope/generation；无法可靠对齐时使用 `UnalignedHypothesis`，不能用已喂入的音频长度冒充文字覆盖区间。未安装或运行时不可用须显式失败，不暗中切系统 ASR 或上传音频。
+宿主显式调用 ModelStore 下载，复用暂存、逐文件哈希校验和原子发布；准备 worker 调用 `VerifiedPackage::open(&store)`，由同一 ModelStore 解析安装目录并验证 ready 标记、文件类型、大小、摘要，再持有不可变安装代际。`OfflineImeBackend` / `OfflineImeStream` 接收 16 kHz 单声道 PCM16，返回草稿快照而非直接写入宿主。回包沿用语音 scope/generation；无法可靠对齐时使用 `UnalignedHypothesis`，不能用已喂入的音频长度冒充文字覆盖区间。未安装或运行时不可用须显式失败，不暗中切系统 ASR 或上传音频。
 
-本次提供共享后端契约和安装入口，不切换双端生产语音链路。后续需要平台适配器（尤其鸿蒙 runtime）和断网真机准入；不声称验证了识别率、实时率或 PSS。
+Android 的 `rust/src/asr.rs` 和 `rust/src/asr/models.rs` 已使用 Core ModelStore 与 Sherpa family 路由，没有需同步的 Android 私有模型枚举。桌面模型选择器补上同一模型 ID。本次不切换 IME 生产语音链路；鸿蒙 runtime 及断网真机准入仍属后续工作。
 
 ## 十份设计文档的后端复核
 

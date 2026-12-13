@@ -182,15 +182,20 @@ const FOUNDRY_MODEL_ALIASES: &[&str] = &[
     "whisper-tiny",
 ];
 
-const SHERPA_MODEL_ALIASES: &[&str] = &[
-    "sense-voice-small-zh",
-    "paraformer-zh",
-    "whisper-small-multi",
-    "whisper-large-v3-multi",
-    "qwen3-asr-0.6b-int8",
-    "zipformer-bilingual-zh-en-streaming",
-    crate::ime_offline_asr::DEFAULT_MODEL_ID,
-];
+pub(crate) const SHERPA_ZIPFORMER_ZH_14M_ID: &str = "zipformer-zh-14m-streaming";
+
+fn sherpa_family(model_id: &str) -> Option<SherpaModelFamily> {
+    match model_id {
+        "sense-voice-small-zh" => Some(SherpaModelFamily::SenseVoice),
+        "paraformer-zh" => Some(SherpaModelFamily::Paraformer),
+        "whisper-small-multi" | "whisper-large-v3-multi" => Some(SherpaModelFamily::Whisper),
+        "qwen3-asr-0.6b-int8" => Some(SherpaModelFamily::Qwen3Asr),
+        "zipformer-bilingual-zh-en-streaming" | SHERPA_ZIPFORMER_ZH_14M_ID => {
+            Some(SherpaModelFamily::Zipformer)
+        }
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -212,7 +217,7 @@ impl LocalAsrTarget {
                         .is_some()
             }
             LocalAsrRuntime::Foundry => FOUNDRY_MODEL_ALIASES.contains(&model_id.as_str()),
-            LocalAsrRuntime::SherpaOnnx => SHERPA_MODEL_ALIASES.contains(&model_id.as_str()),
+            LocalAsrRuntime::SherpaOnnx => sherpa_family(&model_id).is_some(),
         };
         if !known {
             return Err(BackendError::new(
@@ -234,16 +239,7 @@ impl LocalAsrTarget {
         if self.runtime != LocalAsrRuntime::SherpaOnnx {
             return None;
         }
-        match self.model_id.as_str() {
-            "sense-voice-small-zh" => Some(SherpaModelFamily::SenseVoice),
-            "paraformer-zh" => Some(SherpaModelFamily::Paraformer),
-            "whisper-small-multi" | "whisper-large-v3-multi" => Some(SherpaModelFamily::Whisper),
-            "qwen3-asr-0.6b-int8" => Some(SherpaModelFamily::Qwen3Asr),
-            "zipformer-bilingual-zh-en-streaming" | crate::ime_offline_asr::DEFAULT_MODEL_ID => {
-                Some(SherpaModelFamily::Zipformer)
-            }
-            _ => None,
-        }
+        sherpa_family(&self.model_id)
     }
 
     pub fn sherpa_execution_mode(&self) -> Option<LocalAsrExecutionMode> {

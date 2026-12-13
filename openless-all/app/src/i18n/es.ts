@@ -2930,6 +2930,8 @@ export const es: typeof zhCN = {
     sherpaModelZipformer: 'Zipformer en streaming (zh/en)',
     sherpaModelZipformerDesc:
       'Modelo en streaming de chino e inglés con la latencia más baja: el texto aparece mientras hablas.',
+    sherpaModelZipformerZh14m: 'Zipformer 14M en streaming (chino)',
+    sherpaModelZipformerZh14mDesc: 'Modelo ligero para dictado en chino sin conexión.',
     sherpaModelQwen3: 'Qwen3-ASR 0.6B INT8',
     sherpaModelQwen3Desc:
       'Modelo Qwen3-ASR convertido para sherpa-onnx, con reconocimiento multilingüe y mejor tratamiento del contexto en textos largos.',

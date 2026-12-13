@@ -17,7 +17,9 @@ use sha2::{Digest, Sha256};
 
 use crate::domains::{LocalAsrModel, LocalAsrModelCard, LocalAsrRemoteFile, LocalAsrRemoteInfo};
 use crate::errors::{BackendError, BackendErrorCode};
-use crate::local_asr_catalog::{LocalAsrRuntime, LocalAsrTarget};
+use crate::local_asr_catalog::{
+    LocalAsrMirror, LocalAsrRuntime, LocalAsrTarget, SHERPA_ZIPFORMER_ZH_14M_ID,
+};
 
 pub const MODEL_READY_SENTINEL: &str = ".openless-model-ready";
 pub const MODEL_PARTIAL_INDEX: &str = ".partial.idx";
@@ -439,7 +441,50 @@ impl ModelCatalog {
                 ],
             },
         );
-        entries.push(crate::ime_offline_asr::catalog_entry());
+        let repository = "csukuangfj/sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23";
+        let revision = "204ad334e2e683fd295359930cc16fc0432a23ac";
+        // Apache-2.0, 16 kHz mono. 'online' is Sherpa's streaming decoder mode.
+        let files = [
+            (
+                "encoder-epoch-99-avg-1.int8.onnx",
+                21_621_684,
+                "1c556ea57cec304e55ec4b72e52c1cc098bb01476ed7d90f3de939fe126487b1",
+            ),
+            (
+                "decoder-epoch-99-avg-1.onnx",
+                7_509_745,
+                "5ee0f03a2768ff1d5c83ef3a493243c7935d316cd41280037b14783a3467cc78",
+            ),
+            (
+                "joiner-epoch-99-avg-1.int8.onnx",
+                1_795_562,
+                "a7cf9d82757bdcf786059454495a9ca95e4bd7347f72473fc08d794475c36169",
+            ),
+            (
+                "tokens.txt",
+                48_697,
+                "8b294db9045d6e5f94647f4c1eec1af4da143a75053c399611444b378ff966ac",
+            ),
+        ]
+        .into_iter()
+        .map(|(path, size_bytes, sha256)| ModelFile {
+            path: path.into(),
+            url: format!("https://huggingface.co/{repository}/resolve/{revision}/{path}"),
+            size_bytes,
+            sha256: Some(sha256.into()),
+        })
+        .collect();
+        add(
+            LocalAsrRuntime::SherpaOnnx,
+            SHERPA_ZIPFORMER_ZH_14M_ID,
+            repository,
+            None,
+            "Zipformer 14M Streaming (zh)",
+            "zipformer",
+            "online",
+            &["zh"],
+            ModelFileSelector::Pinned(files),
+        );
         entries.extend(crate::experimental_asr::catalog_entries());
         Self { entries }
     }
@@ -489,10 +534,9 @@ fn entry_is_complete(entry: &ModelCatalogEntry, directory: &Path) -> bool {
         return false;
     }
     match &entry.selector {
-        ModelFileSelector::Pinned(files) => files.iter().all(|file| {
-            crate::fs_ops::metadata(directory.join(&file.path))
-                .is_ok_and(|m| m.is_file() && m.len() == file.size_bytes)
-        }),
+        ModelFileSelector::Pinned(files) => files
+            .iter()
+            .all(|file| file.has_expected_size(&directory.join(&file.path))),
         ModelFileSelector::QwenRepository => true,
         ModelFileSelector::Exact(files) => files
             .iter()
@@ -502,6 +546,28 @@ fn entry_is_complete(entry: &ModelCatalogEntry, directory: &Path) -> bool {
             .all(|path| archive_required_path_is_complete(directory, path)),
         ModelFileSelector::Native => false,
     }
+}
+
+impl ModelFile {
+    fn has_expected_size(&self, path: &Path) -> bool {
+        crate::fs_ops::metadata(path).is_ok_and(|m| m.is_file() && m.len() == self.size_bytes)
+    }
+
+    fn matches_checksum(&self, path: &Path) -> Result<bool, BackendError> {
+        match &self.sha256 {
+            Some(expected) => Ok(sha256_file(path)?.eq_ignore_ascii_case(expected)),
+            None => Ok(true),
+        }
+    }
+}
+
+fn pinned_file_url(file: &ModelFile, mirror: LocalAsrMirror) -> String {
+    if mirror == LocalAsrMirror::HfMirror {
+        if let Some(path) = file.url.strip_prefix("https://huggingface.co/") {
+            return format!("https://hf-mirror.com/{path}");
+        }
+    }
+    file.url.clone()
 }
 
 /// Sherpa Qwen archives use either a unified tokenizer or the legacy BPE pair.
@@ -755,7 +821,12 @@ impl ModelStore {
                             .unwrap_or(0)
                             .saturating_add(self.partial_downloaded_bytes(&entry.target, None)?)
                     },
-                    size_bytes: None,
+                    size_bytes: match &entry.selector {
+                        ModelFileSelector::Pinned(files) => {
+                            Some(files.iter().map(|file| file.size_bytes).sum())
+                        }
+                        _ => None,
+                    },
                 })
             })
             .collect()
@@ -774,7 +845,7 @@ impl ModelStore {
             ModelFileSelector::Pinned(files) => files
                 .iter()
                 .map(|file| LocalAsrRemoteFile {
-                    path: file.url.clone(),
+                    path: pinned_file_url(file, mirror),
                     local_path: Some(file.path.clone()),
                     size_bytes: file.size_bytes,
                     sha256: file.sha256.clone(),
@@ -879,7 +950,10 @@ impl ModelStore {
         }
         let (cancelled, _active_guard) = self.begin_active_download(&target)?;
         let manifest = match entry.selector.clone() {
-            ModelFileSelector::Pinned(files) => {
+            ModelFileSelector::Pinned(mut files) => {
+                for file in &mut files {
+                    file.url = pinned_file_url(file, mirror);
+                }
                 ModelManifest::new(target.clone(), &entry.repository, files)
             }
             ModelFileSelector::Native => unreachable!("native selector returned above"),
@@ -1312,6 +1386,34 @@ impl ModelStore {
         Ok(primary)
     }
 
+    /// Resolve a pinned installation from the shared model root and recheck its
+    /// contents. Run on a preparation worker, not when listing or starting capture.
+    pub fn verified_pinned_model_dir(
+        &self,
+        target: &LocalAsrTarget,
+    ) -> Result<PathBuf, BackendError> {
+        let entry = self
+            .catalog
+            .find(target.runtime, target.model_id())
+            .ok_or_else(|| invalid("unknown local ASR model"))?;
+        let ModelFileSelector::Pinned(files) = &entry.selector else {
+            return Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "model does not use pinned files",
+            ));
+        };
+        let directory = self.model_dir(target)?;
+        if !entry_is_complete(entry, &directory) {
+            return Err(invalid("pinned model installation is incomplete"));
+        }
+        for file in files {
+            if file.sha256.is_none() || !file.matches_checksum(&directory.join(&file.path))? {
+                return Err(invalid(format!("checksum mismatch for {}", file.path)));
+            }
+        }
+        Ok(directory)
+    }
+
     /// File-only status for opt-in pinned packages. Runtime caches, Python
     /// environments and licenses are not model-download progress.
     pub fn pinned_model_status(
@@ -1350,11 +1452,10 @@ impl ModelStore {
             .collect();
         let downloaded_bytes = complete_bytes
             .saturating_add(self.partial_downloaded_bytes(&manifest.target, Some(&expected))?);
-        let complete_files = manifest.files.iter().all(|file| {
-            crate::fs_ops::metadata(dir.join(&file.path))
-                .map(|meta| meta.len() == file.size_bytes)
-                .unwrap_or(false)
-        });
+        let complete_files = manifest
+            .files
+            .iter()
+            .all(|file| file.has_expected_size(&dir.join(&file.path)));
         Ok(ModelCacheStatus {
             model_id: manifest.target.model_id().to_string(),
             ready: crate::fs_ops::is_file(dir.join(MODEL_READY_SENTINEL)) && complete_files,
@@ -1572,15 +1673,12 @@ impl ModelStore {
                 );
             }
             output.flush().map_err(platform_error)?;
-            if let Some(expected) = &file.sha256 {
-                let actual = sha256_file(&path)?;
-                if !actual.eq_ignore_ascii_case(expected) {
-                    let _ = crate::fs_ops::remove_file(&path);
-                    return Err(BackendError::new(
-                        BackendErrorCode::Provider,
-                        format!("checksum mismatch for {}", file.path),
-                    ));
-                }
+            if !file.matches_checksum(&path)? {
+                let _ = crate::fs_ops::remove_file(&path);
+                return Err(BackendError::new(
+                    BackendErrorCode::Provider,
+                    format!("checksum mismatch for {}", file.path),
+                ));
             }
             partial.files.insert(file.path.clone(), file.size_bytes);
             write_partial_index(&staging, &partial)?;
@@ -2563,7 +2661,7 @@ fn validate_range_response(
     }
 }
 
-pub(crate) fn sha256_file(path: &Path) -> Result<String, BackendError> {
+fn sha256_file(path: &Path) -> Result<String, BackendError> {
     let mut file = crate::fs_ops::open_file(path).map_err(platform_error)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
@@ -3498,6 +3596,100 @@ mod tests {
         );
         assert_eq!(calls.load(Ordering::Relaxed), 2);
         let _ = crate::fs_ops::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn ime_zipformer_is_listed_with_pinned_metadata_in_the_sherpa_channel() {
+        let root =
+            std::env::temp_dir().join(format!("openless-model-catalog-{}", uuid::Uuid::new_v4()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let store = ModelStore::with_transport(
+            ModelStoreConfig::new(root.clone()).unwrap(),
+            Arc::new(FakeTransport {
+                calls: Arc::clone(&calls),
+                body: Vec::new(),
+                ignore_range: false,
+            }),
+        );
+        let target = crate::ime_offline_asr::default_target();
+        let models = store.list_models(LocalAsrRuntime::SherpaOnnx).unwrap();
+        let model = models.iter().find(|model| model.target == target).unwrap();
+        assert_eq!(model.family, "zipformer");
+        assert_eq!(model.mode.as_deref(), Some("online"));
+        assert_eq!(model.languages, ["zh"]);
+        assert_eq!(model.size_bytes, Some(30_975_688));
+        assert!(!model.installed);
+        assert!(models
+            .iter()
+            .any(|m| m.target.model_id() == "zipformer-bilingual-zh-en-streaming"));
+        assert_eq!(
+            store.model_dir(&target).unwrap(),
+            root.join("sherpa-onnx").join(target.model_id())
+        );
+        for (mirror, origin) in [
+            (LocalAsrMirror::Huggingface, "https://huggingface.co/"),
+            (LocalAsrMirror::HfMirror, "https://hf-mirror.com/"),
+        ] {
+            let info = store.remote_info(target.clone(), mirror).await.unwrap();
+            assert_eq!(Some(info.total_bytes), model.size_bytes);
+            assert_eq!(info.files.len(), 4);
+            for file in info.files {
+                assert!(file.path.starts_with(origin));
+                assert!(file
+                    .path
+                    .contains("/resolve/204ad334e2e683fd295359930cc16fc0432a23ac/"));
+                assert!(file.path.ends_with(file.local_path.as_deref().unwrap()));
+                assert_eq!(hex::decode(file.sha256.unwrap()).unwrap().len(), 32);
+            }
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn ime_prepare_verifies_the_shared_pinned_installation() {
+        use crate::ime_offline_asr::{default_target, VerifiedPackage};
+
+        let root =
+            std::env::temp_dir().join(format!("openless-ime-model-{}", uuid::Uuid::new_v4()));
+        let body = b"good".to_vec();
+        let target = default_target();
+        let mut entry = ModelCatalog::standard()
+            .find(target.runtime, target.model_id())
+            .unwrap()
+            .clone();
+        entry.selector = ModelFileSelector::Pinned(vec![ModelFile {
+            path: "tokens.txt".into(),
+            url: "https://example.test/tokens.txt".into(),
+            size_bytes: body.len() as u64,
+            sha256: Some(hex::encode(Sha256::digest(&body))),
+        }]);
+        let store = ModelStore::with_transport(
+            ModelStoreConfig::new(root.clone()).unwrap(),
+            Arc::new(FakeTransport {
+                calls: Arc::new(AtomicUsize::new(0)),
+                body,
+                ignore_range: false,
+            }),
+        )
+        .with_test_catalog(vec![entry]);
+        assert!(VerifiedPackage::open(&store).is_err());
+        let status = store
+            .download_target(target.clone(), LocalAsrMirror::Huggingface)
+            .await
+            .unwrap();
+        assert!(status.ready);
+        assert!(store.is_installed(&target).unwrap());
+        let directory = store.model_dir(&target).unwrap();
+        assert_eq!(
+            VerifiedPackage::open(&store).unwrap().directory(),
+            directory
+        );
+        crate::fs_ops::write(directory.join("tokens.txt"), b"evil").unwrap();
+        assert!(VerifiedPackage::open(&store).is_err());
+        store.delete_model(&target).unwrap();
+        assert!(!store.is_installed(&target).unwrap());
+        assert!(VerifiedPackage::open(&store).is_err());
+        crate::fs_ops::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
