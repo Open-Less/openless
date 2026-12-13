@@ -11,6 +11,7 @@ import com.openless.app.mainui.compose.bridge.MutationState
 import com.openless.app.mainui.compose.history.GatewayHistoryPort
 import com.openless.app.mainui.compose.history.HistoryEffect
 import com.openless.app.mainui.compose.history.HistoryIntent
+import com.openless.app.mainui.compose.history.HistoryRecordUi
 import com.openless.app.mainui.compose.history.HistoryStateHolder
 import com.openless.app.mainui.compose.secondary.history.QUERY_CODE_POINT_LIMIT
 import com.openless.app.mainui.compose.navigation.FabRoute
@@ -45,27 +46,41 @@ sealed interface ComposeHostHistoryEffect {
     data class PerformSelection(
         val operation: HistorySelectionOperation,
         val ids: Set<String>,
+        val copyText: String? = null,
     ) : ComposeHostHistoryEffect
     data class PerformPeel(
         val operation: HistoryPeelOperation,
         val recordId: String,
+        val copyText: String? = null,
     ) : ComposeHostHistoryEffect
 }
 
 internal fun composeHostHistoryEffectFor(
     effect: HistorySecondaryEffect,
+    records: List<HistoryRecordUi> = emptyList(),
 ): ComposeHostHistoryEffect? = when (effect) {
     is HistorySecondaryEffect.PerformSelection -> ComposeHostHistoryEffect.PerformSelection(
         operation = effect.operation,
         ids = effect.ids,
+        copyText = if (effect.operation == HistorySelectionOperation.COPY) {
+            historyCopyText(effect.ids, records)
+        } else null,
     )
     is HistorySecondaryEffect.PerformPeel -> ComposeHostHistoryEffect.PerformPeel(
         operation = effect.operation,
         recordId = effect.recordId,
+        copyText = if (effect.operation == HistoryPeelOperation.COPY) {
+            records.firstOrNull { it.id == effect.recordId }?.displayText?.takeIf(String::isNotEmpty)
+        } else null,
     )
     is HistorySecondaryEffect.OpenDetail,
     HistorySecondaryEffect.NavigateBack -> null
 }
+
+private fun historyCopyText(ids: Set<String>, records: List<HistoryRecordUi>): String? =
+    ids.mapNotNull { id ->
+        records.firstOrNull { it.id == id }?.displayText?.takeIf(String::isNotEmpty)
+    }.takeIf { it.isNotEmpty() }?.joinToString("\n")
 
 data class ComposeHostState(
     val bridge: Issue14UiState = Issue14UiState(),
@@ -238,7 +253,10 @@ class ComposeMainHost(
                         dispatch(ComposeHostIntent.HistoryRecordOpened(effect.route.recordId))
                     com.openless.app.mainui.compose.secondary.history.HistorySecondaryEffect.NavigateBack -> handleBack()
                     is HistorySecondaryEffect.PerformSelection,
-                    is HistorySecondaryEffect.PerformPeel -> composeHostHistoryEffectFor(effect)
+                    is HistorySecondaryEffect.PerformPeel -> composeHostHistoryEffectFor(
+                        effect,
+                        state.history.items,
+                    )
                         ?.let(onHistoryEffect)
                     null -> Unit
                 }

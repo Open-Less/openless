@@ -93,8 +93,10 @@ private fun ComposeMochiShellContent(
             Box(Modifier.fillMaxSize()) {
                 HistorySecondaryScreen(
                     state = state.historySecondary,
+                    history = state.history,
                     records = state.history.items,
                     onQueryChange = { value -> onIntent(ComposeHostIntent.HistoryQueryChanged(value)) },
+                    onRetry = { onIntent(ComposeHostIntent.History(HistoryIntent.Retry)) },
                     onIntent = { value -> onIntent(ComposeHostIntent.HistorySecondary(value)) },
                     onOpenRecord = { value -> onIntent(ComposeHostIntent.HistoryRecordOpened(value)) },
                 )

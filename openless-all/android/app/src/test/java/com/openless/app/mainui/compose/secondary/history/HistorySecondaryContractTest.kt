@@ -130,6 +130,12 @@ class HistorySecondaryContractTest {
         assertTrue(HistorySecondaryRouteContract.AVOIDS_WHITE_FLASH_DURING_REFLOW)
     }
 
+    @Test
+    fun statusAndRetrySemanticsAreStableForHostProjectedHistoryState() {
+        assertEquals("openless.history.secondary.status", HistorySecondarySemantics.STATUS)
+        assertEquals("openless.history.secondary.retry", HistorySecondarySemantics.RETRY)
+    }
+
     private fun fakeRecord(id: String, finalText: String = "final") = com.openless.app.mainui.compose.history.HistoryRecordUi(
         id = id,
         createdAt = "now",

@@ -36,14 +36,18 @@ import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.foundation.OpenLessComponentState
 import com.openless.app.mainui.compose.foundation.OpenLessSemanticAction
 import com.openless.app.mainui.compose.foundation.OpenLessTheme
+import com.openless.app.mainui.compose.history.HistoryListPhase
 import com.openless.app.mainui.compose.history.HistoryRecordUi
+import com.openless.app.mainui.compose.history.HistoryUiState
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HistorySecondaryScreen(
     state: HistorySecondaryUiState,
+    history: HistoryUiState,
     records: List<HistoryRecordUi>,
     onQueryChange: (String) -> Unit,
+    onRetry: () -> Unit,
     onIntent: (HistorySecondaryIntent) -> Unit,
     onOpenRecord: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -80,6 +84,10 @@ fun HistorySecondaryScreen(
                     onClick = { onIntent(HistorySecondaryIntent.ToggleMenu) },
                 )
             }
+            HistorySecondaryStatus(
+                history = history,
+                onRetry = onRetry,
+            )
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
@@ -146,6 +154,43 @@ sealed interface HistorySecondaryIntent {
     data class PerformPeel(val recordId: String, val operation: HistoryPeelOperation) : HistorySecondaryIntent
     data object DismissPeel : HistorySecondaryIntent
     data object CloseDetail : HistorySecondaryIntent
+}
+
+@Composable
+private fun HistorySecondaryStatus(
+    history: HistoryUiState,
+    onRetry: () -> Unit,
+) {
+    val tokens = OpenLessTheme.tokens
+    val phase = history.listPhase
+    if (phase == HistoryListPhase.Ready) return
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(HistorySecondarySemantics.STATUS),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        BasicText(
+            text = when (phase) {
+                HistoryListPhase.InitialLoading -> "Loading history…"
+                HistoryListPhase.Empty -> "No retained records"
+                is HistoryListPhase.PageLoading -> "Loading more history…"
+                is HistoryListPhase.Retrying -> "Retrying history…"
+                is HistoryListPhase.Error -> phase.message
+                HistoryListPhase.Ready -> ""
+            },
+            style = tokens.typography.secondary,
+        )
+        if (phase is HistoryListPhase.Error && phase.retryable) {
+            OpenLessSemanticButton(
+                label = "Retry",
+                state = OpenLessComponentState(),
+                modifier = Modifier.testTag(HistorySecondarySemantics.RETRY),
+                onClick = onRetry,
+            )
+        }
+    }
 }
 
 enum class HistoryPeelOperation(val stableId: String) {

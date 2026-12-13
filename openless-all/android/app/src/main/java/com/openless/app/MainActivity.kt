@@ -316,11 +316,43 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                 }
                 HistoryEffect.NavigateBack -> composeHost?.handleBack()
             }
-            is ComposeHostHistoryEffect.PerformSelection ->
-                android.util.Log.d("OpenLessHistory", "selection:${effect.operation.stableId}:${effect.ids.size}")
-            is ComposeHostHistoryEffect.PerformPeel ->
-                android.util.Log.d("OpenLessHistory", "peel:${effect.operation.stableId}:${effect.recordId}")
+            is ComposeHostHistoryEffect.PerformSelection -> when (effect.operation) {
+                com.openless.app.mainui.compose.secondary.history.HistorySelectionOperation.COPY ->
+                    copyComposeHistoryText(effect.copyText)
+                com.openless.app.mainui.compose.secondary.history.HistorySelectionOperation.DELETE ->
+                    showComposeHistoryUnavailable("Deleting selected history records")
+            }
+            is ComposeHostHistoryEffect.PerformPeel -> when (effect.operation) {
+                com.openless.app.mainui.compose.secondary.history.HistoryPeelOperation.COPY ->
+                    copyComposeHistoryText(effect.copyText)
+                com.openless.app.mainui.compose.secondary.history.HistoryPeelOperation.DELETE ->
+                    showComposeHistoryUnavailable("Deleting this history record")
+                com.openless.app.mainui.compose.secondary.history.HistoryPeelOperation.SHARE ->
+                    showComposeHistoryUnavailable("Sharing this history record")
+            }
         }
+    }
+
+    private fun copyComposeHistoryText(text: String?) {
+        if (text.isNullOrEmpty()) {
+            showComposeHistoryUnavailable("Copying history")
+            return
+        }
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        if (clipboard == null) {
+            showComposeHistoryUnavailable("Copying history")
+            return
+        }
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OpenLess", text))
+        android.widget.Toast.makeText(this, "History copied", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showComposeHistoryUnavailable(operation: String) {
+        android.widget.Toast.makeText(
+            this,
+            "$operation is unavailable in this Compose host.",
+            android.widget.Toast.LENGTH_SHORT,
+        ).show()
     }
 
     private fun installComposeBackHandler() {
