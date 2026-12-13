@@ -79,7 +79,7 @@ fn main() -> Result<()> {
     #[cfg(target_os = "linux")]
     let backend = host.backend.clone();
     #[cfg(not(target_os = "linux"))]
-    let backend = native::open(&dir)?;
+    let backend = native::open(&dir, Arc::new(native::WindowActions(send.clone())))?;
     #[cfg(not(target_os = "linux"))]
     backend.bind_restore_runtime_effects(Arc::new(RestoreEffects))?;
     #[cfg(not(target_os = "linux"))]
@@ -163,7 +163,8 @@ fn main() -> Result<()> {
                 )),
                 titlebar: Some(TitlebarOptions {
                     title: Some("OpenLess".into()),
-                    ..Default::default()
+                    appears_transparent: cfg!(target_os = "macos"),
+                    traffic_light_position: cfg!(target_os = "macos").then(|| gpui::point(px(16.), px(16.))),
                 }),
                 app_id: Some("com.openless.app".into()),
                 ..Default::default()

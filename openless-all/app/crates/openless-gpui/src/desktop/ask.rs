@@ -209,6 +209,56 @@ async fn attach(
 }
 
 impl Desktop {
+    pub(super) fn open_ask_panel(&mut self, cx: &mut Context<Self>) {
+        use gpui::{
+            AppContext, Bounds, TitlebarOptions, WindowBounds, WindowKind, WindowOptions, px, size,
+        };
+        use gpui_component::Root;
+        if let Some(handle) = self.ask_panel {
+            if handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+            {
+                return;
+            }
+        }
+        let bounds = Bounds::centered(None, size(px(540.), px(490.)), cx);
+        let options = WindowOptions {
+            kind: WindowKind::Floating,
+            titlebar: Some(TitlebarOptions {
+                title: Some(self.t("qa.title").into()),
+                ..Default::default()
+            }),
+            window_min_size: Some(size(px(390.), px(320.))),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        };
+        let backend = self.backend.clone();
+        let mut prefs = self.settings.clone();
+        prefs.onboarding_completed = true;
+        let (sender, receiver) = async_channel::bounded(64);
+        let panel = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = Self::new(backend, prefs, sender, receiver, window, cx);
+                view.detached = true;
+                view.navigate(super::Page::Ask, window, cx);
+                view.input.update(cx, |field, cx| field.focus(window, cx));
+                cx.on_release(|view, _| {
+                    if let Some(ask) = view.ask.as_mut() {
+                        ask.cancel_voice(&view.backend);
+                    }
+                })
+                .detach();
+                view
+            });
+            cx.new(|cx| Root::new(view, window, cx))
+        });
+        match panel {
+            Ok(handle) => self.ask_panel = Some(handle),
+            Err(error) => self.notice = Some(error.to_string()),
+        }
+    }
+
     pub(super) fn submit_ask(&mut self, text: String, cx: &mut Context<Self>) {
         let Some(chat) = self.ask.as_ref() else {
             return;
@@ -371,6 +421,14 @@ impl Desktop {
                 cx,
                 |view, _, cx| view.voice_input(cx),
             ));
+        if !self.detached {
+            controls = controls.child(self.button(
+                "ask-panel",
+                self.t("voiceEdit.openPanel"),
+                cx,
+                |view, _, cx| view.open_ask_panel(cx),
+            ));
+        }
         if let Some(turn_id) = state.current_turn_id {
             controls =
                 controls.child(

@@ -1,20 +1,26 @@
-use gpui::{AnyElement, Context, Div, FontWeight, Window, div, prelude::*, px, uniform_list};
+use gpui::{AnyElement, Context, Div, FontWeight, Window, div, prelude::*, px};
 use gpui_component::input::Input;
 use openless_core::{ChannelKind, ProviderSlot, app_style_routing::AppStyleAssignment};
 
 use super::{Desktop, Dialog, Page};
 
 impl Desktop {
-    pub(super) fn body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if matches!(self.page, Page::History | Page::QuickNote) {
-            return self.history(cx).into_any_element();
+            return self.history(window, cx);
+        }
+        if self.page == Page::Vocabulary {
+            return self.vocabulary(window, cx);
+        }
+        if self.page == Page::Overview {
+            return self.dashboard(window, cx).into_any_element();
         }
         let body = match self.page {
             Page::Guide => unreachable!(),
             Page::Sync => self.sync_page(cx),
-            Page::Overview => self.dashboard(window, cx),
+            Page::Overview | Page::Vocabulary => unreachable!(),
             Page::Usage => self.usage(),
-            Page::Vocabulary | Page::Corrections => self.dictionary(cx),
+            Page::Corrections => self.corrections(cx),
             Page::Translation => self.languages(cx),
             Page::Styles | Page::AppStyles | Page::Marketplace => self.styles(cx),
             Page::Ask => self.ask_page(window, cx),
@@ -66,141 +72,6 @@ impl Desktop {
         card
     }
 
-    fn history(&self, cx: &Context<Self>) -> Div {
-        let query = self.input.read(cx).value().trim().to_lowercase();
-        let indices: Vec<_> = self
-            .data
-            .history
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| {
-                (query.is_empty()
-                    || entry.final_text.to_lowercase().contains(&query)
-                    || entry.raw_transcript.to_lowercase().contains(&query))
-                .then_some(index)
-            })
-            .collect();
-        let selected = self
-            .selected
-            .as_ref()
-            .and_then(|id| {
-                indices
-                    .iter()
-                    .find(|index| self.data.history[**index].id == *id)
-            })
-            .or_else(|| indices.first())
-            .map(|index| &self.data.history[*index]);
-        let selected_id = selected.map(|entry| entry.id.clone());
-        let search = self
-            .row()
-            .child(div().flex_1().child(Input::new(&self.input)))
-            .when(self.page == Page::QuickNote, |row| {
-                row.child(self.record_button(true, cx))
-            });
-        let list = uniform_list(
-            "entries",
-            indices.len(),
-            cx.processor(move |view, range: std::ops::Range<usize>, _, cx| {
-                let colors = view.colors;
-                range
-                    .filter_map(|index| {
-                        let item = view.data.history.get(*indices.get(index)?)?;
-                        let id = item.id.clone();
-                        let text = if item.final_text.is_empty() {
-                            &item.raw_transcript
-                        } else {
-                            &item.final_text
-                        };
-                        Some(
-                            div()
-                                .id(("item", index))
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .h(px(68.))
-                                .p_3()
-                                .rounded_lg()
-                                .cursor_pointer()
-                                .when(selected_id.as_ref() == Some(&id), |row| {
-                                    row.bg(colors.muted)
-                                })
-                                .hover(move |row| row.bg(colors.muted))
-                                .child(div().truncate().child(text.clone()))
-                                .child(view.label(item.created_at.clone()).truncate())
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.player = None;
-                                    view.selected = Some(id.clone());
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .flex_1()
-        .min_h_0();
-        let mut detail = self.card().flex_1().h_full();
-        if let Some(entry) = selected {
-            let id = entry.id.clone();
-            let text = entry.final_text.clone();
-            let raw = entry.raw_transcript.clone();
-            detail = detail
-                .child(
-                    self.row()
-                        .child(
-                            self.label(entry.app_name.clone().unwrap_or_default())
-                                .flex_1(),
-                        )
-                        .child(self.button(
-                            "copy",
-                            self.t("common.copy"),
-                            cx,
-                            move |view, _, cx| view.copy(text.clone(), cx),
-                        ))
-                        .child(self.button(
-                            "delete",
-                            self.t("common.delete"),
-                            cx,
-                            move |view, window, cx| {
-                                view.present(Dialog::Delete(view.page, id.clone()), window, cx);
-                            },
-                        )),
-                )
-                .child(
-                    div()
-                        .id("entry-text")
-                        .flex_1()
-                        .max_w(px(self.reading_width()))
-                        .when_some(self.font_family("body"), |body, family| {
-                            body.font_family(family)
-                        })
-                        .overflow_y_scroll()
-                        .child(self.history_actions(entry, cx))
-                        .child(entry.final_text.clone())
-                        .when(entry.raw_transcript != entry.final_text, |column| {
-                            column
-                                .child(self.label(self.t("history.rawLabel")).mt_4().mb_2())
-                                .child(raw)
-                        }),
-                );
-        } else {
-            let key = if self.loading {
-                "common.loading"
-            } else {
-                "overview.metricNoData"
-            };
-            detail = detail.child(self.label(self.t(key)));
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .flex_1()
-            .min_h_0()
-            .child(search)
-            .child(self.row().flex_1().min_h_0().child(list).child(detail))
-    }
-
     pub(super) fn form(&self, label: &str, cx: &Context<Self>) -> Div {
         self.row()
             .child(div().min_w_0().flex_1().child(Input::new(&self.input)))
@@ -215,28 +86,12 @@ impl Desktop {
             )
     }
 
-    fn dictionary(&self, cx: &Context<Self>) -> Div {
-        let vocab = self.page == Page::Vocabulary;
+    fn corrections(&self, cx: &Context<Self>) -> Div {
         let mut panel = self.card().child(self.form("common.add", cx));
-        if vocab && self.data.words.is_empty() && !self.loading {
-            panel = panel.child(self.label(self.t("vocab.empty")));
-        }
-        let items = if vocab {
-            self.data
-                .words
-                .iter()
-                .map(|entry| (&entry.id, entry.enabled))
-                .collect::<Vec<_>>()
-        } else {
-            self.data
-                .rules
-                .iter()
-                .map(|entry| (&entry.id, entry.enabled))
-                .collect()
-        };
-        for (index, (id, enabled)) in items.into_iter().enumerate() {
+        for (index, entry) in self.data.rules.iter().enumerate() {
+            let id = &entry.id;
+            let enabled = entry.enabled;
             let target = id.clone();
-            let edit = id.clone();
             let remove = id.clone();
             let label = self.item_label(self.page, id);
             let toggle = self.t(if enabled {
@@ -258,25 +113,11 @@ impl Desktop {
                             let backend = view.backend.clone();
                             let id = target.clone();
                             view.perform(cx, async move {
-                                if vocab {
-                                    backend.set_vocabulary_enabled(&id, !enabled)?;
-                                } else {
-                                    backend.set_correction_rule_enabled(&id, !enabled)?;
-                                }
+                                backend.set_correction_rule_enabled(&id, !enabled)?;
                                 Ok(())
                             });
                         }),
                     )
-                    .when(vocab, |row| {
-                        row.child(self.button(
-                            ("edit", index),
-                            self.t("vocab.edit"),
-                            cx,
-                            move |view, window, cx| {
-                                view.present(Dialog::EditWord(edit.clone()), window, cx);
-                            },
-                        ))
-                    })
                     .child(self.button(
                         ("remove", index),
                         self.t("common.delete"),

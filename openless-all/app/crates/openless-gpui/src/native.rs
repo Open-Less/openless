@@ -1,6 +1,19 @@
 pub use openless_gpui_native::{data_dir, open};
 
 use crate::{Message, locale::Catalog};
+
+pub struct WindowActions(pub Sender<Message>);
+
+impl openless_core::HostActions for WindowActions {
+    fn request(&self, action: HostAction) -> Result<(), openless_core::BackendError> {
+        self.0.try_send(Message::Host(action)).map_err(|_| {
+            openless_core::BackendError::new(
+                openless_core::BackendErrorCode::Busy,
+                "OpenLess could not dispatch the window action",
+            )
+        })
+    }
+}
 use async_channel::Sender;
 use openless_core::{HostAction, OpenLessBackend};
 use std::{

@@ -87,6 +87,14 @@ impl Desktop {
             .to_string();
         let backend = self.backend.clone();
         match dialog {
+            Dialog::Selection(id, _) => self.perform(cx, async move {
+                backend
+                    .services()
+                    .selection
+                    .confirm(id, Some(value))
+                    .await?;
+                Ok(())
+            }),
             Dialog::Delete(page, id) => self.perform(cx, async move {
                 match page {
                     Page::History | Page::QuickNote => backend.delete_history(&id)?,

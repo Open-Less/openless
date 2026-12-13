@@ -2,8 +2,14 @@
 
 #![cfg(any(windows, target_os = "macos"))]
 
-#[cfg_attr(windows, path = "../../../../../windows/src-tauri/src/ask_window/pdf_limits.rs")]
-#[cfg_attr(target_os = "macos", path = "../../../../../macos/src-tauri/src/ask_window/pdf_limits.rs")]
+#[cfg_attr(
+    windows,
+    path = "../../../../../windows/src-tauri/src/ask_window/pdf_limits.rs"
+)]
+#[cfg_attr(
+    target_os = "macos",
+    path = "../../../../../macos/src-tauri/src/ask_window/pdf_limits.rs"
+)]
 mod pdf_limits;
 pub use pdf_limits::install_pdf_worker_limits;
 mod ask_window;
@@ -66,7 +72,10 @@ pub fn data_dir() -> anyhow::Result<PathBuf> {
     persistence::data_dir()
 }
 
-pub fn open(data_dir: &std::path::Path) -> anyhow::Result<Arc<openless_core::OpenLessBackend>> {
+pub fn open(
+    data_dir: &std::path::Path,
+    actions: Arc<dyn openless_core::HostActions>,
+) -> anyhow::Result<Arc<openless_core::OpenLessBackend>> {
     let handle = Handle::try_current()?;
     anyhow::ensure!(
         data_dir == self::data_dir()?,
@@ -306,6 +315,7 @@ pub fn open(data_dir: &std::path::Path) -> anyhow::Result<Arc<openless_core::Ope
             .expect("built-in Omni provider ids are non-empty");
     }
     let mut dependencies = openless_core::BackendDependencies::unsupported();
+    dependencies.host_actions = actions;
     dependencies.services.usage_recorder = usage_recorder;
     if let Some(model_store) = model_store.clone() {
         dependencies.services.configure_model_store(model_store);

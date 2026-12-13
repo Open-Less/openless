@@ -49,6 +49,7 @@ impl Palette {
 
 #[derive(Clone)]
 pub(super) enum Dialog {
+    Selection(openless_core::SessionId, String),
     Delete(Page, String),
     EditWord(String),
     EditStyle(String),
@@ -326,13 +327,33 @@ impl Desktop {
     }
 
     pub(super) fn present(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending {
-            return;
+        let _ = self.open_dialog(dialog, window, cx);
+    }
+
+    pub(super) fn open_dialog(
+        &mut self,
+        dialog: Dialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> tokio::sync::oneshot::Receiver<bool> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        if self.pending || self.dialog.is_some() {
+            let _ = sender.send(false);
+            if let Dialog::Selection(id, _) = dialog {
+                let backend = self.backend.clone();
+                tokio::spawn(async move {
+                    let _ = backend.services().selection.cancel(Some(id)).await;
+                });
+            }
+            return receiver;
         }
+        self.dialog_focus = window.focused(cx);
+        self.dialog_result = Some(sender);
         if let Dialog::Channel(_, id) = &dialog {
             self.channel = Some(super::channel::Editor::new(self, id, window, cx));
         }
         let initial = match &dialog {
+            Dialog::Selection(_, text) => Some(text.clone()),
             Dialog::EditWord(id) => self
                 .data
                 .words
@@ -347,7 +368,7 @@ impl Desktop {
                 .map(|pack| pack.prompt.clone()),
             _ => None,
         };
-        let multiline = matches!(dialog, Dialog::EditStyle(_));
+        let multiline = matches!(dialog, Dialog::EditStyle(_) | Dialog::Selection(..));
         let secret = matches!(dialog, Dialog::Channel(..));
         let field = cx.new(|cx| {
             InputState::new(window, cx)
@@ -363,19 +384,40 @@ impl Desktop {
         self.dialog = Some(dialog);
         self.dialog_field = Some(field);
         cx.notify();
+        receiver
     }
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Dialog::Selection(id, _)) = self.dialog.as_ref() {
+            let backend = self.backend.clone();
+            let id = *id;
+            tokio::spawn(async move {
+                let _ = backend.services().selection.cancel(Some(id)).await;
+            });
+        }
+        self.resolve_dialog(false, window, cx);
+    }
+
+    pub(super) fn resolve_dialog(
+        &mut self,
+        confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.channel = None;
         self.dialog = None;
         self.dialog_field = None;
-        window.focus(&self.focus);
+        window.focus(self.dialog_focus.take().as_ref().unwrap_or(&self.focus));
+        if let Some(sender) = self.dialog_result.take() {
+            let _ = sender.send(confirmed);
+        }
         cx.notify();
     }
 
     pub(super) fn render_dialog(&self, cx: &Context<Self>) -> Stateful<Div> {
         let dialog = self.dialog.as_ref().unwrap();
         let title = self.t(match dialog {
+            Dialog::Selection(..) => "qa.editApplyReplace",
             Dialog::Delete(..) => "common.delete",
             Dialog::EditWord(_) => "vocab.editTitle",
             Dialog::EditStyle(_) => "style.customPromptTitle",

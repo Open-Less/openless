@@ -310,8 +310,14 @@ impl Listener {
             let translation = (!builtin_shift(&target.translation))
                 .then(|| legacy_modifier_trigger(&target.translation))
                 .flatten();
-            self.monitor
-                .update_modifier_shortcuts(None, None, translation);
+            self.monitor.update_modifier_shortcuts(
+                target.qa.as_ref().and_then(legacy_modifier_trigger),
+                target
+                    .selection_polish
+                    .as_ref()
+                    .and_then(legacy_modifier_trigger),
+                translation,
+            );
             let skip = legacy_modifier_trigger(&target.skip_auto_style);
             let weak = Arc::downgrade(&self.backend);
             self.monitor.set_skip_auto_style_source(Arc::new(move || {
@@ -500,11 +506,38 @@ fn handle_event(core: &Arc<OpenLessBackend>, event: HotkeyEvent) {
                 }
             }
         }
-        HotkeyEvent::QaShortcutPressed
-        | HotkeyEvent::SelectionPolishShortcutPressed
-        | HotkeyEvent::SelectionPolishShortcutReleased
-        | HotkeyEvent::FnRecordingPressed => {}
+        HotkeyEvent::QaShortcutPressed => show_panel(core, openless_core::HostAction::ShowQa),
+        HotkeyEvent::SelectionPolishShortcutPressed => polish_selection(core),
+        HotkeyEvent::SelectionPolishShortcutReleased | HotkeyEvent::FnRecordingPressed => {}
     }
+}
+
+fn show_panel(core: &OpenLessBackend, action: openless_core::HostAction) {
+    if let Err(error) = core.request_host_action(action) {
+        log::warn!("Unable to display desktop panel: {error}");
+    }
+}
+
+fn polish_selection(core: &Arc<OpenLessBackend>) {
+    let core = core.clone();
+    executor().spawn(async move {
+        let prefs = core.get_preferences();
+        let mode = match core.get_style_pack(&prefs.selection_polish_style_pack_id) {
+            Ok(pack) => pack.base_mode,
+            Err(error) => {
+                show_panel(&core, openless_core::HostAction::Notify(error.message));
+                return;
+            }
+        };
+        let request = openless_core::SelectionPolishRequest {
+            selected_text: None,
+            mode,
+            instruction: None,
+        };
+        if let Err(error) = core.services().selection.begin_polish(request).await {
+            show_panel(&core, openless_core::HostAction::Notify(error.message));
+        }
+    });
 }
 
 fn dispatch(core: &Arc<OpenLessBackend>, edge: Edge) {
@@ -549,6 +582,9 @@ fn dispatch(core: &Arc<OpenLessBackend>, edge: Edge) {
 
 #[derive(PartialEq, Eq, Clone)]
 enum Action {
+    Ask,
+    ShowMain,
+    SelectionPolish,
     QuickNote,
     Translation,
     SkipStyle,
@@ -565,6 +601,15 @@ struct ActionKey {
 impl Listener {
     fn register_actions(&mut self, target: &HotkeyRuntimeTarget) -> Result<()> {
         let mut requested = Vec::new();
+        for (action, binding) in [
+            (Action::Ask, target.qa.as_ref()),
+            (Action::ShowMain, target.open_app.as_ref()),
+            (Action::SelectionPolish, target.selection_polish.as_ref()),
+        ] {
+            if let Some(binding) = binding {
+                requested.push((action, binding));
+            }
+        }
         if !builtin_shift(&target.translation) {
             requested.push((Action::Translation, &target.translation));
         }
@@ -602,6 +647,9 @@ impl Listener {
                 ComboHotkeyEvent::Pressed { .. } if !held => {
                     held = true;
                     match &command {
+                        Action::Ask => show_panel(&core, openless_core::HostAction::ShowQa),
+                        Action::ShowMain => show_panel(&core, openless_core::HostAction::ShowMain),
+                        Action::SelectionPolish => polish_selection(&core),
                         Action::QuickNote => {
                             let core = core.clone();
                             executor().spawn(async move {

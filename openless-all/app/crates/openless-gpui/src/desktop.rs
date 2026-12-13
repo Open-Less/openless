@@ -10,6 +10,7 @@ mod sync;
 pub(crate) use sync::SyncEvent;
 mod pages;
 mod settings;
+mod vocabulary;
 
 use crate::{
     Message,
@@ -61,7 +62,14 @@ pub struct Desktop {
     channel: Option<channel::Editor>,
     sync: sync::SyncUi,
     ask: Option<ask::Conversation>,
+    ask_panel: Option<gpui::WindowHandle<gpui_component::Root>>,
+    detached: bool,
+    dialog_focus: Option<FocusHandle>,
+    dialog_result: Option<tokio::sync::oneshot::Sender<bool>>,
     selected: Option<String>,
+    history_state: history::HistoryState,
+    vocabulary: vocabulary::VocabularyState,
+    recent_copy: Option<(String, std::time::Instant)>,
     player: Option<history::Playback>,
     preview: Option<(String, String)>,
     expanded_style: bool,
@@ -151,7 +159,14 @@ impl Desktop {
             channel: None,
             sync: sync::SyncUi::new(window, cx),
             ask: None,
+            ask_panel: None,
+            detached: false,
+            dialog_focus: None,
+            dialog_result: None,
             selected: None,
+            history_state: Default::default(),
+            vocabulary: Default::default(),
+            recent_copy: None,
             player: None,
             preview: None,
             expanded_tools: false,
@@ -172,6 +187,14 @@ impl Desktop {
         }
         view.reload(cx);
         view
+    }
+
+    fn scale(&self) -> f32 {
+        match self.settings.font_scale.as_str() {
+            "small" => 0.9,
+            "medium" => 1.,
+            _ => 1.1,
+        }
     }
 
     fn t(&self, key: &str) -> String {
@@ -206,6 +229,9 @@ impl Desktop {
             self.ask = Some(ask::Conversation::new(&self.backend, self.sender.clone()));
         }
         if self.page != page {
+            if self.dialog.is_some() {
+                self.dismiss(window, cx);
+            }
             if self.page == Page::Ask {
                 if let Some(ask) = self.ask.as_mut() {
                     ask.cancel_voice(&self.backend);
@@ -233,9 +259,6 @@ impl Desktop {
             self.player = None;
             self.preview = None;
             self.notice = None;
-            self.dialog = None;
-            self.dialog_field = None;
-            self.channel = None;
             self.clear_fields(window, cx);
             let hint = match page {
                 Page::History | Page::QuickNote => self.t("history.searchPlaceholder").replace(
@@ -359,7 +382,7 @@ impl Desktop {
                             }
                         }
                         if self.dialog.is_some() {
-                            self.dismiss(window, cx);
+                            self.resolve_dialog(true, window, cx);
                         }
                         self.reload(cx);
                     }
@@ -431,6 +454,18 @@ impl Desktop {
                         }
                     }
                 }
+                BackendEventKind::SelectionStateChanged(selection) => {
+                    if selection.phase == openless_core::SelectionPhase::Preview {
+                        if let (Some(id), Some(text)) =
+                            (selection.session_id, selection.preview_text)
+                        {
+                            self.present(Dialog::Selection(id, text), window, cx);
+                            window.activate_window();
+                        }
+                    } else if matches!(self.dialog, Some(Dialog::Selection(..))) && !self.pending {
+                        self.resolve_dialog(false, window, cx);
+                    }
+                }
                 BackendEventKind::PreferencesChanged(_) => self.reload(cx),
                 BackendEventKind::CloudSyncStateChanged(_)
                 | BackendEventKind::CloudSyncRestoreCompleted(_)
@@ -451,9 +486,11 @@ impl Desktop {
                 window.activate_window();
                 self.navigate(Page::Settings, window, cx);
             }
-            Message::Host(HostAction::ShowQa) => {
-                window.activate_window();
-                self.navigate(Page::Ask, window, cx);
+            Message::Host(HostAction::ShowQa) => self.open_ask_panel(cx),
+            Message::Host(HostAction::HideQa) => {
+                if let Some(panel) = self.ask_panel.take() {
+                    let _ = panel.update(cx, |_, window, _| window.remove_window());
+                }
             }
             Message::Host(HostAction::OpenExternalUrl(url)) => cx.open_url(&url),
             Message::Host(HostAction::Notify(text)) => self.notice = Some(text),
@@ -542,6 +579,8 @@ impl Desktop {
         };
         match key.key.as_str() {
             "escape" if self.dialog.is_some() => self.dismiss(window, cx),
+            "escape" if self.detached => window.remove_window(),
+            _ if self.detached => return,
             "escape" if self.page == Page::Guide => self.finish_guide(window, cx),
             "escape" if self.page == Page::Settings && self.detail.is_some() => {
                 self.detail = None;
@@ -574,11 +613,7 @@ impl Desktop {
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.colors;
-        let scale = match self.settings.font_scale.as_str() {
-            "small" => 0.9,
-            "medium" => 1.,
-            _ => 1.1,
-        };
+        let scale = self.scale();
         if self.page == Page::Guide {
             return self
                 .guide(cx)
@@ -589,32 +624,23 @@ impl Render for Desktop {
             self.page,
             Page::Settings | Page::Services | Page::Models | Page::Sync
         );
+        let own_header = matches!(self.page, Page::History | Page::QuickNote | Page::Vocabulary);
+        let overview = self.page == Page::Overview;
+        let top = if self.detached { 16. } else if cfg!(target_os = "macos") { 38. } else { 8. };
         let mut content = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .px(px(if settings { 30. } else { 24. }))
-            .py(px(if settings { 26. } else { 20. }))
-            .gap(px(if settings { 24. } else { 12. }))
-            .child(if settings {
+            .flex_1().min_w_0().min_h_0().h_full().flex().flex_col()
+            .px(px(if settings { 30. } else { 24. * scale }))
+            .pt(px(if settings { (top * scale).max(26.) } else { top * scale }))
+            .pb(px(if overview { 24. * scale } else if settings { 26. } else { 32. * scale }))
+            .gap(px(if overview { 10. * scale } else { 24. * scale }));
+        if !own_header {
+            content = content.child(if self.detached {
+                self.row().child(self.t("qa.title"))
+            } else if settings {
                 self.settings_header(cx)
             } else {
                 self.header(cx)
             });
-        if let Some(notice) = self.notice.clone() {
-            content = content.child(
-                self.row()
-                    .bg(palette.muted)
-                    .rounded_md()
-                    .px_3()
-                    .py_2()
-                    .child(div().flex_1().child(notice))
-                    .child(self.button("dismiss-notice", "×", cx, |view, _, cx| {
-                        view.notice = None;
-                        cx.notify();
-                    })),
-            );
         }
         let body = self.body(window, cx);
         let transition = Animation::new(std::time::Duration::from_millis(35))
@@ -643,12 +669,30 @@ impl Render for Desktop {
             })
             .text_color(palette.ink)
             .bg(palette.surface)
-            .child(if settings {
-                self.settings_sidebar(cx)
-            } else {
-                self.sidebar(window, cx)
+            .when(!self.detached, |root| {
+                root.child(if settings {
+                    self.settings_sidebar(cx)
+                } else {
+                    self.sidebar(window, cx)
+                })
             })
             .child(content);
+        if cfg!(target_os = "macos") && !self.detached {
+            root = root.child(div().absolute().top_0().left_0().right_0().h(px(32.))
+                .on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
+                    if event.click_count == 2 { window.zoom_window(); } else { window.start_window_move(); }
+                }));
+        }
+        if let Some(notice) = self.notice.clone().filter(|_| self.dialog.is_none()) {
+            root = root.child(div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(
+                self.row().bg(palette.raised).border_1().border_color(palette.line).shadow_md()
+                    .max_w(px(560.)).rounded(px(16.)).px_3().py_1().child(div().min_w_0().child(notice))
+                    .child(self.button("dismiss-notice", "×", cx, |view, _, cx| {
+                        view.notice = None;
+                        cx.notify();
+                    })),
+            ));
+        }
         if self.dialog.is_some() {
             root = root.child(self.render_dialog(cx));
         }

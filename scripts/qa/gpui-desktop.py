@@ -629,6 +629,37 @@ class Journeys(WindowControls):
         self.find(saved, (self.word,), (self.divider, int(add[1]*image.height)+18,
                                        image.width, image.height))
 
+    def ask_panel(self):
+        image = self.snapshot('-main')
+        button = self.find(image, ('openpanel', '打开面板'),
+                           (self.divider, self.header_bottom, image.width, image.height))
+        self.click(button)
+        deadline = now() + 5
+        while now() < deadline:
+            pid, bounds = self.desktop.foreground()
+            if (pid == self.run.owner and bounds and bounds != self.run.box
+                    and 360 <= bounds[2] < self.run.box[2] and bounds[3] >= 280):
+                time.sleep(0.35)
+                if self.desktop.foreground() != (pid, bounds):
+                    continue
+                panel = self.desktop.capture(bounds)
+                path = self.out / f'journey-{self.name}-panel.png'
+                panel.save(path)
+                self.files.append(path.name)
+                panel_text = normalized(''.join(word for word, _, _ in ocr(panel, self.run.lang)))
+                if not re.search('ask|随便问|有什么可以帮你|canhelpyou|howcanihelp', panel_text):
+                    raise RuntimeError('Unexpected secondary window')
+                self.desktop.key(False)
+                break
+            time.sleep(0.09)
+        else:
+            raise RuntimeError('No focused Ask panel')
+        deadline = now() + 5
+        while now() < deadline and self.desktop.foreground() != (self.run.owner, self.run.box):
+            time.sleep(0.09)
+        self.run.check_window()
+        self.title(self.snapshot('-restored'), ('ask', '随便问'))
+
     def step(self, name, action, *args):
         self.name = f'{len(self.results)+1:02}-{name}'
         self.files = []
@@ -666,6 +697,7 @@ class Journeys(WindowControls):
         self.step('marketplace', self.style_page, ('marketplace', '风格市场'), ('stylepackmarketplace', '风格包市场'))
         self.step('tools-group', self.group, ('tools', '工具'), ('translation', '翻译'))
         self.step('ask', self.page, ('ask', '随便问'))
+        self.step('ask-panel', self.ask_panel)
         self.step('corrections', self.page, ('corrections', '纠正规则'))
         self.step('translation', self.page, ('translation', '翻译'))
         self.step('quick-notes', self.page, ('quicknotes', '速记'))
