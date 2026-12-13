@@ -173,7 +173,7 @@ const restart = [
   click('vocab.edit'),
   click('vocab.removeAria'),
   click('common.confirmAction'),
-  capture('vocab.empty', '20-deleted'),
+  capture('emptyStates.firstUse.vocabTitle', '20-deleted'),
   ...(process.platform !== 'linux' ? [
     { width: 931, height: 616 },
     ...comparisonPages.flatMap(([name, , key, content, , group]) => [

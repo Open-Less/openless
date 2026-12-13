@@ -17,7 +17,7 @@ const BOTTOM_INSET: f32 = 16.0;
 const BUTTON_RADIUS: f32 = 12.0;
 const BUTTON_OFFSET: f32 = RECORDING_WIDTH / 2.0 - 4.0 - BUTTON_RADIUS;
 const ENVELOPE: [f32; 11] = [0.22, 0.34, 0.48, 0.65, 0.82, 1.0, 0.82, 0.65, 0.48, 0.34, 0.22];
-const STACK_GAP: f32 = 24.0;
+const STACK_GAP: f32 = 10.0;
 const BADGE_HEIGHT: f32 = 28.0;
 const RAIL_HEIGHT: f32 = 52.0;
 const RAIL_PAD: f32 = 18.0;
@@ -317,8 +317,11 @@ impl Rail {
                 .count();
             self.births.truncate(common);
             let born = text.chars().count() - common;
-            self.births
-                .extend((0..born).map(|index| if reduced { 0.0 } else { now + 0.008 * index as f64 }));
+            // Replayed transcripts may already contain many minutes of text.
+            // Stagger only a small live delta, never the entire recording.
+            self.births.extend((0..born).map(|index| {
+                if reduced || born > 24 { now - 1.0 } else { now + 0.008 * index as f64 }
+            }));
             self.text = text.to_owned();
             let galley = painter.layout_job(self.job(now, size, weight, ink));
             let width = galley.size().x;
@@ -328,7 +331,10 @@ impl Rail {
             let content = width.min(RAIL_MAX_WIDTH - 2.0 * RAIL_PAD);
             let target = (content + 2.0 * RAIL_PAD).clamp(RAIL_MIN_WIDTH, RAIL_MAX_WIDTH);
             let right = stage_center + target / 2.0;
-            if reduced {
+            if reduced || born > 24 {
+                self.width_at = None;
+                self.right_at = None;
+                self.shift.jump(0.0);
                 self.width.jump(target);
                 self.right.jump(right);
             } else {
@@ -453,6 +459,9 @@ impl ProcessingSweep {
 }
 
 pub struct DefaultCapsule {
+    surfaces: Vec<(Rect, f32)>,
+    language_button: Option<Rect>,
+    session: String,
     glass: Option<(Rect, f32)>,
     rear: Option<Rect>,
     rear_lift: Tween,
@@ -478,6 +487,9 @@ pub struct DefaultCapsule {
 impl Default for DefaultCapsule {
     fn default() -> Self {
         Self {
+            surfaces: Vec::new(),
+            language_button: None,
+            session: String::new(),
             glass: None,
             rear: None,
             rear_lift: Tween::at(20.0),
@@ -537,6 +549,14 @@ fn status_label(frame: &Frame) -> String {
 }
 
 impl DefaultCapsule {
+    pub fn surfaces(&self) -> &[(Rect, f32)] {
+        &self.surfaces
+    }
+
+    pub fn language_button(&self) -> Option<Rect> {
+        self.language_button
+    }
+
     pub fn input_regions(&self, frame: &Frame) -> Vec<Rect> {
         if !frame.interactive || frame.leaving || frame.state.selection_polish || frame.state.style == "siri"
             || !matches!(frame.state.phase.as_str(), "recording" | "transcribing" | "polishing") { return Vec::new(); }
@@ -548,11 +568,11 @@ impl DefaultCapsule {
         let cancel_x = if recording { center.x - BUTTON_OFFSET } else { shell.left() + 16.0 };
         for x in [Some(cancel_x), recording.then_some(center.x + BUTTON_OFFSET)].into_iter().flatten() {
             let button = Rect::from_center_size(pos2(x, center.y), vec2(BUTTON_RADIUS * 2.0, BUTTON_RADIUS * 2.0));
-            let visible = button.intersect(shell);
-            if visible.is_positive() {
-                regions.push(visible);
+            if shell.contains(button.center()) {
+                regions.push(button.intersect(shell));
             }
         }
+        regions.extend(self.language_button);
         if frame.processing_session_id.is_some() {
             if let Some(rear) = self.rear {
                 let exposed = Rect::from_min_max(rear.min, pos2(rear.right(), rear.bottom().min(shell.top())));
@@ -579,11 +599,22 @@ impl DefaultCapsule {
         let now = ui.input(|input| input.time);
         let stage = ui.max_rect();
         let tokens = tokens(dark);
+        self.surfaces.clear();
+        self.language_button = None;
+        if self.session != frame.session_id {
+            self.session.clone_from(&frame.session_id);
+            self.pressed = None;
+            self.rail = None;
+            self.waveform = Waveform::default();
+            self.badge_bottom = None;
+        }
         self.glass = None;
         self.rear = None;
         if frame.state.selection_polish {
             self.pressed = None;
-            if notice(&painter, stage, frame, &tokens, now) && !reduced {
+            let rect = notice(&painter, stage, frame, &tokens, if reduced { 0.0 } else { now });
+            self.surfaces.push((rect, rect.height() / 2.0));
+            if frame.state.phase == "polishing" && !reduced {
                 ui.ctx().request_repaint();
             }
             return CapsuleAction::None;
@@ -593,8 +624,7 @@ impl DefaultCapsule {
         let reference_notice = crate::reference_notice_for_paint(ui.ctx(), state);
         let phase = state.phase.as_str();
         let recording = phase == "recording";
-        // Interactive sessions can be stopped while the microphone is opening.
-        let compact = recording && state.warming && !frame.interactive;
+        let compact = recording && state.warming;
         let processing = matches!(phase, "transcribing" | "polishing");
         let leaving = frame.leaving;
         let label = status_label(frame);
@@ -611,7 +641,7 @@ impl DefaultCapsule {
             let layer = recording as u8 as f32;
             self.layer.jump(layer);
             self.status.jump(1.0 - layer);
-            self.actions.jump(recording as u8 as f32);
+            self.actions.jump((recording && !compact) as u8 as f32);
             if reduced {
                 self.width.jump(if compact { COMPACT_WIDTH } else if recording { RECORDING_WIDTH } else { status_width });
                 self.opacity.jump(1.0);
@@ -645,7 +675,7 @@ impl DefaultCapsule {
             .set(now, layer_visible as u8 as f32, time(0.09), time(0.06), LINEAR);
         self.actions.set(
             now,
-            recording as u8 as f32,
+            (recording && !compact && !leaving) as u8 as f32,
             time(0.08),
             time(if processing { 0.05 } else { 0.0 }),
             LINEAR,
@@ -685,6 +715,9 @@ impl DefaultCapsule {
             pos2(center_x + width / 2.0, body_bottom + lift),
         );
         self.glass = Some((shell, opacity));
+        if opacity > 0.001 {
+            self.surfaces.push((shell, HEIGHT / 2.0));
+        }
         let rear_visible = (recording || processing) && !leaving && frame.processing_count > 0;
         if rear_visible {
             self.rear_lift.set(now, 0.0, time(0.22), 0.0, MORPH);
@@ -722,7 +755,7 @@ impl DefaultCapsule {
                 if frame.processing_session_id.is_some() && point.y < shell.top() && self.rear.is_some_and(|rear| rear.contains(point)) {
                     return Some(Target::Background);
                 }
-                if recording {
+                if recording && !compact && shell.contains(confirm_center) {
                     if point.distance(cancel_center) <= BUTTON_RADIUS {
                         Some(Target::Cancel)
                     } else if point.distance(confirm_center) <= BUTTON_RADIUS {
@@ -781,8 +814,9 @@ impl DefaultCapsule {
             && !leaving
             && matches!(phase, "recording" | "transcribing" | "polishing")
             && !rail_text.is_empty();
-        let rail_bottom = body_top - STACK_GAP;
+        let rail_bottom = body_top - if rear_visible { 24.0 } else { STACK_GAP };
         if let Some(rear) = self.rear {
+            self.surfaces.push((rear, rear.height() / 2.0));
             painter.rect_filled(rear, 20, tokens.pill.fill);
             painter.rect_stroke(rear, 20, Stroke::new(1.0, tokens.pill.border), StrokeKind::Inside);
             painter.text(pos2(rear.center().x, rear.top() + 10.0), egui::Align2::CENTER_CENTER,
@@ -800,23 +834,23 @@ impl DefaultCapsule {
                 now,
                 reduced,
             );
-            draw_rail(&painter, stage, rail, rail_bottom, font_size, &tokens, now);
+            let bounds = draw_rail(&painter, stage, rail, rail_bottom, font_size, &tokens, now);
+            self.surfaces.push((bounds, RAIL_HEIGHT / 2.0));
         } else {
             self.rail = None;
         }
-        let badge_bottom = body_top
-            - STACK_GAP
-            - if rail_visible && (state.translation_active || state.qa || state.reference_count > 0 || reference_notice.is_some()) {
+        let badge_bottom = rail_bottom
+            - if rail_visible {
                 RAIL_HEIGHT + 8.0
             } else {
                 0.0
             };
         let badge_position = self.badge_bottom.get_or_insert_with(|| Tween::at(badge_bottom));
         badge_position.set(now, badge_bottom, time(0.22), 0.0, MORPH);
-        let badge_bottom = badge_position.value(now);
+        let badge_bottom = badge_position.value(now).max(stage.top() + BADGE_HEIGHT + 2.0);
         let badge_opacity = self.badge_opacity.value(now);
         if badge_opacity > 0.0 {
-            let badge = badge(
+            let (badge, bounds, chip) = badge(
                 &painter,
                 frame,
                 &tokens,
@@ -830,6 +864,10 @@ impl DefaultCapsule {
                 pivot.to_vec2() * (1.0 - scale) + vec2(0.0, self.badge_lift.value(now)),
                 scale,
             );
+            self.surfaces.push((transform.mul_rect(bounds), 6.0));
+            if frame.interactive && !leaving && !compact && badge_visible {
+                self.language_button = chip.map(|rect| transform.mul_rect(rect));
+            }
             for mut shape in badge {
                 shape.transform(transform);
                 painter.add(shape);
@@ -992,7 +1030,7 @@ fn badge(
     bottom_center: Pos2,
     opacity: f32,
     pixels_per_point: f32,
-) -> Vec<Shape> {
+) -> (Vec<Shape>, Rect, Option<Rect>) {
     let material = frame.labels.reference_label(frame.state.reference_count, crate::reference_notice_for_paint(painter.ctx(), &frame.state));
     let max_width = (painter.clip_rect().width() - 32.0).max(160.0);
     if frame.state.qa || frame.state.phase != "recording" || !frame.state.translation_active {
@@ -1010,7 +1048,7 @@ fn badge(
             ),
             vec2(size.x + 20.0, 26.0),
         );
-        return vec![
+        return (vec![
             egui::epaint::RectShape::filled(rect, 8, tokens.pill.fill.gamma_multiply(opacity))
                 .into(),
             text(
@@ -1018,7 +1056,7 @@ fn badge(
                 label,
                 opacity,
             ),
-        ];
+        ], rect, None);
     }
     let fade = |color: Color32| color.gamma_multiply(opacity);
     let target = frame
@@ -1058,7 +1096,7 @@ fn badge(
         pos2(label_pos.x + label.size().x + 6.0, center_y - 11.0),
         vec2(chip_width, 22.0),
     );
-    vec![
+    (vec![
         Shadow {
             offset: [0, 2],
             blur: 8,
@@ -1098,7 +1136,11 @@ fn badge(
             value,
             opacity,
         ),
-    ]
+        Shape::line(
+            vec![pos2(chip.right() - 15.0, center_y - 1.5), pos2(chip.right() - 11.0, center_y + 2.0), pos2(chip.right() - 7.0, center_y - 1.5)],
+            Stroke::new(1.2, fade(tokens.control_ink)),
+        ),
+    ], rect, Some(chip))
 }
 
 fn frost_shell(painter: &Painter, rect: Rect, stage: Rect, tokens: &Tokens, border: Color32) {
@@ -1131,7 +1173,7 @@ fn draw_rail(
     font_size: f32,
     tokens: &Tokens,
     now: f64,
-) {
+) -> Rect {
     let width = rail.width.value;
     let right = rail.right.value.min(stage.right()).max(stage.left() + width);
     let rect = Rect::from_min_max(pos2(right - width, bottom - RAIL_HEIGHT), pos2(right, bottom));
@@ -1159,10 +1201,10 @@ fn draw_rail(
         mesh.add_triangle(0, 2, 3);
         clipped.add(Shape::mesh(mesh));
     }
+    rect
 }
 
-/// Draws the selection-polish notice; returns true while animating.
-fn notice(painter: &Painter, stage: Rect, frame: &Frame, tokens: &Tokens, now: f64) -> bool {
+fn notice(painter: &Painter, stage: Rect, frame: &Frame, tokens: &Tokens, now: f64) -> Rect {
     let state = &frame.state;
     let labels = &frame.labels;
     let phase = state.phase.as_str();
@@ -1224,7 +1266,7 @@ fn notice(painter: &Painter, stage: Rect, frame: &Frame, tokens: &Tokens, now: f
         galley,
         1.0,
     ));
-    processing
+    rect
 }
 
 #[cfg(test)]

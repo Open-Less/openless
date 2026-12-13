@@ -74,7 +74,7 @@ pub(super) fn row<R>(ui:&mut Ui,label:&str,hint:Option<&str>,control:impl FnOnce
     let column=(width*0.34).clamp(190.0,280.0);
     let stacked=width<432.0;
     let line=ui.available_rect_before_wrap().left_top();
-    ui.painter().line_segment([line,line+vec2(width,0.0)],ui.visuals().window_stroke());
+    ui.painter().line_segment([line,line+vec2(width,0.0)],ui.visuals().window_stroke);
     ui.add_space(if stacked {10.0} else {13.0});
     let result=ui.scope(|ui| {
         ui.spacing_mut().item_spacing=vec2(16.0,8.0);
@@ -118,6 +118,7 @@ impl Settings {
 
     pub(crate) fn finish_edits(&mut self, view: &mut crate::View<'_>) {
         let busy = view.busy("update_setting_fields");
+        let mut keywords_changed=false;
         self.drafts.retain(|key, draft| {
             if std::mem::take(&mut draft.focused) {
                 return true;
@@ -126,7 +127,8 @@ impl Settings {
                 return busy || view.loading("get_settings_snapshot");
             }
             if let Some(value) = draft.candidate.take() {
-                if value != draft.source && view.prefs().pointer(key) == Some(&draft.source) {
+                if value != draft.source && view.prefs().pointer(key).unwrap_or(&Value::Null) == &draft.source {
+                    keywords_changed |= *key=="/selectionVoiceEditKeywords";
                     view.edit(*key, value);
                     draft.submitted = true;
                     return true;
@@ -134,6 +136,9 @@ impl Settings {
             }
             false
         });
+        if keywords_changed && view.prefs()["selectionVoiceIntentMode"]!="auto" {
+            view.edit("/selectionVoiceIntentMode",Value::from("heuristic"));
+        }
     }
 
     pub(super) fn cancel_edit(&mut self) -> bool {
@@ -227,14 +232,17 @@ impl Settings {
                         });
                     } else {
                         let title=options.iter().find(|option|option.0==previous).map(|option|caption(option.1)).unwrap_or(previous);
-                        egui::ComboBox::from_id_salt("value").width(ui.available_width().min(240.0)).selected_text(title).show_ui(ui,|ui| {
+                        egui::ComboBox::from_id_salt("value").width(ui.available_width().min(240.0)).truncate().selected_text(title).show_ui(ui,|ui| {
                             for &(value,key) in options {ui.selectable_value(&mut selected,value,caption(key));}
                         });
                     }
                 });
             });
         });
-        if selected!=previous {view.edit(pointer,Value::from(selected));}
+        if selected!=previous {
+            view.edit(pointer,Value::from(selected));
+            if pointer=="/windowsInsertionMode" {view.edit("/windowsSendInputInsertionOnly",Value::Bool(selected=="sendInput"));}
+        }
     }
 
     pub(super) fn number(
@@ -293,54 +301,71 @@ impl Settings {
         });
     }
 
-    pub(super) fn text(
-        &mut self,
-        ui: &mut egui::Ui,
-        view: &mut crate::View<'_>,
-        pointer: &'static str,
-        label: &'static str,
-        multiline: bool,
-    ) {
-        let Some(source) = view
-            .prefs()
-            .pointer(pointer)
-            .filter(|value| {
-                value.is_string() || (pointer == "/selectionVoiceEditKeywords" && value.is_array())
-            })
-            .cloned()
-        else {
-            return;
-        };
-        ui.push_id(pointer, |ui| {
-            ui.label(view.t(label));
-            let draft = self.draft(pointer, &source);
-            let edit = if multiline {
-                egui::TextEdit::multiline(&mut draft.text)
-                    .desired_rows(10)
-                    .desired_width(f32::INFINITY)
-                    .code_editor()
-            } else {
-                egui::TextEdit::singleline(&mut draft.text)
-                    .desired_width(ui.available_width().min(360.0))
-            };
-            let response = ui.add_enabled(!draft.submitted, edit);
-            draft.focused = response.has_focus();
-            if response.changed() {
-                draft.candidate = Some(if source.is_array() {
-                    Value::Array(
-                        draft
-                            .text
-                            .lines()
-                            .map(str::trim)
-                            .filter(|line| !line.is_empty())
-                            .map(Value::from)
-                            .collect(),
-                    )
-                } else {
-                    Value::String(draft.text.clone())
+    pub(crate) fn open_selection_controls(&mut self) {
+        self.navigation.selection_open=true;
+    }
+
+    pub(super) fn selection_controls(&mut self,ui:&Ui,view:&mut crate::View<'_>) {
+        let close=design::dialog(ui,"selection-extra-controls",view.t("settings.selectionWorkspace.extraControls"),560.0,|ui| {
+            ui.weak(view.t("settings.selectionWorkspace.extraControlsDesc"));
+            let mut automatic=view.prefs()["selectionVoiceIntentMode"]=="auto";
+            if row(ui,view.t("settings.selectionWorkspace.autoIntent"),Some(view.t("settings.selectionWorkspace.autoIntentDesc")),|ui| switch(ui,view.t("settings.selectionWorkspace.autoIntent"),&mut automatic)) {
+                view.edit("/selectionVoiceIntentMode",Value::from(if automatic {"auto"}else{"heuristic"}));
+            }
+            if !automatic {
+                self.text(ui,view,"/selectionVoiceEditKeywords","settings.selectionWorkspace.editKeywords",true);
+            }
+            self.choice(ui,view,"/selectionVoiceEditPlanFormat","settings.selectionWorkspace.editPlanFormat",&[("xml","settings.selectionWorkspace.editPlanFormatXml"),("json","settings.selectionWorkspace.editPlanFormatJson")]);
+            const PROMPT:&str="/selectionVoiceEditSystemPrompt";
+            self.text(ui,view,PROMPT,"settings.selectionWorkspace.editSystemPrompt",true);
+            let mut done=false;
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(view.t("settings.selectionWorkspace.editSystemPromptReset")).clicked() {
+                    self.drafts.remove(PROMPT);
+                    view.edit(PROMPT,Value::from(""));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center),|ui| {
+                    done=ui.button(view.t("settings.selectionWorkspace.extraControlsDone")).clicked();
                 });
+            });
+            ui.weak(view.t("settings.selectionWorkspace.extraControlsSaveHint"));
+            done
+        });
+        if close {
+            self.navigation.selection_open=false;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    pub(super) fn text(&mut self,ui:&mut Ui,view:&mut crate::View<'_>,pointer:&'static str,label:&'static str,multiline:bool) {
+        let keywords=pointer=="/selectionVoiceEditKeywords";
+        let prompt=pointer=="/selectionVoiceEditSystemPrompt";
+        let source=view.prefs().pointer(pointer).cloned().unwrap_or_default();
+        if !(source.is_string() || (keywords && source.is_array()) || ((keywords||prompt) && source.is_null())) {return;}
+        ui.push_id(pointer,|ui| {
+            let draft=self.draft(pointer,&source);
+            if multiline {
+                ui.strong(view.t(label));
+                if keywords || prompt {
+                    ui.weak(view.t(if keywords {"settings.selectionWorkspace.editKeywordsDesc"}else{"settings.selectionWorkspace.editSystemPromptDesc"}));
+                }
+            }
+            let mut field=|ui:&mut Ui| {
+                let edit=if multiline {
+                    let mut edit=egui::TextEdit::multiline(&mut draft.text).desired_rows(if keywords {5} else if prompt {7} else {10}).desired_width(f32::INFINITY);
+                    if prompt {edit=edit.hint_text(view.t("settings.selectionWorkspace.editSystemPromptPlaceholder"));}
+                    if !keywords && !prompt {edit=edit.code_editor();}
+                    edit
+                } else {egui::TextEdit::singleline(&mut draft.text).desired_width(ui.available_width().min(360.0))};
+                ui.add_enabled(!draft.submitted,edit)
+            };
+            let response=if multiline {field(ui)}else{row(ui,view.t(label),None,field)};
+            draft.focused=response.has_focus();
+            if response.changed() {
+                draft.candidate=Some(if keywords {
+                    Value::Array(draft.text.lines().map(str::trim).filter(|line|!line.is_empty()).map(Value::from).collect())
+                }else{Value::String(draft.text.clone())});
             }
         });
-        ui.add_space(6.0);
     }
 }

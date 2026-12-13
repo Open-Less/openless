@@ -13,7 +13,7 @@ const DELETE: &str = "delete_history_reference_image";
 pub(super) struct Materials {
     images: HashMap<String, Option<TextureHandle>>,
     pending: Option<String>,
-    preview: Option<(String, TextureHandle)>,
+    preview: Option<(String, String)>,
     revision: u64,
     copied: Option<(u64, f64)>,
 }
@@ -25,6 +25,7 @@ impl Materials {
             .as_array()
             .filter(|refs| !refs.is_empty())
         else {
+            *self = Self::default();
             return;
         };
         let id = field(item, "id");
@@ -34,9 +35,23 @@ impl Materials {
                 ..Self::default()
             };
         }
+        // A history refresh can remove an archive while this record stays selected.
+        let referenced = |name: &str| {
+            references
+                .iter()
+                .any(|r| r["kind"] == "image" && r["storedFile"] == name)
+        };
+        self.images.retain(|name, _| referenced(name));
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|(file, _)| !referenced(file))
+        {
+            self.preview = None;
+        }
         if !view.loading(slot) {
             if let Some(file) = self.pending.take() {
-                if view.settled(slot) {
+                if referenced(&file) && view.settled(slot) {
                     let image = view.data(slot).as_str().and_then(|url| decode(ui, url));
                     self.images.insert(file, image);
                 }
@@ -83,7 +98,7 @@ impl Materials {
                 .t("history.copiedImageLabel")
                 .replace("{{index}}", &ordinal(index, view.locale));
             let file = field(reference, "storedFile");
-            if file.is_empty() {
+            if file.is_empty() || sequence == 0 || sequence > u64::from(u32::MAX) {
                 ui.weak(label);
                 continue;
             }
@@ -91,6 +106,7 @@ impl Materials {
                 && self.pending.is_none()
                 && !view.loading(slot)
                 && !view.busy(DELETE)
+                && !view.loading("history")
             {
                 view.query(slot, READ, json!({"sessionId":id,"fileName":file}));
                 self.pending = Some(file.to_owned());
@@ -110,19 +126,30 @@ impl Materials {
                         )
                         .clicked()
                     {
-                        self.preview = Some((label.clone(), texture.clone()));
+                        self.preview = Some((file.to_owned(), label.clone()));
                     }
                 }
                 None => {
                     ui.spinner();
+                    continue;
                 }
-                Some(None) => {}
+                Some(None) => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.weak(label.as_str());
+                        if ui.small_button(view.t("emptyStates.tryAgain")).clicked() {
+                            self.images.remove(file);
+                            view.actions.invalidate.push(slot);
+                            ui.ctx().request_repaint();
+                        }
+                    });
+                    continue;
+                }
             }
             ui.horizontal_wrapped(|ui| {
                 ui.weak(label.as_str());
                 if ui
                     .add_enabled(
-                        !view.busy(DELETE),
+                        !view.busy(DELETE) && !view.loading("history"),
                         egui::Button::new(view.t("history.deleteCopiedImage")),
                     )
                     .clicked()
@@ -137,7 +164,10 @@ impl Materials {
                 }
             });
         }
-        if let Some((label, texture)) = &self.preview {
+        if let Some((file, label)) = &self.preview {
+            let Some(Some(texture)) = self.images.get(file) else {
+                return;
+            };
             if design::dialog(ui, "history-image", label, 760.0, |ui| {
                 let size = texture.size_vec2();
                 let scale = (ui.available_width() / size.x)
@@ -153,16 +183,48 @@ impl Materials {
 }
 
 fn decode(ui: &Ui, url: &str) -> Option<TextureHandle> {
-    let (_, encoded) = url.split_once(";base64,")?;
-    let bytes = STANDARD.decode(encoded).ok()?;
-    let image = eframe::icon_data::from_png_bytes(&bytes).ok()?;
-    let size = [image.width as usize, image.height as usize];
-    if size.contains(&0) {
+    let (mime, encoded) = url.strip_prefix("data:image/")?.split_once(";base64,")?;
+    if !matches!(
+        mime,
+        "png" | "jpeg" | "gif" | "webp" | "bmp" | "tiff" | "heic"
+    ) {
         return None;
     }
-    Some(ui.ctx().load_texture(
-        "history-image",
-        egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba),
-        egui::TextureOptions::LINEAR,
-    ))
+    let bytes = STANDARD.decode(encoded).ok()?;
+    // A small compressed PNG can exceed the texture budget when expanded.
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+        let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+        if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 40_000_000 {
+            return None;
+        }
+    }
+    let image = eframe::icon_data::from_png_bytes(&bytes).ok()?;
+    let width = image.width as usize;
+    let height = image.height as usize;
+    if width == 0 || height == 0 || width.checked_mul(height)?.checked_mul(4)? != image.rgba.len() {
+        return None;
+    }
+    // Keep only the resolution needed by the lightbox, including HiDPI displays.
+    let edge = 2048_usize;
+    let longest = width.max(height);
+    let color = if longest <= edge {
+        egui::ColorImage::from_rgba_unmultiplied([width, height], &image.rgba)
+    } else {
+        let w = (width * edge / longest).max(1);
+        let h = (height * edge / longest).max(1);
+        let mut pixels = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            let row = (y * height / h) * width;
+            for x in 0..w {
+                let start = 4 * (row + x * width / w);
+                pixels.extend_from_slice(&image.rgba[start..start + 4]);
+            }
+        }
+        egui::ColorImage::from_rgba_unmultiplied([w, h], &pixels)
+    };
+    Some(
+        ui.ctx()
+            .load_texture("history-image", color, egui::TextureOptions::LINEAR),
+    )
 }
