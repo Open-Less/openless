@@ -18,7 +18,8 @@ test('staging ships the freshly compiled custom CARGO_TARGET_DIR host, never a s
     mkdirSync(libs, { recursive: true });
     writeFileSync(join(custom, suffix, 'libopenless_harmony_host.so'), 'fresh translation commands');
     writeFileSync(join(dir, 'harmony', 'rust-target', suffix, 'libopenless_harmony_host.so'), 'obsolete no translation');
-    const staging = script.slice(script.indexOf('host_library ='), script.indexOf('\nPY\ncd'));
+    const start = script.indexOf('host_library =');
+    const staging = script.slice(start, script.indexOf('\nPY\n', start));
     const result = spawnSync('python3', ['-c', 'from pathlib import Path\nimport os, shutil\ntarget = Path(os.environ["TEST_TARGET"])\nlibs = target / "libs"\n' + staging], {
       env: { ...process.env, CARGO_TARGET_DIR: custom, TEST_TARGET: target }, encoding: 'utf8',
     });

@@ -1,6 +1,7 @@
 import { Configuration, UIAbility, Want, abilityAccessCtrl } from '@kit.AbilityKit';
 import { ColorMetrics, window } from '@kit.ArkUI';
 import { Boot } from '../common/Boot';
+import { prepareBundledOfflineModel } from '../common/BundledOfflineModel';
 import { Store } from '../common/Store';
 
 export default class EntryAbility extends UIAbility {
@@ -25,6 +26,9 @@ export default class EntryAbility extends UIAbility {
     this.clipboardRequested = want?.parameters?.requestClipboardPermission === true;
     this.initialRoute = EntryAbility.routeOf(want);
     Boot.route = this.initialRoute;
+    prepareBundledOfflineModel(this.context.filesDir, this.context.resourceManager).then((ready: boolean): void => {
+      Store.put<string>('bundledOfflineModelState', ready ? 'ready' : 'missing');
+    });
   }
 
   onNewWant(want?: Want): void {

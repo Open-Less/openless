@@ -10,10 +10,11 @@ const source = readFileSync(
   .replace(/\r\n/g, '\n')
   .replace(/^import .*;\n/gm, '');
 let clipboardAccess = false;
+let modelReady = true;
 const requests = [],
   pages = [];
 class UIAbility {
-  context = { resourceManager: { getBooleanByName: () => clipboardAccess } };
+  context = { filesDir: '/sandbox/files', resourceManager: { getBooleanByName: () => clipboardAccess } };
 }
 // Launch hints are routes only; window geometry is owned by the stage.
 const Boot = {
@@ -37,6 +38,11 @@ vm.runInNewContext(
     UIAbility,
     Boot,
     Store,
+    prepareBundledOfflineModel: async (filesDir, resources) => {
+      assert.equal(filesDir, '/sandbox/files');
+      assert.equal(typeof resources.getBooleanByName, 'function');
+      return modelReady;
+    },
     window: { AvoidAreaType: { TYPE_NAVIGATION_INDICATOR: 4 } },
     console,
     abilityAccessCtrl: {
@@ -75,10 +81,13 @@ for (const want of [undefined, {}, { parameters: {} }]) {
 }
 assert.deepEqual(pages, ['pages/Index', 'pages/Index', 'pages/Index']);
 assert.equal(requests.length, 0, 'normal launches must not request clipboard access');
+assert.equal(stored.get('bundledOfflineModelState'), 'ready');
+modelReady = false;
 const ability = new exports.default();
 ability.onCreate({ parameters: { requestClipboardPermission: true } });
 ability.onWindowStageCreate(stage);
 await new Promise(setImmediate);
+assert.equal(stored.get('bundledOfflineModelState'), 'missing');
 assert.equal(
   requests.length,
   0,

@@ -4,7 +4,7 @@
 #
 #   bash openless-all/harmony/scripts/build-harmony-app.sh
 #
-# Builds the Rust cdylib (build-harmony-backend.sh), stages the Rime data and the
+# Builds the Rust cdylib (build-harmony-backend.sh), stages the Rime data, offline speech model and
 # mobile-ime assets into a disposable copy of the ArkTS project, runs hvigor and
 # signs the debug HAP when local debug material is present. package-harmony-hap.sh
 # drives this script for the release/test channels and re-signs the artifact with
@@ -156,6 +156,7 @@ if (libs / host_library.name).read_bytes() != host_library.read_bytes():
     raise SystemExit('staged Rust host differs from the freshly built library')
 
 PY
+python3 "$SCRIPT_DIR/stage-offline-model.py" "$BUILD_PROJECT" "$CACHE_ROOT"
 cd "$BUILD_PROJECT"
 # ohpm keeps its cache under $OHPM_HOME (default ~/.ohpm). The CLI's `--cache`
 # flag only exists in newer DevEco builds, so set the home instead of guessing

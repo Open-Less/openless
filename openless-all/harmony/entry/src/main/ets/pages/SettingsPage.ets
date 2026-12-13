@@ -138,6 +138,7 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
  */
 @Component
 export struct SettingsPage {
+  @StorageLink('bundledOfflineModelState') private bundledOfflineModelState: string = 'checking';
   @StorageLink('bp') bp: string = 'md';
   @StorageLink('route') @Watch('onSettingsRoute') route: string = 'settings';
   @StorageLink('backendRevision') @Watch('onBackendRevision') revision: number = 0;
@@ -1641,6 +1642,11 @@ export struct SettingsPage {
         onTap: () => Nav.go(Nav.LOCALASR) })
       RowItem({ title: '自定义 API', value: this.dictation.speech,
         showDivider: false, showChevron: true, onTap: () => Nav.go('settings-advanced') })
+    }
+    SettingsSection({ title: '默认离线语音包', footer: '独立于鸿蒙系统语音，不会切换当前听写引擎。' }) {
+      RowItem({ symbol: 'localasr', title: 'Zipformer 14M 中文 · 31 MB', showDivider: false,
+        subtitle: this.bundledOfflineModelState === 'ready' ? '已随包预置（待原生推理引擎启用）' :
+          this.bundledOfflineModelState === 'missing' ? '未预置' : '正在校验随包模型…' })
     }
     SettingsSection({ title: '采集与权限', footer: this.isWide() ? '鸿蒙当前仅支持按需开启，不提供常驻监听。' : '鸿蒙当前仅支持按需开启；不提供键盘保活与常驻监听。' }) {
       RowItem({ title: '语音采集方式', value: '按需开启 ﹀', valueAccent: true,
