@@ -1,6 +1,7 @@
-//! Conservative, local-only speech cleanup. No ITN, guessed words or network calls.
+//! Conservative, local-only speech cleanup. Optional numeric ITN, no network calls.
 //! Ambiguous repetitions (人人/看看) are retained; only stutter runs of >=3
 //! whitelisted function words are compressed. This is not semantic correction.
+mod numbers;
 use crate::types::CorrectionRule;
 
 /// Optional ~15 MB ct-transformer INT8 adapter. None means absent/unavailable.
@@ -9,9 +10,18 @@ pub trait PunctuationRestorer: Send + Sync {
     fn restore(&self, text: &str) -> Option<String>;
 }
 
-#[derive(Default)]
 pub struct OfflineSpeechCleaner<'a> {
     pub punctuation: Option<&'a dyn PunctuationRestorer>,
+    pub convert_spoken_numbers_to_arabic: bool,
+}
+
+impl Default for OfflineSpeechCleaner<'_> {
+    fn default() -> Self {
+        Self {
+            punctuation: None,
+            convert_spoken_numbers_to_arabic: true,
+        }
+    }
 }
 
 fn han(c: char) -> bool {
@@ -103,6 +113,14 @@ impl OfflineSpeechCleaner<'_> {
             pending_space = false;
             text.push(c);
         }
+        // Run ITN after spacing and restoration so neither can split decimal points or units.
+        let normalize = |text: String| {
+            if self.convert_spoken_numbers_to_arabic {
+                numbers::normalize(&text)
+            } else {
+                text
+            }
+        };
         // Accept punctuation-only output, never model-generated substitutions.
         if let Some(restored) = self.punctuation.and_then(|p| p.restore(&text)) {
             let lexical = |s: &str| {
@@ -129,10 +147,11 @@ impl OfflineSpeechCleaner<'_> {
                 && !restored.contains('\u{fffd}')
                 && restored.len() <= text.len().saturating_mul(4).saturating_add(16)
             {
-                return restored;
+                return normalize(restored);
             }
         }
         // Deterministic fallback: no guessed clause boundaries or question intent.
+        let mut text = normalize(text);
         if text.chars().next_back().is_some_and(han) {
             text.push('。');
         }
@@ -143,6 +162,87 @@ impl OfflineSpeechCleaner<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn numeric_itn() {
+        let cleaner = OfflineSpeechCleaner::default();
+        for (raw, expected) in [
+            ("六点三", "6.3"),
+            ("零点零五", "0.05"),
+            ("一百二十五", "125"),
+            ("两千零二十六", "2026"),
+            ("三十八", "38"),
+            ("十七", "17"),
+            ("百分之八十", "80%"),
+            ("百分之十二点五", "12.5%"),
+            ("二零二六年", "2026年。"),
+            ("二零二六年六月三日", "2026年6月3日。"),
+            ("十", "10"),
+            ("十个人", "10个人。"),
+            ("三点半", "3点半。"),
+            ("编号零零三八", "编号0038"),
+            ("共三十八件，增长百分之零点零五！", "共38件，增长0.05%！"),
+        ] {
+            assert_eq!(cleaner.clean(raw, &[]), expected, "{raw}");
+        }
+    }
+
+    #[test]
+    fn leaves_words_and_ambiguous_runs_alone() {
+        let cleaner = OfflineSpeechCleaner::default();
+        for raw in [
+            "一心一意",
+            "三心二意",
+            "四面八方",
+            "五湖四海",
+            "七上八下",
+            "九牛一毛",
+            "十全十美",
+            "一会儿",
+            "一个人",
+            "星期三",
+            "周三",
+            "统一",
+            "一定",
+            "一般",
+            "一直",
+            "一起",
+            "一点一滴",
+            "三点一线",
+            "一五一十",
+            "三三两两",
+            "一百二",
+            "十十",
+            "一千二百三",
+            "周三一个人一起去",
+            "十分满意",
+        ] {
+            assert_eq!(cleaner.clean(raw, &[]), format!("{raw}。"));
+        }
+    }
+
+    #[test]
+    fn numeric_preference_defaults_on_and_can_be_disabled() {
+        use crate::shared_types::UserPreferences;
+        let mut prefs = UserPreferences::default();
+        assert!(prefs.convert_spoken_numbers_to_arabic);
+        prefs.convert_spoken_numbers_to_arabic = false;
+        let mut saved = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(saved["convertSpokenNumbersToArabic"], false);
+        let loaded: UserPreferences = serde_json::from_value(saved.clone()).unwrap();
+        saved
+            .as_object_mut()
+            .unwrap()
+            .remove("convertSpokenNumbersToArabic");
+        let legacy: UserPreferences = serde_json::from_value(saved).unwrap();
+        assert!(legacy.convert_spoken_numbers_to_arabic);
+        let cleaner = OfflineSpeechCleaner {
+            convert_spoken_numbers_to_arabic: loaded.convert_spoken_numbers_to_arabic,
+            ..Default::default()
+        };
+        let raw = "六点三，百分之八十，三十八，二零二六年三点半。";
+        assert_eq!(cleaner.clean(raw, &[]), raw);
+    }
+
     #[test]
     fn conservative_cleanup() {
         let c = OfflineSpeechCleaner::default();
@@ -191,7 +291,8 @@ mod tests {
         }
         assert_eq!(
             OfflineSpeechCleaner {
-                punctuation: Some(&Local)
+                punctuation: Some(&Local),
+                ..Default::default()
             }
             .clean("你好", &[]),
             "你好！"
@@ -234,7 +335,8 @@ mod tests {
         }
         assert_eq!(
             OfflineSpeechCleaner {
-                punctuation: Some(&Bad)
+                punctuation: Some(&Bad),
+                ..Default::default()
             }
             .clean("你好", &[]),
             "你好。"
@@ -247,7 +349,8 @@ mod tests {
         }
         assert_eq!(
             OfflineSpeechCleaner {
-                punctuation: Some(&Missing)
+                punctuation: Some(&Missing),
+                ..Default::default()
             }
             .clean("你好", &[]),
             "你好。"

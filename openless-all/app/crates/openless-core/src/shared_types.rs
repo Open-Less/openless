@@ -898,6 +898,9 @@ pub struct UserPreferences {
     /// `Some(n)` = a user-defined cap from Settings (5..=200).
     #[serde(default)]
     pub history_max_entries: Option<u32>,
+    /// Normalize unambiguous Chinese numbers in final local ASR results.
+    #[serde(default = "default_true")]
+    pub convert_spoken_numbers_to_arabic: bool,
     /// Whether to keep each session's raw microphone audio (wav) under
     /// `recordings/` for diagnosing ASR misrecognition / mic sensitivity.
     /// Default false. When on it consumes disk and follows the same cleanup
@@ -1254,6 +1257,7 @@ impl UserPreferences {
             conservative_layout: false,
             auto_update_check: true,
             history_max_entries: None,
+            convert_spoken_numbers_to_arabic: true,
             record_audio_for_debug: true,
             debug_archive_processed: true,
             debug_archive_raw: false,

@@ -1311,8 +1311,11 @@ impl PipelineDictationEngine {
             transcript.text = if local_fallback_used || local_won_race
                 || crate::dictation_context::is_local_asr_provider(&context.asr.provider_type)
             {
-                crate::offline_speech_cleaner::OfflineSpeechCleaner::default()
-                    .clean(&transcript.text, &context.correction_rules)
+                crate::offline_speech_cleaner::OfflineSpeechCleaner {
+                    convert_spoken_numbers_to_arabic: context.convert_spoken_numbers_to_arabic,
+                    ..Default::default()
+                }
+                .clean(&transcript.text, &context.correction_rules)
             } else {
                 crate::correction::apply_correction_rules(&transcript.text, &context.correction_rules)
             };

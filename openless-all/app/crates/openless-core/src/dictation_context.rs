@@ -235,6 +235,7 @@ pub struct DictationContext {
     pub(crate) normal_archive_successful_recording: bool,
     pub recording: RecordingPlan,
     pub pipeline_mode: PipelineMode,
+    pub convert_spoken_numbers_to_arabic: bool,
     pub correction_rules: Vec<crate::types::CorrectionRule>,
     /// Runtime-only commands, captured only for voice-started dictation.
     pub voice_activation: Option<crate::voice_activation::VoiceActivationTextPolicy>,
@@ -468,6 +469,7 @@ impl DictationContext {
                 preferences.multimodal_pipeline_enabled,
                 preferences.pipeline_mode,
             ),
+            convert_spoken_numbers_to_arabic: preferences.convert_spoken_numbers_to_arabic,
             correction_rules: Vec::new(),
             voice_activation: None,
             asr,
