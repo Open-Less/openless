@@ -6,6 +6,7 @@ use openless_desktop_bridge::host::NativeWindow;
 use openless_desktop_bridge::panels::Panels;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod history;
 mod panels;
 mod models;
 
@@ -100,6 +101,9 @@ pub(super) fn initialize(host: &Arc<crate::Host>) -> bool {
         backend.clone(),
         move |command, args| {
             let host = weak_host.upgrade().ok_or("Desktop host stopped")?;
+            if let Some(result) = history::dispatch(&host, command, args) {
+                return result;
+            }
             if command == "desktop_about" {
                 return Ok(serde_json::json!({
                     "version": openless_linux_host::update_check::app_version(),

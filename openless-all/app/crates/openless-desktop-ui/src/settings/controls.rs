@@ -1,4 +1,6 @@
 use serde_json::Value;
+use egui::{Ui,Align,Layout,RichText,vec2,Color32,Rect,Stroke};
+use crate::ui as design;
 
 use super::Settings;
 
@@ -40,6 +42,69 @@ pub(super) fn card(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egu
         content(ui);
     });
     ui.add_space(10.0);
+}
+
+pub(super) fn group(ui:&mut Ui,title:&str,filled:bool,body:impl FnOnce(&mut Ui)) {
+    let frame=if filled {design::panel(ui).corner_radius(27)} else {egui::Frame::new()};
+    frame.show(ui,|ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y=0.0;
+        ui.label(RichText::new(title).font(design::semibold(12.5)).color(design::secondary(ui)));
+        ui.add_space(10.0);
+        body(ui);
+    });
+    ui.add_space(if filled {14.0} else {30.0});
+}
+
+fn caption(ui:&mut Ui,label:&str,hint:Option<&str>) {
+    let response=ui.add(egui::Label::new(RichText::new(label).font(design::medium(13.0))).wrap());
+    if let Some(hint)=hint.filter(|hint|!hint.is_empty()) {
+        let rect=response.rect;
+        let mut x=rect.left();
+        while x+1.5<rect.right() {
+            ui.painter().line_segment([egui::pos2(x,rect.bottom()+2.0),egui::pos2(x+1.5,rect.bottom()+2.0)],Stroke::new(0.8,design::dim(ui)));
+            x+=3.5;
+        }
+        response.on_hover_text(hint);
+    }
+}
+
+pub(super) fn row<R>(ui:&mut Ui,label:&str,hint:Option<&str>,control:impl FnOnce(&mut Ui)->R)->R {
+    let width=ui.available_width();
+    let column=(width*0.34).clamp(190.0,280.0);
+    let stacked=width<432.0;
+    let line=ui.available_rect_before_wrap().left_top();
+    ui.painter().line_segment([line,line+vec2(width,0.0)],ui.visuals().window_stroke());
+    ui.add_space(if stacked {10.0} else {13.0});
+    let result=ui.scope(|ui| {
+        ui.spacing_mut().item_spacing=vec2(16.0,8.0);
+        if stacked {
+            caption(ui,label,hint);
+            control(ui)
+        } else {
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(vec2(column,30.0),Layout::left_to_right(Align::Center),|ui| caption(ui,label,hint));
+                ui.allocate_ui_with_layout(vec2(ui.available_width(),30.0),Layout::top_down(Align::Min),control).inner
+            }).inner
+        }
+    }).inner;
+    ui.add_space(if stacked {10.0} else {13.0});
+    result
+}
+
+pub(super) fn switch(ui:&mut Ui,label:&str,on:&mut bool)->bool {
+    let (rect,response)=ui.allocate_exact_size(vec2(36.0,30.0),egui::Sense::click());
+    response.widget_info(||egui::WidgetInfo::selected(egui::Role::CheckBox,ui.is_enabled(),*on,label));
+    if response.clicked() {*on=!*on;}
+    let amount=ui.ctx().animate_bool(response.id,*on);
+    let track=Rect::from_center_size(rect.center(),vec2(36.0,20.0));
+    let off=if ui.visuals().dark_mode {Color32::from_rgb(67,67,73)} else {Color32::from_rgb(207,207,213)};
+    ui.painter().rect_filled(track,10,off.lerp_to_gamma(ui.visuals().hyperlink_color,amount));
+    if response.has_focus() && !response.hovered(){
+        ui.painter().rect_stroke(track.expand(2.0),12,Stroke::new(1.0,ui.visuals().hyperlink_color),egui::StrokeKind::Outside);
+    }
+    ui.painter().circle_filled(track.left_center()+vec2(10.0+16.0*amount,0.0),8.0,Color32::WHITE);
+    response.clicked()
 }
 
 impl Settings {
@@ -91,7 +156,10 @@ impl Settings {
         ui.push_id(pointer, |ui| {
             let changed = ui
                 .add_enabled_ui(!view.busy("update_setting_fields"), |ui| {
-                    crate::ui::toggle(ui, view.t(label), hint.map(|key| view.t(key)), &mut enabled)
+                    if pointer=="/skipAutoStylePickerEnabled" {
+                        return design::toggle(ui,view.t(label),None,&mut enabled);
+                    }
+                    row(ui,view.t(label),hint.map(|key|view.t(key)),|ui|switch(ui,view.t(label),&mut enabled))
                 })
                 .inner;
             if changed {
@@ -117,7 +185,6 @@ impl Settings {
                 }
             }
         });
-        ui.add_space(4.0);
     }
 
     pub(super) fn choice(
@@ -128,51 +195,46 @@ impl Settings {
         label: &'static str,
         options: &[(&str, &'static str)],
     ) {
-        let Some(previous) = view
-            .prefs()
-            .pointer(pointer)
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        else {
-            return;
+        let current=view.prefs().pointer(pointer).and_then(Value::as_str);
+        let previous=match (pointer,current) {
+            ("/selectionVoiceEditPlanFormat",None)=>"xml",
+            ("/windowsInsertionMode",None)=>if view.prefs()["windowsSendInputInsertionOnly"]==true {"sendInput"} else {"tsf"},
+            ("/capsuleDisplayMode",Some("primaryScreen"|"foregroundWindowScreen")) if cfg!(target_os="macos")=>"cursorScreen",
+            (_,Some(value))=>value,
+            _=>return,
         };
-        let mut selected = previous.clone();
-        ui.push_id(pointer, |ui| {
-            ui.label(view.t(label));
-            ui.add_enabled_ui(!view.busy("update_setting_fields"), |ui| {
-                let title = options
-                    .iter()
-                    .find(|option| option.0 == previous)
-                    .map(|option| {
-                        if option.1.contains('.') {
-                            view.t(option.1)
-                        } else {
-                            option.1
-                        }
-                    })
-                    .unwrap_or(&previous);
-                egui::ComboBox::from_id_salt("value")
-                    .width(ui.available_width().min(280.0))
-                    .selected_text(title)
-                    .show_ui(ui, |ui| {
-                        for (value, title) in options {
-                            ui.selectable_value(
-                                &mut selected,
-                                (*value).to_owned(),
-                                if title.contains('.') {
-                                    view.t(title)
-                                } else {
-                                    title
-                                },
-                            );
-                        }
-                    });
+        let mut selected=previous;
+        let hint=match pointer {
+            "/hotkey/mode"=>Some("settings.recording.modeDesc"),
+            "/selectionVoiceEditPlanFormat"=>Some("settings.selectionWorkspace.editPlanFormatDesc"),
+            "/capsuleDisplayMode"=>Some("settings.recording.capsuleDisplayModeDesc"),
+            "/windowsInsertionMode"=>Some("settings.recording.windowsInsertionModeDesc"),
+            "/windowsSendInputNewlineMode"=>Some("settings.recording.windowsSendInputNewlineModeDesc"),
+            "/macosNewlineMode"=>Some("settings.recording.macosNewlineModeDesc"),
+            "/pasteShortcut"=>Some("settings.recording.pasteShortcutDesc"),
+            _=>None,
+        };
+        let segmented=matches!(pointer,"/hotkey/mode"|"/themeMode"|"/capsuleStyle"|"/selectionVoiceEditPlanFormat");
+        let caption=|key:&'static str| if key.contains('.') {view.t(key)} else {key};
+        ui.push_id(pointer,|ui| {
+            row(ui,view.t(label),hint.map(|key|view.t(key)),|ui| {
+                ui.add_enabled_ui(!view.busy("update_setting_fields"),|ui| {
+                    if segmented {
+                        design::segments(ui,|ui| {
+                            for &(value,key) in options {
+                                ui.selectable_value(&mut selected,value,RichText::new(caption(key)).size(12.5));
+                            }
+                        });
+                    } else {
+                        let title=options.iter().find(|option|option.0==previous).map(|option|caption(option.1)).unwrap_or(previous);
+                        egui::ComboBox::from_id_salt("value").width(ui.available_width().min(240.0)).selected_text(title).show_ui(ui,|ui| {
+                            for &(value,key) in options {ui.selectable_value(&mut selected,value,caption(key));}
+                        });
+                    }
+                });
             });
         });
-        if selected != previous {
-            view.edit(pointer, Value::String(selected));
-        }
-        ui.add_space(6.0);
+        if selected!=previous {view.edit(pointer,Value::from(selected));}
     }
 
     pub(super) fn number(
@@ -192,8 +254,7 @@ impl Settings {
             return;
         }
         ui.push_id(pointer, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(view.t(label));
+            row(ui,view.t(label),None,|ui| {
                 let draft = self.draft(pointer, &source);
                 let edit = ui.add_enabled(
                     !draft.submitted,
@@ -230,7 +291,6 @@ impl Settings {
                 }
             });
         });
-        ui.add_space(6.0);
     }
 
     pub(super) fn text(

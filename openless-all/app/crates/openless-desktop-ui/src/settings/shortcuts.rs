@@ -411,6 +411,7 @@ impl Settings {
                                 egui::TextEdit::singleline(&mut self.shortcuts.query)
                                     .hint_text(view.t("uiRefinement.shortcutsSearch"))
                                     .frame(egui::Frame::NONE)
+                                    .align(egui::Align2::LEFT_CENTER)
                                     .desired_width(f32::INFINITY),
                             );
                         });
@@ -533,15 +534,20 @@ impl Settings {
                     count += 1;
                     ui.push_id(field, |ui| {
                         ui.separator();
-                        let single_line = ui.available_width() > 365.0 && !self.capturing();
+                        let width = ui.available_width();
+                        let key_width = ui.painter().layout_no_wrap(
+                            keycap(binding, view), design::medium(12.0), ui.visuals().text_color()
+                        ).size().x;
+                        let reset = default_binding(command).is_some();
+                        let controls_width = (key_width + 26.0).max(28.0) + 36.0 + if reset { 35.0 } else { 0.0 };
+                        let single_line = width - controls_width > 152.0 && !self.capturing();
                         let row = if single_line {
                             Layout::left_to_right(Align::Center)
                         } else {
                             Layout::top_down(Align::Min)
                         };
-                        ui.with_layout(row, |ui| {
-                            ui.set_min_height(46.0);
-                            let label_width = (ui.available_width() - 210.0).max(120.0);
+                        ui.allocate_ui_with_layout(vec2(width, 46.0), row, |ui| {
+                            let label_width = width - controls_width - ui.spacing().item_spacing.x;
                             ui.vertical(|ui| {
                                 if single_line {
                                     ui.set_width(label_width);
@@ -554,19 +560,14 @@ impl Settings {
                                         Some("doubleClick") => "hotkey.modeDoubleClickSuffix",
                                         _ => "hotkey.modeToggleSuffix",
                                     };
-                                    ui.small(view.t(suffix));
+                                    ui.label(RichText::new(view.t(suffix)).size(12.0).weak());
                                 }
                             });
-                            let controls = |ui: &mut Ui| {
+                            ui.vertical_centered(|ui| {
                                 if let Some(next) = self.recorder(ui, view, command, binding) {
                                     view.run(command, json!({"binding":next}), REFRESH);
                                 }
-                            };
-                            if single_line {
-                                ui.with_layout(Layout::right_to_left(Align::Center), controls);
-                            } else {
-                                ui.scope(controls);
-                            }
+                            });
                         });
                         if field == "skipAutoStyleHotkey" {
                             self.toggle(
