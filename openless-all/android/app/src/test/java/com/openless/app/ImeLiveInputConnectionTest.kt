@@ -27,6 +27,33 @@ import java.util.concurrent.TimeUnit
 @LooperMode(LooperMode.Mode.PAUSED)
 class ImeLiveInputConnectionTest {
     private fun <T> done(future:CompletableFuture<T>):T {shadowOf(Looper.getMainLooper()).idle();return future.get(5,TimeUnit.SECONDS)}
+
+    @Test fun draftReadsReuseMonitoredProofAndRefreshOnlyAfterEditorChanges() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val edit = EditText(owner.get()).apply { setText("汉字"); setSelection(2) }
+            owner.get().setContentView(edit)
+            var reads = 0
+            val spy = object : InputConnectionWrapper(requireNotNull(edit.onCreateInputConnection(EditorInfo())), false) {
+                override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): ExtractedText? {
+                    reads++
+                    return super.getExtractedText(request,flags)
+                }
+            }
+            val port = AndroidImeLivePort(spy,"10",{true},{true})
+            val before = requireNotNull(done(port.capture()))
+            repeat(40) { assertSame(before,done(port.captureDraft())) }
+            assertEquals(1,reads)
+            assertFalse(port.observeSelection(2,2,-1,-1))
+            edit.setSelection(1)
+            assertTrue(port.observeSelection(1,1,-1,-1))
+            val after = requireNotNull(done(port.captureDraft()))
+            assertEquals("汉",after.before)
+            assertNotEquals(before.state.getString("document_revision"),after.state.getString("document_revision"))
+            assertEquals(2,reads)
+            assertNotNull(done(port.capture())) // strict write/document proof path never uses the draft cache
+            assertEquals(3,reads)
+        }
+    }
     private fun grant(snapshot:ImeLiveSnapshot,text:String,transaction:String="1",undo:Boolean=false):JSONObject = JSONObject()
         .put("scope",JSONObject().put("session","1").put("generation","1").put("revision",transaction))
         .put("token",JSONObject().put("session","1").put("transaction",transaction).put("attempt","1"))

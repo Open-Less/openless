@@ -60,7 +60,6 @@ internal class ImeCandidateStrip(
     private data class Display(val items: List<Item>, val preedit: CharSequence?, val hint: String?, val composition: Any?)
     private val exposure = ImeExposureLease<Item> { it.identity }
     private var exposureKey: Any? = null
-    private val exposedWidths = mutableMapOf<Pair<String,String>,Int>()
     private var hasSingleChars = false
     private var hasMultiChars = false
     private val displayLease = ImeDisplayLease<Display>(uiTrace)
@@ -75,6 +74,7 @@ internal class ImeCandidateStrip(
             lastScrollX = scroll.scrollX; lastScrollY = expandedScroll.scrollY
             if (stableFrames >= 2) {
                 displayLease.release()?.let { applyDisplay(it); uiTrace.record(ImeUiTrace.Event.LEASE_APPLY) }
+                loadNearEnd()
             } else postOnAnimation(this)
         }
     }
@@ -117,7 +117,10 @@ internal class ImeCandidateStrip(
     private val rowTrack = FrameLayout(context)
     private var rowGeometryItems: List<Item>? = null
     private var rowGeometryStyle = ""
-    private var rowOffsets = intArrayOf(0)
+    private val rowOffsets = mutableListOf(0)
+    private val rowBatch = 16
+    internal val measuredRowCount: Int get() = rowOffsets.lastIndex
+    private val candidatePrefs = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
     private val rowMeasurePaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val expand = ExpandChevronButton(context)
     private var dismissPrediction: (() -> Unit)? = null
@@ -159,7 +162,6 @@ internal class ImeCandidateStrip(
     private var interactionDisabled = false
     private var isExpanded = false
     private var hadItems = false
-    private var measurementStyle: String? = null
     private var loadMore: (() -> Unit)? = null
     private var pageRequested = false
     private var paginationSource: Any? = null
@@ -185,7 +187,7 @@ internal class ImeCandidateStrip(
         val nearEnd = if (isExpanded) {
             expandedScroll.height > 0 && expandedContent.height - expandedScroll.scrollY - expandedScroll.height <= dp(120)
         } else {
-            scroll.width > 0 && row.width - scroll.scrollX - scroll.width <= dp(120)
+            rowOffsets.size > items.size && scroll.width > 0 && row.width - scroll.scrollX - scroll.width <= dp(120)
         }
         if (nearEnd) loadMore?.let { pageRequested = true; it() }
     }
@@ -318,7 +320,6 @@ internal class ImeCandidateStrip(
         if (next != null) {
             if (displayLease.active) { displayLease.offer(next); return@Runnable }
             uiTrace.record(ImeUiTrace.Event.SNAPSHOT_APPLY)
-            if (exposureKey != next.composition || next.composition == null) exposedWidths.clear()
             if (exposureKey != next.composition) hardwareId = null
             exposureKey = next.composition
             items = exposure.offer(next.composition,next.items) { it.copy(select={},forget=null,authorized=false) }
@@ -421,41 +422,49 @@ internal class ImeCandidateStrip(
         updateHint()
     }
 
-    private fun reconcileRow() {
-        val gear = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE).getInt("ime_candidate_size", 1)
+    private fun reconcileRow(ensureIndex: Int = -1) {
+        val gear = candidatePrefs.getInt("ime_candidate_size", 1)
         val style = "$displayFamily:$gear:${resources.displayMetrics.density}:${resources.configuration.fontScale}:${resources.configuration.locales.toLanguageTags()}"
         val styleChanged = rowGeometryStyle != style
         if (rowGeometryItems !== items || styleChanged) {
             val previous = rowGeometryItems
             var start = 0
-            if (!styleChanged && previous != null) while (start < minOf(items.size, previous.size) && previous[start].label == items[start].label) start++
+            if (!styleChanged && previous != null) while (start < minOf(items.size, rowOffsets.lastIndex) && previous[start].label == items[start].label) start++
+            rowOffsets.subList(start + 1, rowOffsets.size).clear()
+            if (styleChanged) widthCache.clear()
             rowGeometryItems = items; rowGeometryStyle = style
             rowMeasurePaint.typeface = Typeface.create(displayFamily, Typeface.NORMAL)
             rowMeasurePaint.textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
                 semanticTokens.typography.candidateSp(gear), resources.displayMetrics)
             rowMeasurePaint.textLocales = resources.configuration.locales
-            rowOffsets = rowOffsets.copyOf(items.size + 1)
+        }
+        val viewport = scroll.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val scrollEnd = scroll.scrollX + viewport + dp(120) - rowTrack.left
+        val measuredCount = rowOffsets.lastIndex
+        if (measuredCount < items.size && (measuredCount == 0 || rowOffsets.last() <= scrollEnd || ensureIndex >= measuredCount)) {
+            // Exact widths only for the loaded prefix. Extend as the viewport approaches it;
+            // unlike estimated offsets, this doesn't jump under a stationary finger.
             val locales = resources.configuration.locales.toLanguageTags()
-            for (index in start until items.size) {
+            val end = minOf(items.size, maxOf(measuredCount + rowBatch, ensureIndex + 1))
+            for (index in measuredCount until end) {
                 val item = items[index]
                 val key = with(rowMeasurePaint) { ImeNaturalWidthCache.Key(item.label, typeface, textSize, textScaleX,
                     textSkewX, letterSpacing, locales, fontFeatureSettings, flags, layoutDirection) }
                 val measured = widthCache.width(key) { android.text.Layout.getDesiredWidth(item.label, rowMeasurePaint) }
                 val natural = kotlin.math.ceil(measured.toDouble()).toInt() + dp(24)
-                rowOffsets[index + 1] = rowOffsets[index] + maxOf(dp(42), natural) + dp(2)
+                rowOffsets.add(rowOffsets.last() + maxOf(dp(42), natural) + dp(2))
             }
-            if (rowTrack.layoutParams.width != rowOffsets.last())
-                rowTrack.layoutParams = rowTrack.layoutParams.apply { width = rowOffsets.last() }
         }
-        val viewport = scroll.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        if (rowTrack.layoutParams.width != rowOffsets.last())
+            rowTrack.layoutParams = rowTrack.layoutParams.apply { width = rowOffsets.last() }
         // Fling/resize may briefly report an overscrolled offset. Keep the
         // terminal viewport bound rather than emptying the pool past the end.
         val viewportStart = (scroll.scrollX - rowTrack.left).coerceIn(0, (rowOffsets.last() - viewport).coerceAtLeast(0))
         val left = (viewportStart - dp(80)).coerceAtLeast(0)
         val right = viewportStart + viewport + dp(80)
-        // Binary search the full logical track; no prefix cap, even for long lists.
+        // Binary search the measured prefix; the rest is reached incrementally.
         fun at(pixel: Int): Int {
-            var lo = 0; var hi = items.size
+            var lo = 0; var hi = rowOffsets.lastIndex
             while (lo < hi) {
                 val mid = (lo + hi) ushr 1
                 if (rowOffsets[mid + 1] <= pixel) lo = mid + 1 else hi = mid
@@ -463,7 +472,7 @@ internal class ImeCandidateStrip(
             return lo
         }
         val start = at(left)
-        val end = (at(right) + 1).coerceAtMost(items.size)
+        val end = (at(right) + 1).coerceAtMost(rowOffsets.lastIndex)
         val count = (end - start).coerceAtLeast(0)
         for (poolIndex in 0 until count) {
             val index = start + poolIndex
@@ -578,19 +587,14 @@ internal class ImeCandidateStrip(
         val view = slot.view ?: return
         val item = slot.item ?: return
         if (view.text.toString() != item.label) { view.text = item.label; uiTrace.record(ImeUiTrace.Event.SET_TEXT) }
-        val gear = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE).getInt("ime_candidate_size", 1)
+        val gear = candidatePrefs.getInt("ime_candidate_size", 1)
         val scale = resources.displayMetrics.density / 3f
-        val style = "$displayFamily:$gear:$scale:${resources.configuration.fontScale}:${resources.configuration.locales.toLanguageTags()}"
-        if (measurementStyle != style) { widthCache.clear(); measurementStyle = style }
-        view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, semanticTokens.typography.candidateSp(gear))
+        if (slot.styleGear != gear) view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, semanticTokens.typography.candidateSp(gear))
         view.tag = if (expanded) "ime-cand-expanded-${slot.index}" else "ime-cand-${slot.index}"
-        view.contentDescription = item.label
+        if (view.contentDescription != item.label) view.contentDescription = item.label
         val isPrimary = slot.index == 0 && !expanded
-        // Consistent breathing room for every chip, including the first candidate.
-        view.gravity = Gravity.CENTER
-        view.setPadding(dp(12), 0, dp(12), 0)
-        view.setTextColor(if (isPrimary) palette.accent else palette.text)
-        view.typeface = Typeface.create(displayFamily, Typeface.NORMAL)
+        val color = if (isPrimary) palette.accent else palette.text
+        if (view.currentTextColor != color) view.setTextColor(color)
         val styleWidth = (scale * 1080).toInt()
         if (slot.styleWidth != styleWidth || slot.styleGear != gear) {
             slot.styleWidth = styleWidth; slot.styleGear = gear
@@ -604,20 +608,13 @@ internal class ImeCandidateStrip(
                 addState(intArrayOf(), chip(softKey))
             }
         }
-        if (!expanded) {
-            val key = item.identity.source to item.identity.presentationId
-            // Capture natural geometry only after a visible layout; never inherit a recycled slot's width.
-            val frozen = exposedWidths[key]
-            val desired = frozen ?: LayoutParams.WRAP_CONTENT
-            if (view.layoutParams != null && view.layoutParams.width != desired) view.layoutParams = view.layoutParams.apply { width=desired }
-        }
         applyCandidateInteractive(view, slot, expanded)
     }
 
     private fun createCandidateView(slot: Slot, expanded: Boolean): TextView {
         uiTrace.record(ImeUiTrace.Event.VIEW_CREATE)
         val view = TextView(context).apply {
-            textSize = when(context.getSharedPreferences("openless_ime_ui",Context.MODE_PRIVATE).getInt("ime_candidate_size",1)){0->15f;2->22f;else->18f} - if(expanded)1f else 0f
+            typeface = Typeface.create(displayFamily, Typeface.NORMAL)
             gravity = Gravity.CENTER
             includeFontPadding = false
             maxLines = 1
@@ -637,11 +634,6 @@ internal class ImeCandidateStrip(
                 MotionEvent.ACTION_UP -> if (event.x < 0 || event.y < 0 || event.x >= view.width || event.y >= view.height) pressedItem = null
             }
             false
-        }
-        if (!expanded) view.addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ ->
-            val item = slot.item
-            if (exposureKey != null && item != null && view.width > 0)
-                exposedWidths.putIfAbsent(item.identity.source to item.identity.presentationId,view.width)
         }
         view.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v:View) {}
@@ -786,8 +778,9 @@ internal class ImeCandidateStrip(
         } else {
             IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        rowSlots.forEach { slot -> slot.view?.let { applyCandidateInteractive(it, slot, false) } }
-        expandedSlots.forEach { slot -> slot.view?.let { applyCandidateInteractive(it, slot, true) } }
+        // Applying focusability can synchronously scroll and extend a slot pool.
+        for (i in rowSlots.indices) rowSlots.getOrNull(i)?.let { slot -> slot.view?.let { applyCandidateInteractive(it, slot, false) } }
+        for (i in expandedSlots.indices) expandedSlots.getOrNull(i)?.let { slot -> slot.view?.let { applyCandidateInteractive(it, slot, true) } }
     }
 
     private fun applyCandidateInteractive(view: TextView, slot: Slot, expanded: Boolean) {
@@ -847,7 +840,7 @@ internal class ImeCandidateStrip(
             if (top < y || top + dp(46) > y + expandedScroll.height) expandedScroll.scrollTo(0, top)
             reconcileExpanded()
         } else {
-            reconcileRow(); scroll.scrollTo(rowTrack.left + rowOffsets[index], 0); reconcileRow()
+            reconcileRow(index); scroll.scrollTo(rowTrack.left + rowOffsets[index], 0); reconcileRow()
         }
         applyInteractiveStates()
         (if (isExpanded) expandedSlots else rowSlots).firstOrNull { it.index == index }?.view?.let {

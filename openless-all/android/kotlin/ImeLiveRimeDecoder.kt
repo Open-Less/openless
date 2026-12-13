@@ -14,23 +14,49 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     override val fullPinyinRecall: Boolean = pinyin && scheme == "full",
 ) : ImeLiveDecoder {
     private val app = context.applicationContext
-    private class Job(val raw: String, val prefixOnly: Boolean, val future: CompletableFuture<List<String>>)
+    private class Job(val raw: String, val prefixOnly: Boolean, val glide: Boolean, val future: CompletableFuture<List<String>>)
     private val pending = AtomicReference<Job?>(null)
     private val running = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private var session = ""
     private var sessionGeneration = -1L
+    private var supportsSetSpelling = true
     private val isWubi = scheme == "wubi86" || scheme == "wubi98"
+    private val contextRefreshPending = AtomicBoolean(false)
+    @Volatile private var contextRefreshAfter = 0L
+    @Volatile private var contextWords = emptyMap<String,List<String>>()
+    private fun contextCompletions(): List<String> {
+        val sources = listOf("contacts", "calendar").filter { ImeContextSources.allowed(app, it) }
+        if (sources.isEmpty()) {
+            contextWords = emptyMap()
+            contextRefreshAfter = 0L
+            return emptyList()
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now >= contextRefreshAfter && contextRefreshPending.compareAndSet(false,true)) {
+            contextWorker.execute {
+                try { if (!closed.get()) contextWords = sources.associateWith { ImeContextSources.read(app,it) } }
+                finally { contextRefreshAfter = android.os.SystemClock.elapsedRealtime() + 10_000L; contextRefreshPending.set(false) }
+            }
+        }
+        return sources.flatMap { contextWords[it].orEmpty() }
+    }
+    private companion object {
+        val contextWorker = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+            Thread(task,"OpenLessImeContext").apply { isDaemon = true }
+        }
+    }
     @Volatile private var hints: Map<String, String> = emptyMap()
     fun label(raw: String, text: String): String = if (isWubi) hints["$raw\u0000$text"]?.let { "$text $it" } ?: text else text
     override fun decode(raw: String): CompletableFuture<List<String>> = submit(raw, prefixOnly = false)
     override fun decodePrefix(raw: String): CompletableFuture<List<String>> = submit(raw, prefixOnly = true)
+    override fun decodeGlide(raw: String): CompletableFuture<List<String>> = submit(raw, prefixOnly = false, glide = true)
 
-    private fun submit(raw: String, prefixOnly: Boolean): CompletableFuture<List<String>> {
+    private fun submit(raw: String, prefixOnly: Boolean, glide: Boolean = false): CompletableFuture<List<String>> {
         val result = CompletableFuture<List<String>>()
         if (isWubi && !Regex("[a-z]{1,4}").matches(raw)) { result.complete(emptyList()); return result }
         if (!pinyin || closed.get() || !Regex("[a-z'][a-z']{0,127}[，。！？；：、,.!?;:]?").matches(raw)) { result.complete(emptyList()); return result }
-        pending.getAndSet(Job(raw, prefixOnly, result))?.future?.complete(emptyList())
+        pending.getAndSet(Job(raw, prefixOnly, glide, result))?.future?.complete(emptyList())
         schedule(); return result
     }
     override fun predict(before: String): CompletableFuture<List<String>> {
@@ -63,21 +89,36 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             sessionGeneration = generation()
                         }
                         val input = job.raw.takeWhile { it in 'a'..'z' || it=='\'' }; val suffix = job.raw.substring(input.length)
-                        fun replay(): org.json.JSONObject? {
-                            request("clear", session, "")
-                            for (c in input) { if (closed.get() || pending.get() != null) return null
-                                if (request("key", session, c.code.toString()).optString("commit").isNotEmpty()) return null }
-                            return request("candidates", session, "")
+                        fun superseded() = closed.get() || pending.get() != null
+                        fun resetSpelling(): org.json.JSONObject? {
+                            if (superseded()) return null
+                            if (supportsSetSpelling && !isWubi) {
+                                val state = runCatching { request("set_spelling", session, input) }.getOrNull()
+                                if (state?.has("revision") == true) return state
+                                supportsSetSpelling = false // compatibility with older packaged Rime bridges
+                            }
+                            var state = request("clear", session, "")
+                            for (c in input) {
+                                if (superseded()) return null
+                                state = request("key", session, c.code.toString())
+                                if (state.optString("commit").isNotEmpty()) return null
+                            }
+                            return state
                         }
-                        val state = replay(); val rows = state?.optJSONArray("candidates")
+                        val state = resetSpelling()?.let { request("candidates", session, "") }
+                        val rows = state?.optJSONArray("candidates")
                         val valid = mutableListOf<String>()
                         val codes = mutableMapOf<String, String>()
-                        if (rows != null) for (index in 0 until minOf(rows.length(), 128)) {
+                        if (rows != null) for (index in 0 until minOf(rows.length(), if (job.glide) 12 else 128)) {
                             val label = rows.getString(index)
                             if (job.prefixOnly && (label.length != 1 || !isPinyinHan(label[0]))) continue
-                            val fresh = replay() ?: break
-                            if (fresh.optJSONArray("candidates")?.optString(index) != label) continue
-                            var chosen = request("select_absolute", session, "$index@${fresh.getLong("revision")}")
+                            if (superseded()) break
+                            // The exact, non-learning schema has deterministic order for identical
+                            // input. No need to enumerate the whole menu again for each selection.
+                            val fresh = if (index == 0) state else resetSpelling() ?: break
+                            val revision = if (fresh.has("revision")) fresh.getLong("revision")
+                                else request("state", session, "").optLong("revision", state.getLong("revision"))
+                            var chosen = request("select_absolute", session, "$index@$revision")
                             // A segmented Rime choice may select only the first syllable.
                             // Finish it inside this private, non-learning session so the actor
                             // receives a whole-query sentence, never a partial consume claim.
@@ -91,13 +132,14 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             if (committed.isNotEmpty() && chosen.optString("input").isEmpty() &&
                                 (!fullPinyinRecall || !segmented || committed.all(::isPinyinHan))) {
                                 valid.add(committed + suffix)
-                                if (job.prefixOnly && valid.size == 16) break
+                                if ((job.prefixOnly && valid.size == 16) || (job.glide && valid.count { it.any(::isPinyinHan) } == 3)) break
                                 if (isWubi) codes["${job.raw}\u0000$label"] = state?.optJSONArray("comments")?.optString(index).orEmpty().ifEmpty { "〔${job.raw}〕" }
                             }
                         }
+                        if (superseded()) { job.future.complete(emptyList()); continue }
                         hints = codes
-                        job.future.complete(if (job.prefixOnly) valid else ImeContactNames.complete(job.raw,valid,
-                            (ImeContactNames.names(app) + ImeContextSources.read(app,"contacts") + ImeContextSources.read(app,"calendar")).distinct()))
+                        job.future.complete(if (job.prefixOnly || job.glide) valid else ImeContactNames.complete(job.raw,valid,
+                            (ImeContactNames.names(app) + contextCompletions()).distinct()))
                     } catch (_: Exception) { if (session.isNotEmpty() && sessionGeneration == generation()) runCatching { request("destroy",session, "") }; session = ""; job.future.complete(emptyList()) }
                 }
             } finally {

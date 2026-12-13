@@ -13,20 +13,34 @@ import java.util.UUID
 /** One independent, local-only source group. Never passed to ASR/provider/settings sync. */
 internal object ImeContactNames {
     private var epoch=0L
+    @Volatile private var publishedGeneration = 0L
+    private var cachedGroup: Pair<File, JSONObject?>? = null
     private fun file(context:Context)=AtomicFile(File(context.noBackupFilesDir,"ime-contact-names-v1.json"))
     fun permitted(context:Context)=runCatching{context.checkSelfPermission(Manifest.permission.READ_CONTACTS)==PackageManager.PERMISSION_GRANTED}.getOrDefault(false)
     class Lease(private val context:Context) {
-        private val initial=stamp(context)
+        private val initialGeneration = publishedGeneration
+        private val initiallyPermitted = permitted(context)
         private var revoked=false
-        @Synchronized fun valid():Boolean { if(stamp(context)!=initial)revoked=true;return !revoked }
+        @Synchronized fun valid():Boolean {
+            if (publishedGeneration != initialGeneration || permitted(context) != initiallyPermitted) revoked = true
+            return !revoked
+        }
     }
     fun lease(context:Context)=Lease(context.applicationContext)
     @Synchronized fun cancelImports():Long { epoch++;return epoch }
     @Synchronized fun isCurrent(token:Long)=token==epoch
-    @Synchronized fun clear(context:Context) { epoch++;file(context).delete() }
+    @Synchronized fun clear(context:Context) {
+        epoch++; publishedGeneration++; cachedGroup = null; file(context).delete()
+    }
     private fun group(context:Context):JSONObject? {
         if(!permitted(context))return null
-        return runCatching { val f=file(context);if(f.baseFile.length()>131072)return null;JSONObject(f.openRead().bufferedReader().use{it.readText()}) }.getOrNull()
+        val f = file(context)
+        cachedGroup?.takeIf { it.first == f.baseFile }?.let { return it.second }
+        val parsed = runCatching {
+            if (f.baseFile.length() > 131072) null else JSONObject(f.openRead().bufferedReader().use { it.readText() })
+        }.getOrNull()
+        cachedGroup = f.baseFile to parsed
+        return parsed
     }
     @Synchronized fun stamp(context:Context):String = if(!permitted(context))"denied" else group(context)?.optString("generation")?:"empty"
     @Synchronized fun names(context:Context):List<String> {
@@ -56,7 +70,9 @@ internal object ImeContactNames {
         val json=JSONObject().put("source","contacts_local_v1").put("generation",UUID.randomUUID().toString()).put("names",JSONArray(normalize(names)))
         val f=file(context);val stream=f.startWrite()
         try{stream.write(json.toString().toByteArray(Charsets.UTF_8));f.finishWrite(stream)}catch(e:Exception){f.failWrite(stream);throw e}
-        if(!permitted(context)){f.delete();return false}
+        publishedGeneration++
+        if(!permitted(context)){cachedGroup=null;f.delete();return false}
+        cachedGroup = f.baseFile to json
         return true
     }
     /** Preserve decoder order and append context completions without dropping the long tail. */

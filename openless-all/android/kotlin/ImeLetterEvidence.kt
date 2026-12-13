@@ -45,9 +45,33 @@ internal object ImePinyinPrior {
 internal class ImeGlideBuffer {
     private val points = FloatArray(512)
     private var count = 0
-    fun add(x: Float, y: Float) {
-        if (count < 256) { points[count*2] = x; points[count*2+1] = y }
-        if (count <= 256) count++
+    private var firstKey = '\u0000'
+    private var lastKey = '\u0000'
+    private var crossedKey = false
+    private var distance = 0f
+    val isGlide: Boolean get() = crossedKey && distance >= .085f
+
+    fun add(x: Float, y: Float, key: Char = '\u0000') {
+        if (count == 0) firstKey = key else {
+            val dx = x - points[(count-1)*2]
+            val dy = y - points[(count-1)*2+1]
+            val step = kotlin.math.sqrt(dx*dx + dy*dy)
+            if (step < .003f && key == lastKey) return
+            distance += step
+            crossedKey = crossedKey || key != firstKey
+        }
+        if (count == 256) {
+            // Keep the start and decimate, rather than dropping an entire slow stroke.
+            for (i in 1 until 128) {
+                points[i*2] = points[i*4]; points[i*2+1] = points[i*4+1]
+            }
+            count = 128
+        }
+        lastKey = key
+        points[count*2] = x; points[count*2+1] = y; count++
     }
-    fun finish() = if (count > 256) emptyList() else List(count) { points[it*2] to points[it*2+1] }
+    inline fun forEachPoint(draw: (Int, Float, Float) -> Unit) {
+        for (i in 0 until count) draw(i, points[i*2], points[i*2+1])
+    }
+    fun finish() = List(count) { points[it*2] to points[it*2+1] }
 }

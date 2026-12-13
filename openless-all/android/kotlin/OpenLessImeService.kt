@@ -191,7 +191,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 ImeFrameTrace.mark("OL.ime.engine")
                 val presentation = model.presentationSequence
                 displayMailbox.offer display@{
-                if (liveIme !== model || presentation != model.presentationSequence) return@display
+                if (liveIme !== model || !model.canPresent(presentation)) return@display
                 if(!contactsLease.valid()){liveQuarantined=true;stopLiveIme();updateStatus("联系人来源或授权已变更，请重新聚焦");return@display}
                 typingPanel?.setStudioOwner(model)
                 typingPanel?.showHandwritingKeyboard(selectedKeyboardChoice() == "handwriting")
@@ -1132,6 +1132,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onDestroy() {
+        keyFeedbackWorker.shutdownNow()
         stopFrameMetrics()
         stopLiveIme(); liveImeSerial++
         draftBar?.cancelInteractions()
@@ -1643,7 +1644,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             },
             collectLetterTrace = { liveIme?.blocked == false && !liveQuarantined && !recording && !processing },
             allowPinyinShadow = { latinInputMode == LatinInputMode.PINYIN && inputMode == InputMode.ENGLISH && personalizedLearningAllowed() && !liveQuarantined && !recording && !processing },
-            preferGlide = { liveIme?.blocked == false && (ImeLetterGestureMode.read(getSharedPreferences("openless_ime_ui", MODE_PRIVATE))==ImeLetterGestureMode.Glide) },
+            preferGlide = { liveIme?.let { !it.blocked && it.glideEnabled } == true },
             onToolbarVoice = ::startToolbarDictation,
             onToolbarSettings = ::openKeyboardSettings,
             onHideKeyboard = ::hideKeyboardPanel,
@@ -1681,10 +1682,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             },
             onLetterTouch = { key, x, y, trace ->
                 val actor = liveIme
-                if (actor == null) false else if (dictationEditingLocked()) true else {
-                    val prefs = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
-                    if (ImeLetterGestureMode.read(prefs)==ImeLetterGestureMode.Glide && trace.size >= 4 &&
-                        trace.zipWithNext().sumOf { (a,b) -> kotlin.math.hypot((a.first-b.first).toDouble(), (a.second-b.second).toDouble()) } > 0.3) actor.glide(trace)
+                if (actor == null) false else if (dictationEditingLocked() || pendingKeyboardChoice != null || liveQuarantined) true else {
+                    if (trace.isNotEmpty()) { actor.glide(trace); consumeShiftOnce() }
                     else { actor.input(key); actor.touch(key.lowercase(), x, y); consumeShiftOnce() }
                     true
                 }
@@ -2457,12 +2456,27 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private fun performKeyHaptic() = performSemanticHaptic(ImeFeedbackIntent.TAP)
 
-    private var lastFeedbackAt = -100L
+    // Sound/vibration services can block on binder. Keep at most one pending
+    // pulse; playing a backlog after a slow vendor service feels like ghost taps.
+    private val keyFeedbackWorker = java.util.concurrent.ThreadPoolExecutor(
+        1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+        java.util.concurrent.ArrayBlockingQueue(1),
+        { task -> Thread(task, "OpenLessImeFeedback").apply { isDaemon = true } },
+        java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy(),
+    )
+    @Volatile private var lastFeedbackAt = -100L
     private fun performSemanticHaptic(intent: ImeFeedbackIntent) {
         if (!isInputViewShown) return
         val now = android.os.SystemClock.uptimeMillis()
         if (now - lastFeedbackAt < 25L) return
         lastFeedbackAt = now
+        keyFeedbackWorker.execute {
+            if (now != lastFeedbackAt || android.os.SystemClock.uptimeMillis() - now > 65L) return@execute
+            playKeyFeedback(intent)
+        }
+    }
+
+    private fun playKeyFeedback(intent: ImeFeedbackIntent) {
         val preferences = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
         if(preferences.getBoolean("ime_key_sound",false)) runCatching {
             (getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager).playSoundEffect(android.media.AudioManager.FX_KEY_CLICK)
@@ -2906,6 +2920,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        lastFeedbackAt = -100L
+        keyFeedbackWorker.queue.clear()
         clipboardReaderEpoch = null
         dangerousEditorRevision++
         displayMailbox.cancel()
@@ -3056,10 +3072,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             if(!speechFinished){p.observeSelection(newSelStart,newSelEnd,candidatesStart,candidatesEnd);if(!p.valid){speechNativeAllowed=false;speechDraft?.revoke()}}
         }
         liveImePort?.let { port ->
-            if (!port.writing) {
-                val old = port.last?.state?.toString(); val next = port.readNow()?.state?.toString()
-                if (old != next) liveIme?.observeExternalChange()
-            }
+            if (port.observeSelection(newSelStart, newSelEnd, candidatesStart, candidatesEnd)) liveIme?.observeExternalChange()
             return
         }
         if (draftEdit == null) invalidateEnglishAutoTextSelection(newSelStart, newSelEnd)

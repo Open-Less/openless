@@ -163,12 +163,15 @@ class ImeSevenFixesRegressionTest {
             fun textCount(v: View): Int = (if (v is TextView) 1 else 0) + if (v is ViewGroup) (0 until v.childCount).sumOf { textCount(v.getChildAt(it)) } else 0
             val initial = textCount(strip)
             assertTrue("only viewport slots: $initial", initial < 30)
+            assertTrue("do not shape all 600 items on submit", strip.measuredRowCount in 1..20)
             for (index in listOf(0, 129, 350, 599)) {
-                if (index > 0) {
-                    // Exercise full-range scroll jumps as well as ordinary viewport recycling.
-                    val offsets = ImeCandidateStrip::class.java.getDeclaredField("rowOffsets").apply { isAccessible = true }.get(strip) as IntArray
-                    scroll.scrollTo(offsets[index], 0)
-                    layout(strip, w = 600, h = 100)
+                // Advance through the viewport in finger-sized steps, growing the logical track
+                // in place without materializing the candidates passed along the way.
+                repeat(if (index == 0) 0 else 200) {
+                    if (strip.findViewWithTag<View>("ime-cand-$index") == null) {
+                        scroll.scrollBy(scroll.width / 2, 0)
+                        layout(strip, w = 600, h = 100)
+                    }
                 }
                 val view = strip.findViewWithTag<TextView>("ime-cand-$index")
                 assertNotNull("reachable $index", view); view.performClick(); assertEquals(index, selected)

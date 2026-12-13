@@ -95,8 +95,11 @@ class ImeAudit63Test {
     @Test fun legalPrefixesAndBoundedGlide() {
         assertTrue('g' in ImePinyinPrior.after("nizhuan")); assertTrue('h' in ImePinyinPrior.after("ni'z"))
         assertTrue(ImePinyinPrior.after("xyz!").isEmpty())
-        val path = ImeGlideBuffer(); repeat(256) { path.add(.1f,.2f) }
-        assertEquals(256,path.finish().size); path.add(.1f,.2f); assertTrue(path.finish().isEmpty())
+        val path = ImeGlideBuffer(); repeat(300) { path.add(.1f,.2f,'q') }
+        assertFalse(path.isGlide); assertEquals(1,path.finish().size)
+        repeat(512) { path.add(if (it % 2 == 0) .8f else .5f,.5f,'h') }
+        assertTrue(path.isGlide); assertTrue(path.finish().size in 2..256)
+        assertEquals(.1f to .2f,path.finish().first()); assertEquals(.5f to .5f,path.finish().last())
     }
     @Test fun menuReopensOnZeroAndFloatingBodyExcludesPill() {
         Robolectric.buildActivity(android.app.Activity::class.java).setup().use { owner ->

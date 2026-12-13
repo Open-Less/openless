@@ -20,6 +20,9 @@ class AndroidImeLivePort(private val connection: InputConnection, private val ed
     private var fingerprint = ""
     @Volatile var writing = false; private set
     var last: ImeLiveSnapshot? = null; private set
+    private var snapshotDirty = true
+    private var selectionStart = -1
+    private var selectionEnd = -1
     private var claim: ((ImeLiveSnapshot) -> Boolean)? = null
     private var receipt = ImeLiveReceipt("not_applied", null, "")
     private val backend = ImeBackendExecutor(object : ImeInputConnectionPort {
@@ -36,6 +39,7 @@ class AndroidImeLivePort(private val connection: InputConnection, private val ed
     }, enabled = true)
     fun readNow(): ImeLiveSnapshot? {
         if (Looper.myLooper() != Looper.getMainLooper() || !alive() || !normalField()) return null
+        snapshotDirty = true
         val request = ExtractedTextRequest().apply { token = monitorToken; hintMaxChars = 4096; hintMaxLines = 128; flags = 1 }
         val extracted = connection.getExtractedText(request, InputConnection.GET_EXTRACTED_TEXT_MONITOR) ?: return null
         val chars = extracted.text ?: return null
@@ -60,6 +64,8 @@ class AndroidImeLivePort(private val connection: InputConnection, private val ed
             .put("field", "normal").put("verified", true).put("composing_region", false).put("document", text)
         val before = text.substring(0, a).codePoints().toArray().takeLast(128).joinToString("") { String(Character.toChars(it)) }
         val after = text.substring(b).codePoints().toArray().take(128).joinToString("") { String(Character.toChars(it)) }
+        selectionStart = a; selectionEnd = b
+        snapshotDirty = false
         return ImeLiveSnapshot(state, before, after).also { last = it }
     }
     /** Text monitor notices external edits even when the caret did not move / text later ABA
@@ -72,8 +78,21 @@ class AndroidImeLivePort(private val connection: InputConnection, private val ed
             value.text==null||value.text.length>4096||value.text.toString()!=known.getString("document")||
             minOf(value.selectionStart,value.selectionEnd).let { it<0||it>value.text.length||value.text.toString().codePointCount(0,it)!=known.getJSONObject("selection").getInt("start") }||
             maxOf(value.selectionStart,value.selectionEnd).let { it<0||it>value.text.length||value.text.toString().codePointCount(0,it)!=known.getJSONObject("selection").getInt("end") }
-        if(changed)version++
-        return changed
+        return changed && invalidateSnapshot()
+    }
+
+    fun observeSelection(start: Int, end: Int, composingStart: Int, composingEnd: Int): Boolean {
+        if (writing || translationComposing || last == null) return false
+        val changed = minOf(start, end) != selectionStart || maxOf(start, end) != selectionEnd ||
+            composingStart >= 0 || composingEnd >= 0
+        return changed && invalidateSnapshot()
+    }
+
+    private fun invalidateSnapshot(): Boolean {
+        val newlyDirty = !snapshotDirty
+        snapshotDirty = true
+        version++ // including ABA changes before the next full proof
+        return newlyDirty
     }
     private var translationComposing = false
     private var translationDocument = ""
@@ -124,6 +143,11 @@ class AndroidImeLivePort(private val connection: InputConnection, private val ed
         }
     }
     override fun capture(): CompletableFuture<ImeLiveSnapshot?> = onMain { clearTranslationPreview(); readNow() }
+    override fun captureDraft(): CompletableFuture<ImeLiveSnapshot?> = onMain {
+        if (!alive() || !normalField()) null
+        else if (snapshotDirty || translationComposing) { clearTranslationPreview(); readNow() }
+        else last
+    }
     override fun execute(grant: JSONObject, claim: (ImeLiveSnapshot) -> Boolean): CompletableFuture<ImeLiveReceipt> = onMain {
         val scope=grant.getJSONObject("scope"); val token=grant.getJSONObject("token"); val range=grant.getJSONObject("replace")
         val kind=grant.getString("kind")

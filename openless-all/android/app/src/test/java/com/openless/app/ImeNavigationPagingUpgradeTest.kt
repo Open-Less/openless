@@ -54,7 +54,15 @@ class ImeNavigationPagingUpgradeTest {
                 else (scroller as HorizontalScrollView).scrollTo(scroller.getChildAt(0).width-scroller.width-60,0)
                 scrollChanged(scroller);assertEquals(0,requests)
                 root.visibility=View.VISIBLE
-                repeat(5){scrollChanged(scroller)}
+                fun reachLoadedEnd() {
+                    repeat(10) {
+                        layout(root,500,260)
+                        if (scroller is ScrollView) scroller.scrollTo(0, 100_000)
+                        else (scroller as HorizontalScrollView).scrollTo(100_000, 0)
+                        scrollChanged(scroller)
+                    }
+                }
+                reachLoadedEnd()
                 assertEquals(1,requests)
                 val before=if(expanded)scroller.scrollY else scroller.scrollX
                 strip.setPagination(loader = { requests++ })
@@ -64,8 +72,7 @@ class ImeNavigationPagingUpgradeTest {
                 assertEquals(before,if(expanded)scroller.scrollY else scroller.scrollX)
                 assertFalse(all(root).filterIsInstance<TextView>().any{it.text.contains("下一页") || it.text.contains("上一页")})
                 // Virtualized candidates outside the viewport are not materialized until scrolled to.
-                if(scroller is ScrollView)scroller.scrollTo(0,100000) else (scroller as HorizontalScrollView).scrollTo(100000,0)
-                repeat(5){scrollChanged(scroller)}
+                reachLoadedEnd()
                 assertTrue(all(root).filterIsInstance<TextView>().any{it.text=="候选词条80"})
                 assertEquals(2,requests)
                 strip.setPagination(null)

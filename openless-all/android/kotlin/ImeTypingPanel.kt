@@ -470,6 +470,7 @@ internal class ImeTypingPanel(
     private val experimentActions=LinearLayout(context).apply{visibility=GONE}
     private val experimentHistory=android.widget.ScrollView(context).apply{visibility=GONE;setBackgroundColor(palette.surface)}
     fun setExperimentalHistory(items:List<Candidate>) {
+        if (items.isEmpty() && experimentHistory.childCount == 0 && experimentHistory.visibility == GONE) return
         experimentHistory.removeAllViews();experimentHistory.visibility=if(items.isEmpty())GONE else VISIBLE
         updateGridAccessibility()
         if(items.isEmpty())return
@@ -518,6 +519,7 @@ internal class ImeTypingPanel(
     fun setExperimentalT9(enabled:Boolean, syllables:List<Candidate>) {
         lastT9Syllables=syllables
         if(symbolHeld || t9DeleteActive || keyboardSwipe.tracking){pendingT9={setExperimentalT9(enabled,syllables)};return}
+        if (!enabled && t9Panel.childCount == 0 && t9Panel.visibility == GONE) return
         t9Panel.removeAllViews();t9Panel.visibility=if(enabled)VISIBLE else GONE
         if(!enabled)return
         val left=LinearLayout(context).apply{orientation=VERTICAL}
@@ -1709,9 +1711,34 @@ internal class ImeTypingPanel(
             var visualActive = false
             val clearLease = if(spec.action == ImeKeyAction.Backspace) acquireClearField() else null
             @Volatile var repeatValid = true
-            val path = if (preferGlide() && collectLetterTrace()) ImeGlideBuffer() else null
+            var path = if (currentLayer == ImeKeyboardLayer.LETTERS && key.letter in 'a'..'z' && preferGlide() &&
+                ImeLetterGestureMode.read(uxPrefs) == ImeLetterGestureMode.Glide && collectLetterTrace()) ImeGlideBuffer() else null
+            var cancelGlideTap = false
+            val trail = if (path != null) ImeGlideBuffer() else null
         }
         private val captures = mutableMapOf<Int, Capture>()
+        private val glidePath = Path()
+        private val glidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = palette.accent; alpha = 190; style = Paint.Style.STROKE
+            strokeWidth = dpf(4f); strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+        }
+        override fun dispatchDraw(canvas: Canvas) {
+            super.dispatchDraw(canvas)
+            for (capture in captures.values) if (capture.path?.isGlide == true) {
+                glidePath.rewind()
+                capture.trail?.forEachPoint { i,x,y ->
+                    if (i == 0) glidePath.moveTo(x*width,y*height) else glidePath.lineTo(x*width,y*height)
+                }
+                canvas.drawPath(glidePath, glidePaint)
+            }
+        }
+        private fun sampleGlide(capture: Capture, x: Float, y: Float) {
+            val buffer = capture.path ?: return
+            val key = hit(x,y)?.takeIf { it.letter in 'a'..'z' } ?: return
+            buffer.add((key.zeroX + x * key.unitX).coerceIn(0f,1f), (key.zeroY + y * key.unitY).coerceIn(0f,1f), key.letter)
+            capture.trail?.add(x/width,y/height)
+            if (buffer.isGlide) { preview.visibility = INVISIBLE; invalidate() }
+        }
         private var layoutRevision = 0L
         private var compositionRevision = 0L
         fun fieldIdentity() = layoutRevision to compositionRevision
@@ -1748,13 +1775,12 @@ internal class ImeTypingPanel(
                 if (arbiter.active) handler.postDelayed(this, 16)
             }
         }
-        private fun normalizedLetter(x: Float, y: Float, buffer: ImeGlideBuffer? = null): Pair<Float, Float>? {
-            if (buffer == null && !collectLetterTrace()) return null
+        private fun normalizedLetter(x: Float, y: Float): Pair<Float, Float>? {
+            if (!collectLetterTrace()) return null
             val key = hit(x, y) ?: return null
             if (key.letter == '\u0000') return null
             val nx = (key.zeroX + x * key.unitX).coerceIn(0f,1f)
             val ny = (key.zeroY + y * key.unitY).coerceIn(0f,1f)
-            if (buffer != null) { buffer.add(nx,ny); return null }
             return nx to ny
         }
         private fun dispatchTouchEffect(effect: ImeTouchArbiter.Effect) {
@@ -1767,7 +1793,8 @@ internal class ImeTypingPanel(
                 ImeTouchArbiter.Action.TAP -> {
                     ImeFrameTrace.mark("OL.ime.arbitrated")
                     if (capture.field === hitField && capture.field.priorValid) acknowledgeComposition()
-                    completeKey(spec, false, normalizedLetter(capture.x,capture.y), capture.path?.finish().orEmpty())
+                    if (!capture.cancelGlideTap) completeKey(spec, false, normalizedLetter(capture.x,capture.y),
+                        capture.path?.takeIf { it.isGlide }?.finish().orEmpty())
                 }
                 ImeTouchArbiter.Action.SECONDARY -> completeKey(spec, true, null, emptyList())
                 ImeTouchArbiter.Action.POPUP -> {
@@ -1814,6 +1841,7 @@ internal class ImeTypingPanel(
                     }
                     key.invalidate()
                     if(arbiter.session(effect.pointer) == null) captures.remove(effect.pointer)
+                    if (capture.trail != null) invalidate()
                     if(!arbiter.active) { handler.removeCallbacks(pulse); post { paintPageSymbols() } }
                 }
             }
@@ -2001,7 +2029,7 @@ internal class ImeTypingPanel(
                     return keyboardSwipe.touch(key, event)
                 }
             }
-            val mode=if(studioOwner!=null)ImeLetterGestureMode.read(uxPrefs)else ImeLetterGestureMode.NormalTap
+            val mode=if(studioOwner!=null || preferGlide()) ImeLetterGestureMode.read(uxPrefs) else ImeLetterGestureMode.NormalTap
             if(mode==ImeLetterGestureMode.OverlayHandwriting && studioOwner?.handwritingEnabled==true && studioOwner?.blocked==false) {
                 if(event.actionMasked==MotionEvent.ACTION_DOWN){val action=specOf(hit(event.x,event.y))?.action;inkPointer=action is ImeKeyAction.Text && action.value.length==1 && action.value[0].isLetter()}
                 if(inkPointer){val handled=letterInk.feed(event);if(event.actionMasked==MotionEvent.ACTION_UP||event.actionMasked==MotionEvent.ACTION_CANCEL||event.actionMasked==MotionEvent.ACTION_POINTER_DOWN)inkPointer=false;return handled}
@@ -2013,6 +2041,11 @@ internal class ImeTypingPanel(
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                     if(event.actionMasked == MotionEvent.ACTION_DOWN) cancelTouch()
+                    else for (capture in captures.values) {
+                        capture.cancelGlideTap = capture.cancelGlideTap || capture.path?.isGlide == true
+                        capture.path = null
+                        if (capture.cancelGlideTap) invalidate()
+                    }
                     if(listening || processing) return true
                     val i = event.actionIndex
                     beginPointer(event.getPointerId(i),event.getX(i),event.getY(i),event.eventTime,mode)
@@ -2032,7 +2065,8 @@ internal class ImeTypingPanel(
                         updateVoicePointer(event)
                         movePointer(id,x,y,event.eventTime)
                         val state = arbiter.session(id)?.state
-                        val inside = x >= 0 && x < width && y >= -dp(96) && y < height
+                        val inside = x >= 0 && x < width && y >= -dp(96) && y < height &&
+                            (capture.path?.isGlide != true || normalizedLetter(x,y) != null)
                         arbiter.up(id, inside && (state == ImeTouchArbiter.State.DELETE_CLEAR ||
                             state == ImeTouchArbiter.State.DELETE_PREVIEW || capture.spec.action is ImeKeyAction.Text || hit(x,y) === capture.key))
                     } else arbiter.up(id, false)
@@ -2053,7 +2087,7 @@ internal class ImeTypingPanel(
 
         private fun movePointer(id: Int,x: Float,y: Float,time: Long) {
             val capture = captures[id] ?: return
-            capture.path?.let { normalizedLetter(x,y,it) }
+            sampleGlide(capture,x,y)
             val popup = arbiter.session(id)?.state == ImeTouchArbiter.State.POPUP
             val selection = if(popup && choices.isNotEmpty() && x >= choiceBubble.x && x < choiceBubble.x+choiceBubble.width &&
                 y >= choiceBubble.y-dp(32) && y <= maxOf((capture.key.bottom+dp(24)).toFloat(),choiceBubble.y+choiceBubble.height+dp(64)))
@@ -2089,9 +2123,12 @@ internal class ImeTypingPanel(
                 return
             }
             val spec = specOf(key) ?: return
-            captures[pointerId] = Capture(key,spec,field,x,y).also { capture -> capture.path?.let { normalizedLetter(x,y,it) } }
+            val capture = Capture(key,spec,field,x,y)
+            if (physicalPointerCount > 1 || arbiter.active) capture.path = null
+            captures[pointerId] = capture
+            sampleGlide(capture,x,y)
             val kind = when(spec.action) { ImeKeyAction.Space -> ImeTouchArbiter.Kind.SPACE; ImeKeyAction.Backspace -> ImeTouchArbiter.Kind.DELETE; is ImeKeyAction.Text -> ImeTouchArbiter.Kind.TEXT; else -> ImeTouchArbiter.Kind.FUNCTION }
-            val normal = mode == ImeLetterGestureMode.NormalTap && !preferGlide()
+            val normal = capture.path == null && mode != ImeLetterGestureMode.OverlayHandwriting
             val behavior = ImeTouchArbiter.Behavior(kind, normal && spec.secondary != null && uxPrefs.getBoolean("ime_swipe_symbols",true),
                 normal && spec.secondary != null && uxPrefs.getBoolean("ime_long_press_symbols",true),
                 kind == ImeTouchArbiter.Kind.SPACE || (kind == ImeTouchArbiter.Kind.TEXT && normal && uxPrefs.getBoolean("ime_letter_cursor",true) && (spec.action as ImeKeyAction.Text).value.singleOrNull()?.isLetter() == true),
