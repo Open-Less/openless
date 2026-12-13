@@ -1,6 +1,7 @@
 package com.openless.app.mainui.compose.secondary.translation
 
 import androidx.compose.runtime.Immutable
+import java.util.Collections
 
 const val TRANSLATION_MAX_QUERY_LENGTH = 120
 const val TRANSLATION_MAX_LANGUAGES = 100
@@ -50,14 +51,16 @@ sealed interface TranslationSwipeState {
 }
 
 @Immutable
-data class TranslationState(
-    val languages: List<TranslationLanguage> = defensivelyCopyLanguages(languages),
+class TranslationState(
+    languages: List<TranslationLanguage> = emptyList(),
     val defaultOutputLanguageId: String? = null,
     val query: String = "",
     val menuOpen: Boolean = false,
     val swipe: TranslationSwipeState = TranslationSwipeState.Idle,
     val pendingDeleteLanguageId: String? = null,
 ) {
+    val languages: List<TranslationLanguage> = Collections.unmodifiableList(languages.toList())
+
     init {
         require(languages.size <= TRANSLATION_MAX_LANGUAGES) { "Too many translation languages" }
         require(languages.map(TranslationLanguage::id).distinct().size == languages.size) {
@@ -82,6 +85,51 @@ data class TranslationState(
 
     val emptyGuidanceVisible: Boolean get() = languages.isEmpty()
     val menuOptions: List<TranslationLanguage> get() = languages
+
+    operator fun component1(): List<TranslationLanguage> = languages
+    operator fun component2(): String? = defaultOutputLanguageId
+    operator fun component3(): String = query
+    operator fun component4(): Boolean = menuOpen
+    operator fun component5(): TranslationSwipeState = swipe
+    operator fun component6(): String? = pendingDeleteLanguageId
+
+    fun copy(
+        languages: List<TranslationLanguage> = this.languages,
+        defaultOutputLanguageId: String? = this.defaultOutputLanguageId,
+        query: String = this.query,
+        menuOpen: Boolean = this.menuOpen,
+        swipe: TranslationSwipeState = this.swipe,
+        pendingDeleteLanguageId: String? = this.pendingDeleteLanguageId,
+    ): TranslationState = TranslationState(
+        languages = languages,
+        defaultOutputLanguageId = defaultOutputLanguageId,
+        query = query,
+        menuOpen = menuOpen,
+        swipe = swipe,
+        pendingDeleteLanguageId = pendingDeleteLanguageId,
+    )
+
+    override fun equals(other: Any?): Boolean = other is TranslationState &&
+        languages == other.languages &&
+        defaultOutputLanguageId == other.defaultOutputLanguageId &&
+        query == other.query &&
+        menuOpen == other.menuOpen &&
+        swipe == other.swipe &&
+        pendingDeleteLanguageId == other.pendingDeleteLanguageId
+
+    override fun hashCode(): Int {
+        var result = languages.hashCode()
+        result = 31 * result + (defaultOutputLanguageId?.hashCode() ?: 0)
+        result = 31 * result + query.hashCode()
+        result = 31 * result + menuOpen.hashCode()
+        result = 31 * result + swipe.hashCode()
+        result = 31 * result + (pendingDeleteLanguageId?.hashCode() ?: 0)
+        return result
+    }
+
+    override fun toString(): String = "TranslationState(languages=$languages, " +
+        "defaultOutputLanguageId=$defaultOutputLanguageId, query=$query, menuOpen=$menuOpen, " +
+        "swipe=$swipe, pendingDeleteLanguageId=$pendingDeleteLanguageId)"
 
     companion object {
         fun initial(): TranslationState = TranslationState()
@@ -222,5 +270,3 @@ private fun TranslationState.swipeLanguageId(): String? = when (val value = swip
     is TranslationSwipeState.Dragging -> value.languageId
     is TranslationSwipeState.Open -> value.languageId
 }
-
-private fun defensivelyCopyLanguages(value: List<TranslationLanguage>): List<TranslationLanguage> = value.toList()

@@ -67,6 +67,9 @@ class TranslationStateTest {
     @Test
     fun deletingTheLastLanguageShowsGuidanceAndClearsInvalidDefault() {
         var state = TranslationState(languages = listOf(english), defaultOutputLanguageId = "en")
+        state = reduceTranslation(state, TranslationIntent.StartSwipe("en")).state
+        state = reduceTranslation(state, TranslationIntent.UpdateSwipe("en", -100f)).state
+        state = reduceTranslation(state, TranslationIntent.CommitSwipe("en")).state
         state = reduceTranslation(state, TranslationIntent.DeleteLanguage("en")).state
         state = reduceTranslation(state, TranslationIntent.DeleteSucceeded("en")).state
         assertTrue(state.emptyGuidanceVisible)
