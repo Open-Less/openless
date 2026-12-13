@@ -170,9 +170,9 @@ internal class ImeStrokePanel(
 
     private fun buildStrokeBody() {
         val row = LinearLayout(context).apply { gravity = Gravity.CENTER }
-        row.addView(buildPunctuationRail(), LayoutParams(0, LayoutParams.MATCH_PARENT, 0.16f))
-        row.addView(buildStrokeGrid(), LayoutParams(0, LayoutParams.MATCH_PARENT, 0.65f))
-        row.addView(buildStrokeActions(), LayoutParams(0, LayoutParams.MATCH_PARENT, 0.19f))
+        row.addView(buildPunctuationRail(), LayoutParams(0, LayoutParams.MATCH_PARENT, 0.135f))
+        row.addView(buildStrokeGrid(), LayoutParams(0, LayoutParams.MATCH_PARENT, 0.69f))
+        row.addView(buildStrokeActions(), LayoutParams(0, LayoutParams.MATCH_PARENT, 0.175f))
         body.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
@@ -222,12 +222,12 @@ internal class ImeStrokePanel(
             listOf(
                 commandKey("4\n丶", ui("点", "Dot stroke"), "n", swipeDigit = "4"),
                 commandKey("5\n乙", ui("折", "Turning stroke"), "z", swipeDigit = "5"),
-                commandKey("6\n通配", ui("通配符", "Wildcard"), "*", swipeDigit = "6"),
+                commandKey("6\n？", ui("通配符", "Wildcard"), "*", swipeDigit = "6"),
             ),
             listOf(
                 commandKey("7\n分词", ui("分词", "Segment word"), "segment", swipeDigit = "7"),
                 textKey("8\n：", ui("冒号", "Colon"), ":", swipeDigit = "8"),
-                textKey("9\n；", ui("分号", "Semicolon"), ";", swipeDigit = "9"),
+                commandKey("9\n语音", ui("语音输入", "Voice input"), "voice", swipeDigit = "9"),
             ),
             listOf(
                 commandKey("中/EN", ui("切换中英文", "Switch language"), "language", labelSize = 14f).apply {
@@ -237,14 +237,14 @@ internal class ImeStrokePanel(
                 commandKey("符号", ui("符号", "Symbols"), "symbols", labelSize = 15f),
             ),
         )
-        rows.forEach { rowKeys ->
+        rows.forEachIndexed { index, rowKeys ->
             val row = LinearLayout(context).apply { gravity = Gravity.CENTER }
             rowKeys.forEach { key ->
                 row.addView(key, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
-                    setMargins(dp(1), dp(1), dp(1), dp(1))
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
                 })
             }
-            grid.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+            grid.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, 0, if (index < 2) 1.22f else 1f))
         }
         return grid
     }
@@ -502,7 +502,12 @@ internal class ImeStrokePanel(
             onFeedback = onFeedback,
             interactionPolicy = policy,
         )
-        button.textSize = labelSize
+        val stroke = label.substringAfter('\n') in listOf("一", "丨", "丿", "丶", "乙", "？")
+        button.textSize = if (stroke) 26f else labelSize
+        button.background = android.graphics.drawable.StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), rounded(palette.pressed, dp(9)))
+            addState(intArrayOf(), rounded(if (stroke || label == ui("空格", "space")) palette.key else palette.auxiliary, dp(9)))
+        }
         if ('\n' in label) {
             button.maxLines = 2
             button.text = SpannableString(label).apply {

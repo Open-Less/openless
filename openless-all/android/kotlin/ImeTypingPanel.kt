@@ -93,8 +93,10 @@ internal class ImeTypingPanel(
         if (severe) { grid.cancelTouch(ImeUiTrace.CancelReason.TRIM); inkPointer = false }
         if (!inkPointer) letterInk.release()
         if (severe) {
-            studioCanvas?.reset()
-            if (!featureOpen) { studioInkFrame.removeAllViews(); studioCanvas = null }
+            if (localMode != "handwriting") {
+                studioCanvas?.reset()
+                if (!featureOpen) { studioInkFrame.removeAllViews(); studioCanvas = null }
+            }
             if (localPanel?.visibility != VISIBLE) {
                 localPanel?.let { (it.parent as? ViewGroup)?.removeView(it) }; localPanel = null
             }
@@ -175,7 +177,7 @@ internal class ImeTypingPanel(
         if(state.editor!=null) studioOwner?.let { showToolEditor(it,state.editor=="ime-polish-extension") }
         studioControls.visibility=if(state.tools && state.editor==null)VISIBLE else GONE
         aiPanelFrame.visibility=if(state.ai)VISIBLE else GONE
-        studioInkFrame.visibility=if(state.ink)VISIBLE else GONE
+        studioInkFrame.visibility=if(localMode == "handwriting" || (localMode == null && state.ink && studioCanvas != null))VISIBLE else GONE
         onExtensionHeightChanged(if(state.ai)dp(if(toolEditor!=null) ImeToolEditor.HEIGHT_DP else 214)else 0)
         if(state.position) {
             showPositionEditor()
@@ -197,7 +199,7 @@ internal class ImeTypingPanel(
         localPanel?.let { (it.parent as? ViewGroup)?.removeView(it) }; localPanel=null
         body.findViewWithTag<View>("ime-kaomoji-panel")?.let { body.removeView(it) }
         toolEditor=null
-        aiPanelFrame.visibility=GONE; onExtensionHeightChanged(0); studioInkFrame.visibility=GONE; studioControls.visibility=GONE
+        aiPanelFrame.visibility=GONE; onExtensionHeightChanged(0); studioInkFrame.visibility=if (localMode == "handwriting") VISIBLE else GONE; studioControls.visibility=GONE
         experimentHistory.visibility=GONE; experimentActions.visibility=GONE; toolsExpanded=false
         topSlot.visibility=VISIBLE
         candidateStrip.visibility=if(candidates.isNotEmpty() || !candidatePreedit.isNullOrEmpty())VISIBLE else GONE
@@ -410,17 +412,33 @@ internal class ImeTypingPanel(
             studioCanvas=ImeHandwritingView(context){value->model.recognizeInk(value)};studioInkFrame.addView(studioCanvas,FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT))
         }
     }
+    private var localMode: String? = null
+    fun resetLocalInk() { if (localMode == "handwriting") studioCanvas?.reset() }
+    fun showLocalChinese(mode: String, ink: List<List<Pair<Float, Float>>>, changed: (List<List<Pair<Float, Float>>>) -> Unit) {
+        if (localMode != mode) {
+            localMode = mode
+            grid.refreshKeyVisuals()
+            setExperimentalT9(mode == "pinyin9", emptyList())
+            studioInkFrame.removeAllViews()
+            studioInkFrame.visibility = GONE
+            if (mode == "handwriting") {
+                studioCanvas = ImeHandwritingView(context, changed = changed).also { it.recognitionDelayMs = 240L; studioInkFrame.addView(it) }
+                showHandwritingKeyboard(true)
+            }
+        }
+        if (mode == "handwriting") studioCanvas?.setInk(ink)
+    }
     fun showHandwritingKeyboard(enabled: Boolean) {
         // A false keyboard-choice flag must not close a temporary handwriting tool.
         // Mode retirement/closePanels owns leaving that surface.
-        if (!enabled || studioOwner?.handwritingEnabled != true) return
+        if (!enabled || (localMode != "handwriting" && studioOwner?.handwritingEnabled != true)) return
         // A keyboard choice replaces transient tools; their stale visibility must not
         // prevent the selected handwriting surface from ever being shown.
         toolsPanel.visibility = GONE
         studioControls.visibility = GONE
         studioInkFrame.visibility = VISIBLE
         if (studioInkFrame.findViewWithTag<View>("ime-handwriting-language") == null) {
-            (studioCanvas?.layoutParams as? FrameLayout.LayoutParams)?.let { it.bottomMargin = dp(40); studioCanvas?.layoutParams = it }
+            (studioCanvas?.layoutParams as? FrameLayout.LayoutParams)?.let { it.setMargins(dp(5), dp(4), dp(5), dp(48)); studioCanvas?.layoutParams = it }
             val row = LinearLayout(context)
             row.addView(label("中/EN", 15f).apply {
                 tag = "ime-handwriting-language"; gravity = Gravity.CENTER
@@ -428,8 +446,17 @@ internal class ImeTypingPanel(
             }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
             row.addView(label("清空", 15f).apply { gravity = Gravity.CENTER; setOnClickListener { studioCanvas?.clear() } }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
             row.addView(label("⌫", 20f).apply { gravity = Gravity.CENTER; setOnClickListener { if (studioCanvas?.backstroke() != true) onAction(ImeKeyAction.Backspace) } }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
-            row.addView(label("空格", 15f).apply { gravity = Gravity.CENTER; setOnClickListener { onAction(ImeKeyAction.Space) } }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
-            studioInkFrame.addView(row, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(40), Gravity.BOTTOM))
+            row.addView(label("空格", 15f).apply { gravity = Gravity.CENTER; setOnClickListener { studioCanvas?.flushRecognition(); onAction(ImeKeyAction.Space) } }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            row.addView(label("语音", 15f).apply { gravity = Gravity.CENTER; setOnClickListener { onToolbarVoice() } }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            row.addView(label("回车", 15f).apply { gravity = Gravity.CENTER; setOnClickListener { studioCanvas?.flushRecognition(); onAction(ImeKeyAction.Enter) } }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            for (i in 0 until row.childCount) {
+                val key = row.getChildAt(i)
+                key.background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dpf(8f); setColor(if (i == 3) palette.key else palette.auxiliary)
+                }
+                (key.layoutParams as LayoutParams).apply { setMargins(dp(2), dp(3), dp(2), dp(3)); if (i == 3) weight = 1.5f }
+            }
+            studioInkFrame.addView(row, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM))
         }
         updateGridAccessibility()
     }
@@ -466,7 +493,7 @@ internal class ImeTypingPanel(
         items.forEach{item->list.addView(label(item.label,16f).apply{setPadding(dp(12),dp(8),dp(12),dp(8));setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}},LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT))}
         experimentHistory.addView(list)
     }
-    fun clearExperiment(preservePresentation:Boolean=false, preserveTouch:Boolean=false) { cancelT9Delete?.invoke();featureOpen=false; if(!preservePresentation){setKeyboardForm(ImeKeyboardForm.Normal);setLocalFont(ImeLocalFont.System)};if(!preserveTouch)grid.cancelTouch();inkPointer=false;symbolHeld=false;pendingT9=null;studioOwner=null;toolEditor=null;sidebarSymbols=listOf("，","。","？","！","、","；","：","…");pageSymbols=sidebarSymbols;symbolQuickRow.removeAllViews();symbolQuickRow.visibility=GONE;t9Panel.removeAllViews();letterInk.reset();studioControls.visibility=GONE;studioInkFrame.visibility=GONE;studioCanvas?.reset();studioCanvas=null;aiText.text="";aiInsert=null;aiReplace=null;aiGenerate.clear();aiPanelFrame.visibility=GONE;onExtensionHeightChanged(0);aiPanelFrame.removeAllViews();studioText.text="";studioInkFrame.removeAllViews();studioControls.removeAllViews();experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
+    fun clearExperiment(preservePresentation:Boolean=false, preserveTouch:Boolean=false) { localMode=null; cancelT9Delete?.invoke();featureOpen=false; if(!preservePresentation){setKeyboardForm(ImeKeyboardForm.Normal);setLocalFont(ImeLocalFont.System)};if(!preserveTouch)grid.cancelTouch();inkPointer=false;symbolHeld=false;pendingT9=null;studioOwner=null;toolEditor=null;sidebarSymbols=listOf("，","。","？","！","、","；","：","…");pageSymbols=sidebarSymbols;symbolQuickRow.removeAllViews();symbolQuickRow.visibility=GONE;t9Panel.removeAllViews();letterInk.reset();studioControls.visibility=GONE;studioInkFrame.visibility=GONE;studioCanvas?.reset();studioCanvas=null;aiText.text="";aiInsert=null;aiReplace=null;aiGenerate.clear();aiPanelFrame.visibility=GONE;onExtensionHeightChanged(0);aiPanelFrame.removeAllViews();studioText.text="";studioInkFrame.removeAllViews();studioControls.removeAllViews();experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
     fun submitExperimentActions(model:ImeLiveSession, empty:Boolean, history:()->Unit, systemCode:(()->Unit)?=null) {
         // Legacy experimental actions are not an extension toolbar. Their visibility
         // must never depend on opening translation/polish (or alter the key height).
@@ -515,27 +542,31 @@ internal class ImeTypingPanel(
             left.addView(label(symbol,18f).apply {
                 gravity=Gravity.CENTER
                 setOnTouchListener { v,e -> symbolTouch(v,e) }
-                setOnClickListener { if(!listening&&!processing)sendSymbol("sidebar",symbol) }
+                setOnClickListener { if(!listening&&!processing) { if (localMode == "pinyin9") onAction(ImeKeyAction.Text(symbol)) else sendSymbol("sidebar",symbol) } }
             },LayoutParams(LayoutParams.MATCH_PARENT,dp(36)))
         }
-        left.addView(label("更多符号",12f).apply{gravity=Gravity.CENTER;setOnClickListener{if(!listening&&!processing&&studioOwner?.blocked==false){val values=listOf("、","；","：","…","—","（","）","@","#","%","+","-","/","=","&","*");setExperimentalHistory(values.map{symbol->Candidate(symbol,{sendSymbol("sidebar",symbol);experimentHistory.visibility=GONE})})}}},LayoutParams(LayoutParams.MATCH_PARENT,dp(36)))
+        if (localMode == null) left.addView(label("更多符号",12f).apply{gravity=Gravity.CENTER;setOnClickListener{if(!listening&&!processing&&studioOwner?.blocked==false){val values=listOf("、","；","：","…","—","（","）","@","#","%","+","-","/","=","&","*");setExperimentalHistory(values.map{symbol->Candidate(symbol,{sendSymbol("sidebar",symbol);experimentHistory.visibility=GONE})})}}},LayoutParams(LayoutParams.MATCH_PARENT,dp(36)))
         val syllableList=LinearLayout(context).apply{orientation=VERTICAL}
         if(syllables.isEmpty())syllableList.addView(label("九键音节",12f).apply{gravity=Gravity.CENTER},LayoutParams(LayoutParams.MATCH_PARENT,dp(40)))
         syllables.forEach{item->syllableList.addView(label(item.label,17f).apply{setPadding(dp(8),dp(8),dp(8),dp(8));setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}},LayoutParams(LayoutParams.MATCH_PARENT,dp(40)))}
         val sidebar=LinearLayout(context).apply{orientation=VERTICAL}
-        sidebar.addView(android.widget.ScrollView(context).apply{addView(syllableList)},LayoutParams(LayoutParams.MATCH_PARENT,dp(80)))
+        if (syllables.isNotEmpty()) sidebar.addView(android.widget.ScrollView(context).apply{addView(syllableList)},LayoutParams(LayoutParams.MATCH_PARENT,dp(80)))
         sidebar.addView(android.widget.ScrollView(context).apply{addView(left)},LayoutParams(LayoutParams.MATCH_PARENT,0,1f))
-        t9Panel.addView(sidebar,LayoutParams(dp(70),LayoutParams.MATCH_PARENT))
+        t9Panel.addView(sidebar,LayoutParams(dp(46),LayoutParams.MATCH_PARENT))
         val keys=LinearLayout(context).apply{orientation=VERTICAL}
-        listOf(listOf("1 ·","2 abc","3 def"),listOf("4 ghi","5 jkl","6 mno"),listOf("7 pqrs","8 tuv","9 wxyz"),listOf("中/EN","空格","⌫")).forEach{values->
+        val block = listOf("分词") + ImeChineseCodes.groups.mapIndexed { i, group -> "${i + 2} $group" }
+        val rows = block.chunked(3).mapIndexed { i, keys -> keys + listOf("⌫", "重输", "回车")[i] }
+        (rows + listOf(listOf("符号", "空格", "中/EN", "回车"))).forEach{values->
             val row=LinearLayout(context)
             values.forEach { value ->
-                val action = when (value) { "⌫" -> ImeKeyAction.Backspace; "空格" -> ImeKeyAction.Space; "中/EN" -> ImeKeyAction.Language; "1 ·" -> ImeKeyAction.Text("，"); else -> ImeKeyAction.Text(value.take(1)) }
-                val spec = ImeKeySpec("t9-$value", if (value.contains(' ')) value.substringAfter(' ') else value, action,
-                    secondary = value.firstOrNull()?.takeIf { it.isDigit() }?.toString(), auxiliary = value == "⌫")
+                val action = when (value) { "⌫" -> ImeKeyAction.Backspace; "空格" -> ImeKeyAction.Space; "中/EN" -> ImeKeyAction.Language; "分词" -> ImeKeyAction.Text("'"); "符号" -> ImeKeyAction.ToggleSymbols; "回车" -> ImeKeyAction.Enter; "重输" -> ImeKeyAction.Text(""); else -> ImeKeyAction.Text(value.take(1)) }
+                val spec = ImeKeySpec("t9-${value.lowercase()}", if (value.contains(' ')) value.substringAfter(' ') else value, action,
+                    secondary = value.firstOrNull()?.takeIf { it.isDigit() }?.toString(), auxiliary = value in listOf("⌫", "重输", "回车", "符号"))
                 row.addView(KeyCapView(context, spec).apply {
                     if (value == "⌫") bindT9Delete(this)
-                    setOnClickListener { if (isAttachedToWindow && !listening && !processing) onAction(action) }
+                    setOnClickListener { if (isAttachedToWindow && !listening && !processing) {
+                        if (value == "重输") onClearPreedit() else onAction(action)
+                    } }
                     if (value == "中/EN") { tag = "ime-t9-language"; keyboardSwipe.bind(this) }
                 }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
                     val gap = (resources.displayMetrics.widthPixels * 8f / 1080f).toInt()
@@ -924,8 +955,8 @@ internal class ImeTypingPanel(
             val owner = studioOwner
             if (owner != null) owner.filterBoundary(source, prefix) else onLegacyBoundary?.invoke(source, prefix)
         }
-        body.addView(candidateStrip.expandedView, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         body.addView(studioInkFrame, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        body.addView(candidateStrip.expandedView, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         body.addView(handControls, FrameLayout.LayoutParams(dp(60), LayoutParams.MATCH_PARENT))
         body.addView(toolsPanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         body.clipChildren = false
@@ -1020,6 +1051,8 @@ internal class ImeTypingPanel(
         currentLetterCase = letterCase
         preeditClear.contentDescription = if (english) "Clear pinyin" else "清除编码"
         currentLayer = layer
+        if (localMode == "pinyin9") t9Panel.visibility = if (layer == ImeKeyboardLayer.LETTERS) VISIBLE else GONE
+        if (localMode == "handwriting") studioInkFrame.visibility = if (layer == ImeKeyboardLayer.LETTERS) VISIBLE else GONE
         lastEnterLabel = enterLabel
         val baseLayout = if (layer == ImeKeyboardLayer.SYMBOLS) ImeKeyboardLayouts.symbolPage(symbolCategory) else ImeKeyboardLayouts.rows(layer, language, letterCase, enterLabel, !candidatePreedit.isNullOrEmpty())
         val layout = if(layer==ImeKeyboardLayer.LETTERS && uxPrefs.getBoolean("ime_number_row",false)) listOf("1234567890".mapIndexed { i,c -> ImeKeySpec("top_number_$i",c.toString(),ImeKeyAction.Text(c.toString())) })+baseLayout else baseLayout
@@ -1216,7 +1249,7 @@ internal class ImeTypingPanel(
         body.setBackgroundColor(if (replacement) palette.surface else Color.TRANSPARENT)
         // Voice hold still owns its original pointer stream; its opaque voice
         // sheet covers keys without cancelling that stream via visibility.
-        grid.visibility = if (replacement) INVISIBLE else VISIBLE
+        grid.visibility = if (replacement || t9Panel.visibility == VISIBLE) INVISIBLE else VISIBLE
         t9Panel.alpha = if (replacement) 0f else 1f
         t9Panel.importantForAccessibility = if (hidden) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else IMPORTANT_FOR_ACCESSIBILITY_AUTO
         letterInk.visibility = if (replacement) INVISIBLE else VISIBLE
@@ -1392,6 +1425,14 @@ internal class ImeTypingPanel(
             invalidate()
         }
 
+        private fun codeHint(): String? {
+            if (spec.id.startsWith("t9-")) return spec.secondary
+            val mode = localMode ?: return null
+            if (currentLayer != ImeKeyboardLayer.LETTERS) return null
+            val key = (spec.action as? ImeKeyAction.Text)?.value?.singleOrNull() ?: return null
+            return ImeChineseCodes.hint(mode, key.lowercaseChar())
+        }
+
         fun syncMetadata() {
             uiTrace.record(ImeUiTrace.Event.MEASURE_INVALIDATE)
             visualRevision++
@@ -1400,7 +1441,7 @@ internal class ImeTypingPanel(
                 spec.action == ImeKeyAction.Space && !english -> "空格"
                 else -> spec.label
             }
-            contentDescription = accessibilityLabel(spec)
+            contentDescription = codeHint()?.let { "${spec.label} $it" } ?: accessibilityLabel(spec)
             isLongClickable = spec.action is ImeKeyAction.Text && spec.secondary != null
         }
 
@@ -1506,7 +1547,7 @@ internal class ImeTypingPanel(
                     drawLanguageBadge(canvas, cx, cy, w, h)
                     return
                 }
-                ImeKeyAction.Space -> if (currentLayer != ImeKeyboardLayer.NUMBERS && !cursorSlideActive && activeOverride == null) {
+                ImeKeyAction.Space -> if (!spec.id.startsWith("t9-") && currentLayer != ImeKeyboardLayer.NUMBERS && !cursorSlideActive && activeOverride == null) {
                     iconPaint.color = palette.secondaryText
                     ImeIcons.microphone(canvas, iconPaint, cx, cy, minOf(w * .16f, h * .34f))
                     return
@@ -1517,15 +1558,20 @@ internal class ImeTypingPanel(
             val displayText = when {
                 cursorSlideActive && spec.action == ImeKeyAction.Space -> if (english) "◀ Cursor ▶" else "◀ 移动光标 ▶"
                 activeOverride != null -> activeOverride!!
-                spec.action == ImeKeyAction.Space -> if (currentLayer == ImeKeyboardLayer.NUMBERS) "空格" else "♩"
+                spec.action == ImeKeyAction.Space -> if (currentLayer == ImeKeyboardLayer.NUMBERS || spec.id.startsWith("t9-")) "空格" else "♩"
                 else -> spec.label
             }
 
-            val secondary = if (activeOverride == null && uxPrefs.getBoolean("ime_secondary_preview", OpenLessAndroidPreferences.DEFAULT_SECONDARY_KEY_LABELS))
+            val secondary = codeHint() ?: if (activeOverride == null && uxPrefs.getBoolean("ime_secondary_preview", OpenLessAndroidPreferences.DEFAULT_SECONDARY_KEY_LABELS))
                 ImeKeyLabels.secondary(spec, uxPrefs.getBoolean("ime_number_row", false)) else null
             if (secondary != null && h >= dpf(28f)) {
                 secondaryPaint.color = palette.secondaryLabel
                 secondaryPaint.textSize = 28f * designScale
+                if (localMode != null && secondary.length > 2) {
+                    val available = (w - dpf(6f)).coerceAtLeast(1f)
+                    val measured = secondaryPaint.measureText(secondary)
+                    if (measured > available) secondaryPaint.textSize *= available / measured
+                }
                 if (fittedRevision != visualRevision || fittedWidth != width || fittedHeight != height ||
                     fittedText != displayText || fittedSecondary != secondary) {
                     secondaryPaint.typeface = displayTypeface()

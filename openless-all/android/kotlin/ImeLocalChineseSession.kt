@@ -1,0 +1,121 @@
+package com.openless.app
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.Executors
+
+/** Local-only picker modes. All editor operations stay on main; workers only see codes/ink. */
+internal class ImeLocalChineseSession(
+    context: Context,
+    private val active: () -> String?,
+    private val panel: () -> ImeTypingPanel?,
+    private val dictionary: (String) -> java.io.InputStream = { context.applicationContext.assets.open(it) },
+    private val worker: java.util.concurrent.ExecutorService = Executors.newSingleThreadExecutor(),
+    private val commit: (String) -> Unit,
+) {
+    private val app = context.applicationContext
+    private val main = Handler(Looper.getMainLooper())
+    private var index: Pair<String, ImeChineseIndex>? = null
+    @Volatile private var generation = 0L
+    private var code = ""
+    private var words = emptyList<String>()
+    private var pending = false
+    private val deferred = ArrayDeque<ImeKeyAction>()
+    val composing get() = code.isNotEmpty() || strokes.isNotEmpty()
+    private var strokes = emptyList<List<Pair<Float, Float>>>()
+
+    fun close() { reset(); worker.shutdownNow() }
+    fun reset() {
+        generation++
+        code = ""; words = emptyList(); strokes = emptyList(); pending = false; deferred.clear()
+        panel()?.resetLocalInk()
+    }
+    fun clear() { reset(); render() }
+    fun render(error: String? = null) {
+        val mode = active() ?: return
+        val ticket = generation
+        panel()?.apply {
+            showLocalChinese(mode, strokes, ::ink)
+            setCandidatePagination(null)
+            submitCandidates(words.map { text -> ImeTypingPanel.Candidate(text, {
+                if (generation == ticket && active() == mode) choose(text)
+            }) }, code.ifEmpty { null }, error ?: mode, composition = ticket, displayFrame = true)
+        }
+    }
+    private fun choose(text: String) {
+        clear()
+        commit(text)
+    }
+    private fun query(mode: String, decode: () -> List<String>) {
+        val ticket = ++generation
+        words = emptyList(); pending = true
+        render()
+        worker.execute {
+            if (ticket != generation) return@execute
+            val result = runCatching(decode)
+            main.post {
+                if (ticket != generation || active() != mode) return@post
+                pending = false
+                words = result.getOrDefault(emptyList())
+                render(if (result.isFailure) "本地词典或模板不可用" else null)
+                val actions = deferred.toList()
+                deferred.clear()
+                if (result.isSuccess) actions.forEach { handle(it) }
+            }
+        }
+    }
+    private fun ink(value: List<List<Pair<Float, Float>>>) {
+        if (active() != "handwriting") return
+        if (value.isEmpty()) { clear(); return }
+        strokes = value
+        query("handwriting") { ImeHandwritingRecognizer.get(app).recognize(value).map { it.text } }
+    }
+    fun handle(action: ImeKeyAction): Boolean {
+        val mode = active() ?: return false
+        val fullWubi = mode == "wubi" && code.length == 4
+        val boundary = action is ImeKeyAction.Text && (fullWubi || action.literalDecimal ||
+            (action.value.singleOrNull()?.isLetterOrDigit() != true && action.value != "'"))
+        if (pending && (boundary || action == ImeKeyAction.Space || action == ImeKeyAction.Enter ||
+                (deferred.isNotEmpty() && action is ImeKeyAction.Text))) {
+            if (deferred.size < 64) deferred.addLast(action)
+            return true
+        }
+        when (action) {
+            ImeKeyAction.Space -> {
+                choose(words.firstOrNull() ?: code.ifEmpty { " " })
+                return true
+            }
+            ImeKeyAction.Enter -> {
+                if (code.isEmpty() && strokes.isEmpty()) return false
+                (words.firstOrNull() ?: code.takeIf { it.isNotEmpty() })?.let(::choose)
+                return true
+            }
+            ImeKeyAction.Backspace -> {
+                if (code.isEmpty()) return false
+                code = code.dropLast(1)
+            }
+            is ImeKeyAction.Text -> {
+                val key = action.value.lowercase()
+                val valid = !action.literalDecimal && when (mode) {
+                    "pinyin9" -> key.singleOrNull() in '2'..'9' || key == "'"
+                    "double", "wubi" -> key.singleOrNull() in 'a'..'z' || (mode == "double" && key == "'")
+                    else -> false
+                }
+                if (!valid) { choose((words.firstOrNull() ?: code) + action.value); return true }
+                if (key == "'" && (code.isEmpty() || code.endsWith(key))) return true
+                if (fullWubi) choose(words.firstOrNull() ?: return true)
+                if (code.length >= 64) return true
+                code += key
+            }
+            else -> return false
+        }
+        val input = code
+        if (input.isEmpty()) clear() else query(mode) {
+            val book = index?.takeIf { it.first == mode }?.second ?: ImeChineseIndex(mode, dictionary)
+                .also { index = mode to it }
+            book.lookup(input)
+        }
+        return true
+    }
+}

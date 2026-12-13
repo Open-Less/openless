@@ -122,7 +122,23 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var keyboardSwitchGeneration = 0L
     private var pendingKeyboardChoice: String? = null
 
+    private fun localChineseMode(): String? {
+        if (inputMode != InputMode.ENGLISH || latinInputMode != LatinInputMode.PINYIN ||
+            liveIme != null || draftPurpose == DraftPurpose.PHRASE) return null
+        val type = currentInputEditorInfo?.inputType ?: return null
+        if (type and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT || ImeLearningPolicy.isPassword(type)) return null
+        return getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getString("ime_keyboard_choice", null)
+            ?.takeIf { it in ImeChineseCodes.modes }
+    }
+    private val localChinese by lazy {
+        ImeLocalChineseSession(this, ::localChineseMode, { typingPanel }) { text ->
+            if (!dictationEditingLocked() && pendingKeyboardChoice == null && localChineseMode() != null) {
+                if (commitPinyinText(text) != ImePendingWrite.Outcome.APPLIED) updateStatus("上屏未确认，请检查输入框")
+            }
+        }
+    }
     private fun stopLiveIme() {
+        localChinese.reset()
         keyboardSwitchGeneration++
         pendingKeyboardChoice = null
         presentationBeforeConfiguration=presentationBeforeConfiguration?.copy(tools=false,feature=false,ai=false,ink=false)
@@ -160,7 +176,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         { it() }, displayTrace)
     private fun startLiveImeIfAllowed() {
         // Phrase drafts use the local draft connection, never an actor bound to the host.
-        if (draftPurpose == DraftPurpose.PHRASE) return
+        if (draftPurpose == DraftPurpose.PHRASE || localChineseMode() != null) return
         if (liveIme != null || liveQuarantined || inputMode != InputMode.ENGLISH || recording || processing) return
         val prefs = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
         // Ordinary keyboard decoding is first-class. The experiment flag controls extras,
@@ -966,6 +982,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     internal fun selectedKeyboardChoice(): String {
         if (inputMode == InputMode.STROKE) return "stroke"
+        localChineseMode()?.let { return it }
         if (liveIme?.handwritingEnabled == true && getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getString("ime_keyboard_choice", null) == "handwriting") return "handwriting"
         if (latinInputMode == LatinInputMode.ENGLISH) return "english"
         val config = ImeKeyboardModeConfig.read(getSharedPreferences("openless_ime_ui", MODE_PRIVATE))
@@ -1038,7 +1055,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * Switching modes discards unconfirmed pinyin without writing to the editor.
      */
     private fun toggleLatinInputMode() {
-        if (liveIme != null || pendingKeyboardChoice != null) {
+        if (localChineseMode() != null || liveIme != null || pendingKeyboardChoice != null || latinInputMode == LatinInputMode.ENGLISH) {
             selectKeyboardChoice(if (latinInputMode == LatinInputMode.PINYIN) "english" else
                 getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getString("ime_last_chinese_keyboard", "pinyin26") ?: "pinyin26")
             return
@@ -1066,6 +1083,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * to the mode, not an optional suggestion feature.
      */
     private fun refreshLatinCandidateBar() {
+        if (localChineseMode() != null) { localChinese.render(); return }
         liveIme?.let { it.repaint();return }
         if (latinInputMode == LatinInputMode.PINYIN) {
             rimePinyinController.refresh { renderPinyinCandidates(it) }
@@ -1161,6 +1179,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         clipboardPanel?.cancelInteractions()
         clipboardPolish.cancel()
         stopRuntimeService()
+        localChinese.close()
         strokeController.shutdown()
         if (englishCandidateProviderLazy.isInitialized()) englishCandidateProviderLazy.value.shutdown()
         rimePinyinController.shutdown()
@@ -1625,7 +1644,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             interactionPolicy = interactionPolicy(),
             onClearPreedit = ::clearPinyinEncoding,
             acquireClearField = ::acquireTypingClear,
-            onCommitRawPreedit = ::commitRawPinyinInput,
+            onCommitRawPreedit = { if (localChineseMode() != null) handleTypingAction(ImeKeyAction.Enter) else commitRawPinyinInput() },
             onCursorMove = ::handleTypingCursorMove,
             onDeleteWord = ::handleTypingDeleteWord,
             onRepeatDelete = { valid, done ->
@@ -1644,7 +1663,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 }
             },
             collectLetterTrace = { liveIme?.let(::canQueueTyping) == true },
-            allowPinyinShadow = { latinInputMode == LatinInputMode.PINYIN && inputMode == InputMode.ENGLISH && personalizedLearningAllowed() && !liveQuarantined && !recording && !processing },
+            allowPinyinShadow = { localChineseMode() == null && latinInputMode == LatinInputMode.PINYIN && inputMode == InputMode.ENGLISH && personalizedLearningAllowed() && !liveQuarantined && !recording && !processing },
             preferGlide = { liveIme?.let { !it.blocked && it.glideEnabled } == true },
             onToolbarVoice = ::startToolbarDictation,
             onToolbarSettings = ::openKeyboardSettings,
@@ -1659,7 +1678,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             onPreeditCursor = { position ->
                 val actor=liveIme
                 if(actor!=null) actor.setDraftCursor(position)
-                else rimePinyinController.setCursor(position) { renderPinyinCandidates(it) }
+                else if (localChineseMode() == null) rimePinyinController.setCursor(position) { renderPinyinCandidates(it) }
                 true
             },
             onClipboard = { if(!dictationEditingLocked()) selectInputMode(InputMode.CLIPBOARD) },
@@ -1735,6 +1754,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private fun handleTypingAction(action: ImeKeyAction) {
         if (recording || processing || pendingKeyboardChoice != null) return
+        if (!dictationEditingLocked() && localChinese.handle(action)) return
         liveIme?.let { actor ->
             if (!canQueueTyping(actor)) return
             when (action) {
@@ -1933,6 +1953,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     /** Digit and popup keys are word boundaries, never letter evidence or candidate input. */
     private fun commitDirectKey(value: String) {
         if (value.isEmpty() || dictationEditingLocked() || pendingKeyboardChoice != null) return
+        if (localChineseMode() != null && localChinese.composing) { localChinese.handle(ImeKeyAction.Text(value, true)); return }
         val actor = liveIme
         when {
             actor != null -> {
@@ -1964,6 +1985,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun clearPinyinEncoding() {
+        if (localChineseMode() != null) { localChinese.clear(); return }
         liveIme?.let { it.clearDraft(); return }
         if (liveQuarantined) return
         discardPinyinDraft()
@@ -1971,6 +1993,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     /** Invalidates queued decoder work and removes its UI without touching the editor. */
     private fun discardPinyinDraft() {
+        localChinese.reset()
         rimePinyinController.clear()
         displayMailbox.cancel()
         clearLatinCandidatePresentation()
@@ -2765,6 +2788,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun renderPinyinCandidates(candidates: List<String>) {
+        if (localChineseMode() != null) return
         if (liveIme != null || liveQuarantined) return
         ImeFrameTrace.mark("OL.ime.engine")
         // Raw spelling stays in the keyboard; only confirmed output is committed.
@@ -2963,7 +2987,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun keyboardFootprintKey(): String =
-        "${keyboardPanelHeightDp()}:${raiseHeightDp(this)}:$inputMode:$latinInputMode:${personalizedLearningAllowed()}:$isDarkTheme:$englishUi:draft=$draftToken:${draftEdit != null}"
+        "${keyboardPanelHeightDp()}:${raiseHeightDp(this)}:$inputMode:$latinInputMode:${localChineseMode()}:${personalizedLearningAllowed()}:$isDarkTheme:$englishUi:draft=$draftToken:${draftEdit != null}"
 
     override fun onWindowHidden() {
         clipboardReaderEpoch = null
@@ -3023,7 +3047,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (keyCode == android.view.KeyEvent.KEYCODE_ESCAPE) {
             if (event.repeatCount > 0) return keyCode in hardwareConsumed
             if (clipboardPanel?.dismissPreview() == true || typingPanel?.dismissHardwareLayer() == true) return true
-            if (liveIme?.hasDraft() == true || rimePinyinController.hasCompositionWork()) {
+            if (localChinese.composing || liveIme?.hasDraft() == true || rimePinyinController.hasCompositionWork()) {
                 clearPinyinEncoding() // Composition only: never delete committed host text.
                 return true
             }
@@ -3033,9 +3057,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
         if (draftEdit != null) return currentInputConnection?.sendKeyEvent(event) == true
         if (inputMode != InputMode.ENGLISH) return false
-        val composing = liveIme?.hasDraft() ?: rimePinyinController.hasCompositionWork()
+        val composing = liveIme?.hasDraft() ?: (localChinese.composing || rimePinyinController.hasCompositionWork())
         if (composing && liveIme == null && rimePinyinController.outcomeUnknown()) return true
-        if (composing && typingPanel?.handleHardwareCandidateKey(keyCode) == true) return true
+        if (composing && localChineseMode() != "pinyin9" && typingPanel?.handleHardwareCandidateKey(keyCode) == true) return true
         if (composing && keyCode in listOf(android.view.KeyEvent.KEYCODE_DPAD_LEFT, android.view.KeyEvent.KEYCODE_DPAD_RIGHT)) {
             val delta = if (keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
             if (liveIme != null) typingPanel?.moveHardwarePreedit(delta)

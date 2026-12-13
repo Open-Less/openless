@@ -14,19 +14,21 @@ internal class StrokeInputRepository(context: Context) {
     }
     private val main = Handler(Looper.getMainLooper())
 
-    private val builtInEntries = listOf(
-        "你" to "psh", "好" to "ny", "我" to "psh", "是" to "hs", "的" to "p", "不" to "h",
-        "了" to "z", "在" to "sh", "人" to "p", "有" to "h", "这" to "z", "个" to "p",
-        "上" to "hs", "中" to "s", "国" to "s", "大" to "h", "为" to "n", "来" to "h",
-    )
-
     private val userFrequency = StrokeUserFrequency.strokeCodes(context)
 
     private var session = ""
     private var sessionGeneration = -1L
     private val loading = Any()
-    private val wildcardLoading = Any()
-    private var strokeEntries: List<Pair<String, String>>? = null
+    // Confined to the query executor. TSV is in Unicode order, not frequency order.
+    private val strokeEntries by lazy {
+        val counts = appContext.assets.open("stroke-frequency.tsv").bufferedReader().useLines { lines ->
+            lines.associate { it.substringBefore('\t') to (it.substringAfter('\t').toLongOrNull() ?: 0L) }
+        }
+        appContext.assets.open("stroke.dict.tsv").bufferedReader().useLines { lines ->
+            lines.map { it.substringBefore('\t') to it.substringAfter('\t') }
+                .sortedByDescending { counts[it.first] ?: 0L }.toList()
+        }
+    }
     private val queryEpoch = AtomicInteger(0)
 
     fun preloadAsync() {
@@ -37,7 +39,8 @@ internal class StrokeInputRepository(context: Context) {
         val epoch = queryEpoch.incrementAndGet()
         executor.execute {
             val result = if (pattern.isEmpty()) emptyList() else runCatching {
-                rankWithUserPicks(pattern, RimePrediction.rank(queryRime(pattern), predictionContext))
+                val candidates = queryRime(pattern).ifEmpty { fallbackCandidates(pattern) }
+                rankWithUserPicks(pattern, RimePrediction.rank(candidates, predictionContext))
             }.getOrElse { failure ->
                 android.util.Log.w("OpenLessStroke", "rime stroke query failed: ${failure.javaClass.simpleName}")
                 rankWithUserPicks(pattern, fallbackCandidates(pattern))
@@ -77,39 +80,11 @@ internal class StrokeInputRepository(context: Context) {
     }
 
     private fun queryRime(pattern: String): List<String> {
-        if ('*' in pattern) return wildcardCandidates(pattern)
+        if ('*' in pattern) return fallbackCandidates(pattern)
         return RimeTaskQueue.run {
             ensureSession()
             queryCode(pattern)
         }
-    }
-
-    private fun wildcardCandidates(pattern: String): List<String> = synchronized(wildcardLoading) {
-        if (strokeEntries == null) {
-            strokeEntries = runCatching {
-                appContext.assets.open("rime/stroke.dict.yaml").bufferedReader().useLines { lines ->
-                    lines.mapNotNull { line ->
-                        val fields = line.split('	', limit = 2)
-                        val code = fields.getOrNull(1)
-                        if (fields.size == 2 && fields[0].isNotEmpty() &&
-                            !fields[0].startsWith("#") && code != null &&
-                            code.isNotEmpty() && code.all { it in STROKE_KEYS }) {
-                            fields[0] to code
-                        } else null
-                    }.toList()
-                }
-            }.getOrDefault(emptyList())
-        }
-        val entries = strokeEntries.orEmpty()
-        if (entries.isEmpty()) {
-            return@synchronized RimeTaskQueue.run {
-                ensureSession()
-                val merged = LinkedHashSet<String>()
-                for (code in expandStrokePattern(pattern)) merged += queryCode(code)
-                merged.take(MAX_CANDIDATES)
-            }
-        }
-        filterStrokeEntries(pattern, entries, MAX_CANDIDATES)
     }
 
     private fun queryCode(code: String): List<String> {
@@ -139,8 +114,8 @@ internal class StrokeInputRepository(context: Context) {
         return rankStrokeCandidates(entries, pattern, userFrequency.picksFor(pattern), MAX_CANDIDATES) { 0L }
     }
 
-    private fun fallbackCandidates(pattern: String): List<String> =
-        builtInEntries.filter { strokeCodeMatches(pattern, it.second) }.map { it.first }
+    internal fun fallbackCandidates(pattern: String): List<String> =
+        filterStrokeEntries(pattern, strokeEntries, MAX_CANDIDATES)
 
     private companion object {
         const val MAX_CANDIDATES = 36
