@@ -62,6 +62,50 @@ class StyleMarketStateTest {
     }
 
     @Test
+    fun refreshFencesInstallBeforePageCompletionAndLeavesNoPendingInstall() {
+        val page = StyleMarketPage(1, listOf(StyleMarketItem("one", "One", "First", 10)))
+        var state = StyleMarketState(content = StyleMarketContent.Ready(page))
+        state = reduceStyleMarket(state, StyleMarketIntent.Install("one")).state
+        val staleGeneration = state.installGeneration
+        state = reduceStyleMarket(state, StyleMarketIntent.Refresh).state
+
+        assertNull(state.pendingInstallStyleId)
+        val completion = reduceStyleMarket(
+            state,
+            StyleMarketIntent.InstallSucceeded(
+                staleGeneration,
+                StyleMarketItem("one", "One", "First", 11, installed = true),
+            ),
+        )
+        assertEquals(state, completion.state)
+        assertNull(completion.effect)
+    }
+
+    @Test
+    fun refreshFencesInstallAfterTheNewPageHasArrived() {
+        val original = StyleMarketPage(1, listOf(StyleMarketItem("one", "One", "First", 10)))
+        val refreshed = StyleMarketPage(1, listOf(StyleMarketItem("one", "One", "Fresh", 12)))
+        var state = StyleMarketState(content = StyleMarketContent.Ready(original))
+        state = reduceStyleMarket(state, StyleMarketIntent.Install("one")).state
+        val staleGeneration = state.installGeneration
+        val refresh = reduceStyleMarket(state, StyleMarketIntent.Refresh)
+        state = reduceStyleMarket(
+            refresh.state,
+            StyleMarketIntent.LoadSucceeded(refresh.state.requestGeneration, refreshed),
+        ).state
+
+        val completion = reduceStyleMarket(
+            state,
+            StyleMarketIntent.InstallSucceeded(
+                staleGeneration,
+                StyleMarketItem("one", "One", "Stale install", 99, installed = true),
+            ),
+        )
+        assertEquals(state, completion.state)
+        assertEquals(refreshed, (completion.state.content as StyleMarketContent.Ready).page)
+    }
+
+    @Test
     fun screenExposesTypedSemanticsAndDoesNotOwnPlatformCapabilities() {
         assertEquals("openless.market.secondary.search", StyleMarketSemantics.SEARCH)
         assertEquals("openless.market.secondary.detail.install", StyleMarketSemantics.DETAIL_INSTALL)

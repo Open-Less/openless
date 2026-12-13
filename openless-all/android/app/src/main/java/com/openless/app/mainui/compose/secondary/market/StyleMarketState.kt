@@ -128,7 +128,12 @@ fun reduceStyleMarket(
     StyleMarketIntent.Retry -> {
         val generation = state.requestGeneration + 1L
         StyleMarketReduction(
-            state.copy(content = StyleMarketContent.Loading, requestGeneration = generation),
+            state.copy(
+                content = StyleMarketContent.Loading,
+                requestGeneration = generation,
+                installGeneration = state.installGeneration + 1L,
+                pendingInstallStyleId = null,
+            ),
             StyleMarketEffect.Load(generation),
         )
     }
