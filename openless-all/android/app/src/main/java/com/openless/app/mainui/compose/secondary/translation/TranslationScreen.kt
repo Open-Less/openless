@@ -206,6 +206,7 @@ private fun TranslationLanguageRow(
         is TranslationSwipeState.Open -> swipe.languageId == language.id
         TranslationSwipeState.Idle -> false
     }
+    val deleteActionOpen = swipe is TranslationSwipeState.Open && swipe.languageId == language.id
     val offset = when (swipe) {
         is TranslationSwipeState.Dragging -> if (swipe.languageId == language.id) swipe.offsetPx else 0f
         is TranslationSwipeState.Open -> if (swipe.languageId == language.id) -TRANSLATION_SWIPE_DELETE_THRESHOLD_PX else 0f
@@ -220,7 +221,7 @@ private fun TranslationLanguageRow(
         OpenLessSemanticButton(
             label = "Delete",
             state = OpenLessComponentState(
-                enabled = active && !busy,
+                enabled = deleteActionOpen && !busy,
                 busy = busy,
                 contentDescription = "Delete ${language.name}",
             ),

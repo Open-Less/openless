@@ -37,6 +37,9 @@ class StyleMarketPage(total: Int, values: List<StyleMarketItem>) {
 
     init {
         require(items.size <= this.total) { "Market page exceeds total" }
+        require(items.map(StyleMarketItem::id).distinct().size == items.size) {
+            "Market style identities must be unique"
+        }
     }
 
     val hasMore: Boolean get() = items.size < total

@@ -37,7 +37,31 @@ class TranslationStateTest {
         val deletion = reduceTranslation(state, TranslationIntent.DeleteLanguage("ja"))
         assertEquals(TranslationEffect.DeleteLanguage("ja"), deletion.effect)
         assertEquals("ja", deletion.state.pendingDeleteLanguageId)
-        assertEquals(1, deletion.state.languages.size)
+        assertEquals(2, deletion.state.languages.size)
+        val completed = reduceTranslation(deletion.state, TranslationIntent.DeleteSucceeded("ja"))
+        assertEquals(1, completed.state.languages.size)
+    }
+
+    @Test
+    fun deleteRequiresTheMatchingRowToBeOpen() {
+        val state = TranslationState(languages = listOf(english, japanese))
+        val closed = reduceTranslation(state, TranslationIntent.DeleteLanguage("ja"))
+        assertNull(closed.effect)
+
+        val dragging = reduceTranslation(
+            reduceTranslation(state, TranslationIntent.StartSwipe("ja")).state,
+            TranslationIntent.DeleteLanguage("ja"),
+        )
+        assertNull(dragging.effect)
+    }
+
+    @Test
+    fun stateCopiesCallerOwnedLanguageList() {
+        val source = mutableListOf(english, japanese)
+        val state = TranslationState(languages = source)
+        source.clear()
+        assertEquals(2, state.languages.size)
+        assertEquals(listOf("en", "ja"), state.languages.map(TranslationLanguage::id))
     }
 
     @Test

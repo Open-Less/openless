@@ -51,7 +51,7 @@ sealed interface TranslationSwipeState {
 
 @Immutable
 data class TranslationState(
-    val languages: List<TranslationLanguage> = emptyList(),
+    val languages: List<TranslationLanguage> = defensivelyCopyLanguages(languages),
     val defaultOutputLanguageId: String? = null,
     val query: String = "",
     val menuOpen: Boolean = false,
@@ -162,7 +162,9 @@ fun reduceTranslation(
         TranslationReduction(state)
     }
     is TranslationIntent.DeleteLanguage -> if (
-        state.pendingDeleteLanguageId == null && state.languages.any { it.id == intent.languageId }
+        state.pendingDeleteLanguageId == null &&
+            (state.swipe as? TranslationSwipeState.Open)?.languageId == intent.languageId &&
+            state.languages.any { it.id == intent.languageId }
     ) {
         TranslationReduction(
             state.copy(
@@ -220,3 +222,5 @@ private fun TranslationState.swipeLanguageId(): String? = when (val value = swip
     is TranslationSwipeState.Dragging -> value.languageId
     is TranslationSwipeState.Open -> value.languageId
 }
+
+private fun defensivelyCopyLanguages(value: List<TranslationLanguage>): List<TranslationLanguage> = value.toList()

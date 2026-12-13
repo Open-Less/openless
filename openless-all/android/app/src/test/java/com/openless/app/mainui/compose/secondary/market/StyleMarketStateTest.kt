@@ -3,6 +3,7 @@ package com.openless.app.mainui.compose.secondary.market
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class StyleMarketStateTest {
@@ -110,5 +111,18 @@ class StyleMarketStateTest {
         assertEquals("openless.market.secondary.search", StyleMarketSemantics.SEARCH)
         assertEquals("openless.market.secondary.detail.install", StyleMarketSemantics.DETAIL_INSTALL)
         assertEquals(3f, StyleMarketSemantics.DETAIL_MODAL_BARRIER_Z_INDEX)
+    }
+
+    @Test
+    fun pageRejectsDuplicateIdsUsedAsLazyColumnKeys() {
+        assertThrows(IllegalArgumentException::class.java) {
+            StyleMarketPage(
+                total = 2,
+                values = listOf(
+                    StyleMarketItem("same", "One", "First", 1),
+                    StyleMarketItem("same", "Two", "Second", 2),
+                ),
+            )
+        }
     }
 }
