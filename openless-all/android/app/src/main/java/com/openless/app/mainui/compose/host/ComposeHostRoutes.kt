@@ -26,6 +26,7 @@ data class ComposeHostRouteRegistration(
 object ComposeHostRouteRegistry {
     val registrations: List<ComposeHostRouteRegistration> = listOf(
         ComposeHostRouteRegistration(PrimaryRouteId.HOME, "overview"),
+        ComposeHostRouteRegistration(PrimaryRouteId.HISTORY, "history"),
     )
 
     fun registrationFor(route: String): ComposeHostRouteRegistration? =

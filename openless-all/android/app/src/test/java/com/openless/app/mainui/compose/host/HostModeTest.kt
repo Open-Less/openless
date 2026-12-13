@@ -31,12 +31,13 @@ class HostModeTest {
         assertEquals(true, ComposeHostState().nativeControlsUnavailableNotice.contains("Return to Views"))
     }
 
-    @Test fun hostRegistersOnlyTheM13HomeEntryNeededForTheStatisticCard() {
+    @Test fun hostRegistersHomeAndPrimaryHistoryEntries() {
         assertEquals(
-            listOf("route.home"),
+            listOf("route.home", "route.history"),
             ComposeHostRouteRegistry.registrations.map { it.id.stableId },
         )
         assertEquals("route.home", ComposeHostRouteRegistry.registrationFor(" OVERVIEW ")?.id?.stableId)
+        assertEquals("route.history", ComposeHostRouteRegistry.registrationFor("history")?.id?.stableId)
         assertEquals(null, ComposeHostRouteRegistry.registrationFor("vocabulary"))
     }
 

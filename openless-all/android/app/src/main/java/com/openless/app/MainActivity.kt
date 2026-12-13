@@ -26,6 +26,8 @@ import com.openless.app.mainui.compose.bridge.Issue14Restoration
 import com.openless.app.mainui.compose.host.ComposeActivityRestoration
 import com.openless.app.mainui.compose.host.ComposeMainHost
 import com.openless.app.mainui.compose.host.ComposeMochiShell
+import com.openless.app.mainui.compose.host.ComposeHostHistoryEffect
+import com.openless.app.mainui.compose.history.HistoryEffect
 import com.openless.app.mainui.compose.host.HostMode
 import com.openless.app.mainui.compose.host.HostModeResolver
 import com.openless.app.mainui.core.NativeCommandQueue
@@ -292,6 +294,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                 "Voice edit is being migrated. No external text will be read, replaced, or written."
             } else null,
             onReturnToViews = { returnToViews() },
+            onHistoryEffect = { effect -> handleComposeHistoryEffect(effect) },
         )
         val view = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -302,6 +305,22 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             }
         }
         setContentView(view)
+    }
+
+    private fun handleComposeHistoryEffect(effect: ComposeHostHistoryEffect) {
+        when (effect) {
+            is ComposeHostHistoryEffect.History -> when (val value = effect.value) {
+                is HistoryEffect.CopyDetailResult -> {
+                    (getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager)
+                        ?.setPrimaryClip(android.content.ClipData.newPlainText("OpenLess", value.text))
+                }
+                HistoryEffect.NavigateBack -> composeHost?.handleBack()
+            }
+            is ComposeHostHistoryEffect.PerformSelection ->
+                android.util.Log.d("OpenLessHistory", "selection:${effect.operation.stableId}:${effect.ids.size}")
+            is ComposeHostHistoryEffect.PerformPeel ->
+                android.util.Log.d("OpenLessHistory", "peel:${effect.operation.stableId}:${effect.recordId}")
+        }
     }
 
     private fun installComposeBackHandler() {

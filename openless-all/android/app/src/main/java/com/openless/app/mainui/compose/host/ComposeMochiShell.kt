@@ -30,6 +30,10 @@ import com.openless.app.mainui.compose.components.dock.GlobalDockAndFab
 import com.openless.app.mainui.compose.navigation.GlobalNavigationAccessibilityLabels
 import com.openless.app.mainui.compose.routes.home.HomeRoute
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryScreen
+import com.openless.app.mainui.compose.history.HistoryScreen
+import com.openless.app.mainui.compose.history.HistoryListPhase
+import com.openless.app.mainui.compose.history.HistoryDetailPhase
+import com.openless.app.mainui.compose.history.HistoryIntent
 import com.openless.app.mainui.components.DockLabels
 
 /**
@@ -86,19 +90,45 @@ private fun ComposeMochiShellContent(
 
     Box(modifier = modifier) {
         if (state.historySecondary != null) {
-            HistorySecondaryScreen(
-                state = state.historySecondary,
-                records = state.history.items,
-                onQueryChange = { value -> onIntent(ComposeHostIntent.HistoryQueryChanged(value)) },
-                onIntent = { value -> onIntent(ComposeHostIntent.HistorySecondary(value)) },
-                onOpenRecord = { value -> onIntent(ComposeHostIntent.HistoryRecordOpened(value)) },
-            )
+            Box(Modifier.fillMaxSize()) {
+                HistorySecondaryScreen(
+                    state = state.historySecondary,
+                    records = state.history.items,
+                    onQueryChange = { value -> onIntent(ComposeHostIntent.HistoryQueryChanged(value)) },
+                    onIntent = { value -> onIntent(ComposeHostIntent.HistorySecondary(value)) },
+                    onOpenRecord = { value -> onIntent(ComposeHostIntent.HistoryRecordOpened(value)) },
+                )
+                if (state.history.listPhase == HistoryListPhase.Ready && state.history.hasMore &&
+                    state.historySecondary.detailOpen.not()
+                ) {
+                    OpenLessSemanticButton(
+                        label = "Load more",
+                        state = OpenLessComponentState(),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = tokens.spacing.dockClearance),
+                        onClick = { onIntent(ComposeHostIntent.History(HistoryIntent.LoadMore)) },
+                    )
+                }
+                if (state.history.detail != HistoryDetailPhase.Closed) {
+                    HistoryScreen(
+                        state = state.history,
+                        onIntent = { onIntent(ComposeHostIntent.History(it)) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
             return@Box
         }
         when (state.primaryNavigation.route) {
             com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Home -> HomeRoute(
                 state = overviewUiStateForHost(state.bridge, state.history),
                 onIntent = { onIntent(ComposeHostIntent.Overview(it)) },
+                modifier = Modifier.fillMaxSize(),
+            )
+            is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.History -> HistoryScreen(
+                state = state.history,
+                onIntent = { onIntent(ComposeHostIntent.History(it)) },
                 modifier = Modifier.fillMaxSize(),
             )
             else -> Column(

@@ -34,6 +34,7 @@ sealed interface ComposeHostIntent {
     data class PrimaryNavigation(val value: com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent) : ComposeHostIntent
     data class Overview(val value: OverviewIntent) : ComposeHostIntent
     data class HistorySecondary(val value: com.openless.app.mainui.compose.secondary.history.HistorySecondaryIntent) : ComposeHostIntent
+    data class History(val value: HistoryIntent) : ComposeHostIntent
     data class HistoryQueryChanged(val value: String) : ComposeHostIntent
     data class HistoryRecordOpened(val recordId: String) : ComposeHostIntent
     data class Bridge(val value: Issue14UiIntent) : ComposeHostIntent
@@ -203,6 +204,14 @@ class ComposeMainHost(
             is ComposeHostIntent.HistoryQueryChanged -> stateHolder.value = stateHolder.value.copy(
                 historySecondary = state.historySecondary?.copy(query = truncateHistoryQuery(intent.value)),
             )
+            is ComposeHostIntent.History -> {
+                historyHolder.dispatch(intent.value)
+                if (intent.value == HistoryIntent.CloseDetail || intent.value == HistoryIntent.Back) {
+                    stateHolder.value = stateHolder.value.copy(
+                        historySecondary = state.historySecondary?.copy(detailOpen = false),
+                    )
+                }
+            }
             is ComposeHostIntent.HistoryRecordOpened -> {
                 val current = state.historySecondary ?: return
                 stateHolder.value = stateHolder.value.copy(
