@@ -100,7 +100,8 @@ impl Images {
                 ui.allocate_exact_size(egui::Vec2::splat(40.0), egui::Sense::click());
             let ink = ui.visuals().text_color();
             let border = egui::Stroke::new(1.0, ui.visuals().widgets.hovered.weak_bg_fill);
-            ui.painter().circle_filled(rect.center(), 20.0, ui.visuals().faint_bg_color);
+            ui.painter()
+                .circle_filled(rect.center(), 20.0, ui.visuals().faint_bg_color);
             ui.painter().circle_stroke(rect.center(), 19.5, border);
             crate::ui::hover(ui, &response, false, 20);
             if let Some(Some(icon)) = self.packs.get(id) {
@@ -114,7 +115,8 @@ impl Images {
                 crate::icons::paint(ui, icon, rect.center(), 21.0, ink);
             }
             let pencil = rect.right_bottom() - egui::vec2(6.0, 6.0);
-            ui.painter().circle_filled(pencil, 7.0, ui.visuals().panel_fill);
+            ui.painter()
+                .circle_filled(pencil, 7.0, ui.visuals().panel_fill);
             ui.painter().circle_stroke(pencil, 7.0, border);
             crate::icons::paint(ui, "pencil", pencil, 9.0, ink);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, &hint));
@@ -128,7 +130,14 @@ impl Images {
                 );
             }
             if !text(pack, "iconPath").is_empty()
-                && crate::ui::icon_button(ui, "refresh", view.t("style.pack.resetIcon"), 28.0, ready).clicked()
+                && crate::ui::icon_button(
+                    ui,
+                    "refresh",
+                    view.t("style.pack.resetIcon"),
+                    28.0,
+                    ready,
+                )
+                .clicked()
             {
                 self.invalid = None;
                 view.run(SET, json!({"id":id,"png":null}), &[PACKS]);
