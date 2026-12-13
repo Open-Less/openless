@@ -97,7 +97,8 @@ jobs:
       - name: Check preference migration
         if: github.ref_name != 'Baiqing/gpui-macos-preview'
         working-directory: ${{ env.APP }}
-        run: cargo +stable test --release --locked --bin openless preferences::
+        run: |
+          cargo +stable test --release --locked --bin openless preferences::
       - name: Verify the headless control socket
         if: runner.os == 'Linux'
         run: |
