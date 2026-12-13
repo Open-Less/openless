@@ -8,6 +8,7 @@ import com.openless.app.mainui.compose.navigation.PrimaryRouteId
 import com.openless.app.mainui.compose.navigation.ScrollPositionPx
 import com.openless.app.mainui.compose.routes.vocab.VocabularyFilter
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
+import com.openless.app.mainui.compose.routes.vocab.accumulateRestoredScrollPosition
 import com.openless.app.mainui.screens.NativeVocabulary
 import java.nio.file.Files
 import java.nio.file.Path
@@ -126,9 +127,23 @@ class ComposeHostRouteContractTest {
     @Test
     fun vocabularyScrollTrackingUsesSavedOffsetAndForwardConsumption() {
         val source = locateComposeRoot().resolve("routes/vocab/VocabularyRoute.kt").readText()
-        assertTrue(source.contains("mutableIntStateOf(initialScrollPosition.value)"))
+        assertTrue(source.contains("mutableIntStateOf(0)"))
         assertTrue(source.contains("scrollPosition.intValue + consumed.y.roundToInt()"))
         assertTrue(source.contains("scrollPosition.intValue + consumed"))
+    }
+
+    @Test
+    fun deferredVocabularyRestorationReportsActualOffsetAcrossShortListPasses() {
+        var reportedOffset = 0
+        var pendingOffset = 640
+        listOf(256, 384).forEach { consumed ->
+            reportedOffset = accumulateRestoredScrollPosition(reportedOffset, consumed)
+            pendingOffset = (pendingOffset - consumed).coerceAtLeast(0)
+        }
+
+        assertEquals(640, reportedOffset)
+        assertEquals(0, pendingOffset)
+        assertEquals(640, accumulateRestoredScrollPosition(0, 640))
     }
 
     private fun locateComposeRoot(): Path {

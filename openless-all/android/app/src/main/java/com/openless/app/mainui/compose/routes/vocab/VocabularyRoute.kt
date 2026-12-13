@@ -45,6 +45,9 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.geometry.Offset
 import kotlin.math.roundToInt
+
+internal fun accumulateRestoredScrollPosition(currentPosition: Int, consumed: Int): Int =
+    (currentPosition + consumed).coerceAtLeast(0)
 import kotlinx.coroutines.flow.first
 import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.bridge.Issue14UiError
@@ -126,7 +129,7 @@ fun VocabularyRoute(
     }
     val listState = rememberLazyListState()
     val scrollPosition = remember {
-        mutableIntStateOf(initialScrollPosition.value)
+        mutableIntStateOf(0)
     }
     var pendingRestoration by remember {
         mutableIntStateOf(initialScrollPosition.value)
@@ -165,7 +168,7 @@ fun VocabularyRoute(
             } finally {
                 restorationInProgress.value = false
             }
-            val restoredPosition = (scrollPosition.intValue + consumed).coerceAtLeast(0)
+            val restoredPosition = accumulateRestoredScrollPosition(scrollPosition.intValue, consumed)
             if (restoredPosition != scrollPosition.intValue) {
                 scrollPosition.intValue = restoredPosition
                 scrollCallback.value(ScrollPositionPx(restoredPosition))
@@ -173,6 +176,7 @@ fun VocabularyRoute(
             pendingRestoration = (pending - consumed).coerceAtLeast(0)
         }
     }
+
     val compactTitle by remember {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 28
