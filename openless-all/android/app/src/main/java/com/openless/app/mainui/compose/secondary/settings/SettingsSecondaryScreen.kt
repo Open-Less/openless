@@ -20,6 +20,10 @@ import androidx.compose.foundation.layout.animateContentSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,6 +34,7 @@ import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -86,7 +91,12 @@ fun SettingsSecondaryScreen(
             Spacer(Modifier.height(tokens.spacing.dockClearance))
         }
         state.toast?.let { message ->
-            SettingsToast(message, onDismiss = { onIntent(SettingsSecondaryIntent.DismissToast) })
+            SettingsToast(
+                message = message,
+                canUndo = state.lastDeletedProvider != null,
+                onDismiss = { onIntent(SettingsSecondaryIntent.DismissToast) },
+                onUndo = { onIntent(SettingsSecondaryIntent.UndoDeleteProvider) },
+            )
         }
         when (val overlay = state.overlay) {
             SettingsSecondaryOverlay.None -> Unit
@@ -361,6 +371,7 @@ private fun BoxScope.ProviderConfigurationSheet(
     draft: ProviderDraft,
     onIntent: (SettingsSecondaryIntent) -> Unit,
 ) {
+    var secretInput by remember(draft.existingProviderId) { mutableStateOf("") }
     SettingsPortalSurface(SettingsSecondarySemantics.PROVIDER_CONFIG, high = true) {
         BasicText("Configure provider", style = OpenLessTheme.tokens.typography.title)
         BasicTextField(
@@ -371,15 +382,15 @@ private fun BoxScope.ProviderConfigurationSheet(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
         )
         BasicTextField(
-            value = draft.apiKey?.maskedInput().orEmpty(),
+            value = secretInput,
             onValueChange = { input ->
-                val previousMask = draft.apiKey?.maskedInput().orEmpty()
-                val next = input.removePrefix(previousMask)
-                onIntent(SettingsSecondaryIntent.SetProviderApiKey(next))
+                secretInput = input
+                onIntent(SettingsSecondaryIntent.SetProviderApiKey(input))
             },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.PROVIDER_API_KEY).border(1.dp, OpenLessTheme.tokens.colors.outline, OpenLessTheme.tokens.shapes.control).padding(12.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            visualTransformation = PasswordVisualTransformation(),
         )
         OpenLessSemanticButton(
             label = "Provider type: ${draft.kind.label}",
@@ -429,7 +440,12 @@ private fun BoxScope.SettingsPortalSurface(tag: String, high: Boolean = false, c
 }
 
 @Composable
-private fun BoxScope.SettingsToast(message: String, onDismiss: () -> Unit) {
+private fun BoxScope.SettingsToast(
+    message: String,
+    canUndo: Boolean,
+    onDismiss: () -> Unit,
+    onUndo: () -> Unit,
+) {
     val tokens = OpenLessTheme.tokens
     Box(
         Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.page).zIndex(70f),
@@ -440,7 +456,10 @@ private fun BoxScope.SettingsToast(message: String, onDismiss: () -> Unit) {
         ) {
             Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 BasicText(message, style = tokens.typography.footnote)
-                OpenLessSemanticButton("Dismiss", modifier = Modifier.width(100.dp), onClick = onDismiss)
+                if (canUndo) {
+                    OpenLessSemanticButton("Undo", modifier = Modifier.width(100.dp).testTag(SettingsSecondarySemantics.UNDO_DELETE), onClick = onUndo)
+                }
+                OpenLessSemanticButton("Dismiss", modifier = Modifier.width(100.dp).testTag(SettingsSecondarySemantics.DISMISS_TOAST), onClick = onDismiss)
             }
         }
     }

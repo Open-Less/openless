@@ -118,4 +118,24 @@ class SettingsSecondaryModelsTest {
         assertTrue(accepted.effect is SettingsSecondaryEffect.AutoSave)
         assertFalse(accepted.state.providers.single().name.contains("secret"))
     }
+
+    @Test
+    fun acceptedCredentialPreservesDisabledExistingProviderAndItsPosition() {
+        val first = ProviderUi("asr:first", "First", ProviderKind.ASR)
+        val existing = ProviderUi("llm:cloud", "Old cloud", ProviderKind.LLM, enabled = false)
+        val opened = reduceSettingsSecondary(
+            SettingsSecondaryUiState(providers = listOf(first, existing)),
+            SettingsSecondaryIntent.OpenProviderConfiguration(existing.id),
+        )
+        val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
+        val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
+        val accepted = reduceSettingsSecondary(
+            pending.state,
+            SettingsSecondaryIntent.CredentialValidationCompleted(SettingsSecondaryCredentialOutcome.Accepted(existing.id)),
+        )
+        assertEquals(listOf(first.id, existing.id), accepted.state.providers.map { it.id })
+        assertFalse(accepted.state.providers[1].enabled)
+        assertTrue(accepted.state.providers[1].configured)
+    }
 }

@@ -439,8 +439,19 @@ private fun applyCredentialOutcome(
             ?: return SettingsSecondaryReduction(state.copy(saving = false))
         val draft = overlay.draft
         val id = outcome.providerId ?: draft.existingProviderId ?: stableProviderId(draft)
-        val provider = ProviderUi(id = id, name = draft.name.trim(), kind = draft.kind, configured = true)
-        val providers = (state.providers.filterNot { it.id == id } + provider).toList()
+        val existing = state.providers.firstOrNull { it.id == id }
+        val provider = ProviderUi(
+            id = id,
+            name = draft.name.trim(),
+            kind = draft.kind,
+            enabled = existing?.enabled ?: true,
+            configured = true,
+        )
+        val providers = if (existing == null) {
+            state.providers + provider
+        } else {
+            state.providers.map { if (it.id == id) provider else it }
+        }
         val next = state.copy(
             providers = providers,
             overlay = SettingsSecondaryOverlay.None,

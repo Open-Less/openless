@@ -29,6 +29,8 @@ object SettingsSecondarySemantics {
     const val PROVIDER_VALIDATE = "$PROVIDER_CONFIG.validate"
     const val CLOSE_OVERLAY = "$ROOT.close_overlay"
     const val TOAST = "$ROOT.toast"
+    const val UNDO_DELETE = "$ROOT.undo_delete"
+    const val DISMISS_TOAST = "$ROOT.dismiss_toast"
 
     fun provider(id: String): String = "$PROVIDERS.$id"
     fun providerToggle(id: String): String = "${provider(id)}.toggle"
