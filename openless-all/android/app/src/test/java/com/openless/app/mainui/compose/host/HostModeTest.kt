@@ -15,6 +15,15 @@ import org.junit.Test
 import java.util.Locale
 
 class HostModeTest {
+    @Test fun settingsSaveFailureMappingKeepsTypedOutcomeClasses() {
+        assertTrue(settingsSaveFailureFor("expected revision 3, actual revision 4", 3L)
+            is com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Conflict)
+        assertTrue(settingsSaveFailureFor("request timed out after dispatch", 3L)
+            is com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Uncertain)
+        assertTrue(settingsSaveFailureFor("native transport unavailable", 3L)
+            is com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Error)
+    }
+
     @Test fun defaultsToViewsWithoutAnExplicitCandidate() {
         assertEquals(HostMode.VIEWS, HostModeResolver.resolve(Intent(), debuggable = true))
     }

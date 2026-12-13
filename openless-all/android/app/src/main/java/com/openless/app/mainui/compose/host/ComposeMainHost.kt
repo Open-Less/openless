@@ -251,6 +251,20 @@ class ComposeMainHost(
         return restorationLedger.current
     }
 
+    fun savePresentationRestoration(): ComposeActivityRestoration {
+        val bridgeRestoration = saveRestoration()
+        return ComposeActivityRestoration.from(bridgeRestoration).copy(
+            styleQuery = state.style.query,
+            styleEditMode = state.style.editMode,
+            activeStyleId = state.style.activeStyleId,
+            settingsQuery = state.settings.query,
+            settingsSnapshot = (state.settings.load as? com.openless.app.mainui.compose.routes.settings.SettingsRouteLoad.Ready)
+                ?.snapshot,
+            settingsDraft = state.settings.draft,
+            settingsPendingSave = state.settings.pendingSave,
+        )
+    }
+
     override fun close() {
         if (closed) return
         val wasStarted = started

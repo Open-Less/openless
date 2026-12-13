@@ -44,6 +44,21 @@ import com.openless.app.mainui.navigation.NativeEntryPoints
 import com.openless.app.mainui.screens.*
 import java.util.ArrayDeque
 
+internal fun settingsSaveFailureFor(message: String, expectedRevision: Long): SettingsRouteSaveFailure {
+    val actual = Regex("actual(?:Preferences)?Revision\\D+(\\d+)", RegexOption.IGNORE_CASE)
+        .find(message)?.groupValues?.getOrNull(1)?.toLongOrNull()
+    val normalized = message.lowercase()
+    return when {
+        normalized.contains("settings changed since") ||
+            (normalized.contains("revision") && normalized.contains("expected")) ->
+            SettingsRouteSaveFailure.Conflict(expectedRevision, actual)
+        listOf("timed out", "timeout", "unknown outcome", "connection lost", "connection reset")
+            .any(normalized::contains) ->
+            SettingsRouteSaveFailure.Uncertain(message.ifBlank { "Settings save outcome is unknown." })
+        else -> SettingsRouteSaveFailure.Error(message.ifBlank { "Settings save failed." })
+    }
+}
+
 /** Native Views entry. The Application owns Core; Activity owns only visible-screen scopes.
  * https://developer.android.com/reference/androidx/activity/ComponentActivity
  * https://developer.android.com/develop/ui/views/layout/sw-keyboard
@@ -261,8 +276,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
     override fun onSaveInstanceState(outState: Bundle) {
         if (hostMode == HostMode.COMPOSE) {
-            composeHost?.saveRestoration()?.let { restoration ->
-                ComposeActivityRestoration.writeTo(ComposeActivityRestoration.from(restoration), outState)
+            composeHost?.savePresentationRestoration()?.let { restoration ->
+                ComposeActivityRestoration.writeTo(restoration, outState)
             }
             super.onSaveInstanceState(outState)
             return
@@ -373,19 +388,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                             ) else SettingsRouteIntent.SaveSucceeded(effect.generation, typed)
                         },
                         onFailure = {
-                            val message = it.message.orEmpty()
-                            val expected = effect.request.expectedRevision
-                            val actual = Regex("actual(?:Preferences)?Revision\\D+(\\d+)", RegexOption.IGNORE_CASE)
-                                .find(message)?.groupValues?.getOrNull(1)?.toLongOrNull()
-                            val failure = when {
-                                message.contains("settings changed since", ignoreCase = true) ||
-                                    message.contains("revision", ignoreCase = true) && message.contains("expected", ignoreCase = true) ->
-                                    SettingsRouteSaveFailure.Conflict(expected, actual)
-                                else -> SettingsRouteSaveFailure.Uncertain(
-                                    message.ifBlank { "Settings save outcome is unknown." },
-                                )
-                            }
-                            SettingsRouteIntent.SaveFailed(effect.generation, failure)
+                            SettingsRouteIntent.SaveFailed(
+                                effect.generation,
+                                settingsSaveFailureFor(it.message.orEmpty(), effect.request.expectedRevision),
+                            )
                         },
                     )
                     composeHost?.dispatch(ComposeHostIntent.Settings(intent))
