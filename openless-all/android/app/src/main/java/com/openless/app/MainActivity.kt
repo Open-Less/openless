@@ -221,6 +221,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         active = false
         if (hostMode == HostMode.COMPOSE) {
             recording?.setVisible(recordingVisibilityToken, false)
+            startupScope?.close(); startupScope = null
             composeHost?.onStop()
             super.onStop()
             return
@@ -241,6 +242,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             recording?.setVisible(recordingVisibilityToken, false)
             composeHost?.close()
             composeHost = null
+            startupScope?.close(); startupScope = null
             super.onDestroy()
             return
         }
